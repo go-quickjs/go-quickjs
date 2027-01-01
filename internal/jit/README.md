@@ -98,9 +98,9 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `asm` | The two assemblers. |
 | `ssacode.go`, `arena.go`, `exit.go`, `workspace.go` | Placing code (`SSACode`, `Arena`), entering it, reading its exits (`ExpandCall`, `ExpandGoCall`, `ApplyExit`), and the compiles' reused storage (`Workspace`). |
 | `raw.go` | Placing and entering machine code another compiler made, a regular expression's (`RawCode`, `enterRaw`). |
-| `barrier.go` | The runtime's write-barrier flag, which native code tests, and the Go side of its stores through the barrier (`storeRef`). |
+| `barrier.go` | The Go runtime's write-barrier flag, which native code tests where it stores a Go pointer (see [The write barrier and the marking rule](#the-write-barrier-and-the-marking-rule)). |
 | `verify` | A module of its own that checks the code `mir` makes for both targets against `golang.org/x/arch`'s disassemblers, and `jitprof`, which joins a CPU profile with the code. |
-| `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the barrier's store (`storeRef`). |
+| `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the store of a Go pointer through Go's barrier (`storeRef`). |
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
 | `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
 | `coderange.go` | An arena's code ranges: reserved for its budget, committed and decommitted a chunk at a time, the chunks' liveness words the walk reads (`CodeWord`), the spare chunks. |
@@ -224,10 +224,10 @@ registers: where such a function assigns a parameter
 parameter's frame slot as well, as a captured local's is where it has no
 cell of its own, and Function.arguments reads it there. An entry reads such
 a parameter as it does such a local too, from its slot as from a cell
-(`loadHome`): a reference read there has its pointer word in the slot, and
+(`loadHome`): a reference read there is held by the slot, and
 one copied before the assignment and still used after it is kept
 in a keep cell, as any whose cell a store may write is. An entry's plain
-load of a slot has its pointer word there for good. A `quickjs_verify` build
+load of a slot is held there for good. A `quickjs_verify` build
 panics where a value read so is in a slot the code writes
 (`checkSlotStores`).
 
@@ -304,7 +304,8 @@ read from the same call-site cache as an ordinary call's, so intrinsics
 and leaves use the same specialization and target guards in tail position.
 Deeper, where the interpreter gives the frame to the callee in place
 (`regTailTo`), a call of
-the closure the frame runs is a jump to the code's start (`ssa.OpTailSelf`,
+the function the frame runs (register 0's object: the closure is one for all
+the functions of a template) is a jump to the code's start (`ssa.OpTailSelf`,
 `ssa.TailWindow`): the window's function, receiver -- a method call's,
 undefined for a plain call -- and arguments written to the frame's
 registers from 0, undefined in the rest, the receiver to the VM's frame too
@@ -338,8 +339,8 @@ jump to that function's code with its window in this one's place (`mir`'s
 `tailJump`): its registers the call's function, receiver and arguments up to
 its parameters, undefined past them, as a native call writes its callee's
 window -- its temporaries, which it writes before it reads them, left as
-they are -- the context this one -- its closure, its captured bindings,
-`TailFrame` for its own calls -- its room the callee's window's, a constant,
+they are -- the context this one -- its closure, its captured bindings
+(those of the window's function), `TailFrame` for its own calls -- its room the callee's window's, a constant,
 as a native call's (below); the jump goes to the callee's tail entry
 (`ssa.Func`'s `TailEntry`, `mir`'s `windowTailJump` and `tailEntry`, its
 link's body), a routine that makes what its call entry makes past the
@@ -413,9 +414,8 @@ ends or begins one; then the jump is made as in a native callee's frame
 -- but for the window's function, which it takes from the operand it
 staged for Go, not from its own header's `CallCallee`: Go has laid the
 callee's frame there, its operands' first the callee's, and the caller's
-header words are no longer where its code would read them --
-the operands it stores shaded again where the collector began to mark
-meanwhile. As V8's callee pushes its function into its frame as the jump
+header words are no longer where its code would read them.
+As V8's callee pushes its function into its frame as the jump
 enters it, the record is rewritten at the jump, not found later from the
 context. Go refuses where its own call would not enter the callee's code
 at once (`jitRegEnter`: invalid or not cached, due to be compiled again,
@@ -699,8 +699,9 @@ none. What the JIT learned of the function then keeps only what holds no
 object (`idleForget`, `regForget`): the flush does so where it lets go of a
 function's code, and one that ran inlined in its callers' code, which learns
 of its sites too, has none of its own. It is kept by the function's key, for
-all its templates, of which a host's program makes one each time it is run:
-it is forgotten once none of them runs or is inlined. The rule is the
+all its templates, of which code a host evaluates makes one each time it is
+run, and a Program one at its first runs and when it runs again after a
+while: it is forgotten once none of them runs or is inlined. The rule is the
 interpreter's: a function that ran between two looks keeps its caches. But
 where the interpreter looks at each of the collector's cycles, the JIT's looks
 are a minute or more apart (`idleAge`): a program that does one kind of work
@@ -713,29 +714,29 @@ layouts of the round before (`TestJITIdleLookWaits`,
 The minute is this engine's own. V8 lets go of a function's bytecode, and of
 its feedback with it, once the function has not run for 180 seconds, added up
 at the major collections (`bytecode_old_time`); its feedback holds layouts
-weakly, so that what stays so long is small. Here a site's cache holds the
-layouts it met, and through them what their prototypes' methods captured: a
-function that no longer runs holds the requests it served last for one to two
-minutes. It is time and not a number of cycles, which come ten in a second
+weakly, so that what stays so long is small. A site's cache holds its layouts
+weakly here too, but those of the realm's own prototypes, and a major
+collection of the engine's heap empties an entry whose layout or object died;
+what the look lets go of is the caches themselves and what was learned, which
+are Go's memory, and what the function's code holds.
+It is time and not a number of cycles, which come ten in a second
 where a program allocates much and none in a minute where it allocates
 little. The clock is each runtime's own (`jitIdleClock`), read once a cycle
 as a turn ends, and a look walks that runtime's templates alone.
 
-Where memory is short what is held is not kept so long. A runtime whose own
-limit (`Config.MemoryLimit`) is about to stop its script first empties the
-caches of every function that has no code and is not running, whatever the
-last look's age, and measures again (`jitLimitLook`): the measure counts what
-the caches hold, and a script that fits without it is not to fail for it
-(`TestJITIdleLimitLetsGo`, `TestJITIdleLimitKeepsRunning`,
-`TestJITIdleLimitWaitingLevels`). Where more than a quarter of that limit is
-used, or half of the process's (`GOMEMLIMIT`, `debug.SetMemoryLimit`), looks
+Where memory is short what is held is not kept so long. A runtime's own limit
+(`Config.MemoryLimit`) does not count what the caches hold, which they hold
+weakly, so that a script does not fail for it (`TestJITIdleLimitLetsGo`).
+Where more than a quarter of that limit is used, or half of the process's (`GOMEMLIMIT`, `debug.SetMemoryLimit`), looks
 come at each cycle, as the interpreter's do (`jitMemoryShort`,
 `TestJITIdleShortMemoryLooks`): the less of its limit a runtime has left, the
 sooner its heap is measured again, and what idle functions hold is neither to
 bring that on nor to be walked each time. The JIT's own budget needs no look: what it counts of a
 function without code `makeRoom` may take whole.
-`QJS_JIT_STRESS=looks=N` empties, at a poll every N counts, what the measure
-at the limit would.
+`QJS_JIT_STRESS=looks=N` empties, at a poll every N counts, the caches of
+every function that has no code and is not running, whatever the last look's
+age (`jitLimitLook`, `TestJITIdleLimitKeepsRunning`,
+`TestJITIdleLimitWaitingLevels`).
 
 A function's count toward its compile is of all its runs, those before its
 caches were emptied too; its feedback is of the runs since (`idleRefeed`).
@@ -966,16 +967,14 @@ SmiToString takes its preallocated table's and its SmiStringCache's. Where
 the runtime has not made it yet, the routine makes it, as V8's code makes
 a Smi's string on a miss: its digits by the reciprocal of ten into a blank
 string of the runtime's pool (`jitNumbers`, filled by a call of Go when it
-runs out, as an object pool is), its lengths written -- the blank's data
-pointer is at its room already, so that nothing else it writes is a
-pointer -- and keeps it as Go's `numberString` does, in the table, or in
-the cache's entry where the number missed there last too. The pool's cell
-goes on holding the string until the pool is filled again: an append's
-operand is given to Go in the context's `GoArgs` alone, which the collector
-does not scan, and a string the cache does not keep yet had nothing else to
-hold it, so that a collection before Go read its operands freed it. Every
-pointer it stores -- the string kept and given -- goes
-through `storeRef` while the collector marks. The tables, the cache and
+runs out, as an object pool is), its lengths written -- its bytes follow
+its header, so that it holds no reference -- and keeps it as Go's
+`numberString` does, in the table, or in the cache's entry where the number
+missed there last too. An append's operand is given to Go in the context's
+`GoArgs` alone, which a collection does not read in such a call: Go is done
+with the operands before anything collects (`jitGoArgsHeld`). The table and
+the cache name their strings by 32-bit references and are roots of the
+engine's heap, so that its stores need no barrier. The tables, the cache and
 the pool are the Runtime's own, reached through the context's `Host`
 (`abi.Encoding`'s `HostIntStrings`, `HostNumberStrings` and
 `HostNumberPool`). The string is the call's result, or, for an append, the
@@ -996,16 +995,15 @@ operands' words and the strings' lengths in code units are tested -- a
 string's constant's known at compile time, a rope's always past the room
 -- and anything else is the call of Go as it was, in line, with no jump.
 The sum is made out of line (mir's `stringAddCall`), through one routine
-the code's sites share (`stringAddRoutine`): each string flat and not a
-loop's builder's, the bytes' sum within the room, neither operand empty,
-no surrogate pair split across the join -- which Go's `Concat` joins --
-then a blank string taken from the pool (`blockTake`), the strings' bytes
-copied by moves that never read past a string's end, an int32's digits
-written into it as Go's `concatInt` writes them, without its own string,
-and the lengths and flags written as `Concat` writes them. Its pointer
-words go through `storeRef` while the collector marks, as the
-conversion's do. Anything else -- a longer sum, a rope, a fraction -- is
-the call of Go, which makes a rope or a longer flat string.
+the code's sites share (`stringAddRoutine`): each string flat, or a rope
+made flat, whose string takes its place, and not a loop's builder's, the bytes'
+sum within the room, neither operand empty, no surrogate pair split across the
+join -- which Go's `Concat` joins -- then a blank string taken from the pool
+(`blockTake`), the strings' bytes copied by moves that never read past a
+string's end, an int32's digits written into it as Go's `concatInt` writes
+them, without its own string, and the lengths and flags written as `Concat`
+writes them. Anything else -- a longer sum, a rope, a fraction -- is the call
+of Go, which makes a rope or a longer flat string.
 
 Two numbers at such a site are added in native code too (mir's
 `addNumbers`). An addition is made Go's for a string its site met once
@@ -1019,9 +1017,8 @@ tests nothing more than it did: the left operand's test for a string leads
 there, or, where nothing in line asks what the operands are -- an append, a
 string put before a binding's --, the test the call's operand writing makes
 anyway (`goArg`). The sum is a value of either kind to what follows, as Go's
-was: it is written to the call's keep cell, a string left there by a turn
-before cleared through the write barrier's routine while the collector marks
-(`refClearRoutine`). A NaN sum, an object, a boolean or null is the call. A
+was: it is written to the call's keep cell, over a string a turn before may
+have left there. A NaN sum, an object, a boolean or null is the call. A
 BigInt's site is Go's, and an addition that met an object is the comparison's
 routine's (`WholeOps`; "Operators that met an object", below).
 `TestJITAddNumbersOfStringSites` compares every form with
@@ -1264,10 +1261,10 @@ A number is in the byte where it has any number's bit, so that only a
 site's first number is converted to tell an int32; an int32's site that
 meets a double later learns it at the deoptimization that follows
 (`jitLatticeWiden`, which classifies exactly). It is reached through the
-frame's cc, as the counts are, not a pinned register: the native
-context's `fv` and the register kept for it (amd64's R14, arm64's R15) stay
-for a vector pinned where no plain variant has to switch it, baseline
-code's. `TestJITLattice` runs every form on operands of every kind, from
+frame's cc, as the counts are, not a pinned register, which plain's call
+and return handlers would have to switch: the native context's `fv` is
+baseline code's, for its global sites (`CtxFV`). `TestJITLattice` runs
+every form on operands of every kind, from
 bytes that hold nothing and what the handlers' tests find, and checks
 each byte against `jitLatticeKind`; `TestJITLatticeBigMarks` that a site
 whose byte has met BigInts is still marked at its first two.
@@ -2600,7 +2597,10 @@ of numbers alone, it among them, is a float64 with no other evidence: its
 box is made once where it is, not on each way to it -- a register loop ends
 where the copy of its test ends too, and a sum it carries past its end had
 been boxed at every turn for that phi. The box the loop header's phi takes
-at its back edge is that phi's too, so both are unboxed in one round.
+at its back edge is that phi's too, so both are unboxed in one round. A phi
+of boxed BigInts is an Int64 or a Uint64 for the same two reasons
+(`unboxBigPhis`), the second where a box it takes is used by such phis and
+frame states alone.
 
 A phi that merges an entry's slot needs a guarded unboxing as its reason,
 with one exception: an unboxing inside a loop that leaves to Go is enough
@@ -2795,7 +2795,10 @@ changes, so Optimize moves the guard onto every edge into the loop's
 header from outside it (`entryGuards`) -- the block before the loop, an
 entry block of code compiled for the loop -- each exiting at the step
 with the slots that edge brings, and the turns step the cursor with no
-check of it (mir's `iterStep`); a loop with an entry inside it -- a
+check of it (mir's `iterStep`), from the address of its state, which the
+edge finds after the guard (`cursorcell`'s `CursorState`) and the step
+takes as its second operand: from the cursor's value it is a reference to
+decode and two loads; a loop with an entry inside it -- a
 generator resumed in the loop -- keeps the guard in its header, which
 checks it every turn, as the step had. Or a property's
 cell (`OpPropCell`), a guard that reads memory, of such an object, whose
@@ -3097,7 +3100,7 @@ code compared just before, as for an addition with room, and nothing has run
 since (builds with `quickjs_verify` look, `verifyStoreCache`). Nor does it
 fill the megamorphic cache, whose entry an object without room could not
 use. The call moves the object's values, so a write makes it only where no
-reference live after it may have its pointer word in a property table's cell
+reference live after it may have been read from a property table's cell
 (`ssa.Value`'s `RoomCall`, storeChecks' `roomChecks` and `mayTable`), and
 leaves at the write as before elsewhere. It leaves too, nothing changed,
 where Go refuses -- an object that is no ordinary one or may not be
@@ -3107,8 +3110,7 @@ take an object's values out of it at a layout code relies on
 (`jitApartBreaks`) -- the interpreter then adding the property once. The
 call's description says where Go reads its operands, the key in its
 operation, so that each write's call is the routine's jump and little more.
-The call is the same whether or not the collector marks, Go storing with its
-write barrier. A megamorphic write's misses, which Go makes on a branch of
+Go stores with the engine heap's barrier. A megamorphic write's misses, which Go makes on a branch of
 their own, and a literal's field (`Define`) are made as before. A full table
 had missed as a wrong shape does: the code left, was compiled again, left
 again and took the site for a megamorphic one.
@@ -3369,11 +3371,18 @@ up (`maxCacheFills`), its cases are full, or it met what no case holds --
 does a receiver of another shape have its own table searched and look in the
 runtime's megamorphic cache (`abi.MegaCache`) before it leaves for Go, as
 V8's megamorphic loads probe its stub cache: an entry, by the receiver's
-shape and the key, names the receiver's own data property, or a prototype's
-along a chain the code checks shape by shape
-(`abi.MegaChain`, up to `abi.MegaDepth` of them), or that none of the
-prototypes has it, the read's value undefined (`abi.MegaAbsent`).
-For a short chain each link loads the next prototype from the object
+shape and the key, names the receiver's own data property, or a prototype's,
+or that none of the prototypes has it, the read's value undefined
+(`abi.MegaAbsent`). It names shapes by the numbers that objects' headers
+hold, so that a probe compares one word, the shape's number above the key,
+and reads nothing of a shape. The numbers keep nothing alive: a major
+collection empties the entries that name a shape that died
+(`megaEntryDead`), and a cache that a turn let go of altogether.
+A property of the receiver's first prototype is named with that object and
+its shape (`abi.MegaNear`), which the receiver's shape settles; a receiver
+that keeps its prototype in its first slot has the general form, a chain the
+code checks shape by shape (`abi.MegaChain`, up to `abi.MegaDepth` of them).
+There each link loads the next prototype from the object
 itself, including from its first slot when it keeps the prototype there.
 Only the shapes are cached. Different objects with the same layouts
 can share the entry: a shape is of one class, which settles the keys its
@@ -3417,8 +3426,8 @@ the key,
 the chain checked as an absent read's is, and the receiver extensible with
 room in its table takes the property at its table's end and the entry's
 next shape (`abi.MegaEntry`'s `Next`), as the VM's appendTransition adds it
-(mir's `megaAdd`), the shape stored through the barrier's routine while the
-collector marks. Go fills such an entry when it makes an addition along a
+(mir's `megaAdd`), the value with the heap's barrier. Go fills such an entry
+when it makes an addition along a
 shared transition for native code (the VM's `jitMegaFillAdd`): a loop
 adding `o.y` to objects `Object.create` makes of a prototype each call of
 its function makes anew, which had had Go make every addition. A write
@@ -3478,42 +3487,41 @@ once a template. A `get_length` whose guard a function failed is compiled again
 for functions (`ssa.LengthOfFunction`, mir's `functionLength`): the length
 word, or the first property of a function whose properties are made; a function
 that inherits its length is Go's to read, on the whole instruction's call.
-Native code only loads the name's words, so the marking rule asks nothing of
-it; the one store is Go's.
+Native code only loads here; the one store is Go's.
 
-**What the caches hash.** The caches that set apart their entries by a
-shape -- the megamorphic cache (`abi.MegaSet`), the realm's shared cache
-of property sites (`sharedProp`), the deep reads' (`deepSetOf`), the copy
-of a slot (`jitCopySlot`), a forwarder's table of its method's reads
-(`fwdSite`) -- hash the shape's number (`shape.num`, from its tree's
-count `nextNum`), not its address, which Go's allocator need not give
+**What the caches hash.** The caches that set apart their entries by a shape --
+the realm's shared cache of property sites (`sharedProp`), the deep reads'
+(`deepSetOf`), the copy of a slot (`jitCopySlot`), a forwarder's table of its
+method's reads (`fwdSite`) -- hash the shape's number (`shape.num`, from its
+tree's count `nextNum`), not its address, which Go's allocator need not give
 alike from run to run. Hashed by address, which entries met in a set and
-displaced one another followed where the allocator put the shapes, and
-so did the misses that went to Go and which code a compile made of what
-it had learned: two runs of one script with one seed differed. Native
-code loads the number, a 32-bit load where it had taken the address: a
-step more on the probe's path, the shape loaded first. The megamorphic
-cache and the copies' take the numbers' low bits as they are, without
-the multiply an address needed, as shapes made one after another have
-numbers one apart, and a multiply's latency would follow the numbers'
-loads on the probe's path (the copies' probe, which loads two, folds the
-target's number in shifted by 4 and scales the entry by a shift). Where
-the shape may be nil, a probe tests it first, as a nil shape has
-no number to load (Go takes it as 0). The keys beside the shapes are
-atoms, numbers a runtime gives names in the order it meets them. The in
-operator's cache (`hasSetOf`) is keyed by a string, which has no number
-to take -- a hash of its characters would put a loop in the probe -- and
-hashes the string's address and, as nothing would be gained by its
-number, the shape's address too, saving the number's load. That cache
-and `keyAtoms`, the key strings' atoms, whose sets strings' addresses
-pick too, still leave runs apart: the in operator's misses that go to
-Go differ by a few from run to run (Web Tooling's babel fills its cache
-245 to 251 times), and with them a function's entries and the levels Go
-takes over. `jitPlainSet` also hashes addresses, the leaves', a filter
-whose false positives `jitGoCallPlain` refuses, which changes nothing a
-run computes. `TestCachesHashShapesByNumber` holds the places of the
-entries in each cache that hashes numbers equal across processes whose
-heaps differ.
+displaced one another followed where the allocator put the shapes, and so did
+the misses that went to Go and which code a compile made of what it had
+learned: two runs of one script with one seed differed. Native code loads the
+number, a 32-bit load where it had taken the address: a step more on the
+probe's path, the shape loaded first. The megamorphic cache and the copies'
+take the numbers' low bits as they are, without the multiply an address needed,
+as shapes made one after another have numbers one apart, and a multiply's
+latency would follow the numbers' loads on the probe's path (the copies' probe,
+which loads two, folds the target's number in shifted by 4 and scales the entry
+by a shift). Where the shape may be nil, a probe tests it first, as a nil shape
+has no number to load (Go takes it as 0). The keys beside the shapes are atoms,
+numbers a runtime gives names in the order it meets them. The in operator's
+cache (`hasSetOf`) is keyed by a string, which has no number to take -- a hash
+of its characters would put a loop in the probe -- and hashes the string's
+address and, as nothing would be gained by its number, the shape's address too,
+saving the number's load. That cache and `keyAtoms`, the key strings' atoms,
+whose sets strings' addresses pick too, still leave runs apart: the in
+operator's misses that go to Go differ by a few from run to run (Web Tooling's
+babel fills its cache 245 to 251 times), and with them a function's entries and
+the levels Go takes over. `jitPlainSet` also hashes addresses, the leaves', a
+filter whose false positives `jitGoCallPlain` refuses, which changes nothing a
+run computes. `TestCachesHashShapesByNumber` holds the places of the entries in
+each cache that hashes numbers equal across processes whose heaps differ. The
+megamorphic cache (`abi.MegaSet`) hashes the number a shape has in the heap's
+table of shapes, which the probe has from the receiver's header: a shape's
+number is taken again after it dies, but in the same order each time the
+program runs.
 
 **Accessors.** A plain or a method read whose site found a getter on the
 receiver itself or on its receivers' prototypes, or a write a setter -- a
@@ -3748,13 +3756,12 @@ a constant binding: no site's cache (`regNoteGlobal`, `fillStoreCache`), no
 entry of the megamorphic cache that may be written through (`megaFill`), and
 no compiled code. An assignment of the value the binding has stores nothing
 and leaves it constant however often it is made. Compiled code compares the
-two bit for bit, the pointer word too where the value is no number
-(`OpSameBits`), and leaves for Go where they differ; it depends on the
-binding, so that it is compiled again with the store its own. The
+two words (`OpSameBits`), and leaves for Go where they differ; it depends on
+the binding, so that it is compiled again with the store its own. The
 interpreter's handlers compare them so at a site whose epoch
-`regNoteGlobal` negated. What compiled code compares with are the value's
-words without their pointer (`globalCell`'s same), so that a loop that sets
-a global to undefined lets go of what it held. V8's code compares the value with the cell's
+`regNoteGlobal` negated. What compiled code compares with is a copy of the
+value's word that the collector does not trace (`globalCell`'s same), so that
+a loop that sets a global to undefined lets go of what it held. V8's code compares the value with the cell's
 constant too, two numbers of its heap by their address: the same number
 computed again ends the constancy there, not here. The second value goes to
 Go, which marks the binding (`(*Object).written`, `redefined`); those after
@@ -3786,8 +3793,7 @@ was (`popEmpty`), an array whose length may not be written left to Go,
 which throws; either made at the deepest frame as anywhere, for it takes none,
 and any other function there leaving the code before it is called;
 a receiver known to be an Array (`Known`) not checked again, a value known
-to be no reference stored with no pointer word nor barrier, the capacity
-past an array's length holding none, and a result nothing reads not
+to be no reference stored with no barrier, and a result nothing reads not
 made --
 and `new Array()` or `new Array(n)` from a pool. Strings' and arrays' `indexOf`, `lastIndexOf`
 and `includes` are a call of Go of their own (`ssa.GoIndexOf`), which
@@ -3807,21 +3813,23 @@ the string's length wherever the string is (mir's `stringUnit`): a byte of
 a flat ASCII string's text, or one of the UTF-16 units a flat string keeps
 once something has made them. A flat string with three bytes per UTF-16
 unit also admits a direct read. Three is the maximum, so every unit has
-that width and none belongs to a pair. The interpreter and both JIT tiers
-share the decoder in `internal/jit/stringunit`. It also gives `codePointAt`
-its answer with no need to read a second unit. A rope or an uncached
-variable-width string goes to Go out of line (`ssa.GoCharCode`), which
-flattens the string or makes its units, as the interpreter's `charCodeAt`
-does, and gives the unit back: no exit, nothing learned, nothing counted,
-so the reads after it are native code's own. The first two reads within
-eight units of either end of a string make no units: Go finds the
-character from that end (`nearPoint`), since a program that asks a long
-text's first or last character would pay two bytes a unit for one answer.
-A third such read, or one farther in, makes them. V8's optimized code
-likewise reads a sequential string's unit inline and calls its runtime's
-`StringCharCodeAt`, which can neither throw nor deoptimize, for any other
-representation. How a string is held is no reason to leave native code: it
-varies with what made the string, and with memos of joins that hand back a
+that width and none belongs to a pair, which also gives `codePointAt` its
+answer with no need to read a second unit. Out of line, native code
+reads the other forms of a string whose text lies in one place too: a rope
+made flat is the string it leads to -- the parsers' sources are such -- and a
+string that Go holds and a slice have their unit from one routine that the
+code's sites share (`stringFormUnit`). A rope or an uncached variable-width
+string goes to Go out of line (`ssa.GoCharCode`), which flattens the string or
+makes its units, as the interpreter's `charCodeAt` does, and gives the unit
+back: no exit, nothing learned, nothing counted, so the reads after it are
+native code's own. The first two reads within eight units of either end of a
+string make no units: Go finds the character from that end (`nearPoint`), since
+a program that asks a long text's first or last character would pay two bytes a
+unit for one answer. A third such read, or one farther in, makes them. V8's
+optimized code likewise reads a sequential string's unit inline and calls its
+runtime's `StringCharCodeAt`, which can neither throw nor deoptimize, for any
+other representation. How a string is held is no reason to leave native code:
+it varies with what made the string, and with memos of joins that hand back a
 string another read gave its units or a new one.
 
 **Roundings.** `Math.floor`, `Math.ceil`, `Math.trunc` and `Math.round`
@@ -3868,7 +3876,7 @@ native code makes of a pool the call's site has (`ssa.CreatePoolFeedback`,
 mir's `createMake`), as V8's code allocates the object
 `CreateObjectWithoutProperties` would: of an object that is the pool's
 prototype, the pool's next object, taken as a construction's receiver is
-(`poolTake`, with the barrier while the collector marks), the leaf's call
+(`poolTake`), the leaf's call
 made for any other -- which fills the pool, of another prototype the pool
 that prototype's and empty, of the pool's, run out, filled with objects made
 as the leaf makes them, but for the first such call, whose object teaches
@@ -4049,12 +4057,12 @@ code compiled again to tell them apart.
 
 A write's cell also says whether a number the site stored has gone over an
 element that was none -- an object, a string, a boolean, undefined
-(`abi.TypedCellOver`). A number's store (`ssa.OpElemWrite`) writes the
-element's number word alone, and leaves such an element to Go
+(`abi.TypedCellOver`). A number's store (`ssa.OpElemWrite`) writes over a
+number alone, and leaves such an element to Go
 (`ssa.GoElemWrite`), which sets the bit as it stores (the VM's
 `jitOverSeen`) and marks the code to be compiled again: the site's numbers
-are then stored as any value is (`ssa.StoreOver`), both words written, the
-old pointer through the write barrier. The bit is set once and never taken
+are then stored as any value is (`ssa.StoreOver`), over any element. The bit
+is set once and never taken
 back, so a site that meets both stays with the store that serves both.
 `TestJITNumberOverOtherElementNatively`.
 
@@ -4180,7 +4188,10 @@ properties are the values stored to them, held in SSA values, registers and
 spill slots, and a read of one is that value, unboxed where a number is
 read. What it does not make keeps the checks its making and its operations
 made of the heap: the constructor's prototype (`ssa.OpProtoIs`, which
-deoptimizes once it is replaced), an addition's prototypes intercepting
+deoptimizes once it is replaced; that the function's table has its
+`prototype` where it had it is told by the number of its layout,
+`CallSite.ProtoShape`, and by the key in that slot where the layout is
+another), an addition's prototypes intercepting
 nothing (`OpChainCheck`), a method's holders on the object's prototypes
 (`OpHolderCell`). An object escapes, and is made, where anything else may
 see it and the code cannot make it there: a phi merging it with anything but
@@ -4375,7 +4386,7 @@ native callee's alike. A pool of closures or of cells that has run out,
 at a closure, an entry or a scope's end, is filled again by a call of Go
 that finds no frame (`ssa.GoRefill`, mir's `poolRefill`), as V8's code
 calls its runtime when its space runs out, and the take is made again
-from its start, every check again, the collector perhaps marking since;
+from its start, every check again;
 each refill had been an operation on the frame that made the object too,
 finding the native callee's level -- 58,000 in three runs of AWFY. Only
 where Go cannot fill it, and for what native code does not make, does Go
@@ -4527,8 +4538,7 @@ writes the frame as an exit at the call's state would (`exitThen`, its
 records applied natively; with none to apply, it writes nothing of an
 exit's for Go -- no exit record, no frame registers, no inlined frames'
 word -- which nothing reads there, as a yield to a native caller writes
-none), gives the handler's register what was thrown,
-its pointer word with Go's write barrier while the collector marks, and
+none), gives the handler's register what was thrown, and
 jumps to the handler's entry, which reads the frame's registers -- on both
 backends, as V8's optimized code goes on at the handler its handler table
 names for a call that throws. A throw lent the runtime's `Thrown`
@@ -4562,9 +4572,9 @@ index, which an element read by it finds again (mir's `forInIndex`,
 `keyedRead`) -- and over an ordinary object's record's indices and then
 its names, keys Go made for the loop (the VM's `recordForIn`), an index
 handed out while the record has it among its dense values -- of a record
-of one word, while the object keeps the loop's layout and its record's
-word is still the one the keys were made of (`abi.Encoding`'s
-`ForInRecAt`, `ForInRecWord`); a loop over keys of which none is a
+of one word, while the record, which one the object has replaced does not,
+has the indices the keys were made of (`abi.Encoding`'s
+`ForInRecRef`, `ForInRecWord`); a loop over keys of which none is a
 record's index walks them all before `ForInLayoutEnd`, asking only its shape,
 and a record's are told apart past it, out of line --
 as V8's `ForInNext` asks `ForInFilter` of an object with elements, but in
@@ -4584,8 +4594,9 @@ valid (the realm's `forInChains`), each prototype with no elements, which
 the cell does not see. The cursor is the runtime's last (`forInLast`), done,
 taken again as the VM's `newForInObject` takes it: not done, at its first
 key, walking the object's keys, its object and its layout, written to the
-call's keep cell; its pointer words go through Go's write barrier while the
-collector marks. So is a start over an ordinary object with a record of
+call's keep cell. A cursor's state is Go's memory, whose slices and layout are
+Go pointers: they go through Go's write barrier while Go's collector marks.
+So is a start over an ordinary object with a record of
 its index keys of one word, of a shared layout, whose keys the runtime
 kept from the last such loop (the VM's `dictKeys`, `abi.Encoding`'s
 `HostDictKeys`) for that layout and the word its record still is, at the
@@ -4648,8 +4659,8 @@ at the generator's values, copying none, makes room past the VM's stack's
 top for what the code keeps past its registers -- its scratch slots and its
 calls' windows, past them -- as a call entry makes a native callee's, and
 writes the value sent in to the yield's register (`ssa.GenResume`'s
-`Sent`), its pointer word through `storeRef` while the collector marks --
-where the generator's place (its register pc, `Place`) has an entry, the
+`Sent`) -- where the generator's place (its register pc, `Place`) has an
+entry, the
 resumption by `next` going on at the jump's target after the yield, the
 first past `end_params`. A yield (`ssa.Block`'s `YieldSlot`, its value's
 register) writes the frame as an exit does, into the generator's values,
@@ -4661,9 +4672,8 @@ values to it the first time it finds the level (`jitRegGenLevel`), points
 the context's `Locals` there, and moves an exit's description there
 (`SSACode.RebaseExitLocals`), so that Go reads and writes the frame where it
 does any level's, and native code going on runs on the window; a yield then
-copies the window back to the values, their pointer words through `storeRef`
-while the collector marks (the copy's offset kept in the context's
-`RecordAt`), where `Locals` is not the values. A generator resumed so is one
+copies the window back to the values (mir's `copyValues`), where `Locals` is
+not the values. A generator resumed so is one
 whose locals no closure captures and that keeps no arguments
 (`jitRegGenCallable`): nothing is open on its registers. The step learns its
 generators at the calls of Go that step them (`jitRegGenSeen`, from the
@@ -4778,27 +4788,21 @@ the loops whose jumps had come onto the boundaries 5 to 19% faster
 slower (`forward_array`, `regexp_match_g`); the V8 suite, Octane and Are
 We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 
-For a numeric read of a receiver's own property at a monomorphic site,
-the number-word load addresses the slot by its offset from the table.
-The shape check and the check that the word is a number keep their
-respective exits. For a tagged read whose immediate guard or keep alone
-consumes the two words, the shape guard leaves the table in a scratch
-register. The load reads both words at their displacements. The next
-tag check or keep's write-barrier test preserves the reference word.
-If every use reads only the tag or number word, the load reads just
-that word from the table. A return loads the tag and, for a native
-caller, the reference through the table. Only a return to Go forms
-the source address its ABI requires. The initialization check on the
-return still exits at its original PC, with the uninitialized sentinel
-in every state slot that held the checked value. When an unpaired
-source stays within its defining block after the last call, its location
-can hold the property table. Both reads carry the fixed slot displacement.
-An exit describes the table's register or spill slot and the property
-index. A record that takes the full address forms it at that use. Sources
-published across an edge or call keep their ordinary address.
-A monomorphic write with no other live cell to compare
-stores both words at their table displacements. The marking path takes
-the address of the reference word for the write barrier.
+For a read of a receiver's own property at a monomorphic site, the shape
+guard leaves the property table in a scratch register, and the load reads
+the value's word at the slot's displacement from it (`pairedCell`,
+`tableCell`). The shape check and the check of the word keep their
+respective exits. A return of such a read loads the word into the value's
+register directly. The initialization check on the return still exits at
+its original PC, with the uninitialized sentinel in every state slot that
+held the checked value. When a source stays within its defining block
+after the last call, its location can hold the property table, and the
+reads carry the fixed slot displacement. An exit describes the table's
+register or spill slot and the property index. A record that takes the
+full address forms it at that use. Sources published across an edge or
+call keep their ordinary address. A monomorphic write stores the word at
+its displacement, and then makes the engine heap's barrier on the owner
+where the value may be a reference.
 
 Spill slots of the same register class can share a frame slot
 (`colorSpills`). After the scan, its spill lists supply the definitions
@@ -5076,8 +5080,8 @@ may hold never touch those registers, take no exit and add no cold path.
 
 **Spill slots.** The number of spilled intervals bounds the slot heap.
 The code records the number of physical slots it uses (`Code`'s
-`Spills`). They are the frame's: slot n is the
-number word of the VM stack's slot `spillBase()+n` past the frame's
+`Spills`). They are the frame's: slot n is
+the VM stack's slot `spillBase()+n` past the frame's
 operands' first, past its values and its registers' homes (`spillDisp`,
 `Code.SpillBase`), a displacement from the operands' register, as V8's
 frame keeps its spill slots in the frame itself. They lie past the values
@@ -5092,44 +5096,41 @@ window past them, so a level takes the slots its code needs and no more,
 and the depth a recursion reaches where slots bind is its frames' sizes,
 spill slots included (`TestJITSlotBoundRecursionDepth`).
 
-A spill slot holds a word only, never a reference's pointer word: a
-reference spilled is kept where the collector sees it too (see [Calls of
-Go](#calls-of-go)). The slot is still the VM stack's, which Go reads as a
-value -- the memory meter every slot below the stack's top, the collector
-every pointer word -- and which a frame before may have left a reference
-in, so the code makes each spill slot's pointer word nil before the slot
-holds a word of its own (`computeEntryClear`): a slot written inside a loop
-(and, on amd64, one written in the entry block and again elsewhere) has its
-pointer word cleared at each entry -- native callers', Go's, a tail call's
--- one store each or a loop over a long run of them (`clearSpillRefs`), so
-that a loop stores no more; any other -- a slot no value takes, one a
-native call's record writes whole, a save of a call or a spill on a branch
-alone -- has its pointer word cleared where a store writes it
-(`spillStore`, `spillStoreSD`, arm64's `spillStoreF`, and `callRecords`'
-number-only records, one `STP` with `XZR` on arm64 where the pair is in
-reach). A spill slot written reads as a raw word of any tag beside a nil
-pointer word, which every reader of a slot takes as no reference
-(`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`); one not
-written yet holds what an earlier frame left there, a value as it was
-written, which nothing but the memory meter and the collector reads: Go
-reads and writes the slots where an exit, a call's state or a poll's rehome
-names one, which names only what the path stored (`abi.ExitFrame`'s
-`SpillBase`, jit's `exitFrame.spill`), and a call of Go's operand in one
-by its offset past the operands' first (`abi.FrameOffset`,
-`Context.Word`), from the operands' first the code ran with: a frame a
-native call entered with its parameters alone is read so before Go moves
-its operands' first past every register for the interpreter
+A spill slot holds one word: a value, a reference's among them, a number
+native code holds unboxed, or a guarded object without its tag. Which it is
+the code knows, not the slot. At each call a collection may run in, the
+call's safepoint map (`abi.SafepointMap`) names the spill slots that hold a
+live value or a live untagged object, and the collector visits those alone:
+any other that reads as a reference is a dead value's, and a collection
+makes it `undefined` (`traceActiveStack`). So the code clears no spill slot
+at its entry. No call, a poll among them, is laid without a map: the compile
+is refused (`finishCalls`). In the tests' builds the code writes a word that
+is no reference to its spill slots at each way in (`PoisonSpills`), on which
+a map that names a slot not written yet fails. A raw integer of 64 bits, whose word could read as a
+reference, is spilled as two halves in two slots
+(`exitFrame.spill64`); a number's word reads as a number
+(`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). A slot
+not written yet holds what an earlier frame left there, which the code
+never reads. Go reads and writes the slots where an exit, a call's state
+or a poll's rehome names one, which names only what the path stored
+(`abi.ExitFrame`'s `SpillBase`, jit's `exitFrame.spill`), and a call of
+Go's operand in one by its offset past the operands' first
+(`abi.FrameOffset`, `Context.Word`), from the operands' first the code ran
+with: a frame a native call entered with its parameters alone is read so
+before Go moves its operands' first past every register for the interpreter
 (`jitRegExpanded`; `TestJITFrameSpillsReadByGo`,
 `TestJITLazyExitReadsTheCallsSpills`).
 
 **Keep cells.** A value a call of Go answers, a reference the code keeps
-past a call, an object a loop's step or a pool gives -- what the
-collector must see while native code holds it in no slot of the state --
-is in a keep cell (`colorKeeps`), of which a function's code has as many
-as are live at once: the frame's slots past its spill slots,
-`keepBase()+k` past the operands' first (`keepDisp`, `Code.KeepBase`,
-`abi.ExitFrame`'s `KeepBase`), each a whole value the code writes both words of, its pointer word with Go's
-write barrier while the collector marks. A call of Go names its cell by
+past a store or a call that may write the cell it was read from, an object
+a loop's step or a pool gives -- what must have a place of its own while
+native code holds it in no slot of the state -- is in a keep cell
+(`colorKeeps`), of which a function's code has as many as are live at once:
+the frame's slots past its spill slots, `keepBase()+k` past the operands'
+first (`keepDisp`, `Code.KeepBase`, `abi.ExitFrame`'s `KeepBase`), each a
+value the code writes with one plain store: the stack is a root of the
+engine's heap, whose stores need no barrier, and a collection visits every
+keep cell of a level that runs. A call of Go names its cell by
 that slot (`abi.GoCallState`'s `Keep`, the context's `GoKeep`, `abi.NoKeep`
 for none), and Go, the native handlers' bridge and comparison and the
 string and RegExp routines write the answer there, from the context's
@@ -5155,12 +5156,18 @@ several callees -- a site of more than one, a generic call's, a table's --
 which Go reads to tell which (`jit.CalledFunctionOf`'s `Which`), and
 `CallCallee`, for such code and for code whose call checks or takes its
 callee itself -- by its code, an arrow's this, a forwarding call, a call
-through `Function.prototype.call`, a call of itself in tail position --
-each a slot (`noteHeaderOp`); `AwaitJob`, for an async function's code -- and last its core,
-`Loop` and `Closure`, the slot below the frame's last two, which its
-native calls' frame records take: three slots below the frame's end in
-every code (`abi.CoreDisp`), where the handlers find them without the
-level's code (`abi.CoreAt`). The frame's end is the stack's top while the
+through `Function.prototype.call`, a call of itself in tail position
+(`noteHeaderOp`); `AwaitJob`, for an async function's code; `ThisNum`,
+`InstanceNum`, `NewTarget` and `Function`, for a derived constructor's, and
+`NewTarget` alone for other code that reads it; `TailFrame` and
+`FrameThis`, for code with calls of itself in tail position; `Argc`, for
+code whose frame keeps its arguments; `Loop`, for code that makes loops of
+built-ins' calls; `GenObject` and `GenCursor`, for a generator's -- a slot
+each, and last its core, `Depth` and `Closure`, the two slots below the
+frame's last four, which its native calls' frame records take: six slots
+below the frame's end in every code (`abi.CoreDisp`), where the handlers
+find them without the level's code (`abi.CoreAt`). The frame's end is the
+stack's top while the
 level runs on top, its native callee's window while one runs: a call
 entry, a tail entry and a generator's resumption put the stack's top
 there, a return puts it back at the callee's window, and Go, wherever it
@@ -5176,8 +5183,9 @@ slots:
 ```
 window -> registers | scratch | operands, loops' slots, homes, inlined frames (valuesEnd)
        -> registers' homes | spill slots (spillBase) | keep cells (keepBase)
-       -> header: [Open|Upvalues] [CellsKept|Cells] [CallTarget] [CallCallee] [AwaitJob]  (as the code uses them)
-       -> core [Loop|Closure] | frame record [continuation] [call|caller's window]
+       -> native calls' records (recordsBase)
+       -> header: [Open] [Upvalues] [CellsKept] [Cells] [CallTarget] [CallCallee] [AwaitJob] ...  (as the code uses them)
+       -> core [Depth] [Closure] | frame record [continuation] [caller's closure] [call] [caller's window]
        -> end: the stack's top, or the native callee's window
           (during a call of Go through savingCall:)
        -> snapshot: the code's used registers, a slot each | link [the frame's end]
@@ -5188,12 +5196,15 @@ window -> registers | scratch | operands, loops' slots, homes, inlined frames (v
 a slow path's, a poll's, a native call's way to Go -- goes through the
 code's shared routine (mir's `savingCall`), which saves the code's
 allocatable registers on the VM's stack past the frame's end, a slot each,
-its number word the register's word and its pointer word nil: no reference
-lives only in a register across a call of Go, so the collector need see
-none. Past them a link word names the frame's end, and the stack's top is
+the register's word as it is. A register may hold a reference across the
+call: the call's safepoint map says which saved registers hold a live value
+(`RegMask`) and which of those an object without its tag (`RawRefMask`),
+and a collection reads those and no other (`traceJITContext`). Past them a
+link word names the frame's end, and the stack's top is
 raised past it while Go runs, as Maglev's code pushes a register snapshot
 around a runtime call from deferred code; the routine lowers the top to the
-link and restores the registers after. Nothing is kept for it in the
+link, restores the registers after and clears the words they were saved in.
+Nothing is kept for it in the
 context or in the frame: its room (`Code.Snapshot`) is kept below every
 context's `StackEnd`, as a frame's is. Go reads and writes the saved
 registers through one accessor from the frame's end (`abi.SnapshotWord`,
@@ -5217,31 +5228,59 @@ root form is V8's: slow paths as deferred blocks in the IR the allocator sees,
 their calls of Go ordinary call sites.
 
 Each entry writes the core's two words and `Upvalues` and `Open`, and
-`Cells` where the code has cells: the core's number word whatever the code
-(`headerAt`), the slot holding the closure's pointer, so that it reads as a
-valid value to the memory meter and the stack's walks. The pointer words
-of the header's slots that hold none are cleared with the spill slots'
-(`clearSpillRefs`). `Cells` is written with `CellsKept`, its slot's number
-word, in every code, the code that never reads `CellsKept` too. A call in
-tail position leaves the closure in the context's `CallClosure` and its
-callee's tail entry makes its own header. The record never lies over the frame's values: every frame
-keeps its two slots.
+clears the words a collection or Go reads of those the code has: `Cells`,
+`Loop`, `CallCallee`, `NewTarget`, `Function`, `GenObject` and `GenCursor`
+(`headerAt`). `Closure` and `Cells` are pointers into Go's memory on a stack
+Go's collector does not scan: a closure is its function object's Go side,
+which a collection of the engine's heap visits, as it does the cells
+(`traceJITActiveLevels`), and the runtime keeps the blocks of cells
+(`jitPinCellsSlab`). `Cells` is written with
+`CellsKept`, the slot before it, in every code, the code that never reads
+`CellsKept` too. A call in tail position leaves the closure in the context's
+`CallClosure` and its callee's tail entry makes its own header. The record
+never lies over the frame's values: every frame keeps its four slots
+(`abi.RecordRoom`).
 
-**A slot is written whole.** Of a frame's slots, and of the window a call
-makes of its callee's, native code writes both words, or a number word that
-is no reference's beside a nil pointer word: never a pointer word alone,
-even where nothing of the code's or of a description's reads the number word
-from there. The memory meter walks every slot below the stack's top at a
-poll, with the frames of native callers among them, and follows a pointer
-word by the kind its number word gives; beside the kind of what the stack
-held there before, a string's pointer is read as an object. A build with
-`quickjs_verify` looks for it: it keeps the free stack past the top filled
-with a value no code makes (`fillFree`: where Go enters native code, at a
-call of Go whose operands are not past the top, at the interpreter's back
-edges), and at each poll and call of Go and where native code leaves a slot
-below the top holding one word of that value panics (`checkHalves`; `TestJITFrameSlotsWhole`,
-`TestJITFrameSlotsUnderALimit`). `checkRecordSlots` says it of the calls'
-records.
+**What a collection needs of a slot.** A value is one word, so a slot is
+always one value or another, never half of two. A collection visits the
+slots of a native caller's frame that its description says are live and sets
+those that are not, and the stack past its top, to `undefined` where they
+name an object: after it no slot of the stack names one it has freed. What
+native code leaves in a slot unwritten is therefore a value of a dead call's
+at worst, whose object lives one collection more, and never a freed one's
+address. `checkRecordSlots` says it of the calls' records.
+
+**How code knows an object.** The engine heap names an object by its Ref, 32
+bits counting units of 8 bytes from the heap's base (`Context.CageBase`), and
+a Value's word has the Ref below its tag. A guarded object (`ObjectOf`,
+`ArrayOf`, `IndexedOf`, and a phi of them) has no tag. On amd64 a register
+and a spill slot hold it as its address (`heapObject`, `addr`), made once at
+the guard: every read, write and guard of a shape through it is then one
+instruction with a displacement, and an object the compile knows is an
+address in the code (`objectConst`), since the heap neither moves an object
+nor its base (`Encoding.CageBase`). On arm64 they hold its Ref: the base has a
+register of its own there (`a64Cage`), and an address is one `ADD` with the
+Ref extended and shifted. What leaves the code -- a call's arguments, a
+stored Value -- is made from the address again (`ptrToRef`), but for the
+object of an element's or a property's operation that Go makes and is done
+with before anything collects: it goes as the code holds it
+(`storeGoArgAddr`), and Go reads either form (`jitGoHeldObj`). The maps of the
+safepoints mark such a register or slot untagged (`RawRefMask`,
+`RawSpillMask`), and they and an exit read either form (`abi.UntagRef`).
+
+`refToPtr` makes the address of a Ref alone in its register, its upper half
+zero; `valueToPtr` that of a Value's word, whose tag it drops. The one given
+the other's word reads outside the heap, so that code compiled for a heap
+that checks itself (`Encoding.CheckRefs`: `QJS_HEAP_VERIFY`,
+`QJS_HEAP_POISON`) tests every word `refToPtr` is given and traps on a tag.
+
+An object's Go payload -- a Map's table, a typed array's buffer, a RegExp's
+program -- lies behind the address of its slot in the header (`heapExternOf`):
+one load, a test for none, and the payload's type word compared, as a Go type
+assertion does. The field is a payload's only in an exotic object and in a
+function; in a plain object with internal slots only where its flag says so,
+the same bytes being a property's in any other. A guard of the kind, the class
+or the flag comes first.
 
 An interval whose uses but frame states' are all behind the new interval's
 start, each in its own block, none past a call that saves the registers nor
@@ -5353,8 +5392,8 @@ ABI0 callers expect clobbering: on amd64, Go restores X15 and R14 after any
 ABI0 call. A native call passes where it returns to, the callee's closure
 and its link in fixed registers (amd64's `callRet`, `callClosure` and
 `callLink`, arm64's `a64CallRet`, `a64CallClosure` and `a64CallLink`), and
-the callee's return hands the result's number and pointer words back in
-registers. `verify` checks these rules for every function its corpora
+the callee's return hands the result back in a
+register. `verify` checks these rules for every function its corpora
 compile.
 
 **Branch reach.** A function's code may be of any length, and every branch
@@ -5490,7 +5529,7 @@ goes on at natively (`catchStub`), or a slot's address taken as a value's
 source -- has a home of its own past the frame's values (`layRegHomes`); one
 none of those reads has no slot at all, and a continuation that goes on
 natively writes it nowhere (`noSlot`). Every access of a home's register
-is its home's (`slotAddr`, `slotPlace`); Go, before it enters at a pc
+is its home's (`slotAddr`); Go, before it enters at a pc
 other than the start, copies from the window the homes that entry's
 loads read and those any place may (`mir.Code`'s `EntryHomes`, jit's
 `CopyHomes`), so that the code holds no copy of its own; a native catch's
@@ -5558,9 +5597,8 @@ reflection reads, nor a register a closure captures, nor any of a
 suspending function's, whose generator keeps the frame. Native code never
 reads such a register -- it loads none it was not entered with -- and the
 interpreter writes one before it reads it, as liveness says. A live
-register a loop reassigns, whose entry value's pointer word stays in its
-slot (a source of the loop's phi), is not dead there; the loop's polls
-reach it (below).
+register a loop reassigns, whose slot holds its entry value, is not dead
+there; the loop's polls reach it (below).
 
 **Registers brought up to date at polls.** A live register a loop
 reassigns keeps, in its slot, the reference it held when native code was
@@ -5580,36 +5618,20 @@ Go carries the header state's exit description (`abi.GoCallState`'s
 `Rehome`) -- of its slots, those whose values may be references or take
 one's place, a loop's counters left out, each marked as the compile
 found it (mir's `findRehomes`) -- and the registers the call's routine
-saved. Go finds every slot's source -- its shadow's word, or its
-origin's slot where the reference is taken from there -- before it
-writes any, and writes a frame register only where its value is not the
-slot's own, no other value's reference is read from the slot, and the
-compile did not pin it; it reads a source's words only for a register it
-writes, a heap cell's being the poll's dearest read. A value native code holds whose source is a shadow phi is
-*rewired*: once its register is written, the shadow's word -- in a saved
-register, which the routine puts back, or a spill slot -- is made the
-register's address, so that its reference is read from there and the cell
-it came from, which may be in an object only the old slot held (a list
-walked by `n = n.next`), is read no more; the shadow phis are what
-`shadowMerges` made, read only as sources, so the word means the same to
-every use. A rewired value whose register cannot be written, with a source
-outside the frame's registers, the VM's stack and the context, writes
-nothing at all. A parameter the code writes to its slot where it assigns
-it (`WithNodeQuirks`; `HomeParams`) is pinned: its register has the
-header's value already, and made that value's source it would change, at
-the next assignment, what a copy of the value reads. It keeps its mark,
-so where such a parameter's value comes from an object's cell -- `p =
-p.next`, not a call's result, whose keep cell is the context's -- a poll
-writes no register at all, and an object another register held at the
-entry stays for as long as the loop runs natively so. A `quickjs_verify`
+saved. A value is a word of its own, in a saved register, a spill slot, a
+keep cell or a constant, so Go writes each frame register the word of its
+value, unless that is what the slot holds or the compile pinned it, and no
+order of the writes matters. A parameter the code writes to its slot where
+it assigns it (`WithNodeQuirks`; `HomeParams`) is pinned: its register has
+the header's value already. A `quickjs_verify`
 build marks the registers the code's own stores write, and Go panics
-where a poll would make one a source. A captured local is in no plan:
+where a poll would write one. A captured local is in no plan:
 the slots an exit writes leave it out, its value being in a cell of its
 own. What the header's state does not name but is live at the
 poll -- a value made before the loop, held in a register of the
 allocation, an object's address or a cell read from it -- the compile
-follows back to what holds its objects: a frame register it reads
-through is pinned, never written; a value of the state, a keep cell, a
+follows back to what holds its objects: a frame register it is read
+from is pinned, never written; a value of the state, a keep cell, a
 global's, a closure's or the runtime's cell ends the way; and a phi the
 state does not name, any turn's value at run time, leaves the header's
 polls with nothing to write. A register whose value from entry the
@@ -5617,28 +5639,11 @@ state names in another register -- `const a = p` before a loop that
 reassigns `p` -- is pinned too, a number as well as a reference: a later
 state that names that value in its own register again (`p = a`) takes
 the slot for unchanged and writes nothing there, as an exit does for a
-slot's own value. The same polls empty the keep cells no value
-live there reads (mir's `rehomeDeadKeeps`; `abi.Rehome` lists the cells
-read, `LiveKeeps`, not the others):
-of the cells the allocation gave (`colorKeeps`; a keep no value writes or
-reads, its call dropped with its block by the passes, is given none, and
-names none), those that no value the state does not name is followed back
-to -- the follow above, which
-reaches every such value's sources or leaves no plan -- and, at run time
-(`jit.Rehome`), that no slot of the state takes its reference from: a
-loop-carried result not made yet may name, through its shadow phi, a
-cell another keep was given before its own write. A call's result made
-before the loop and dropped -- `a = f()`, then `a = null` -- had kept its
-object in its cell for as long as the loop ran, once no exit at the
-loop's pushes ended the run. A header whose state has no register to
-write -- a loop of numbers -- has polls that do this alone, where the code
-has keep cells: `consume(big())` before such a loop had kept big's array
-in its call's cell to the loop's end. Not where the code makes loops of
-built-ins' calls, whose loops keep cells of their own. Not inlined
-callees' frames, typed code, a generator's code, nor a native callee's
-frame. Go's stores, with Go's barrier: native code reads each reference
-through its source after it as before, the same value, and does the same
-work whether the collector marks or not.
+slot's own value. The polls write no keep cell: the maps say which hold a
+live value's word, and a collection empties the others ("Values and the
+collector", below). Not inlined callees' frames, typed code, a generator's
+code, nor a native callee's frame. Go's writes are plain, to the value stack, and native code goes on
+with the words it had.
 
 **The context block** (`abi.Context`) is what native code reaches through
 its context register. Go sets the frame's addresses before every entry;
@@ -5651,16 +5656,19 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | Fields | What |
 |---|---|
 | `Locals`, `Stack`, `Upvalues`, `This`, `Consts` | The frame: its first slot, its first operand past the window, its captured bindings' cells, its receiver, and constants native code compares and loads. |
-| `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
-| `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, or a native call's expanded, room for `abi.MaxRecords` (320); a call's past them in memory of their own (`abi.LongRecords`). |
-| `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
+| `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
+| `Records`, `Record`, `LongRecords` | An exit's records, or a native call's expanded, room for `abi.MaxRecords` (384); a call's past them in memory of their own (`LongRecords`). |
+| `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barriers' slow paths (`refStoringCall`, `elemBarrierRoutine`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements and, with the runtime's credit, is the clock work is counted by. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
 | `Next`, `Prev`, `Live`, `Level`, `Base`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls' levels: the contexts' chain, which Go keeps and native code never reads (`Next`, `Prev`); a level the handlers' bridge entered, or a view Go made of one (`LiveCall`); its window, the code it runs and its function object; where its caller goes on after a call Go makes (`ReturnTo`); the arguments its frame keeps. A native call takes no context of its own: its callee runs in its caller's, its own words in its frame and its record. |
 | `StackBase`, `StackEnd`, `StackTop`, `StackHigh`, `HighSeen` | The VM's stack, for the room a callee's frame needs. |
 | `Global`, `GlobalLex`, `LexNames`, `GlobalEpoch` | A script's global and lexical bindings, and the count of changes to the global object's table. |
 | `AwaitJob`, `JobHead`, `JobCount` | Whether an async function's frame is one its await's job resumed, and the VM's job queue's next index and length, which an await that goes on in place reads (`ssa.OpAwaitReady`). |
-| `TypedEpoch`, `Mega`, `Hints`, `Loop`, `Shade`, `Bounds`, `TailFrame` | The typed arrays' epoch, the megamorphic cache, the hint table, an array loop's index, the marking's shading cell, the levels' limits (`abi.Bounds`' `LevelLimit`, `TailLevel`), and a frame a tail call gives up. |
+| `TypedEpoch`, `Mega`, `Hints`, `Loop`, `Bounds`, `TailFrame` | The typed arrays' epoch, the megamorphic cache, the hint table, an array loop's index, the levels' limits (`abi.Bounds`' `LevelLimit`, `TailLevel`), and a frame a tail call gives up. |
+| `CageBase`, `AllocCursor`, `AllocLimit`, `RememberObj`, `ElemBarrier`, `AllocSlow`, `ShapeTable` | The engine heap: the address its Refs count from, the bump cursor and its limit, the routines of its barriers and of an allocation past the limit, and the runtime's table of shapes. |
+| `GoState`, `FrameMap` | The description of the call of Go under way, whose safepoint map a collection reads. The routine the call goes through sets `FrameMap` and clears it; a site does so itself only where the handlers may make the call and come back to it (`goLiveFlags`). |
+| `LevelCellsKeep` | The block of cells the entry of a level took last, for Go's collector, which does not scan the stack the level's header is on. |
 
 The contexts are the runtime's, one for each run of native code Go or the
 handlers' bridge begins, and those past a run's Go makes its views of the run's
@@ -5674,10 +5682,9 @@ alone limit (`Config.MaxCallDepth`, N here; `Bounds`' `DepthLimit`): a call
 past it is a call of Go, which throws the interpreter's RangeError at the
 interpreter's depth. A run begins in a context up to N (`jitContextsMost`), and
 past that the interpreter runs the frame: Go's entries and the bridge's check
-ask one number, `runCtxs`. Views have contexts past those, made 1,024 at a time
-at most (`jitContextsFor`): the levels of a run begun d frames deep are at most
-N-d past it, so every level that runs has its context below 2N+2
-(`jitViewsMost`). A level Go can make no view of is then one its records name
+ask one number, `runCtxs`. A run d frames deep begins in a context below d, and
+its levels are at most N-d past it, so views need no context past those
+(`jitContextsFor`). A level Go can make no view of is then one its records name
 wrongly, and the host's call ends with `ErrInternal` (`jitViewsFailed`): no
 level is there to go on from or to throw at. The first chunk counts against the
 JIT's budget; the rest are the native levels' stack, which the depth limit
@@ -5693,57 +5700,66 @@ shrinks a goroutine's stack: at each of the cache's flush ticks
 a frame's `Locals` set at its entry marks and the tick clears, are dropped,
 each whole. An unwinding gives back the contexts of its levels as they end
 (`jitUnwindContexts`): what Go runs to finish a level runs in the contexts past
-that level's own, so a frame holds two at most, one as a level of the run that
-called it and one as the frame of a run of its own. The collector scans them as
-Go memory: a chunk made while it marks is allocated marked, and every pointer
-stored into it after is stored with the write barrier, Go's or native code's.
+that level's own, and what goes on in the level's own frame -- its code, stretch
+after stretch, or a loop's the interpreter enters there -- in its own
+(`jitLevelOut`). So a frame holds one at most, and a run at frame d begins in a
+context below d. The contexts are Go's
+memory. A collection of the engine's heap visits the values in those in use --
+the receiver, the arguments, the result, the operands of the call of Go under
+way and the registers and slots that call's safepoint map names
+(`traceJITContext`) -- and no other word of them.
 
 **The value encoding** (`abi.Encoding`) is given to the backend as data, so
-that `mir` never imports the VM. A VM value is `ValueSize` bytes, a number
-word and a pointer word (`NumOffset`, `RefOffset`): the number word holds a
-float64 below `abi.NumberLimit`, and every tag is at or above it --
+that `mir` never imports the VM. A VM value is one word of `ValueSize` (8)
+bytes: a float64 below `abi.NumberLimit`, and at or above it a tag --
 undefined, null, booleans, the uninitialized value, a BigInt held in the
-value (`ShortBigTag`) -- the pointer word the object, string or block a
-reference points to. A word no value has, `abi.VirtualBase` with a home and
+value (`ShortBigTag`) -- or a reference: a tag in the high 32 bits that says
+what it names (`TagObject`, `TagString`, `TagSymbol`, `TagHeapBigInt`, ...)
+over the Ref of the object. A word no value has, `abi.VirtualBase` with a home and
 a count in its low bits, names an object escape analysis left unmade. The
 encoding also gives the offsets of what native code reads of the heap -- an
 array's class, flags, length and elements, a property table by its shape, a
 typed array's view (`TypedElems`, `TypedLength`), a cell's value
-(`UpvalueSlot`) -- and the addresses of the routines native code jumps to
+(`CellValue`) -- and the addresses of the routines native code jumps to
 (`CallGo`, `StoreRef`, `LeafFast`, `GoFast`, `BigFast`).
 
 **Reading the heap in place.** Native code reads the VM's objects where they
 are, through the offsets `abi.Encoding` gives, rather than through copies:
-an array's elements, a property table, a binding's cell. A reference it
-reads keeps the address of the cell it came from as its source, and Go reads
-the reference back from there at an exit. Reading an address back as a
-pointer is outside what `unsafe.Pointer`'s rules promise; it is sound while
-Go's heap does not move and nothing else changes the object graph while
-native code runs, which a `Runtime` (not safe for concurrent use)
-guarantees. It is checked with each new Go: `TestJITObjectLayout` pins the
-fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
-`GODEBUG=gccheckmark=1`.
+an array's elements, a property table, a binding's cell. They are in the
+engine's heap, a region outside Go's, whose objects never move and which
+collects nothing while native code runs: only a call of Go may collect, at
+its safepoint. Nothing else changes the object graph meanwhile, which a
+`Runtime` (not safe for concurrent use) guarantees. What native code reads
+of Go's memory -- closures, contexts, pools, shapes, a generator -- it reads
+by address too, which is outside what `unsafe.Pointer`'s rules promise; it
+is sound while Go's heap does not move and something Go sees holds each. It
+is checked with each new Go: `TestJITObjectLayout` pins the fields native
+code reads, and the JIT's tests run under `-d=checkptr=2`.
 
 **Values and the collector.**
 
-- Native code holds a slot's number word, never its pointer word. A
-  reference stays in the slot that held it at entry, which native code does
-  not write before it exits; an exit has Go copy it where it goes, and store
-  a primitive over a reference (`abi.Record`). An ambiguous phi's shadow
-  tells Go, at run time, which slot a value came from.
-- It reads an object through the pointer word of the slot that holds it, at
-  the offsets `abi.Encoding` gives.
-- A store of a pointer tests the runtime's write-barrier flag first, as
-  compiled Go does, and while the collector marks is made with Go's barrier
-  (see [The write barrier and the marking
+- Native code holds a value whole, its word, in a register, a spill slot or
+  a keep cell. The code's safepoint maps say, for each call at which a
+  collection may run, which registers and spill slots hold live values, and
+  a collection visits those (above, "Spill slots" and "The register
+  snapshot"); and which keep cells hold a word something after the call
+  reads. The collection writes undefined to every other spill slot and keep
+  cell of the frame: a call's result made before a loop and dropped -- `a = f()`,
+  then `a = null` -- keeps nothing alive for as long as the loop runs
+  natively.
+- An exit writes each slot the word of its value. The compile also follows
+  where a reference was read from -- a slot, or an object's cell -- through a
+  merge by a phi of its own, a shadow (ssa's `origin.go`): it tells a slot's
+  own value, unchanged, from one to write.
+- A store of a value into an object tells the engine's heap where it may
+  make an old object name a young one, and a store of a pointer of Go's into
+  Go's memory tests Go's write-barrier flag first, as compiled Go does (see
+  [The write barrier and the marking
   rule](#the-write-barrier-and-the-marking-rule)).
-- References it must keep across calls of Go are kept in its keep cells,
-  slots of its frame past its spill slots (mir's `keepDisp`,
-  `Context.KeepAt`), where the collector sees them as it sees the frame's
-  other slots.
-- The words it gives a call of Go, or a routine, in `GoArgs` are no
-  references the collector sees: what an operand was read from holds its
-  object until the call has made a value of it. Each call says until when it
+- The words it gives a call of Go in `GoArgs` a collection visits only of a
+  call or an instruction Go makes whole (`ssa.GoCall`; `jitGoArgsHeld`):
+  every other call of Go has made values of its operands, or is done with
+  them, before anything collects. Each call says until when it
   reads its operands (ssa's `operandUse`). Go makes values of them before it
   runs any script, and a native callee has them in its frame; the operators'
   and comparisons' routine (`jitCompare`) reads the second operand after the
@@ -5755,23 +5771,23 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   (`checkOperands`), one whose optimized code reads the template of a
   closure it does not make (`checkUnmade`), and `TestJITCallsKeepOperands` and
   `TestJITCompareKeepsOperands` ask the objects themselves.
-- A reference read from an object's cell keeps its pointer word there, so
-  the object must stay reachable while the reference is used: it is the
+- An address inside an object, a cell's or a property table's, is no
+  reference a collection can visit, so the object must stay reachable while
+  the address is used: it is the
   cell's holder (`ssa.Value.Holder`), and so on up to a frame's slot,
   while nothing is written over it. So is the function a call called of the
   cells of its captured bindings, where the call is inlined by the callee's
   code: `x = o.f(); o.f = null` may leave nothing else that holds the cell
-  `x` was read from. A native call's frame record, whose second word is a
-  pointer word, the caller's window, lies in the frame's last two slots,
-  past every value's (mir's `recordBase`). A keep
+  `x` was read from. A native call's frame record lies in the frame's last
+  four slots, past every value's (mir's `recordBase`). A keep
   cell that holds a holder is live while what was read from it is (mir's
   `colorKeeps`): an exec's
   array read for its `[0]` keeps its cell past the calls after it, which
   had taken the cell for their results. A store or a call that may write
-  a holder's cell keeps the reference, or checks that cell too, as for the
-  reference's own (`keepAcrossStores`, `storeChecks`): `x = o.p[0]; o.p =
-  null` keeps `x`. Without that, a collection freed the object and the
-  code read the reference's words from freed memory. Which references are
+  a holder's cell keeps the reference too, as one that may write the
+  reference's own does (`keepAcrossStores`): `x = o.p[0]; o.p =
+  null` keeps `x`, whose cell would name another value, or be freed
+  memory, for what still reads it there. Which references are
   used after each store or call is a set each (ssa's `liveStores`): a list
   where the lists are short for the function's values, else the persistent
   sets the registers' liveness is made of, which share what one store and
@@ -5808,9 +5824,9 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   -- past the deepest context, of a function with no code -- and the code
   leaves with its answer where it threw, broke what the code depends on, or
   has the code due to be compiled again or judged slow. The exit then reads
-  the state's references from their cells, which the callee may have
-  written: the frame would have what it wrote, or, where that is no
-  reference, a number word with no pointer. So a value whose last use the
+  the state's references from where the call left them, a cell the callee
+  may have written among them: the frame would have what it wrote. So a
+  value whose last use the
   build folded away, `typeof y` past a guard of `y`'s type, is kept across
   the call for that exit alone. A slot of the call's window the call consumes
   nothing reads past it. Every other
@@ -5908,11 +5924,9 @@ says so (`abi.GoOpWindow`), not its count; its routine is `GoStubCall`
 at every count, never `JITInFast`. Go calls the built-in on the window in
 place (`jitRegBuiltinMade`), the stack's top past the window while it
 runs, so that what it calls back into script lies above its operands: no
-copy from `GoArgs`, whose words the collector does not scan, and no
-clear after, the turn's end clearing the window up to the high water as
-it clears a native callee's. While the collector marks, the window's
-pointer words are stored again through the barrier's routine
-(`windowShade`), as every pointer native code stores then. Any other way
+copy from `GoArgs`, and no clear after, the turn's end clearing the window
+up to the high water as it clears a native callee's. The operands are
+stored plainly, as everything on the value stack. Any other way
 Go makes the call -- the function not the built-in, a frame inlined, the
 bridge's levels, views, a wait while the collector marks -- reads the
 operands back to `GoArgs` first and clears the word's bit
@@ -5930,7 +5944,7 @@ marks, a built-in of the code's realm with a native body, none of
 Math's, not bound, nor `Function.prototype.call`, nor a leaf `jitGoDirect`
 makes without a frame -- and the code, a call from its own level, not an
 inlined callee's, compares the window's function with it (one compare of
-its pointer word): the same, it goes to a routine of its own
+its word): the same, it goes to a routine of its own
 (`GoStubBuiltin`, the VM's `jitCallBuiltinGo`), the built-in in the
 call's description (`GoCallState`'s `Leaf`), which asks only what each
 call's state says -- the runtime's bridge, views, a wait while the
@@ -5986,9 +6000,10 @@ the binary (`internal/vm/stringroutines`), as the RegExp routines are
 ([Regular expressions](#regular-expressions)); each goes on to Go's
 routine, the call as it found it, for what it does not make: for every
 call where the runtime has a memory meter or a test's hooks, and for a
-runtime that waits while the collector marks, while it marks. Every
-pointer they store goes through the barrier's routine while the
-collector marks (`TestJITSameWorkWhileMarking`). `RoutineConcat`
+runtime that waits while the collector marks, while it marks. The strings
+are the engine heap's: what the routines store needs no barrier of Go's, and
+a string taken from a pool that a collection has made old is remembered
+before a young one is stored into it (`emitAcquirePoolRef`). `RoutineConcat`
 (`GoStubConcat`) joins 2 to 16 parts -- flat strings, ASCII or UTF-16,
 and int32s, whose digits it writes itself -- recording the unpaired
 surrogate halves at the join's ends, answers a join from the runtime's
@@ -5998,71 +6013,67 @@ and 128 bytes of room (`jitStringScratch`), which Go refills
 (`jitStrRefillStub`); a rope, a part of `longJoinPart` bytes or more, a
 number that is no int32, a join past 128 bytes and a high surrogate's
 half meeting a low one's are Go's. `RoutineAdd` (`GoStubAdd`) makes a
-`+` of two: a string its site owns grown in place -- a prefix in front
-of the buffer it grows backwards (`GoOpPrefix`), an append at the end of
-its tail's buffer (`GoOpOwned`, `strTail`) -- or a new string of a
+`+` of two: a new string of a
 string and a string or an int32, from the memo of pairs (`pairMemo`) or
 made in the pools: flat where it is short, a rope of the two, from a
-pool of ropes, where it is not. `RoutineAppend` (`GoStubAppend`) is a
+pool of ropes, where it is not; the prefix and the append of a site that
+owns its string (`GoOpPrefix`, `GoOpOwned`) it makes the same way.
+`RoutineAppend` (`GoStubAppend`) is a
 loop's builder's `s += x` (`GoAppend`): every builder native code's
-loops make is a string with a tail of its own (`strTail`, as
-`strAppend`'s are), marked so in `ropes` (`strJITBuilderMark`) that the
+loops make is a string over a buffer of Go's with room to grow, or a rope
+whose right part is one, marked so in its header
+(`heap.StrFlagBuilding` and `StrFlagTailed`; `internal/vm/jit_builder.go`),
+so that the
 routine knows it at once whichever of a loop's builders it is, and the
-routine copies a string's bytes or an int32's digits onto the tail's
-buffer, ASCII or UTF-16, flat or a rope's tail, where the buffer has
-room; Go grows the buffer and starts a builder (`jitAppend`). A builder
-that starts short has its first buffer in its tail's allocation
-(`jitBuilderTail`, 40 bytes of the 112-byte size class), and leaves it
-for one of its own when it outgrows it; the strings cut from it before
-keep the bytes they were cut from, which no append writes again.
+routine copies a string's bytes or an int32's digits onto the
+buffer, ASCII or not, where it has
+room, with no allocation and no barrier; Go grows the buffer and starts a
+builder (`jitAppend`). Where the loop's code is done with a builder, it is
+frozen: a string like any other (`jitFreezeBuilders`).
 `RoutineArrayJoin` is Array.prototype.join's call, a leaf
 (`ssa.LeafArrayJoin`, `GoStubArrayJoin`), of any arguments, of which it
 reads the first: an Array's dense elements -- flat strings, int32s, null
 and undefined -- joined by "," or a flat string, made in the pools up to
-128 bytes and in one allocation of Go's up to 16,384
+128 bytes and in one allocation Go makes up to 16,384
 (`jitStrRefillJoinAlloc`); a hole, an object, another number, an array
 being joined (`joining`) and anything longer are the leaf's in Go
 (`jitArrayJoinLeafForm`). `RoutineIndexOf` (`GoStubIndexOf`) is
-String.prototype's indexOf and includes of one argument: a flat ASCII
-string searched for in a flat ASCII string of up to 128 bytes
-(`jitIndexOfMaxSubject`), as the interpreter's native handlers search it in
-line, its number or boolean written to the call's keep cell where the cell
-holds no pointer, so that it stores none and does the same work while the
-collector marks; a position, lastIndexOf, an array's search, a rope, a
-string of UTF-16 and a longer subject, whose search Go's scans faster, are
-Go's (`jitIndexOfStub`). Through Go, `string_indexOf` had taken 27.5 ns a
-search with the JIT where the interpreter took 24; the routine takes 14.8
-(a Threadripper PRO 9985WX).
+String.prototype's indexOf and includes of one argument: an ASCII
+string searched for in an ASCII string of up to 128 bytes
+(`jitIndexOfMaxSubject`), of any form but a rope not yet made flat, as the
+interpreter's native handlers search it in line, its number or boolean written
+to the call's keep cell; a position, lastIndexOf, an array's search, a rope, a
+string of UTF-16 and a longer subject, whose search Go's scans faster, are Go's
+(`jitIndexOfStub`). Through Go, `string_indexOf` had taken 27.5 ns a search
+with the JIT where the interpreter took 24; the routine takes 14.8 (a
+Threadripper PRO 9985WX).
 `RoutineSubstring` (`GoStubSubstring`) is String.prototype's slice,
 substring and substr, leaves (`ssa.LeafSlice`, `LeafSubstring`,
 `LeafSubstr`, the method in the call's op's high half): of any count of
-arguments, each an integer's number or undefined, on a flat ASCII string,
+arguments, each an integer's number or undefined, on an ASCII string that
+is flat, one that Go holds, a slice of either, or a rope made flat to one,
 it makes the string the built-in makes, so that what a cut is -- and what
 it keeps alive -- does not depend on the tier: the empty string, the
 runtime's string of one character (`Context.CharStrings`), the string
-itself where the cut is all of it, and otherwise a view of the string's
-bytes, as `String.Substring` cuts an ASCII string, in a 48-byte String
-taken from the pool the ropes are taken from (`ropePool`). Native code
-allocates nothing itself: an empty pool is filled by Go
-(`jitStrRefillRope`), as for a rope, and where Go fills none the call is
-the leaf's in Go. A string not ASCII, whose cut Go shares or copies by
-where it is (`shareableStart`), a rope, which Go flattens in place, any
-other argument -- a fraction, NaN, an infinity, -0, anything not a
-number -- and a runtime with a meter, whose cuts Go copies below half of
-their root (`keptCut`), are the leaf's in Go (`jitLeafFast`). The view's
-three pointer stores -- its bytes, the keep cell, the pool's slot taken
--- go through the barrier's routine while the collector marks, and the
-routine never leaves for the marking's sake. A call of one argument, or
-of an end that is undefined, is the routine's call alone; one of two
-tries the one-character string first (`ssa.OpSubstringChar`). Counted
-in instructions a call on a Threadripper PRO 9985WX, the routine took
-`slice(-1)` from 674 to 171 and a view (`slice(3)`, `slice(0, -1)`,
-`substring(0, 20)`, `substr(2, 10)`) from 950 to 1,100 to 680 to 720, of
-which the view's allocation, the pool's refill and the collector's share
-of them are most; Web Tooling's chai ran 26% fewer instructions an
-iteration and jshint 7.8%. Calls in an inlined function's code are not
-the routine's (the builder makes `OpSubstringChar` and the routine's
-call at the compile's root alone).
+itself where the cut is all of it, and otherwise what the heap makes of a
+cut (`AllocSliceString`): of 64 bytes or more and a quarter of the string
+it is cut from or more, a view of the string's bytes, a 32-byte string of
+its own pool (`slicePool`), and else a copy, from the flat strings' pools.
+Native code allocates nothing itself: an empty pool is filled by Go
+(`jitStrRefillSlice`), as for a rope, and where Go fills none the call is
+the leaf's in Go. A copy of more than 128 bytes, a string not ASCII or that a
+loop still builds, a rope not yet flat, which Go flattens in place, any other
+argument -- a fraction, NaN, an infinity, -0, anything not a number -- and a
+runtime with a meter are the leaf's in Go (`jitLeafFast`). A call of one
+argument, or of an end that is undefined, is the routine's call alone; one of
+two tries the one-character string first (`ssa.OpSubstringChar`). Counted in
+instructions a call on a Threadripper PRO 9985WX, the routine took `slice(-1)`
+from 674 to 171 and a view (`slice(3)`, `slice(0, -1)`, `substring(0, 20)`,
+`substr(2, 10)`) from 950 to 1,100 to 680 to 720, of which the view's
+allocation, the pool's refill and the collector's share of them are most; Web
+Tooling's chai ran 26% fewer instructions an iteration and jshint 7.8%. Calls
+in an inlined function's code are not the routine's (the builder makes
+`OpSubstringChar` and the routine's call at the compile's root alone).
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.
@@ -6104,10 +6115,9 @@ makes what its site's feedback has it make itself
 object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`;
 below, "A spread's copy"), of a source with a record of its index keys of
 one word too, its names
-by the layouts and a copy of its record: the word, and its values in
-values of the pool's room taken from the entry's pool, which Go fills
-(mir's `copyRecord`, the VM's `jitFillRecords`), the room in the object's
-`recRoom` byte (`abi.Encoding`'s `ObjectRecRoom`), as V8's CloneObjectIC
+by the layouts and a copy of its record: the word, and its values, in a
+record taken from the entry's pool, which Go fills
+(mir's `copyProps`, the VM's `jitFillRecords`), as V8's CloneObjectIC
 copies the elements' backing store -- an object pattern's rest by its
 source's layout (`ObjectRest`; below, "A rest's copy"), an array's spread by a dense array's elements (`ArrayIter`), an element
 appended (`Append`), a literal's field along its shape's transition
@@ -6142,13 +6152,10 @@ call's keep cell, or, where native code cannot go on, to the
 instruction's register at the exit, the conversion not run again.
 
 **A spread's copy.** The layouts say which of the source's slots hold the
-values to copy (mir's `copyProps`). Where those are its first slots in
-order, which is what an object with no hidden or deleted property has,
-their count is in the entry (`abi.CopyBlock`), and while the collector is
-idle a loop copies them in succession, a whole value at a time, both
-addresses in registers. Any other source, and any while the collector
-marks, is gathered slot by slot, each pointer stored through the barrier
-while marking. `TestJITSpreadConsecutiveSlots`.
+values to copy (mir's `copyProps`). Each is read from its position and
+appended to the target's table, with the engine heap's barrier on the
+target; the target's length and its new layout are written last.
+`TestJITSpreadConsecutiveSlots`.
 
 **A rest's copy.** What the rest of an object pattern, `{a, ...r} = o`,
 holds is fixed by `o`'s layout and the keys left out, so the VM keeps, on
@@ -6157,8 +6164,10 @@ the side of the source's layout, up to four such rests
 the rest reached, which slots it copied, and a pool of objects of that
 layout. Native code (mir's `restMake`) finds the one of the operands'
 strings, by address, and of the realm's Object.prototype, takes the pool's
-next object and copies the values to it, a block or slot by slot as a
-spread's copy does. It leaves a source with side fields, a layout with no
+next object and copies the values to it: the source's first slots in
+succession where the entry says it is those (`abi.RestBlock`), or each from
+its position; an object a collection made old while it was in the pool is
+then remembered once for them all. It leaves a source with side fields, a layout with no
 such rest, more than `abi.RestMaxKeys` keys and an empty pool to Go, which
 makes the rest and fills the pool, so that one call of Go serves up to
 `abi.PoolCapacity` rests. V8-like: V8 keeps a spread by its source's map so
@@ -6196,7 +6205,7 @@ keeps values in the frame's registers as it found them -- but a captured
 register of the run's own frame, where its cell holds it. It is put back
 before anything decides whether the code goes on, goes to the handler of
 what the instruction threw, or leaves: an exit's records, too, read a
-value's pointer word in the register the code was entered with it in, for
+value in the register the code was entered with it in, for
 a copy in another register, and the register given the exception is put
 back with the rest (`checkWholeSlots` compares every register of the
 frame in the `quickjs_verify` build). In code whose
@@ -6388,36 +6397,28 @@ description names where each value's words are after the call, as V8's
 deoptimization data names a frame's slots by where the code keeps them: a
 spill slot or a save, a constant, the slot of the frame a value was
 loaded from at entry where no instruction writes it (`ExitSlotWord`), and
-a keep cell of the frame other than the call's own (`ExitKeepWord` for
-its number word, `ExitKeepAddr` as its pointer word's source, and for a
-call of Go `GoRefKeep`); a shadow, the source of a value's pointer word,
-is named so too where it is such a place or a phi of such places
-(`CallRecord`'s `Shadow`). A BigInt kept unboxed is both words of its
-value: the description names its spill or save slot (`ExitI64Spill`,
-`ExitU64Spill`), and Go makes the words. Of a state of more than `abi.MaxRecords` slots
+a keep cell of the frame other than the call's own (`ExitKeepWord`). Of a
+BigInt kept unboxed the description names the spill or save slots of its
+64 bits (`ExitI64Spill`, `ExitU64Spill`), and Go makes the value. Of a state of more than `abi.MaxRecords` slots
 the calls share the records of values every call finds in the same place,
 by the nodes of the states' slots, as the exits' descriptions share theirs
 (`ExitFrame`'s `CallTree`, mir's `callShare`): what the descriptions take
 grows with the values and the calls, not with one times the other. The call
 stores a record of its own only of
 what is nowhere else, in a slot of its frame (`CallRecord`'s `At`,
-`abi.CallRecordAt`). The records are decided once, after the saves and
+`abi.CallRecordWordAt`). The records are decided once, after the saves and
 the keep cells (mir's `decideRecords`, by `stateRecords`, the function
 the call's description is made by), and the emission takes them as
 decided. The words a call writes itself are in slots of the records'
-own, past the keep cells and before the header: the ref records' first,
-as many as any call writes, then the number-only records', so that no
-slot a spill, a save or a number-only record writes the number word of
-holds a pointer word a record left (the allocation's check,
+own, past the keep cells and before the header: those that may be
+references first, as many as any call writes, then the numbers', so that a
+collection visits the first alone (the allocation's check,
 `checkRecordSlots`). A record's slot is its call's alone while the call
-runs, and each call's records begin again at the first; a number-only
-record clears its slot's pointer word as it is stored, and a ref record
-stores its number word too, where the description finds that word
-elsewhere as well. Sized inside the saves' loop and taking their free
+runs, and each call's records begin again at the first. Sized inside the
+saves' loop and taking their free
 slots, the records had been decided twice, once for their slots and once
-for the description, two walks of every call's state. A ref record's slot keeps its
-object until a later call's record or the frame's end replaces it, as
-the context's `RecordRef` words had until the run's end. Records are
+for the description, two walks of every call's state. A collection makes a
+reference in a slot the call under way does not use `undefined`. Records are
 rare: a value a call's state needs is live across it, so saved, or found
 where the code keeps it; a call writes one where the state needs a word
 no register keeps past it, as a super() call's. A keep
@@ -6448,8 +6449,12 @@ code, whose object the checks keep in the context's `CallCallee`), and Go
 gives a frame it makes of the callee's level that one, written to the
 register too (`jitRegLevelCallee`, `jit.CalledFunction`), where its closure
 is the level's -- past a call in tail position that gave the frame to
-another, whose call wrote it, the register's. The word for a closure checked
-by its code is an address, no pointer: past such a call nothing need keep
+another, whose call wrote it, the register's. In a function that does not
+read it the register is live nowhere, or its code would keep the word the
+window had there and its exits write it over the one Go gave the frame: the
+VM's tests check it of every program they lower (`compile.LiveCheck`). The
+word for a closure checked
+by its code is the object's Ref, no value: past such a call nothing need keep
 the object, so it is compared with the address of the object the level's
 closure was allocated with before anything is read through it
 (`jitCalledObject`). The call checks
@@ -6539,9 +6544,7 @@ past them there and reads the area instead (`jitArgArea`). The reads are
 answered by native code itself, `arguments[k]` of
 an index below their count and `arguments.length` while the object is not
 made, as V8's code reads an arguments object it never made from its frame
-(`mir`'s `argRead`, the value to the read's keep cell, its pointer word
-through `storeRef` while the collector marks, the context's words being
-none the collector sees); by Go otherwise (`GoArgument`: a key that is no
+(`mir`'s `argRead`, the value to the read's keep cell); by Go otherwise (`GoArgument`: a key that is no
 index of them, the object made -- an unmapped one's dense element and its
 own data length Go reads, as the interpreter's read would with nothing run
 (`jitArgumentMade`), anything else leaving -- the frame Go entered the
@@ -6562,8 +6565,8 @@ arguments objects' properties -- the arguments written into it and their
 count its length. The pool starts with the smallest room of its kind,
 four for arrays and two for arguments objects. When a call needs more
 room, Go refills the pool with larger objects and native code retries
-the take, as for `new Array(n)`. The elements' pointer words go through
-`storeRef` while the collector marks.
+the take, as for `new Array(n)`. The elements are stored plainly, and the
+heap's barrier made once for them all (mir's `heapElemRangeBarrier`).
 An arguments object read as a value -- a callee's returned, one kept in
 a local -- has its reads learned as V8's keyed loads and loads of length
 learn their receivers (`jitArgsRead`, `ssa.ArgumentsFeedback`): an element
@@ -6751,7 +6754,7 @@ instance -- a derived parent's to bind, its this unbound -- new.target and
 that function (`mir`'s `windowSuper`), on both backends. The this it binds
 -- the result, or the instance where the parent returns no object -- is
 `super_call`'s register's, register 1's and the this slot's, stored in the
-context's `This` with the barrier while the collector marks. Any other
+level's header. Any other
 super() is a call of Go on the frame (`jitRegSuperMade`), which binds the
 frame's this and the context's: one of a class that may make an arrow before
 a super() (`jitRegArrowBeforeSuper`), whose binding the arrow shares, one of
@@ -6765,7 +6768,7 @@ this (`jitRegUnmade`): the interpreter goes on with it at the handler.
 
 **Polls.** A native call is no interpreter's, which spends the interrupt
 budget: the callee's code spends the back-edge budget at its start
-instead (`ssa.OpPoll`, see [Polls](#polls)), and calls Go when it runs
+instead (`ssa.OpPoll`), and calls Go when it runs
 out, so that a native recursion meets the deadline and the memory limit.
 
 **Levels.** No frame of the VM's is made for a native call. Where Go runs
@@ -6874,8 +6877,8 @@ What Go does at a native callee's level:
   from an exit (`jitRegLeft`) -- a stretch of its code running in its own
   context, the view Go read it from (`jitRegTopFree`); then its caller's
   code goes on in the run's context where the call returns to
-  (`SSACode.Resume`, the answer in the level's context's `RetValue`,
-  written with Go's barrier; the call's lazy prefix where the caller's code
+  (`SSACode.Resume`, the answer in the level's context's `RetValue`; the
+  call's lazy prefix where the caller's code
   was let go meanwhile), and the levels below the caller never left native
   code: an exit's work is its own level's whatever the depth. Where the
   level may not be finished alone -- a generator's resumption among the
@@ -7014,7 +7017,7 @@ its native callers' calls is compiled again while it learns, up to
 link cleared) until Go has made `jitNativeRetry` calls of it, doubled each
 time (`jitRegUnwound`, `jitRegRetryNative`): its native callers make a call
 of Go there rather than have Go finish their levels at each call. A poll
-that unwinds the call is not the callee leaving (see [Polls](#polls)): Go
+that unwinds the call is not the callee leaving: Go
 goes on with the callee in its code as the call it was, and counts it as
 leaving at the first exit after the poll that is no poll nor its return
 (`jitState`'s `regPaused`); so too after an exit at a call of a function
@@ -7494,9 +7497,8 @@ for another store (`ssa`'s keep.go), which would keep it on every path,
 the shallow ones too -- a red-black tree's lookup, its comparison's call
 in tail position inlined, had kept six values each time round its loop:
 the keep analysis copies such values on the call's path alone, into keep
-cells of their own before the call, with Go's write barrier while the
-collector marks as every keep, and checks them past it (`ssa.OpJoinCheck`,
-`mir`'s `joinCheck`): where each value's origin still holds the pointer
+cells of their own before the call, and checks them past it (`ssa.OpJoinCheck`,
+`mir`'s `joinCheck`): where each value's origin still holds the
 word copied, the path goes on at the join, the values read there as
 anywhere; where the callee wrote one, the path leaves by the lazy exit's
 routine with the callee's answer (`abi.ExitJoinLeft`, docs/calls.md's
@@ -7729,8 +7731,9 @@ goes through the code's one routine that keeps them (mir's `keepHeader`,
 `keepRoutine`: back through the context's `ExitBack`), `jit.ApplyExit` and
 `jit.ExpandCall` through Go's one copier (`jit.KeepHeader`), both at the
 one layout `abi.KeptDisp` gives in the level's `InWords`
-(`abi.HeaderKept`), pointer words with Go's write barrier while the
-collector marks. The copy names its level by its window and its code,
+(`abi.HeaderKept`), those that are pointers into Go's memory with Go's
+write barrier while Go's collector marks, the copy being Go's memory. The
+copy names its level by its window and its code,
 the code's id marked as kept (`abi.CodeKept`) in the copy and in the
 context's `Code`, and Go reads the level's header there while the two
 match (the VM's `jitExpanded`). Go has the level's code go on -- an entry,
@@ -7738,7 +7741,10 @@ where a native call returns to after Go finished its callee, where a
 call of Go goes on -- with the copy written back into the frame and gone
 (`jitHeaderBack`); or it ends the level -- finished, unwound and run to
 its end, or its exit handled and the frame whole for the interpreter
-(`jitRegLeft`) -- and the copy goes with it (`jitHeaderGone`). The mark
+(`jitRegLeft`) -- and the copy goes with it (`jitHeaderGone`): before Go
+runs the exit's instruction, whose calls may run other code in the
+context, and a collection there would read the copy's cells by that code's
+number of them. The mark
 is the second line: the next native entry in the context stores its
 code's id unmarked, so that a copy that outlived its level would answer
 for no level, not even for the next call made at the same window to code
@@ -7752,7 +7758,7 @@ writes the interpreter's frame from it -- every value read first --
 it clears the slots from past the parameters (past the stack, for a frame
 of arguments laid by `argsEntry`, which it leaves as they are) up to the
 expanded frame's operands or the snapshot, whichever is further
-(`clearCompact`): a number word undefined and a nil pointer word in each,
+(`clearCompact`): each `undefined`,
 then the live values written over them. A slot the description does not
 name is dead: a captured register, which no description names, has its
 cell closed while the frame is compact, and Go opens a cell on a register
@@ -7761,9 +7767,9 @@ only in a frame with every register (`jitRegReopenCells`,
 where a cell is open on a slot about to be cleared (`jit.CompactCheck`), and
 where Go takes a frame the exit takes for compact (`jit.Compact`) for one
 with every register (`jitLevelCompact`). Go's frame is a stack of values the
-collector and the memory meter walk, though, and a word the code left there -- a header's pointer
-beside a stale tag -- had read as an object template, which checkptr
-caught (`TestCompactExitClearsDeadSlots`). Nothing goes on from what was
+collector and the memory meter walk, though, and what the code left there --
+a dead value, a header's or a record's word -- is none of them
+(`TestCompactExitClearsDeadSlots`). Nothing goes on from what was
 cleared: native code entered again reads the frame Go wrote.
 
 **Exits** (`abi`'s exit kinds, in `Context.ExitKind`):
@@ -7773,7 +7779,7 @@ cleared: native code entered again reads the frame Go wrote.
 | `ExitDeopt` | A guard failed, before its instruction committed anything. | The interpreter runs the rest of the invocation from the exit's register pc; the failure is noted, the code invalidated, and the function compiled again once the interpreter has spent a fresh budget. |
 | `ExitHost` | The instruction is Go's. | Go runs the whole register instruction at the exit's pc by the interpreter's own handlers (`regWhole`: its handler from `regTable`, its slow function from `regSlowTable`, as `runReg` and the native handlers' exit stub run them), an exception to the frame's handlers by `regCatch`; native code goes on at the entry of the register pc the instruction went on to, and where the code has none, the interpreter goes on to the frame's next back edge, where native code goes on (`jitRegLeaveTo`). |
 | `ExitPoll` | `BackEdges` ran out at a loop's header. | The interpreter's back-edge check; the code compiled again if what it learned is due; native code goes on at the loop's header. |
-| `ExitReturn` | The code returned. | `Ret` holds the result's number word, or `RetFrom` where the result is. |
+| `ExitReturn` | The code returned. | `Ret` holds the result. |
 | `ExitTable` | The exit left its frame to Go to write. | Go writes it from the exit's description (`abi.ExitDescriptor`, `jit.ApplyExit`) and the registers it saved, then reads the exit's own kind. |
 | `ExitLazy` | A native callee returned into code invalidated while the call was under way (a dependency broke), or a deep call in tail position returned (`LazyReturn`), at the code's lazy exit. | Go finds the call's state by the address the return went to (`ExitSite`, `SSACode.CallAt`), writes the level's frame from it (`jit.ExpandCall`) and finishes the call in the interpreter with the callee's answer (`jitLazyLeft`). The run's context has the kind no longer than that: the levels below, which go on, call Go without writing one. |
 | `ExitJoinLeft` | A deep call's path that joins the code found, past the call, a cell the callee wrote that a value the code holds was read from (`ssa.OpJoinCheck`), and left by the lazy exit's routine. | As at `ExitLazy`; the code stays valid. |
@@ -7808,11 +7814,9 @@ writes is a record, applied in two passes (`recordsTail`, Go's
 `jitRegApplyRecords`) -- but, in an exit that goes on natively (a yield
 a loop resumes, a catch continuation), a slot whose value is a primitive
 that what says so and what makes its word read no slot the exit writes but
-its own (`mir`'s `exitDeferred`): stored once the records are applied, said
-a primitive again by the same test, its pointer word cleared through the
-barrier while the collector marks where the slot held a reference
-(`exitScalars`). Four instructions a slot, where a record and its passes
-took some thirty: a generator's loop had run 35% slower so. Then Go makes the objects escape
+its own (`mir`'s `exitDeferred`): stored once the records are applied, one
+word each (`exitScalars`). Four instructions a slot, where a record and its
+passes took some thirty: a generator's loop had run 35% slower so. Then Go makes the objects escape
 analysis left unmade into the registers that name them
 (`jitRegMaterialize`) -- at every kind of exit, a loop's poll's included,
 whose loop carrying them has no entry at its header to go on at -- and goes
@@ -7907,23 +7911,21 @@ its deoptimizations (`learnedExempt`).
 
 **How many slots.** Nothing bounds a function's slots -- its registers, its
 captured bindings and its scratch slots -- but what names a slot by its
-number: a record's or a run-time source's word below the code's slots is a
-slot, and one past them an address, and an unmade object's home is 16 bits
-of a word (`abi.MaxSlot`, 65,536). The context has room for `abi.MaxRecords`
-records (320), which every state of a function of up to that many slots
-fits: inlined callees' frames, native loops' slots and the homes of objects
-escape analysis leaves unmade all stay below it. A function of more takes
-none of those. Its exits are described (`abi.ExitDescriptor`), and Go writes
-the frame of the description with no record; one with none -- a value is
-where a description cannot say -- writes its records itself, and the code is
-refused if they are more than there is room for (mir's `recordRoom`). A
-native call's records Go makes of its description past the context's room in
-memory of their own (`abi.LongRecords`). Its spill slots are as many as its allocation takes
+number: an unmade object's home is 16 bits of a word (`abi.MaxSlot`,
+65,536). The context has room for `abi.MaxRecords` records (384), which
+every state of a function of up to that many slots fits: inlined callees'
+frames, native loops' slots and the homes of objects escape analysis leaves
+unmade all stay below it. A function of more takes none of those. Its exits
+are described (`abi.ExitDescriptor`), and Go writes the frame of the
+description with no record; one with none -- a value is where a description
+cannot say -- writes its records itself, and the code is refused if they are
+more than there is room for (mir's `recordRoom`). A native call's records Go
+makes of its description past the context's room in memory of their own
+(`abi.LongRecords`). Its spill slots are as many as its allocation takes
 (see Spill slots). Code of 300, 1,000 and 5,000 locals runs natively
-(`TestJITManySlots`), as does register code of 1,000 and 5,000 values
-live at once, in some 1,400 and 6,700 spill slots, and one of 10,000
-compiles for both backends (`TestJITSpillMore`,
-`TestJITSpillMoreCompiles`).
+(`TestJITManySlots`), as does register code of 1,000 and 5,000 values live
+at once, in some 1,400 and 6,700 spill slots, and one of 10,000 compiles for
+both backends (`TestJITSpillMore`, `TestJITSpillMoreCompiles`).
 
 **Dependencies.** Code may leave a check out and depend on what the check
 would find staying so, as V8's optimized code depends on stable maps and
@@ -8002,8 +8004,8 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   (`TestJITPlainWriteBreaksAsker`). A level running native code cannot be
   the one that broke it: the break is in Go, under a call. Nothing native
   tests anything, and no return pays for it: the continuation is read at
-  every return already, and rewriting it, a code address in a number
-  word, needs no barrier. A test may have the code test: compiled with
+  every return already, and rewriting it, a code address on the value
+  stack, needs no barrier. A test may have the code test: compiled with
   mir's `Options.CheckBroken` it asks, after each call it made, whether
   what it depends on has broken meanwhile, and counts it if so
   (`Code.Broken`), which it never may. `QJS_TEST_BROKENCHECKS=1` compiles
@@ -8715,8 +8717,9 @@ otherwise it warms up as any function does, so that long functions run
 once a frame, as Mandreel's are, do not take the budget.
 
 **What code holds.** An address in code -- a constant of its instructions, a
-word of its descriptions of exits and calls -- is no reference to the
-collector. Every object code compares a value with by address, or reads or
+word of its descriptions of exits and calls -- is no reference to either
+collector, Go's or the engine heap's; an object's Ref in it is none either.
+Every object code compares a value with by address, or reads or
 writes through one, is held for it, strongly, for as long as the code may be
 entered, returned to or left through an exit: were it collected, its address
 could be a new object's, which the comparison would take for it. Code made
@@ -8780,12 +8783,14 @@ whether or not anything else reached the function. A library function's
 code held a finished run's closure as its call's target, and through it
 the run's heap; zlib's code its 128 MB heap. V8 holds such objects weakly
 in its code and feedback and deoptimizes code whose objects die, at the
-collection that finds them dead. Go has no such point: a cleanup or a
-finalizer runs after the collector found the object dead, on another
-goroutine, by which time a sweep may have given the object's memory to a
-new object that code comparing the old address would take for it. So code
-holds its objects strongly while it may run and weakly only while it
-cannot. As the runtime returns to its host with no frame running, the
+collection that finds them dead. Here the code of a function that lives
+holds its objects strongly while it may run (`traceJITFeedbackStrong`) and
+weakly only while it cannot: for what Go's collector frees -- closures,
+layouts, functions' bytecode -- there is no such point, a cleanup or a
+finalizer running after the collector found the object dead, on another
+goroutine, by which time a sweep may have given its memory to a
+new one that code comparing the old address would take for it.
+As the runtime returns to its host with no frame running, the
 cache parks as many entries as the program's running since the last
 parking ended pays for at 200 times what each entry of that parking --
 its walk, the unparkings since and the compiles again of the code it
@@ -8809,14 +8814,14 @@ parks only code no
 run, native call or compile uses, valid or invalidated: out of the cache
 (`regParked`), its link cleared, so that native callers call Go, its entry
 marked not cached, so that its templates' calls take the path code let go
-of takes; and every pointer to a closure, an object, a shape or a
+of takes; and every pointer to a closure, a shape or a
 function's bytecode its entry, its keep and its function's learned state
-hold becomes a weak pointer, its slot cleared (`jitParked`), the walk going
-into the structures the entry owns alone (`jitParkInto`) and no other --
-but for the package's own static objects, the caches' sentinels and
-`absentHolder` (`jitParkStatic`), which are the binary's data rather than
-the heap's, which a weak pointer cannot be made to, and never die: their
-slots keep them. What a function learned is its own to clear: a record it
+hold becomes a weak pointer of Go's, its slot cleared (`jitParked`), the walk
+going into the structures the entry owns alone (`jitParkInto`) and no other.
+The engine heap's objects they name by Ref stay named there, unmarked: a
+major collection that finds one of them dead notes the parked code as dead
+(`sweepJITParkedMajor`, `jitParked`'s `heapDead`).
+What a function learned is its own to clear: a record it
 takes from a site's cache, which goes on being read, is copied whole, its
 lists arrays in it (`jitDeepRead`, `jitDeepAdd`), and the package's tests
 look after a parking that no slot it cleared lies in memory a cache,
@@ -8858,7 +8863,8 @@ which leaves for Go (`jitRegLetGoOf`), a compile asked for it
 `jitCalleeFeedback`) -- unparks it: every weak pointer's `Value`, nil from
 before its object's memory can be reused, is read once, the pools' with
 the entry's, into a list that holds what they point to until the last slot
-is written (`jitParked`'s `take` and `put`); all alive, the slots
+is written (`jitParked`'s `take` and `put`); all alive, and no object of the
+engine heap's found dead, the slots
 are written back, the learned state too with what the copy learned
 meanwhile (`regRemembered`), and the code goes back into the cache with
 its link, no compile made; one dead, the code is let go of as the flush
@@ -9104,12 +9110,11 @@ it may then fall elsewhere than the calls' would, the stamp's own
 branches queued for none, which moves no branch out of reach). The
 stamps are the process's, made under a lock and read with an atomic flag,
 for the one layout a process's compiles use. The shorter sequences -- a
-stub's miss, link and immediate, a routine's two jumps, a store of a
-number's two words, an entry's word, address and jump, a loader's step,
-on amd64 a number's arithmetic and on arm64 a closure code's element's
-address -- are written by fused encoders (`EmitStubMiss`, `EmitStubLink`,
-`EmitStubImm`, `EmitStubStoreAt`, `EmitRoutine2`, `EmitStoreNumPtr`,
-`EmitEntry`, `EmitLoader`, `EmitArith`, `EmitCCElem`), each the bytes of
+stub's miss and link, a routine's two jumps, an entry's word, address and
+jump, a loader's step, on amd64 a number's arithmetic and on arm64 a
+closure code's element's address -- are written by fused encoders
+(`EmitStubMiss`, `EmitStubLink`, `EmitRoutine2`, `EmitEntry`,
+`EmitLoader`, `EmitArith`, `EmitCCElem`), each the bytes of
 the plain encoders it stands for with one check of the buffer's room. A
 jump to a label bound behind it is written at once, in amd64's sized
 code and in arm64's within its reach, with no fixup, since no code
@@ -9134,8 +9139,10 @@ constants alive with it (`TestJITSSAConstantCellsAreTheCodes`).
 ## The write barrier and the marking rule
 
 **The rule: native code does the same work whether the collector marks or
-not.** A path compiled natively stays native while the collector marks: it
-stores its pointer words through `storeRef` (below), takes objects from its
+not.** The collector is Go's, which marks while the script runs; the engine
+heap's own collections run only in calls of Go, never beside native code. A
+path compiled natively stays native while the collector marks: it
+stores its pointers into Go's memory through `storeRef` (below), takes objects from its
 pools as the paragraphs below say, and goes on. It never tests the
 write-barrier flag to leave native code, call Go instead or make an object
 by Go's hand, nor to leave to Go what it writes as it leaves, an exit's
@@ -9143,8 +9150,8 @@ records (`recordsTail`, below). The rule holds for every new native path,
 and a path that cannot yet keep it is not compiled natively.
 
 It has one exception, which no path makes and the embedder chooses: a
-runtime that waits while the collector marks (`WithGCYield`, on by default
-where the process has one P; `writebarrier.go`). Its point is to give the
+runtime that waits while the collector marks (`WithGCYield`, deprecated, on by
+default where the process has one P; `writebarrier.go`). Its point is to give the
 collector the P for the marking, so its native code's calls of Go take
 Go's way while the collector marks -- the routines' rare work
 (`jitStubEnter`, `jitStubCall`), `jitGoFast`'s calls and leaves, the
@@ -9165,32 +9172,46 @@ checks it while the collector marks (`jitMarkingForTest`) as well as
 plainly. Holding the collector off in a test only hides a breach of the
 rule.
 
-**The barrier.** Native code tests the runtime's write-barrier flag before
-it writes a pointer, as compiled Go does. While the collector marks, it
-calls Go's barrier, as V8's code calls its own: a store of a pointer word --
-a property's value, a property added along a transition and its shape, an
-element, a keep -- jumps to `storeRef` (`entry_*.s`), which, as `callGo`, is
+**The engine heap's barriers.** A store of a value into an object may make
+an old object name a young one, which a minor collection must find. Native
+code stores the word, and then, where the value may be a reference and is
+one, asks what Go's own stores ask (`internal/heap/barrier.go`):
+
+- of a property, a cell or any other object of one owner, the owner's
+  `FlagLogged`: set -- the object is young, or remembered already -- there
+  is nothing to do; clear, the owner is remembered (mir's `heapObjBarrier`);
+- of an array's elements, or of properties in a store of their own, of more
+  than 512 slots, whether the store is young; an old one's card is marked
+  (`heapElemBarrier`, `heapPropBarrier`); a smaller one is remembered whole;
+- of many slots written at once -- an array literal's, a rest's, a copy's --
+  the same, once for them all (`heapElemRangeBarrier`).
+
+The slow paths are two routines each code shares, which save the registers
+the code allocates and call the VM's Go through the context
+(`rememberObjRoutine`, `elemBarrierRoutine`; `Context.RememberObj`,
+`ElemBarrier`); they collect nothing. No collection runs between a store and
+its barrier, since none runs beside native code. A number, a boolean or
+undefined has no barrier, nor has anything written to the value stack -- a
+register, a keep cell, a call's window, its records -- which is a root every
+collection visits. An object taken from a pool may have been made old by a
+collection while it waited there, so what native code writes into it has the
+barrier too, unless it is a primitive.
+
+**Go's barrier.** What native code stores of Go's pointers into Go's memory
+is little: the keys, the layout and the record a for...in's cursor walks
+(mir's `forInStart`), the header words an exit keeps in the context's
+`InWords` (`keepRoutine`), a block of cells given back to its pool and the
+context's `LevelCellsKeep` (`cellsBack`, `storeByFlag`), and a template the
+baseline tier's budget notes as due. Such a store tests the runtime's
+write-barrier flag first, as compiled Go does. While the collector marks, it
+jumps to `storeRef` (`entry_*.s`), which, as `callGo`, is
 to the Go runtime a function the code's Go caller called, and calls
 `storeRefGo`, a nosplit Go function that stores the word, so that the
 compiler's barrier shades the pointer it overwrites and the one it writes. A
 routine each code shares saves the registers the code allocates and restores
 them after; `storeRef` keeps only the context's register (amd64: the word's
 address in AX, the pointer in CX, where to go on in R11, the context in DI;
-arm64: R15, R17, R16 and R0, with the link register). A nil over a nil,
-a primitive's over a primitive's, has nothing to write or to shade, and
-the routine goes straight back from it, nothing saved. An object's
-pointer stored back where it already is goes through the barrier all the
-same: native code writes some pointer words with no barrier by design --
-a native call's operands into its callee's frame, a loop's step into a
-keep cell (below) -- so a slot's holding a pointer says nothing of
-whether the collector has seen it, and what native code holds where the
-collector does not look, an exit's records among them, is shaded by the
-barrier's store of it (below, "Shading first"), even into a slot that
-holds it already. Skipping those stores left objects of AWFY's Havlak
-reachable only from the VM's stack, already scanned, which the collector
-freed. Shading is skipped only
-for what is known to be shaded in this cycle, and Go tells native code
-nothing of that: a stale answer frees a live object. The flag cannot change
+arm64: R15, R17, R16 and R0, with the link register). The flag cannot change
 between the test and the write: Go sets it only with the world stopped,
 which native code, never a preemption point, is not. Native code does not
 emulate the barrier's buffer: its contents would have to reach the collector
@@ -9198,32 +9219,18 @@ before any safepoint Go could stop the goroutine at.
 
 **Native calls.** A native call is made natively whether the collector marks
 or not, with no barrier in its setup: what it writes -- the caller's
-records, the callee's context and its frame past the VM's stack's top, the
-callee's locals made undefined, the call's frame record below the callee's
-window -- each outlives none of what it is written from (the caller's
-frame, keeps and records, which last until the call returns; the record's
-closure and window, held by the caller's context and the stack), and
-overwrites only what nothing reads again, an earlier call's. The one
-exception is the arguments a callee that keeps them finds in its frame's
-argument area (mir's argsEntry), copied there from the context's Args,
-which the collector does not see, or left where the caller's window had
-them (`abi.ArgcInPlace`), which it does: while the collector marks, its entry
-stores each of their pointer words there again through `storeRef`
-(argsShade), as every other pointer native code stores, rather than rest
-on every holder of each argument keeping it until the mark ends, which no
-reading of all of mir could show (TestJITArgumentAreaShades counts the
-stores).
+records, the callee's frame past the VM's stack's top, the arguments a
+callee that keeps them finds in its frame's argument area (mir's argsEntry),
+the callee's locals made undefined, the call's frame record below the
+callee's window -- is the value stack's, and its words in the context are
+values, addresses and numbers (TestJITArgumentAreaShades counts no store of
+Go's barrier).
 
-**Context words.** A context's words the collector does not scan -- Args
-and GoArgs, whose `abi.GoArg` holds its pointer as a `uintptr`, the saved
-registers (Regs, XRegs), the records' words -- are written from Go only
-through pointer-free types (`abi.GoArg`, `uint64`), never through `Value`.
-A store of a `Value` there runs the write barrier over the old words as
-pointers, and those words may be an earlier call's, naming objects the
-collector freed since: a view's arguments copied into its context's Args
-as values shaded freed objects, which the sweep reported as pointers to
-free objects within seconds of a collection-heavy run of a recursion
-through a rest parameter (TestJITViewArgumentsUnderCollection). Go reads
+**Context words.** A context holds in its Args and GoArgs, its saved
+registers (Regs, XRegs) and its records words that may be an earlier call's,
+naming objects a collection has freed since. A collection visits those in
+use alone: the arguments by their count, the operands of the call of Go
+under way (`jitGoArgsHeld`), the registers its safepoint map names. Go reads
 those words as values only through `jitGoArgsView` and `jitArgsView`, and
 no callee given such a view writes through it;
 TestNoValueStoresIntoContextWords fails on any other conversion of them
@@ -9235,8 +9242,8 @@ record (docs/calls.md, "The frame record") below its window, as V8's
 prologue writes its frame's linkage, in the shape the handlers' records
 have: the continuation (where the call returns to in the caller's code,
 in the call entry's callRet) at window - 32, the call's word at - 16 and
-the caller's window (its locals' register at the entry) at - 8, the
-second slot's pointer word (mir's frameRecord). The call's word is the
+the caller's window (its locals' register at the entry) at - 8
+(mir's frameRecord). The call's word is the
 handlers' address of the call in its register code; an optimized caller
 gives its operands' first (each call site's callWord, RBX on amd64, X19
 on arm64), its call being the state its continuation names. So the
@@ -9303,31 +9310,25 @@ has made its view: it is the root of a stretch of its own (its
 context's `Native`), never the callee of the level before it
 (nativeCalleeIn). Taken for one, it left the run's levels with no top,
 and every scan missed them.
-The window is a pointer word the
-collector reads: stored where the word there differs, with Go's write
-barrier (refStore) while the collector marks, as the handlers' ptrTo
-stores it -- a recursion's calls from one depth find it there and store
-nothing; it points into the VM's stack, which the runtime holds. The
-entry writes the record last, once the frame's registers are in the
-context, which the barrier's routine reads again. The call site writes
+The entry writes the record last, once the frame's registers are in the
+context. The call site writes
 none of it: written by each caller, the stores had been at every call
 site, the window kept in an SSE register for them, and asm_fib's calls
 7.5% slower on a Zen 2. The bridge, which
 enters a level from the handlers with their record written, gives the
 call entry the words that record holds -- the handlers' continuation,
 call and caller's window -- which the writes leave as they are. The handlers' records also hold the caller's closure (- 24); an
-optimized level's closure is its context's, and Go reads a record's
+optimized level's closure is its header's, and Go reads a record's
 closure and call words only of the handlers' records (a check in the
 package's tests, nativeRecordCheck). Every slot a native frame writes
-reads as a valid Value to what walks the stack -- the memory meter, the
-collector's scan, stack traces: the first slot's words are a number's
-over the pointer word it had, a valid pointer or nil, and the second a
-number with a pointer into the stack (TestJITRecordSlotsReadAsValues).
+reads as a valid Value to what walks the stack -- the memory meter, a
+collection, stack traces: a code address or a window's reads as a number
+(TestJITRecordSlotsReadAsValues).
 The callee returns through the record as every tier returns, the
 handlers' retPop too (returnTail): the window that ended in R8, the
 continuation from it - 32, the caller's window into the code's window
-register, RSI, the value in retNum and retRef (RAX and RCX; on arm64 X4,
-X1, the value in X15 and X17), the context its own, the caller's too,
+register, RSI, the value in retNum (RAX; on arm64 X4,
+X1, the value in X15), the context its own, the caller's too,
 copied into R9 (X5) for the handlers' continuations (a level Go entered
 returns to Go) -- two loads of the record, as before it had the
 handlers' shape.
@@ -9339,7 +9340,7 @@ scratch, takes the window into R12 and reads the record's call into RBX
 A generator's level that a loop's step or a call of next resumed runs on
 the generator's own values, with no record below them: its record lies
 below the room genFrame makes past the step's frame (W, the level's
-base), in the step's frame's last two slots, written as a call entry
+base), in the step's frame's last four slots, written as a call entry
 writes one, and its return reads it from there, R8 (X4) that room's
 start, its operands' first less a constant of the code. The VM finds a
 level's continuation, to rewrite it or to go on there, by jitCallBack,
@@ -9348,7 +9349,7 @@ the handlers entered returns to their continuation as any return does,
 R9 (X5) its context, which mir's return leaves there (the handlers'
 return leaves 0): the continuation's one test of it, and the level's end
 (nativegen's levelEnd) where it is set (docs/calls.md). The record
-lies in the caller's frame's last two slots (abi.RecordRoom), which every
+lies in the caller's frame's last four slots (abi.RecordRoom), which every
 code's frame has past its values and its header (mir's recordBase), as the
 interpreter's record lies in its caller's register file below the window.
 That no value lies there is held by a check too: jit.ExpandCall and
@@ -9356,12 +9357,10 @@ CallSlots panic where a call's state reads a slot its record lies in
 (abi.CallState's RecordSlot). The levels Go
 unwinds into the native loop's frames (jitUnwindBegin) write their records
 in the same slots.
-The one store that outlives its source is the result's, into the caller's
-keep cell (and a `super()`'s into its `This`), from the callee's frame,
-which the next call overwrites: while the collector marks, its pointer word
-goes through `storeRef`, after a return or after Go finished a callee that
-left native code (`RetValue`). So Go resumes native callers, and they call
-on natively, whether the collector marks or not.
+The result goes from the return's register, or from `RetValue` after Go
+finished a callee that left native code, into the caller's keep cell (and a
+`super()`'s into its `This`), plainly. So Go resumes native callers, and they
+call on natively, whether the collector marks or not.
 
 **What a level reads as its own.** Every level of a run's native calls
 runs in the run's context, which each native call writes its callee's
@@ -9373,15 +9372,15 @@ context's otherwise; amd64.go, arm64 alike):
 
 | Word | Read by | Where it comes from |
 |---|---|---|
-| this | slotAddr, runCold, sourceAddr (LevelThis, LevelThisNum); lexThisAt | header: only a derived constructor has a this slot, laid under ssa.Func's This; every other level's this is its window's register 1, which arrows take (LexThisReg, the VM's jit_ops.go) |
-| instance | callSetupSite, windowSuper (LevelInstance) | header: super() only, a derived constructor's |
+| this | slotAddr, runCold, sourceAddr (LevelThisNum); lexThisAt | header: only a derived constructor has a this slot, laid under ssa.Func's This; every other level's this is its window's register 1, which arrows take (LexThisReg, the VM's jit_ops.go) |
+| instance | callSetupSite, windowSuper (LevelInstanceNum) | header: super() only, a derived constructor's |
 | function | superGuards (LevelFunction) | header: a derived constructor's |
 | tail frame, frame's this | tailDeep (LevelTailFrame, LevelFrameThis) | header, under hdrTailsSelf |
 | argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry (the count a caller gives with `abi.ArgcInPlace` set, the bit taken off); a level Go entered reads `InWords.RootArgc`/`RootArgs` written by `jitForwardEntry` (ownArgs, loadOwnArgc), separate from `Context.Argc`/`Args` which native calls share as a transit buffer |
 | upvalues, cells, closure, loop, depth | everywhere | header words only |
 | a generator's sent value, entry | genFrame, genCall | the context, at the step's entry, before any call |
 | a callee's this (CallThis) | windowSetup, windowForward, callSetupGen | written by the caller just before the call, read at entry |
-| Locals, Stack, Base, Code, Regs, ReturnTo, ResumeBase, RetValue, RetFrom, In, the GoArgs family | the exits, calls of Go and returns | transit: written just before Go or the callee reads them; a level takes its window back from its record or registers after a call |
+| Locals, Stack, Base, Code, Regs, ReturnTo, ResumeBase, RetValue, In, the GoArgs family | the exits, calls of Go and returns | transit: written just before Go or the callee reads them; a level takes its window back from its record or registers after a call |
 | BackEdges | the polls | the run's interrupt budget, shared by design |
 | new.target | super()'s setup (LevelNewTarget); Go's frames and new_target | header: laid for a derived constructor and for any code that reads new.target or makes an arrow that does (bytecode.Function's UsesNewTarget, ssa.Func's NewTarget), taken from the context at entry (derivedEntry) |
 
@@ -9403,59 +9402,24 @@ apply, arguments.callee, super's home object, a generator's state across
 another's. A change to what the context holds, or to what a level reads
 from it, is checked against this table.
 
-**What moves a pointer into what outlives it** does so through `storeRef`
-while the collector marks: an object taken from a pool has its pool's cell
-cleared through it, which shades the object, or, a construction's receiver,
-is shaded in its pool before the call takes it; what native code writes
-into it -- an array literal's elements and a generator's arguments, written
-while the pool still holds it, a closure's captured cells, the arguments in
-an entry's cells -- an argument native code reads from its context, whose
-words the collector does not see, into its read's keep cell (mir's
-`argRead`), and a value pushed or popped go through it too, as do
-the pointer words of the calls of Go native code makes itself, made alike
-whether the collector marks or not (mir's `byMarking`): an object spread by
-layout and a literal's field along its shape's transition -- the values,
-the shape, the result, a record's values and the record, the pool's place
-of it cleared -- an object pattern's rest by layout -- the object, in the
-result's cell before anything else is written, then the values (mir's
-`restMake`) -- an array spread and an element appended -- the
-elements, the result -- an array's length written shorter, whose elements
-past it are cleared so, which shades what they held, and a for...in's
-cursor taken again -- the keys, their atoms, the object, its layout, the
-cursor to its keep cell (mir's `forInStart`). Marking or not, an object a
-call takes goes to the call's keep cell only once every operand is read, as
-a call's result does: an operand's pointer word may be read from that very
+**The order of a call's writes.** An object a
+call takes from a pool goes to the call's keep cell only once every operand
+is read, as a call's result does: an operand may be read from that very
 cell, where the call kept the object it made the turn before -- `v = [v]`
-in a loop (mir's `arrayLiteral`, `genMakeMarking`).
-
-**A loop's step** copies a pointer into a keep cell with no barrier, by that
-same rule read the other way: an array's element, a Map entry's, a
+in a loop (mir's `arrayLiteral`). A loop's step writes its keep cell
+plainly, whatever it steps to: an array's element, a Map entry's, a
 `for...in` key off the layout's keys the cursor walks, or the VM's string of
-an array's index, which its table of them holds for as long as it lives
-(mir's `iterStep`, `mapStep`, `forInStep`, `forInIndex`), and an element
-read by a key (`keyedRead`). The cell does not outlive what the pointer came
-from -- the array, the table, the keys -- so nothing moves into what
-outlives it; the index's string recorded in the VM's table of key strings,
-which does, goes there through `storeRef` while the collector marks. Two
-things make that enough. The cell holds one value of the code's own, so the
-one it overwrites is a definition of that value nothing reads again, never a
-reference something else needs. And a loop body that takes the element out
-from under the step removes it with a barriered store, which shades what it
-overwrote, so the collector keeps it for the cycle in hand. A pointer no
-live structure holds -- a string made for an index, a call's result -- has
-no such cover: it goes through `storeRef`, as the result's store does, or it
-is not written natively at all.
+an array's index (mir's `iterStep`, `mapStep`, `forInStep`, `forInIndex`),
+and an element read by a key (`keyedRead`). The cell holds one value of the
+code's own, so the one it overwrites is a definition of that value nothing
+reads again.
 
-**Shading first.** What native code holds where the collector does not look
-while it rewrites what the value came from it shades first, storing each
-pointer through `storeRef` into the context's `Shade`, so that a collector
-scanning the frame midway misses none: a call in tail position's operands,
-read into `GoArgs` before the frame is written over; and an exit's records
-(`recordsTail`), whose first pass reads every value they write into the
-records themselves -- one record may read a slot another writes -- and whose
-second writes them, each pointer word through `storeRef`, which shades the
-one it overwrites too. `storeRef` keeps no scratch register, so the record
-the passes are at is kept in the context (`RecordAt`). So an exit writes its
+**Reading before writing.** What an exit or a call writes over the frame it
+reads first: a call in tail position's operands go into `GoArgs` before the
+frame is written over; and of an exit's records
+(`recordsTail`) the first pass reads every value they write into the
+records themselves -- one record may read a slot another writes -- and the
+second writes them, one word each. So an exit writes its
 frame natively, and a yield suspends its generator natively, whether the
 collector marks or not.
 
@@ -9610,8 +9574,8 @@ written for a call that goes to Go halfway. A result nothing reads
 and a literal's RegExp given back to its pool (`Give`) are as the Go
 leaf's. A replacement whose joins would pair a surrogate's halves, or
 cut a supplementary code point, goes to Go before anything is written.
-Every pointer the routines store goes through the barrier's routine
-while the collector marks (`TestJITSameWorkWhileMarking`).
+The routines do the same work whether Go's collector marks or not
+(`TestJITSameWorkWhileMarking`).
 
 The replacement parser scans literal text up to the next `$` in one
 run. While parsing, `saveRunAt` records the closing `>` of a named
@@ -9761,7 +9725,8 @@ was dropped. A loop of one block keeps its numbers in registers across
 its back edge (`loops`, `prologue`).
 
 **Routines.** What many sites share is laid once a compile, past the hot
-code: the barrier's store, the clear of a pointer word, megamorphic reads
+code: the engine heap's barriers (a cell's, a property's, an element's;
+`layBarrier`), megamorphic reads
 and writes (the realm's shared cache, the object's own table, its
 indexed table), prototype reads, primitives' methods, appends and hole
 fills, typed arrays' reads and stores, string equality, the learning of
@@ -9809,8 +9774,8 @@ its handler at the compile rather than missing at every run.
 package `blasm`: on amd64 the amd64 assembler itself; on arm64 an
 assembler of the same instructions in arm64's, on the registers arm64's
 register interpreter keeps for amd64's (RAX..R9 X0..X5, RBX X19,
-R12/R13/R15/R11/R10/RDI X20 to X25, R14 X15; X6, X16, X17 its own; the
-barrier flag X7, `TestMarking`). The flags are amd64's as arm64 can have
+R12/R13/R15/R11/R10/RDI X20 to X25, R14 X15; X6, X16, X17 its own; X7
+the barrier flag). The flags are amd64's as arm64 can have
 them: each branch's condition is chosen by what set them -- a compare, an
 addition, a test, a float compare -- and a branch on flags nothing known
 set panics at the compile. CVTTSD2SI's 1<<63 is made from FCVTZS's
@@ -9950,7 +9915,7 @@ drop 1,725 functions' optimized code in Typescript. Its frames go on in
 the interpreter, and the template is given code again once hot again.
 Code a frame record's return address points into -- a call its code
 made whose callee has not returned -- is kept by both (`blOnStack`, a
-look at the number words of the stack in use, which the flush, the room
+look at the words of the stack in use, which the flush, the room
 made and the state's release each read twice at most, for the first code
 they ask of and for all the rest: `blLookBegin`), as a collector keeps the
 code a frame on the stack runs. So is code that waits for a call of Go made
@@ -10354,22 +10319,21 @@ and take no register (mir's `memOperand`) -- a phi of them and its
 arguments one slot, their spill class's, which no edge moves -- and each
 access compares its address with the length and adds the base where they
 are, as memory operands (amd64's `spillOperand`; arm64 loads them), where
-it had loaded the cell's address and both of its words. Given registers,
+it had loaded the cell's address and its word. Given registers,
 they had taken from a small loop the one its back-edge budget needed,
-which then counted in memory. Neither op exits, and a store stores no pointer: the marking
-rule holds with nothing of the barrier's. A module variable is its cell's
-number word (`OpCellNumLoad`, `OpCellNumStore` of the cell
+which then counted in memory. Neither op exits, and a store stores no
+reference, so it has no barrier. A module variable is its cell's
+word (`OpCellNumLoad`, `OpCellNumStore` of the cell
 `OpUpvalueCell` gives): validation keeps anything but a number from the
 cell, so a read is the word as a float64 and a write the word of the
-number's box, its NaN canonical, the pointer word left as it is, none --
-no barrier, no check.
+number's box, its NaN canonical, with no barrier and no check.
 
 **Entries and exits.** Typed code is entered at its start, where no raw
 slot is live, at its loops' headers by on-stack replacement and after what
 Go ran: an entry loads a raw slot raw (`OpLoadSlot` of type Int32 or
 Float64, never lazily) into the box the build keeps. An exit writes a raw
-slot raw, an int32's bits in its number word's low half or a float64's
-bits, its pointer word none (`abi.ExitFrame`'s `Kinds`, `abi.RawWord`,
+slot raw, an int32's bits in its word's low half or a float64's
+bits (`abi.ExitFrame`'s `Kinds`, `abi.RawWord`,
 `ApplyExit`; a native call's records, `jitRegApplyRecords`), so that every
 exit is exact for the typed interpreter, which the VM resumes at the
 exit's pc (`runRegFor`), and an instruction Go runs whole is run by the
@@ -10385,7 +10349,7 @@ The result of a call of a function of the module -- a function binding's,
 which the link checks, or a table's element -- is a number of the
 function's declared type, every return of which validation proves: its
 conversion is marked so (`ir.RawNumber`, found by the lowering's
-`callResult`), and is its number word, unchecked (`ssa.OpNumberF64`), with
+`callResult`), and is its word, unchecked (`ssa.OpNumberF64`), with
 no check of a tag and no call of Go for a string; a signed int's, which
 the call coerces with | 0, converted by truncation alone, with no check of
 a number past the int64s' (`ssa.ToInt32Exact`). A box of an integer's
@@ -10495,7 +10459,10 @@ TEST262_DIR=/path/to/test262 go test -tags quickjs_jit ./conformance \
 | `verify` | Both targets' encodings against `golang.org/x/arch`'s disassemblers, and the register rules. |
 
 - `QUICKJS_REQUIRE_JIT=1` fails a native test job that would otherwise pass
-  by falling back.
+  by falling back: internal/jit's tests where the platform has no backend,
+  and those of internal/vm, the root package and conformance, at their end,
+  where a runtime made with the JIT has none (`jitRequired`,
+  `hostaccess.JITRequired`), as where the heap cannot scan the goroutine's stack.
 - `QJS_JIT_PADJCC=1` (v8bench's `-jitpadjcc`) has every amd64 compile pad
   its hot jumps off 32-byte boundaries (abi.CPU's `PadJCC`), as only the
   Intel cores with the JCC erratum do otherwise: the padded layout run and

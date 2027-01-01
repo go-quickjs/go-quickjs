@@ -10,14 +10,10 @@ import (
 // TestJITViewArgumentsUnderCollection runs calls whose levels the host
 // sees through views while the collector runs often: a recursion through a
 // rest parameter, whose arrays native code makes, over objects made anew on
-// each turn. A view's arguments were copied into its context's Args as
-// values, which ran the write barrier over the words there before -- words
-// the collector does not scan, an earlier level's, naming objects it had
-// since freed -- and the shading of a freed object was a crash in the
-// sweep ("found pointer to free object") or in the barrier's buffer
-// ("found bad pointer in Go heap") within seconds. Args is written as
-// words now (jitViewArgs), and TestNoValueStoresIntoContextWords holds
-// the package to it.
+// each turn. A context's Args hold an earlier level's words, naming objects
+// freed since, until a view's arguments are written over them (jitViewArgs):
+// what a view reads there is its own level's.
+// TestNoValueStoresIntoContextWords holds the package to the views.
 func TestJITViewArgumentsUnderCollection(t *testing.T) {
 	// Serial: the collector's percent (paceCollector).
 	paceCollector(t, 1)

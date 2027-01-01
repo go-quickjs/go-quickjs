@@ -97,6 +97,12 @@ type Runtime interface {
 // own clock there lacks. Commands time their own measurements by it.
 func Clock() time.Duration { return clock() }
 
+// A HeapReporter is a Runtime that says what its engine's heap did over the
+// run, in a line for the end of it.
+type HeapReporter interface {
+	HeapReport() string
+}
+
 // A ShapeReporter is a Runtime that says what its tree of object layouts did
 // over the run: above all, how many objects were given a layout of their own
 // because the tree was full, which every run of a fitting program has none
@@ -241,6 +247,9 @@ func Main(name string, e Engine) {
 		float64(after.HeapSys)/(1<<20), float64(settled.HeapAlloc)/(1<<20))
 	if s, ok := rt.(ShapeReporter); ok {
 		fmt.Printf("shapes: %s\n", s.ShapeReport())
+	}
+	if h, ok := rt.(HeapReporter); ok {
+		fmt.Printf("heap: %s\n", h.HeapReport())
 	}
 	// The collector's work over the run, the settling collection's
 	// included, and the most the process has had resident: what a change

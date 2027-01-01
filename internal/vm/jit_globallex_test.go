@@ -85,7 +85,7 @@ func globalLexRun(t *testing.T, later string, background bool) (string, globalLe
 	if err != nil {
 		t.Fatal(err)
 	}
-	return before.String().Go() + " " + v.String().Go() + " " + w.String().Go(), c
+	return r.strGo(before.String()) + " " + r.strGo(v.String()) + " " + r.strGo(w.String()), c
 }
 
 // A script-level lexical binding a later script declares is no reason for
@@ -155,7 +155,7 @@ func TestJITGlobalReadAfterLexicalDeclaration(t *testing.T) {
 							want.hosts = 1
 						}
 						if n != want {
-							t.Errorf("over 200 calls: %+v, want %+v", n, want)
+							countErrorf(t, "over 200 calls: %+v, want %+v", n, want)
 						}
 					})
 				}
@@ -234,7 +234,7 @@ func TestJITGlobalReadAfterGlobalChanges(t *testing.T) {
 								t.Fatal(err)
 							}
 							n := globalLexCountsOf(r).since(before)
-							if got := v.String().Go(); got != "3000" {
+							if got := r.strGo(v.String()); got != "3000" {
 								t.Fatalf("round %d: %s, want 3000", k, got)
 							}
 							if k >= c.settled && (n.guards != 0 || n.compiled != 0 || n.hosts > c.most) {

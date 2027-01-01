@@ -34,12 +34,6 @@ func TestFastStubs(t *testing.T) {
 		x.B(xl2)
 		y.EmitStubLink(x30, yl1, yl2)
 
-		// EmitStubImm (bound back, bound to)
-		x.Word(0xD2800000 | uint32(0x123)<<5 | uint32(X0))
-		x.AdrJump(x30, xl1)
-		x.B(xl1)
-		y.EmitStubImm(X0, x30, 0x123, yl1, yl1)
-
 		// EmitStubMiss (unbound to)
 		x.Word(0xD2800000 | uint32(0x456)<<5 | uint32(x1))
 		x.B(xl3)
@@ -50,27 +44,6 @@ func TestFastStubs(t *testing.T) {
 		x.AdrJump(X0, xl2)
 		x.B(xl3)
 		y.EmitRoutine2(x30, X0, yl1, yl2, yl3)
-
-		// EmitStubStoreAt (bound back, unbound to) and (unbound back, bound to)
-		for _, pair := range [][2]Label{{xl1, xl2}, {xl2, xl1}} {
-			x.AddImm(X0, X0, 8, true)
-			x.Load(x6, X0, 0)
-			x.Cmp(x4, x6, true)
-			x.BCond(EQ, pair[0])
-			x.MovRR(x1, x4)
-			x.AdrJump(x30, pair[0])
-			x.B(pair[1])
-		}
-		y.EmitStubStoreAt(X0, x1, x4, x6, x30, yl1, yl2)
-		y.EmitStubStoreAt(X0, x1, x4, x6, x30, yl2, yl1)
-
-		// EmitStoreNumPtr (unbound marking)
-		xd, yd := x.NewLabel(), y.NewLabel()
-		x.Store(X0, 48, x4)
-		x.Cbnz(x6, xl3, false)
-		x.Store(X0, 56, x1)
-		x.Bind(xd)
-		y.EmitStoreNumPtr(X0, x4, x1, x6, 48, yl3, yd)
 
 		// EmitEntry across word < 65536, hi-only, 32-bit, and >32-bit, bound/unbound.
 		const ip = Reg(19)

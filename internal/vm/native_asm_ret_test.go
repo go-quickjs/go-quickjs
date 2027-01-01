@@ -91,7 +91,7 @@ const asmRetWant = "0,0,0,0,0,1,-1,-0,-0,7,-1,-1,1.5,1.5,14,2147483647,-21474836
 // natively, not inlined -- under its stress settings and with the
 // collector marking: each answer Node's and the typed interpreter's; and
 // the conversion of a call's result of a function of the module, which
-// validation proves of its declared type (ir.RawNumber), its number word
+// validation proves of its declared type (ir.RawNumber), its word
 // unchecked (ssa.OpNumberF64), with no conversion of Go's at all
 // (OpOddballF64), but the import's and the parameters'. Converted as an import's, a call of
 // fib(k - 1) in asm_fib had a number check and a call of Go for a string
@@ -137,7 +137,7 @@ func TestAsmJITCallResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != want {
+			if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != want {
 				t.Errorf("native code differs from Node:\n%s", firstDiff(got, want))
 			}
 			for name, how := range asmJITNative(r, "retModule", []string{"viaI", "viaD", "viaF", "viaT", "viaImp"}) {

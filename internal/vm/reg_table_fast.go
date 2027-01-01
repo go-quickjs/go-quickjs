@@ -29,14 +29,14 @@ func init() {
 // holds no pointer. Any other operator, operand or remainder is rsBin's.
 func rhBin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
+		if p := &regs[w.A()]; p.isImm() {
 			switch bytecode.Op(w.X()) {
 			case bytecode.OpDiv:
-				p.num = regNum(a.Number() / b.Number()).num
+				p.setImm(regNum(a.Number() / b.Number()))
 				return pc + 1
 			case bytecode.OpMod:
 				if x, y := int32(a.Number()), int32(b.Number()); float64(x) == a.Number() && float64(y) == b.Number() && x > 0 && y != 0 {
-					p.num = float64(x % y)
+					p.setRawFloat(float64(x % y))
 					return pc + 1
 				}
 			}
@@ -48,19 +48,20 @@ func rhBin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 // rsSetIndexITyped is set_index_i's slow path: a number stored into a
 // typed array's element as set_index's miss stores it (regSetMiss, by
 // regTypedAt and regTypedStore), a Uint8ClampedArray's clamped as
-// typedStore clamps it, a BigInt held in its Value into a
+// the view's store clamps it, a BigInt held in its Value into a
 // BigInt64Array's or a BigUint64Array's (regTypedBigStore), and
 // rsSetIndexI's otherwise.
 func rsSetIndexITyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if obj, v := regs[w.A()], regs[w.C()]; obj.IsObject() {
+	if obj, v := regs[w.A()], regs[w.C()]; obj.IsObject() && st.r.objClass(obj.object()) == ClassTypedArray {
 		if v.IsNumber() {
-			if t, p := regTypedAt(st.r, obj.object(), float64(w.B())); t != nil {
-				if regTypedStore(t, p, v.num) {
+			t := st.r.headTyped(st.r.head(obj.object()))
+			if p := regTypedAt(st.r, t, float64(w.B())); p != nil {
+				if regTypedStore(t, p, v.Number()) {
 					return pc + 1
 				}
 				if t.kind == elemUint8Clamped && !t.readonly {
-					// Clamped and rounded to even, as typedStore stores it.
-					*(*uint8)(p) = clampUint8(v.num)
+					// Clamped and rounded to even, as the view's store does.
+					*(*uint8)(p) = clampUint8(v.Number())
 					return pc + 1
 				}
 			}
@@ -78,12 +79,12 @@ func rsSetIndexITyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 // runtime's. False -- another object or value, a BigInt on the heap, a
 // key that is no index in the view, a stale or read-only view -- leaves
 // the store to the slow path.
-func regTypedBigStore(r *Runtime, o *Object, k float64, v Value) bool {
-	if o.class != ClassTypedArray || !v.isShortBig() {
+func regTypedBigStore(r *Runtime, o Object, k float64, v Value) bool {
+	if !v.isShortBig() {
 		return false
 	}
-	t, ok := o.dataOf().(*typedArrayData)
-	if !ok || t.epoch != r.typedEpoch || t.kind < elemBigInt64 || t.readonly {
+	t := r.headTyped(r.head(o))
+	if t == nil || t.epoch != r.typedEpoch || t.kind < elemBigInt64 || t.readonly {
 		return false
 	}
 	if i := uint32(k); float64(i) == k && uint(i) < uint(t.length) {
@@ -100,7 +101,7 @@ func regTypedBigStore(r *Runtime, o *Object, k float64, v Value) bool {
 // fills the site.
 func rhGetPrivateSite(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if i, ok := regPrivateSlot(regs[w.B()], regs[w.C()], pc, st); ok {
-		regs[w.A()] = regs[w.B()].object().vals()[i]
+		regs[w.A()] = st.r.objVals(regs[w.B()].object())[i]
 		return pc + 1
 	}
 	return ^pc
@@ -110,7 +111,7 @@ func rhGetPrivateSite(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 // writable field's, which the site remembers only of a writable field.
 func rhSetPrivateSite(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if i, ok := regPrivateSlot(regs[w.A()], regs[w.C()], pc, st); ok {
-		regs[w.A()].object().vals()[i] = regs[w.B()]
+		st.r.storeProp(regs[w.A()].object(), int32(i), regs[w.B()])
 		return pc + 1
 	}
 	return ^pc
@@ -126,11 +127,15 @@ func regPrivateSlot(o, name Value, pc int, st *regState) (int, bool) {
 	}
 	s := name.Symbol()
 	site := st.c.rc.Aux[pc] >> 16
-	if site == 0 || s.atoms != st.r.atoms {
+	if site == 0 {
+		return 0, false
+	}
+	atom, ok := st.r.atoms.ofSymbol(s)
+	if !ok {
 		return 0, false
 	}
 	ob, e := o.object(), &st.cl.ic[site]
-	if ob.shape != e.ownShape || ob.shape.keys[e.idx].key != s.atom {
+	if st.r.objShape(ob) != e.ownShape || st.r.objShape(ob).keys[e.idx].key != atom {
 		return 0, false
 	}
 	return int(e.idx), true
@@ -144,8 +149,9 @@ func regPrivateSlot(o, name Value, pc int, st *regState) (int, bool) {
 func rhIn(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if obj := regs[w.C()]; obj.IsObject() {
 		key, o := regs[w.B()], obj.Object()
-		if i := uint32(key.num); float64(i) == key.num && i < atomIndexTag {
-			if has, ok := hasIndexQuick(o, i); ok {
+		kn := key.Number()
+		if i := uint32(kn); float64(i) == kn && i < atomIndexTag {
+			if has, ok := hasIndexQuick(st.r, o, i); ok {
 				regs[w.A()] = Bool(has)
 				return pc + 1
 			}
@@ -163,20 +169,20 @@ func rhIn(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 // pc kept, which a hit does not need; rsGetMethodW's otherwise.
 func rsGetMethodWPrim(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	o := regs[w.B()]
-	var p *Object
+	var p Object
 	if o.IsString() {
 		p = st.r.proto.str
 	} else if o.IsNumber() {
 		p = st.r.proto.number
 	}
-	if p != nil {
+	if p != 0 {
 		name := st.cl.names[st.c.siteName[w.C()]]
-		if e := &st.r.primProps[name&63]; e.key == name && e.proto == p && e.shape == p.shape {
+		if e := &st.r.primProps[name&63]; e.key == name && e.proto == p && e.shape == st.r.objShape(p) {
 			if verifyShapes {
-				checkShape(p)
+				st.r.checkShape(p)
 			}
 			win := (*[2]Value)(unsafe.Pointer(&regs[w.A()]))
-			win[0], win[1] = p.vals()[e.idx], o
+			win[0], win[1] = st.r.objVals(p)[e.idx], o
 			return pc + 1
 		}
 	}
@@ -189,10 +195,11 @@ func rsGetMethodWPrim(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 // throws nothing; rsSetProp's otherwise.
 func rsSetPropLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if o, v := regs[w.A()], regs[w.B()]; o.IsObject() && v.IsNumber() {
-		if obj := o.object(); obj.class == ClassArray && st.cl.names[st.c.siteName[w.C()]] == atomLength &&
-			obj.flags&(objArrayLengthWritable|objHasSparseElements) == objArrayLengthWritable && obj.noIndexKeys() {
-			if n := uint32(v.num); float64(n) == v.num {
-				obj.setArrayLength(n)
+		if obj := o.object(); st.r.objClass(obj) == ClassArray && st.cl.names[st.c.siteName[w.C()]] == atomLength &&
+			st.r.objFlags(obj)&(objArrayLengthWritable|objHasSparseElements) == objArrayLengthWritable && st.r.objNoIndexKeys(obj) {
+			vn := v.Number()
+			if n := uint32(vn); float64(n) == vn {
+				st.r.objSetArrayLen(obj, n)
 				return pc + 1
 			}
 		}
@@ -209,15 +216,20 @@ func rhSetIndexTyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSta
 	obj, key := regs[w.A()], regs[w.B()]
 	if obj.IsObject() && key.IsNumber() {
 		o := obj.Object()
+		h := st.r.head(o)
 		if i := uint32(key.Number()); float64(i) == key.Number() &&
-			o.flags&(objHasExt|objMappedArguments|objSharedElems) == objHasExt {
-			if es := o.extAt().elems; uint(i) < uint(len(es)) && !isHole(es[i]) {
-				es[i] = regs[w.C()]
+			headFlags(h)&(objHasExt|objMappedArguments|objSharedElems) == objHasExt {
+			if es := st.r.headElems(h); uint(i) < uint(len(es)) && !isHole(es[i]) {
+				if v := regs[w.C()]; v.isImm() {
+					es[i] = v // no reference, no barrier
+				} else {
+					st.r.storeElem(o, i, v)
+				}
 				return pc + 1
 			}
 		}
-		if v := regs[w.C()]; o.class == ClassTypedArray && v.IsNumber() {
-			if t, p := regTypedAt(st.r, o, key.Number()); t != nil && regTypedStore(t, p, v.num) {
+		if t, v := st.r.headTyped(h), regs[w.C()]; t != nil && v.IsNumber() {
+			if p := regTypedAt(st.r, t, key.Number()); p != nil && regTypedStore(t, p, v.Number()) {
 				return pc + 1
 			}
 		}
@@ -230,12 +242,17 @@ func rhSetIndexTyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSta
 func rhSetIndexITyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if obj := regs[w.A()]; obj.IsObject() {
 		o := obj.Object()
-		if i := uint(w.B()); i < uint(len(o.elemsOf())) && o.flags&(objMappedArguments|objSharedElems) == 0 && !isHole(o.elemsOf()[i]) {
-			o.extOf().elems[i] = regs[w.C()]
+		h := st.r.head(o)
+		if es, i := st.r.headElems(h), uint(w.B()); i < uint(len(es)) && headFlags(h)&(objMappedArguments|objSharedElems) == 0 && !isHole(es[i]) {
+			if v := regs[w.C()]; v.isImm() {
+				es[i] = v
+			} else {
+				st.r.storeElem(o, uint32(w.B()), v)
+			}
 			return pc + 1
 		}
-		if v := regs[w.C()]; o.class == ClassTypedArray && v.IsNumber() {
-			if t, p := regTypedAt(st.r, o, float64(w.B())); t != nil && regTypedStore(t, p, v.num) {
+		if t, v := st.r.headTyped(h), regs[w.C()]; t != nil && v.IsNumber() {
+			if p := regTypedAt(st.r, t, float64(w.B())); p != nil && regTypedStore(t, p, v.Number()) {
 				return pc + 1
 			}
 		}

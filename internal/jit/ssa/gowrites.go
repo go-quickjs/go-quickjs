@@ -2,10 +2,10 @@ package ssa
 
 // What a call writes, and what it does to layouts.
 //
-// Native code holds a value's number word and reads its pointer word again
-// from the cell the value came from, and takes an object it has checked to
-// be of the layout it checked. A call of Go may break both: it may write
-// the cell, move it, or leave the last thing that kept it, and it may
+// A value native code read from a cell may have its object kept by that cell
+// alone (keep.go), and native code takes an object it has checked to be of
+// the layout it checked. A call of Go may break both: it may write the
+// cell, move it, or let go of the last thing that kept it, and it may
 // change the layout. Each operation of Go says here which (goCalls), as
 // Go's side of it (the VM's jitHostCallOf) does; one nothing is said of
 // counts as one that writes anything and changes any layout, and
@@ -16,8 +16,8 @@ package ssa
 // Writes is what a call writes to, moves or lets go of, of what a value may
 // have been read from before it: what native code read there and uses after
 // the call is kept for it (keepAcrossStores). What a call makes, its own
-// result's cell, and a number written over a number, which changes no
-// pointer, are not among them. WritesUnsaid, the zero, counts as WritesAny.
+// result's cell, and a number written over a number, which loses no
+// reference, are not among them. WritesUnsaid, the zero, counts as WritesAny.
 type Writes uint8
 
 const (
@@ -156,6 +156,8 @@ var goCalls = [...]goEffect{
 	GoTypedSeen: {WritesNothing, LayoutsKept},
 	GoKeyFill:   {WritesNothing, LayoutsKept},
 	GoIterClose: {WritesNothing, LayoutsKept},
+	// A BigInt made of a 64-bit integer.
+	GoBigBox: {WritesNothing, LayoutsKept},
 }
 
 // goWithin are the operations of Go, a bit each, that the backend makes

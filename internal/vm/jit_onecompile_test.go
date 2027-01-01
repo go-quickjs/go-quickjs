@@ -76,7 +76,7 @@ func TestJITCompilesOnceForManySites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%d sites: %q, interpreter %q", n, got, want)
 				}
 				e := jitRegOfForTest(r, jitGlobalClosureForTest(r, "f"))
@@ -90,7 +90,10 @@ func TestJITCompilesOnceForManySites(t *testing.T) {
 					continue
 				}
 				if nb == 0 || nb > 4+c.each*n {
-					t.Errorf("%d sites: f compiled %d times, want 1 to %d", n, nb, 4+c.each*n)
+					// Not judged under stress, where a site's cache may be
+					// emptied before the compile, and the code learns it at an
+					// exit, as above.
+					countErrorf(t, "%d sites: f compiled %d times, want 1 to %d", n, nb, 4+c.each*n)
 				}
 			}
 		})

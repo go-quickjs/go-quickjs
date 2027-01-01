@@ -141,6 +141,7 @@ func TestJITRegCompileCorpus(t *testing.T) {
 	for k := range 3 {
 		var m0, m1 runtime.MemStats
 		runtime.GC()
+		// Go's alone: a compile makes nothing of the engine's.
 		runtime.ReadMemStats(&m0)
 		for _, it := range items {
 			r.jitRegCorpusPhases(it.cl, it.c, it.p, k+1)
@@ -459,14 +460,14 @@ func jitOctaneCorpusForTest(t *testing.T, dir string) (*Runtime, []*closure) {
 		}
 		return fns;
 	})();`)
-	arr := r.global.getOwn(r.atoms.intern("__corpus")).value().Object()
+	arr := r.objGetOwn(r.global, r.atoms.intern("__corpus")).value().Object()
 	var cls []*closure
 	seen := map[*bytecode.Function]bool{}
-	for _, v := range arr.elemsOf() {
+	for _, v := range r.objElems(arr) {
 		if !v.IsObject() {
 			continue
 		}
-		fd := v.Object().fn()
+		fd := r.objFn(v.Object())
 		if fd == nil || fd.closure == nil {
 			continue
 		}
@@ -512,7 +513,7 @@ func TestJITCodeHashSees(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	fd := r.global.getOwn(r.atoms.intern("f")).value().Object().fn()
+	fd := r.objFn(globalObject(r, "f"))
 	if fd == nil || fd.closure == nil {
 		t.Fatal("f is no closure")
 	}

@@ -77,7 +77,7 @@ func TestJITRegFramedMissCountedOnce(t *testing.T) {
 				// site and of its callees, and counts.
 				for _, name := range []string{"f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "C0", "C1", "run", tc.site} {
 					fv, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-					fv.Object().fn().closure.jitRegRefused = true
+					r.objFn(fv.Object()).closure.jitRegRefused = true
 				}
 				site, _ := r.GetProp(Obj(r.Global()), r.Intern(tc.site))
 				run, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
@@ -87,7 +87,7 @@ func TestJITRegFramedMissCountedOnce(t *testing.T) {
 				if !regNativeDefault {
 					return
 				}
-				c := site.Object().fn().closure.jitRegCounts
+				c := r.objFn(site.Object()).closure.jitRegCounts
 				if len(c) < 2 {
 					t.Fatalf("counts %v: want the site's", c)
 				}

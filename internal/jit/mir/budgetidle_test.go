@@ -51,7 +51,7 @@ func TestBudgetKeepsRegisterOverIdleValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	ssa.Optimize(f)
-	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+	enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 	k, err := prepare(nil, f, enc, Settings(), amd64Regs)
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestBudgetKeepsRegisterOverLoopBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	ssa.Optimize(f)
-	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+	enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 	k, err := prepare(nil, f, enc, Settings(), amd64Regs)
 	if err != nil {
 		t.Fatal(err)

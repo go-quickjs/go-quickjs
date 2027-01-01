@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -64,7 +63,7 @@ func TestJITRegExpDeadExec(t *testing.T) {
 			rounds = append(rounds, "all()")
 		}
 		r := jitAgreesForTest(t, regexpDeadKindsSrc+"\n"+regexpDeadTestSrc, rounds...)
-		exec := uintptr(unsafe.Pointer(r.regexpExecFn))
+		exec := uintptr(r.regexpExecFn)
 		for _, c := range cases {
 			e := jitNativeForTest(t, r, c.name)
 			unused := 0
@@ -76,13 +75,13 @@ func TestJITRegExpDeadExec(t *testing.T) {
 			if want := c.copies; c.leaf && unused != want {
 				t.Errorf("marking %v: %s's code has %d leaves' calls of exec whose result nothing reads, want %d", marking, c.name, unused, want)
 			}
-			regexpExecLeafForTest(r).dummy = nil
+			regexpExecLeafForTest(r).dummy = 0
 			fast, rx, entries := r.jit.leafFast, r.jit.rxNative, e.ssaStats.entries
 			v, err := r.Run(compileForTest(t, "''+("+c.call+")"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
 			}
 			if e.ssaStats.entries == entries {
@@ -91,10 +90,10 @@ func TestJITRegExpDeadExec(t *testing.T) {
 			if c.leaf && r.jit.leafFast == fast && r.jit.rxNative == rx {
 				t.Errorf("marking %v: %s made no leaf's call through the routine", marking, c.call)
 			}
-			if regexpExecLeafForTest(r).dummy == nil && r.jit.rxNative == rx {
+			if regexpExecLeafForTest(r).dummy == 0 && r.jit.rxNative == rx {
 				t.Errorf("marking %v: %s's calls made exec's arrays", marking, c.call)
 			}
-			if regexpExecLeafForTest(r).dead != nil {
+			if regexpExecLeafForTest(r).dead != 0 {
 				t.Errorf("marking %v: %s left exec's leaf told of a call", marking, c.call)
 			}
 		}
@@ -105,10 +104,10 @@ func TestJITRegExpDeadExec(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpDeadTestWant {
+		if got := r.strGo(v.String()); got != regexpDeadTestWant {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, regexpDeadTestWant)
 		}
-		if jitNativeForTest(t, r, "blk"); regexpExecLeafForTest(r).dummy == nil && r.jit.rxNative == 0 {
+		if jitNativeForTest(t, r, "blk"); regexpExecLeafForTest(r).dummy == 0 && r.jit.rxNative == 0 {
 			t.Errorf("marking %v: all()'s calls made exec's arrays", marking)
 		}
 		release()
@@ -138,7 +137,7 @@ func TestJITRegExpDeadReplaceTruth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
 			}
 			if e.ssaStats.entries == entries {
@@ -179,13 +178,13 @@ func TestJITRegExpDeadReplace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
 			}
 			if e.ssaStats.entries == entries {
 				t.Errorf("marking %v: %s did not run natively", marking, c.call)
 			}
-			if *r.strReplaceDead != nil {
+			if *r.strReplaceDead != 0 {
 				t.Errorf("marking %v: %s left replace told of a call", marking, c.call)
 			}
 		}
@@ -196,7 +195,7 @@ func TestJITRegExpDeadReplace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpDeadReplaceTestWant {
+		if got := r.strGo(v.String()); got != regexpDeadReplaceTestWant {
 			t.Errorf("marking %v: all() differs from Node's:\ngot  %s\nwant %s", marking, got, regexpDeadReplaceTestWant)
 		}
 		jitNativeForTest(t, r, "blk")

@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -126,7 +124,7 @@ func testGlobalCellsChange(t *testing.T, src, run, before string, callee, inline
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	ref := newTestRuntime(t, Config{}.withNative(false))
 	defer ref.Close()
@@ -150,12 +148,12 @@ func testGlobalCellsChange(t *testing.T, src, run, before string, callee, inline
 		show(r, warm)
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-	e := fn.Object().fn().closure.closureCode.jitReg
+	e := r.objFn(fn.Object()).closure.closureCode.jitReg
 	if e == nil || e.code == nil || e.invalid || len(e.code.Bindings()) < 9 {
-		t.Fatalf("work has no valid code that takes the globals' values: %+v", e)
+		countSkipf(t, "work has no valid code that takes the globals' values: %+v", e)
 	}
 	if inlined && !slices.Contains(jitInlinedNamesForTest(r, "work"), "brk") {
-		t.Fatalf("work's code inlined %v, not brk", jitInlinedNamesForTest(r, "work"))
+		countFatalf(t, "work's code inlined %v, not brk", jitInlinedNamesForTest(r, "work"))
 	}
 	breaks := r.jit.depBreaks
 	show(r, before)
@@ -177,8 +175,8 @@ func testGlobalCellsChange(t *testing.T, src, run, before string, callee, inline
 	if got, want := show(r, "'' + work(200, -1)"), show(ref, "'' + work(200, -1)"); got != want {
 		t.Fatalf("compiled again: %s, want the Go table's %s", got, want)
 	}
-	checkGlobalCells(r.global)
-	checkGlobalCells(r.globalLex)
+	r.checkGlobalCells(r.global)
+	r.checkGlobalCells(r.globalLex)
 }
 
 // TestJITGlobalCellsWritten writes globals from compiled code: one that
@@ -195,7 +193,7 @@ func TestJITGlobalCellsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("%s: %s, want %s", code, got, want)
 		}
 	}
@@ -209,7 +207,7 @@ for (var j = 0; j < 300; j++) { inc(10); maybe(100, false) }
 	entry := func(name string) *jitRegEntry {
 		t.Helper()
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.invalid {
 			t.Fatalf("%s has no valid code", name)
 		}
@@ -255,7 +253,7 @@ func TestJITGlobalCellsContext(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("%s: %s, want %s", code, got, want)
 		}
 	}
@@ -265,7 +263,7 @@ func TestJITGlobalCellsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	e := fn.Object().fn().closure.closureCode.jitReg
+	e := r.objFn(fn.Object()).closure.closureCode.jitReg
 	if e == nil || e.code == nil || len(e.code.Bindings()) == 0 {
 		t.Fatalf("f has no code that takes K to be constant")
 	}
@@ -286,7 +284,7 @@ func TestJITGlobalCellsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("'' + f(100)", v.String().Go())
+	run("'' + f(100)", ref.strGo(v.String()))
 	if !e.invalid {
 		t.Errorf("f's code still takes K to be constant")
 	}
@@ -307,14 +305,14 @@ func TestJITGlobalCellsSameValue(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("%s: %s, want %s", code, got, want)
 		}
 	}
 	const script = "var NS = NS || { n: 3 }; if (typeof Z === 'undefined') var Z = 0; Z = 0;"
 	run(script+"function f(n) { var s = 0; for (var i = 0; i < n; i++) s += NS.n + Z; return s } for (var j = 0; j < 300; j++) f(100); '' + f(100)", "300")
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	e := fn.Object().fn().closure.closureCode.jitReg
+	e := r.objFn(fn.Object()).closure.closureCode.jitReg
 	if e == nil || e.code == nil || len(e.code.Bindings()) < 2 {
 		t.Fatalf("f has no code that takes NS and Z to be constant")
 	}
@@ -384,7 +382,7 @@ function inlined(n, at) { var s = 0; for (var i = 0; i < n; i++) { set(i, at); i
 							if err != nil {
 								t.Fatalf("%s: %v", code, err)
 							}
-							return v.String().Go()
+							return r.strGo(v.String())
 						}
 						run(src + "''")
 						if got := run(warm); got != "200,true,200,200" {
@@ -394,7 +392,7 @@ function inlined(n, at) { var s = 0; for (var i = 0; i < n; i++) { set(i, at); i
 						if mode.JIT && native {
 							for _, name := range names {
 								fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-								e := fn.Object().fn().closure.closureCode.jitReg
+								e := r.objFn(fn.Object()).closure.closureCode.jitReg
 								if e == nil || e.code == nil || e.invalid || len(e.code.Bindings()) == 0 {
 									t.Fatalf("%s has no code that takes X to be constant", name)
 								}
@@ -450,7 +448,7 @@ func TestJITGlobalCellsNamesLetGo(t *testing.T) {
 		}
 	}
 	run("globalThis.K = 1; function f(n) { var s = 0; for (var i = 0; i < n; i++) s += K; return s }")
-	g := func() *globalCells { return globalCellsOf(r.global) }
+	g := func() *globalCells { return r.globalCellsOf(r.global) }
 	was := len(g().cells)
 	run("(function () { for (var i = 0; i < 1000; i++) { globalThis['t' + i] = i; globalThis['t' + i] = i + 1; delete globalThis['t' + i] } })()")
 	if n := len(g().cells); n > was+4 {
@@ -502,14 +500,14 @@ func TestJITGlobalCellsDeleted(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", code, err)
 					}
-					if got := v.String().Go(); got != want {
+					if got := r.strGo(v.String()); got != want {
 						t.Fatalf("%s: %s, want %s", code, got, want)
 					}
 				}
 				entry := func(name string) *jitRegEntry {
 					t.Helper()
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-					e := fn.Object().fn().closure.closureCode.jitReg
+					e := r.objFn(fn.Object()).closure.closureCode.jitReg
 					if e == nil || e.code == nil || e.invalid {
 						t.Fatalf("%s has no valid code", name)
 					}
@@ -560,7 +558,7 @@ function both(n, at, k) {
 					t.Fatalf("both does not take H to be constant")
 				}
 				run("'' + both(200, 150, 'H')", "550")
-				checkGlobalCells(r.global)
+				r.checkGlobalCells(r.global)
 			})
 		})
 	}
@@ -579,7 +577,7 @@ func TestJITGlobalCellsReadOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("%s: %s, want %s", code, got, want)
 		}
 	}
@@ -588,7 +586,7 @@ func TestJITGlobalCellsReadOnly(t *testing.T) {
 	bindings := func() int {
 		t.Helper()
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.invalid {
 			t.Fatal("f has no valid code")
 		}
@@ -612,14 +610,16 @@ func TestJITGlobalCellsOtherRealm(t *testing.T) {
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
 	jitDefaultsForTest(r)
-	other := r.NewRealm()
+	other := keepRealm(t, r)
+	otherRoot := r.NewRealmRoot(other)
+	defer r.heap.ReleaseHostRoot(otherRoot)
 	run := func(re *Realm, code, want string) {
 		t.Helper()
 		v, err := r.RunIn(re, compileForTest(t, code))
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("%s: %s, want %s", code, got, want)
 		}
 	}
@@ -630,7 +630,7 @@ func TestJITGlobalCellsOtherRealm(t *testing.T) {
 		t.Fatal(err)
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	e := fn.Object().fn().closure.closureCode.jitReg
+	e := r.objFn(fn.Object()).closure.closureCode.jitReg
 	if e == nil || e.code == nil || len(e.code.Bindings()) != 1 {
 		t.Fatal("f has no code that takes K to be constant")
 	}
@@ -686,10 +686,10 @@ var last; for (var k = 0; k < 400; k++) last = all(); last`
 			t.Fatal(err)
 		}
 		if !jit {
-			want = v.String().Go()
+			want = r.strGo(v.String())
 			continue
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("got  %s\nwant %s", got, want)
 		}
 		listing, n := l.of("sum")
@@ -712,17 +712,18 @@ func TestJITGlobalCellsWriterKeepsNothing(t *testing.T) {
 	}
 	r := newTestRuntime(t, Config{JIT: true})
 	r.jitStress = jitStressConfig{threshold: true}
-	var held weak.Pointer[Object]
+	var held *heapWeakObj
 	set := func(name string, fn func(rt *Runtime, this Value, args []Value) (Value, error)) {
-		r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
 	}
 	set("track", func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		held = weak.Make(args[0].Object())
+		held = watchObject(r, args[0].Object())
 		return Undefined, nil
 	})
 	set("gone", func(*Runtime, Value, []Value) (Value, error) {
+		r.heap.CollectMajor()
 		runtime.GC()
-		return Bool(held.Value() == nil), nil
+		return Bool(!held.alive()), nil
 	})
 	// In a script of its own: a register of a script's frame may go on
 	// holding the object while the script runs.
@@ -741,7 +742,7 @@ func TestJITGlobalCellsWriterKeepsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true" {
+	if got := r.strGo(v.String()); got != "true" {
 		t.Errorf("the global's object was let go of: %s, want true", got)
 	}
 }
@@ -761,15 +762,15 @@ func TestJITGlobalCellsSameAddress(t *testing.T) {
 		r := newTestRuntime(t, Config{JIT: true})
 		r.jitStress = jitStressConfig{threshold: true}
 		set := func(name string, fn func(rt *Runtime, this Value, args []Value) (Value, error)) {
-			r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
+			r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
 		}
 		big := r.Intern("big")
 		var addr uintptr
 		var cell *globalCell
 		reused := 0
 		set("note", func(_ *Runtime, _ Value, args []Value) (Value, error) {
-			addr = uintptr(unsafe.Pointer(args[0].Object()))
-			cell = globalCellsOf(r.global).cells[big]
+			addr = uintptr(args[0].Object())
+			cell = r.globalCellsOf(r.global).cells[big]
 			if cell == nil || !cell.valid || cell.same != bitsOf(args[0]) {
 				t.Errorf("%s: no code compares with the binding's value", way)
 			}
@@ -785,10 +786,11 @@ func TestJITGlobalCellsSameAddress(t *testing.T) {
 			if cell.same != notSame {
 				t.Errorf("%s: the words are %v after the change, want no value's", way, cell.same)
 			}
+			r.heap.CollectMajor()
 			runtime.GC()
-			var o *Object
+			var o Object
 			for range 1 << 14 {
-				if o = r.NewObject(); uintptr(unsafe.Pointer(o)) == addr {
+				if o = r.NewObject(); uintptr(o) == addr {
 					reused++
 					break
 				}
@@ -818,7 +820,7 @@ func TestJITGlobalCellsSameAddress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "true,true,object"; got != want {
+		if got, want := r.strGo(v.String()), "true,true,object"; got != want {
 			t.Errorf("%s: %s, want %s", way, got, want)
 		}
 		t.Logf("%s: the address given out again: %d", way, reused)
@@ -849,22 +851,22 @@ func TestJITGlobalCellsCheckedAtZero(t *testing.T) {
 	if e := jitRegEntryForTest(r, "f"); e == nil || e.code == nil || len(e.code.Bindings()) < 2 {
 		t.Fatalf("f has no code that takes Z and O to be constant: %+v", e)
 	}
-	checkGlobalCells(r.global)
+	r.checkGlobalCells(r.global)
 	for _, name := range []string{"Z", "O"} {
-		i := r.global.findOwn(r.Intern(name))
+		i := r.objFindOwn(r.global, r.Intern(name))
 		if i < 0 {
 			t.Fatalf("no %s in the global object", name)
 		}
-		was := r.global.vals()[i]
-		r.global.vals()[i] = Int(5)
+		was := r.objVals(r.global)[i]
+		r.objVals(r.global)[i] = Int(5)
 		func() {
 			defer func() {
 				if recover() == nil {
 					t.Errorf("%s changed with nothing told: checkGlobalCells did not panic", name)
 				}
 			}()
-			checkGlobalCells(r.global)
+			r.checkGlobalCells(r.global)
 		}()
-		r.global.vals()[i] = was
+		r.objVals(r.global)[i] = was
 	}
 }

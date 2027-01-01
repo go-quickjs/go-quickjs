@@ -52,7 +52,7 @@ func TestJITRangeErrorAtInterpretersDepth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	want := run(t, Config{}, jitStressConfig{})
 	for i, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 5}} {
@@ -119,7 +119,7 @@ func TestJITSlotBoundRecursionDepth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, v.String().Go())
+			got = append(got, r.strGo(v.String()))
 		}
 		last := got[len(got)-1]
 		if got[len(got)-2] != last {
@@ -231,7 +231,7 @@ func slotDepthArgs(t *testing.T, setup string, argc int) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, v.String().Go())
+			got = append(got, r.strGo(v.String()))
 		}
 		last := got[len(got)-1]
 		if got[len(got)-2] != last {
@@ -299,7 +299,7 @@ func TestJITFrameLimitDepth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, v.String().Go())
+			got = append(got, r.strGo(v.String()))
 		}
 		last := got[len(got)-1]
 		if got[len(got)-2] != last {
@@ -325,8 +325,8 @@ func TestJITFrameLimitDepth(t *testing.T) {
 		ctxs := r.JITStats().ContextsMost
 		t.Logf("frame limit: interpreter %d, native %d; a native level %d slots (%d bytes) on the value stack, "+
 			"and %d contexts of %d bytes at most (%d bytes a level at the limit)",
-			interp, n, stride, stride*int(unsafe.Sizeof(Value{})), ctxs, jitContextBytes,
-			stride*int(unsafe.Sizeof(Value{}))+ctxs*jitContextBytes/max(n, 1))
+			interp, n, stride, stride*int(unsafe.Sizeof(Value(0))), ctxs, jitContextBytes,
+			stride*int(unsafe.Sizeof(Value(0)))+ctxs*jitContextBytes/max(n, 1))
 		if n != interp {
 			t.Errorf("native code reached %d, the interpreter %d", n, interp)
 		}
@@ -365,7 +365,7 @@ func TestJITCompactFrameExpandedAtStackEnd(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						got = append(got, v.String().Go())
+						got = append(got, r.strGo(v.String()))
 					}
 					if !strings.HasPrefix(got[0], "RangeError ") {
 						t.Fatalf("got %q, want a RangeError", got)

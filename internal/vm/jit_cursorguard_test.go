@@ -19,7 +19,9 @@ import (
 // cursors the native step does not walk itself -- a proxy's, one of
 // inherited keys, a dictionary's, a Set's and a string's -- which each
 // entry meets in code compiled for the fast ones, and the other way about
-// (slowLong, compiled while it walks a proxy's keys).
+// (slowLong, compiled while it walks a proxy's keys). nested's loops, one in
+// the other, are left and entered again in their bodies, so that their
+// guards stay in the loops; its arrays grow under the cursor.
 const cursorGuardSetup = `
 	var shapes = [{a: 1, b: 2, c: 3}, {a: 4, b: 5, c: 6}, {3: 1, 1: 2, x: 3}]
 	function forin(o) { var s = ""; for (var k in o) s += k; return s }
@@ -38,6 +40,14 @@ const cursorGuardSetup = `
 	function broken(o) { var s = ""; for (var r = 0; r < 3; r++) for (var k in o) { if (k === "b") break; s += k } return s }
 	function long(o, n) { var c = 0; for (var i = 0; i < n; i++) for (var k in o) c += k.length; return c }
 	function slowLong(o, n) { var c = 0; for (var i = 0; i < n; i++) for (var k in o) c += k.length; return c }
+	function nested(a) {
+		var s = ""
+		for (var o of a) {
+			for (var v of o) { if (v === 3) break; s += v; if (v === 2) o.push(9) }
+			s += ";"
+		}
+		return s
+	}
 	var dict = {a: 1, b: 2, c: 3}
 	delete dict.a
 	dict.z = 4
@@ -53,7 +63,7 @@ const cursorGuardSetup = `
 	function all() {
 		var s = []
 		for (var i = 0; i < 3; i++) {
-			s.push(forin(shapes[i]), forof([i, 2, 3]), entries(), generated(shapes[i]), thrown(shapes[i]), broken(shapes[i]))
+			s.push(forin(shapes[i]), forof([i, 2, 3]), entries(), nested([[1, i], [2, 3], [], [4, 5, 3, 6], [2]]), generated(shapes[i]), thrown(shapes[i]), broken(shapes[i]))
 		}
 		return s.join("|")
 	}`
@@ -64,7 +74,8 @@ const cursorGuardSetup = `
 // never changes, so the guard checks the cursor once, on the way into the
 // loop (ssa's entryGuards), with no copy of the loop peeled for it: a
 // function of one loop keeps its guards on the edges into the loop's
-// header alone, and peels nothing. Each answer is the interpreter's, for
+// header alone, and peels nothing, and its step takes the cursor's state
+// found there (ssa's CursorState). Each answer is the interpreter's, for
 // loops entered every way (cursorGuardSetup), with cursors the native
 // step walks and others.
 func TestJITCursorGuard(t *testing.T) {
@@ -94,11 +105,19 @@ func jitCursorGuardChecked(t *testing.T) {
 	var mu sync.Mutex
 	// inside counts the guards in a loop's header, not on an edge into it.
 	guards, inside, peeled := map[string]int{}, map[string]int{}, map[string]int{}
+	// steps counts the guarded steps, stated those given their cursor's state.
+	steps, stated := map[string]int{}, map[string]int{}
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
-			n, in := 0, 0
+			n, in, step, state := 0, 0, 0, 0
 			for _, b := range f.Blocks {
 				for _, v := range b.Values {
+					if v.Op == ssa.OpCall && v.Calls()[0].Step && v.Calls()[0].Cursor {
+						step++
+						if len(v.Args) == 2 && v.Args[1].Type == ssa.Source {
+							state++
+						}
+					}
 					if v.Op == ssa.OpCursorOf {
 						n++
 						if b.Kind != ssa.BlockPlain || len(b.Succs) != 1 || !b.Succs[0].LoopHeader {
@@ -109,6 +128,7 @@ func jitCursorGuardChecked(t *testing.T) {
 			}
 			mu.Lock()
 			guards[fn.Name], inside[fn.Name], peeled[fn.Name] = n, in, f.Peel.Loops
+			steps[fn.Name], stated[fn.Name] = step, state
 			mu.Unlock()
 		}
 	})
@@ -126,6 +146,8 @@ func jitCursorGuardChecked(t *testing.T) {
 			t.Errorf("%s was never compiled", name)
 		} else if guards[name] == 0 || inside[name] != 0 || peeled[name] != 0 {
 			t.Errorf("%s: %d guards of its cursor, %d of them in its loop, %d loops peeled; want them all on the edges into the loop, none peeled", name, guards[name], inside[name], peeled[name])
+		} else if steps[name] == 0 || stated[name] != steps[name] {
+			t.Errorf("%s: %d of its %d steps given their cursor's state from before the loop; want them all", name, stated[name], steps[name])
 		}
 	}
 }

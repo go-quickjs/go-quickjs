@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,7 +102,7 @@ func TestJITParkedCodeLetsGoOfDeadObjects(t *testing.T) {
 					jitMarkingForTest(t)
 				}
 				r, setEpoch := jitParkRuntime(t, bg)
-				probe := weak.Make(r.global.getOwn(r.atoms.intern("probe")).value().Object())
+				probe := watchObject(r, r.objGetOwn(r.global, r.atoms.intern("probe")).value().Object())
 				if _, err := r.Run(compileForTest(t, `probe = null; g = null;`)); err != nil {
 					t.Fatal(err)
 				}
@@ -115,9 +114,10 @@ func TestJITParkedCodeLetsGoOfDeadObjects(t *testing.T) {
 					t.Fatal("f's code not parked")
 				}
 				for i := 0; i < 3; i++ {
+					r.heap.CollectMajor()
 					runtime.GC()
 				}
-				if probe.Value() != nil {
+				if probe.alive() {
 					t.Fatal("the array g read is alive, kept by f's parked code")
 				}
 				for i := 0; i < 300; i++ {
@@ -227,7 +227,7 @@ func TestJITParkedCodeKeepsStatics(t *testing.T) {
 	fl := jitGlobalClosure(r, "f")
 	key := r.jitRegKeyOf(fl)
 	e := r.jit.regCache[key]
-	statics := []*shape{noShape, dictShape, setterNext, absentHolder.shape}
+	statics := []*shape{noShape, dictShape, setterNext}
 	// What a site's entries for them hold: their shapes, the holder, and a
 	// cell holding the holder as a value.
 	kb := e.keep
@@ -245,14 +245,15 @@ func TestJITParkedCodeKeepsStatics(t *testing.T) {
 		if !slices.Equal(kb.shapes[shapes:], statics) {
 			t.Fatalf("%s, the statics' shapes are %v, not %v", when, kb.shapes[shapes:], statics)
 		}
-		if kb.holders[holders] != absentHolder || kb.cells[cells].ref != unsafe.Pointer(absentHolder) {
+		if kb.holders[holders] != absentHolder || *kb.cells[cells] != Obj(absentHolder) {
 			t.Fatalf("%s, absentHolder is not held", when)
 		}
 	}
-	if kb.shapes[shapes] != nil || kb.holders[holders] != nil {
+	if kb.shapes[shapes] != nil {
 		t.Fatal("parked, the statics are held strongly, their slots not cleared")
 	}
 	for i := 0; i < 3; i++ {
+		r.heap.CollectMajor()
 		runtime.GC()
 	}
 	for i := 0; i < 50; i++ {
@@ -296,9 +297,9 @@ func TestJITLastTurnParked(t *testing.T) {
 	run, _ := jitParkClockForTest(t, time.Microsecond)
 	jitNoInlineForTest(t, "g")
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	var probe weak.Pointer[Object]
+	var probe *heapWeakObj
 	keep := r.NewFunction("keep", 1, func(r *Runtime, this Value, args []Value) (Value, error) {
-		probe = weak.Make(args[0].Object())
+		probe = watchObject(r, args[0].Object())
 		return Undefined, nil
 	})
 	if err := r.SetProp(Obj(r.Global()), r.Intern("keep"), keep); err != nil {
@@ -338,9 +339,10 @@ func TestJITLastTurnParked(t *testing.T) {
 		t.Fatalf("f's code, calling g natively, not parked: %+v", e)
 	}
 	for i := 0; i < 3; i++ {
+		r.heap.CollectMajor()
 		runtime.GC()
 	}
-	if probe.Value() != nil {
+	if probe.alive() {
 		t.Fatal("the array g read is alive, kept by the code the last turn compiled")
 	}
 }
@@ -641,7 +643,7 @@ func (w *jitParkWalkForTest) walk(v reflect.Value) {
 				return
 			}
 			if src := (*jitPoolSource)(pool.Source); src != nil {
-				src.sample = nil
+				src.sample = 0
 				var ss []*unsafe.Pointer
 				sw := &jitParkWalkForTest{src: &ss}
 				sw.walk(reflect.ValueOf(src).Elem())
@@ -654,10 +656,6 @@ func (w *jitParkWalkForTest) walk(v reflect.Value) {
 		}
 	case reflect.Struct:
 		if t == jitParkValue {
-			x := (*Value)(unsafe.Pointer(v.UnsafeAddr()))
-			if b := math.Float64bits(x.num); b == objectBits || b == accessorBits || b == templateBits {
-				w.hold(&x.ref)
-			}
 			return
 		}
 		if t.PkgPath() != jitParkValue.PkgPath() {

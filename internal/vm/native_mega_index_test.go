@@ -138,7 +138,7 @@ func TestRegNativeMegaIndexed(t *testing.T) {
 						exits[i] += after[i] - before[i]
 					}
 				}
-				if !v.IsNumber() || v.num != nativeMegaIndexUseWant {
+				if !v.IsNumber() || v.Number() != nativeMegaIndexUseWant {
 					t.Fatalf("use = %v, want %v", v, nativeMegaIndexUseWant)
 				}
 			}
@@ -196,7 +196,7 @@ func TestRegNativeMegaCalls(t *testing.T) {
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{}.withNative(true))
 			defer r.Close()
-			if v, err := r.Run(compileForTest(t, nativeMegaCallsDefs+run)); err != nil || v.String().Go() != nativeMegaCallsWant {
+			if v, err := r.Run(compileForTest(t, nativeMegaCallsDefs+run)); err != nil || r.strGo(v.String()) != nativeMegaCallsWant {
 				t.Fatalf("native: %v, %v; want %s", v, err, nativeMegaCallsWant)
 			}
 			mk, _ := r.GetProp(Obj(r.Global()), r.Intern("cobjs"))
@@ -216,7 +216,7 @@ func TestRegNativeMegaCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !v.IsNumber() || v.num != 1800 {
+				if !v.IsNumber() || v.Number() != 1800 {
 					t.Fatalf("cuse = %v, want 1800 (Node's)", v)
 				}
 				if k == 0 {

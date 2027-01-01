@@ -103,7 +103,7 @@ func TestJITStoredAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s := got.String().Go(); s != "" {
+			if s := r.strGo(got.String()); s != "" {
 				t.Errorf("answers that are not the operation's:\n%s", s)
 			}
 			if mode.cfg.JIT && !r.jitTest.baselineOnly && r.RegNativeStats().Entries == 0 {

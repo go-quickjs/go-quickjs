@@ -15,8 +15,8 @@ import "weak"
 // after. V8 empties its stub caches at every full collection (heap.cc's
 // ClearStubCaches). Here:
 //
-//   - within a turn they are emptied once each of the collector's cycles
-//     (turnCachesEmpty; the JIT's by its flush too);
+//   - within a turn they are emptied once each of the cycles of Go's
+//     collector (turnCachesEmpty; the JIT's by its flush too);
 //   - as a turn ends with no frame running, the runtime lets go of them all
 //     (turnCachesAway), keeping one weak pointer to what holds them
 //     (turnCaches): short turns fill nothing again, and an idle runtime,
@@ -38,7 +38,7 @@ import "weak"
 
 // turnCaches is what the runtime holds only while turns run.
 type turnCaches struct {
-	// at is the collector's cycle (gcEpoch) they were last known empty in.
+	// at is the cycle of Go's collector (gcEpoch) they were last known empty in.
 	at uint32
 	// gen is a number no other turnCaches has or had, nor these before they
 	// were last emptied: a site whose gen it is has a slot in owns

@@ -4,16 +4,16 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
+
 	"sync/atomic"
 	"time"
-	"unsafe"
 	"weak"
 
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/date"
 	"github.com/go-quickjs/go-intl/temporal"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -28,6 +28,13 @@ type Runtime struct {
 	// belongs to, or the one the host is evaluating in. Its fields are
 	// promoted, so r.proto and r.global are the current realm's.
 	*Realm
+	// mainRealm is the runtime's primary realm, kept rooted across temporary
+	// realm switches (RunIn, InRealm, cross-realm calls).
+	mainRealm *Realm
+	// realmStack pins outer realms saved on the Go call stack across nested
+	// realm switches so major GC cannot reclaim an enclosing realm while an
+	// inner realm executes.
+	realmStack []*Realm
 
 	atoms *atomTable
 
@@ -120,7 +127,7 @@ type Runtime struct {
 	frameHigh int
 	// joining is the objects a join or toLocaleString of Array or
 	// TypedArray is under way on; see joinOnce.
-	joining []*Object
+	joining []Object
 
 	// stackAccessor is the own stack property under WithNodeQuirks and for
 	// Error.captureStackTrace, whose getter and setter are stackGetter and
@@ -147,7 +154,7 @@ type Runtime struct {
 	asyncModuleOrder int
 
 	// symbolRegistry backs Symbol.for and Symbol.keyFor.
-	symbolRegistry map[string]*Symbol
+	symbolRegistry map[string]Symbol
 
 	// wellKnown holds the well-known symbols, which the interpreter consults
 	// for iteration, coercion and instanceof.
@@ -178,35 +185,30 @@ type Runtime struct {
 	// interpreter reads moves.
 	_ [2]uintptr
 	// comma is ",", join's separator when it is given none.
-	comma *String
+	comma String
 	// splitBuf is where split collects its pieces before the array is made
 	// of them, kept for the next split.
 	splitBuf []Value
 	// intStrings are the strings of the integers below len(intStrings),
 	// each made the first time it is asked for: see intString.
-	intStrings *[1024]*String
+	intStrings *[1024]String
 	// charStrings are the strings of one ASCII character, and wordStrings
 	// those of undefined, null, false and true, made the first time each is
 	// asked for: see unitString and wordString.
-	charStrings *[128]*String
+	charStrings *[128]String
 	// latin1Strings are those of one character from 128 to 255
 	// (latin1CharString).
-	latin1Strings *[128]*String
-	wordStrings   [4]*String
+	latin1Strings *[128]String
+	wordStrings   [4]String
 
 	// keptAlive holds the values a WeakRef has handed out during the current
 	// job. Two calls to deref in one turn have to answer the same way, so the
 	// target cannot be collected between them; the list is released when the
 	// job queue drains.
 	keptAlive []Value
-	// cleanups carries the finalization callbacks the collector has released.
-	// It is the boundary between the collector's goroutine and this one.
-	cleanups *cleanupQueue
-	// registries are the FinalizationRegistry objects, so that retired
-	// registrations can be pruned. Held weakly: a registry with live
-	// registrations is kept alive by the cleanups it armed, and one with none
-	// has nothing left to prune.
-	registries []weakTarget
+	// held is what Go code keeps references in, in memory of Go's own, for
+	// as long as it is at work with it (heldrefs.go).
+	held []heldEntry
 	// onUncaughtException reports to the host an exception nothing in the
 	// script can catch -- one a queueMicrotask callback or a finalization
 	// callback throws, which runs as a job of its own with nothing to throw
@@ -215,7 +217,7 @@ type Runtime struct {
 
 	// maybeUnhandled holds the promises rejected with nothing waiting for
 	// them, which the end of the turn decides about.
-	maybeUnhandled []*Object
+	maybeUnhandled []Object
 	// onUnhandledRejection is what the host wants done about one.
 	onUnhandledRejection func(reason Value, promise Value)
 
@@ -228,7 +230,7 @@ type Runtime struct {
 	// typeofStrs are the strings typeof answers, made once each: a program
 	// that asks typeof in a loop otherwise makes a string every time. They
 	// are the runtime's own, since a String caches its code units in itself.
-	typeofStrs [8]*String
+	typeofStrs [8]String
 	// asyncCtx is the async context: a value the host sets, which a job
 	// carries from where it was queued -- a reaction, from where it was
 	// registered -- to where it runs. See SetAsyncContext.
@@ -248,7 +250,7 @@ type Runtime struct {
 	moduleLoader ModuleLoader
 	// onImportMeta fills in a module's import.meta, which is the host's to
 	// decide the contents of.
-	onImportMeta func(specifier string, meta *Object)
+	onImportMeta func(specifier string, meta Object)
 
 	// evaluator compiles and runs source text for eval and the Function
 	// constructor. It is nil when code generation is disabled.
@@ -306,6 +308,16 @@ type Runtime struct {
 	// loads modules -- a loader, a synthetic module's evaluate -- with no
 	// script running; see hostCall.
 	hostCalls int
+	// someFns are the templates whose someFn has been set since the last
+	// collection.
+	someFns []*closureCode
+	// openIndex finds a frame's open upvalues where it has many (openOn).
+	openIndex openIndex
+	// layoutTables counts the tables of the layouts there are.
+	layoutTables layoutTables
+	// sharedChecked counts the comparisons of all the data that functions
+	// share with what it was made (verifyShared).
+	sharedChecked uint64
 	// debug is the debugger of a runtime made for one, and nil for any
 	// other; see debug.go.
 	debug *debugState
@@ -327,10 +339,6 @@ type Runtime struct {
 	// nothing: it kept the arguments the removed closure trees' calls in
 	// tail position copied out of their frames' windows.
 	tailArgs []Value
-	// bigFree is the BigInts the interpreter's operators have given back
-	// (bigGive), for bigInPlace to make results in (bigTake); nil until one
-	// is.
-	bigFree *bigFreeList
 	// arraySamples are the literal sites holding a sample, which a
 	// collection or the turn's end releases (arrayroom.go). They take the
 	// room of the realm's leafFns, which was the runtime's, so that no later
@@ -345,7 +353,7 @@ type Runtime struct {
 	// index, by its number: made once, as a string is never changed, where
 	// each loop over a dictionary's keys had made each of them anew. At the
 	// end, so that no field the interpreter reads moves.
-	keyStrings []*String
+	keyStrings []String
 	// forInLast is the last for...in's cursor made, which the next takes if
 	// its loop has finished (forInCursor), and clearReturnedFrames lets go.
 	// Here, so that no field the interpreter reads moves.
@@ -382,10 +390,8 @@ type Runtime struct {
 	// its layout (dictForIn), which clearReturnedFrames lets go.
 	dictKeys dictKeys
 	// strConsts are the strings the program's string constants were made,
-	// by their text, held weakly (constString), and strConstsSweep the
-	// count past which the dead are swept out.
-	strConsts      map[string]weak.Pointer[String]
-	strConstsSweep int
+	// by their text, held weakly (constString).
+	strConsts map[string]String
 	// caseMemo remembers the case conversions of short ASCII strings by
 	// their text (asciiCaseMemo); made at the first.
 	caseMemo *caseMemo
@@ -420,8 +426,9 @@ type Runtime struct {
 	typedRuns []typedRun
 	// asmHeaps are the heaps of typed code native code reads, which
 	// bufferChanged keeps current (asmHeapKeep), held weakly: a heap lives
-	// as long as its typed code does (regCode's typedExt), and its view and
-	// buffer with it.
+	// as long as its typed code does (regCode's typedExt), and past its
+	// buffer, which the engine heap frees, until Go's collector finds it:
+	// a collection drops those of the buffers it frees (sweepAsmHeaps).
 	asmHeaps []weak.Pointer[asmHeap]
 	// gcYield is Config.GCYieldMode's state (writebarrier.go), after every field the
 	// interpreter reads, so that it moves none of them.
@@ -452,6 +459,9 @@ type Runtime struct {
 	// Thrown's local), given back empty by the handler that took its value
 	// (releaseCaught); nil while one is lent.
 	caught *Thrown
+	// shapeTable maps RecordShape IDs to *shape; placed before jitFields so
+	// native handlers read it at the same offset with and without quickjs_jit.
+	shapeTable []*shape
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last
@@ -464,6 +474,11 @@ type Runtime struct {
 // field, whatever it comes to hold, so that nothing added to it moves a
 // field the interpreter or generated code reads.
 type runtimeTail struct {
+	// hostHeld is what host packages keep references in (HoldUntil).
+	hostHeld []*hostHeld
+	// funcSlab is what the data of the built-in functions are cut from
+	// while a realm is built.
+	funcSlab []funcData
 	// jobHead is where the microtasks still to run begin: those before it
 	// have run. The queue is reused from its start once it empties, rather
 	// than each job taken from the front of the slice, which made an append
@@ -474,12 +489,66 @@ type runtimeTail struct {
 	// sweep of a collector's cycle finds those running among
 	// (endedStatesLetGo).
 	nativeCtxs []*nativeCtx
+	// absentObj is an object of no layout whose one value is undefined, made
+	// the first time it is asked for: see absentObject.
+	absentObj Object
 	// ctxDone is ctx's Done(), asked once where SetContext installs ctx:
 	// what every check of it reads, nil for a context that never ends
 	// (context.Background's) or none. ctxErr is ctx's Err() once ctxDone
 	// has closed, asked once and kept (ctxEnded).
 	ctxDone <-chan struct{}
 	ctxErr  error
+
+	// waitAsyncPromises holds pending Atomics.waitAsync promises on the
+	// runtime's goroutine so cross-goroutine notifiers capture only a numeric
+	// slot ID (slot 0 unused; TestHeapWaitAsync).
+	waitAsyncPromises []Object
+	waitAsyncFree     []uint32
+
+	// Entry guard, engine heap lifecycle, record tables, and collection-deferral state.
+	heap            *heap.Heap
+	refs            heap.Refs // heap's
+	scratch         propCache // scratchOf's
+	heapStack       *heap.ValueStack
+	bigFree         *bigFreeList
+	sweptHeapEpoch  uint64
+	templateTable   []*closure
+	realmTable      []*Realm
+	moduleTable     []*Module
+	codeTable       []*codeRecord
+	weakRefs        []Object
+	finalizers      []Object
+	pendingCleanups []pendingCleanup
+	objFinalizers   []objFinalizer
+	heapUnmapCount  int
+	noStackScan     bool               // built-ins hold collections off (a test's, before the heap is made)
+	scanG           uintptr            // the goroutine whose stack has the frames, 0 if it is not known (EnterEntry)
+	entered         string             // the function of the outermost entry, where no stack is read
+	unlisted        map[uintptr]string // unlistedAt by where a call returns to
+	heapClosed      bool
+	initErr         error
+	entryDepth      int
+	noGC            int
+
+	// goGCCanary detects Go garbage collections synchronously without a
+	// cleanup goroutine: once Go collects the unreferenced canary, Value()
+	// reads nil and PollGoGC frees the slots of what the host has dropped.
+	goGCCanary weak.Pointer[[4]uint64]
+	// activeGens and activeJobs root currently-executing generators and jobs
+	// while they are off the microtask queue or suspended on the Go stack.
+	activeGens []*generator
+	activeJobs []*job
+
+	// young are the functions' caches the next minor collection looks
+	// through (youngCaches).
+	young youngCaches
+	// cachedShapes are the shapes a major collection under way has met in
+	// the caches of the functions it reached (askCachedShapes).
+	cachedShapes []*shape
+	// unboundThis are the bindings that an arrow took before a super()
+	// bound them (traceUnboundThis).
+	unboundThis []weak.Pointer[thisBinding]
+
 	// unwound is the first panic that unwound the runtime's frames
 	// (Unwound), after which it runs no more script; OnUnwound, which its
 	// host may set, is told so once, as it happens. Last, past what the
@@ -490,6 +559,10 @@ type runtimeTail struct {
 	// (hostLeave): what its frames were in runs no more, though the depths
 	// say otherwise. releaseDue says ReleaseClosed was called before then.
 	left, releaseDue bool
+
+	// keyStringsNew are the atoms whose keyStrings were made since the last
+	// collection. The others' strings are old, and what a minor one keeps.
+	keyStringsNew []Atom
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -520,43 +593,43 @@ type Realm struct {
 	// scope and sandbox are set for a context, as node:vm makes them: scope
 	// is what its global code resolves names against, a proxy of the global
 	// object that forwards to sandbox first. See contextify.go.
-	scope   *Object
-	sandbox *Object
+	scope   Object
+	sandbox Object
 
 	// global is the global object, and globalEnv is the scope that var and
 	// function declarations at the top level bind into.
-	global *Object
+	global Object
 	// intlProtos holds the prototypes of the Intl constructors, which are
 	// built only if something asks for Intl at all.
-	intlProtos map[string]*Object
+	intlProtos map[string]Object
 	// intlFallback is the symbol a formatter made without new is hidden under.
-	intlFallback *Symbol
+	intlFallback Symbol
 	// intlNamespace is Intl, once it has been built.
-	intlNamespace *Object
+	intlNamespace Object
 	// lazyGlobals settles each global built when first read -- Intl,
 	// Temporal -- into the data property it stands for; see
 	// defineLazyGlobal.
-	lazyGlobals map[Atom]func(*Runtime)
+	lazyGlobals map[Atom]*lazyGlobalEntry
 	// temporalDurationProto is retained because Instant difference operations
 	// create Duration results after the lazy Temporal namespace has been built.
-	temporalNamespace     *Object
-	temporalDurationProto *Object
+	temporalNamespace     Object
+	temporalDurationProto Object
 	// PlainDateTime conversions create PlainDate results through the retained
 	// intrinsic prototype rather than an observable constructor lookup.
-	temporalInstantProto        *Object
-	temporalPlainDateProto      *Object
-	temporalPlainDateTimeProto  *Object
-	temporalPlainMonthDayProto  *Object
-	temporalPlainTimeProto      *Object
-	temporalPlainYearMonthProto *Object
-	temporalZonedDateTimeProto  *Object
+	temporalInstantProto        Object
+	temporalPlainDateProto      Object
+	temporalPlainDateTimeProto  Object
+	temporalPlainMonthDayProto  Object
+	temporalPlainTimeProto      Object
+	temporalPlainYearMonthProto Object
+	temporalZonedDateTimeProto  Object
 	// globalLex holds a script's top-level let, const and class bindings.
 	//
 	// They are not properties of the global object -- `let x = 1` does not make
 	// globalThis.x -- but they outlive the script that declared them and are
 	// visible to the next one and to eval, so they need somewhere of their own
 	// to live. A binding still in its dead zone is stored uninitialized.
-	globalLex *Object
+	globalLex Object
 	// lexNames has a bit set for each name globalLex has a binding of, by
 	// atom: whether a global's name is shadowed by one is asked at every
 	// global read and write, and a binding, once declared, stays.
@@ -565,20 +638,20 @@ type Realm struct {
 	// requires to exist before any script runs.
 	proto         intrinsics
 	stackAccessor Value
-	stackGetter   *Object
-	stackSetter   *Object
+	stackGetter   Object
+	stackSetter   Object
 	// frameless are the built-ins a trace passes over, as V8 runs them
 	// without a frame: Function.prototype.call and apply, Reflect.apply and
 	// Reflect.construct.
-	frameless [4]*Object
+	frameless [4]Object
 	// globalThis is the global object as a Value, held once because a sloppy
 	// call with no receiver substitutes it on every call.
 	globalThis Value
 	// genFuncProto, asyncFuncProto and asyncGenFuncProto are the intrinsic
 	// prototypes of the three kinds of function that are not ordinary.
-	genFuncProto      *Object
-	asyncFuncProto    *Object
-	asyncGenFuncProto *Object
+	genFuncProto      Object
+	asyncFuncProto    Object
+	asyncGenFuncProto Object
 	// typedArrayCtor is %TypedArray%, and typedArrayProtos and typedArrayCtors
 	// hold one prototype and one constructor per element type.
 	//
@@ -586,29 +659,29 @@ type Realm struct {
 	// constructor property, which a script may redefine: the species protocol
 	// falls back to the intrinsic, and an intrinsic that a script can replace
 	// is not one.
-	typedArrayCtor   *Object
-	typedArrayProtos [12]*Object
-	typedArrayCtors  [12]*Object
+	typedArrayCtor   Object
+	typedArrayProtos [12]Object
+	typedArrayCtors  [12]Object
 	// promiseCtor is the intrinsic Promise, which the capability machinery
 	// compares against to take its fast path.
-	promiseCtor *Object
+	promiseCtor Object
 	// throwTypeErrorFn is %ThrowTypeError%, the one function that both reading
 	// and writing a restricted property calls. There is exactly one of it per
 	// realm, which a script can observe.
-	throwTypeErrorFn *Object
+	throwTypeErrorFn Object
 	// hasInstanceFn and regexpExecFn are Function.prototype[Symbol.hasInstance]
 	// and RegExp.prototype.exec, which instanceof and the RegExp methods call
 	// with call1.
-	hasInstanceFn, regexpExecFn *Object
+	hasInstanceFn, regexpExecFn Object
 	// applyFn is Function.prototype.apply, which a call of apply given a
 	// function's own arguments stands in for; see regApplyArgs.
-	applyFn *Object
+	applyFn Object
 	// callFn is Function.prototype.call, whose calls callDirect makes
 	// itself; see callThrough.
-	callFn *Object
+	callFn Object
 	// reflectConstructFn is Reflect.construct, whose calls the call
 	// handler makes constructions it enters itself (nativeReflect).
-	reflectConstructFn *Object
+	reflectConstructFn Object
 	// regexpFlagProps is RegExp.prototype's flags getter and the getters it
 	// reads, as the realm made them: see builtinFlags.
 	regexpFlagProps []builtinProp
@@ -623,14 +696,14 @@ type Realm struct {
 	regexpSplitProps, regexpSpeciesProps []builtinProp
 	// objectToStringFn is Object.prototype.toString, which tells a structured
 	// clone how V8 would name an object it refuses.
-	objectToStringFn *Object
+	objectToStringFn Object
 	// arrayValuesFn is Array.prototype.values, which the iteration fast paths
 	// compare against: an array iterates the way they assume only if this is
 	// still what its Symbol.iterator resolves to.
-	arrayValuesFn *Object
+	arrayValuesFn Object
 	// arrayIterNextFn is %ArrayIteratorPrototype%.next, which for-of's fast
 	// path stands in for only while it is still there.
-	arrayIterNextFn *Object
+	arrayIterNextFn Object
 	// arrayIterCell is the validity cell of %ArrayIteratorPrototype%'s
 	// chain as it was when nothing on it had a return method, or nil
 	// (arrayIterNoReturn): while it is valid, closing an array walked in
@@ -638,21 +711,16 @@ type Realm struct {
 	arrayIterCell *protoCell
 	// uint8Proto is Uint8Array.prototype, which the base64 conversions need in
 	// order to build their results.
-	uint8Proto *Object
+	uint8Proto Object
 	// iteratorCtor, helperProto and wrapProto back the iterator helpers.
-	iteratorCtor *Object
-	helperProto  *Object
-	wrapProto    *Object
+	iteratorCtor Object
+	helperProto  Object
+	wrapProto    Object
 	// pureRefused records, while a pure body is evaluated, that a store
 	// below was refused for want of mayStore; see pureCallAt.
 	pureRefused bool
 
-	// funcSlab is what the built-in functions are cut from, so that a realm's
-	// hundreds of them are a few dozen allocations rather than one each, and
-	// building says whether it is still open. Both are done with once the
-	// realm is built: a function made later lives as long as whatever holds
-	// it, which is not as long as the realm.
-	funcSlab []funcObject
+	// building says whether the realm is still being initialized.
 	building bool
 	// templatesAt is how many entries templateCache is to have before it is
 	// looked through for code since collected (newTemplateSites). In the
@@ -661,22 +729,22 @@ type Realm struct {
 	// evalFn is the intrinsic eval, which a call site compares its callee
 	// against: a direct eval is one that actually reaches this function, and a
 	// name that resolves to anything else is an ordinary call.
-	evalFn *Object
+	evalFn Object
 	// arrayBufferProto and typedArrayProto are held here rather than in
 	// intrinsics because the typed array constructors are generated in a loop
 	// and need to reach them by name.
-	arrayBufferProto *Object
+	arrayBufferProto Object
 	// sharedArrayBufferCtor is the intrinsic SharedArrayBuffer, which its
 	// slice falls back to when a species gives none.
-	sharedArrayBufferCtor *Object
+	sharedArrayBufferCtor Object
 	// abstractModuleSource is %AbstractModuleSource%, which no global names.
-	abstractModuleSource *Object
+	abstractModuleSource Object
 	// legacyRegExp is what RegExp.$1 and the rest describe.
 	legacyRegExp legacyRegExpStatics
 	// arrayBufferCtor is the intrinsic ArrayBuffer, which slice falls back to
 	// when the object names no species of its own.
-	arrayBufferCtor *Object
-	typedArrayProto *Object
+	arrayBufferCtor Object
+	typedArrayProto Object
 	// templateCache keeps the object identity that tagged templates require:
 	// the same template site must hand the same strings array to its tag on
 	// every evaluation. It is by the address of the site's function, which
@@ -686,7 +754,7 @@ type Realm struct {
 	// %GeneratorPrototype%.next, which a for-of loop over a generator need
 	// not look up while they are what the generator inherits; see
 	// generatorIteration.
-	genIterFn *Object
+	genIterFn Object
 	// throwTypeErrorPair is the accessor pair of an unmapped arguments
 	// object's callee, %ThrowTypeError% for both halves: one per realm, as
 	// the function is, shared by every such object, since a
@@ -694,7 +762,7 @@ type Realm struct {
 	throwTypeErrorPair Value
 	// genReturnFn is %GeneratorPrototype%.return, which closing a loop
 	// over a generator need not call as a script calls it; see iterReturn.
-	genReturnFn *Object
+	genReturnFn Object
 	// genIteration is what generatorIteration found last, kept while it
 	// holds.
 	genIteration genIterationCache
@@ -710,7 +778,7 @@ type Realm struct {
 	// regexpTestProps the property that holds it: with regexpExecFn, the
 	// methods a call of a RegExp literal's may give the literal its RegExp
 	// back after (regexpLiteralDone).
-	regexpTestFn    *Object
+	regexpTestFn    Object
 	regexpTestProps []builtinProp
 	// regexpProtoShape is RegExp.prototype's layout as the realm was built
 	// with it, which a script's change to it leaves for good.
@@ -720,17 +788,20 @@ type Realm struct {
 	// regexpSymMatchProps RegExp.prototype[Symbol.split] and [Symbol.match]:
 	// what a call given a RegExp literal may give the literal its RegExp
 	// back after (regexpArgCall).
-	strReplaceFn, strSplitFn, strMatchFn     *Object
+	strReplaceFn, strSplitFn, strMatchFn     Object
 	regexpSymSplitProps, regexpSymMatchProps []builtinProp
 	// regexpExecDead is where exec's leaf, the function regexpExecFn holds
 	// (regexpLeaves), is told that nothing reads the result of the call
 	// about to be made (regexpLeaf's dead).
-	regexpExecDead **Object
+	regexpExecDead *Object
 	// strReplaceDead is where String.prototype.replace, the function
 	// strReplaceFn holds, is told so of the call about to be made, of its
 	// RegExp (replaceDead's dead).
-	strReplaceDead **Object
-	genNextFn      *Object
+	strReplaceDead *Object
+	// regexpExecFD and strReplaceFD cache the funcData of regexpExecFn and
+	// strReplaceFn to avoid repeated extern-table lookups in marked RegExp calls.
+	regexpExecFD, strReplaceFD *funcData
+	genNextFn                  Object
 
 	// What follows had been the runtime's, each once for all its realms, but
 	// each holds what a realm's own code made or found -- its built-ins, a
@@ -740,16 +811,16 @@ type Realm struct {
 
 	// powFn is Math.pow, which the native tier computes itself where its
 	// answer is exact (jitFeedback.Intrinsic).
-	powFn *Object
+	powFn Object
 	// atan2Fn and hypotFn are Math.atan2 and Math.hypot, which native code
 	// has Go compute.
-	atan2Fn, hypotFn *Object
+	atan2Fn, hypotFn Object
 	// randomFn is Math.random, which native code makes itself (a native
 	// tier's intrinsic).
-	randomFn *Object
+	randomFn Object
 	// leafFns are the built-ins with a frameless application past
 	// elemRandom (setElemOp), for the JIT to know them by (jitPlainSet).
-	leafFns []*Object
+	leafFns []Object
 	// argsLayouts are the layouts of an unmapped and a mapped arguments
 	// object, from the first of each made.
 	argsLayouts [2]*shape
@@ -774,7 +845,7 @@ type Realm struct {
 	// of for its targets' sake, and finalizingAt how many of them there
 	// are to be before they are looked through for those with no cell
 	// left (keepRegistry).
-	finalizing   map[*Object]struct{}
+	finalizing   map[Object]struct{}
 	finalizingAt int
 	// jsonHints is what JSON.parse has seen of the realm's documents.
 	jsonHints *jsonHints
@@ -785,7 +856,7 @@ type Realm struct {
 	// callerAccessors are the getter and setter of the realm's sloppy
 	// functions' own caller in standards mode, made when first needed; see
 	// legacyCallerAccessors.
-	callerAccessors [2]*Object
+	callerAccessors [2]Object
 	// primAbsent remembers the keys found nowhere on a primitive's
 	// prototype chain, with the chain's cell; see primProp. Made when
 	// first needed.
@@ -793,9 +864,9 @@ type Realm struct {
 	// Original own slots, checked against the current property layouts.
 	arrayIteratorSlot, arrayNextSlot int32
 	// strReplaceAllFn is String.prototype.replaceAll as the realm made it.
-	strReplaceAllFn *Object
+	strReplaceAllFn Object
 	// arrJoinFn is Array.prototype.join as the realm made it.
-	arrJoinFn *Object
+	arrJoinFn Object
 	// regexpInitShape is the layout of a RegExp the realm makes -- lastIndex
 	// its one property, writable, the realm's RegExp.prototype its
 	// prototype -- which native code takes a RegExp's layout for (the
@@ -813,6 +884,9 @@ type Realm struct {
 	// it. warmContext says a test made the realm a context after its code
 	// ran (contextifyAfterRunning), which no public path does.
 	ranCode, warmContext bool
+	// recordID is this realm's RecordRealm ID in Runtime.heap.
+	recordID   uint32
+	recordDead bool
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Being kilobytes long, after what native
@@ -823,76 +897,76 @@ type Realm struct {
 
 // intrinsics holds the built-in prototypes and constructors.
 type intrinsics struct {
-	object         *Object
-	function       *Object
-	array          *Object
-	str            *Object
-	number         *Object
-	boolean        *Object
-	symbol         *Object
-	bigint         *Object
-	err            *Object
-	date           *Object
-	regexp         *Object
-	mapProto       *Object
-	setProto       *Object
-	promise        *Object
-	generator      *Object
-	asyncGenerator *Object
-	iterator       *Object
+	object         Object
+	function       Object
+	array          Object
+	str            Object
+	number         Object
+	boolean        Object
+	symbol         Object
+	bigint         Object
+	err            Object
+	date           Object
+	regexp         Object
+	mapProto       Object
+	setProto       Object
+	promise        Object
+	generator      Object
+	asyncGenerator Object
+	iterator       Object
 	// asyncIterator is %AsyncIteratorPrototype%, which every async iterator
 	// inherits from and which exists to carry the one method that makes an
 	// async iterator its own iterable.
-	asyncIterator *Object
-	arrayIter     *Object
-	stringIter    *Object
+	asyncIterator Object
+	arrayIter     Object
+	stringIter    Object
 	// mapIter and setIter are the prototypes a Map's and a Set's iterators
 	// inherit from, which differ only in the tag they report.
-	mapIter *Object
-	setIter *Object
+	mapIter Object
+	setIter Object
 	// regexpStringIter is the prototype matchAll's iterator inherits from.
-	regexpStringIter *Object
+	regexpStringIter Object
 	// regexpCtor is %RegExp%, the fallback when a species lookup finds none.
-	regexpCtor *Object
+	regexpCtor Object
 	// arrayCtor is %Array%, which a species lookup compares against to decide
 	// whether a plain array will do, and arraySpecies its Symbol.species
 	// getter as it was made (plainSpecies).
-	arrayCtor    *Object
-	arraySpecies *Object
+	arrayCtor    Object
+	arraySpecies Object
 
 	// nativeErrors are the prototypes of TypeError, RangeError and friends,
 	// indexed by errorKind.
-	nativeErrors [errorKindCount]*Object
+	nativeErrors [errorKindCount]Object
 	// errorCtors are the corresponding constructors.
-	errorCtors [errorKindCount]*Object
+	errorCtors [errorKindCount]Object
 	// sharedArrayBuffer is SharedArrayBuffer.prototype, which a buffer over
 	// memory another runtime shared is made with.
-	sharedArrayBuffer *Object
+	sharedArrayBuffer Object
 	// callSite is the prototype of the objects Error.prepareStackTrace is
 	// given the frames of a stack trace as.
-	callSite *Object
+	callSite Object
 	// hostIter is the prototype of the iterators a host's sequences are
 	// handed to script as, made when one first is; see NewHostIterator.
-	hostIter *Object
+	hostIter Object
 }
 
 // wellKnownSymbols are the symbols the language itself uses.
 type wellKnownSymbols struct {
-	iterator           *Symbol
-	asyncIterator      *Symbol
-	hasInstance        *Symbol
-	toPrimitive        *Symbol
-	toStringTag        *Symbol
-	species            *Symbol
-	isConcatSpreadable *Symbol
-	unscopables        *Symbol
-	match              *Symbol
-	matchAll           *Symbol
-	replace            *Symbol
-	search             *Symbol
-	split              *Symbol
-	dispose            *Symbol
-	asyncDispose       *Symbol
+	iterator           Symbol
+	asyncIterator      Symbol
+	hasInstance        Symbol
+	toPrimitive        Symbol
+	toStringTag        Symbol
+	species            Symbol
+	isConcatSpreadable Symbol
+	unscopables        Symbol
+	match              Symbol
+	matchAll           Symbol
+	replace            Symbol
+	search             Symbol
+	split              Symbol
+	dispose            Symbol
+	asyncDispose       Symbol
 }
 
 // closureCode is the part of a closure its template's closures share.
@@ -938,6 +1012,11 @@ type closureCode struct {
 	// (regTypedOf): only its first closure's link is tried. In the
 	// padding after jitEnters.
 	asmTried bool
+	// regCallsYoung says the template is on the list of those whose call
+	// caches were filled since the last collection (youngCaches's calls).
+	// It implies regCallsHeld, so that a fill asks for it alone. In the
+	// padding after asmTried.
+	regCallsYoung bool
 	// arrays are this template's empty array literals' sites, in this
 	// realm, by the register compiler's count of them (regNewArrayE); nil
 	// where one has not run. A pointer, and regTyped beside it, where the
@@ -996,6 +1075,19 @@ type closureCode struct {
 	// them by without checking each; nil for any other. Last, so that no
 	// field before it moves.
 	ctorInit *initCache
+	// Engine heap record metadata.
+	recordID     uint32
+	codeRecordID uint32
+	recordRT     *Runtime
+	recordDead   bool
+	// someFn is a function of the template that lives, for the JIT, which asks
+	// what a function's captured bindings hold (someCaptures), or 0: the one
+	// that asked last to be compiled, or else the last that Go made with its
+	// bindings. someFnListed says the next minor collection looks whether it
+	// died (sweepSomeFns). sharedFn is what the functions share.
+	someFnListed bool
+	someFn       Object
+	sharedFn     *sharedFunc
 	// jitCodeFields is what the JIT keeps for the template's closures
 	// alike: the hint of the code their function has. Second to last, so
 	// that every field before it, which the calls read, is where it is in
@@ -1008,7 +1100,7 @@ type closureCode struct {
 	// on the global object, and the module environment for module code --
 	// which inherits from the global object, so the prototype chain
 	// performs the scope lookup.
-	env *Object
+	env Object
 }
 
 // closure is a function template paired with the upvalues it captured.
@@ -1016,7 +1108,7 @@ type closure struct {
 	fn *bytecode.Function
 	// upvalues are the captured bindings, shared with the frames that own them
 	// until those frames return.
-	upvalues []*upvalue
+	upvalues []upvalue
 	// closureCode is what every closure made from the template shares, held
 	// once: each had kept its own copy of the three slices, 72 bytes of a
 	// closure that DeltaBlue and Havlak make one of for each forEach.
@@ -1026,29 +1118,12 @@ type closure struct {
 	realm *Realm
 }
 
-// upvalue is a captured variable.
-//
-// While the owning frame is live the upvalue points into that frame's local
-// slice, so reads and writes see the same storage as the owner. When the frame
-// returns, the value is copied into the box and the pointer is redirected at
-// it, which is what keeps a closure working after its enclosing call has
-// finished.
-type upvalue struct {
-	// slot points at the live location, either into a frame's locals or at
-	// closed below.
-	slot *Value
-	// closed holds the value once the owning frame has returned.
-	closed Value
-}
-
-func (u *upvalue) get() Value  { return *u.slot }
-func (u *upvalue) set(v Value) { *u.slot = v }
-
-// close detaches the upvalue from a frame that is about to return.
-func (u *upvalue) close() {
-	u.closed = *u.slot
-	u.slot = &u.closed
-}
+// upvalue is a 32-bit compressed engine-heap reference to a 16-byte KindCell
+// object inside Runtime.heap (docs/engine-heap-design.md, "Objects, arrays,
+// functions and cells").
+// While open, its Aux32 names a slot in Runtime.heapStack; when closed, its
+// value is copied into CellHeader.Value and Aux32 points to cell+8.
+type upvalue uint32
 
 // frame is one activation record.
 type frame struct {
@@ -1071,8 +1146,8 @@ type frame struct {
 	// or reads it of a frame the native handlers entered, a closure's always,
 	// whose kind their call wrote and whose closure Go is to write
 	// (nativeMake). locals, base, pc, thisRef, evalVars and withScopes go by
-	// the same rule. The memory meter alone reads a built-in's frame whole,
-	// on purpose: what the frame keeps of the one before it is held.
+	// the same rule. The collector reads this and newTarget by the kind too
+	// (wrote): what a maker does not write, it does not read.
 	regKind uint8
 	// paramsOnly runs the frame's parameter prologue and stops there, which is
 	// how a generator binds its parameters when it is called rather than on
@@ -1083,14 +1158,14 @@ type frame struct {
 	newTarget Value
 	// callee is the function object being executed, which a named function
 	// expression refers to by its own name.
-	callee *Object
+	callee Object
 	// args is the argument list as passed, which `arguments` and the rest
 	// parameter both read.
 	args []Value
 
 	// openUpvalues lists the upvalues that point into this frame's locals and
 	// must be closed when it returns.
-	openUpvalues []*upvalue
+	openUpvalues []upvalue
 
 	// handlers is the exception handler stack for this frame.
 	handlers []handler
@@ -1108,16 +1183,16 @@ type frame struct {
 	// almost every frame: only a sloppy function containing a direct eval gets
 	// one, and one created in an enclosing function is its prototype, so a
 	// single lookup finds whichever declared the name.
-	evalVars *Object
+	evalVars Object
 
 	// withScopes are the objects of the `with` statements this frame is inside,
 	// outermost first. Nil for almost every frame: `with` is forbidden in
 	// strict mode, so nothing modern has one.
-	withScopes []*Object
+	withScopes []Object
 
 	// native names the Go function for a frame that is executing native code,
 	// so that stack traces can show it.
-	native funcName
+	native string
 
 	// savedSP records the operand stack depth at a suspension, so that a
 	// generator saves exactly the live portion of its stack.
@@ -1130,7 +1205,23 @@ type frame struct {
 	// a push at its depth writes it again or the frames that returned are
 	// let go of (clearReturnedFrames): nothing reads it but through
 	// withScopes.
-	scope [1]*Object
+	scope [1]Object
+}
+
+// wrote reports whether f's this and new.target are f's, for what reads
+// every frame, the collector and the memory meter: a register frame's kind
+// (regKind) says which of them its maker wrote. The others are what the frame
+// before f at its depth had, and refer to nothing that is held. The this of a
+// frame whose window has it is f's too where it is a binding's.
+func (f *frame) wrote() (this, newTarget bool) {
+	if f.cl == nil {
+		return true, true
+	}
+	switch f.regKind {
+	case 0, regFrameAwaitJob, regFrameGenStep:
+		return true, true
+	}
+	return f.thisRef != nil, f.regKind != regFrameCall
 }
 
 // handler is a registered catch or finally target.
@@ -1177,6 +1268,7 @@ var errorKindNames = [errorKindCount]string{
 // through a Go implementation of a built-in.
 type Thrown struct {
 	Value Value
+	rt    *Runtime
 	// frames are captured at throw time, because they are gone by the time a
 	// handler runs, and made a trace by Stack.
 	frames []thrownFrame
@@ -1215,7 +1307,7 @@ func (t *Thrown) Cause() error {
 type thrownFrame struct {
 	_      [0]func()
 	fn     *bytecode.Function
-	native funcName
+	native string
 	pc     uint32
 }
 
@@ -1231,7 +1323,7 @@ func (t *Thrown) Stack() []StackEntry {
 	out := make([]StackEntry, len(t.frames))
 	for i, fr := range t.frames {
 		if fr.fn == nil {
-			out[i] = StackEntry{Function: fr.native.text(), Source: "native"}
+			out[i] = StackEntry{Function: fr.native, Source: "native"}
 			continue
 		}
 		line, col := fr.fn.PositionAt(fr.pc)
@@ -1249,25 +1341,28 @@ type StackEntry struct {
 }
 
 func (t *Thrown) Error() string {
+	if t.rt == nil || t.rt.heapClosed {
+		return "Uncaught " + t.Value.Kind().String()
+	}
 	// Formatting must not call back into the interpreter, because an error may
 	// be reported while the runtime is in an inconsistent state. Only the
 	// already-materialized message is used.
 	if t.Value.IsObject() {
 		o := t.Value.Object()
-		if p := o.getOwn(atomMessage); p.ok() && !p.isAccessor() && p.value().IsString() {
+		if p := t.rt.objGetOwn(o, atomMessage); p.ok() && !p.isAccessor() && p.value().IsString() {
 			name := "Error"
-			if np := o.getOwn(atomName); np.ok() && !np.isAccessor() && np.value().IsString() {
-				name = np.value().String().Go()
-			} else if o.proto() != nil {
-				if np := o.proto().getOwn(atomName); np.ok() && !np.isAccessor() && np.value().IsString() {
-					name = np.value().String().Go()
+			if np := t.rt.objGetOwn(o, atomName); np.ok() && !np.isAccessor() && np.value().IsString() {
+				name = t.rt.strGo(np.value().String())
+			} else if pr := t.rt.objProto(o); pr != 0 {
+				if np := t.rt.objGetOwn(pr, atomName); np.ok() && !np.isAccessor() && np.value().IsString() {
+					name = t.rt.strGo(np.value().String())
 				}
 			}
-			return name + ": " + p.value().String().Go()
+			return name + ": " + t.rt.strGo(p.value().String())
 		}
 	}
 	if t.Value.IsString() {
-		return "Uncaught " + t.Value.String().Go()
+		return "Uncaught " + t.rt.strGo(t.Value.String())
 	}
 	return "Uncaught " + t.Value.Kind().String()
 }
@@ -1282,13 +1377,14 @@ func (r *Runtime) throw(v Value) error {
 	// property where it was built, so snapshotting the frames again would be
 	// the same walk twice -- and most throws are caught by the script, which
 	// never looks at either.
-	if v.IsObject() && v.Object().class == ClassError {
-		if t, ok := v.Object().dataOf().(*Thrown); ok {
+	if v.IsObject() && r.objClass(v.Object()) == ClassError {
+		if t, ok := r.objData(v.Object()).(*Thrown); ok {
 			t.Value = v
+			t.rt = r
 			t.frames = t.frames[:0]
 			return t
 		}
-		return &Thrown{Value: v}
+		return &Thrown{Value: v, rt: r}
 	}
 	// Keep a shallow snapshot in the same allocation as the exception.
 	// Both must survive a caller retaining the error across later throws.
@@ -1320,9 +1416,10 @@ func (r *Runtime) throw(v Value) error {
 		})
 		t, frames = &x.Thrown, x.stack[:0]
 	default:
-		return &Thrown{Value: v, frames: r.captureFrames()}
+		return &Thrown{Value: v, rt: r, frames: r.captureFrames()}
 	}
 	t.Value = v
+	t.rt = r
 	t.frames = r.appendFrames(frames)
 	return t
 }
@@ -1374,14 +1471,16 @@ func (r *Runtime) throwURIError(format string, args ...any) error {
 }
 
 // newError builds an error object of the given kind.
-func (r *Runtime) newError(kind errorKind, msg string) *Object {
+func (r *Runtime) newError(kind errorKind, msg string) Object {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
 	// Room for the message, a cause and, under WithNodeQuirks, the own stack: an
 	// error is built all at once, so the table is made with it rather than
 	// grown twice on the way. The frames are captured now, because they are
 	// unwound by the time anything reads the stack.
-	o := newErrorObject(r.proto.nativeErrors[kind])
-	r.attachStack(o, r.captureTrace(nil, false))
-	o.setOwnRaw(atomMessage, Str(NewString(msg)), propWritable|propConfigurable)
+	o := r.newErrorObject(r.proto.nativeErrors[kind])
+	r.attachStack(o, r.captureTrace(0, false))
+	r.objSetOwnRaw(o, atomMessage, Str(r.newString(msg)), propWritable|propConfigurable)
 	return o
 }
 
@@ -1404,7 +1503,7 @@ func (r *Runtime) captureFrames() []thrownFrame {
 func (r *Runtime) appendFrames(out []thrownFrame) []thrownFrame {
 	for i := r.frameDepth - 1; i >= 0; i-- {
 		f := r.frameAt(i)
-		if f.native.text() != "" {
+		if f.native != "" {
 			out = append(out, thrownFrame{native: f.native})
 			continue
 		}
@@ -1558,41 +1657,23 @@ func (r *Runtime) Close() {
 	}
 }
 
-// stackPools keeps the stacks of closed runtimes for the next runtime made
-// with a stack of the same size, a pool for each size: a host that makes a
-// runtime for each request would otherwise allocate and clear a stack -- 6 MB
-// of the default size -- for each.
-var stackPools sync.Map // int -> *sync.Pool
-
-func stackPool(size int) *sync.Pool {
-	if p, ok := stackPools.Load(size); ok {
-		return p.(*sync.Pool)
-	}
-	p, _ := stackPools.LoadOrStore(size, new(sync.Pool))
-	return p.(*sync.Pool)
-}
-
-// newStack is a stack of the given size: one a closed runtime gave back,
-// which is clear already, or a new one. Its allocation has a slot past
-// its length: a frame that takes the stack to its end has its operands'
-// address there -- register code's past its window and scratch slots
-// where its code takes nothing past them (abi.Context's Stack, which Go
-// and native code make) -- and an unsafe.Pointer one past an allocation
-// is no pointer to it, but to whatever the collector finds after it.
-func newStack(size int) []Value {
-	if p, _ := stackPool(size).Get().(*[]Value); p != nil {
-		return *p
-	}
-	return make([]Value, size, size+1)
-}
-
 // stackWritten raises the stack's high water past end, the end of what
 // was written past the stack's top that no frame's entry raised it past:
 // every slot past it is clear (endTurn, ReleaseClosed), which only holds
 // where what writes there raises it first.
 func (r *Runtime) stackWritten(end int) {
+	if end > r.stackHigh || r.heapStack == nil || !r.heapStack.Seen(uint32(end)) {
+		r.raiseStackHigh(end)
+	}
+}
+
+//go:noinline
+func (r *Runtime) raiseStackHigh(end int) {
 	if end > r.stackHigh {
 		r.stackHigh = min(end, len(r.stack))
+	}
+	if r.heapStack != nil {
+		_ = r.heapStack.RaiseHighWater(uint32(min(end, len(r.stack))))
 	}
 }
 
@@ -1626,81 +1707,49 @@ func (r *Runtime) regEnterRefused(base, argc int, err error) error {
 	return err
 }
 
-// ReleaseClosed lets go of what a closed runtime still holds: its stack, for
-// the next runtime made, and its WeakMaps' values, which their keys hold
-// (see weakmap.go) and which a host that kept a key would keep with it, the
-// maps long gone.
+// ReleaseClosed lets go of what a closed runtime still holds: its engine
+// heap, with its stack, and what the JIT keeps for it.
 //
 // It is called on the runtime's own goroutine, as everything but Close is,
 // and does nothing while a script is running -- one closing its own runtime
 // from a Go function it called, which runs on to its next interrupt check
-// and must find its stack and its WeakMaps as they were; its caller calls
-// this again once it has stopped. The stack goes back clear whole: below
-// stackHigh it is cleared, and past it endTurn's clearing leaves nothing,
-// as what writes past the stack's top raises stackHigh past what it writes.
-// Where optimized code may have run, which writes there with no frame made,
-// that is looked at too (clearLeft): the next runtime counts what lies
-// below its own frames' tops for its script's memory, and holds it. A
-// script that runs after this, from a function the host kept, finds no
-// room on the stack and throws a RangeError.
+// and must find its stack and its heap as they were; its caller calls this
+// again once it has stopped. The stack is cleared below its high water
+// (stackHigh), past which it holds nothing: what writes past the stack's top
+// raises stackHigh past what it writes, which the collector's walk of the
+// stack relies on too. A script that runs after this, from a function the
+// host kept, finds no room on the stack and throws a RangeError.
 //
 // A runtime whose script a panic or its goroutine's exit unwound (Unwound)
 // counts as running for good, its frames left; once the call that ran it
 // has ended, nothing of them runs, and they are let go of (releaseLeft).
 // Called before that, by a Go function's deferred Close under the call,
-// it does its work as that call ends (hostLeave).
+// or while an entry of the host's waits (EnterEntry), it does its work as
+// that call ends (hostLeave, EntryGuard's exit).
 func (r *Runtime) ReleaseClosed() {
-	if r.left {
-		r.releaseLeft()
-	}
-	if r.frameDepth > 0 || r.hostCalls > 0 {
+	if r.entryDepth > 0 || !r.left && (r.frameDepth > 0 || r.hostCalls > 0) {
 		r.releaseDue = true
 		return
 	}
-	r.releaseAllWeakMaps()
-	optimized := r.releaseJIT()
-	if r.stack == nil {
-		return
+	r.releaseDue = false
+	r.snapshotHostRoots()
+	if r.left {
+		r.releaseLeft()
 	}
-	clear(r.stack[:max(r.stackHigh, r.stackTop)])
-	s := r.stack
-	if r.test != nil && r.test.released != nil {
-		r.test.released(s)
-	}
-	r.stack, r.stackTop, r.stackHigh = nil, 0, 0
-	// The states and callbacks kept for the next frames point into the
-	// stack -- a state's window, its native context's -- so that a closed
-	// runtime something still holds held its stack too, pooled or not: a
-	// test package's finished tests, whose cleanups the testing package
-	// keeps, held some 1,600 of them, 9.6 GB.
-	r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
-	if optimized {
-		clearLeft(s)
-	}
-	stackPool(len(s)).Put(&s)
-}
-
-// clearLeft clears whatever s, a closed runtime's stack cleared to its high
-// water, holds past it: nothing where all that wrote there raised the high
-// water first, and nothing goes to another runtime where something did not.
-// It reads the stack a block at a time and writes only the blocks that
-// hold anything: on Linux a page that is only read takes no memory.
-func clearLeft(s []Value) {
-	for len(s) != 0 {
-		n := min(len(s), len(emptySlots))
-		if b := s[:n]; string(valueMemory(b)) != string(valueMemory(emptySlots[:n])) {
-			clear(b)
+	r.releaseJIT()
+	clear(r.waitAsyncPromises)
+	r.waitAsyncPromises, r.waitAsyncFree = nil, nil
+	r.objFinalizers = nil
+	r.shapeTable, r.templateTable, r.realmTable, r.moduleTable, r.codeTable = nil, nil, nil, nil, nil
+	if r.stack != nil {
+		clear(r.stack[:max(r.stackHigh, r.stackTop)])
+		if r.test != nil && r.test.released != nil {
+			r.test.released(r.stack)
 		}
-		s = s[n:]
+		r.stackTop, r.stackHigh = 0, 0
+		r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
 	}
-}
-
-// emptySlots is a block of clear slots (clearLeft).
-var emptySlots [256]Value
-
-// valueMemory is the memory of v's elements, at least one.
-func valueMemory(v []Value) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*int(unsafe.Sizeof(v[0])))
+	r.closeHeap()
 }
 
 // Stop is stop, for a host function that reports its context cancelled.
@@ -1758,6 +1807,7 @@ func (r *Runtime) forgetStop() {
 	if r.frameDepth != 0 {
 		return
 	}
+	spent := r.stopped == ErrMemoryLimit
 	r.stopped = nil
 	clear(r.microtasks)
 	r.microtasks, r.jobHead = r.microtasks[:0], 0
@@ -1769,6 +1819,15 @@ func (r *Runtime) forgetStop() {
 	// the next call, which allocated almost nothing, stopped there as
 	// well.
 	r.endTurn()
+	if spent {
+		// What filled the memory is collected before the next call has a
+		// frame: a collection below one reads the goroutine's stack, any
+		// word of which, what an earlier call left there above all, may
+		// look like a reference into what the script built, and one is
+		// enough to keep a list as long as the memory was, and to stop the
+		// next call as well.
+		r.GC()
+	}
 }
 
 // checkInterruptPoll is checkInterruptNow at a back edge's check, which
@@ -1822,9 +1881,6 @@ func (r *Runtime) checkInterruptWithin() error {
 // put a branch on nativeDrive's loop, which is layout-locked hot code,
 // for no measured gain.
 func (r *Runtime) checkInterruptNow() error {
-	if verifyWindows {
-		checkHalves(r, "a poll")
-	}
 	r.interruptCounter = interruptCheckInterval
 	if jitBuilt {
 		// The templates whose baseline budget the handlers spent (blDue),
@@ -1856,6 +1912,9 @@ func (r *Runtime) checkInterruptNow() error {
 			return r.stop(err)
 		}
 	}
+	if r.heap != nil {
+		r.heap.Polled()
+	}
 	if r.debug != nil {
 		r.debugInterrupt()
 	}
@@ -1869,6 +1928,8 @@ func (r *Runtime) checkInterruptNow() error {
 type thisBinding struct {
 	value Value
 	init  bool
+	// listed says that unboundThis has it.
+	listed bool
 }
 
 // thisValue returns the frame's `this`, or reports that it is not yet bound.

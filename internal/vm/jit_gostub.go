@@ -5,6 +5,7 @@ package vm
 import (
 	"reflect"
 	"unsafe"
+	"weak"
 
 	"github.com/go-quickjs/go-intl/date"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -17,6 +18,9 @@ import (
 const (
 	// cmpRegion is where jitCompareStub reads the level's native context.
 	cmpRegion = unsafe.Offsetof(abi.Context{}.Region)
+	// callFrameMap is the context's word for the call of Go under way, which
+	// the routines that take its description set and clear.
+	callFrameMap = unsafe.Offsetof(abi.Context{}.FrameMap)
 )
 
 // A call of Go from native code that has a routine of its own
@@ -127,9 +131,9 @@ func jitCharCodeGo(ctx *abi.Context) {
 		jitStubRare(ctx, nil, r)
 	}
 	r.jit.goStubCharCode++
+	s := Value(ctx.GoArgs[abi.MaxGoArgs-2].Num).String()
 	arg := &ctx.GoArgs[abi.MaxGoArgs-1]
-	s := *(**String)(unsafe.Pointer(&arg.Ref))
-	arg.Num = uint64(s.CharCodeAt(int(arg.Num)))
+	arg.Num = uint64(r.strCharCodeAt(s, int(arg.Num)))
 }
 
 // jitPowGo is Math.pow(x, y) for its routine (abi.GoStubPow, jitPowStub).
@@ -168,7 +172,7 @@ func jitHypotGo(ctx *abi.Context, x, y float64) float64 {
 
 // jitMathGo is Math's function fn of x, an index of unaryMath, for its
 // routine (abi.GoStubMath, jitMathStub): the code's constant, which the
-// compile took only of one unaryMath has (jitFeedback's mathIntrinsic,
+// compile took only of one unaryMath has (mathIntrinsicOf,
 // jitRegFeedback's RawMath).
 func jitMathGo(ctx *abi.Context, x float64, fn uint64) float64 {
 	if r, rare := jitStubEnter(ctx); rare {
@@ -214,10 +218,10 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 // threw to the frame's handler (abi.GoCaught); Fail bytes past, where it
 // did not otherwise.
 func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok, rare bool) uintptr {
-	if !ok || rare || ctx.ViewOf != 0 {
+	if !ok || rare {
 		return jitStubDoneSlow(ctx, st, back, ok)
 	}
-	ctx.GoStatus = 0
+	ctx.GoStatus, ctx.GoLast = 0, 0
 	return back
 }
 
@@ -258,13 +262,13 @@ func jitStubDoneSlow(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok boo
 // (jitStubDone).
 func jitStubEnd(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) uintptr {
 	if ok {
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 		return back
 	}
 	if ctx.GoStatus == abi.GoCaught {
 		// What it threw is the frame's handler's (abi.GoCallState's
 		// Catch), asked only of a call Go did not make.
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 		return back + uintptr(int64(st.Catch))
 	}
 	return back + uintptr(int64(st.Fail))
@@ -317,10 +321,10 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 		if p.IsBigInt() {
 			// Every part is joined to a string (the lowering's
 			// stringConcats), a BigInt too.
-			if !jitConcatOperand(p) {
+			if !r.jitConcatOperand(p) {
 				return false
 			}
-		} else if !jitPlainOperand(p) {
+		} else if !r.jitPlainOperand(p) {
 			return false
 		}
 		if !p.IsString() && !p.IsNumber() {
@@ -331,7 +335,7 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 			p = Str(s)
 		}
 		if p.IsString() {
-			if total += p.String().length; total > maxStringLength-64 {
+			if total += r.strLen(p.String()); total > maxStringLength-64 {
 				return false
 			}
 		}
@@ -342,13 +346,13 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 		// converts it: a string is itself, which a join had copied.
 		p := parts[0]
 		if p.IsNumber() {
-			p = Str(r.numberString(p.num))
+			p = Str(r.numberString(p.Number()))
 		}
 		*jitGoKept(ctx) = p
 		return true
 	}
 	s, err := r.joinParts(parts[:n])
-	if err != nil || s.length > maxStringLength-64 {
+	if err != nil || r.strLen(s) > maxStringLength-64 {
 		return false
 	}
 	*jitGoKept(ctx) = Str(s)
@@ -538,9 +542,9 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 		return jitCallGo(ctx, st, back)
 	}
 	s := r.jit
-	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf)))
-	fd := o.fn()
-	if s.bridged != 0 || s.viewRunsUp != 0 || r.jitTest.goCallWork != nil || r.jitStubMarking() || fd.realm != nil && fd.realm != r.Realm {
+	o := Object(st.Leaf)
+	fd := r.objFn(o)
+	if s.bridged != 0 || s.viewRunsUp != 0 || r.jitTest.goCallWork != nil || r.jitStubMarking() || fd == nil || fd.realm != nil && fd.realm != r.Realm {
 		return jitCallGo(ctx, st, back)
 	}
 	// The run's own level, or a native callee of it, whose words the
@@ -604,7 +608,7 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 // the code fixed: the description's operands none (jit.ExpandGoCall), the
 // built-in no leaf jitGoCallPlain makes, the level not the run's own. A
 // call jitRegGoCallFromRun leaves goes jitCallGo's way.
-func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o *Object, fd *funcData, root int, rootWin uintptr) uintptr {
+func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o Object, fd *funcData, root int, rootWin uintptr) uintptr {
 	s := r.jit
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
@@ -630,7 +634,7 @@ func (r *Runtime) jitCallBuiltinFn(callee Value) bool {
 		return false
 	}
 	o := callee.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	return fd != nil && fd.native != nil && o != r.callFn && !jitLeafOp(fd.elemOp) && fd.elemOp != elemPush
 }
 
@@ -658,15 +662,15 @@ func (r *Runtime) jitCallQuick(st *abi.GoCallState) bool {
 // native body (jitRegBuiltin), by register code's call_w or
 // call_method_w -- or its form in tail position where the stack is
 // shallow -- of no marks, whose learning is done (jitRegCallUnsettled).
-func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, callee Value) (idx int, o *Object, fd *funcData, w bytecode.RInstr) {
+func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, callee Value) (idx int, o Object, fd *funcData, w bytecode.RInstr) {
 	idx, run := r.jitCallLevel(ctx)
 	if run == nil {
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	c, f := run.c, run.f
 	rpc := int(st.PC)
 	if rpc >= len(c.rc.Code) || rpc < len(c.rc.Marks) && c.rc.Marks[rpc] != 0 {
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	w = regAt(c.code, rpc)
 	switch op := w.Op(); op {
@@ -675,13 +679,13 @@ func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, ca
 		// As rhCallWT makes the ordinary call while the stack is shallow
 		// (jitRegGoCallMadeOf).
 		if r.frameDepth >= tailCallDepth {
-			return 0, nil, nil, 0
+			return 0, 0, nil, 0
 		}
 	default:
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	if op := w.Op(); op.MethodCall() != (kind == abi.GoCallMethod) || int(w.X()) != int(st.Op>>abi.GoOpArgcShift&0xff) || jitRegCallUnsettled(run.e, rpc, op) {
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	o, fd = r.jitRegBuiltin(f.cl, c, w, rpc, callee)
 	return idx, o, fd, w
@@ -712,7 +716,7 @@ func (r *Runtime) jitCallLevel(ctx *abi.Context) (int, *jitRegRun) {
 // began at a loop's header (jitRegRunGoProfit), counted toward its
 // stretches, the frame's pc past the call, and the built-in called
 // directly (jitRegBuiltinMade). w is the call's register instruction.
-func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcData, w bytecode.RInstr) bool {
+func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o Object, fd *funcData, w bytecode.RInstr) bool {
 	s := r.jit
 	run := &s.regRuns[idx]
 	f, c, e := run.f, run.c, run.e
@@ -843,19 +847,19 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context, op bytecode.Op, a, b Value
 		// A symbol beside an object throws, and a BigInt marks its site,
 		// with the code's frame: neither is asked further here, though
 		// regCompare would answer or refuse them alike.
-		if !a.IsObject() && !jitPlainOperand(a) || !b.IsObject() && !jitPlainOperand(b) || !r.jitConvertsPlain(ctx, a, b) {
+		if !a.IsObject() && !r.jitPlainOperand(a) || !b.IsObject() && !r.jitPlainOperand(b) || !r.jitConvertsPlain(ctx, a, b) {
 			return false
 		}
 		if a.IsObject() && b.IsObject() {
 			*jitGoKept(ctx) = Bool(op == bytecode.OpLe || op == bytecode.OpGe)
 			return true
 		}
-		if text := Str(NewString("[object Object]")); a.IsObject() {
+		if text := Str(r.newString("[object Object]")); a.IsObject() {
 			a = text
 		} else {
 			b = text
 		}
-	} else if !jitPlainOperand(a) || !jitPlainOperand(b) {
+	} else if !r.jitPlainOperand(a) || !r.jitPlainOperand(b) {
 		return false
 	}
 	res, err := r.regCompare(op, a, b)
@@ -886,16 +890,16 @@ func (r *Runtime) jitConvertsPlain(ctx *abi.Context, a, b Value) bool {
 		return false
 	}
 	keys := conversionKeys{sym: r.atoms.internSymbol(r.wellKnown.toPrimitive), tag: r.atoms.internSymbol(r.wellKnown.toStringTag)}
-	var asked *Object
+	var asked Object
 	for _, v := range [2]Value{a, b} {
 		if !v.IsObject() {
 			continue
 		}
 		o := v.Object()
-		if !convertsPlain[struct{}](o, &keys) {
+		if !convertsPlain[struct{}](r, o, &keys) {
 			return false
 		}
-		if p := o.proto(); p == nil || p != asked {
+		if p := r.objProto(o); p == 0 || p != asked {
 			if !chainConvertsPlain[struct{}](r, p, &keys) {
 				return false
 			}
@@ -918,14 +922,17 @@ type conversionKeys struct {
 
 // convertsPlain reports whether o is an ordinary object with no property of
 // its own that its conversion to a primitive reads.
-func convertsPlain[_ any](o *Object, k *conversionKeys) bool {
-	if o.class != ClassObject {
+func convertsPlain[_ any](r *Runtime, o Object, k *conversionKeys) bool {
+	h := r.head(o)
+	if headClass(h) != ClassObject {
 		return false
 	}
-	if o.shapeIndex() != nil {
-		return o.findOwn(k.sym) < 0 && o.findOwn(k.tag) < 0 && o.findOwn(atomValueOf) < 0 && o.findOwn(atomToString) < 0
+	s := r.headShape(h)
+	if s != nil && s.index != nil {
+		n := int(r.refs.PropsLen(h))
+		return s.find(n, k.sym) < 0 && s.find(n, k.tag) < 0 && s.find(n, atomValueOf) < 0 && s.find(n, atomToString) < 0
 	}
-	for _, p := range o.keys() {
+	for _, p := range r.headKeys(h, s) {
 		if (p.key == k.sym || p.key == k.tag || p.key == atomValueOf || p.key == atomToString) && p.flags&propDeleted == 0 {
 			return false
 		}
@@ -938,31 +945,39 @@ func convertsPlain[_ any](o *Object, k *conversionKeys) bool {
 // ordinary object, none with a Symbol.toPrimitive or a Symbol.toStringTag, the
 // first valueOf and the first toString data properties, Object.prototype's own
 // functions of the realm.
-func chainConvertsPlain[_ any](r *Runtime, p *Object, k *conversionKeys) bool {
+func chainConvertsPlain[_ any](r *Runtime, p Object, k *conversionKeys) bool {
 	value, text := false, false
-	for ; p != nil; p = p.proto() {
-		if p.class != ClassObject || p.findOwn(k.sym) >= 0 || p.findOwn(k.tag) >= 0 {
+	for p != 0 {
+		h := r.head(p)
+		s, n := r.headShape(h), int(r.refs.PropsLen(h))
+		if headClass(h) != ClassObject || s.find(n, k.sym) >= 0 || s.find(n, k.tag) >= 0 {
 			return false
 		}
+		// is reports whether the property at i is a data property that holds
+		// the function fn. The flags are asked of toString's too, though an
+		// accessor's value, its pair, is no function: what a slot holds that
+		// is not a plain value is not looked into.
+		is := func(i int32, fn Object) bool {
+			v := r.headVal(h, i)
+			return s.keys[i].flags&(propAccessor|propPrivate|propUninit) == 0 && v.IsObject() && v.Object() == fn
+		}
 		if !value {
-			if i := p.findOwn(atomValueOf); i >= 0 {
-				if q := p.propAt(i); q.flags&(propAccessor|propPrivate|propUninit) != 0 || !q.value.IsObject() || q.value.Object() != r.objectValueOfFn {
+			if i := s.find(n, atomValueOf); i >= 0 {
+				if !is(i, r.objectValueOfFn) {
 					return false
 				}
 				value = true
 			}
 		}
 		if !text {
-			if i := p.findOwn(atomToString); i >= 0 {
-				// The flags are asked as valueOf's are, though an accessor's
-				// value, its pair, is no function: what a slot holds that is
-				// not a plain value is not looked into.
-				if q := p.propAt(i); q.flags&(propAccessor|propPrivate|propUninit) != 0 || !q.value.IsObject() || q.value.Object() != r.objectToStringFn {
+			if i := s.find(n, atomToString); i >= 0 {
+				if !is(i, r.objectToStringFn) {
 					return false
 				}
 				text = true
 			}
 		}
+		p = r.headProto(h, s)
 	}
 	return value && text
 }
@@ -1013,15 +1028,15 @@ const (
 // finds valueOf, and str, for way jitCmpToString, toString, each a data
 // property: what the routine checks an object's shape, prototypes and chain
 // against, as a site's cache answers a read (propCache.holder). toPrim and
-// method are, for way jitCmpDate, the functions sym and val find: Date's
+// method are, for way jitCmpDate, the functions sym and val find, else 0: Date's
 // own, which the routine makes itself. none is the
 // shape of an object Go last found no function of a script's to convert by,
 // which it looks at again only now and then (skips): the search, which a
 // cache cannot answer, had cost each such operator a thousand instructions.
 type jitCmpOperand struct {
 	sym, val, str propCache
-	toPrim        *Object
-	method        *Object
+	toPrim        Value
+	method        Value
 	none          *shape
 	way, skips    uint8
 }
@@ -1030,11 +1045,15 @@ type jitCmpOperand struct {
 // LeafForm, which the VM keeps for a call of Go), which Go fills at the
 // ones it makes (jitCmpLearn): each operand's, the hint its operator gives
 // Symbol.toPrimitive, and the function that is Object.prototype's own
-// valueOf, of the realm of the first operand that found it.
+// valueOf, of the realm of the first operand that found it. The code whose
+// call it is keeps it (jitRegEntry's cmps). It keeps its hint alive
+// (traceJITCmps) and nothing else of the heap's: an operand's caches that
+// name what a collection found dead are emptied (sweepJITCmps), and learned
+// again.
 type jitCmpCache struct {
 	op0, op1 jitCmpOperand
 	hint     Value
-	valueOf  *Object
+	valueOf  Value
 	_        [0]func()
 }
 
@@ -1203,6 +1222,11 @@ func (r *Runtime) jitCompareLeft(ctx *abi.Context, st *abi.GoCallState, p jitCmp
 // handlers. Its site is marked for no operand: what came to it is not
 // known any more, but what an object converted to is no operand of it.
 func (r *Runtime) jitCompareRest(c *regCode, rpc int, p jitGoPending) jitGoPending {
+	// The operand converted already is nowhere else.
+	held := r.openHeld()
+	defer r.closeHeld(held)
+	r.heap.PinValue(p.v.HeapValue())
+	r.heap.PinValue(p.old.HeapValue())
 	w, word := regAt(c.code, rpc), uint64(p.next)
 	var end jitGoPending
 	if jitGoOperates(word) {
@@ -1249,6 +1273,11 @@ func (r *Runtime) jitCmpConverted(a, b Value, after int) (_, _ Value, err error)
 	case jitCmpToString:
 		err = r.throwTypeError("cannot convert an object to a primitive value")
 	default:
+		// As toPrimitives: the other operand is only here meanwhile.
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+		r.heap.PinValue(a.HeapValue())
+		r.heap.PinValue(b.HeapValue())
 		x[i], err = r.jitToPrimitiveAfterValueOf(x[i])
 	}
 	return x[0], x[1], err
@@ -1274,7 +1303,7 @@ func (r *Runtime) jitToPrimitiveAfterValueOf(v Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	if isCallable(m) {
+	if r.isCallable(m) {
 		res, err := r.call(m, v, nil)
 		if err != nil {
 			return Undefined, err
@@ -1302,8 +1331,14 @@ func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op byte
 		if op == bytecode.OpAdd || op == bytecode.OpEq {
 			h = hintDefault
 		}
-		c = &jitCmpCache{hint: Str(NewString(h.String()))}
+		e := r.jitRegCtxEntry(ctx)
+		if e == nil {
+			return
+		}
+		c = &jitCmpCache{hint: Str(r.newString(h.String()))}
 		st.LeafForm = unsafe.Pointer(c)
+		e.cmps = append(e.cmps, c)
+		r.jit.cmpCaches = append(r.jit.cmpCaches, weak.Make(c))
 	}
 	if a.IsObject() && (op != bytecode.OpEq || !b.IsObject() && !b.IsNullish()) {
 		r.jitCmpLearnOperand(c, &c.op0, op, a.Object())
@@ -1317,54 +1352,29 @@ func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op byte
 // converts by, where a function of a script's does, its way: that
 // function's link for the bridge, where its code may be entered so
 // (jitBridgeLink), its typed code linked or tried (regTypedOf).
-func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o *Object) {
-	if o.shape == p.none {
+func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o Object) {
+	if r.objShape(o) == p.none {
 		if p.skips++; p.skips != 0 {
 			return
 		}
 	}
-	p.none = o.shape
-	var m Value
-	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
-	switch {
-	case r.jitCmpFill(&p.sym, o, sym, true):
-		if !r.jitCmpFill(&p.val, o, atomValueOf, false) {
-			return
-		}
-		m, p.way = p.val.holder(o).vals()[p.val.idx], jitCmpValueOf
-		if m.IsObject() && m.Object() == r.objectValueOfFn {
-			if c.valueOf = m.Object(); !r.jitCmpFill(&p.str, o, atomToString, false) {
-				return
-			}
-			m, p.way = p.str.holder(o).vals()[p.str.idx], jitCmpToString
-		}
-	case r.jitCmpFill(&p.sym, o, sym, false):
-		m, p.way = p.sym.holder(o).vals()[p.sym.idx], jitCmpToPrimitive
-		if number := op != bytecode.OpAdd && op != bytecode.OpEq; number && o.class == ClassDate && isNativeFunc(m, dateToPrimitive) {
-			if !jitDateValueFirst() || !r.jitCmpFill(&p.val, o, atomValueOf, false) {
-				return
-			}
-			if v := p.val.holder(o).vals()[p.val.idx]; isNativeFunc(v, datePrototypeValueOf) {
-				p.toPrim, p.method, p.way, p.none = m.Object(), v.Object(), jitCmpDate, nil
-			}
-			return
-		}
-		if r.nodeQuirks {
-			// f.arguments of the method is told by its caller's
-			// instruction, an operator, which gives valueOf and toString
-			// nothing and says nothing of this one's hint: Go calls it, and
-			// keeps the hint. The entry that found it goes: the other ways
-			// take it to say there is none.
-			p.sym, p.way = propCache{}, jitCmpValueOf
-			return
-		}
-	default:
+	p.none = r.objShape(o)
+	m, way, ok := r.jitCmpFindWay(c, p, op, o)
+	if !ok {
+		// What the search filled is no way's caches, and the way before it is
+		// another shape's: the routine reads the two together.
+		*p = jitCmpOperand{none: p.none}
+		return
+	}
+	p.way = way
+	if way == jitCmpDate {
+		p.none = nil
 		return
 	}
 	if !m.IsObject() {
 		return
 	}
-	if fd := m.Object().fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil {
+	if fd := r.objFn(m.Object()); fd != nil && fd.closure != nil && fd.closure.reg != nil {
 		// Its typed code linked or tried, as a call handler's first call of
 		// it has it (regCallKind): the native Call enters a function only
 		// once it is.
@@ -1372,6 +1382,47 @@ func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op byteco
 		r.jitBridgeLink(fd.closure, fd.closure.reg)
 		p.none = nil
 	}
+}
+
+// jitCmpFindWay is the way o converts and the method it calls, p's caches
+// filled for them; not ok where the routine has no way for it.
+func (r *Runtime) jitCmpFindWay(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o Object) (m Value, way uint8, ok bool) {
+	found := func(c *propCache) Value { return r.objVals(r.cacheHolder(c, o))[c.idx] }
+	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+	if r.jitCmpFill(&p.sym, o, sym, true) {
+		if !r.jitCmpFill(&p.val, o, atomValueOf, false) {
+			return 0, 0, false
+		}
+		m = found(&p.val)
+		if !m.IsObject() || m.Object() != r.objectValueOfFn {
+			return m, jitCmpValueOf, true
+		}
+		if c.valueOf = m; !r.jitCmpFill(&p.str, o, atomToString, false) {
+			return 0, 0, false
+		}
+		return found(&p.str), jitCmpToString, true
+	}
+	if !r.jitCmpFill(&p.sym, o, sym, false) {
+		return 0, 0, false
+	}
+	m = found(&p.sym)
+	number := op != bytecode.OpAdd && op != bytecode.OpEq
+	if !number || r.objClass(o) != ClassDate || !r.isNativeFunc(m, dateToPrimitive) {
+		// f.arguments of the method is told by its caller's instruction, an
+		// operator, which gives valueOf and toString nothing and says nothing
+		// of this one's hint: with Node's quirks Go calls it, and keeps the
+		// hint. The entry that found it goes, as all of a search that fails.
+		return m, jitCmpToPrimitive, !r.nodeQuirks
+	}
+	if !jitDateValueFirst() || !r.jitCmpFill(&p.val, o, atomValueOf, false) {
+		return 0, 0, false
+	}
+	v := found(&p.val)
+	if !r.isNativeFunc(v, datePrototypeValueOf) {
+		return 0, 0, false
+	}
+	p.toPrim, p.method = m, v
+	return m, jitCmpDate, true
 }
 
 // jitDateValueFirst reports whether a Date's time value is the first word of
@@ -1384,11 +1435,11 @@ func jitDateValueFirst() bool {
 
 // isNativeFunc reports whether v is a function object whose code is the
 // top-level Go function f, of whatever realm.
-func isNativeFunc(v Value, f NativeFunc) bool {
+func (r *Runtime) isNativeFunc(v Value, f NativeFunc) bool {
 	if !v.IsObject() {
 		return false
 	}
-	fd := v.Object().fn()
+	fd := r.objFn(v.Object())
 	return fd != nil && fd.closure == nil && !fd.bound && sameNative(fd.native, f)
 }
 
@@ -1404,23 +1455,23 @@ func sameNative(f, g NativeFunc) bool {
 // into an entry of no site's that is not empty, so that a chain's entry is
 // made too (fillChainCache); what it notes for the JIT's code of a site it
 // notes of none.
-func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) bool {
+func (r *Runtime) jitCmpFill(c *propCache, o Object, key Atom, absent bool) bool {
 	is := func(c *propCache) bool {
-		h := c.holder(o)
-		return c.shape != nil && h != nil && (h == absentHolder) == absent
+		h := r.cacheHolder(c, o)
+		return c.shape != nil && h != 0 && (h == absentHolder) == absent
 	}
 	if is(c) {
 		return true
 	}
-	n := propCache{shape: noShape}
-	r.fillScratch(&n, o, key, false)
+	n := r.scratchOf(propCache{shape: noShape})
+	r.fillScratch(n, o, key, false)
 	n.poly = nil
-	if n.shape == noShape || n.shape == dictShape || n.getter || !is(&n) {
+	if n.shape == noShape || n.shape == dictShape || n.getter || !is(n) {
 		*c = propCache{}
 		return false
 	}
 	n.fills = 0
-	*c = n
+	*c = *n
 	return true
 }
 
@@ -1502,7 +1553,7 @@ func (r *Runtime) jitPrivateIn(ctx *abi.Context) bool {
 		return false
 	}
 	o, key := v.Object(), r.atoms.internSymbol(k.Symbol())
-	i := o.findOwn(key)
+	i := r.objFindOwn(o, key)
 	if i >= 0 && ctx.GoOp>>abi.GoOpIndexShift == ssa.HasPrivate {
 		r.jitPrivateInSeen(ctx, o, i, key)
 	}
@@ -1516,7 +1567,7 @@ func (r *Runtime) jitPrivateIn(ctx *abi.Context) bool {
 // index i, as the interpreter's does (privateMet), and the code compiled
 // again where the site now holds a shape it answers natively
 // (jitPrivateInHolds) which the code, having called, does not.
-func (r *Runtime) jitPrivateInSeen(ctx *abi.Context, o *Object, i int32, key Atom) {
+func (r *Runtime) jitPrivateInSeen(ctx *abi.Context, o Object, i int32, key Atom) {
 	st, e := jitGoCallState(ctx), r.jitRegCtxEntry(ctx)
 	if st == nil || !st.SetsPC || e == nil || e.invalid || e.life == nil {
 		return
@@ -1540,7 +1591,7 @@ func (r *Runtime) jitPrivateInSeen(ctx *abi.Context, o *Object, i int32, key Ato
 		return
 	}
 	r.privateMet(cl, c, o, i)
-	if !e.life.reopt && jitPrivateInHolds(c, o.shape, key) {
+	if !e.life.reopt && jitPrivateInHolds(c, r.objShape(o), key) {
 		r.jitRegReopt(cl, e)
 	}
 }
@@ -1587,7 +1638,7 @@ func (r *Runtime) jitGoDelete(ctx *abi.Context) bool {
 // pc, and the leaf, G.
 type jitViaLeaf struct {
 	pc  int32
-	obj *Object
+	obj Object
 }
 
 // jitViaLeafSeen learns, at a call jitPlainCall made of g, a leaf, through
@@ -1599,7 +1650,7 @@ type jitViaLeaf struct {
 // knows: no call of Go's dispatch, nor the plain call's decode of the call,
 // at each. A site learns its first g only: another meets the call's check
 // and goes the way any call does.
-func (r *Runtime) jitViaLeafSeen(ctx *abi.Context, g *Object) {
+func (r *Runtime) jitViaLeafSeen(ctx *abi.Context, g Object) {
 	s, idx := r.jit, int(jitLevelOf(ctx).Index())
 	if jitLevelOf(ctx).Live() != 0 || !r.jitRegCodeIn(ctx, idx) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || !r.jitRunOwnTop(ctx, idx) {
 		return
@@ -1618,6 +1669,7 @@ func (r *Runtime) jitViaLeafSeen(ctx *abi.Context, g *Object) {
 			return
 		}
 	}
+	l.took()
 	l.viaLeaves = append(l.viaLeaves, jitViaLeaf{pc: rpc, obj: g})
 	r.jitRegReopt(run.f.cl, run.e)
 }

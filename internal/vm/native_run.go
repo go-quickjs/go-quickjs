@@ -3,13 +3,13 @@
 package vm
 
 import (
-	"math"
 	"os"
 	"sync/atomic"
 	"unsafe"
 	_ "unsafe" // linkname
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The handlers' files, after the snapshot's (generate.go), before
@@ -59,11 +59,12 @@ import (
 //
 // and R0 the instruction word, R1 to R6, R16, R17 and D0 to D3 a
 // handler's scratch; R7 pins the barrier flag until the next Go return,
-// and R30 holds the return to nativeRun throughout. A
-// pointer word is stored plainly while the
-// collector does not mark and by the barrier's routine (nativeStoreRef)
-// while it does: the same work marking or not but the barrier's, and no
-// call of Go for the marking's sake (the JIT's marking rule).
+// and R30 holds the return to nativeRun throughout. A pointer of Go's is
+// stored plainly while Go's collector does not mark and by the barrier's
+// routine (nativeStoreRef) while it does: the same work marking or not but
+// the barrier's, and no call of Go for the marking's sake (the JIT's
+// marking rule). A value takes the engine heap's barrier where it goes into
+// an object, and none in a register.
 
 // regNativeDefault is whether a runtime runs register frames by the
 // native handlers (Runtime's runNative). QJS_NONATIVE set in the
@@ -140,13 +141,15 @@ var nativeSlowOnMiss = [...]bytecode.ROp{
 	bytecode.RInc, bytecode.RDec, bytecode.RPostInc, bytecode.RPostDec,
 	bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,
 	bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
-	bytecode.RGetProp, bytecode.RGetMethod, bytecode.RSetProp, bytecode.RGetGlobal, bytecode.RSetGlobal,
-	bytecode.RBin, bytecode.RGetPrivate, bytecode.RSetPrivate, bytecode.RIn,
+	bytecode.RGetProp, bytecode.RGetMethod, bytecode.RSetProp,
+	bytecode.RGetPrivate, bytecode.RSetPrivate,
+	bytecode.RGetGlobal, bytecode.RSetGlobal, bytecode.RGetGlobalInstanceOf,
+	bytecode.RIn,
+	bytecode.RBin,
 	// A step-and-branch leaves native code only for a step its fast path
 	// does not make, before it commits anything: rsStep's.
 	bytecode.RStepJLt, bytecode.RStepJLe, bytecode.RStepJLtI, bytecode.RStepJGtI, bytecode.RStepJGeI, bytecode.RStepJLeU,
 	bytecode.RMulI, bytecode.RAddI32, bytecode.RSubI32, bytecode.RAddII32,
-	bytecode.RGetGlobalInstanceOf,
 }
 
 // The Go functions native code calls; the exit table is reg_tables.go's,
@@ -248,7 +251,8 @@ func (r *Runtime) nativeDrive(st *regState, ctx *nativeCtx, entered bool) (Value
 			// The base frame returned, or yielded (2): its value in the
 			// scratch.
 			ctx.retDone = 0
-			v := Value{num: math.Float64frombits(ctx.scratch[sV0]), ref: *(*unsafe.Pointer)(unsafe.Pointer(&ctx.scratch[sV1]))}
+			v := Value(ctx.scratch[sV0])
+			ctx.scratch[sV0] = 0
 			ctx.scratch[sV1] = 0
 			if d == 2 {
 				// rhYield's suspension, which no handler takes.
@@ -354,7 +358,8 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 	if ctx.retDone == 1 && ctx.used == 0 {
 		// The frame returned with no exit: its value in the scratch.
 		ctx.retDone = 0
-		v := Value{num: math.Float64frombits(ctx.scratch[sV0]), ref: *(*unsafe.Pointer)(unsafe.Pointer(&ctx.scratch[sV1]))}
+		v := Value(ctx.scratch[sV0])
+		ctx.scratch[sV0] = 0
 		ctx.scratch[sV1] = 0
 		if n := r.nativeCounts; n != nil {
 			atomic.AddInt64(&n.calls, ctx.made)
@@ -383,6 +388,14 @@ func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
 	}
 	rc := r.regRestart
 	r.regRestart = nil
+	f := st.f
+	st.err = nil
+	st.c, st.cl = rc, f.cl
+	st.wb = f.base - int(rc.locals)
+	st.regs = regWindow(r.stack, st.wb)
+	nativeSetTop(ctx, uintptr(unsafe.Pointer(st.regs)), f, rc)
+	ctx.ip = uintptr(rc.code)
+	ctx.top, ctx.topOK = st, 1
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptNow(); err != nil {
 			st.err = err
@@ -393,14 +406,7 @@ func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
 		st.err = r.stopped
 		return false
 	}
-	f := st.f
-	st.err = nil
-	st.c, st.cl = rc, f.cl
-	st.wb = f.base - int(rc.locals)
-	st.regs = regWindow(r.stack, st.wb)
-	nativeSetTop(ctx, uintptr(unsafe.Pointer(st.regs)), f, rc)
-	ctx.ip = uintptr(rc.code)
-	ctx.top, ctx.topOK = st, 1
+	r.safepointGC()
 	return true
 }
 
@@ -424,6 +430,14 @@ func (r *Runtime) nativeRestartJIT(f *frame) bool {
 func (r *Runtime) nativeRestartDeep(s *regState, ctx *nativeCtx) bool {
 	rc := r.regRestart
 	r.regRestart = nil
+	f := s.f
+	s.err = nil
+	s.c, s.cl = rc, f.cl
+	s.wb = f.base - int(rc.locals)
+	s.regs = regWindow(r.stack, s.wb)
+	nativeSetTop(ctx, uintptr(unsafe.Pointer(s.regs)), f, rc)
+	ctx.ip = uintptr(rc.code)
+	ctx.top, ctx.topOK = s, 1
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptNow(); err != nil {
 			s.err = err
@@ -434,14 +448,7 @@ func (r *Runtime) nativeRestartDeep(s *regState, ctx *nativeCtx) bool {
 		s.err = r.stopped
 		return false
 	}
-	f := s.f
-	s.err = nil
-	s.c, s.cl = rc, f.cl
-	s.wb = f.base - int(rc.locals)
-	s.regs = regWindow(r.stack, s.wb)
-	nativeSetTop(ctx, uintptr(unsafe.Pointer(s.regs)), f, rc)
-	ctx.ip = uintptr(rc.code)
-	ctx.top, ctx.topOK = s, 1
+	r.safepointGC()
 	return true
 }
 
@@ -450,7 +457,7 @@ func (r *Runtime) nativeRestartDeep(s *regState, ctx *nativeCtx) bool {
 // regRestartRun closes them: its caller closes only the first's.
 func (r *Runtime) nativeFinish(st *regState, ctx *nativeCtx, v Value, restarted bool) (Value, error) {
 	if restarted && len(st.f.openUpvalues) != 0 {
-		regCloseUpvalues(st.f)
+		r.regCloseUpvalues(st.f)
 	}
 	err := st.err
 	if err != nil {
@@ -474,6 +481,16 @@ func (r *Runtime) newNativeCtx(st *regState) *nativeCtx {
 
 // initNativeCtx makes ctx st's context, as newNativeCtx makes one.
 func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
+	if r.charStrings == nil {
+		chars := &r.heap.ImmortalRefs().Chars
+		var ascii, latin1 [128]String
+		for i := range 128 {
+			ascii[i] = String(chars[i])
+			latin1[i] = String(chars[128+i])
+		}
+		r.charStrings = &ascii
+		r.latin1Strings = &latin1
+	}
 	r.nativeCtxs = append(r.nativeCtxs, ctx)
 	ctx.st = st
 	// The runtime's counters, where a test counts (nativeCounts): fixed
@@ -488,20 +505,36 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.tagBase, ctx.tagHi = tagBase, tagBase
 	ctx.one = 1
 	ctx.nan = canonicalNaN
-	ctx.hole = holeBits
-	ctx.undef = math.Float64bits(Undefined.num)
-	ctx.trueB, ctx.falseB = trueBits, falseBits
+	ctx.hole = tagHole
+	ctx.undef = tagUndefined
+	ctx.trueB, ctx.falseB = uint64(True), uint64(False)
 	ctx.storeRef = nativeStoreRefAddr()
 	ctx.ccBase = ccBase
-	ctx.strBits = math.Float64bits(mkTag(KindString, 0))
-	ctx.funcType = nativeTypeWord((*funcData)(nil))
-	ctx.proxyType = nativeTypeWord((*proxyData)(nil))
-	ctx.typedType = nativeTypeWord((*typedArrayData)(nil))
-	ctx.bigHigh = uintptr(unsafe.Pointer(&shortBigHigh[0]))
-	ctx.bigHighX = uintptr(unsafe.Pointer(&shortBigHighX[0]))
-	ctx.null = math.Float64bits(Null.num)
-	ctx.uninit = math.Float64bits(uninitialized.num)
-	ctx.emptyStr = uintptr(unsafe.Pointer(emptyString))
+	ctx.strBits = stringBits
+	ctx.symBits = symbolBits
+	ctx.heapBigBits = heapBigBits
+	ctx.shortBig = shortBigBase
+	ctx.cageBase = r.heap.Base()
+	curPtr, limPtr := r.heap.BumpPtrs()
+	ctx.heapCursor = uintptr(unsafe.Pointer(curPtr))
+	ctx.heapLimit = uintptr(unsafe.Pointer(limPtr))
+	if r.nodeQuirks || r.jitOn() {
+		ctx.noFastApply = 1
+	}
+	var fdType any = (*funcData)(nil)
+	ctx.funcType = (*[2]uintptr)(unsafe.Pointer(&fdType))[0]
+	var prType any = (*proxyData)(nil)
+	ctx.proxyType = (*[2]uintptr)(unsafe.Pointer(&prType))[0]
+	var taType any = (*typedArrayData)(nil)
+	ctx.typedType = (*[2]uintptr)(unsafe.Pointer(&taType))[0]
+	if r.heapStack != nil {
+		ctx.stackComm = uintptr(unsafe.Pointer(r.heapStack.CommSlotsPtr()))
+	}
+	ctx.rememberObj = nativeRememberObjAddr()
+	ctx.elemBarrier = nativeElemBarrierAddr()
+	ctx.null = tagNull
+	ctx.uninit = tagUninit
+	ctx.emptyStrVal = uint64(Str(r.emptyStr()))
 	ctx.setterNext = uintptr(unsafe.Pointer(setterNext))
 	ctx.polyEntries = unsafe.Offsetof(propPoly{}.entries)
 	// The runtime's: a regState is of one runtime's list.
@@ -512,6 +545,9 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	}
 	if t := r.test; t != nil && t.storeRef != 0 {
 		ctx.storeRef = t.storeRef
+	}
+	for i := range r.typeofStrs {
+		typeofOfStr[struct{}](r, i)
 	}
 	ctx.typeofs = uintptr(unsafe.Pointer(&r.typeofStrs[0]))
 	ctx.typedEpoch = uintptr(unsafe.Pointer(&r.typedEpoch))
@@ -546,9 +582,29 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	if ctx.disp == nativeFeedback && nativeFeedback != nativePlain {
 		ctx.tickAt, ctx.countsAt = nativeTickAt()
 		ctx.blAt, ctx.blPollAt = nativeBLAt()
+		ctx.absentObj = r.heap.Base() + uintptr(r.absentObject())<<3
 	}
 	ctx.states = make([]*regState, 8)
 	st.native = ctx
+}
+
+// absentObject returns the object whose first value stands for a property
+// that is nowhere: baseline code reads it as the holder of a cache entry
+// whose holder is absentHolder, which is no object, so that such a read is
+// one of a prototype's property like another. The runtime keeps it
+// (traceHeapRoots), and the collector moves nothing, so that a context may
+// hold its address.
+func (r *Runtime) absentObject() Object {
+	if r.absentObj == 0 {
+		ref, err := r.heap.AllocObjectWithFlags(heap.NoLayout, 1, uint16(objInlineProps))
+		if err != nil {
+			panic(err)
+		}
+		r.heap.SetInlineProp(ref, 0, Undefined.HeapValue())
+		r.heap.ObjSetValn(ref, 1)
+		r.absentObj = Object(ref)
+	}
+	return r.absentObj
 }
 
 // nativeLeave ends nativeRun once the base frame has returned or thrown:
@@ -587,10 +643,6 @@ func nativeReset(ctx *nativeCtx) {
 	}
 	ctx.used = 0
 }
-
-// nativeTypeWord is the type word of an interface holding v's dynamic
-// type, which native code compares an internal slots' with.
-func nativeTypeWord(v any) uintptr { return (*[2]uintptr)(unsafe.Pointer(&v))[0] }
 
 // nativeSetTop makes frame f, running c with its registers at regs, the
 // context's top frame, in its template's tier's table; the base frame's,
@@ -756,7 +808,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 		if s.err == errRegRestart {
 			r.nativeRestartEnds(s, ctx)
 		}
-		if jitBuilt && math.Float64bits(r.stack[s.wb-bytecode.RFrameRecRegs].num) == uint64(nativeJITLevelBack) {
+		if jitBuilt && uint64(r.stack[s.wb-bytecode.RFrameRecRegs]) == uint64(nativeJITLevelBack) {
 			// The frame of a level Go unwound as a frame of the loop, its
 			// record's continuation levelBack: ended, and its caller's
 			// level goes on (jit_loopdrive.go's jitLevelEnd).
@@ -778,7 +830,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 		nf, rc := s.f, s.c
 		kind := nf.regKind
 		nf.regKind = 0
-		var parent *Object
+		var parent Object
 		derivedBad := false
 		switch kind {
 		case regFrameConstruct:
@@ -803,7 +855,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 			kind = regFrameEnter
 		}
 		if (rc.ncap != 0 || kind == regFrameEnter) && len(nf.openUpvalues) != 0 {
-			regCloseUpvalues(nf)
+			r.regCloseUpvalues(nf)
 		}
 		r.frameDepth--
 		if a := nf.args; kind == regFrameEnter && a != nil {
@@ -813,7 +865,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 		}
 		// The record's continuation, whose second address a throw goes
 		// to, read before the record is the caller's stack again.
-		ret := uintptr(math.Float64bits(r.stack[s.wb-bytecode.RFrameRecRegs].num))
+		ret := uintptr(r.stack[s.wb-bytecode.RFrameRecRegs])
 		retPC, saved := r.nativePop(ctx, s.wb)
 		if ctx.jitL != 0 && (ret == nativeJITBack || ret == nativeJITLinkBack) {
 			// The frame a level of the optimizing tier's code called by the
@@ -836,7 +888,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 			s.err = r.throwError(errReference, "%s", errNoSuper.Error())
 		}
 		bound := false
-		if parent != nil && s.err == nil {
+		if parent != 0 && s.err == nil {
 			// super(): this bound to what the parent's construction gave,
 			// as superCall binds it.
 			caller.at(retPC)
@@ -845,7 +897,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 				bound = true
 			}
 		}
-		if err := s.err; bound {
+		if err := s.err; bound { // gcroot: a sentinel where anything is run for it (regCallWEnd)
 			pc = retPC + 1
 		} else if err == nil {
 			r.stack[dst] = v
@@ -939,7 +991,7 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState,
 	f.regKind = 0
 	err := s.err
 	s.err = nil
-	g := genOf(r.frameAt(r.frameDepth - 2).this.Object())
+	g := r.genOf(r.frameAt(r.frameDepth - 2).this.Object())
 	raw, done := false, false
 	if sig, ok := err.(*suspendSignal); ok {
 		err = nil
@@ -950,16 +1002,16 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState,
 		kept := r.stack[f.base+from : f.base+n]
 		regCopyWindow(saved, kept)
 		if ups := f.openUpvalues; len(ups) != 0 || g.saved != nil {
-			regMoveUps(ups, kept, saved)
-			g.keep(ups)
+			r.suspendGenUpvalues(g, ups, kept)
 		}
+		r.heap.ObjectBarrier(heap.Ref(g.self))
 		g.delegating = sig.delegate
 		g.state = genSuspendedYield
 		v, raw = sig.value, sig.raw
 		sig.value = Undefined
 	} else {
 		for _, u := range f.openUpvalues {
-			u.close()
+			r.closeUpval(u)
 		}
 		g.saved = nil
 		g.state = genCompleted
@@ -987,13 +1039,13 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState,
 		}
 		return caller, retPC + 1, w
 	}
-	st := cursorOf(caller.regs[w.B()])
+	st := r.cursorOf(caller.regs[w.B()])
 	if err == nil && raw && v.IsObject() {
 		// A delegate's own result, which a yield* hands out as it is.
 		res := v
 		var d Value
 		if d, err = r.getValueProp(res, atomDone); err == nil {
-			if done = d.Truthy(); !done {
+			if done = r.Truthy(d); !done {
 				v, err = r.getValueProp(res, atomValue)
 			}
 		}
@@ -1016,20 +1068,20 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState,
 // reads. The handler stores it in R[A].
 //
 //go:nocheckptr
-func nativeClosure(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) *Object {
+func nativeClosure(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) Value {
 	if ctx.framed < ctx.depth {
 		ctx.st.r.nativeMakeTop(ctx)
 	}
 	f := (*frame)(nativePtr(&ctx.nf))
 	c := (*regCode)(nativePtr(&ctx.rc))
 	f.pc = uint32(pc) + 1
-	return ctx.st.r.regClosure(f, c, w, f.base-int(c.locals))
+	return Obj(ctx.st.r.regClosure(f, c, w, f.base-int(c.locals)))
 }
 
 // nativeClosureFn is nativeClosure's func value, whose address a
 // context gives the code (closureFn), set by init: nativeClosure reaches
 // newNativeCtx, which reads it.
-var nativeClosureFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) *Object
+var nativeClosureFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) Value
 
 // nativeLit is new_object_lit and new_array_e as their native handler
 // calls them, through callH with no exit, as closure_w's calls

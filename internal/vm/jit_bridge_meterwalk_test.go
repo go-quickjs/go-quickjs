@@ -72,7 +72,7 @@ function caller(from, n) {
 		if cfg.JIT {
 			untaken, paced = r.jit.bridgeUntaken-u0, r.jitStress.budget != 0
 		}
-		return v.String().Go(), walks, untaken, took, paced
+		return r.strGo(v.String()), walks, untaken, took, paced
 	}
 	want, _, _, _, _ := run(Config{})
 	got, walks, untaken, took, paced := run(Config{JIT: true}.withNative(true))
@@ -87,4 +87,39 @@ function caller(from, n) {
 	}
 	t.Logf("%d calls of Go passed the level over, %d walks of the heap", untaken, walks)
 	bridgeOpsTookNone(t, took)
+}
+
+// The meter reads nothing of the contexts no run uses, where native code left
+// words that are no value, or name what has died: a reference to nothing in
+// each is a fault where the walk takes it for the script's.
+func TestJITMeterIdleContexts(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{MemoryLimit: 1 << 30, JIT: true})
+	stale, words := uint64(Obj(Object(0xfffffff0))), 0
+	r.objSetOwnRaw(r.global, r.atoms.intern("measure"), Obj(r.newNativeFunc("measure", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		for _, c := range rt.jit.ssaCtxs {
+			if !rt.jitContextIdle(c) {
+				continue
+			}
+			for _, at := range []*uint64{&c.This.Num, &c.Instance.Num, &c.RetValue.Num} {
+				was := *at
+				*at = stale
+				defer func() { *at = was }()
+				words++
+			}
+		}
+		rt.meter.walk(rt)
+		return Undefined, nil
+	})), propDefault)
+	stressRun(t, r, `
+		function f(a) { return a + 1 }
+		function g(n) { let s = 0; for (let i = 0; i < n; i++) s = f(s); return s }
+		function h() { measure(); return 1 }
+		g(5000); g(5000); h()`)
+	if words == 0 {
+		t.Error("no context is idle")
+	}
 }

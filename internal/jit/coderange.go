@@ -107,6 +107,9 @@ type chunkRef struct {
 // included, which a test reads.
 var chunksMapped atomic.Int64
 
+// codesPlaced counts the pieces of code placed, in all arenas.
+var codesPlaced atomic.Int64
+
 // sparesHeld counts every arena's spare chunks.
 var sparesHeld atomic.Int64
 
@@ -530,6 +533,10 @@ func SpareChunks() int { return int(sparesHeld.Load()) }
 // MappedBytes is the bytes of the process's arenas' committed chunks,
 // spares included, which a test reads.
 func MappedBytes() int64 { return chunksMapped.Load() }
+
+// PlacedCodes is how many pieces of code the process has placed, which a run
+// of tests that is to have native code reads.
+func PlacedCodes() int64 { return codesPlaced.Load() }
 
 // ChunkBytes is an arena's chunk, which a test reads.
 const ChunkBytes = chunkBytes

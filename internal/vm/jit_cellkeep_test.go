@@ -52,6 +52,7 @@ const run = (from, to) => {
 			if err != nil {
 				t.Fatal(err)
 			}
+			keepValue(t, r, junk)
 			var held []any
 			calls, collecting := 0, false
 			jitTestSwitch(t, func(jc *jitTestConfig) {
@@ -65,22 +66,19 @@ const run = (from, to) => {
 					runtime.GC()
 					for n := 1; n <= 4; n++ {
 						for range 256 {
-							cells, room := jitNewCells(n)
-							for i := range room {
-								room[i].closed = junk
-								room[i].slot, cells[i] = &room[i].closed, &room[i]
+							cells := make([]upvalue, n)
+							for i := range cells {
+								cells[i] = r.newClosedUpval(junk)
 							}
 							held = append(held, cells)
 							// And as a closure made in the interpreter has
 							// them: by themselves, or, of one that takes
 							// what it captures by value, in its object.
-							alone, own := make([]upvalue, n), &arrowFuncObject1v{}
+							alone := make([]upvalue, n)
 							for i := range alone {
-								alone[i].closed = junk
-								alone[i].slot = &alone[i].closed
+								alone[i] = r.newClosedUpval(junk)
 							}
-							own.own[0] = alone[0]
-							held = append(held, alone, own)
+							held = append(held, alone)
 						}
 					}
 				}
@@ -96,7 +94,7 @@ const run = (from, to) => {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != "" {
+				if got := r.strGo(v.String()); got != "" {
 					t.Error(got)
 				}
 				collecting = true
@@ -107,7 +105,7 @@ const run = (from, to) => {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != "" {
+					if got := r.strGo(v.String()); got != "" {
 						t.Errorf("%s, turn %d: %s", src, turn, got)
 					}
 				}

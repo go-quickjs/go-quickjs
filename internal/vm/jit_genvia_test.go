@@ -92,7 +92,7 @@ func TestJITGenericCallThrough(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), jitGenViaWant(n); got != want {
+		if got, want := r.strGo(v.String()), jitGenViaWant(n); got != want {
 			t.Fatalf("run(%d) = %q, want %q", n, got, want)
 		}
 	}

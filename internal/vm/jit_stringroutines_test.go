@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm/internal/stringgen"
 	"github.com/go-quickjs/go-quickjs/internal/vm/stringroutines"
 )
@@ -205,7 +206,7 @@ func TestJITStringConcatRoutines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "String for key 42 in leaf node" {
+			if got := r.strGo(v.String()); got != "String for key 42 in leaf node" {
 				t.Fatalf("splayLeaf('42') = %q", got)
 			}
 			// Run a hot loop of splayLeaf and verify it stays entirely in RoutineConcat.
@@ -213,7 +214,7 @@ func TestJITStringConcatRoutines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "String for key 42 in leaf node" {
+			if got := r.strGo(v.String()); got != "String for key 42 in leaf node" {
 				t.Fatalf("splayLeaf loop = %q", got)
 			}
 			if r.jit.strNative <= before {
@@ -245,13 +246,13 @@ f(400);
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "a:399:b" {
+	if got := r.strGo(v.String()); got != "a:399:b" {
 		t.Fatalf("got %q, want %q", got, "a:399:b")
 	}
 	if r.jit != nil && r.jit.strNative != 0 {
 		t.Fatalf("metered runtime used native string routine %d times, want 0", r.jit.strNative)
 	}
-	if !strings.HasPrefix(v.String().Go(), "a:") {
+	if !strings.HasPrefix(r.strGo(v.String()), "a:") {
 		t.Fatal("unexpected prefix")
 	}
 }
@@ -700,57 +701,36 @@ func TestJITArrayJoinRoutines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "one,two,three,four,five|x,1,2,,,y|one:two:three:four:five" {
+			if got := r.strGo(v.String()); got != "one,two,three,four,five|x,1,2,,,y|one:two:three:four:five" {
 				t.Fatalf("got %q", got)
 			}
 			// The loop makes no string but the joins', so that the native
 			// routines' runs it counts are the joins': 600, the extra
 			// argument's included.
 			if nat := r.jit.strNative - beforeNat; nat < 600 {
-				t.Fatalf("marking=%v: hot join loop ran %d native joins (leafFast=%d), want >= 600",
+				countFatalf(t, "marking=%v: hot join loop ran %d native joins (leafFast=%d), want >= 600",
 					marking, nat, r.jit.leafFast-beforeLeaf)
 			}
 		})
 	}
 }
 
-// A short builder's tail holds its first buffer (jitBuilderTail, and
-// strTailBuf for strTailed), the tail first and the whole a size class of
-// Go's own; the builder grows out of it into a buffer of its own, and a
-// string cut from it before keeps what it was.
+// A loop's string appends build a string without mutating any string cut
+// from it earlier, and jitFreezeBuilders clears the builder list.
 func TestJITBuilderInlineTail(t *testing.T) {
 	t.Parallel()
-	if got := unsafe.Sizeof(jitBuilderTail{}); got != 112 {
-		t.Fatalf("sizeof(jitBuilderTail) = %d, want 112", got)
-	}
-	if got := unsafe.Offsetof(jitBuilderTail{}.strTail); got != 0 {
-		t.Fatalf("offsetof(jitBuilderTail.strTail) = %d, want 0", got)
-	}
-	if got := unsafe.Sizeof(strTailBuf{}); got != 144 {
-		t.Fatalf("sizeof(strTailBuf) = %d, want 144", got)
-	}
-	if got := unsafe.Offsetof(strTailBuf{}.strTail); got != 0 {
-		t.Fatalf("offsetof(strTailBuf.strTail) = %d, want 0", got)
-	}
-
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	r.jitState()
-	// Build a 16 x "chunk" (80-byte) string: starts inline in jitBuilderTail
-	// (cap 40) and grows once to cap 80.
-	chunk := NewString("chunk")
+	// Build a 16 x "chunk" (80-byte) string via jitAppend.
+	chunk := r.newString("chunk")
 	s := chunk
 	s, ok := r.jitAppend(s, chunk)
-	if !ok || !s.building || !s.tailed || s.left != nil {
-		t.Fatalf("start builder failed: ok=%v building=%v tailed=%v left=%v", ok, s.building, s.tailed, s.left)
+	if !ok {
+		t.Fatal("start builder failed")
 	}
-	cut := *s // a string the builder was, as a frozen copy holds it
-	tail := (*strTail)(unsafe.Pointer(s))
-	wantInline := uintptr(unsafe.Pointer(tail)) + unsafe.Offsetof(jitBuilderTail{}.b)
-	if got := uintptr(unsafe.Pointer(unsafe.SliceData(tail.buf))); got != wantInline {
-		t.Fatalf("initial buf data = %#x, want inline %#x", got, wantInline)
-	}
-	if cap(tail.buf) != len(jitBuilderTail{}.b) {
-		t.Fatalf("initial cap = %d, want %d", cap(tail.buf), len(jitBuilderTail{}.b))
+	cut, ok := r.heap.StringFlatView(heap.Ref(s)) // a view cut from the initial buffer before growth
+	if !ok {
+		t.Fatal("initial builder is not flat")
 	}
 	for range 14 {
 		s, ok = r.jitAppend(s, chunk)
@@ -758,33 +738,37 @@ func TestJITBuilderInlineTail(t *testing.T) {
 			t.Fatal("jitAppend failed")
 		}
 	}
-	if got, want := s.Go(), strings.Repeat("chunk", 16); got != want {
+	if got, want := r.strGo(s), strings.Repeat("chunk", 16); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	if got := uintptr(unsafe.Pointer(unsafe.SliceData(tail.buf))); got == wantInline {
-		t.Fatalf("expected buf to outgrow inline 40B room at len 80")
-	}
-	if got := cut.Go(); got != "chunkchunk" {
-		t.Fatalf("a string cut before the growth is now %q", got)
+	if cut != "chunkchunk" {
+		t.Fatalf("a string cut before the growth is now %q", cut)
 	}
 	r.jitFreezeBuilders()
-	if s.building {
-		t.Fatal("builder still marked building after jitFreezeBuilders")
+	if len(r.jit.builders) != 0 {
+		t.Fatal("builders list not cleared after jitFreezeBuilders")
 	}
 }
 
-// A pool entry is its String followed by its bytes, with no padding
-// after them to take the allocation into the next size class.
+// Each pooled flat string class fills its pool with engine-heap flat strings
+// matching jitStrRoom0..5.
 func TestJITStringPoolSizes(t *testing.T) {
 	t.Parallel()
-	sizes := [...]uintptr{
-		unsafe.Sizeof(jitStr16{}), unsafe.Sizeof(jitStr32{}),
-		unsafe.Sizeof(jitStr48{}), unsafe.Sizeof(jitStr64{}),
-		unsafe.Sizeof(jitStr80{}), unsafe.Sizeof(jitStr128{}),
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	ss := r.jitState().str
+	if ss == nil {
+		ss = newJITStringScratch(r)
 	}
 	for i, room := range [...]int{jitStrRoom0, jitStrRoom1, jitStrRoom2, jitStrRoom3, jitStrRoom4, jitStrRoom5} {
-		if want := unsafe.Sizeof(String{}) + uintptr(room); sizes[i] != want {
-			t.Errorf("pool %d: block is %d bytes, want %d", i, sizes[i], want)
+		jitStrRefillGo(ss, uint64(jitStrRefill0+i))
+		pool := ss.strPools[i]
+		if pool == nil || pool.Count == 0 {
+			t.Fatalf("pool %d (room %d): not filled", i, room)
+		}
+		s := String(pool.Refs[0])
+		if s == 0 || r.strLen(s) != room {
+			t.Errorf("pool %d: string length is %d, want %d", i, r.strLen(s), room)
 		}
 	}
 }

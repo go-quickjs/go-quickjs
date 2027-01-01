@@ -27,12 +27,12 @@ func asmRun(t *testing.T, src, call string, native, typed bool, mod, export stri
 	}
 	ran := false
 	if m, _ := r.GetProp(Obj(r.Global()), r.Intern(mod)); m.IsObject() {
-		if f, _ := r.GetProp(m, r.Intern(export)); f.IsObject() && f.Object().fn() != nil {
-			cl := f.Object().fn().closure
+		if f, _ := r.GetProp(m, r.Intern(export)); f.IsObject() && r.objFn(f.Object()) != nil {
+			cl := r.objFn(f.Object()).closure
 			ran = cl.regTyped != nil && cl.regTyped.typedExt().asmCl == cl
 		}
 	}
-	return strings.ReplaceAll(v.String().Go(), "\r\n", "\n"), ran
+	return strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"), ran
 }
 
 // TestAsmEdges runs testdata/asm_edges.js -- asm.js modules over the edges
@@ -110,5 +110,71 @@ func TestAsmMicroKernels(t *testing.T) {
 		if ran != c.typed {
 			t.Errorf("%+v: the kernels ran typed %v", c, ran)
 		}
+	}
+}
+
+// asmNaNSrc's hold reads numbers of an asm.js heap whose bits are a NaN's
+// with a Value's tag, keeps them in its registers over a call that collects,
+// and gives how many are NaN still.
+const asmNaNSrc = `
+	var buf = new ArrayBuffer(0x1000), u = new Uint32Array(buf);
+	u[0] = 0x12345678; u[1] = 0xFFF90100; u[2] = 0x7FC80800; u[3] = 0xFFC80800; u[4] = 0; u[5] = 0xFFF90200;
+	var m = (function M(stdlib, foreign, heap) {
+		"use asm";
+		var F64 = new stdlib.Float64Array(heap), F32 = new stdlib.Float32Array(heap), collect = foreign.collect;
+		function hold(p) {
+			p = p | 0;
+			var a = 0.0, b = 0.0, c = 0.0, n = 0;
+			a = +F64[p >> 3];
+			b = +F32[p + 12 >> 2];
+			c = +F64[p + 16 >> 3];
+			collect();
+			if (a != a) n = n + 1 | 0;
+			if (b != b) n = n + 1 | 0;
+			if (c != c) n = n + 1 | 0;
+			return n | 0;
+		}
+		return { hold: hold };
+	})(globalThis, { collect: collect }, buf);
+	function run(k) { var s = 0; for (var i = 0; i < k; i++) s += m.hold(0); return s }`
+
+// TestAsmNaNsOverACollection: a number typed code reads from its heap may be
+// a NaN of any bits, those of a reference's tag among them, and stays in a
+// register the collector looks at: it is made the one NaN as it is read.
+func TestAsmNaNsOverACollection(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"native", nativeConfig(true).withTyped(true)},
+		{"the Go table", nativeConfig(false).withTyped(true)},
+		{"untyped", nativeConfig(true).withTyped(false)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			checkAsmNaNs(t, c.cfg)
+		})
+	}
+}
+
+// checkAsmNaNs runs asmNaNSrc in a runtime of cfg's.
+func checkAsmNaNs(t *testing.T, cfg Config) {
+	t.Helper()
+	r := newTestRuntime(t, cfg)
+	defer r.Close()
+	calls := 0
+	collect := r.NewFunction("collect", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		if calls++; calls%50 == 1 {
+			rt.heap.CollectMajor()
+		}
+		return Undefined, nil
+	})
+	if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), collect); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.Run(compileForTest(t, asmNaNSrc+"\nrun(3000)"))
+	if err != nil || v.Number() != 9000 {
+		t.Errorf("%v of 9000 NaNs, %v", v.Number(), err)
 	}
 }

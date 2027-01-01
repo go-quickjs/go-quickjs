@@ -98,10 +98,10 @@ func (a *api) bigIntRefused(v vm.Value) error {
 	if v.IsSymbol() {
 		s = "Symbol()"
 		if d, err := a.rt.GetProp(v, a.rt.Intern("description")); err == nil && d.IsString() {
-			s = "Symbol(" + d.String().Go() + ")"
+			s = "Symbol(" + a.rt.StrCopyGo(d.String()) + ")"
 		}
 	} else if str, err := a.rt.ToString(v); err == nil {
-		s = str.Go()
+		s = a.rt.StrCopyGo(str)
 	}
 	return a.rt.ThrowTypeError("Cannot convert %s to a BigInt", s)
 }
@@ -250,6 +250,9 @@ func (a *api) hostRef(v vm.Value) engine.Ref {
 	if ref, ok := a.gcRef(v); ok {
 		return ref
 	}
+	if v.NeedsHostRoot() {
+		return engine.HostRef(a.trace(v))
+	}
 	return engine.HostRef(v)
 }
 
@@ -260,7 +263,7 @@ func (a *api) toJS(v engine.Val, t module.ValueType) (vm.Value, error) {
 	case module.KindI32:
 		return vm.Float(float64(int32(uint32(v.N)))), nil
 	case module.KindI64:
-		return vm.HostBigInt64(int64(v.N)), nil
+		return vm.HostBigInt64(a.rt, int64(v.N)), nil
 	case module.KindF32:
 		return vm.Float(float64(math.Float32frombits(uint32(v.N)))), nil
 	case module.KindF64:
@@ -284,12 +287,8 @@ func (a *api) refToJS(r engine.Ref) vm.Value {
 	}
 	switch r.Kind() {
 	case engine.ObjHost:
-		if h, ok := r.Host(); ok {
-			if v, ok := h.(vm.Value); ok {
-				return v
-			}
-		}
-		return vm.Undefined
+		h, _ := r.Host()
+		return a.hostValue(h)
 	case engine.ObjFunc:
 		return vm.Obj(a.functionObject(r.Func()))
 	case engine.ObjStruct, engine.ObjArray:

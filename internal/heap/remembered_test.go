@@ -104,7 +104,7 @@ func TestUnrememberedIsFound(t *testing.T) {
 				e.fn = must(h.AllocFunction(0, 0, 1))
 				e.ext = must(h.AllocExotic(KindObject, 0, 0, ObjFlagHasExt))
 				e.payload = &testPayload{}
-				h.AttachExtern(e.ext, e.payload, 64, ExternGoHeap)
+				h.AttachExtern(e.ext, e.payload, 64)
 				e.other = must(h.AllocObject(0, 0))
 				e.rec = &testShapeRecord{}
 				e.recID = h.RegisterRecord(RecordShape, e.rec)

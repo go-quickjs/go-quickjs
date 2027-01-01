@@ -19,8 +19,8 @@ func init() {
 
 func rhMulI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() * float64(w.SC())).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() * float64(w.SC())))
 			return pc + 1
 		}
 	}
@@ -46,9 +46,9 @@ func rsMulI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhAddI32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
+		if p := &regs[w.A()]; p.isImm() {
 			if s := a.Number() + b.Number(); s > -0x1p63 && s < 0x1p63 {
-				p.num = float64(int32(int64(s)))
+				p.setRawFloat(float64(int32(int64(s))))
 				return pc + 1
 			}
 		}
@@ -58,9 +58,9 @@ func rhAddI32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 
 func rhSubI32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
+		if p := &regs[w.A()]; p.isImm() {
 			if s := a.Number() - b.Number(); s > -0x1p63 && s < 0x1p63 {
-				p.num = float64(int32(int64(s)))
+				p.setRawFloat(float64(int32(int64(s))))
 				return pc + 1
 			}
 		}
@@ -70,9 +70,9 @@ func rhSubI32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 
 func rhAddII32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
+		if p := &regs[w.A()]; p.isImm() {
 			if s := a.Number() + float64(w.SC()); s > -0x1p63 && s < 0x1p63 {
-				p.num = float64(int32(int64(s)))
+				p.setRawFloat(float64(int32(int64(s))))
 				return pc + 1
 			}
 		}

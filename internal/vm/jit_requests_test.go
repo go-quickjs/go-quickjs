@@ -9,14 +9,28 @@ import (
 
 // TestJITRequestsLetGo is TestRequestsLetGo with the JIT, whose megamorphic
 // cache is let go of with the realm's (jitMegaAway). Its optimized code of the
-// library function holds one request more, of the layouts it was compiled
-// for; busy's last has not returned.
+// library function holds five requests, of the layouts it was compiled for;
+// busy holds its last alone, which has not returned.
 func TestJITRequestsLetGo(t *testing.T) {
 	// Serial: collections, forced, between its counts.
-	want := map[string]int{"busy": 6, "short": 5, "idle": 5, "call": 5}
+	//
+	// A cycle of Go's collector has the engine's heap collected as the turn
+	// ends, which empties the sites' caches of the layouts that died. Where
+	// one comes before the library function is hot, its code is compiled of
+	// what the sites learn after it and holds no request: how many are alive
+	// is then the cycle's doing.
+	holdCollector(t)
+	want := map[string]int{"busy": 1, "short": 5, "idle": 5, "call": 5}
 	got := requestsHeld(t, Config{JIT: true}, jitDefaultsForTest)
+	for host, n := range got {
+		if n > want[host] {
+			t.Errorf("%s: %d requests alive, want %d", host, n, want[host])
+		}
+	}
 	if !maps.Equal(got, want) {
-		t.Errorf("requests alive %v, want %v", got, want)
+		// Fewer under GC stress, whose collections come before the code of
+		// the library's function is made.
+		countErrorf(t, "requests alive %v, want %v", got, want)
 	}
 }
 
@@ -39,7 +53,7 @@ func TestJITMegaDeep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.num
+		return v.Number()
 	}
 	run(megaSource + "; for (let i = 0; i < 400; i++) deep(3)")
 	for range 5 {

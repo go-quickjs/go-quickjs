@@ -83,7 +83,7 @@ func (h *Heap) RegisterRecord(table RecordTable, rec Record) uint32 {
 // script which allocates little of its own makes and drops such records.
 func (h *Heap) RecordGrew(n uint64) {
 	h.recordBytes += n
-	h.externGrew(n, true)
+	h.externGrew(n)
 }
 
 // RecordFreed takes back n bytes RecordGrew counted.

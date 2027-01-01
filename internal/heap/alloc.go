@@ -48,7 +48,6 @@ type MemoryStats struct {
 	CommittedHeapBytes    uint64
 	ReservedAddressBytes  uint64
 	GoExternalBytes       uint64
-	NonGoExternalBytes    uint64
 	RecordBytes           uint64 // Go's bytes that records keep (RecordGrew)
 	RecordSideBytes       uint64 // and those they keep besides (RecordKept)
 	MajorsForGo           uint64 // the major collections made for a cycle of Go's (goCycleNear)
@@ -1432,7 +1431,7 @@ func (h *Heap) AllocWithExtern(kind Kind, shapeID uint32, objFlags uint16, data 
 	h.cursor = addr + ExoticHdrSize
 	ref := h.cage.refOf(addr)
 	s := t.at(handle)
-	s.Data, s.bytes, s.handle, s.owner, s.kind, s.inUse = data, charge, handle, ref, ExternGoHeap, true
+	s.Data, s.bytes, s.handle, s.owner, s.inUse = data, charge, handle, ref, true
 	t.goBytes += charge
 	p := h.cage.ptrAt(ref)
 	*(*uint64)(p) = youngWord(kind, objFlags, shapeID) | externWord()
@@ -1466,13 +1465,13 @@ func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags uint16, realm ui
 		}
 		fn := h.FunctionHeader(ref)
 		fn.Aux16, fn.Realm = objFlags, realm
-		h.AttachExtern(ref, data, charge, ExternGoHeap)
+		h.AttachExtern(ref, data, charge)
 		return ref
 	}
 	addr := h.cursor
 	h.cursor = addr + FunctionHdrSize
 	ref := h.cage.refOf(addr)
-	s := t.alloc(ref, data, charge, ExternGoHeap)
+	s := t.alloc(ref, data, charge)
 	p := h.cage.ptrAt(ref)
 	*(*uint64)(p) = youngWord(KindFunction, objFlags, shapeID) | externWord()
 	*(*uint64)(unsafe.Add(p, 8)) = 0
@@ -1487,7 +1486,7 @@ func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags uint16, realm ui
 	}
 	h.youngExterns = h.youngExterns[:young+1]
 	h.youngExterns[young] = youngExtern{ref, pages}
-	h.externGrew(charge, true)
+	h.externGrew(charge)
 	return ref
 }
 
@@ -1497,7 +1496,7 @@ func (h *Heap) allocWithExternSlow(kind Kind, shapeID uint32, objFlags uint16, d
 	if err != nil {
 		return RefNull
 	}
-	h.AttachExtern(ref, data, charge, ExternGoHeap)
+	h.AttachExtern(ref, data, charge)
 	return ref
 }
 
@@ -1957,7 +1956,7 @@ func (h *Heap) AllocExternString(s string, utf16Len uint32) (Ref, error) {
 	} else {
 		es.DataPtr = 0
 	}
-	h.AttachExtern(ref, s, uint64(len(s)), ExternGoHeap)
+	h.AttachExtern(ref, s, uint64(len(s)))
 	return ref, nil
 }
 
@@ -1982,7 +1981,7 @@ func (h *Heap) AllocExternBuilder(buf []byte, utf16Len uint32, flags uint16) (Re
 	} else {
 		es.DataPtr = 0
 	}
-	h.AttachExtern(ref, buf, uint64(cap(buf)), ExternGoHeap)
+	h.AttachExtern(ref, buf, uint64(cap(buf)))
 	return ref, nil
 }
 
@@ -2081,13 +2080,13 @@ func (h *Heap) TruncateValueArray(store Ref, newLen uint32) {
 }
 
 // AttachExtern binds Go payload data to an Exotic/ExternString owner object,
-// charging extBytes to GoExternalBytes or NonGoExternalBytes and listing the
-// owner in oldExterns or youngExterns by its current markColor.
+// charging extBytes to GoExternalBytes and listing the owner in oldExterns or
+// youngExterns by its current markColor.
 // The payload is made by now, so the charge refuses nothing: past the
 // nursery's size a collection is due.
-func (h *Heap) AttachExtern(owner Ref, data any, extBytes uint64, kind ExternKind) {
+func (h *Heap) AttachExtern(owner Ref, data any, extBytes uint64) {
 	hdr := h.Header(owner)
-	h.setExtern(owner, hdr, h.externs.alloc(owner, data, extBytes, kind))
+	h.setExtern(owner, hdr, h.externs.alloc(owner, data, extBytes))
 	if h.isLiveHeader(hdr) {
 		// An old owner's payload may hold what is young.
 		h.oldExterns = append(h.oldExterns, owner)
@@ -2095,18 +2094,17 @@ func (h *Heap) AttachExtern(owner Ref, data any, extBytes uint64, kind ExternKin
 	} else {
 		h.youngExterns = append(h.youngExterns, youngExtern{owner, h.goStack.pagesOf(data)})
 	}
-	h.externGrew(extBytes, kind == ExternGoHeap)
+	h.externGrew(extBytes)
 }
 
 // tellHeld tells the pace of Go's collector what the heap has of the system's
-// memory: its blocks that have been used and its large objects, and what its
-// payloads keep that is not on Go's heap. A heap that is dropped gives it back
-// once Go's collector has found it dead.
+// memory: its blocks that have been used and its large objects. A heap that is
+// dropped gives it back once Go's collector has found it dead.
 func (h *Heap) tellHeld() {
 	c := h.cage
-	n := h.externs.nonGoBytes
+	n := uint64(0)
 	if !goMemory {
-		n += c.committedBytes - c.stackBytes - uint64(h.unmadeBlocks())*BlockSize
+		n = c.committedBytes - c.stackBytes - uint64(h.unmadeBlocks())*BlockSize
 	}
 	h.goPace.Holds(n)
 }
@@ -2119,19 +2117,12 @@ func (h *Heap) Entered() { h.goPace.Entered() }
 func (h *Heap) Left() { h.goPace.Left() }
 
 // externGrew counts n more bytes of a payload as allocation, for the triggers.
-// Those on Go's heap (onGo) count twice towards the next minor collection: a
-// payload that it lets go of stays where it is until Go's collector has run
-// too, which lets as much again be allocated beside it first. A script that
-// makes closures, 200 bytes of Go's heap to 48 here, had taken four fifths of
-// its memory there.
-func (h *Heap) externGrew(n uint64, onGo bool) {
-	if h.externs.nonGoBytes != 0 {
-		h.tellHeld()
-	}
-	h.allocSinceMinor += n
-	if onGo {
-		h.allocSinceMinor += n
-	}
+// They count twice towards the next minor collection: a payload that it lets go
+// of stays where it is, on Go's heap, until Go's collector has run too, which
+// lets as much again be allocated beside it first. A script that makes closures,
+// 200 bytes of Go's heap to 48 here, had taken four fifths of its memory there.
+func (h *Heap) externGrew(n uint64) {
+	h.allocSinceMinor += 2 * n
 	h.allocSinceGoGC += n
 	h.externAllocated += n
 	if h.gcDue || h.allocSinceMinor >= h.minorTrigger {
@@ -2154,7 +2145,7 @@ func (h *Heap) ObjResizeExtern(obj Ref, n uint64) {
 		return
 	}
 	if delta := h.externs.updateBytes(s, n); delta > 0 {
-		h.externGrew(uint64(delta), s.kind == ExternGoHeap)
+		h.externGrew(uint64(delta))
 	}
 }
 
@@ -2185,7 +2176,6 @@ func (h *Heap) MemoryStats() MemoryStats {
 	s.CommittedHeapBytes = h.cage.committedBytes
 	s.ReservedAddressBytes = h.cage.reservedSize
 	s.GoExternalBytes = h.externs.goBytes
-	s.NonGoExternalBytes = h.externs.nonGoBytes
 	s.RecordBytes = h.recordBytes
 	s.RecordSideBytes = h.recordSide
 	s.CollectorMetaBytes = uint64(cap(h.remSet)*4 + cap(h.worklist)*4 + h.externs.size())

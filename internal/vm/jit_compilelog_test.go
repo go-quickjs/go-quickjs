@@ -35,7 +35,7 @@ func recordJITCompilesForTest(t *testing.T) {
 				jitCompileLog.seen[r] = m
 				mine = append(mine, r)
 			}
-			m[cl.fn] = cl
+			m[cl.fn] = jitTemplateClosure(cl)
 		}
 	})
 	t.Cleanup(func() {

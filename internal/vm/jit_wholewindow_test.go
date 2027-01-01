@@ -50,7 +50,7 @@ func TestJITWholeWindowCleared(t *testing.T) {
 			if win := jitRegWindowOf(f, f.cl.reg); win+f.cl.reg.rc.NumRegs <= r.stackTop {
 				past++
 				for _, v := range r.stack[win : win+f.cl.reg.rc.NumRegs] {
-					if v.IsNumber() && v.num == stale {
+					if v.IsNumber() && v.Number() == stale {
 						found++
 					}
 				}

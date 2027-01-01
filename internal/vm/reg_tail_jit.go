@@ -10,7 +10,7 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // built-in leaf targets so the next compile handles them natively.
 //
 //go:noinline
-func (r *Runtime) jitRegTailExitSeen(cl *closure, c *regCode, e *jitRegEntry, rpc int, callee, recv Value, called *Object) {
+func (r *Runtime) jitRegTailExitSeen(cl *closure, c *regCode, e *jitRegEntry, rpc int, callee, recv Value, called Object) {
 	if e == nil || e.invalid || rpc < 0 || rpc >= len(c.rc.Code) {
 		return
 	}
@@ -25,7 +25,7 @@ func (r *Runtime) jitRegTailExitSeen(cl *closure, c *regCode, e *jitRegEntry, rp
 	r.jit.tailSeen = true
 	defer func() { r.jit.tailSeen = false }()
 	if w.Op() == bytecode.RCallMWT && w.X() >= 1 && callee.IsObject() && callee.Object() == r.callFn && recv.IsObject() {
-		if jitViaLeafCallable(recv.Object(), r.Realm) {
+		if r.jitViaLeafCallable(recv.Object(), r.Realm) {
 			for _, x := range l.viaLeaves {
 				if int(x.pc) == rpc {
 					return
@@ -41,7 +41,7 @@ func (r *Runtime) jitRegTailExitSeen(cl *closure, c *regCode, e *jitRegEntry, rp
 	}
 	wasMade := jitRegCallMadeIn(l.regCallsMade, rpc)
 	if !r.jitRegCallSeen(&tf, c, e, rpc, callee) && !e.invalid {
-		if called != nil && jitRegGenericSeen(l, rpc, called) {
+		if called != 0 && r.jitRegGenericSeen(l, rpc, called) {
 			r.jitRegReopt(cl, e)
 		} else if !wasMade && callee.IsObject() {
 			if calls := cl.regCalls; uint(w.C()) < uint(len(calls)) && calls[w.C()].kind == regCallNative {

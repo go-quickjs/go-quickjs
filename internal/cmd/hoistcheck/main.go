@@ -17,12 +17,13 @@
 // load's or a store's: passed to a call, stored, or, under -d=checkptr,
 // given to checkptr's check, which makes almost every sum one. Where the
 // base is nil on the path the branch excluded, or the offset past its
-// allocation -- an object's side fields (extAt, dataExtAt) when it has none
-// -- the sum is then a bad pointer in a slot live across the loop's calls,
-// and a stack's copy or a collection throws ("invalid pointer found on
-// stack"). jitSortCopy's a.extAt() was one, with a nil a. It is reported as
-// golang/go#82865: once a Go release fixes it, and go.mod requires that Go,
-// hoistcheck and its CI job can go.
+// allocation, the sum is then a bad pointer in a slot live across the
+// loop's calls, and a stack's copy or a collection throws ("invalid pointer
+// found on stack"). A sum into the engine's heap, which is mapped apart from
+// Go's memory, is no such pointer: neither looks at it. It is reported as
+// golang/go#82865, which Go 1.27.5 and 1.28 have mended (golang/go#83421):
+// hoistcheck is run with Go 1.27.4, the last to have it, and finds nothing
+// with a later one. Once go.mod requires a mended Go, it and its CI job can go.
 //
 // No Go reports what the pass moves, so hoistcheck builds one that does:
 // the toolchain's own compiler, with licm.go given, through -overlay, a
@@ -33,7 +34,7 @@
 // with known: a sum is known by its file, its function and its line's text,
 // with why its base exists, and has its offset, wherever the loop is
 // entered. A new one fails until the code reads what it needs before the
-// loop, or reaches it by a field's address (Object.arrayExt), or it is
+// loop, or reaches it by a field's address, or it is
 // added to known with its reason.
 //
 // It needs the toolchain's sources, which every Go distribution has, and
@@ -60,22 +61,15 @@ import (
 // known is every sum the pass moves in the module's code, plain or with the
 // JIT, with checkptr or without, that is safe: its key (sumKey) and why.
 var known = map[string]string{
-	// The array the method made before the loop, which has side fields
-	// wherever the loop is entered.
-	"internal/vm/builtins_extra.go|(*Runtime).initArrayExtras2.func|out.extOf().elems = append(out.elemsOf(), v)":            "out is the array arrayCreate made",
-	"internal/vm/builtins_extra.go|(*Runtime).initArrayExtras2.func|out.extOf().elems = append(out.elemsOf(), arg(args, 1))": "out is the array arrayCreate made",
-	"internal/vm/iterate.go|(*Runtime).iterRest|out.extOf().elems = append(out.elemsOf(), v)":                                "out is the array newObject made",
-	// An array, which the function checked before the loop.
-	"internal/vm/iterate.go|elemKeysOnly|if holeAt(&o.extOf().elems[i]) {": "o is a ClassArray",
-	// An object setElem's callers give it with side fields; one without
-	// would panic in extOf before the loop's first call.
-	"internal/vm/vm_object.go|(*Object).setElem|for uint(len(o.elemsOf())) < uint(i) {":          "o has side fields",
-	"internal/vm/vm_object.go|(*Object).setElem|o.extOf().elems = append(o.elemsOf(), elemHole)": "o has side fields",
-	// A function object: activationOf reads fd, o's data, before the loop
-	// and returns there if it is nil. runsClosure, inlined, reads it again.
-	// Without that return the sum is not safe, and the key, the line in
-	// the loop, would not change with it: keep the return.
-	"internal/vm/legacycaller.go|(*Runtime).activationOf|if f := r.frameAt(i); f.callee == o && f.cl != nil && (f.cl.fn == fd.closure.fn || runsClosure(o, f.cl)) && !f.cl.fn.TopLevel {": "o is a function: activationOf returns before the loop where o.fn() is nil",
+	// A slot of an ephemeron table, which is in the engine's heap: memory
+	// mapped apart from Go's, whose base is there as long as the heap.
+	// Neither Go's collector nor a stack's copy looks at an address in it,
+	// the first slot of no table (RefNull) included. Where the system maps
+	// none (os_other.go) the heap is one block of Go's, and the address in it.
+	"internal/vm/weakmap.go|(*weakMap).get|ek := *h.ValueArraySlotPtr(m.tbl, 2*slot)":                       "in the engine's heap",
+	"internal/vm/weakmap.go|(*weakMap).delete|ek := *h.ValueArraySlotPtr(m.tbl, 2*slot)":                    "in the engine's heap",
+	"internal/vm/weakmap.go|(*weakMap).rehash|for *h.ValueArraySlotPtr(newTbl, 2*slot) != heap.Undefined {": "in the engine's heap",
+	"internal/vm/weak_test.go|liveEphemeronEntries|ek := *h.ValueArraySlotPtr(m.tbl, 2*i)":                  "in the engine's heap",
 	// A runtime's counters, at their offsets in it.
 	"stopwatch.go|pokeEngine|*field(vm.OffsetInterruptCounter), *field(vm.OffsetBackEdges) = 0, 0":     "rt is never nil",
 	"stopwatch.go|pokeEngine|if *field(vm.OffsetFrameDepth) == 0 && *field(vm.OffsetHostCalls) == 0 {": "rt is never nil",

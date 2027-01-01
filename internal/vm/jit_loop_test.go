@@ -85,7 +85,7 @@ func loopFramesRun(t *testing.T, cfg Config, refuse bool, src string) string {
 			t.Errorf("%d levels' drives still held after the run", n)
 		}
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestJITNativeLoopFrames runs the bridge's levels as frames of the
@@ -171,7 +171,7 @@ func TestJITNativeLoopDrivesPerLevel(t *testing.T) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		held := 0
-		r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if jitDrivesKeptForTest(r) != 0 {
 				held++
 			}
@@ -242,7 +242,7 @@ func TestJITGoEnteredRunsAreLoopFrames(t *testing.T) {
 	run := func(t *testing.T, cfg Config) (string, uint64) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
-		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
 			return r.Call(args[0], Undefined, args[1:])
 		}), propDefault)
 		if cfg.JIT {
@@ -266,7 +266,7 @@ func TestJITGoEnteredRunsAreLoopFrames(t *testing.T) {
 				t.Errorf("%d levels' drives still held after the run", n)
 			}
 		}
-		return v.String().Go(), r.JITLoopRuns()
+		return r.strGo(v.String()), r.JITLoopRuns()
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	if got, loops := run(t, Config{JIT: true}.withNative(false)); got != want || loops != 0 {
@@ -315,7 +315,7 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 	run := func(t *testing.T, cfg Config) (string, *Runtime, [2]phase) {
 		r := newTestRuntime(t, cfg)
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
-		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
 			return r.Call(args[0], Undefined, args[1:])
 		}), propDefault)
 		if cfg.JIT {
@@ -332,7 +332,7 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out = append(out, v.String().Go())
+				out = append(out, r.strGo(v.String()))
 			}
 			if cfg.JIT {
 				p := &at[k]
@@ -360,10 +360,10 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 			// phase are maps's own, at most one a run -- calling's each in
 			// a loop of its own, their calls of side the handlers'.
 			if at[0].unlooped < 100 || at[0].entered > 40 {
-				t.Errorf("plain's runs: %d with no loop, %d in a loop of their own", at[0].unlooped, at[0].entered)
+				countErrorf(t, "plain's runs: %d with no loop, %d in a loop of their own", at[0].unlooped, at[0].entered)
 			}
 			if at[1].unlooped != at[0].unlooped || at[1].entered-at[0].entered < 100 || at[1].ins-at[0].ins < 100 {
-				t.Errorf("calling's runs: %d with no loop, %d in a loop of their own, %d calls by the handlers",
+				countErrorf(t, "calling's runs: %d with no loop, %d in a loop of their own, %d calls by the handlers",
 					at[1].unlooped-at[0].unlooped, at[1].entered-at[0].entered, at[1].ins-at[0].ins)
 			}
 		})
@@ -448,7 +448,7 @@ func TestJITUnwoundLevelsAreLoopFrames(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", s, err)
 			}
-			out = append(out, v.String().Go())
+			out = append(out, r.strGo(v.String()))
 		}
 		if cfg.JIT {
 			if n := jitDrivesKeptForTest(r); n != 0 {
@@ -521,7 +521,7 @@ func TestJITBridgeTakesJudgedByTheirCallsOfGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !v.IsNumber() || v.num != c.want {
+		if !v.IsNumber() || v.Number() != c.want {
 			t.Fatalf("%s = %v, want %v", c.call, v, c.want)
 		}
 	}
@@ -565,21 +565,21 @@ func TestJITLearnedByCodeAtEverySite(t *testing.T) {
 	}
 	// The same program run in another realm: closures of the same code,
 	// of that realm.
-	re := r.NewRealm()
+	re := keepRealm(t, r)
 	if _, err := r.RunIn(re, setup); err != nil {
 		t.Fatal(err)
 	}
 	cv, err := r.RunIn(re, compileForTest(t, "a"))
-	if err != nil || !cv.IsObject() || cv.Object().fn() == nil {
+	if err != nil || !cv.IsObject() || r.objFn(cv.Object()) == nil {
 		t.Fatalf("the other realm's a: %v, %v", cv, err)
 	}
 	co := cv.Object()
-	c := co.fn().closure
+	c := r.objFn(co).closure
 	a, b, o := jitClosureOfForTest(t, r, "a"), jitClosureOfForTest(t, r, "b"), jitClosureOfForTest(t, r, "other")
 	if c.fn != a.fn || c.realm == a.realm {
 		t.Fatal("the other realm's closure is not of a's code in another realm")
 	}
-	obj := func(name string) *Object {
+	obj := func(name string) Object {
 		v, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 		return v.Object()
 	}

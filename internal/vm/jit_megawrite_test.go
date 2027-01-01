@@ -68,8 +68,8 @@ func TestJITMegamorphicStoreFillsItsEntry(t *testing.T) {
 						// megamorphic cache (turnCachesEmpty) and leaves the
 						// sites' own.
 						v, calls := jitCountGoCalls(t, r, c.run)
-						if v.num != 9999 {
-							t.Errorf("%s = %v, want 9999", c.run, v.num)
+						if v.Number() != 9999 {
+							t.Errorf("%s = %v, want 9999", c.run, v.Number())
 						}
 						if calls > 100 {
 							t.Errorf("%d calls of Go for 10000 turns, want 100 at most", calls)

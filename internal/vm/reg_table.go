@@ -1,11 +1,11 @@
 package vm
 
 import (
-	"math"
 	"math/bits"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The register interpreter's handlers (docs/register-interpreter.md, "The
@@ -23,10 +23,9 @@ import (
 //     value runReg reads from the instruction, or has thrown what no
 //     handler of its own catches, with st.err.
 //
-// A handler whose fast path makes no call and stores no pointer -- a number
-// stored by its num word alone, into a register whose ref is nil -- is a
-// leaf: Go gives it no frame and no stack check. That is why a fast path
-// gives back ^pc rather than calling its slow function.
+// A handler whose fast path makes no call is a leaf: Go gives it no frame
+// and no stack check. That is why a fast path gives back ^pc rather than
+// calling its slow function.
 //
 // A handler or a slow function that can throw or run code keeps the pc
 // past its instruction in st.kept first (st.at), as runReg's cases kept it:
@@ -235,8 +234,8 @@ func rhMove(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhLoadInt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = float64(int32(w.BC()))
+	if p := &regs[w.A()]; p.isImm() {
+		p.setRawFloat(float64(int32(w.BC())))
 		return pc + 1
 	}
 	return ^pc
@@ -253,8 +252,8 @@ func rhLoadConst(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 }
 
 func rhLoadUndef(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = Undefined.num
+	if p := &regs[w.A()]; p.isImm() {
+		p.setImm(Undefined)
 		return pc + 1
 	}
 	return ^pc
@@ -266,8 +265,8 @@ func rsLoadUndef(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 }
 
 func rhLoadNull(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = Null.num
+	if p := &regs[w.A()]; p.isImm() {
+		p.setImm(Null)
 		return pc + 1
 	}
 	return ^pc
@@ -279,8 +278,8 @@ func rsLoadNull(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 }
 
 func rhLoadTrue(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = True.num
+	if p := &regs[w.A()]; p.isImm() {
+		p.setImm(True)
 		return pc + 1
 	}
 	return ^pc
@@ -292,8 +291,8 @@ func rsLoadTrue(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 }
 
 func rhLoadFalse(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = False.num
+	if p := &regs[w.A()]; p.isImm() {
+		p.setImm(False)
 		return pc + 1
 	}
 	return ^pc
@@ -305,13 +304,13 @@ func rsLoadFalse(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 }
 
 func rhLoadEmpty(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	regs[w.A()] = Value{num: mkTag(KindString, 0), ref: unsafe.Pointer(emptyString)}
+	regs[w.A()] = Str(emptyString)
 	return pc + 1
 }
 
 func rhLoadUninit(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = uninitialized.num
+	if p := &regs[w.A()]; p.isImm() {
+		p.setImm(uninitialized)
 		return pc + 1
 	}
 	return ^pc
@@ -328,7 +327,7 @@ func rhLoadThis(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 }
 
 func rhCheckRef(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if regTagged(math.Float64bits(regs[w.A()].num), KindUninitialized) {
+	if regs[w.A()].IsUninitialized() {
 		st.kept.pc = pc + 1
 		return st.fail(st.r.regThrowDeadZone(st.f, st.c, pc+1))
 	}
@@ -336,12 +335,12 @@ func rhCheckRef(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 }
 
 func rhGetUpval(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	regs[w.A()] = st.cl.upvalues[w.BC()].get()
+	regs[w.A()] = st.r.getUpval(st.r.upvalAt(st.f.callee, w.BC()))
 	return pc + 1
 }
 
 func rhSetUpval(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	st.cl.upvalues[w.BC()].set(regs[w.A()])
+	st.r.storeUpval(st.r.upvalAt(st.f.callee, w.BC()), regs[w.A()])
 	return pc + 1
 }
 
@@ -354,8 +353,8 @@ func rhGetGlobal(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 	cl := st.cl
 	if ep := cl.regEpochs; uint(w.C()) < uint(len(ep)) && ep[w.C()] == st.r.shapes.globalEpoch+1 {
 		s := &cl.ic[w.C()]
-		if env, i := s.p1, uint(s.idx); i < uint(env.valn) {
-			regs[w.A()] = env.valAt(int(i))
+		if env, i := s.p1, uint(s.idx); i < uint(st.r.objValn(env)) {
+			regs[w.A()] = st.r.objValAt(env, int(i))
 			return pc + 1
 		}
 	}
@@ -372,15 +371,15 @@ func rhSetGlobal(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 	cl := st.cl
 	if ep := cl.regEpochs; uint(w.C()) < uint(len(ep)) && ep[w.C()] == st.r.shapes.globalEpoch+1 {
 		s := &cl.ic[w.C()]
-		if env, i := s.p1, uint(s.idx); i < uint(env.valn) {
-			env.vals()[i] = regs[w.A()]
+		if env, i := s.p1, uint(s.idx); i < uint(st.r.objValn(env)) {
+			st.r.storeProp(env, s.idx, regs[w.A()])
 			return pc + 1
 		}
 	} else if uint(w.C()) < uint(len(ep)) && ep[w.C()] == -(st.r.shapes.globalEpoch+1) {
 		// A constant binding's: nothing to write where the value is the one
 		// it has.
 		s := &cl.ic[w.C()]
-		if env, i := s.p1, uint(s.idx); i < uint(env.valn) && env.vals()[i].sameBits(regs[w.A()]) {
+		if env, i := s.p1, uint(s.idx); i < uint(st.r.objValn(env)) && st.r.objVals(env)[i].sameBits(regs[w.A()]) {
 			return pc + 1
 		}
 	}
@@ -399,31 +398,31 @@ func rhGetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 	if o := regs[w.B()]; o.IsObject() {
 		obj := o.Object()
 		s := &st.cl.ic[w.C()]
-		if obj.shape == s.ownShape {
-			regs[w.A()] = obj.valAt(int(s.idx))
+		if st.r.objShape(obj) == s.ownShape {
+			regs[w.A()] = st.r.objValAt(obj, int(s.idx))
 			return pc + 1
 		}
-		if obj.shape == s.shape {
+		if st.r.objShape(obj) == s.shape {
 			h := obj
 			if s.cell != nil {
-				h = nil
+				h = 0
 				if s.cell.valid {
 					h = s.p2
 				}
-			} else if p1 := s.p1; p1 != nil {
-				h = nil
-				if p1.shape == s.s1 {
+			} else if p1 := s.p1; p1 != 0 {
+				h = 0
+				if st.r.objShape(p1) == s.s1 {
 					h = p1
-					if q := s.p2; q != nil {
-						h = nil
-						if q.shape == s.s2 {
+					if q := s.p2; q != 0 {
+						h = 0
+						if st.r.objShape(q) == s.s2 {
 							h = q
 						}
 					}
 				}
 			}
-			if h != nil && !s.getter {
-				regs[w.A()] = h.valAt(int(s.idx))
+			if h != 0 && !s.getter {
+				regs[w.A()] = st.r.objValAt(h, int(s.idx))
 				return pc + 1
 			}
 		}
@@ -454,31 +453,31 @@ func rhGetMethodW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 		obj := o.Object()
 		s := &st.cl.ic[w.C()]
 		p := (*[2]Value)(unsafe.Pointer(&regs[w.A()]))
-		if obj.shape == s.ownShape {
-			p[0], p[1] = obj.valAt(int(s.idx)), o
+		if st.r.objShape(obj) == s.ownShape {
+			p[0], p[1] = st.r.objValAt(obj, int(s.idx)), o
 			return pc + 1
 		}
-		if obj.shape == s.shape {
+		if st.r.objShape(obj) == s.shape {
 			h := obj
 			if s.cell != nil {
-				h = nil
+				h = 0
 				if s.cell.valid {
 					h = s.p2
 				}
-			} else if p1 := s.p1; p1 != nil {
-				h = nil
-				if p1.shape == s.s1 {
+			} else if p1 := s.p1; p1 != 0 {
+				h = 0
+				if st.r.objShape(p1) == s.s1 {
 					h = p1
-					if q := s.p2; q != nil {
-						h = nil
-						if q.shape == s.s2 {
+					if q := s.p2; q != 0 {
+						h = 0
+						if st.r.objShape(q) == s.s2 {
 							h = q
 						}
 					}
 				}
 			}
-			if h != nil && !s.getter {
-				p[0], p[1] = h.valAt(int(s.idx)), o
+			if h != 0 && !s.getter {
+				p[0], p[1] = st.r.objValAt(h, int(s.idx)), o
 				return pc + 1
 			}
 		}
@@ -498,8 +497,8 @@ func rhSetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 	if o := regs[w.A()]; o.IsObject() {
 		obj := o.Object()
 		s := &st.cl.ic[w.C()]
-		if obj.shape == s.ownShape {
-			obj.vals()[s.idx] = regs[w.B()]
+		if st.r.objShape(obj) == s.ownShape {
+			st.r.storeProp(obj, s.idx, regs[w.B()])
 			return pc + 1
 		}
 	}
@@ -520,12 +519,12 @@ func rsSetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 		obj := o.Object()
 		cl := st.cl
 		s := &cl.ic[w.C()]
-		if obj.shape == s.shape && s.next != nil && s.next != setterNext && obj.flags&objExtensible != 0 &&
-			(s.p1 == nil || s.p1.shape == s.s1 || s.cell != nil && s.cell.valid) && (s.p2 == nil || s.p2.shape == s.s2) {
+		if st.r.objShape(obj) == s.shape && s.next != nil && s.next != setterNext && st.r.objFlags(obj)&objExtensible != 0 &&
+			(s.p1 == 0 || st.r.objShape(s.p1) == s.s1 || s.cell != nil && s.cell.valid) && (s.p2 == 0 || st.r.objShape(s.p2) == s.s2) {
 			if verifyShapes {
 				regVerifyAdd(st.r, s, obj, cl, st.c, w)
 			}
-			obj.appendTransition(regs[w.B()], s.next)
+			st.r.objAppendTransition(obj, regs[w.B()], s.next)
 			return pc + 1
 		}
 	}
@@ -539,22 +538,22 @@ func rsSetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 func rhGetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	obj, key := regs[w.B()], regs[w.C()]
 	if obj.IsObject() && key.IsNumber() {
-		o := obj.Object()
-		// One test of the flags for both: o has elements, and is no
+		h := st.r.head(obj.object())
+		// One test of the flags for both: h's object has elements, and is no
 		// mapped arguments object, whose elements are its frame's.
 		if i := uint32(key.Number()); float64(i) == key.Number() &&
-			o.flags&(objHasExt|objMappedArguments) == objHasExt {
-			if es := o.extAt().elems; uint(i) < uint(len(es)) {
+			headFlags(h)&(objHasExt|objMappedArguments) == objHasExt {
+			if es := st.r.headElems(h); uint(i) < uint(len(es)) {
 				if v := es[i]; !isHole(v) {
 					regs[w.A()] = v
 					return pc + 1
 				}
 			}
 		}
-		if o.class == ClassTypedArray {
-			if p := &regs[w.A()]; p.ref == nil {
-				if n, ok := regTypedRead(st.r, o, key.num); ok {
-					p.num = n
+		if t := st.r.headTyped(h); t != nil {
+			if p := &regs[w.A()]; p.isImm() {
+				if n, ok := regTypedRead(st.r, t, key.Number()); ok {
+					p.setNum(n)
 					return pc + 1
 				}
 			}
@@ -564,10 +563,10 @@ func rhGetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 }
 
 // regTypedRead is a typed array's element at k as a number, in the
-// register form's own number: false where o's view is stale, k no index
+// register form's own number: false where the view t is stale, k no index
 // in it, or its kind a BigInt's.
-func regTypedRead(r *Runtime, o *Object, k float64) (float64, bool) {
-	if t, ok := o.dataOf().(*typedArrayData); ok && t.epoch == r.typedEpoch && t.kind <= elemFloat64 {
+func regTypedRead(r *Runtime, t *typedArrayData, k float64) (float64, bool) {
+	if t.epoch == r.typedEpoch && t.kind <= elemFloat64 {
 		if i := uint32(k); float64(i) == k && uint(i) < uint(t.length) {
 			p := unsafe.Add(t.data, uintptr(i)<<elemShifts[t.kind&15])
 			var n float64
@@ -591,7 +590,7 @@ func regTypedRead(r *Runtime, o *Object, k float64) (float64, bool) {
 			default:
 				return 0, false
 			}
-			return regNum(n).num, true
+			return regNum(n).Number(), true
 		}
 	}
 	return 0, false
@@ -612,7 +611,7 @@ func rsGetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 			regs[w.A()] = x
 			return pc + 1
 		}
-	} else if o.IsObject() && o.object().flags&objHasExt != 0 && regElemMiss(st.c, &st.kept, regs) {
+	} else if o.IsObject() && st.r.objFlags(o.object())&objHasExt != 0 && r.regElemMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
 	st.at(pc)
@@ -626,11 +625,11 @@ func rhGetIndexPre(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	obj, key := regs[w.B()], regs[w.C()]
 	if obj.IsObject() && key.IsNumber() {
 		k := key.Number() + float64(int8(w.X()))
-		o := obj.Object()
-		if i := uint32(k); float64(i) == k && o.flags&(objHasExt|objMappedArguments) == objHasExt {
-			if es := o.extAt().elems; uint(i) < uint(len(es)) {
+		h := st.r.head(obj.object())
+		if i := uint32(k); float64(i) == k && headFlags(h)&(objHasExt|objMappedArguments) == objHasExt {
+			if es := st.r.headElems(h); uint(i) < uint(len(es)) {
 				if v := es[i]; !isHole(v) {
-					regs[w.C()] = Value{num: k}
+					regs[w.C()] = Float(k)
 					regs[w.A()] = v
 					return pc + 1
 				}
@@ -659,12 +658,18 @@ func rsGetIndexPre(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 func rhGetIndexPost(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	obj, key := regs[w.B()], regs[w.C()]
 	if obj.IsObject() && key.IsNumber() {
-		o := obj.Object()
+		h := st.r.head(obj.object())
 		if i := uint32(key.Number()); float64(i) == key.Number() &&
-			o.flags&(objHasExt|objMappedArguments) == objHasExt {
-			if es := o.extAt().elems; uint(i) < uint(len(es)) {
+			headFlags(h)&(objHasExt|objMappedArguments) == objHasExt {
+			if es := st.r.headElems(h); uint(i) < uint(len(es)) {
 				if v := es[i]; !isHole(v) {
-					regs[w.C()] = Value{num: key.Number() + float64(int8(w.X()))}
+					regs[w.C()] = Float(key.Number() + float64(int8(w.X())))
+					regs[w.A()] = v
+					return pc + 1
+				}
+			} else if t := st.r.headTyped(h); t != nil {
+				if v, ok := t.read(key.Number()); ok {
+					regs[w.C()] = Float(key.Number() + float64(int8(w.X())))
 					regs[w.A()] = v
 					return pc + 1
 				}
@@ -698,9 +703,9 @@ func rhSetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 	if obj.IsObject() && key.IsNumber() {
 		o := obj.Object()
 		if i := uint32(key.Number()); float64(i) == key.Number() &&
-			o.flags&(objHasExt|objMappedArguments|objSharedElems) == objHasExt {
-			if es := o.extAt().elems; uint(i) < uint(len(es)) && !isHole(es[i]) {
-				es[i] = regs[w.C()]
+			st.r.objFlags(o)&(objHasExt|objMappedArguments|objSharedElems) == objHasExt {
+			if es := st.r.objElems(o); uint(i) < uint(len(es)) && !isHole(es[i]) {
+				st.r.storeElem(o, i, regs[w.C()])
 				return pc + 1
 			}
 		}
@@ -728,17 +733,17 @@ func rsSetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 
 func rhGetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if obj := regs[w.B()]; obj.IsObject() {
-		o := obj.Object()
-		if i := uint(w.C()); i < uint(len(o.elemsOf())) && o.flags&objMappedArguments == 0 {
-			if v := o.elemsOf()[i]; !isHole(v) {
+		h := st.r.head(obj.object())
+		if es, i := st.r.headElems(h), uint(w.C()); i < uint(len(es)) && headFlags(h)&objMappedArguments == 0 {
+			if v := es[i]; !isHole(v) {
 				regs[w.A()] = v
 				return pc + 1
 			}
 		}
-		if o.class == ClassTypedArray {
-			if p := &regs[w.A()]; p.ref == nil {
-				if n, ok := regTypedRead(st.r, o, float64(w.C())); ok {
-					p.num = n
+		if t := st.r.headTyped(h); t != nil {
+			if p := &regs[w.A()]; p.isImm() {
+				if n, ok := regTypedRead(st.r, t, float64(w.C())); ok {
+					p.setNum(n)
 					return pc + 1
 				}
 			}
@@ -749,7 +754,7 @@ func rhGetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 
 func rsGetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.kept.pc = pc + 1
-	if o := regs[w.B()].Object(); o != nil && o.flags&objHasExt != 0 && regElemMiss(st.c, &st.kept, regs) {
+	if o := regs[w.B()].Object(); o != 0 && st.r.objFlags(o)&objHasExt != 0 && st.r.regElemMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
 	st.at(pc)
@@ -760,8 +765,8 @@ func rsGetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 func rhSetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if obj := regs[w.A()]; obj.IsObject() {
 		o := obj.Object()
-		if i := uint(w.B()); i < uint(len(o.elemsOf())) && o.flags&(objMappedArguments|objSharedElems) == 0 && !isHole(o.elemsOf()[i]) {
-			o.extOf().elems[i] = regs[w.C()]
+		if i := uint(w.B()); i < uint(len(st.r.objElems(o))) && st.r.objFlags(o)&(objMappedArguments|objSharedElems) == 0 && !isHole(st.r.objElems(o)[i]) {
+			st.r.storeElem(o, uint32(w.B()), regs[w.C()])
 			return pc + 1
 		}
 	}
@@ -770,7 +775,7 @@ func rhSetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 
 func rsSetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.kept.pc = pc + 1
-	if regElemMiss(st.c, &st.kept, regs) {
+	if st.r.regElemMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
 	st.r.jitElemWroteSeen(st.cl, pc, regs[w.A()], Int32(int32(w.B())), regs[w.C()])
@@ -780,8 +785,8 @@ func rsSetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 
 func rhAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() + b.Number()).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() + b.Number()))
 			return pc + 1
 		}
 	}
@@ -794,22 +799,25 @@ func rhAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 // values alone. A result a sum of fresh numbers too small for the heap
 // made, or of a local that does not hold its values alone, costs only
 // this.
-func regBigGives(regs *[1 << 16]Value, w bytecode.RInstr, v Value) bool {
+func (r *Runtime) regBigGives(regs *[1 << 16]Value, w bytecode.RInstr, v Value) bool {
 	x := w.AddSubMulMarks()
-	return bigGiveable((*BigInt)(v.ref)) && (x&bytecode.RArithOwnA != 0 ||
+	return r.bigGiveable(heap.Ref(v.heapBigInt())) && (x&bytecode.RArithOwnA != 0 ||
 		x&bytecode.RArithFreshB != 0 && regs[w.B()].isHeapBig() || x&bytecode.RArithFreshC != 0 && regs[w.C()].isHeapBig())
 }
 
 // regBigRelease gives back what of an arithmetic operator's operands,
-// in registers B and C, and of the value its register A held, its marks say nothing
-// else has (regcomp's fresh and RArithOwnA), now that it has made v, a
+// in registers B and C, and of the value its register A held, its marks say
+// nothing else has (regcomp's fresh and RArithOwnA), now that it has made v, a
 // BigInt on the heap: `sum += a * a` and `a += 1n` in a loop make their results
-// in the blocks of the ones before, which nothing else saw. It is
-// bigRelease's work, with a block too small or too large for the list's
-// rooms (bigGiveable) not given at all; and the operators call it only
-// for a result of such a room, which the next result of its size is made
-// in: a BigInt of a few words, made anew whatever is given back, pays
-// only the operator's check of its room.
+// in the blocks of the ones before, which nothing else saw. A block too small
+// or too large for the list's rooms (bigGiveable) is not given at all; and the
+// operators call it only for a result of such a room, which the next result of
+// its size is made in: a BigInt of a few words, made anew whatever is given
+// back, pays only the operator's check of its room.
+//
+// A dead register, a spill or a word of Go's stack may name the block still.
+// None reads it, and the list is emptied before each collection's marks, so
+// that a block is either free to be made anew or the collector's.
 //
 //go:noinline
 func (r *Runtime) regBigRelease(regs *[1 << 16]Value, w bytecode.RInstr, v Value) {
@@ -818,21 +826,26 @@ func (r *Runtime) regBigRelease(regs *[1 << 16]Value, w bytecode.RInstr, v Value
 	}
 	// The operands are in their registers still, and A holds what it
 	// held: the operator stores its result after this.
-	a, b, x := regs[w.B()], regs[w.C()], w.AddSubMulMarks()
-	if x&bytecode.RArithFreshB != 0 && a.isHeapBig() && a.ref != v.ref && bigGiveable((*BigInt)(a.ref)) {
-		r.bigGive((*BigInt)(a.ref))
+	a, b, old, x := regs[w.B()], regs[w.C()], regs[w.A()], w.AddSubMulMarks()
+	give := func(o Value) {
+		if ref := heap.Ref(o.heapBigInt()); r.bigGiveable(ref) {
+			r.bigGive(ref)
+		}
 	}
-	if x&bytecode.RArithFreshC != 0 && b.isHeapBig() && b.ref != v.ref && b.ref != a.ref && bigGiveable((*BigInt)(b.ref)) {
-		r.bigGive((*BigInt)(b.ref))
+	freshB := x&bytecode.RArithFreshB != 0 && a.isHeapBig() && a != v
+	freshC := x&bytecode.RArithFreshC != 0 && b.isHeapBig() && b != v && b != a
+	if freshB {
+		give(a)
+	}
+	if freshC {
+		give(b)
 	}
 	if x&bytecode.RArithOwnA != 0 {
-		old := regs[w.A()]
-		if old.isHeapBig() && old.ref != v.ref && (*BigInt)(old.ref).hdr&bigSoleBit != 0 &&
-			(x&bytecode.RArithFreshB == 0 || old.ref != a.ref) && (x&bytecode.RArithFreshC == 0 || old.ref != b.ref) &&
-			bigGiveable((*BigInt)(old.ref)) {
-			r.bigGive((*BigInt)(old.ref))
+		if old.isHeapBig() && old != v && !(freshB && old == a) && !(freshC && old == b) &&
+			r.heap.HeapBigInt(heap.Ref(old.heapBigInt())).Aux16&heap.BigSole != 0 {
+			give(old)
 		}
-		(*BigInt)(v.ref).hdr |= bigSoleBit
+		r.heap.SetHeapBigIntSole(heap.Ref(v.heapBigInt()), true)
 	}
 }
 
@@ -856,7 +869,7 @@ func rsAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	} else {
 		v, err = st.r.add(regs[w.B()], regs[w.C()])
 	}
-	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && regBigGives(regs, w, v) {
+	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && st.r.regBigGives(regs, w, v) {
 		st.r.regBigRelease(regs, w, v)
 	}
 	return st.put(regs, w, v, err)
@@ -864,8 +877,8 @@ func rsAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() - b.Number()).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() - b.Number()))
 			return pc + 1
 		}
 	}
@@ -882,7 +895,7 @@ func rsSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if st.r.jitOn() && err == nil && v.IsBigInt() {
 		st.r.regBigOf(st.c, pc, regs[w.B()], regs[w.C()], v)
 	}
-	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && regBigGives(regs, w, v) {
+	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && st.r.regBigGives(regs, w, v) {
 		st.r.regBigRelease(regs, w, v)
 	}
 	return st.put(regs, w, v, err)
@@ -890,8 +903,8 @@ func rsSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhMul(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() * b.Number()).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() * b.Number()))
 			return pc + 1
 		}
 	}
@@ -908,7 +921,7 @@ func rsMul(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if st.r.jitOn() && err == nil && v.IsBigInt() {
 		st.r.regBigOf(st.c, pc, regs[w.B()], regs[w.C()], v)
 	}
-	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && regBigGives(regs, w, v) {
+	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && st.r.regBigGives(regs, w, v) {
 		st.r.regBigRelease(regs, w, v)
 	}
 	return st.put(regs, w, v, err)
@@ -916,8 +929,8 @@ func rsMul(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhInc(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() + 1).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() + 1))
 			return pc + 1
 		}
 	}
@@ -939,8 +952,8 @@ func rsInc(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhDec(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() - 1).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() - 1))
 			return pc + 1
 		}
 	}
@@ -962,8 +975,8 @@ func rsDec(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhAddI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() + float64(w.SC())).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() + float64(w.SC())))
 			return pc + 1
 		}
 	}
@@ -988,8 +1001,8 @@ func rsAddI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rhSubI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = regNum(a.Number() - float64(w.SC())).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(regNum(a.Number() - float64(w.SC())))
 			return pc + 1
 		}
 	}
@@ -1010,9 +1023,9 @@ func rsSubI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 // operand is an int32 exactly (regIsInt32).
 
 func rhAndI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) & w.SC())
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) & w.SC()))
 			return pc + 1
 		}
 	}
@@ -1020,9 +1033,9 @@ func rhAndI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) | w.SC())
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) | w.SC()))
 			return pc + 1
 		}
 	}
@@ -1030,9 +1043,9 @@ func rhOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhXorI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) ^ w.SC())
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) ^ w.SC()))
 			return pc + 1
 		}
 	}
@@ -1040,9 +1053,9 @@ func rhXorI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhShlI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) << (uint32(w.SC()) & 31))
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) << (uint32(w.SC()) & 31)))
 			return pc + 1
 		}
 	}
@@ -1050,9 +1063,9 @@ func rhShlI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) >> (uint32(w.SC()) & 31))
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) >> (uint32(w.SC()) & 31)))
 			return pc + 1
 		}
 	}
@@ -1060,9 +1073,9 @@ func rhShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhUShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(uint32(int32(a.num)) >> (uint32(w.SC()) & 31))
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(uint32(int32(a.Number())) >> (uint32(w.SC()) & 31)))
 			return pc + 1
 		}
 	}
@@ -1073,8 +1086,8 @@ func rhUShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 // stored by a register that held a pointer, and the conversion otherwise.
 
 func rsAndI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		x := int32(a.num)
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		x := int32(a.Number())
 		regs[w.A()] = Int32(x & w.SC())
 		return pc + 1
 	}
@@ -1082,8 +1095,8 @@ func rsAndI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		x := int32(a.num)
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		x := int32(a.Number())
 		regs[w.A()] = Int32(x | w.SC())
 		return pc + 1
 	}
@@ -1091,8 +1104,8 @@ func rsOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsXorI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		x := int32(a.num)
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		x := int32(a.Number())
 		regs[w.A()] = Int32(x ^ w.SC())
 		return pc + 1
 	}
@@ -1100,8 +1113,8 @@ func rsXorI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsShlI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		x := int32(a.num)
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		x := int32(a.Number())
 		regs[w.A()] = Int32(x << (uint32(w.SC()) & 31))
 		return pc + 1
 	}
@@ -1109,8 +1122,8 @@ func rsShlI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		x := int32(a.num)
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		x := int32(a.Number())
 		regs[w.A()] = Int32(x >> (uint32(w.SC()) & 31))
 		return pc + 1
 	}
@@ -1118,8 +1131,8 @@ func rsShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsUShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
-		x := int32(a.num)
+	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.Number()) {
+		x := int32(a.Number())
 		regs[w.A()] = Uint32(uint32(x) >> (uint32(w.SC()) & 31))
 		return pc + 1
 	}
@@ -1127,8 +1140,8 @@ func rsUShrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rsBitAnd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		x, y := int32(a.num), int32(b.num)
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		x, y := int32(a.Number()), int32(b.Number())
 		regs[w.A()] = Int32(x & y)
 		return pc + 1
 	}
@@ -1136,8 +1149,8 @@ func rsBitAnd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rsBitOr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		x, y := int32(a.num), int32(b.num)
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		x, y := int32(a.Number()), int32(b.Number())
 		regs[w.A()] = Int32(x | y)
 		return pc + 1
 	}
@@ -1145,8 +1158,8 @@ func rsBitOr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rsBitXor(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		x, y := int32(a.num), int32(b.num)
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		x, y := int32(a.Number()), int32(b.Number())
 		regs[w.A()] = Int32(x ^ y)
 		return pc + 1
 	}
@@ -1154,8 +1167,8 @@ func rsBitXor(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rsShl(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		x, y := int32(a.num), int32(b.num)
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		x, y := int32(a.Number()), int32(b.Number())
 		regs[w.A()] = Int32(x << (uint32(y) & 31))
 		return pc + 1
 	}
@@ -1163,8 +1176,8 @@ func rsShl(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsShr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		x, y := int32(a.num), int32(b.num)
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		x, y := int32(a.Number()), int32(b.Number())
 		regs[w.A()] = Int32(x >> (uint32(y) & 31))
 		return pc + 1
 	}
@@ -1172,8 +1185,8 @@ func rsShr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsUShr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		x, y := int32(a.num), int32(b.num)
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		x, y := int32(a.Number()), int32(b.Number())
 		regs[w.A()] = Uint32(uint32(x) >> (uint32(y) & 31))
 		return pc + 1
 	}
@@ -1190,9 +1203,9 @@ func rsBinImm(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 // operands are int32s exactly.
 
 func rhBitAnd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) & int32(b.num))
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) & int32(b.Number())))
 			return pc + 1
 		}
 	}
@@ -1200,9 +1213,9 @@ func rhBitAnd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rhBitOr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) | int32(b.num))
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) | int32(b.Number())))
 			return pc + 1
 		}
 	}
@@ -1210,9 +1223,9 @@ func rhBitOr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rhBitXor(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) ^ int32(b.num))
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) ^ int32(b.Number())))
 			return pc + 1
 		}
 	}
@@ -1220,9 +1233,9 @@ func rhBitXor(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rhShl(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) << (uint32(int32(b.num)) & 31))
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) << (uint32(int32(b.Number())) & 31)))
 			return pc + 1
 		}
 	}
@@ -1230,9 +1243,9 @@ func rhShl(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhShr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(int32(a.num) >> (uint32(int32(b.num)) & 31))
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(int32(a.Number()) >> (uint32(int32(b.Number())) & 31)))
 			return pc + 1
 		}
 	}
@@ -1240,9 +1253,9 @@ func rhShr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhUShr(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.num) && b.IsNumber() && regIsInt32(b.num) {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = float64(uint32(int32(a.num)) >> (uint32(int32(b.num)) & 31))
+	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && regIsInt32(a.Number()) && b.IsNumber() && regIsInt32(b.Number()) {
+		if p := &regs[w.A()]; p.isImm() {
+			p.setRawFloat(float64(uint32(int32(a.Number())) >> (uint32(int32(b.Number())) & 31)))
 			return pc + 1
 		}
 	}
@@ -1259,12 +1272,12 @@ func rsBitwise(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 }
 
 // rhPostInc and rhPostDec are post_inc and post_dec: R[A] = R[B], a
-// number, and R[B] stepped, both stored by their num words.
+// number, and R[B] stepped, both stored as words.
 func rhPostInc(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = a.num
-			regs[w.B()].num = regNum(a.Number() + 1).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(a)
+			regs[w.B()].setImm(regNum(a.Number() + 1))
 			return pc + 1
 		}
 	}
@@ -1273,9 +1286,9 @@ func rhPostInc(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 
 func rhPostDec(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() {
-		if p := &regs[w.A()]; p.ref == nil {
-			p.num = a.num
-			regs[w.B()].num = regNum(a.Number() - 1).num
+		if p := &regs[w.A()]; p.isImm() {
+			p.setImm(a)
+			regs[w.B()].setImm(regNum(a.Number() - 1))
 			return pc + 1
 		}
 	}
@@ -1317,17 +1330,12 @@ func rsPostStep(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 // rhGetLength is get_length: an array's length, Object.arrayLength
 // written out, and a string's.
 func rhGetLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		if o := regs[w.B()]; o.IsObject() && o.object().class == ClassArray {
-			obj := o.object()
-			n := uint32(len(obj.elemsOf()))
-			if obj.flags&objHasSparseElements != 0 && obj.arrayExt().arrayLen > n {
-				n = obj.arrayExt().arrayLen
-			}
-			p.num = float64(n)
+	if p := &regs[w.A()]; p.isImm() {
+		if o := regs[w.B()]; o.IsObject() && st.r.objClass(o.object()) == ClassArray {
+			p.setRawFloat(float64(st.r.objArrayLength(o.object())))
 			return pc + 1
-		} else if regTagged(math.Float64bits(o.num), KindString) {
-			p.num = float64((*String)(o.ref).Len())
+		} else if o.IsString() {
+			p.setRawFloat(float64(st.r.strLen(o.stringUnsafe())))
 			return pc + 1
 		}
 	}
@@ -1335,19 +1343,14 @@ func rhGetLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 }
 
 func rsGetLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if o := regs[w.B()]; o.IsObject() && o.object().class == ClassArray {
-		obj := o.object()
-		n := uint32(len(obj.elemsOf()))
-		if obj.flags&objHasSparseElements != 0 && obj.arrayExt().arrayLen > n {
-			n = obj.arrayExt().arrayLen
-		}
-		regs[w.A()] = Uint32(n)
+	if o := regs[w.B()]; o.IsObject() && st.r.objClass(o.object()) == ClassArray {
+		regs[w.A()] = Uint32(st.r.objArrayLength(o.object()))
 		return pc + 1
 	}
 	r := st.r
 	st.at(pc)
 	if o := regs[w.B()]; o.IsString() {
-		regs[w.A()] = Int(o.String().Len())
+		regs[w.A()] = Int(st.r.strLen(o.String()))
 		return pc + 1
 	}
 	v, err := r.getValueProp(regs[w.B()], atomLength)
@@ -1359,10 +1362,10 @@ func rsGetLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 func rhAddProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if o := regs[w.A()]; o.IsObject() {
 		obj := o.Object()
-		if s := &st.cl.ic[w.C()]; obj.shape == s.ownShape {
-			p := &obj.vals()[s.idx]
+		if s := &st.cl.ic[w.C()]; st.r.objShape(obj) == s.ownShape {
+			p := &st.r.objVals(obj)[s.idx]
 			if b := regs[w.B()]; p.IsNumber() && b.IsNumber() {
-				p.num = regNum(p.Number() + b.Number()).num
+				p.setImm(regNum(p.Number() + b.Number()))
 				return pc + 1
 			}
 		}
@@ -1374,10 +1377,10 @@ func rhAddProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 func rhAddPropI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if o := regs[w.A()]; o.IsObject() {
 		obj := o.Object()
-		if s := &st.cl.ic[w.C()]; obj.shape == s.ownShape {
-			p := &obj.vals()[s.idx]
+		if s := &st.cl.ic[w.C()]; st.r.objShape(obj) == s.ownShape {
+			p := &st.r.objVals(obj)[s.idx]
 			if p.IsNumber() {
-				p.num = regNum(p.Number() + float64(w.SB())).num
+				p.setImm(regNum(p.Number() + float64(w.SB())))
 				return pc + 1
 			}
 		}
@@ -1403,9 +1406,9 @@ func rsAddProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 func rhAddIndexK(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if o, b := regs[w.A()], regs[w.B()]; o.IsObject() && b.IsNumber() {
 		obj := o.Object()
-		if i, es := uint(w.C()), obj.elemsOf(); i < uint(len(es)) && obj.flags&(objMappedArguments|objSharedElems) == 0 {
+		if i, es := uint(w.C()), st.r.objElems(obj); i < uint(len(es)) && st.r.objFlags(obj)&(objMappedArguments|objSharedElems) == 0 {
 			if p := &es[i]; p.IsNumber() {
-				p.num = regNum(p.Number() + b.Number()).num
+				p.setImm(regNum(p.Number() + b.Number()))
 				return pc + 1
 			}
 		}
@@ -1433,7 +1436,7 @@ func rsAddIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 
 // rhStrPart is str_part: a string or a number is joined as it is.
 func rhStrPart(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if v := regs[w.A()]; regTagged(math.Float64bits(v.num), KindString) || v.IsNumber() {
+	if v := regs[w.A()]; v.IsString() || v.IsNumber() {
 		return pc + 1
 	}
 	return ^pc
@@ -1448,7 +1451,7 @@ func rsStrPart(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 // rhKeyOfBase is key_of_base: a key whose conversion runs nothing is left
 // as it is, and a null or undefined object is the read's to report.
 func rhKeyOfBase(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if v := regs[w.C()]; regTagged(math.Float64bits(v.num), KindString) || v.IsNumber() || regTagged(math.Float64bits(v.num), KindSymbol) {
+	if v := regs[w.C()]; v.IsString() || v.IsNumber() || v.IsSymbol() {
 		regs[w.A()] = v
 		return pc + 1
 	}
@@ -1488,24 +1491,8 @@ func rsJump(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	return regJumpSlow(st, pc, w.SC())
 }
 
-// regTruth is ToBoolean of what needs no call -- a boolean, an object, a
-// number -- and false for anything else, which the slow function answers.
-func regTruth(v Value) (t, ok bool) {
-	switch b := math.Float64bits(v.num); {
-	case b == trueBits:
-		return true, true
-	case b == falseBits:
-		return false, true
-	case b == objectBits:
-		return (*Object)(v.ref).flags&objHTMLDDA == 0, true
-	case v.IsNumber():
-		return v.num != 0 && v.num == v.num, true
-	}
-	return false, false
-}
-
 func rhJmpF(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if t, ok := regTruth(regs[w.A()]); ok {
+	if t, ok := st.r.regTruth(regs[w.A()]); ok {
 		if !t {
 			return regJump(st, pc, int32(w.BC()))
 		}
@@ -1515,7 +1502,7 @@ func rhJmpF(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhJmpT(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if t, ok := regTruth(regs[w.A()]); ok {
+	if t, ok := st.r.regTruth(regs[w.A()]); ok {
 		if t {
 			return regJump(st, pc, int32(w.BC()))
 		}
@@ -1527,7 +1514,7 @@ func rhJmpT(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 // rsTruth is jmp_false's and jmp_true's slow function: a truthiness
 // regTruth does not answer, or a jump back the budget has spent.
 func rsTruth(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if regs[w.A()].Truthy() == (w.Op() == bytecode.RJmpT) {
+	if st.r.Truthy(regs[w.A()]) == (w.Op() == bytecode.RJmpT) {
 		return regJumpSlow(st, pc, int32(w.BC()))
 	}
 	return pc + 1
@@ -1742,7 +1729,7 @@ func rhJNeI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 // that a closure captures.
 
 func rhJLtU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.A()], st.cl.upvalues[w.B()].get(); a.IsNumber() && b.IsNumber() {
+	if a, b := regs[w.A()], st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.B()))); a.IsNumber() && b.IsNumber() {
 		if a.Number() < b.Number() {
 			return regJump(st, pc, w.SC())
 		}
@@ -1752,7 +1739,7 @@ func rhJLtU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhJNLtU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.A()], st.cl.upvalues[w.B()].get(); a.IsNumber() && b.IsNumber() {
+	if a, b := regs[w.A()], st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.B()))); a.IsNumber() && b.IsNumber() {
 		if !(a.Number() < b.Number()) {
 			return regJump(st, pc, w.SC())
 		}
@@ -1762,7 +1749,7 @@ func rhJNLtU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rhJLeU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.A()], st.cl.upvalues[w.B()].get(); a.IsNumber() && b.IsNumber() {
+	if a, b := regs[w.A()], st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.B()))); a.IsNumber() && b.IsNumber() {
 		if a.Number() <= b.Number() {
 			return regJump(st, pc, w.SC())
 		}
@@ -1772,7 +1759,7 @@ func rhJLeU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhJNLeU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a, b := regs[w.A()], st.cl.upvalues[w.B()].get(); a.IsNumber() && b.IsNumber() {
+	if a, b := regs[w.A()], st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.B()))); a.IsNumber() && b.IsNumber() {
 		if !(a.Number() <= b.Number()) {
 			return regJump(st, pc, w.SC())
 		}
@@ -1784,10 +1771,8 @@ func rhJNLeU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 // rhJNull and rhJNotNull are == null and != null: an object other than
 // document.all's stand-in is not == null; Value.IsNullish, written out.
 func rhJNull(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.A()]; !a.IsObject() || a.object().flags&objHTMLDDA == 0 {
-		b := math.Float64bits(a.num)
-		k := Kind(b & 0xFF)
-		if b&tagMask == tagBase && (k == KindNull || k == KindUndefined) {
+	if a := regs[w.A()]; !a.IsObject() || st.r.objFlags(a.object())&objHTMLDDA == 0 {
+		if a.IsNullish() {
 			return regJump(st, pc, w.SC())
 		}
 		return pc + 1
@@ -1796,10 +1781,8 @@ func rhJNull(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rhJNotNull(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if a := regs[w.A()]; !a.IsObject() || a.object().flags&objHTMLDDA == 0 {
-		b := math.Float64bits(a.num)
-		k := Kind(b & 0xFF)
-		if !(b&tagMask == tagBase && (k == KindNull || k == KindUndefined)) {
+	if a := regs[w.A()]; !a.IsObject() || st.r.objFlags(a.object())&objHTMLDDA == 0 {
+		if !a.IsNullish() {
 			return regJump(st, pc, w.SC())
 		}
 		return pc + 1
@@ -1830,7 +1813,7 @@ func rsCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 	} else if w.Op() == bytecode.RJNull || w.Op() == bytecode.RJNotNull {
 		b = Null
 	} else if k.upval {
-		b = st.cl.upvalues[w.B()].get()
+		b = st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.B())))
 	}
 	res, err := r.regCompare(k.op, regs[w.A()], b)
 	if err != nil {
@@ -1853,9 +1836,9 @@ func rhJSEq(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	a, b := regs[w.A()], regs[w.B()]
 	var eq bool
 	if a.IsNumber() && b.IsNumber() {
-		eq = a.num == b.num
-	} else if x, y := math.Float64bits(a.num), math.Float64bits(b.num); regWordKind(x) || regWordKind(y) {
-		eq = x == y && a.ref == b.ref
+		eq = a.Number() == b.Number()
+	} else if a.isWordKind() || b.isWordKind() {
+		eq = a.sameBits(b)
 	} else {
 		return ^pc
 	}
@@ -1869,9 +1852,9 @@ func rhJSNe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	a, b := regs[w.A()], regs[w.B()]
 	var eq bool
 	if a.IsNumber() && b.IsNumber() {
-		eq = a.num == b.num
-	} else if x, y := math.Float64bits(a.num), math.Float64bits(b.num); regWordKind(x) || regWordKind(y) {
-		eq = x == y && a.ref == b.ref
+		eq = a.Number() == b.Number()
+	} else if a.isWordKind() || b.isWordKind() {
+		eq = a.sameBits(b)
 	} else {
 		return ^pc
 	}
@@ -1882,7 +1865,7 @@ func rhJSNe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rsStrictEq(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if regs[w.A()].StrictEquals(regs[w.B()]) == (w.Op() == bytecode.RJSEq) {
+	if st.r.StrictEquals(regs[w.A()], regs[w.B()]) == (w.Op() == bytecode.RJSEq) {
 		return regJumpSlow(st, pc, w.SC())
 	}
 	return pc + 1
@@ -1908,16 +1891,7 @@ func rhJSNeI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 // the slow function's.
 func rhJTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	v := regs[w.A()]
-	// typeof's answer of v's kind (Value.Kind, regTypeOf), written out.
-	var k Kind
-	switch bits := math.Float64bits(v.num); {
-	case bits>>51 != tagBase>>51:
-		k = KindNumber
-	case bits >= heapBigBits:
-		k = KindBigInt
-	default:
-		k = Kind(bits & 0xFF)
-	}
+	k := v.Kind()
 	t := uint8(typeUndefined)
 	switch k {
 	case KindNumber:
@@ -1935,8 +1909,8 @@ func rhJTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 	}
 	if v.IsObject() {
 		o := v.object()
-		d := o.dataOf()
-		if _, isProxy := d.(*proxyData); isProxy || o.flags&objHTMLDDA != 0 {
+		d := st.r.objData(o)
+		if _, isProxy := d.(*proxyData); isProxy || st.r.objFlags(o)&objHTMLDDA != 0 {
 			return ^pc
 		}
 		if _, isFn := d.(*funcData); isFn {
@@ -1950,7 +1924,7 @@ func rhJTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 }
 
 func rsJTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	t := typeofKind[struct{}](regs[w.A()])
+	t := typeofKind[struct{}](st.r, regs[w.A()])
 	if (t == int(w.X()&^bytecode.RCmpTrue)) == (w.X()&bytecode.RCmpTrue != 0) {
 		return regJumpSlow(st, pc, w.SC())
 	}
@@ -1995,7 +1969,7 @@ func rhCallWT(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 func rhThrow(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	f := st.at(pc)
 	r, v := st.r, regs[w.A()]
-	if r.debug == nil && (!v.IsObject() || v.Object().class != ClassError) {
+	if r.debug == nil && (!v.IsObject() || st.r.objClass(v.Object()) != ClassError) {
 		// A handler here takes the value itself. One in the caller
 		// takes a Thrown, with no further search in this frame.
 		if h := st.c.rc.HandlerAt(pc); h != nil {
@@ -2051,11 +2025,6 @@ func rhSetPrivate(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 // rhStrFreeze is str_freeze: a read of a binding an append grows, which
 // what read it may keep: only a string an append owns is written.
 func rhStrFreeze(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if v := regs[w.A()]; regTagged(math.Float64bits(v.num), KindString) {
-		if s := (*String)(v.ref); s.building {
-			s.building = false
-		}
-	}
 	return pc + 1
 }
 
@@ -2074,7 +2043,7 @@ func rhNewObjectLit(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 // rhSwitch is switch: the body of the first case R[A] strictly equals, or
 // the next instruction.
 func rhSwitch(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if to := st.c.switches[w.BC()].lookup(regs[w.A()], st.cl.consts); to >= 0 {
+	if to := st.c.switches[w.BC()].lookup(st.r, regs[w.A()], st.cl.consts); to >= 0 {
 		return int(to)
 	}
 	return pc + 1
@@ -2083,7 +2052,7 @@ func rhSwitch(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 // rhSwitchTypeof is switch_typeof: the body of R[A]'s type's name, where a
 // case has it.
 func rhSwitchTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if to := st.c.switches[w.BC()].typeTo[typeofKind[struct{}](regs[w.A()])]; to >= 0 {
+	if to := st.c.switches[w.BC()].typeTo[typeofKind[struct{}](st.r, regs[w.A()])]; to >= 0 {
 		return int(to)
 	}
 	return pc + 1
@@ -2112,7 +2081,16 @@ func rsNewArray(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 	r := st.r
 	st.at(pc)
 	b := st.wb + int(w.B())
-	regs[w.A()] = Obj(r.newArrayFrom(r.stack[b : b+int(w.C())]))
+	src := r.stack[b : b+int(w.C())]
+	o := r.newArrObj(r.proto.array, len(src))
+	dst := r.objElems(o)
+	for i, v := range src {
+		if v.IsUninitialized() {
+			v = elemHole
+		}
+		dst[i] = v
+	}
+	regs[w.A()] = Obj(o)
 	return pc + 1
 }
 
@@ -2136,10 +2114,10 @@ func rsUnary(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 
 func rsNewW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if regReportOn {
-		regCrossOf(regCrossNew, regs[w.A()])
+		st.r.regCrossOf(regCrossNew, regs[w.A()])
 	}
 	st.at(pc)
-	if !st.cl.regCallsHeld {
+	if !st.cl.regCallsYoung {
 		// The site's cache the construction may fill, let go of at the
 		// turn's end (releaseRegCalls). Held, the caches are made: a
 		// construction in a turn that holds them asks nothing more.
@@ -2150,11 +2128,11 @@ func rsNewW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			st.r.regCallsHold(st.cl.closureCode)
 		}
 	}
-	var prev *Object
+	var prev Object
 	if uint(w.C()) < uint(len(st.cl.regCalls)) {
 		prev = st.cl.regCalls[w.C()].callee
 	}
-	v, err := st.r.regConstruct(st.cl.regCalls, w.C(), regs[w.A()], st.wb+int(w.A()), int(w.X()))
+	v, err := st.r.regConstruct(st.cl, w.C(), regs[w.A()], st.wb+int(w.A()), int(w.X()))
 	st.r.regNewRan(st.cl, st.c, w.C())
 	st.r.regNewMet(st.cl, st.c, w.C(), prev)
 	if err != nil {
@@ -2205,7 +2183,7 @@ func rsNewArrayK(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 	st.at(pc)
 	s := &cl.ic[w.C()]
 	t := s.p1
-	if t == nil {
+	if t == 0 {
 		lit := c.rc.Literals[c.rc.Aux[pc]]
 		vals := make([]Value, len(lit))
 		for i, e := range lit {
@@ -2223,7 +2201,10 @@ func rsNewArrayK(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 			}
 		}
 		t = sharedMade(r, vals)
-		s.p1 = t
+		r.cacheGlobal(s, t)
+		if cl.recordID != 0 {
+			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
+		}
 	}
 	regs[w.A()] = Obj(sharedShare(r, s, t))
 	return pc + 1
@@ -2251,10 +2232,13 @@ func rsArgsIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 	f := st.at(pc)
 	key := regs[w.C()]
 	if !regs[w.B()].IsObject() {
-		if i := uint32(key.num); key.IsNumber() && float64(i) == key.num && uint(i) < uint(len(f.args)) &&
-			!(f.cl.fn.MappedArguments && uint(i) < uint(f.cl.fn.ParamCount)) {
-			regs[w.A()] = f.args[i]
-			return pc + 1
+		if key.IsNumber() {
+			kn := key.Number()
+			if i := uint32(kn); float64(i) == kn && uint(i) < uint(len(f.args)) &&
+				!(f.cl.fn.MappedArguments && uint(i) < uint(f.cl.fn.ParamCount)) {
+				regs[w.A()] = f.args[i]
+				return pc + 1
+			}
 		}
 		regs[w.B()] = Obj(r.newPrivateArguments(f))
 	}

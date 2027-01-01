@@ -70,7 +70,7 @@ func TestJITTierTrace(t *testing.T) {
 	// each stretch's at most its code's work to its return, its function's
 	// length and the body of g where its code inlines it (workAt), in
 	// invocations' worth.
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	e := r.jit.regCache[r.jitRegKeyOf(cl)]
 	if e == nil || e.p == nil {
 		t.Fatalf("f has no code after its deoptimization")

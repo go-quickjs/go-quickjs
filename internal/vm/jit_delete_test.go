@@ -188,10 +188,10 @@ func TestJITDeleteGoCalls(t *testing.T) {
 			t.Fatal(c.name, v, err)
 		}
 		if left := e.ssaStats.hosts - before.hosts; left != 0 || !code.same(r, jitGlobalClosureForTest(r, c.name)) {
-			t.Errorf("%s left native code %d times", c.name, left)
+			countErrorf(t, "%s left native code %d times", c.name, left)
 		}
 		if calls != c.deletes {
-			t.Errorf("%s: %d calls of Go, want %d, one for each delete", c.name, calls, c.deletes)
+			countErrorf(t, "%s: %d calls of Go, want %d, one for each delete", c.name, calls, c.deletes)
 		}
 	}
 	// A proxy's trap, an object key's toString and strict code's TypeError
@@ -210,11 +210,11 @@ func TestJITDeleteGoCalls(t *testing.T) {
 	} {
 		before := c.e.ssaStats
 		v, err := r.Run(compileForTest(t, c.src))
-		if err != nil || v.String().Go() != c.want {
+		if err != nil || r.strGo(v.String()) != c.want {
 			t.Fatalf("%s: %v, %v, want %s", c.src, v, err, c.want)
 		}
 		if left := c.e.ssaStats.hosts - before.hosts; left != c.exits {
-			t.Errorf("%s: left native code %d times, want %d", c.src, left, c.exits)
+			countErrorf(t, "%s: left native code %d times, want %d", c.src, left, c.exits)
 		}
 	}
 }

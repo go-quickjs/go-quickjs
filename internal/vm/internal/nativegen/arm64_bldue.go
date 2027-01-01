@@ -77,6 +77,8 @@ func blDueARM64(a *Asm) {
 	a.Load(rIC, rCtx, ncIC)
 	a.Load(rBud, rCtx, ncBudget)
 	a.Load(rTag, rCtx, ncTagBase)
+	a.Load(rCage, rCtx, ncCageBase)
+	a.Load(rObjBits, rCtx, ncObjBits)
 	a.Load(rW, rIP, 0)
 	a.B(done)
 	a.Bind(full)

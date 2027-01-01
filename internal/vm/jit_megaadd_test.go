@@ -89,14 +89,14 @@ func TestJITMegaAdd(t *testing.T) {
 			}
 			after := rts[0].RegNativeStats()
 			if after.Entries == before.Entries {
-				t.Error("variant not run natively once warm")
+				countErrorf(t, "variant not run natively once warm")
 			}
 			if n := after.PlainWrites - before.PlainWrites; n > 2*calls {
-				t.Errorf("%d additions written by Go in %d calls; want two a call, the first of each layout", n, calls)
+				countErrorf(t, "%d additions written by Go in %d calls; want two a call, the first of each layout", n, calls)
 			}
 			for k, n := range after.Ended {
 				if strings.HasSuffix(k, " in variant") && n != before.Ended[k] {
-					t.Errorf("variant ended in the interpreter %d times once warm: %s", n-before.Ended[k], k)
+					countErrorf(t, "variant ended in the interpreter %d times once warm: %s", n-before.Ended[k], k)
 				}
 			}
 			for mode := 1; mode < len(megaAddWant); mode++ {

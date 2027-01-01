@@ -9,20 +9,9 @@ import (
 )
 
 // rehomePlan is what a loop header's polls let Go write into the frame
-// (abi.Rehome): the registers whose values' sources it may make their own
-// (rewire), and those it leaves as they are (pinned), each in order; the
-// keep cells a value live at the poll that the state does not name reads
-// its objects from (reached, the build's numbers; live, the frame's, in
-// order, once colorKeeps has numbered them), of how many the frame has
-// that Go may empty (keeps, 0 for none; abi.Rehome's Keeps and LiveKeeps).
-// keepsOnly says the header has no
-// register to write, only keep cells to empty.
+// (abi.Rehome): the registers it leaves as they are (pinned), in order.
 type rehomePlan struct {
-	rewire, pinned []int32
-	reached        []int32
-	live           []int32
-	keeps          int
-	keepsOnly      bool
+	pinned []int32
 }
 
 // findRehomes finds, for each loop header, whether the polls of its back
@@ -31,33 +20,20 @@ type rehomePlan struct {
 // block ID, nil where none may. liveIn is each block's set at its start
 // (blockLiveness), iv the intervals, whose values name the sets' IDs.
 //
-// Native code reads a reference through its source -- the slot that held
-// it when the code was entered, a heap cell, a keep cell -- each time it
-// uses it, and a value derived from one -- an object's address, a cell in
-// it -- holds no reference of its own the collector sees. So a register
-// is written only where nothing live at the poll still reads what it
-// holds: a header's state names each register's value and its source,
-// which Go checks against one another at run time (jit.Rehome); a value
-// live there that the state does not name -- one GVN or LICM moved out of
-// the loop -- is followed back to what holds its object, and a register
-// it is read from is pinned, never written; so is a register whose value
-// from entry the state names in another register, number or reference,
-// since a state that names it in its own register again takes the slot
-// as unchanged. A register the code writes itself, where it assigns the
-// parameter it is (ssa.Func's Homed), is pinned too: it holds the
-// header's value already, and as that value's source it would change
-// under each copy of the value at the next assignment. Its mark to be
-// rewired stays, by which Go asks whether the value's source is where the
-// collector keeps it (rehomeChecked). One that cannot be followed
-// -- a phi the state does not name, whose value at run time may be any
-// turn's -- leaves the header with no plan. Typed code's raw slots, an
-// inlined callee's frame and a generator's are left to the exits.
-//
-// A header with no register to write -- a loop of numbers -- still has
-// a plan where the code has keep cells and makes no loops of built-ins'
-// calls (rehomeDeadKeeps): a call's result made before the loop and
-// dropped stays in its cell, which nothing writes again, for as long as
-// the loop runs natively, unless its polls empty it.
+// A value is a word of its own, in a register, a spill slot or a keep
+// cell, but for one the code finds again in the slot it was entered with (a
+// register's own load, findLazy) and an object's parts, which the object
+// keeps. So a register is written only where nothing live at the poll still
+// reads what it holds: a value live there that the state does not name --
+// one GVN or LICM moved out of the loop -- is followed back to what holds
+// its object, and a register it is read from is pinned, never written; so
+// is a register whose value from entry the state names in another register,
+// number or reference, since a state that names it in its own register again
+// takes the slot as unchanged, and one the code writes itself, where it
+// assigns the parameter it is (ssa.Func's Homed), which holds the header's
+// value already. An address that cannot be followed -- a phi's, whose value
+// may be any turn's -- leaves the header with no plan. Typed code's raw
+// slots, an inlined callee's frame and a generator's are left to the exits.
 func (c *core) findRehomes(live blockSets, iv []interval) {
 	c.rehomes = nil
 	f := c.f
@@ -79,27 +55,22 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 		// slot holds, and may be a reference or the slot may hold one:
 		// found of the states' shared nodes, each once.
 		root, h := s.Tree()
-		keepsOnly := false
 		if root != nil && done == nil {
 			done, has = c.bools(f.NumSlotNodes()), c.bools(f.NumSlotNodes())
 		}
 		if root == nil || !c.rehomeTrigger(root, h, 0, done, has) {
-			if f.Keeps == 0 || f.Loops {
-				continue
-			}
-			keepsOnly = true
+			continue
 		}
 		if stamp == nil {
 			stamp = c.int32s(nv)
 		}
 		gen++
-		// The state's values, and the sources only known at run time that
-		// Go may move (a shadow phi's): those Go checks, at run time. The
-		// lists are built in the workspace's buffers, if there is one,
-		// which go back to it for the next header; a plan keeps copies.
-		var rewire, pinned, reached []int32
+		// The state's values. The list is built in the workspace's buffer,
+		// if there is one, which goes back to it for the next header; a
+		// plan keeps a copy.
+		var pinned []int32
 		if w := c.ws; w != nil {
-			rewire, pinned, reached = w.rehomeRewire[:0], w.rehomePinned[:0], w.rehomeReached[:0]
+			pinned = w.rehomePinned[:0]
 		}
 		for i, v := range s.All() {
 			c.steps++
@@ -108,9 +79,6 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 			}
 			if sh := v.Shadow; sh != nil && sh.Op == ssa.OpPhi {
 				stamp[sh.ID] = 2 * gen
-				if i < f.FrameLocals && c.exitWritten(i, v) {
-					rewire = append(rewire, int32(i))
-				}
 			}
 			if v.Op == ssa.OpLoadSlot && v.Aux != i && v.Aux >= 0 && v.Aux < f.FrameLocals {
 				// Another register's value from entry, a copy of it: its
@@ -127,9 +95,15 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 		// header only as a phi's argument, so these are made before it.
 		ok := true
 		follow := func(u *ssa.Value) bool {
-			p, ok := c.rehomeFollow(u, stamp, gen, pinned, &reached)
+			p, ok := c.rehomeFollow(u, stamp, gen, pinned)
 			pinned = p
 			return ok
+		}
+		for _, v := range b.Values {
+			// No code reads a tagged phi's shadow.
+			if sh := v.Shadow; v.Op == ssa.OpPhi && sh != nil && sh.Op == ssa.OpPhi {
+				stamp[sh.ID] = 2 * gen
+			}
 		}
 		for _, v := range b.Values {
 			if v.Op == ssa.OpPhi && !follow(v) {
@@ -147,7 +121,7 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 			})
 		}
 		if w := c.ws; w != nil {
-			w.rehomeRewire, w.rehomePinned, w.rehomeReached = rewire[:0], pinned[:0], reached[:0]
+			w.rehomePinned = pinned[:0]
 		}
 		if !ok {
 			continue
@@ -168,27 +142,19 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 				c.rehomes = make([]*rehomePlan, nb)
 			}
 		}
-		// The plan and its lists, in the workspace's arenas, if there is
-		// one: the compile alone reads them, but for the plan's live,
-		// which rehomeDeadKeeps allocates and the code keeps.
-		copyInt32s := func(src []int32) []int32 {
-			if len(src) == 0 {
-				return nil
-			}
-			dst := c.int32s(len(src))
-			copy(dst, src)
-			return dst
-		}
+		// The plan and its list, in the workspace's arenas, if there is
+		// one: the compile alone reads them.
 		var plan *rehomePlan
 		if w := c.ws; w != nil {
 			plan = &w.rehomePlans.Make(1)[0]
 		} else {
 			plan = new(rehomePlan)
 		}
-		if keepsOnly {
-			*plan = rehomePlan{reached: copyInt32s(sortedSlots(reached)), keepsOnly: true}
-		} else {
-			*plan = rehomePlan{rewire: copyInt32s(rewire), pinned: copyInt32s(sortedSlots(pinned)), reached: copyInt32s(sortedSlots(reached))}
+		*plan = rehomePlan{}
+		if len(pinned) != 0 {
+			sorted := sortedSlots(pinned)
+			plan.pinned = c.int32s(len(sorted))
+			copy(plan.pinned, sorted)
 		}
 		c.rehomes[b.ID] = plan
 	}
@@ -247,11 +213,10 @@ func hasBackedge(b *ssa.Block) bool {
 
 // rehomeFollow follows u, a value live at a loop header's poll, back to
 // what holds the objects it reads (findRehomes), adding to pinned each
-// frame register that does, and to reached each keep cell, and reports
-// whether it could: stamp has, at 2*gen, the header's state's values and
-// their shadow phis, which need no following, and at 2*gen+1 the values
-// followed.
-func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int32, reached *[]int32) ([]int32, bool) {
+// frame register that does, and reports whether it could: stamp has, at
+// 2*gen, the header's state's values and their shadow phis, which need no
+// following, and at 2*gen+1 the values followed.
+func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int32) ([]int32, bool) {
 	// The search's stack: the workspace's, if there is one, else the
 	// core's, kept for the next search.
 	var stack []*ssa.Value
@@ -290,11 +255,11 @@ func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int
 		}
 		switch x.Op {
 		case ssa.OpPhi:
-			if x.Type == ssa.Tagged && x.Shadow == nil && c.origin.At(x) == ssa.OriginScalar {
-				// A primitive.
+			if x == u && x.Type == ssa.Tagged {
+				// Live itself, a word of its own.
 				continue
 			}
-			// Any turn's value, which no state names here.
+			// Any turn's value, which no state names here, or an address.
 			return pinned, false
 		case ssa.OpLoadSlot:
 			if x.Aux >= 0 && x.Aux < c.f.FrameLocals {
@@ -306,15 +271,9 @@ func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int
 				pinned = append(pinned, int32(x.Aux))
 			}
 			continue
-		case ssa.OpKeep:
-			// A keep cell, which its keep writes: kept.
-			*reached = append(*reached, int32(x.Index))
-			continue
-		case ssa.OpCallCell, ssa.OpBigCell:
-			// A call's result's cell, or a BigInt's: kept.
-			if w := x.Args[0]; w.WritesKeepCell() {
-				*reached = append(*reached, int32(w.Index))
-			}
+		case ssa.OpKeep, ssa.OpCallCell, ssa.OpBigCell:
+			// A keep cell, a call's result's or a BigInt's, which no poll
+			// writes: the maps say when it holds a live word.
 			continue
 		case ssa.OpUpvalueCell:
 			if h := x.Holder(); h != nil {
@@ -337,7 +296,7 @@ func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int
 				continue
 			}
 			if c.origin.At(x) < 0 {
-				// A primitive native code made: no pointer word.
+				// A primitive native code made: no source.
 				continue
 			}
 		}
@@ -362,31 +321,25 @@ func sortedSlots(slots []int32) []int32 {
 }
 
 // pollState describes a back edge's poll into loop header h, a call of
-// Go (ssa.GoPoll): with what Go may write into the frame there
-// (abi.Rehome), where findRehomes found it may.
+// Go (ssa.GoPoll): the header's PC, where the frame may go on in newer code,
+// but for an inlined callee's loop, typed code's or a generator's; and what
+// Go may write into the frame there (abi.Rehome), where findRehomes found it
+// may.
 func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallState {
 	st, _ := c.goState(uint64(ssa.GoPoll), 0, nil, nil)
+	if s := h.Header; s != nil && s.Inline == nil && c.f.Kinds == nil && !c.f.GenEntry {
+		st.PC = uint32(s.PC)
+	}
 	if h.ID >= len(c.rehomes) || c.rehomes[h.ID] == nil {
 		return st
 	}
 	plan := c.rehomes[h.ID]
-	if plan.keepsOnly && plan.keeps <= len(plan.live) {
-		return st
-	}
 	d := c.exitDescriptor(h.Header, abi.ExitPoll, localsReg, stackReg)
 	if d == nil {
 		return st
 	}
-	if plan.keepsOnly {
-		// Keep cells to empty alone, checked against the state's sources
-		// (jit's emptyKeeps).
-		st.Rehome = &abi.Rehome{Desc: d, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
-		return st
-	}
-	// The slots whose values may be references (abi.Rehome's Slots): of
-	// the frame's registers, which Go writes, those whose values are tagged
-	// words or constants; of the others, which it never writes, those
-	// whose references may be read from a register.
+	// The slots Go writes (abi.Rehome's Slots): the frame's registers whose
+	// values are tagged words or constants, which may be references.
 	// Listed in the workspace's buffer, if there is one, which goes back
 	// to it; the state, which the code keeps, gets a copy.
 	var buf []abi.ExitSlot
@@ -401,11 +354,6 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 		if c.ws != nil {
 			c.ws.rehomeSlots = buf[:0]
 		}
-		if plan.keeps > len(plan.live) {
-			// Keep cells to empty alone, checked against the state's
-			// sources (jit's emptyKeeps).
-			st.Rehome = &abi.Rehome{Desc: d, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
-		}
 		return st
 	}
 	slots := slices.Clone(buf)
@@ -414,9 +362,6 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 	}
 	marks := make([]uint8, len(slots))
 	for i := range slots {
-		if _, ok := slices.BinarySearch(plan.rewire, slots[i].Slot); ok {
-			marks[i] |= abi.RehomeRewire
-		}
 		if _, ok := slices.BinarySearch(plan.pinned, slots[i].Slot); ok {
 			marks[i] |= abi.RehomePinned
 		}
@@ -430,7 +375,7 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 			}
 		}
 	}
-	st.Rehome = &abi.Rehome{Desc: d, Slots: slots, Marks: marks, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
+	st.Rehome = &abi.Rehome{Desc: d, Slots: slots, Marks: marks}
 	return st
 }
 
@@ -460,19 +405,13 @@ func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.Exi
 	if h&1 != 0 {
 		for _, k := range f.Tree[off+1 : off+1+n] {
 			e := &f.Slots[k]
-			switch {
-			case e.Slot >= frame:
-				if e.Shadow.Kind == abi.ExitNone && e.Origin < 0 {
-					continue
-				}
-			default:
-				switch e.Value.Kind {
-				case abi.ExitReg, abi.ExitSpill, abi.ExitConst, abi.ExitObjectReg, abi.ExitObjectSpill:
-				default:
-					continue
-				}
+			if e.Slot < 0 || e.Slot >= frame {
+				continue
 			}
-			out = append(out, *e)
+			switch e.Value.Kind {
+			case abi.ExitReg, abi.ExitSpill, abi.ExitConst, abi.ExitObjectReg, abi.ExitObjectSpill:
+				out = append(out, *e)
+			}
 		}
 		return out
 	}
@@ -480,43 +419,4 @@ func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.Exi
 		out = collectRehomeSlots(f, k, frame, out)
 	}
 	return out
-}
-
-// rehomeDeadKeeps finds, for each loop header whose polls have a plan
-// (findRehomes), the keep cells that no value live at its polls may read
-// its reference from: of the n cells colorKeeps gave (phys, by keep, -1
-// for a keep given none), all but those a value live there that the
-// header's state does not name was followed back to (reached), which the
-// plan lists (live). The follow is the one the rehome's registers rely on:
-// it reaches every such value's sources or there is no plan. A state's
-// value, or its shadow phi, may name a cell another keep was given before
-// its own write -- a loop-carried result not yet made, its cell still
-// holding what an earlier keep put there -- so which cells the state's
-// values read Go finds at run time, and a cell one does is not emptied
-// (jit.Rehome). None where the code makes loops of built-ins' calls
-// (ssa.Func's Loops), whose loops keep cells of their own.
-func (c *core) rehomeDeadKeeps(phys []int32, n int) {
-	if c.rehomes == nil || c.f.Loops || n == 0 {
-		return
-	}
-	for _, plan := range c.rehomes {
-		if plan == nil {
-			continue
-		}
-		// The plan's own list, which its reached becomes: cells for keeps.
-		live, ok := plan.reached[:0], true
-		for _, k := range plan.reached {
-			if k < 0 || int(k) >= len(phys) {
-				ok = false
-				break
-			}
-			if p := phys[k]; p >= 0 {
-				live = append(live, p)
-			}
-		}
-		plan.reached = nil
-		if ok {
-			plan.live, plan.keeps = sortedSlots(live), n
-		}
-	}
 }

@@ -46,7 +46,7 @@ func TestJITRegFrequency(t *testing.T) {
 				t.Fatal(err)
 			}
 			fv, _ := r.GetProp(Obj(r.Global()), r.Intern("caller"))
-			cl := fv.Object().fn().closure
+			cl := r.objFn(fv.Object()).closure
 			// Never compiled: the interpreter runs every call of it,
 			// and counts.
 			cl.jitRegRefused = true

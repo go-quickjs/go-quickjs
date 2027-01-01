@@ -3,8 +3,6 @@
 package vm
 
 import (
-	"unsafe"
-
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -22,8 +20,8 @@ import (
 // which leaves for Go to close after an exit: a destructuring that left
 // its generator suspended had left native code at every turn.
 func (r *Runtime) jitIterClose(ctx *abi.Context) bool {
-	cur := cursorOf(jitGoArg(ctx, 0))
-	if cur == nil || cur.forIn || cur.arr != nil || cur.delegation || cur.asyncIter {
+	cur := r.cursorOf(jitGoArg(ctx, 0))
+	if cur == nil || cur.forIn || cur.arr != 0 || cur.delegation || cur.asyncIter {
 		return false
 	}
 	if cur.done {
@@ -49,14 +47,14 @@ func (r *Runtime) jitIterClose(ctx *abi.Context) bool {
 // the frames and the stack have room for the return's run, which would
 // otherwise throw.
 func (r *Runtime) jitGenCloseable(iter Value) *generator {
-	if !iter.IsObject() || r.genReturnFn == nil {
+	if !iter.IsObject() || r.genReturnFn == 0 {
 		return nil
 	}
 	it := iter.Object()
-	if it.class != ClassGenerator {
+	if r.objClass(it) != ClassGenerator {
 		return nil
 	}
-	g := genOf(it)
+	g := r.genOf(it)
 	if g == nil || !g.reg || g.async || g.cl == nil || g.cl.reg == nil || g.state != genSuspendedYield || !g.started ||
 		g.delegating || g.saved != nil || g.cl.realm != nil && g.cl.realm != r.Realm || !jitRegGenCallable(g.cl) {
 		return nil
@@ -72,16 +70,16 @@ func (r *Runtime) jitGenCloseable(iter Value) *generator {
 	}
 	o := it
 	for range 8 {
-		if o.class != ClassGenerator && o.class != ClassObject {
+		if r.objClass(o) != ClassGenerator && r.objClass(o) != ClassObject {
 			return nil
 		}
-		if p := o.getOwn(atomReturn); p.ok() {
-			if p.isAccessor() || p.value().ref != unsafe.Pointer(r.genReturnFn) {
+		if p := r.objGetOwn(o, atomReturn); p.ok() {
+			if p.isAccessor() || !p.value().isObjPtr(r.genReturnFn) {
 				return nil
 			}
 			return g
 		}
-		if o = o.proto(); o == nil {
+		if o = r.objProto(o); o == 0 {
 			return nil
 		}
 	}

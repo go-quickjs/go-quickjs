@@ -19,15 +19,15 @@ package vm
 
 // createLeaf gives the realm's Object.create its leaf's op.
 func createLeaf[_ any](r *Runtime) {
-	c := r.proto.object.getOwn(atomConstructor)
+	c := r.objGetOwn(r.proto.object, atomConstructor)
 	if !c.ok() || !c.value().IsObject() {
 		return
 	}
-	m := c.value().Object().getOwn(r.atoms.intern("create"))
+	m := r.objGetOwn(c.value().Object(), r.atoms.intern("create"))
 	if !m.ok() || !m.value().IsObject() {
 		return
 	}
-	if o := m.value().Object(); o.fn() != nil && o.fn().native != nil {
+	if o := m.value().Object(); r.objFn(o) != nil && r.objFn(o).native != nil {
 		setElemOp(r, o, elemObjCreate)
 	}
 }

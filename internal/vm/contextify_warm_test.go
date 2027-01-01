@@ -13,7 +13,7 @@ import (
 // learned, before the context do once it is made. The realm is marked so
 // (Realm's warmContext): the check of a fixed global that failed once may
 // fail again in it, at the context's scope (jitRegSiteDeopted).
-func (r *Runtime) contextifyAfterRunning(re *Realm, sandbox *Object) {
+func (r *Runtime) contextifyAfterRunning(re *Realm, sandbox Object) {
 	re.warmContext = true
 	r.contextify(re, sandbox)
 }
@@ -66,7 +66,7 @@ func TestContextifyAfterRunning(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", code, err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				run(contextifyWarmSrc + "''")
 				if warm != 0 {
@@ -83,13 +83,13 @@ func TestContextifyAfterRunning(t *testing.T) {
 				// After its code has run, on purpose: what that code's
 				// sites and compiled code do once the sandbox answers.
 				r.contextifyAfterRunning(r.Realm, box)
-				own := func(o *Object, name string) string {
+				own := func(o Object, name string) string {
 					t.Helper()
-					i := o.findOwn(r.Intern(name))
+					i := r.objFindOwn(o, r.Intern(name))
 					if i < 0 {
 						return "absent"
 					}
-					return fmt.Sprint(o.vals()[i].Number())
+					return fmt.Sprint(r.objVals(o)[i].Number())
 				}
 				was := own(global, "W")
 				for range 2 {
@@ -128,7 +128,7 @@ func TestContextsCountOnceEach(t *testing.T) {
 	}
 	was := r.shapes.globalEpoch
 	for range 5 {
-		r.Contextify(r.NewRealm(), sandbox.Object())
+		r.Contextify(keepRealm(t, r), sandbox.Object())
 	}
 	if n := r.shapes.globalEpoch - was; n != 5 {
 		t.Errorf("5 contexts moved the count by %d, want 5", n)
@@ -149,7 +149,7 @@ func TestContextifyAfterCodePanics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Contextify(r.NewRealm(), box.Object())
+	r.Contextify(keepRealm(t, r), box.Object())
 	msg := func() (msg string) {
 		defer func() { msg = fmt.Sprint(recover()) }()
 		r.Contextify(r.Realm, box.Object())

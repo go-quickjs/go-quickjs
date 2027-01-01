@@ -25,7 +25,10 @@ func TestNativeLeafChecksExact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vals := v.Object().elemsOf()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(v.HeapValue())
+	vals := r.objElems(v.Object())
 	// The second arguments: a position, a length, a filler, of each kind.
 	var seconds []Value
 	for _, i := range []int{0, 1, 3, 6, 10, 21, 22, 25, 35, 38, 39, 41} {
@@ -36,7 +39,7 @@ func TestNativeLeafChecksExact(t *testing.T) {
 	// RegExp's exec and test among them, which are not among the leaves
 	// native code's calls of Go are asked to be of (regexpleaf.go).
 	for _, o := range append(r.leafFns, r.regexpExecFn, r.regexpTestFn) {
-		if fd := o.fn(); fd.elemOp >= elemNativeFirst {
+		if fd := r.objFn(o); fd.elemOp >= elemNativeFirst {
 			fns[fd.elemOp] = fd.native
 		}
 	}
@@ -55,6 +58,10 @@ func TestNativeLeafChecksExact(t *testing.T) {
 			}
 		}
 		for _, this := range vals {
+			// What the last one's calls made: with no turn's end to
+			// collect at, a megabyte a padding passes what 32 bits
+			// address.
+			r.heap.CollectMinor()
 			for _, args := range lists {
 				if !check(r, this, args) {
 					continue

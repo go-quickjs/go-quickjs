@@ -476,7 +476,7 @@ func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64,
 	// may have filled before the guard's failure.
 	var recv *shape
 	if op.recv.IsObject() {
-		recv = op.recv.Object().shape
+		recv = r.objShape(op.recv.Object())
 	}
 	n := 0
 	other := func(c *propCache) {

@@ -178,7 +178,7 @@ func TestJITTruncatedIntArithmetic(t *testing.T) {
 						}
 					}
 				}
-				cl := r.global.getOwn(r.atoms.intern(fn)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(fn)).value().Object()).closure
 				v, ok := jitViewByFnForTest(r, cl)
 				if !ok && inline {
 					rv, _ := jitViewNamedForTest(r, "run")
@@ -286,7 +286,7 @@ func TestJITInt32Phis(t *testing.T) {
 					}
 				}
 			}
-			cl := r.global.getOwn(r.atoms.intern(fn)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(fn)).value().Object()).closure
 			if v, ok := jitViewByFnForTest(r, cl); !ok {
 				t.Fatalf("budget %d: %s did not run natively: %+v", budget, fn, v.e)
 			}
@@ -322,7 +322,7 @@ func TestJITWideLoopToInt32(t *testing.T) {
 	if got.Number() != -1 {
 		t.Fatalf("incorrect ToInt32 at input %v", got.Number())
 	}
-	cl := r.global.getOwn(r.atoms.intern("checkWide")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("checkWide")).value().Object()).closure
 	if _, ok := jitViewByFnForTest(r, cl); !ok {
 		t.Fatal("checkWide did not run natively")
 	}

@@ -42,7 +42,7 @@ func TestJITInlinedExitsCompileNativeCalleeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "0" {
+	if got := r.strGo(v.String()); got != "0" {
 		t.Fatalf("the top disk is %s, want 0", got)
 	}
 	// Compiled for its native callers alone (jitRegNativeCallee).

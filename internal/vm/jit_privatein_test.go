@@ -117,7 +117,7 @@ func TestJITPrivateInCalls(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				run(privateInSrc + ";''")
 				if c.interpreted {
@@ -138,10 +138,10 @@ func TestJITPrivateInCalls(t *testing.T) {
 				}
 				// A few more are the call's own, whatever n.
 				if calls > c.calls+8 {
-					t.Errorf("%d calls of Go, want %d", calls, c.calls)
+					countErrorf(t, "%d calls of Go, want %d", calls, c.calls)
 				}
 				if left := r.jit.hosts - hosts; left > 4 {
-					t.Errorf("native code left %d times", left)
+					countErrorf(t, "native code left %d times", left)
 				}
 			})
 		}

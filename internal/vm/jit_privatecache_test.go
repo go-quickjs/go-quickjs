@@ -18,7 +18,7 @@ func TestJITPrivateMembersAgreeWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != privateMemberWant {
+		if got := r.strGo(v.String()); got != privateMemberWant {
 			diffLinesForTest(t, i, got, privateMemberWant)
 		}
 	}
@@ -65,7 +65,7 @@ func TestJITPrivateCasesOfOneKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "TypeError,TypeError" {
+		if got := r.strGo(v.String()); got != "TypeError,TypeError" {
 			t.Errorf("%s: got %s, want TypeError,TypeError", name, got)
 		}
 	}

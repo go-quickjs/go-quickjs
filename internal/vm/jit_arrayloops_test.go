@@ -142,7 +142,7 @@ func TestJITMapAppends(t *testing.T) {
 	linkIn := func() uint64 { return 0 }
 	e := regEntryNamedForTest(r, "mapBig")
 	if !regMakesLoopsForTest(r, e) {
-		t.Fatalf("mapBig makes no loops: %+v", e)
+		countFatalf(t, "mapBig makes no loops: %+v", e)
 	}
 	linkIn = func() uint64 { return regLinkInForTest(r, e) }
 	in, calls := linkIn(), 0
@@ -152,12 +152,12 @@ func TestJITMapAppends(t *testing.T) {
 	}
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 	if n := linkIn() - in; n < 10 {
-		t.Fatalf("mapBig was called natively %d times of 10", n)
+		countFatalf(t, "mapBig was called natively %d times of 10", n)
 	}
 	// Each call: map's array, filter's, and filter's growing, 1, 2, 4 ...
 	// 64 -- not an element's.
 	if calls > 10*10 {
-		t.Errorf("10 calls of mapBig called Go %d times", calls)
+		countErrorf(t, "10 calls of mapBig called Go %d times", calls)
 	}
 }
 
@@ -201,7 +201,7 @@ func TestJITMapDefinesPastSetters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "40:true:2 20:true:4 40:true:4 20:38:0"; got != want {
+	if got, want := r.strGo(v.String()), "40:true:2 20:true:4 40:true:4 20:38:0"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	// The first calls' code compiled before the setter, whose prototypes'

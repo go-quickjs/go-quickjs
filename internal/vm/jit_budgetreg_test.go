@@ -226,7 +226,7 @@ func jitBudgetCounts(t *testing.T, memory bool, budget uint16, marking, probe bo
 	on = true
 	v := run("String(" + tc.run + ")")
 	on = false
-	return e.ssaStats.work - before, loop, reads, r.backEdges, v.String().Go(), regs
+	return e.ssaStats.work - before, loop, reads, r.backEdges, r.strGo(v.String()), regs
 }
 
 // A loop that calls no function counts its back-edge budget in a register
@@ -244,15 +244,18 @@ func jitBudgetCounts(t *testing.T, memory bool, budget uint16, marking, probe bo
 // counts Go leaves of every size, under a budget of a few back edges,
 // every poll an exit, and with the collector marking or not.
 func TestJITBudgetInRegisterCounted(t *testing.T) {
-	t.Parallel()
+	// Serial: compares where two runs call Go, some of them to refill what
+	// native code allocates from, which moves with what a cycle of Go's
+	// collector lets go of in one of them: held off.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	holdCollector(t)
 	for _, budget := range []uint16{0, 7} {
 		for _, marking := range []bool{false, true} {
 			for _, tc := range jitBudgetCases {
 				t.Run(fmt.Sprintf("%s budget %d marking %v", tc.name, budget, marking), func(t *testing.T) {
-					t.Parallel()
+					// Serial: under its parent's hold.
 					work, loop, _, _, out, regs := jitBudgetCounts(t, false, budget, marking, false, tc)
 					wantWork, _, _, _, wantOut, memRegs := jitBudgetCounts(t, true, budget, marking, false, tc)
 					// Without the native handlers (QJS_NONATIVE) no lattice is
@@ -261,19 +264,19 @@ func TestJITBudgetInRegisterCounted(t *testing.T) {
 					// counts in memory (findBudgets' turnChain). The counts are
 					// compared all the same.
 					if tc.memory && regs != 0 {
-						t.Fatalf("%s's loops counting their budget in a register: %d, want none (a call of Go on every turn)", tc.name, regs)
+						countFatalf(t, "%s's loops counting their budget in a register: %d, want none (a call of Go on every turn)", tc.name, regs)
 					}
 					if !tc.memory && regs == 0 && regNativeDefault || memRegs != 0 {
-						t.Fatalf("%s's loops counting their budget in a register: %d, and %d with every budget in memory; want some, and none", tc.name, regs, memRegs)
+						countFatalf(t, "%s's loops counting their budget in a register: %d, and %d with every budget in memory; want some, and none", tc.name, regs, memRegs)
 					}
 					if out != wantOut {
 						t.Fatalf("%s returned %q, want %q", tc.run, out, wantOut)
 					}
 					if wantWork < tc.edges*loop {
-						t.Fatalf("%s: Go counted %d of native work with the budget in memory for %d back edges of a loop of %d", tc.name, wantWork, tc.edges, loop)
+						countFatalf(t, "%s: Go counted %d of native work with the budget in memory for %d back edges of a loop of %d", tc.name, wantWork, tc.edges, loop)
 					}
 					if work != wantWork {
-						t.Errorf("%s: Go counted %d of native work, %d with the budget in memory", tc.name, work, wantWork)
+						countErrorf(t, "%s: Go counted %d of native work, %d with the budget in memory", tc.name, work, wantWork)
 					}
 					_, _, reads, end, out, _ := jitBudgetCounts(t, false, budget, marking, true, tc)
 					_, _, wantReads, wantEnd, wantOut2, _ := jitBudgetCounts(t, true, budget, marking, true, tc)
@@ -281,7 +284,7 @@ func TestJITBudgetInRegisterCounted(t *testing.T) {
 						t.Fatalf("%s returned %q, want %q", tc.run, out, wantOut2)
 					}
 					if len(wantReads) == 0 && tc.name != "sum" && tc.name != "find" && tc.name != "total" {
-						t.Fatalf("%s: Go read no count", tc.name)
+						countFatalf(t, "%s: Go read no count", tc.name)
 					}
 					if !slices.Equal(reads, wantReads) || end != wantEnd {
 						k := 0
@@ -289,7 +292,7 @@ func TestJITBudgetInRegisterCounted(t *testing.T) {
 							k++
 						}
 						lo := max(k-2, 0)
-						t.Errorf("%s: the counts Go read differ from the memory budget's at read %d of %d (want %d): from read %d, %d, want %d; after %d, want %d",
+						countErrorf(t, "%s: the counts Go read differ from the memory budget's at read %d of %d (want %d): from read %d, %d, want %d; after %d, want %d",
 							tc.name, k, len(reads), len(wantReads), lo, reads[lo:min(k+3, len(reads))], wantReads[lo:min(k+3, len(wantReads))], end, wantEnd)
 					}
 				})

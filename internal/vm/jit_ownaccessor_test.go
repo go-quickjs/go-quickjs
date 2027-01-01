@@ -178,8 +178,8 @@ func TestJITOwnAccessors(t *testing.T) {
 					if err != nil {
 						t.Fatalf("jit %s: %v", expr, err)
 					}
-					if got.String().Go() != want.String().Go() {
-						t.Fatalf("%s: got %s, want %s", expr, got.String().Go(), want.String().Go())
+					if r.strGo(got.String()) != ref.strGo(want.String()) {
+						t.Fatalf("%s: got %s, want %s", expr, r.strGo(got.String()), ref.strGo(want.String()))
 					}
 				}
 				// Warm up and let background compiles settle.
@@ -266,7 +266,7 @@ func TestJITOwnAccessors(t *testing.T) {
 // makes the site megamorphic.
 func TestJITAddAccessorCase(t *testing.T) {
 	t.Parallel()
-	get, set, other := &Object{}, &Object{}, &Object{}
+	get, set, other := Object(1), Object(2), Object(3)
 	shapes := make([]*shape, jitPropertyCases+1)
 	for i := range shapes {
 		shapes[i] = &shape{}
@@ -387,7 +387,7 @@ func jitOwnAccessorWindows(t *testing.T, src string, windows int) []uint64 {
 		}
 		st0 := r.RegNativeStats()
 		got, err := r.Run(compileForTest(t, `String(drive(3000))`))
-		if err != nil || got.String().Go() != want.String().Go() {
+		if err != nil || r.strGo(got.String()) != ref.strGo(want.String()) {
 			t.Fatalf("drive(3000) = %v, %v; want %v", got, err, want)
 		}
 		st1 := r.RegNativeStats()
@@ -550,7 +550,7 @@ func TestJITRecursionLeavesOncePerCompile(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, err := r.Run(compileForTest(t, `String(drive(20))`))
-				if err != nil || got.String().Go() != want.String().Go() {
+				if err != nil || r.strGo(got.String()) != ref.strGo(want.String()) {
 					t.Fatalf("drive(20) = %v, %v; want %v", got, err, want)
 				}
 			}

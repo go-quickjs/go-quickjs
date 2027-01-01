@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -130,7 +131,7 @@ func (f *jitRegFeedback) regGenSteps(rpc int) []ssa.GenStep {
 			k := fb.keep()
 			k.links = append(k.links, link)
 			out = append(out, ssa.GenStep{
-				Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(unsafe.Pointer(cl.env)), Realm: uintptr(unsafe.Pointer(cl.realm)),
+				Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(cl.env), Realm: uintptr(unsafe.Pointer(cl.realm)),
 				Entry: uintptr(unsafe.Pointer(&link.gen)), Count: uintptr(unsafe.Pointer(&link.in)),
 			})
 		}
@@ -164,12 +165,12 @@ func (q *jitCallCtx) genNextSite(rpc int, site *ssa.CallSite) {
 		link := src.link(cl, src.reg(cl))
 		k.links = append(k.links, link)
 		gens = append(gens, ssa.GenStep{
-			Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(unsafe.Pointer(cl.env)), Realm: uintptr(unsafe.Pointer(cl.realm)),
+			Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(cl.env), Realm: uintptr(unsafe.Pointer(cl.realm)),
 			Entry: uintptr(unsafe.Pointer(&link.gen)), Count: uintptr(unsafe.Pointer(&link.in)),
 		})
 	}
 	k.pools = append(k.pools, pool)
-	site.Gens, site.GenNext, site.Pool = gens, uintptr(unsafe.Pointer(src.realm().genNextFn)), uintptr(unsafe.Pointer(pool))
+	site.Gens, site.GenNext, site.Pool = gens, uintptr(src.realm().genNextFn), uintptr(unsafe.Pointer(pool))
 }
 
 // regGenNextOf is what the method call at register pc rpc resumes natively
@@ -204,9 +205,9 @@ func (f *jitRegFeedback) regGenNextOf(rpc int) ([]*closure, *abi.ObjectPool) {
 // which Go made from native code, of cursor: one over a generator a step
 // may resume natively.
 func (r *Runtime) jitRegGenStepSeen(f *frame, e *jitRegEntry, rpc int, cursor Value) {
-	st := cursorOf(cursor)
-	if st == nil || st.done || st.arr != nil || st.forIn || !st.iter.IsObject() || r.genNextFn == nil ||
-		st.next.ref != unsafe.Pointer(r.genNextFn) {
+	st := r.cursorOf(cursor)
+	if st == nil || st.done || st.arr != 0 || st.forIn || !st.iter.IsObject() || r.genNextFn == 0 ||
+		st.next != Obj(r.genNextFn) {
 		return
 	}
 	r.jitRegGenSeen(f, e, rpc, st.iter.Object())
@@ -217,7 +218,7 @@ func (r *Runtime) jitRegGenStepSeen(f *frame, e *jitRegEntry, rpc int, cursor Va
 // the realm's generators' next, of no argument or one, on a generator a
 // call may resume natively.
 func (r *Runtime) jitRegGenCallSeen(f *frame, e *jitRegEntry, rpc int, this, callee Value, argc int) {
-	if argc > 1 || r.genNextFn == nil || callee.ref != unsafe.Pointer(r.genNextFn) || !this.IsObject() {
+	if argc > 1 || r.genNextFn == 0 || callee != Obj(r.genNextFn) || !this.IsObject() {
 		return
 	}
 	r.jitRegGenSeen(f, e, rpc, this.Object())
@@ -227,12 +228,12 @@ func (r *Runtime) jitRegGenCallSeen(f *frame, e *jitRegEntry, rpc int, this, cal
 // generator of register code a native step may resume, of f's environment
 // and realm, learned at rpc, which the code resumes natively once compiled
 // again (jitRegReopt).
-func (r *Runtime) jitRegGenSeen(f *frame, e *jitRegEntry, rpc int, it *Object) {
+func (r *Runtime) jitRegGenSeen(f *frame, e *jitRegEntry, rpc int, it Object) {
 	cl := f.cl
-	if it.class != ClassGenerator || cl == nil || e == nil || e.invalid {
+	if r.objClass(it) != ClassGenerator || cl == nil || e == nil || e.invalid {
 		return
 	}
-	g := genOf(it)
+	g := r.genOf(it)
 	if !g.reg || g.async || g.cl == nil || g.cl.env != cl.env || g.cl.realm != cl.realm || g.cl.realm != nil && g.cl.realm != r.Realm ||
 		!jitRegGenCallable(g.cl) {
 		return
@@ -253,11 +254,13 @@ func (r *Runtime) jitRegGenSeen(f *frame, e *jitRegEntry, rpc int, it *Object) {
 		}
 		// Written anew, never in place: a snapshot's copy of the list
 		// may hold the old (TestJITLearnedListsPersist).
+		l.took()
 		l.genSteps = slices.Clone(l.genSteps)
 		l.genSteps[i].cls = append(slices.Clip(gs.cls), g.cl)
 		r.jitRegGenLearned(cl, e)
 		return
 	}
+	l.took()
 	l.genSteps = append(l.genSteps, jitGenStep{pc: int32(rpc), cls: []*closure{g.cl}})
 	r.jitRegGenLearned(cl, e)
 }
@@ -357,7 +360,7 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 // refStoringCall) take it from. An exit's registers, where the exit's description says
 // the window is (SSACode.RebaseExitLocals). And the frame record of the
 // level's suspended native callee (mir's frameRecord), whose return takes
-// its caller's window from the record's pointer word: left naming the
+// its caller's window from the record's fourth word: left naming the
 // generator's values, the code went on over them after the return while Go
 // read the window, and what either wrote the other did not see. No other
 // word names it: a callee's window, operands and records further up are
@@ -372,8 +375,8 @@ func (r *Runtime) jitRegGenMove(l *jitRegLevel, c *abi.Context, from, to unsafe.
 	l.e.code.RebaseExitLocals(c, from, to)
 	s := r.jit
 	if k := s.calleeCtxOf(l.ctx); k < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[k]).Live() == abi.LiveCall {
-		if wb := int(jitLevelOf(s.ssaCtxs[k]).Base()); wb >= 2 && wb <= len(r.stack) && r.stack[wb-1].ref == from {
-			r.stack[wb-1].ref = to
+		if wb := int(jitLevelOf(s.ssaCtxs[k]).Base()); wb >= 2 && wb <= len(r.stack) && jitSlotWord(&r.stack[wb-1]) == uint64(uintptr(from)) {
+			jitSetSlotWord(&r.stack[wb-1], uint64(uintptr(to)))
 		}
 	}
 }
@@ -385,7 +388,7 @@ func (r *Runtime) jitRegGenFill(f *frame, l *jitRegLevel) {
 	f.this, f.callee = g.this, g.callee
 	f.args = nil
 	f.handlers, f.openUpvalues = nil, nil
-	g.frameRare(f)
+	g.frameRare(r, f)
 	f.savedSP = 0
 	f.regKind = 0
 }
@@ -411,6 +414,7 @@ func (r *Runtime) jitRegGenDone(f *frame, l *jitRegLevel, v Value, err error) (V
 		g.saveWith(f.withScopes)
 		n, from := int(c.numRegs), int(c.genFrom)
 		regCopyWindow(g.vals[:n-from], r.stack[l.wb+from:l.wb+n])
+		r.heap.ObjectBarrier(heap.Ref(g.self))
 		g.delegating, g.state, g.started = s.delegate, genSuspendedYield, true
 		// A yield's: the generator has no yield* (jitRegGenCallable),
 		// whose suspension hands out a result object.

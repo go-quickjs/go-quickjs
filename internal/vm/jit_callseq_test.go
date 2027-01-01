@@ -88,7 +88,7 @@ func jitCallsCheck(t *testing.T, r *Runtime, rounds int) {
 		if err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -97,7 +97,7 @@ func jitCallsCheck(t *testing.T, r *Runtime, rounds int) {
 		if err != nil || !class.IsObject() {
 			t.Fatalf("%s.%s: %v, %v", m.class, m.method, class, err)
 		}
-		cl := class.Object().fn().closure
+		cl := r.objFn(class.Object()).closure
 		if v, ok := jitViewByFnForTest(r, cl); !ok || v.link(r, cl) == nil || v.link(r, cl).in == 0 {
 			t.Fatalf("%s.%s is not called natively: %+v", m.class, m.method, v.e)
 		}
@@ -176,7 +176,7 @@ func TestJITCallsReadBackFromFrame(t *testing.T) {
 				if err != nil {
 					t.Fatalf("round %d: %v", i, err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 				}
 			}
@@ -184,7 +184,7 @@ func TestJITCallsReadBackFromFrame(t *testing.T) {
 			if err != nil || !class.IsObject() {
 				t.Fatal(class, err)
 			}
-			if v, ok := jitViewByFnForTest(r, class.Object().fn().closure); !ok {
+			if v, ok := jitViewByFnForTest(r, r.objFn(class.Object()).closure); !ok {
 				t.Fatalf("C.prototype.h has no native code: %+v", v.e)
 			}
 		})
@@ -248,7 +248,7 @@ func TestJITCallStateFindsBoxesSaved(t *testing.T) {
 		if err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}

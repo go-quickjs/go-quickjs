@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
@@ -32,16 +33,23 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[jitRegExpScratch](),
 		reflect.TypeFor[jitRegExpRealm](),
 		reflect.TypeFor[jitRxPiece](),
-		reflect.TypeFor[jitRxStrPool](),
 		reflect.TypeFor[regexp.NativeCtx](),
 		reflect.TypeFor[regexp.NativeFast](),
-		reflect.TypeFor[regexpObject](),
 		reflect.TypeFor[regexpData](),
 		reflect.TypeFor[regexpAnnex](),
 		reflect.TypeFor[groupsLayout](),
 		reflect.TypeFor[Object](),
-		reflect.TypeFor[objectExt](),
-		reflect.TypeFor[arrayExt](),
+		reflect.TypeFor[heap.Header](),
+		reflect.TypeFor[heap.ObjectHeader](),
+		reflect.TypeFor[heap.ArrayHeader](),
+		reflect.TypeFor[heap.ExoticHeader](),
+		reflect.TypeFor[heap.ValueArrayHeader](),
+		reflect.TypeFor[heap.RawArrayHeader](),
+		reflect.TypeFor[heap.ExternSlot](),
+		reflect.TypeFor[heap.StringHeader](),
+		reflect.TypeFor[heap.ConsStringObj](),
+		reflect.TypeFor[heap.SliceStringObj](),
+		reflect.TypeFor[heap.ExternStringObj](),
 		reflect.TypeFor[shape](),
 		reflect.TypeFor[String](),
 		reflect.TypeFor[Value](),
@@ -50,17 +58,13 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[execReuseEntry](),
 		reflect.TypeFor[execReuseSite](),
 		reflect.TypeFor[protoCell](),
-		reflect.TypeFor[matchBlock[[1]Value, [1]String]](),
-		reflect.TypeFor[rxArrBlock[[1]Value, [1]rxStrSlot]](),
 	}
 	for _, t := range types {
 		name := t.Name()
-		if name == "matchBlock[[1]github.com/go-quickjs/go-quickjs/internal/vm.Value,[1]github.com/go-quickjs/go-quickjs/internal/vm.String]" {
-			name = "matchBlock1"
-		} else if name == "rxArrBlock[[1]github.com/go-quickjs/go-quickjs/internal/vm.Value,[1]github.com/go-quickjs/go-quickjs/internal/vm.rxStrSlot]" {
-			name = "rxArrBlock1"
-		}
 		sizes[name] = t.Size()
+		if t.Kind() != reflect.Struct {
+			continue
+		}
 		depth := map[string]int{}
 		for _, f := range reflect.VisibleFields(t) {
 			off, in, direct := uintptr(0), t, true
@@ -84,111 +88,96 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		}
 	}
 
-	// Verify matchBlock[[N]Value, [N]String].strs stride == N * sizeof(Value).
-	inlineOff := unsafe.Offsetof(matchBlock[[1]Value, [1]String]{}.inline)
-	valSize := unsafe.Sizeof(Value{})
-	if unsafe.Offsetof(matchBlock[[1]Value, [1]String]{}.strs) != inlineOff+1*valSize ||
-		unsafe.Offsetof(matchBlock[[2]Value, [2]String]{}.strs) != inlineOff+2*valSize ||
-		unsafe.Offsetof(matchBlock[[3]Value, [3]String]{}.strs) != inlineOff+3*valSize ||
-		unsafe.Offsetof(matchBlock[[4]Value, [4]String]{}.strs) != inlineOff+4*valSize {
-		panic("RegExpLayout: matchBlock strs offset mismatch")
-	}
-	// Verify rxStrSlot has identical size and offset to String, and
-	// rxArrBlock[[K]Value, [K]rxStrSlot].strs stride == K * sizeof(Value).
-	if unsafe.Sizeof(rxStrSlot{}) != unsafe.Sizeof(String{}) || unsafe.Offsetof(rxStrSlot{}.String) != 0 {
-		panic("RegExpLayout: rxStrSlot layout mismatch")
-	}
-	arrInlineOff := unsafe.Offsetof(rxArrBlock[[1]Value, [1]rxStrSlot]{}.inline)
-	if unsafe.Offsetof(rxArrBlock[[1]Value, [1]rxStrSlot]{}.strs) != arrInlineOff+1*valSize ||
-		unsafe.Offsetof(rxArrBlock[[2]Value, [2]rxStrSlot]{}.strs) != arrInlineOff+2*valSize ||
-		unsafe.Offsetof(rxArrBlock[[3]Value, [3]rxStrSlot]{}.strs) != arrInlineOff+3*valSize ||
-		unsafe.Offsetof(rxArrBlock[[4]Value, [4]rxStrSlot]{}.strs) != arrInlineOff+4*valSize ||
-		unsafe.Offsetof(rxArrBlock[[5]Value, [5]rxStrSlot]{}.strs) != arrInlineOff+5*valSize ||
-		unsafe.Offsetof(rxArrBlock[[6]Value, [6]rxStrSlot]{}.strs) != arrInlineOff+6*valSize ||
-		unsafe.Offsetof(rxArrBlock[[7]Value, [7]rxStrSlot]{}.strs) != arrInlineOff+7*valSize ||
-		unsafe.Offsetof(rxArrBlock[[8]Value, [8]rxStrSlot]{}.strs) != arrInlineOff+8*valSize {
-		panic("RegExpLayout: rxArrBlock strs offset mismatch")
-	}
 	if unsafe.Offsetof(jitRegExpScratch{}.ctx) != 0 {
 		panic("RegExpLayout: jitRegExpScratch.ctx must be at offset 0")
 	}
 
 	consts = map[string]uint64{
-		"objectBits":         objectBits,
-		"stringBits":         mathFloatBits(mkTag(KindString, 0)),
-		"nullBits":           mathFloatBits(Null.num),
-		"undefBits":          mathFloatBits(Undefined.num),
-		"trueBits":           mathFloatBits(True.num),
-		"falseBits":          mathFloatBits(False.num),
-		"numberLimit":        abi.NumberLimit,
-		"maxStringLength":    maxStringLength,
-		"nativeFastOffset":   uint64(regexp.NativeFastOffset),
-		"nativeAnnexOffset":  uint64(regexp.NativeAnnexOffset),
-		"nativePoll":         uint64(regexp.NativePoll),
-		"nativeFailed":       uint64(regexp.NativeFailed),
-		"nativeMatched":      uint64(regexp.NativeMatched),
-		"nativeLimit":        uint64(regexp.NativeLimit),
-		"nativeGrow":         uint64(regexp.NativeGrow),
-		"nativeLit":          uint64(regexp.NativeLit),
-		"kindCode":           uint64(regexp.NativeKindCode),
-		"kindLitASCII":       uint64(regexp.NativeKindLitASCII),
-		"kindClassASCII":     uint64(regexp.NativeKindClassASCII),
-		"kindFoldASCII":      uint64(regexp.NativeKindFoldASCII),
-		"kindLitNonASCII":    uint64(regexp.NativeKindLitNonASCII),
-		"flagGlobal":         uint64(regexp.FlagGlobal),
-		"flagSticky":         uint64(regexp.FlagSticky),
-		"flagUnicode":        uint64(regexp.FlagUnicode),
-		"flagHasIndices":     uint64(regexp.FlagHasIndices),
-		"flagUnicodeSets":    uint64(regexp.FlagUnicodeSets),
-		"capMax":             jitRegExpCapMax,
-		"poolMax":            jitRegExpPoolMax,
-		"stackLen":           jitRegExpStackLen,
-		"spansMax":           jitRxSpansMax,
-		"spansShrink":        jitRxSpansShrink,
-		"piecesMax":          jitRxPiecesMax,
-		"strRoom0":           jitRxStrRoom0,
-		"strRoom1":           jitRxStrRoom1,
-		"strRoom2":           jitRxStrRoom2,
-		"strRoom3":           jitRxStrRoom3,
-		"strRoom4":           jitRxStrRoom4,
-		"strRoom5":           jitRxStrRoom5,
-		"strClasses":         jitRxStrClasses,
-		"refillStr0":         jitRxRefillStr0,
-		"arrPoolMax":         jitRxArrPoolMax,
-		"refillArr0":         jitRxRefillArr0,
-		"refillPrepReplace":  jitRxRefillPrepReplace,
-		"refillPrepMatch":    jitRxRefillPrepMatch,
-		"refillPrepSubj":     jitRxRefillPrepSubj,
-		"refillPrepTv":       jitRxRefillPrepTv,
-		"refillGrowSpans":    jitRxRefillGrowSpans,
-		"refillGrowReplace":  jitRxRefillGrowReplace,
-		"refillShrinkSpans":  jitRxRefillShrinkSpans,
-		"refillMatchAlloc":   jitRxRefillMatchAlloc,
-		"refillEmptyArr":     jitRxRefillEmptyArr,
-		"refillGroupsLayout": jitRxRefillGroupsLayout,
-		"refillGrpAlloc":     jitRxRefillGrpAlloc,
-		"refillUTF16Slice":   jitRxRefillUTF16Slice,
-		"refillPoll":         jitRxRefillPoll,
-		"refillTick":         jitRxRefillTick,
-		"flagHasInt":         jitRxFlagHasInt,
-		"flagStopped":        jitRxFlagStopped,
-		"groupsPoolMax":      jitRxGroupsPoolMax,
-		"refillGrp0":         jitRxRefillGrp0,
-		"matchBlockMax":      matchBlockMax,
-		"reuseTableLen":      uint64(len(execReuseTable{}.e)),
-		"poolCapacity":       abi.PoolCapacity,
-		"offMatchFields":     uint64(unsafe.Offsetof(matchBlock[[1]Value, [1]String]{}.fields)),
-		"offMatchInline":     uint64(inlineOff),
-		"offArrInline":       uint64(arrInlineOff),
-		"goOpArgcShift":      uint64(abi.GoOpArgcShift),
-		"offContextGoArgs":   uint64(abi.OffGoArgs),
-		"offContextStack":    uint64(abi.OffStack),
-		"offContextHost":     uint64(abi.OffHost),
-		"offContextLocals":   uint64(abi.OffLocals),
-		"offContextStatus":   uint64(abi.OffGoStatus),
-		"offContextConsts7":  uint64(unsafe.Offsetof(abi.Context{}.Consts) + 7*8),
+		"objectBits":             heap.TagObject,
+		"stringBits":             heap.TagString,
+		"nullBits":               uint64(Null),
+		"undefBits":              uint64(Undefined),
+		"trueBits":               uint64(True),
+		"falseBits":              uint64(False),
+		"numberLimit":            abi.NumberLimit,
+		"maxStringLength":        maxStringLength,
+		"nativeFastOffset":       uint64(regexp.NativeFastOffset),
+		"nativeAnnexOffset":      uint64(regexp.NativeAnnexOffset),
+		"nativePoll":             uint64(regexp.NativePoll),
+		"nativeFailed":           uint64(regexp.NativeFailed),
+		"nativeMatched":          uint64(regexp.NativeMatched),
+		"nativeLimit":            uint64(regexp.NativeLimit),
+		"nativeGrow":             uint64(regexp.NativeGrow),
+		"nativeLit":              uint64(regexp.NativeLit),
+		"kindCode":               uint64(regexp.NativeKindCode),
+		"kindLitASCII":           uint64(regexp.NativeKindLitASCII),
+		"kindClassASCII":         uint64(regexp.NativeKindClassASCII),
+		"kindFoldASCII":          uint64(regexp.NativeKindFoldASCII),
+		"kindLitNonASCII":        uint64(regexp.NativeKindLitNonASCII),
+		"flagGlobal":             uint64(regexp.FlagGlobal),
+		"flagSticky":             uint64(regexp.FlagSticky),
+		"flagUnicode":            uint64(regexp.FlagUnicode),
+		"flagHasIndices":         uint64(regexp.FlagHasIndices),
+		"flagUnicodeSets":        uint64(regexp.FlagUnicodeSets),
+		"capMax":                 jitRegExpCapMax,
+		"poolMax":                jitRegExpPoolMax,
+		"stackLen":               jitRegExpStackLen,
+		"spansMax":               jitRxSpansMax,
+		"spansShrink":            jitRxSpansShrink,
+		"piecesMax":              jitRxPiecesMax,
+		"refillStrExact":         jitRxRefillStrExact,
+		"arrPoolMax":             jitRxArrPoolMax,
+		"refillArr0":             jitRxRefillArr0,
+		"refillPrepReplace":      jitRxRefillPrepReplace,
+		"refillPrepMatch":        jitRxRefillPrepMatch,
+		"refillPrepSubj":         jitRxRefillPrepSubj,
+		"refillPrepTv":           jitRxRefillPrepTv,
+		"refillGrowSpans":        jitRxRefillGrowSpans,
+		"refillGrowReplace":      jitRxRefillGrowReplace,
+		"refillShrinkSpans":      jitRxRefillShrinkSpans,
+		"refillMatchAlloc":       jitRxRefillMatchAlloc,
+		"refillEmptyArr":         jitRxRefillEmptyArr,
+		"refillGroupsLayout":     jitRxRefillGroupsLayout,
+		"refillGrpAlloc":         jitRxRefillGrpAlloc,
+		"refillUTF16Slice":       jitRxRefillUTF16Slice,
+		"refillPoll":             jitRxRefillPoll,
+		"refillTick":             jitRxRefillTick,
+		"flagHasInt":             jitRxFlagHasInt,
+		"flagStopped":            jitRxFlagStopped,
+		"groupsPoolMax":          jitRxGroupsPoolMax,
+		"refillGrp0":             jitRxRefillGrp0,
+		"matchBlockMax":          matchBlockMax,
+		"reuseTableLen":          uint64(len(execReuseTable{}.e)),
+		"poolCapacity":           abi.PoolCapacity,
+		"offMatchFields":         uint64(heap.ArrayHdrSize),
+		"offMatchInline":         uint64(heap.ValueArrayHdrSize),
+		"offArrInline":           uint64(heap.ValueArrayHdrSize),
+		"goOpArgcShift":          uint64(abi.GoOpArgcShift),
+		"offContextGoArgs":       uint64(abi.OffGoArgs),
+		"offContextStack":        uint64(abi.OffStack),
+		"offContextHost":         uint64(abi.OffHost),
+		"offContextLocals":       uint64(abi.OffLocals),
+		"offContextStatus":       uint64(abi.OffGoStatus),
+		"offContextConsts7":      uint64(unsafe.Offsetof(abi.Context{}.Consts) + 7*8),
+		"heapColorMask":          uint64(heap.ColorMask),
+		"heapFlagLogged":         uint64(heap.FlagLogged),
+		"heapFlagCarded":         uint64(heap.FlagCarded),
+		"heapKindFlatASCII":      uint64(heap.KindFlatASCIIString),
+		"heapKindFlatUTF8":       uint64(heap.KindFlatUTF8String),
+		"heapKindConsString":     uint64(heap.KindConsString),
+		"heapKindThinString":     uint64(heap.KindThinString),
+		"ClassRegExp":            uint64(ClassRegExp),
+		"heapKindExternString":   uint64(heap.KindExternString),
+		"heapKindSliceString":    uint64(heap.KindSliceString),
+		"heapFlatASCIIHdr0":      uint64(heap.KindFlatASCIIString) | uint64(heap.ColorYoung|heap.FlagLogged)<<8 | uint64(heap.StrFlagASCII)<<16,
+		"heapMaxImmixObj":        uint64(heap.MaxImmixObjSize),
+		"heapStringHdrSize":      uint64(heap.StringHdrSize),
+		"heapFlatUTF8DataOffset": uint64(heap.FlatUTF8DataOffset),
+		"heapRawArrayHdrSize":    uint64(heap.RawArrayHdrSize),
+		"heapValueArrayHdrSize":  uint64(heap.ValueArrayHdrSize),
+		"strFlagASCII":           uint64(heap.StrFlagASCII),
+		"strFlagEndsHigh":        uint64(heap.StrFlagEndsHigh),
+		"strFlagStartsLow":       uint64(heap.StrFlagStartsLow),
 	}
 	return offsets, sizes, consts
 }
-
-func mathFloatBits(f float64) uint64 { return *(*uint64)(unsafe.Pointer(&f)) }

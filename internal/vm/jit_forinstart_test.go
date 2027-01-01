@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -50,9 +51,9 @@ const (
 // receiver's map's enum cache (mir's forInStart): a loop over such an
 // object makes no call of Go at all, where its start had been one each
 // (jitForInPlain), the round trip the most of what for_in_break spent.
-// Every answer is Node's and the interpreter's, idle and while the
-// collector marks, the cursor's pointer words written through the write
-// barrier then: the loops make the same calls either way.
+// Every answer is Node's and the interpreter's, idle and while Go's
+// collector marks, the cursor's pointers of Go's written through Go's
+// write barrier then: the loops make the same calls either way.
 func TestJITForInStart(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -69,7 +70,7 @@ func TestJITForInStart(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, forInStartSetup, rounds...)
 			v, err := r.Run(compileForTest(t, "all()"))
-			if err != nil || v.String().Go() != forInStartWant {
+			if err != nil || r.strGo(v.String()) != forInStartWant {
 				t.Fatalf("all() = %v, %v; want Node's %s", v, err, forInStartWant)
 			}
 			for _, c := range []struct {
@@ -79,9 +80,14 @@ func TestJITForInStart(t *testing.T) {
 				{`''+brk(o, 1000)`, "1000"},
 				{`''+count(inst, 1000)`, "2000"},
 			} {
+				fn := c.src[len("''+"):strings.IndexByte(c.src, '(')]
+				uses := jitNativeUsesForTest(r, fn)
 				v, calls := jitCountGoCalls(t, r, c.src)
-				if v.String().Go() != c.want {
+				if r.strGo(v.String()) != c.want {
 					t.Fatalf("%s = %v, want %s", c.src, v, c.want)
+				}
+				if jitNativeUsesForTest(r, fn) == uses {
+					t.Errorf("%s ran in the interpreter: its calls of Go say nothing", c.src)
 				}
 				// A thousand loops, each started and stepped natively: at
 				// most a loop's polls are calls of Go.
@@ -93,7 +99,7 @@ func TestJITForInStart(t *testing.T) {
 			// sees, or an enumerable key, which invalidates its chain's:
 			// the loops over its objects see both.
 			v, err = r.Run(compileForTest(t, "grow()"))
-			if err != nil || v.String().Go() != forInStartGrown {
+			if err != nil || r.strGo(v.String()) != forInStartGrown {
 				t.Fatalf("grow() = %v, %v; want Node's %s", v, err, forInStartGrown)
 			}
 		})
@@ -119,7 +125,7 @@ func TestJITForInNoKeys(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, forInNoKeysSetup, rounds...)
 			v, err := r.Run(compileForTest(t, "run()"))
-			if err != nil || v.String().Go() != forInNoKeysWant {
+			if err != nil || r.strGo(v.String()) != forInNoKeysWant {
 				t.Fatalf("run() = %v, %v; want Node's %s", v, err, forInNoKeysWant)
 			}
 		})
@@ -174,7 +180,7 @@ func TestJITForInStartRecord(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, forInRecordSetup, rounds...)
 			v, err := r.Run(compileForTest(t, "all()"))
-			if err != nil || v.String().Go() != forInRecordWant {
+			if err != nil || r.strGo(v.String()) != forInRecordWant {
 				t.Fatalf("all() = %v, %v; want Node's %s", v, err, forInRecordWant)
 			}
 			for _, c := range []struct {
@@ -183,9 +189,14 @@ func TestJITForInStartRecord(t *testing.T) {
 				{`''+count(o, 1000)`, "9000"},
 				{`''+count(p, 1000)`, "9000"},
 			} {
+				fn := c.src[len("''+"):strings.IndexByte(c.src, '(')]
+				uses := jitNativeUsesForTest(r, fn)
 				v, calls := jitCountGoCalls(t, r, c.src)
-				if v.String().Go() != c.want {
+				if r.strGo(v.String()) != c.want {
 					t.Fatalf("%s = %v, want %s", c.src, v, c.want)
+				}
+				if jitNativeUsesForTest(r, fn) == uses {
+					t.Errorf("%s ran in the interpreter: its calls of Go say nothing", c.src)
 				}
 				// A thousand loops, the first making the keys, each
 				// started and stepped natively after: at most a loop's
@@ -195,5 +206,26 @@ func TestJITForInStartRecord(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestForInRecordReplaced in native code, its loops started and stepped there.
+func TestJITForInRecordReplaced(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var rounds []string
+	for range 60 {
+		rounds = append(rounds, "round()", "walk(make(), none)")
+	}
+	r := jitAgreesForTest(t, forInReplacedSrc, rounds...)
+	uses := jitNativeUsesForTest(r, "walk")
+	v, err := r.Run(compileForTest(t, "round()"))
+	if err != nil || r.strGo(v.String()) != forInReplacedWant {
+		t.Fatalf("round() = %s, %v; want %s", r.strGo(v.String()), err, forInReplacedWant)
+	}
+	if jitNativeUsesForTest(r, "walk") == uses {
+		t.Error("the loops ran in the interpreter")
 	}
 }

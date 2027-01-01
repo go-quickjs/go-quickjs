@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Destructuring and parameter lists in the register form
@@ -30,9 +31,9 @@ func (r *Runtime) regIterStep(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 // in place, as iterRestDense makes it for native code: a call more had
 // iter_rest 3% slower.
 func (r *Runtime) regIterRest(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	if st := cursorOf(regs[w.B()]); st != nil && !st.done && st.arr != nil && st.arr.flags&objHasSparseElements == 0 {
-		el := st.arr.elemsOf()
-		if n := len(el); int64(n) == int64(st.arr.arrayLength()) && st.idx <= n && !slices.ContainsFunc(el[st.idx:], isHole) {
+	if st := r.cursorOf(regs[w.B()]); st != nil && !st.done && st.arr != 0 && r.objFlags(st.arr)&objHasSparseElements == 0 {
+		el := r.objElems(st.arr)
+		if n := len(el); int64(n) == int64(r.objArrayLen(st.arr)) && st.idx <= n && !slices.ContainsFunc(el[st.idx:], isHole) {
 			regs[w.A()] = Obj(r.newArrayFrom(el[st.idx:]))
 			st.idx, st.done = n, true
 			return nil
@@ -94,7 +95,7 @@ func (r *Runtime) regObjectRest(f *frame, c *regCode, pc int, w bytecode.RInstr,
 func (r *Runtime) regToString(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	var v Value
 	var err error
-	var s *String
+	var s String
 	if s, err = r.toString(regs[w.A()]); err == nil {
 		v = Str(s)
 	}
@@ -201,8 +202,9 @@ func (r *Runtime) regSetFuncName(f *frame, rc *regCode, pc int, w bytecode.RInst
 	a := regs[w.A()]
 	b := regs[w.B()]
 	if a.IsObject() {
-		if fd := a.Object().fn(); fd != nil {
-			fd.name = nameOf(functionNameFromKey(b, uint32(w.C())))
+		if fd := r.ownFn(a.Object()); fd != nil {
+			fd.name = nameOf(r.functionNameFromKey(b, uint32(w.C())))
+			r.heap.ObjectBarrier(heap.Ref(a.Object()))
 		}
 	}
 	return nil
@@ -213,9 +215,7 @@ func (r *Runtime) regSetHomeObject(f *frame, rc *regCode, pc int, w bytecode.RIn
 	a := regs[w.A()]
 	b := regs[w.B()]
 	if a.IsObject() && b.IsObject() {
-		if fd := a.Object().fn(); fd != nil {
-			fd.setHomeObject(b.Object())
-		}
+		r.setHome(a.Object(), b.Object())
 	}
 	return nil
 }
@@ -224,9 +224,11 @@ func (r *Runtime) regSetHomeObject(f *frame, rc *regCode, pc int, w bytecode.RIn
 func (r *Runtime) regArrayPush(f *frame, rc *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	a := regs[w.A()]
 	b := regs[w.B()]
+	if b.IsUninitialized() {
+		b = elemHole
+	}
 	if a.IsObject() {
-		o := a.Object()
-		o.extOf().elems = append(o.elemsOf(), b)
+		r.objAppendElem(a.Object(), b)
 	}
 	return nil
 }

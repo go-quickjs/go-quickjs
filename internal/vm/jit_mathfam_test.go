@@ -59,12 +59,12 @@ func TestJITMathFamily(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 		}
 	}
 	const clzOut = "32,32,31,0,32,32,31,0,30,30,16,15,1,0,0,1,0,32,31,16,0,31,30,32,32,32,32,32,32,32,32"
-	if v, err := r.Run(compileForTest(t, "clzOut.join()")); err != nil || v.String().Go() != clzOut {
+	if v, err := r.Run(compileForTest(t, "clzOut.join()")); err != nil || r.strGo(v.String()) != clzOut {
 		t.Errorf("clzEach's Math.clz32 of clzVals = %v (%v), want Node's %s", v, err, clzOut)
 	}
 	for _, name := range []string{"imulLoop", "clzLoop", "twoLoop", "constLoop", "clzEach"} {
@@ -91,14 +91,14 @@ func TestJITMathFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "-719671039" {
+	if got := r.strGo(v.String()); got != "-719671039" {
 		t.Errorf("imulLoop(300) with Math.imul replaced = %s, want Node's -719671039", got)
 	}
 	v, err = r.Run(compileForTest(t, "Math.clz32 = x => 7; '' + clzLoop(300)"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "5250" {
+	if got := r.strGo(v.String()); got != "5250" {
 		t.Errorf("clzLoop(300) with Math.clz32 replaced = %s, want Node's 5250", got)
 	}
 }

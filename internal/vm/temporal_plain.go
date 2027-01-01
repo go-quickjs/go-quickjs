@@ -64,7 +64,7 @@ func temporalDifference[T any](k temporalKind[T], methodName func(name string) s
 			if err != nil {
 				return Undefined, rt.temporalErr(err)
 			}
-			return temporalObject(rt.temporalDurationProto, d), nil
+			return rt.temporalObject(rt.temporalDurationProto, d), nil
 		})
 	}
 }
@@ -75,11 +75,11 @@ func prototypeMethod(typ string) func(string) string {
 
 // ==== PlainDate ====
 
-func (r *Runtime) initTemporalPlainDate(ns *Object) {
-	r.temporalPlainDateProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalPlainDate(ns Object) {
+	r.temporalPlainDateProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.PlainDate]{r, r.temporalPlainDateProto, "PlainDate"}
 	value := func(rt *Runtime) func(temporal.PlainDate) Value {
-		return func(d temporal.PlainDate) Value { return temporalObject(rt.temporalPlainDateProto, d) }
+		return func(d temporal.PlainDate) Value { return rt.temporalObject(rt.temporalPlainDateProto, d) }
 	}
 	ctor := k.ctor(ns, 3, func(rt *Runtime, args []Value) (temporal.PlainDate, error) {
 		var f [3]float64
@@ -133,14 +133,14 @@ func (r *Runtime) initTemporalPlainDate(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalPlainYearMonthProto, ym), nil
+		return rt.temporalObject(rt.temporalPlainYearMonthProto, ym), nil
 	})
 	k.method("toPlainMonthDay", 0, func(rt *Runtime, d temporal.PlainDate, args []Value) (Value, error) {
 		md, err := d.ToPlainMonthDay()
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalPlainMonthDayProto, md), nil
+		return rt.temporalObject(rt.temporalPlainMonthDayProto, md), nil
 	})
 	k.method("toPlainDateTime", 0, func(rt *Runtime, d temporal.PlainDate, args []Value) (Value, error) {
 		t, err := rt.temporalTimeOrMidnight(arg(args, 0), "Temporal.PlainDate.toPlainDateTime")
@@ -151,7 +151,7 @@ func (r *Runtime) initTemporalPlainDate(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalPlainDateTimeProto, dt), nil
+		return rt.temporalObject(rt.temporalPlainDateTimeProto, dt), nil
 	})
 	k.method("with", 1, func(rt *Runtime, d temporal.PlainDate, args []Value) (Value, error) {
 		const method = "Temporal.PlainDate.prototype.with"
@@ -219,7 +219,7 @@ func (r *Runtime) initTemporalPlainDate(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalZonedDateTimeProto, z), nil
+		return rt.temporalObject(rt.temporalZonedDateTimeProto, z), nil
 	})
 	temporalAddOrSubtract(k, value(r), func(d temporal.PlainDate, dur temporal.Duration, ov temporal.Overflow, sub bool) (temporal.PlainDate, error) {
 		if sub {
@@ -249,7 +249,7 @@ func (r *Runtime) initTemporalPlainDate(ns *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(d.String(show))), nil
+		return Str(rt.newString(d.String(show))), nil
 	})
 	k.toJSON(func(rt *Runtime, d temporal.PlainDate) (string, error) { return d.String(temporal.CalendarAuto), nil })
 	k.toLocaleString(intl.ComponentsDate, intl.ComponentsDate)
@@ -258,11 +258,11 @@ func (r *Runtime) initTemporalPlainDate(ns *Object) {
 
 // ==== PlainTime ====
 
-func (r *Runtime) initTemporalPlainTime(ns *Object) {
-	r.temporalPlainTimeProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalPlainTime(ns Object) {
+	r.temporalPlainTimeProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.PlainTime]{r, r.temporalPlainTimeProto, "PlainTime"}
 	value := func(rt *Runtime) func(temporal.PlainTime) Value {
-		return func(t temporal.PlainTime) Value { return temporalObject(rt.temporalPlainTimeProto, t) }
+		return func(t temporal.PlainTime) Value { return rt.temporalObject(rt.temporalPlainTimeProto, t) }
 	}
 	ctor := k.ctor(ns, 0, func(rt *Runtime, args []Value) (temporal.PlainTime, error) {
 		t, err := rt.temporalTimeArgs(args, 0)
@@ -389,7 +389,7 @@ func (r *Runtime) initTemporalPlainTime(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 	k.toJSON(func(rt *Runtime, t temporal.PlainTime) (string, error) {
 		s, err := t.String(temporal.DefaultToStringOptions())
@@ -401,11 +401,11 @@ func (r *Runtime) initTemporalPlainTime(ns *Object) {
 
 // ==== PlainDateTime ====
 
-func (r *Runtime) initTemporalPlainDateTime(ns *Object) {
-	r.temporalPlainDateTimeProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalPlainDateTime(ns Object) {
+	r.temporalPlainDateTimeProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.PlainDateTime]{r, r.temporalPlainDateTimeProto, "PlainDateTime"}
 	value := func(rt *Runtime) func(temporal.PlainDateTime) Value {
-		return func(dt temporal.PlainDateTime) Value { return temporalObject(rt.temporalPlainDateTimeProto, dt) }
+		return func(dt temporal.PlainDateTime) Value { return rt.temporalObject(rt.temporalPlainDateTimeProto, dt) }
 	}
 	ctor := k.ctor(ns, 3, func(rt *Runtime, args []Value) (temporal.PlainDateTime, error) {
 		var f [3]float64
@@ -524,7 +524,7 @@ func (r *Runtime) initTemporalPlainDateTime(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalZonedDateTimeProto, z), nil
+		return rt.temporalObject(rt.temporalZonedDateTimeProto, z), nil
 	})
 	k.method("toString", 0, func(rt *Runtime, dt temporal.PlainDateTime, args []Value) (Value, error) {
 		// V8 names PlainDateTime's toString as Temporal.DateTime's.
@@ -548,7 +548,7 @@ func (r *Runtime) initTemporalPlainDateTime(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 	k.method("round", 1, func(rt *Runtime, dt temporal.PlainDateTime, args []Value) (Value, error) {
 		const method = "Temporal.PlainDateTime.prototype.round"
@@ -586,10 +586,10 @@ func (r *Runtime) initTemporalPlainDateTime(ns *Object) {
 			return a.Until(b, s)
 		})
 	k.method("toPlainDate", 0, func(rt *Runtime, dt temporal.PlainDateTime, args []Value) (Value, error) {
-		return temporalObject(rt.temporalPlainDateProto, dt.ToPlainDate()), nil
+		return rt.temporalObject(rt.temporalPlainDateProto, dt.ToPlainDate()), nil
 	})
 	k.method("toPlainTime", 0, func(rt *Runtime, dt temporal.PlainDateTime, args []Value) (Value, error) {
-		return temporalObject(rt.temporalPlainTimeProto, dt.ToPlainTime()), nil
+		return rt.temporalObject(rt.temporalPlainTimeProto, dt.ToPlainTime()), nil
 	})
 	k.toJSON(func(rt *Runtime, dt temporal.PlainDateTime) (string, error) {
 		s, err := dt.String(temporal.DefaultToStringOptions(), temporal.CalendarAuto)

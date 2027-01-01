@@ -79,8 +79,8 @@ func TestJITViewRunsUpCounted(t *testing.T) {
 				if (werr == nil) != (gerr == nil) || werr != nil && werr.Error() != gerr.Error() {
 					t.Fatalf("round %d (%s): error %v, interpreter's %v", i, src, gerr, werr)
 				}
-				if werr == nil && gv.String().Go() != wv.String().Go() {
-					t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, gv.String().Go(), wv.String().Go())
+				if werr == nil && r.strGo(gv.String()) != want.strGo(wv.String()) {
+					t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, r.strGo(gv.String()), want.strGo(wv.String()))
 				}
 			}
 			mu.Lock()

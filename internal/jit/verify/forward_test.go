@@ -71,11 +71,8 @@ func (f forwards) NativeCalls(pc int) []ssa.CallSite {
 // frame's arguments' count from its context (abi.Context's Argc) and
 // copies them from there (Args).
 func TestMirForwardingCalls(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		LinkEntry: 8, LinkIn: 16, ClosureUpvalues: 24, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.LinkEntry, enc.LinkIn, enc.FuncCaptures, enc.CallGo = 8, 16, 24, 0x72000
 	made := 0
 	for _, src := range forwardCorpus {
 		prog, err := parser.Parse("var g, h;"+src, parser.Options{})

@@ -11,10 +11,9 @@ import (
 // TestRecordSlotsApartFromSpills holds the allocation's check of the
 // native calls' record slots (checkRecordSlots) to what it must find: a
 // record in a spill or save slot or a keep cell, a ref record among the
-// number-only records' slots or past its own, a number-only record among
-// the ref records' -- each would leave a pointer word in a slot something
-// writes the number word of alone -- and two records of a call in one
-// slot. Colorings that keep them apart pass.
+// number-only records' slots or past its own, where a collection would not
+// look for it, a number-only record among the ref records', and two
+// records of a call in one slot. Colorings that keep them apart pass.
 func TestRecordSlotsApartFromSpills(t *testing.T) {
 	t.Parallel()
 	// Two calls, v0 and v1; spill and save slots 0 and 1, keep cell 2;

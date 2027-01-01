@@ -11,6 +11,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -51,7 +52,9 @@ func TestJITAddRoom(t *testing.T) {
 		// from a table: never.
 		{"other", "other(K[r & 7] = new Object(), { ref: { v: r } }, r)", 0, 0},
 		// The reference read from o's values: the writes leave as before.
-		{"own", "own(K[r & 7] = Object.assign(new Object(), { ref: { v: r } }), r)", 8, 8},
+		// Engine-heap PropStore starts at capacity 4, so q3 (4->8) and q7
+		// (8->16) are the two outgrow writes (4 leaves and 4 recompiles).
+		{"own", "own(K[r & 7] = Object.assign(new Object(), { ref: { v: r } }), r)", 4, 4},
 	} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", c.name, marking), func(t *testing.T) {
@@ -62,7 +65,8 @@ func TestJITAddRoom(t *testing.T) {
 				}
 				src := fmt.Sprintf(`%s function drive(n) { let out = 0; for (let r = 0; r < n; r++) out += %s; return out }
 					let out = 0; for (let k = 0; k < 40; k++) out += drive(200); String(out)`, setup, c.run)
-				want, err := newTestRuntime(t, Config{}).Run(compileForTest(t, src))
+				r0 := newTestRuntime(t, Config{})
+				want, err := r0.Run(compileForTest(t, src))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,14 +80,14 @@ func TestJITAddRoom(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.String().Go() != want.String().Go() {
-					t.Errorf("%s, the interpreter %s", got.String().Go(), want.String().Go())
+				if r.strGo(got.String()) != r0.strGo(want.String()) {
+					t.Errorf("%s, the interpreter %s", r.strGo(got.String()), r0.strGo(want.String()))
 				}
 				if r.jit.compiled == 0 {
-					t.Fatal("nothing compiled")
+					countFatalf(t, "nothing compiled")
 				}
 				if left != c.left || r.jit.reoptimized != c.reopts || r.jit.topDeopts != 0 {
-					t.Errorf("left native code %d times, compiled again %d, want %d and %d", left, r.jit.reoptimized, c.left, c.reopts)
+					countErrorf(t, "left native code %d times, compiled again %d, want %d and %d", left, r.jit.reoptimized, c.left, c.reopts)
 				}
 			})
 		}
@@ -131,7 +135,8 @@ func TestJITAddRoomInSets(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
 				}
-				want, err := callStateRuntime(t, Config{}).Run(compileForTest(t, src))
+				interp := callStateRuntime(t, Config{})
+				wv, err := interp.Run(compileForTest(t, src))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -148,8 +153,8 @@ func TestJITAddRoomInSets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.String().Go() != want.String().Go() {
-					t.Errorf("%s, the interpreter %s", got.String().Go(), want.String().Go())
+				if got, want := r.strGo(got.String()), interp.strGo(wv.String()); got != want {
+					t.Errorf("%s, the interpreter %s", got, want)
 				}
 				if few, _ := r.GetProp(Obj(r.Global()), r.Intern("few")); !(few.Number() > 0) {
 					t.Errorf("the values live across f's stores were kept as persistent sets %v times", few.Number())
@@ -201,10 +206,10 @@ func TestJITAddRoomFillsNothing(t *testing.T) {
 			o := run("new Object()").Object()
 			full := 0
 			for i := range 10 {
-				if o.valn == o.valc {
+				if r.objValn(o) == r.objValc(o) {
 					full++
 				}
-				o.appendProp(Property{key: r.Intern(fmt.Sprintf("p%d", i)), flags: propDefault, value: Int(1)})
+				r.objAppendProp(o, Property{key: r.Intern(fmt.Sprintf("p%d", i)), flags: propDefault, value: Int(1)})
 			}
 			if full == 0 {
 				t.Fatal("no addition finds an object without room")
@@ -220,7 +225,7 @@ func TestJITAddRoomFillsNothing(t *testing.T) {
 						rooms++
 						if m := r.jit.mega; m != nil && rooms == full*objects {
 							for i := range m {
-								if m[i].Next != nil {
+								if m[i].Index&(abi.MegaAbsent|abi.MegaWritable) == abi.MegaAbsent|abi.MegaWritable {
 									entries++
 								}
 							}
@@ -229,8 +234,8 @@ func TestJITAddRoomFillsNothing(t *testing.T) {
 				}
 			})
 			v := run("fills(os)")
-			if v.num != objects-1 {
-				t.Errorf("fills(os) = %v, want %d", v.num, objects-1)
+			if v.Number() != objects-1 {
+				t.Errorf("fills(os) = %v, want %d", v.Number(), objects-1)
 			}
 			if rooms != full*objects {
 				t.Errorf("%d calls for room, want %d", rooms, full*objects)
@@ -251,7 +256,7 @@ func TestJITAddRoomRefuses(t *testing.T) {
 	t.Parallel()
 	type call struct {
 		r    *Runtime
-		o    *Object
+		o    Object
 		key  Atom
 		next *shape
 	}
@@ -265,17 +270,17 @@ func TestJITAddRoomRefuses(t *testing.T) {
 			if verifyShapes {
 				return // The verifier's build looks, and panics.
 			}
-			p := c.o.proto()
-			p.appendProp(Property{key: c.key, flags: propDefault &^ propWritable, value: Int(1)})
+			p := c.r.objProto(c.o)
+			c.r.objAppendProp(p, Property{key: c.key, flags: propDefault &^ propWritable, value: Int(1)})
 		}},
-		{"not extensible", false, func(c *call) { c.o.flags &^= objExtensible }},
-		{"another class", false, func(c *call) { c.o.class = ClassArray }},
-		{"another shape after", false, func(c *call) { c.next = c.o.shape }},
+		{"not extensible", false, func(c *call) { c.r.objClearFlags(c.o, objExtensible) }},
+		{"another class", false, func(c *call) { c.r.heap.Header(heap.Ref(c.o)).Kind = heap.Kind(ClassArray) }},
+		{"another shape after", false, func(c *call) { c.next = c.r.objShape(c.o) }},
 		{"no transition", false, func(c *call) { c.key = c.r.Intern("unseen") }},
 		{"an index", false, func(c *call) { c.key = c.r.Intern("7") }},
-		{"a layout of its own", false, func(c *call) { c.o.layoutChanged() }},
-		{"watched", false, func(c *call) { c.o.flags |= objElemsWatched }},
-		{"dropped", false, func(c *call) { c.o.shape.marks |= shapeDropped }},
+		{"a layout of its own", false, func(c *call) { c.r.objLayoutChanged(c.o) }},
+		{"watched", false, func(c *call) { c.r.objAddFlags(c.o, objElemsWatched) }},
+		{"dropped", false, func(c *call) { c.r.objShape(c.o).marks |= shapeDropped }},
 		{"code relies on the layout", false, func(c *call) {
 			e := new(jitRegEntry)
 			d := c.r.insideOf(c.next)
@@ -290,48 +295,50 @@ func TestJITAddRoomRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pair := v.Object().elemsOf()
+			pair := r.objElems(v.Object())
 			a, o := pair[0].Object(), pair[1].Object()
-			add := func(x *Object, k Atom) { x.appendProp(Property{key: k, flags: propDefault, value: Int(1)}) }
+			add := func(x Object, k Atom) { r.objAppendProp(x, Property{key: k, flags: propDefault, value: Int(1)}) }
 			// One site made both, of one root. The object is given names until its table is full, the other
 			// the same names and then the key: the transition by it. Their
 			// tables need not fill together, the first to outgrow its room
 			// having the next made with more.
-			for i := 0; o.valn == 0 || o.valn != o.valc; i++ {
+			for i := 0; r.objValn(o) == 0 || r.objValn(o) != r.objValc(o); i++ {
 				if i == 4*maxSlack {
-					t.Fatalf("%d properties of room for %d: the table never fills", o.valn, o.valc)
+					t.Fatalf("%d properties of room for %d: the table never fills", r.objValn(o), r.objValc(o))
 				}
 				add(o, r.Intern(fmt.Sprintf("k%d", i)))
 			}
-			for _, k := range o.shape.keys[:o.shape.n] {
+			os := r.objShape(o)
+			for _, k := range os.keys[:os.n] {
 				add(a, k.key)
 			}
-			if a.shape != o.shape || o.shape.unique || o.shape.loose {
-				t.Fatalf("two objects given the same %d properties share no layout: one root %v, %d and %d keys", o.valn, a.shape.root() == o.shape.root(), a.shape.n, o.shape.n)
+			as := r.objShape(a)
+			if as != os || os.unique || os.loose {
+				t.Fatalf("two objects given the same %d properties share no layout: one root %v, %d and %d keys", r.objValn(o), as.root() == os.root(), as.n, os.n)
 			}
 			key := r.Intern("added")
 			add(a, key)
-			at := &call{r, o, key, a.shape}
+			at := &call{r, o, key, r.objShape(a)}
 			c.set(at)
-			was, n, room := o.shape, o.valn, o.valc
-			vals := slices.Clone(o.vals())
+			was, n, room := r.objShape(o), r.objValn(o), r.objValc(o)
+			vals := slices.Clone(r.objVals(o))
 			ctx := new(abi.Context)
 			ctx.GoOp = uint64(ssa.GoAddProp) | uint64(at.key)<<abi.GoOpIndexShift
-			ctx.GoArgs[0].Ref = uintptr(unsafe.Pointer(o))
-			*(*Value)(unsafe.Pointer(&ctx.GoArgs[1])) = Int(42)
+			ctx.GoArgs[0].Num = uint64(Obj(o))
+			ctx.GoArgs[1].Num = uint64(Int(42))
 			ctx.GoArgs[2].Num = uint64(uintptr(unsafe.Pointer(at.next)))
 			made := r.jitGoAddProp(ctx)
 			if made != c.made {
 				t.Errorf("made %v, want %v", made, c.made)
 			}
 			if made {
-				if o.shape != at.next || o.valn != n+1 || o.vals()[n] != Int(42) || o.valc <= room {
-					t.Errorf("added: the next layout %v, %d values of %d, the last %v", o.shape == at.next, o.valn, o.valc, o.vals()[n])
+				if r.objShape(o) != at.next || r.objValn(o) != n+1 || r.objVals(o)[n] != Int(42) || r.objValc(o) <= room {
+					t.Errorf("added: the next layout %v, %d values of %d, the last %v", r.objShape(o) == at.next, r.objValn(o), r.objValc(o), r.objVals(o)[n])
 				}
-			} else if o.shape != was || o.valc != room {
-				t.Errorf("refused, the layout changed %v, room %d, was %d", o.shape != was, o.valc, room)
+			} else if r.objShape(o) != was || r.objValc(o) != room {
+				t.Errorf("refused, the layout changed %v, room %d, was %d", r.objShape(o) != was, r.objValc(o), room)
 			}
-			if !slices.Equal(o.vals()[:len(vals)], vals) {
+			if !slices.Equal(r.objVals(o)[:len(vals)], vals) {
 				t.Error("the values before the addition are not what they were")
 			}
 			runtime.KeepAlive(at)
@@ -388,13 +395,13 @@ func TestJITAddRoomToAPrototype(t *testing.T) {
 					return v
 				}
 				// The additions Go's call for room makes to o.
-				rooms := func(o *Object, src string) (Value, int) {
+				rooms := func(o Object, src string) (Value, int) {
 					t.Helper()
 					n := 0
 					jitTestSwitch(t, func(jc *jitTestConfig) {
 						jc.goCallWork = func() {
 							ctx := r.jit.ssaCtxs[0]
-							if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoAddProp && (o == nil || uintptr(unsafe.Pointer(o)) == ctx.GoArgs[0].Ref) {
+							if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoAddProp && (o == 0 || o == r.jitGoHeldObj(ctx, 0)) {
 								n++
 							}
 						}
@@ -406,12 +413,12 @@ func TestJITAddRoomToAPrototype(t *testing.T) {
 				switch name {
 				case "fresh", "read":
 					f := map[string]string{"fresh": "fresh", "read": "read2"}[name]
-					if v := run(fmt.Sprintf("let bad = 0; for (let k = 0; k < 40; k++) bad += %s(100); bad", f)); v.num != 0 {
-						t.Errorf("%v turns read another value than the last written", v.num)
+					if v := run(fmt.Sprintf("let bad = 0; for (let k = 0; k < 40; k++) bad += %s(100); bad", f)); v.Number() != 0 {
+						t.Errorf("%v turns read another value than the last written", v.Number())
 					}
-					v, n := rooms(nil, f+"(100)")
-					if v.num != 0 {
-						t.Errorf("%v turns of 100 read another value than the last written", v.num)
+					v, n := rooms(0, f+"(100)")
+					if v.Number() != 0 {
+						t.Errorf("%v turns of 100 read another value than the last written", v.Number())
 					}
 					if n == 0 {
 						t.Error("no addition to a prototype by Go's call for room")
@@ -419,16 +426,16 @@ func TestJITAddRoomToAPrototype(t *testing.T) {
 				case "held":
 					run("function H() { }; H.prototype = proto = new Object(); var held = new H(); for (let k = 0; k < 40; k++) reads(held, 100)")
 					fn := run("reads").Object()
-					e := fn.fn().closure.closureCode.jitReg
+					e := r.objFn(fn).closure.closureCode.jitReg
 					if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
 						t.Fatal("the reader has no valid code taking a chain by its cell")
 					}
-					if v := run("reads(held, 100)"); v.num != -1000 {
-						t.Fatalf("before the writes: %v, want -1000", v.num)
+					if v := run("reads(held, 100)"); v.Number() != -1000 {
+						t.Fatalf("before the writes: %v, want -1000", v.Number())
 					}
 					v, n := rooms(run("proto").Object(), "fill(proto, 7); reads(held, 100)")
-					if v.num != 7000 {
-						t.Errorf("after the writes: %v, want 7000", v.num)
+					if v.Number() != 7000 {
+						t.Errorf("after the writes: %v, want 7000", v.Number())
 					}
 					if n != 0 {
 						t.Errorf("%d additions by Go's call for room, which has no frame, to an object code depends on", n)

@@ -139,7 +139,7 @@ func TestJITArgumentsElementWrites(t *testing.T) {
 						// The sloppy function's mapped object: no access of
 						// its marked as an unmapped one's.
 						fv, _ := r.GetProp(Obj(r.Global()), r.Intern("ws"))
-						if l := r.jit.regLearned[r.jitRegKeyOf(fv.Object().fn().closure)]; l != nil {
+						if l := r.jit.regLearned[r.jitRegKeyOf(r.objFn(fv.Object()).closure)]; l != nil {
 							for _, x := range l.typedReads {
 								if x&jitArgsRead != 0 {
 									t.Errorf("ws, sloppy, has an access marked as an unmapped arguments object's: %#x", x)

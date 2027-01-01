@@ -43,35 +43,16 @@ type numericIndex struct {
 // integer index from its buffer and never from its prototype, so the number
 // goes straight to the element. Anything else -- a fraction, a negative
 // number, one past what an int holds -- takes the long way.
-func typedElemIndex(o *Object, key float64) (*typedArrayData, int, bool) {
-	if o.class != ClassTypedArray {
-		return nil, 0, false
-	}
+func typedElemIndex(key float64) (int, bool) {
 	i := uint32(key)
-	if float64(i) != key || i > math.MaxInt32 {
-		return nil, 0, false
-	}
-	t, ok := o.dataOf().(*typedArrayData)
-	return t, int(i), ok
+	return int(i), float64(i) == key && i <= math.MaxInt32
 }
 
-// typedStore is typedWrite of key, a number, into obj, any value: false for
-// what is no typed array, or a key that is no index, its checks its own as
-// typedRead's are.
-func typedStore(obj Value, key float64, v Value) bool {
-	if !obj.IsObject() {
-		return false
-	}
-	o := obj.object()
-	if o.class != ClassTypedArray {
-		return false
-	}
+// store is typedWrite of key, a number, into the view t: false for a key
+// that is no index, its checks its own as read's are.
+func (t *typedArrayData) store(key float64, v Value) bool {
 	i := uint32(key)
-	if float64(i) != key {
-		return false
-	}
-	t, ok := o.dataOf().(*typedArrayData)
-	if !ok || uint(i) >= uint(t.fixedLength) || !v.IsNumber() {
+	if float64(i) != key || uint(i) >= uint(t.fixedLength) || !v.IsNumber() {
 		return false
 	}
 	st := t.st
@@ -85,7 +66,7 @@ func typedStore(obj Value, key float64, v Value) bool {
 	}
 	// The offset is an int, shifted as one: below fixedLength, the index
 	// fits, and a uint32 shifted would wrap past 4 GiB.
-	b, n, j := st.bytes[t.byteOffset:t.end], v.num, int(i)
+	b, n, j := st.bytes[t.byteOffset:t.end], v.Number(), int(i)
 	switch t.kind {
 	case elemInt8, elemUint8:
 		b[j] = byte(toInt32Wrap(n))
@@ -105,8 +86,8 @@ func typedStore(obj Value, key float64, v Value) bool {
 	return true
 }
 
-// typedRead is element key of obj, a typed array of a fixed length that is
-// inside its buffer, read straight from the buffer as typedStore stores
+// read is element key of obj, a typed array of a fixed length that is
+// inside its buffer, read straight from the buffer as store stores
 // there, or false where getElem has to -- a view that tracks its buffer's
 // length, one whose buffer has been detached or has shrunk past its end, a
 // key that is no index below its length, a BigInt or Float16 element --
@@ -116,18 +97,7 @@ func typedStore(obj Value, key float64, v Value) bool {
 // Through typedElemIndex and getElem, a read took two calls, two type
 // assertions and the buffer's storage looked up anew each time: Mandreel's
 // heap, and the Game Boy's memory, are read so at every turn.
-func typedRead(obj Value, key float64) (Value, bool) {
-	if !obj.IsObject() {
-		return Undefined, false
-	}
-	o := obj.object()
-	if o.class != ClassTypedArray {
-		return Undefined, false
-	}
-	t, ok := o.dataOf().(*typedArrayData)
-	if !ok {
-		return Undefined, false
-	}
+func (t *typedArrayData) read(key float64) (Value, bool) {
 	i := uint32(key)
 	if float64(i) != key || uint(i) >= uint(t.fixedLength) {
 		return Undefined, false
@@ -170,7 +140,7 @@ func typedRead(obj Value, key float64) (Value, bool) {
 //
 //go:noinline
 func (t *typedArrayData) fixedStorage() *arrayBufferData {
-	st, _ := t.buffer.dataOf().(*arrayBufferData)
+	st, _ := t.rt.objData(t.buffer).(*arrayBufferData)
 	if st == nil || t.tracking {
 		return nil
 	}
@@ -179,8 +149,8 @@ func (t *typedArrayData) fixedStorage() *arrayBufferData {
 }
 
 // typedArrayIndex classifies a key against a typed array.
-func (r *Runtime) typedArrayIndex(o *Object, key Atom) numericIndex {
-	t, ok := o.dataOf().(*typedArrayData)
+func (r *Runtime) typedArrayIndex(o Object, key Atom) numericIndex {
+	t, ok := r.objData(o).(*typedArrayData)
 	if !ok {
 		return numericIndex{}
 	}
@@ -213,9 +183,9 @@ func (r *Runtime) typedArrayIndex(o *Object, key Atom) numericIndex {
 // tracking its buffer's length, or any view over a resizable buffer -- since it
 // could gain elements later, and so refuses to promise it will not. A growable
 // shared buffer only grows, so a view of a fixed length over one keeps it.
-func canPreventExtensions(o *Object) bool {
-	t, ok := o.dataOf().(*typedArrayData)
-	if !ok || o.class != ClassTypedArray {
+func (r *Runtime) canPreventExtensions(o Object) bool {
+	t, ok := r.objData(o).(*typedArrayData)
+	if !ok || r.objClass(o) != ClassTypedArray {
 		return true
 	}
 	b := t.storage()
@@ -223,8 +193,8 @@ func canPreventExtensions(o *Object) bool {
 }
 
 // typedArrayImmutable reports whether a typed array views an immutable buffer.
-func typedArrayImmutable(o *Object) bool {
-	t, ok := o.dataOf().(*typedArrayData)
+func (r *Runtime) typedArrayImmutable(o Object) bool {
+	t, ok := r.objData(o).(*typedArrayData)
 	return ok && t.storage().immutable
 }
 
@@ -260,7 +230,7 @@ func canonicalNumericIndex(name string) (float64, bool) {
 // asks for different ones is refused rather than quietly ignored: there is no
 // way to store the answer, and pretending otherwise would let a script believe
 // it had frozen an element.
-func (r *Runtime) typedArrayDefine(o *Object, ix numericIndex, d *propDesc) (bool, error) {
+func (r *Runtime) typedArrayDefine(o Object, ix numericIndex, d *propDesc) (bool, error) {
 	// Every refusal here is reported rather than thrown: an element is a slot
 	// in a buffer, and a descriptor that does not describe one is simply not
 	// applicable. Object.defineProperty turns the refusal into a TypeError and
@@ -270,7 +240,7 @@ func (r *Runtime) typedArrayDefine(o *Object, ix numericIndex, d *propDesc) (boo
 		// property cannot be added.
 		return false, nil
 	}
-	t := o.dataOf().(*typedArrayData)
+	t := r.objData(o).(*typedArrayData)
 	if t.storage().immutable {
 		// An element of an immutable buffer is a non-writable,
 		// non-configurable property, so a define succeeds only by asking for
@@ -281,7 +251,7 @@ func (r *Runtime) typedArrayDefine(o *Object, ix numericIndex, d *propDesc) (boo
 			d.hasConfigurable && d.configurable,
 			d.hasEnumerable && !d.enumerable,
 			d.hasWritable && d.writable,
-			d.hasValue && !d.value.SameValue(t.getElem(ix.i)):
+			d.hasValue && !r.SameValue(d.value, t.getElem(ix.i)):
 			return false, nil
 		}
 		return true, nil

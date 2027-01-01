@@ -56,14 +56,14 @@ func TestJITNewArrayLength(t *testing.T) {
 				if err != nil {
 					t.Fatalf("marking %v, %s: %v", marking, c, err)
 				}
-				if got, w := gv.String().Go(), wv.String().Go(); got != w {
+				if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 					t.Fatalf("marking %v, round %d, %s: got %s, interpreter %s", marking, round, c, got, w)
 				}
 			}
 		}
 		want.Close()
 		want.ReleaseClosed()
-		cl := r.global.getOwn(r.atoms.intern("sizes")).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sizes")).value().Object()).closure
 		cv, ok := jitViewForTest(r, cl)
 		if !ok {
 			t.Fatalf("marking %v: sizes was not compiled: %+v", marking, cv.e)
@@ -83,7 +83,7 @@ func TestJITNewArrayLength(t *testing.T) {
 		}
 		// Lengths up to the room, made without Go: fill's calls of Go are
 		// the pool's refills.
-		cl = r.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+		cl = r.objFn(r.objGetOwn(r.global, r.atoms.intern("fill")).value().Object()).closure
 		if cv, ok = jitViewForTest(r, cl); !ok {
 			t.Fatalf("marking %v: fill was not compiled: %+v", marking, cv.e)
 		}
@@ -99,7 +99,7 @@ func TestJITNewArrayLength(t *testing.T) {
 		// A length past 16, of a room of 128 (jitArrayRoom), from its
 		// pool too, where it had been the Array constructor's, made by Go
 		// at every construction: its calls of Go are the pool's refills.
-		cl = r.global.getOwn(r.atoms.intern("big")).value().Object().fn().closure
+		cl = r.objFn(r.objGetOwn(r.global, r.atoms.intern("big")).value().Object()).closure
 		if cv, ok = jitViewForTest(r, cl); !ok {
 			t.Fatalf("marking %v: big was not compiled: %+v", marking, cv.e)
 		}
@@ -141,8 +141,8 @@ func TestJITNewArrayPastPoolRoom(t *testing.T) {
 	m := jitCodeNamedForTest(t, r, "run")
 	_, mkLink := jitLinkedForTest(t, r, "mk")
 	hosts, unwound, in := r.jit.hosts, r.jit.unwound, mkLink.in
-	if v, err := r.Run(compileForTest(t, `''+run(200)`)); err != nil || v.String().Go() != "10073600" {
-		t.Fatalf("run(200) = %s, %v; want 10073600", v.String().Go(), err)
+	if v, err := r.Run(compileForTest(t, `''+run(200)`)); err != nil || r.strGo(v.String()) != "10073600" {
+		t.Fatalf("run(200) = %s, %v; want 10073600", r.strGo(v.String()), err)
 	}
 	if n, u := r.jit.hosts-hosts, r.jit.unwound-unwound; n != 0 || u != 0 {
 		t.Errorf("run left native code %d times, Go finished %d levels", n, u)

@@ -69,15 +69,17 @@ func TestJITPooledArrowsWithoutCells(t *testing.T) {
 			continue
 		}
 		// A pool grows past its first size only as native code takes
-		// from it (jitRefillPool).
+		// from it (jitRefillPool). Under stress a collection takes what no
+		// code has taken before the pool ever runs out, and none grows
+		// (drainPool).
 		pools := 0
 		for _, l := range e.literals {
-			if l.tmpl.template() == nil {
+			if r.templateOf(l.tmpl) == nil {
 				continue
 			}
 			pools++
 			if l.pool.Size <= abi.PoolSize {
-				t.Errorf("%s's closures at %d were not taken from their pool: its size is %d", name, l.pc, l.pool.Size)
+				countErrorf(t, "%s's closures at %d were not taken from their pool: its size is %d", name, l.pc, l.pool.Size)
 			}
 		}
 		if pools == 0 {
@@ -121,27 +123,29 @@ func TestJITPooledClosuresPlanned(t *testing.T) {
 	}
 	pools, checked := 0, 0
 	for _, l := range re.life.literals {
-		if l.tmpl.template() == nil {
+		if r.templateOf(l.tmpl) == nil {
 			continue
 		}
 		pools++
 		if l.pool.Size <= abi.PoolSize {
-			t.Errorf("the comparators were not taken from their pool: its size is %d", l.pool.Size)
+			countErrorf(t, "the comparators were not taken from their pool: its size is %d", l.pool.Size)
 		}
 		for i := range int(l.pool.Count) {
-			o := (*Object)(l.pool.Objects[i])
+			o := Object(l.pool.Refs[i])
 			cb := r.regCallbackOf(Obj(o), Undefined)
 			if cb == nil {
-				t.Fatalf("pooled comparator %d is not called kept ready: %+v", i, o.fn())
+				t.Fatalf("pooled comparator %d is not called kept ready: %+v", i, r.objFn(o))
 			}
 			cb.end()
-			if fd := o.fn(); !fd.planned || fd.regCall == nil {
+			if fd := r.objFn(o); !fd.planned || fd.regCall == nil {
 				t.Fatalf("pooled comparator %d unplanned after its use: %+v", i, fd)
 			}
 			checked++
 		}
 	}
-	if pools == 0 || checked == 0 {
-		t.Errorf("sorts makes no comparator from a pool: %d pools, %d comparators in them", pools, checked)
+	if pools == 0 {
+		t.Errorf("sorts makes no comparator pool")
+	} else if checked == 0 {
+		countErrorf(t, "sorts makes no comparator from a pool: %d pools, %d comparators in them", pools, checked)
 	}
 }

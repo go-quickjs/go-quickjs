@@ -80,3 +80,43 @@ func TestSourceMaps(t *testing.T) {
 		t.Errorf("prepareStackTrace: %q", got)
 	}
 }
+
+// TestSourceMapsOfAClosedRuntime reads an error's stack for the first time
+// once its runtime has closed: it is the stack it would have been before,
+// and the loader, which is the host's code, is asked for the map then and
+// not as the runtime closes, whose callers expect no call of theirs.
+func TestSourceMapsOfAClosedRuntime(t *testing.T) {
+	t.Parallel()
+	src := mappedPlain + "\n//# sourceMappingURL=app.js.map\n"
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"mapped", nil, mappedWant},
+		{"no map", errors.New("no map"), stackOf(t, src)},
+	} {
+		asked := 0
+		rt := quickjs.New(quickjs.WithSourceMaps(func(string, string) ([]byte, string, error) {
+			asked++
+			return []byte(mappedMap), "/proj/dist/app.js.map", c.err
+		}))
+		_, err := rt.EvalFile("/proj/dist/app.js", src)
+		var e *quickjs.Error
+		if !errors.As(err, &e) {
+			t.Fatalf("%s: no error thrown: %v", c.name, err)
+		}
+		rt.Close()
+		if asked != 0 {
+			t.Errorf("%s: the loader was asked %d times before the stack was read", c.name, asked)
+		}
+		for range 2 {
+			if got := e.Stack(); got != c.want {
+				t.Errorf("%s: after Close:\n%s\nwant:\n%s", c.name, got, c.want)
+			}
+		}
+		if asked != 1 {
+			t.Errorf("%s: the loader was asked %d times, want once", c.name, asked)
+		}
+	}
+}

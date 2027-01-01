@@ -72,15 +72,16 @@ func testModuleFootprintCountsCode(t *testing.T, native bool, mode func(quickjs.
 	if err != nil {
 		t.Fatal(err)
 	}
+	r := hostaccess.VM(rt)
 	data := func(arr quickjs.Value, i int) vm.HostSized {
 		e, err := arr.Index(i)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return vm.HostData(hostaccess.Unwrap(e)).(vm.HostSized)
+		return vm.HostData(r, hostaccess.Unwrap(e)).(vm.HostSized)
 	}
 	md := data(v, 0).(*moduleData)
-	cloned := vm.HostData(hostaccess.Unwrap(again)).(vm.HostSized)
+	cloned := vm.HostData(r, hostaccess.Unwrap(again)).(vm.HostSized)
 	if cloned != vm.HostSized(md) {
 		t.Fatal("the clone is of another compiled module")
 	}

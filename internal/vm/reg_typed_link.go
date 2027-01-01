@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The link of typed code (docs/register-interpreter.md, "The typed
@@ -82,7 +83,7 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 	if rc.Asm != nil {
 		t.typedExt().asmCl = cl
 		var heap *asmHeap
-		var buf *Object
+		var buf Object
 		for k, up := range rc.Asm {
 			if up.Kind == bytecode.AsmUpNone {
 				continue
@@ -90,11 +91,11 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 			if k >= len(cl.upvalues) {
 				return nil
 			}
-			v := cl.upvalues[k].get()
+			v := r.getUpval(cl.upvalues[k])
 			switch up.Kind {
 			case bytecode.AsmUpView:
-				view, ok := asmView(v, up.View)
-				if !ok || buf != nil && view.buffer != buf {
+				view, ok := r.asmView(v, up.View)
+				if !ok || buf != 0 && view.buffer != buf {
 					return nil
 				}
 				if heap == nil {
@@ -104,7 +105,7 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 			case bytecode.AsmUpMath:
 				fd := (*funcData)(nil)
 				if v.IsObject() {
-					fd = v.Object().fn()
+					fd = r.objFn(v.Object())
 				}
 				if fd == nil || fd.native == nil || fd.bound || fd.mathOp != asmMathOps[up.Name] || fd.mathOp == 0 ||
 					fd.realm != nil && fd.realm != cl.realm {
@@ -115,7 +116,7 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 					return nil
 				}
 			case bytecode.AsmUpTable:
-				if !v.IsObject() || v.Object().class != ClassArray || len(v.Object().elemsOf()) != up.Len {
+				if !v.IsObject() || r.objClass(v.Object()) != ClassArray || len(r.objElems(v.Object())) != up.Len {
 					return nil
 				}
 			}
@@ -148,19 +149,19 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 // asmView is v's view data where v is a view of the kind asm.js's view
 // kind is, over the whole of an ArrayBuffer that is neither shared, nor
 // resizable, nor immutable, nor detached.
-func asmView(v Value, kind uint8) (*typedArrayData, bool) {
-	if !v.IsObject() || int(kind) >= len(asmViewKinds) {
-		return nil, false
+func (r *Runtime) asmView(v Value, kind uint8) (*typedArrayData, bool) {
+	if !v.IsObject() || int(kind) >= len(asmViewKinds) || heap.BigEndian {
+		return nil, false // its code reads elements as the machine's
 	}
 	o := v.Object()
-	if o.class != ClassTypedArray {
+	if r.objClass(o) != ClassTypedArray {
 		return nil, false
 	}
-	t, ok := o.dataOf().(*typedArrayData)
-	if !ok || t.kind != asmViewKinds[kind] || t.byteOffset != 0 || t.tracking || t.buffer == nil {
+	t, ok := r.objData(o).(*typedArrayData)
+	if !ok || t.kind != asmViewKinds[kind] || t.byteOffset != 0 || t.tracking || t.buffer == 0 {
 		return nil, false
 	}
-	b, ok := t.buffer.dataOf().(*arrayBufferData)
+	b, ok := r.objData(t.buffer).(*arrayBufferData)
 	if !ok || b.shared || b.resizable || b.immutable || b.detached || b.block != nil ||
 		t.fixedLength*elemInfos[t.kind].size != len(b.bytes) {
 		return nil, false

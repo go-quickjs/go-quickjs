@@ -236,11 +236,11 @@ func arrowGetterAgrees(t *testing.T, c jitStressConfig) {
 		}
 		gv, gerr := r.Run(compileForTest(t, src))
 		if gerr != nil {
-			t.Fatalf("round %d (%s): error %v, interpreter's answer %s", i, src, gerr, wv.String().Go())
+			t.Fatalf("round %d (%s): error %v, interpreter's answer %s", i, src, gerr, want.strGo(wv.String()))
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
-		t.Logf("round %d: %s", i, gv.String().Go())
+		t.Logf("round %d: %s", i, r.strGo(gv.String()))
 	}
 }

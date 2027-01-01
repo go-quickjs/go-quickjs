@@ -123,14 +123,14 @@ func feedbackEdges() int32 {
 }
 
 // The BigInt marks. plain's handlers add, subtract, multiply and compare
-// two BigInts held in their Values (bigArith, bigCmp) without the
+// two BigInts of 64 bits (bigArith, bigCmp) without the
 // interpreter's Go, whose slow path marks the operator's register pc as
 // one that met BigInts (package vm's regBigOf, regCode's bigSeen), which
 // the JIT's first compile reads (regBigSeen): unmarked, a site met BigInts
 // only at its first exit from native code -- bigint_pidigits' code
 // compiled for numbers, deoptimized and compiled again a site at a time.
 // The feedback variant's handler of such an operator, before plain's,
-// looks at its two operands: where both are BigInts held in their Values
+// looks at its two operands: where both are BigInts, on the heap or not,
 // and the site has no mark of any kind yet, it leaves the instruction to
 // Go (the exit stub), whose handler makes the operation and the mark it
 // sees, by its operands and its result, as for any BigInt; every other

@@ -5,8 +5,8 @@ import (
 )
 
 // globalObject is the object a script's global var name holds.
-func globalObject(r *Runtime, name string) *Object {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object()
+func globalObject(r *Runtime, name string) Object {
+	return r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()
 }
 
 // Deleting the key last added to a shared layout takes the object back to
@@ -24,10 +24,10 @@ func TestShapeDeleteLastRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	whole, abc, mid := globalObject(r, "whole"), globalObject(r, "abc"), globalObject(r, "mid")
-	if abc.shape != whole.shape.parent || abc.shape.unique || int(abc.valn) != 2 {
-		t.Fatalf("delete of the last key: shape %p unique %v, %d values; want the layout before c, %p", abc.shape, abc.shape.unique, int(abc.valn), whole.shape.parent)
+	if r.objShape(abc) != r.objShape(whole).parent || r.objShape(abc).unique || int(r.objValn(abc)) != 2 {
+		t.Fatalf("delete of the last key: shape %p unique %v, %d values; want the layout before c, %p", r.objShape(abc), r.objShape(abc).unique, int(r.objValn(abc)), r.objShape(whole).parent)
 	}
-	if !mid.shape.unique || !r.dictObject(mid) {
+	if !r.objShape(mid).unique || !r.dictObject(mid) {
 		t.Fatal("delete of a key before the last did not make a dictionary")
 	}
 }
@@ -53,15 +53,15 @@ func TestShapeReconfigureShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "true,true,6,7,false,true,xyz"; got != want {
+	if got, want := r.strGo(v.String()), "true,true,6,7,false,true,xyz"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	f1, f2, r1, r2 := globalObject(r, "f1"), globalObject(r, "f2"), globalObject(r, "r1"), globalObject(r, "r2")
-	if f1.shape != f2.shape || f1.shape.unique {
-		t.Fatalf("frozen objects of a layout do not share one: %p %p unique %v", f1.shape, f2.shape, f1.shape.unique)
+	if r.objShape(f1) != r.objShape(f2) || r.objShape(f1).unique {
+		t.Fatalf("frozen objects of a layout do not share one: %p %p unique %v", r.objShape(f1), r.objShape(f2), r.objShape(f1).unique)
 	}
-	if r1.shape != r2.shape || r1.shape.unique {
-		t.Fatalf("objects reconfigured alike do not share a layout: %p %p", r1.shape, r2.shape)
+	if r.objShape(r1) != r.objShape(r2) || r.objShape(r1).unique {
+		t.Fatalf("objects reconfigured alike do not share a layout: %p %p", r.objShape(r1), r.objShape(r2))
 	}
 }
 
@@ -82,14 +82,14 @@ func TestShapeKeyedStoresPastSoftLimit(t *testing.T) {
 		var named = new N()`)); err != nil {
 		t.Fatal(err)
 	}
-	if k := globalObject(r, "keyed"); !k.shape.unique || int(k.valn) != 20 {
-		t.Fatalf("20 keyed adds: unique %v, %d values; want a dictionary", k.shape.unique, int(k.valn))
+	if k := globalObject(r, "keyed"); !r.objShape(k).unique || int(r.objValn(k)) != 20 {
+		t.Fatalf("20 keyed adds: unique %v, %d values; want a dictionary", r.objShape(k).unique, int(r.objValn(k)))
 	}
-	if f := globalObject(r, "few"); f.shape.unique {
+	if f := globalObject(r, "few"); r.objShape(f).unique {
 		t.Fatal("12 keyed adds made a dictionary")
 	}
-	if n := globalObject(r, "named"); n.shape.unique || n.shape.n != 20 {
-		t.Fatalf("20 named adds: unique %v, n %d", n.shape.unique, n.shape.n)
+	if n := globalObject(r, "named"); r.objShape(n).unique || r.objShape(n).n != 20 {
+		t.Fatalf("20 named adds: unique %v, n %d", r.objShape(n).unique, r.objShape(n).n)
 	}
 }
 
@@ -130,11 +130,11 @@ func TestShapeDictionarySites(t *testing.T) {
 		t.Fatal(err)
 	}
 	// sum: 3 rounds of 2*(0..9) = 270; calls: 3*(45-7-1) = 111; after: 100..109 = 1045; ks: 3*15.
-	if got, want := v.String().Go(), "270,111,1045,45,true"; got != want {
+	if got, want := r.strGo(v.String()), "270,111,1045,45,true"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	for _, name := range []string{"read", "meth", "write", "getK"} {
-		cl := globalObject(r, name).fn().closure
+		cl := r.objFn(globalObject(r, name)).closure
 		dict := false
 		for i := range cl.ic {
 			dict = dict || cl.ic[i].shape == dictShape
@@ -186,22 +186,22 @@ func TestShapeDictionaryPrototypeNoTree(t *testing.T) {
 	// the object, where a store through a cache does not. That is what made
 	// the JIT build fail on 18 of the 20 pages where the interpreter failed
 	// on 2.
-	if got, want := v.String().Go(), "1,11,2,3,y,4,5,36,18000"; got != want {
+	if got, want := r.strGo(v.String()), "1,11,2,3,y,4,5,36,18000"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
-	if p := globalObject(r, "proto"); p.shape == nil || p.shape.loose || p.shape.tree != nil {
-		t.Fatalf("the dictionary prototype: shape %p loose %v tree %p; want a layout of its own, in no tree", p.shape, p.shape.loose, p.shape.tree)
+	if p := globalObject(r, "proto"); r.objShape(p) == nil || r.objShape(p).loose || r.objShape(p).tree != nil {
+		t.Fatalf("the dictionary prototype: shape %p loose %v tree %p; want a layout of its own, in no tree", r.objShape(p), r.objShape(p).loose, r.objShape(p).tree)
 	}
 	for _, name := range []string{"one", "many", "made"} {
 		o := globalObject(r, name)
-		if o.shape == nil || !o.shape.loose {
-			t.Errorf("%s, defined under a prototype in no tree: shape %p loose %v; want a loose layout, there being no tree to join", name, o.shape, o.shape != nil && o.shape.loose)
+		if r.objShape(o) == nil || !r.objShape(o).loose {
+			t.Errorf("%s, defined under a prototype in no tree: shape %p loose %v; want a loose layout, there being no tree to join", name, r.objShape(o), r.objShape(o) != nil && r.objShape(o).loose)
 		}
 	}
 	// A store goes through a cache, which gives the object its class's root
 	// in the runtime's tree before the property is added: that path is the
 	// one it was, and keeps the layouts a cache remembers.
-	if o := globalObject(r, "stored"); o.shape == nil || o.shape.loose || o.shape.tree != r.shapes {
-		t.Errorf("stored, assigned under the same prototype: shape %p loose %v tree %p; want the runtime's tree %p", o.shape, o.shape != nil && o.shape.loose, o.shape.tree, r.shapes)
+	if o := globalObject(r, "stored"); r.objShape(o) == nil || r.objShape(o).loose || r.objShape(o).tree != r.shapes {
+		t.Errorf("stored, assigned under the same prototype: shape %p loose %v tree %p; want the runtime's tree %p", r.objShape(o), r.objShape(o) != nil && r.objShape(o).loose, r.objShape(o).tree, r.shapes)
 	}
 }

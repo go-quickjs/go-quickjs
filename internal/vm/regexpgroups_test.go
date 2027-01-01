@@ -18,13 +18,13 @@ func TestGroupsLayoutShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	g1, g2, g3 := globalObject(r, "g1"), globalObject(r, "g2"), globalObject(r, "g3")
-	if g1.shape != g2.shape || g1.shape.unique || !g1.shape.loose {
-		t.Fatalf("groups objects do not share a template: %p %p", g1.shape, g2.shape)
+	if r.objShape(g1) != r.objShape(g2) || r.objShape(g1).unique || !r.objShape(g1).loose {
+		t.Fatalf("groups objects do not share a template: %p %p", r.objShape(g1), r.objShape(g2))
 	}
-	if g3.shape == g1.shape || g1.shape.n != 2 || int(g3.valn) != 3 {
-		t.Fatalf("a groups object given a name changed the template: %d keys", g1.shape.n)
+	if r.objShape(g3) == r.objShape(g1) || r.objShape(g1).n != 2 || int(r.objValn(g3)) != 3 {
+		t.Fatalf("a groups object given a name changed the template: %d keys", r.objShape(g1).n)
 	}
-	if h1, h2 := globalObject(r, "h1"), globalObject(r, "h2"); h1.shape == h2.shape || h2.shape.n != 9 {
-		t.Fatalf("groups objects of nine names share a layout %p", h1.shape)
+	if h1, h2 := globalObject(r, "h1"), globalObject(r, "h2"); r.objShape(h1) == r.objShape(h2) || r.objShape(h2).n != 9 {
+		t.Fatalf("groups objects of nine names share a layout %p", r.objShape(h1))
 	}
 }

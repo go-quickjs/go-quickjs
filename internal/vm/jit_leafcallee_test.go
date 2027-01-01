@@ -54,7 +54,7 @@ func TestJITCallsOfWarmingLeavesNative(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					callee := m.Object().fn().closure
+					callee := r.objFn(m.Object()).closure
 					if callee.reg == nil || callee.reg.leaf == regLeafNone {
 						t.Fatalf("%s's isType is not a leaf", name)
 					}

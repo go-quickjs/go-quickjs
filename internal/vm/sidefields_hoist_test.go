@@ -3,59 +3,35 @@ package vm
 import (
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// TestArrayExtOverlay checks that arrayExtObject, the struct arrayExt sees
-// an array's allocation as, has its side fields right after the Object,
-// where embedArrayExt puts them.
+// TestArrayExtOverlay verifies that heap.ArrayHeader and heap.ExoticHeader
+// place their ObjectHeader prefix at offset 0 and their Elems Ref right after
+// ObjectHeader, so engine-heap array accesses never rely on Go-struct unsafe.Add
+// hoisting.
 func TestArrayExtOverlay(t *testing.T) {
 	t.Parallel()
-	if off, size := unsafe.Offsetof(arrayExtObject{}.side), unsafe.Sizeof(Object{}); off != size {
-		t.Fatalf("arrayExtObject's side fields at %d, not right after the Object (%d)", off, size)
+	if off := unsafe.Offsetof(heap.ArrayHeader{}.Elems); off != heap.ObjectHdrSize {
+		t.Fatalf("ArrayHeader.Elems at %d, want %d", off, heap.ObjectHdrSize)
+	}
+	if off := unsafe.Offsetof(heap.ExoticHeader{}.Elems); off != heap.ObjectHdrSize {
+		t.Fatalf("ExoticHeader.Elems at %d, want %d", off, heap.ObjectHdrSize)
 	}
 }
 
-// arrayExtHoistProbe is the shape Go 1.27 hoisted jitSortCopy's a.extAt()
-// out of: an accessor's address, used as an address, in a branch of a loop
-// on a base that is nil on the other path, live across a call that grows
-// the stack.
-//
-//go:noinline
-func arrayExtHoistProbe(o *Object, n int) int {
-	t := 0
-	for i := 0; i < n; i++ {
-		if o != nil {
-			t += arrayExtHoistLen(o.arrayExt())
-		}
-		t += arrayExtHoistGrow(i)
-	}
-	return t
-}
-
-//go:noinline
-func arrayExtHoistLen(a *arrayExt) int { return int(a.arrayLen) }
-
-// arrayExtHoistGrow grows the goroutine's stack, which copies it and checks
-// every pointer slot of the frames below it.
-//
-//go:noinline
-func arrayExtHoistGrow(i int) int {
-	var buf [16 << 10]byte
-	buf[i&1023] = byte(i)
-	return int(buf[0] & 1)
-}
-
-// TestArrayExtNotHoisted runs arrayExtHoistProbe with a nil array and a
-// real one, each on a new goroutine's small stack, which the probe's call
-// grows. With arrayExt written as unsafe.Add(o, 32), Go 1.27.3 computes the
-// sum before the loop, and the nil array leaves 0x20 in a pointer slot:
-// "invalid pointer found on stack" on the first run.
+// TestArrayExtNotHoisted verifies that reading array lengths on engine-heap
+// arrays (and nil/zero Object handles) never produces invalid Go pointer sums
+// across stack growth.
 func TestArrayExtNotHoisted(t *testing.T) {
 	t.Parallel()
-	arr := newObject(nil, ClassArray)
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	arr := r.newArrayFrom([]Value{Int(1), Int(2)})
 	for k := 0; k < 200; k++ {
-		done := make(chan int)
-		go func() { done <- arrayExtHoistProbe(nil, 2) + arrayExtHoistProbe(arr, 2) }()
-		<-done
+		if r.objArrayLength(arr) != 2 {
+			t.Fatalf("iter %d: array length = %d, want 2", k, r.objArrayLength(arr))
+		}
 	}
 }

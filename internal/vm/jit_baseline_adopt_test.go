@@ -37,6 +37,7 @@ func TestBaselineAdoptMakesNoHandle(t *testing.T) {
 		ccs[i] = &closureCode{}
 	}
 	i := 0
+	// Go's alone: the ask is the JIT's and runs no script.
 	if n := testing.AllocsPerRun(len(codes)-1, func() {
 		if r.blAdopt(ccs[i], codes[i]) {
 			t.Fatal("given code of another function")

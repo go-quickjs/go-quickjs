@@ -21,9 +21,9 @@ type jitAccessorCase struct {
 	// set marks a setter's case, a write's; a getter's otherwise. A site
 	// that reads and writes (o.x += 1) learns both, each of its own.
 	set    bool
-	up     []*Object
+	up     []Object
 	shapes []*shape
-	fn     *Object
+	fn     Object
 }
 
 // jitAccessorCaseOf is the accessor a read of key from o, of shape sh, or
@@ -34,35 +34,41 @@ type jitAccessorCase struct {
 // shape and checks the slot's accessor function identity (OpAccessorIs).
 // One on the prototypes is noted for the layout jitChainLayout gives,
 // which may change o's.
-func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
+func (r *Runtime) jitAccessorCaseOf(o Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
 	return r.jitAccessorCaseUp(o, sh, key, write, true)
 }
 
 // jitOwnAccessorCaseOf is jitAccessorCaseOf's case of an accessor o has
 // itself, or false: it walks no prototype and changes nothing.
-func (r *Runtime) jitOwnAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
+func (r *Runtime) jitOwnAccessorCaseOf(o Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
 	return r.jitAccessorCaseUp(o, sh, key, write, false)
 }
 
 // jitAccessorCaseUp is jitAccessorCaseOf's case, of o's prototypes too
 // where up says so.
-func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bool) (jitAccessorCase, bool) {
-	if key.IsIndex() || sh == nil || sh == noShape || sh.loose || !shapeClass(o.class) || o.synthesizes(key) {
+func (r *Runtime) jitAccessorCaseUp(o Object, sh *shape, key Atom, write, up bool) (jitAccessorCase, bool) {
+	const kind = propAccessor | propPrivate | propDeleted | propUninit
+	if key.IsIndex() || sh == nil || sh == noShape || sh.loose {
 		return jitAccessorCase{}, false
 	}
-	if i := o.findOwn(key); i >= 0 {
-		if int(i) >= int(sh.n) || sh.keys[i].key != key || sh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != propAccessor || int(i) >= int(o.valn) {
+	h := r.head(o)
+	if cls := headClass(h); !shapeClass(cls) || cls != ClassObject && r.objSynthesizes(o, key) {
+		return jitAccessorCase{}, false
+	}
+	os := r.headShape(h)
+	if i := os.find(int(r.refs.PropsLen(h)), key); i >= 0 {
+		if i >= sh.n || sh.keys[i].key != key || sh.keys[i].flags&kind != propAccessor {
 			return jitAccessorCase{}, false
 		}
-		pair := o.vals()[i].accessorPair()
-		if pair == nil {
+		getter, setter, ok := r.accessorOf(r.headVal(h, i))
+		if !ok {
 			return jitAccessorCase{}, false
 		}
-		fn := pair.getter
+		fn := getter
 		if write {
-			fn = pair.setter
+			fn = setter
 		}
-		if fn == nil {
+		if fn == 0 {
 			return jitAccessorCase{}, false
 		}
 		return jitAccessorCase{shape: remember(sh), idx: i, fn: fn, set: write}, true
@@ -74,51 +80,50 @@ func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bo
 	// the accessor: a read of a property nothing has -- React's
 	// children.$$typeof of an array, at every call Go made of it -- had
 	// made the two slices each time.
-	depth := 0
-	for p := o.proto(); ; p = p.proto() {
-		if p == nil || depth == jitAddDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) {
+	first := r.headProto(h, os)
+	depth, at := 0, int32(-1)
+	var fn Object
+	for p := first; at < 0; {
+		if p == 0 || depth == jitAddDepth {
+			return jitAccessorCase{}, false
+		}
+		ph := r.head(p)
+		psh := r.ensureProtoShape(p)
+		if cls := headClass(ph); psh == nil || psh.loose || !shapeClass(cls) || cls != ClassObject && r.objSynthesizes(p, key) {
 			return jitAccessorCase{}, false
 		}
 		depth++
-		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != propAccessor {
-				return jitAccessorCase{}, false
-			}
-			break
+		if at = psh.find(int(r.refs.PropsLen(ph)), key); at < 0 {
+			p = r.headProto(ph, psh)
+			continue
 		}
+		if psh.keys[at].flags&kind != propAccessor {
+			return jitAccessorCase{}, false
+		}
+		getter, setter, ok := r.accessorOf(r.headVal(ph, at))
+		if !ok {
+			return jitAccessorCase{}, false
+		}
+		if fn = getter; write {
+			fn = setter
+		}
+	}
+	if fn == 0 {
+		return jitAccessorCase{}, false
 	}
 	sh, ok := r.jitChainLayout(o, sh)
 	if !ok {
 		return jitAccessorCase{}, false
 	}
-	a := jitAccessorCase{shape: sh, set: write, up: make([]*Object, 0, depth), shapes: make([]*shape, 0, depth)}
-	for p := o.proto(); p != nil; p = p.proto() {
-		a.up, a.shapes = append(a.up, p), append(a.shapes, p.shape)
-		i := p.findOwn(key)
-		if i < 0 {
-			continue
-		}
-		if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != propAccessor || int(i) >= int(p.valn) {
-			return jitAccessorCase{}, false
-		}
-		pair := p.vals()[i].accessorPair()
-		if pair == nil {
-			return jitAccessorCase{}, false
-		}
-		a.idx, a.fn = i, pair.getter
-		if write {
-			a.fn = pair.setter
-		}
-		if a.fn == nil {
-			return jitAccessorCase{}, false
-		}
-		remember(a.shape)
-		for _, s := range a.shapes {
-			remember(s)
-		}
-		return a, true
+	a := jitAccessorCase{shape: sh, idx: at, fn: fn, set: write, up: make([]Object, depth), shapes: make([]*shape, depth)}
+	remember(sh)
+	for i, p := 0, first; i < depth; i++ {
+		ph := r.head(p)
+		psh := r.headShape(ph)
+		a.up[i], a.shapes[i] = p, remember(psh)
+		p = r.headProto(ph, psh)
 	}
-	return jitAccessorCase{}, false
+	return a, true
 }
 
 // jitChainLayout is the layout a case of o and its prototypes -- an
@@ -150,16 +155,16 @@ func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bo
 // an exit, at a call of Go from native code, as the interpreter fills a
 // cache -- never as a compile's feedback is asked or a snapshot derived:
 // the feedback reads the cases it noted.
-func (r *Runtime) jitChainLayout(o *Object, sh *shape) (*shape, bool) {
-	if o.flags&objPolyProto != 0 {
-		if sh != o.shape {
+func (r *Runtime) jitChainLayout(o Object, sh *shape) (*shape, bool) {
+	if r.objFlags(o)&objPolyProto != 0 {
+		if sh != r.objShape(o) {
 			return nil, false
 		}
-		depoly[struct{}](o)
-		return o.shape, true
+		r.depoly(o)
+		return r.objShape(o), true
 	}
 	if sh != nil && sh.loose && sh.unique {
-		if sh != o.shape || r.shapes.building {
+		if sh != r.objShape(o) || r.shapes.building {
 			return nil, false
 		}
 		return keptShape[struct{}](r, o), true
@@ -172,7 +177,7 @@ func (r *Runtime) jitChainLayout(o *Object, sh *shape) (*shape, bool) {
 // prototype, its first key the slot. A layout depoly gives keeps the slot's
 // key, but is an object's own and holds the prototype.
 func polyLayout(sh *shape) bool {
-	return sh != nil && sh != noShape && !sh.unique && sh.proto == nil && sh.n > 0 && sh.keys[0].key == atomProtoSlot
+	return sh != nil && sh != noShape && !sh.unique && sh.proto == 0 && sh.n > 0 && sh.keys[0].key == atomProtoSlot
 }
 
 // jitVerifyChainLayouts, in the verifier's build, panics where site, a
@@ -210,7 +215,7 @@ func jitVerifyChainLayouts(site *ssa.PropertySite) {
 // or another object), or a property shape other than its last holder's:
 // native code checks the holders' shapes alone, the chain's first link
 // fixed by the kind.
-func jitVerifyPrimitiveChain(site *ssa.PropertySite) {
+func (r *Runtime) jitVerifyPrimitiveChain(site *ssa.PropertySite) {
 	if !verifyShapes {
 		return
 	}
@@ -219,16 +224,15 @@ func jitVerifyPrimitiveChain(site *ssa.PropertySite) {
 		n++
 	}
 	all := append(site.Holders[:n:n], site.More...)
-	obj := func(p uintptr) *Object { return *(**Object)(unsafe.Pointer(&p)) }
 	shp := func(p uintptr) *shape { return *(**shape)(unsafe.Pointer(&p)) }
 	for j, h := range all {
 		sh := shp(h.Shape)
 		switch {
-		case sh != obj(h.Object).shape:
+		case sh != r.objShape(Object(h.Object)):
 			panic("jit: a primitive's chain names a holder by a shape it has not")
 		case polyLayout(sh):
 			panic("jit: a primitive's chain takes a holder on a layout that does not say its prototype")
-		case j+1 < len(all) && sh.proto != obj(all[j+1].Object):
+		case j+1 < len(all) && sh.proto != Object(all[j+1].Object):
 			panic("jit: a primitive's chain goes on past a holder to an object its shape does not name")
 		}
 	}
@@ -275,11 +279,11 @@ func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 // prototype, or a getter the receiver has itself, which the site noted as
 // it filled the entry (jitNoteOwnAccessor): the entry names no object to read
 // the getter from. Or false.
-func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
+func (r *Runtime) jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 	if !c.getter || c.shape == nil || c.shape == noShape || c.idx < 0 || write != (c.next == setterNext) || !write && c.next != nil {
 		return jitAccessorCase{}, false
 	}
-	if c.p1 == nil {
+	if c.p1 == 0 {
 		if s := c.seenOf(); s != nil {
 			for _, a := range s.accessors {
 				if a.shape == c.shape && a.idx == c.idx && a.set == write {
@@ -289,23 +293,23 @@ func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 		}
 		return jitAccessorCase{}, false
 	}
-	a := jitAccessorCase{shape: c.shape, idx: c.idx, set: write, up: []*Object{c.p1}, shapes: []*shape{c.s1}}
-	if c.p2 != nil {
+	a := jitAccessorCase{shape: c.shape, idx: c.idx, set: write, up: []Object{c.p1}, shapes: []*shape{c.s1}}
+	if c.p2 != 0 {
 		a.up, a.shapes = append(a.up, c.p2), append(a.shapes, c.s2)
 	}
 	holder := a.up[len(a.up)-1]
-	if int(c.idx) >= int(holder.valn) {
+	if int(c.idx) >= int(r.objValn(holder)) {
 		return jitAccessorCase{}, false
 	}
-	pair := holder.vals()[c.idx].accessorPair()
-	if pair == nil {
+	getter, setter, ok := r.accessorOf(r.objVals(holder)[c.idx])
+	if !ok {
 		return jitAccessorCase{}, false
 	}
-	a.fn = pair.getter
+	a.fn = getter
 	if write {
-		a.fn = pair.setter
+		a.fn = setter
 	}
-	return a, a.fn != nil
+	return a, a.fn != 0
 }
 
 // jitNoteOwnAccessor notes, for a read's site whose cache c has just
@@ -315,19 +319,15 @@ func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 // getter natively from its first compile (jitCacheAccessor), where it had
 // read the property through Go until it learned the getter at that call.
 // For a write's site, a private member's, the setter.
-func jitNoteOwnAccessor(c *propCache, o *Object, idx int32, write bool) {
-	if int(idx) >= int(o.valn) {
+func (r *Runtime) jitNoteOwnAccessor(c *propCache, o Object, idx int32, write bool) {
+	if int(idx) >= int(r.objValn(o)) {
 		return
 	}
-	pair := o.vals()[idx].accessorPair()
-	if pair == nil {
-		return
-	}
-	fn := pair.getter
+	fn, setter, ok := r.accessorOf(r.objVals(o)[idx])
 	if write {
-		fn = pair.setter
+		fn = setter
 	}
-	if fn == nil {
+	if !ok || fn == 0 {
 		return
 	}
 	s := c.seenOf()
@@ -335,16 +335,26 @@ func jitNoteOwnAccessor(c *propCache, o *Object, idx int32, write bool) {
 		s = &propSeen{}
 		c.setSeen(s)
 	}
+	r.cacheListed(c)
+	osh := r.objShape(o)
 	for i := range s.accessors {
-		if a := &s.accessors[i]; a.shape == o.shape && a.idx == idx {
-			a.fn = fn
+		if a := &s.accessors[i]; a.shape == osh && a.idx == idx && a.set == write {
+			if a.fn == fn {
+				return
+			}
+			// A snapshot shares s.accessors with the runtime, so replacing an
+			// accessor function must copy into a new backing array.
+			cloned := make([]jitAccessorCase, len(s.accessors))
+			copy(cloned, s.accessors)
+			cloned[i].fn = fn
+			s.accessors = cloned
 			return
 		}
 	}
 	if len(s.accessors) >= jitPropertyCases {
 		return
 	}
-	s.accessors = append(s.accessors, jitAccessorCase{shape: remember(o.shape), idx: idx, set: write, fn: fn})
+	s.accessors = append(s.accessors, jitAccessorCase{shape: remember(osh), idx: idx, set: write, fn: fn})
 }
 
 // jitAccessorLive reports whether a case still holds as it was found: each
@@ -352,12 +362,12 @@ func jitNoteOwnAccessor(c *propCache, o *Object, idx int32, write bool) {
 // (or, for an own accessor with no prototypes, that the shape's slot is
 // still an accessor; OpAccessorIs checks the function identity at run time;
 // a private member's slot is one only a private member's site meets).
-func jitAccessorLive(a *jitAccessorCase, write bool) bool {
+func (r *Runtime) jitAccessorLive(a *jitAccessorCase, write bool) bool {
 	if len(a.up) == 0 {
 		return a.shape != nil && a.shape != noShape && !a.shape.loose &&
 			a.idx >= 0 && int(a.idx) < int(a.shape.n) &&
 			a.shape.keys[a.idx].flags&(propAccessor|propDeleted|propUninit) == propAccessor &&
-			a.fn != nil
+			a.fn != 0
 	}
 	if a.shape == nil {
 		return false
@@ -365,55 +375,56 @@ func jitAccessorLive(a *jitAccessorCase, write bool) bool {
 	for i, p := range a.up {
 		// One that lost a prototype is no case, as of a deep read
 		// (deepCase).
-		if p == nil || p.shape == nil || p.shape != a.shapes[i] {
+		if p == 0 || r.objShape(p) == nil || r.objShape(p) != a.shapes[i] {
 			return false
 		}
 	}
 	holder := a.up[len(a.up)-1]
-	if int(a.idx) >= int(holder.valn) {
+	if int(a.idx) >= int(r.objValn(holder)) {
 		return false
 	}
-	pair := holder.vals()[a.idx].accessorPair()
-	if pair == nil {
+	getter, setter, ok := r.accessorOf(r.objVals(holder)[a.idx])
+	if !ok {
 		return false
 	}
 	if write {
-		return pair.setter == a.fn
+		return setter == a.fn
 	}
-	return pair.getter == a.fn
+	return getter == a.fn
 }
 
 // accessorOf is Accessor's site, of either form's code: the accessor the
 // property site at pc, its cache c, of key, a read or a write, calls, by
 // its cases, its function, and the closure the code may call it as, of the
 // realm's and called with the receiver as its this; nil where Go calls it.
-func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, *Object, *closure, bool) {
+func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, Object, *closure, bool) {
 	if !c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 {
 		// Fast path: cache already holds a data property, so jitCacheAccessor
 		// is false and dataSeen is true.
-		return ssa.AccessorSite{}, nil, nil, false
+		return ssa.AccessorSite{}, 0, nil, false
 	}
 	var p *jitPolySite
 	if fb.e != nil && (fb.root == nil || fb.e.reg) {
 		p = jitPolyAt(fb.e.poly, pc)
 		if p != nil && p.mega {
-			return ssa.AccessorSite{}, nil, nil, false
+			return ssa.AccessorSite{}, 0, nil, false
 		}
 	}
-	cacheAcc, hasCacheAcc := jitCacheAccessor(c, write)
+	r := fb.r
+	cacheAcc, hasCacheAcc := r.jitCacheAccessor(c, write)
 	if !hasCacheAcc && p != nil && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
 		// Data the code met at its exits: a read or a write of data first,
 		// whose accessors' receivers leave for Go, as before.
-		return ssa.AccessorSite{}, nil, nil, false
+		return ssa.AccessorSite{}, 0, nil, false
 	}
 	var cases []jitAccessorCase
-	add := func(a jitAccessorCase) { cases = jitAccessorCaseTaken(cases, a, write) }
+	add := func(a jitAccessorCase) { cases = r.jitAccessorCaseTaken(cases, a, write) }
 	if hasCacheAcc {
 		add(cacheAcc)
 	}
 	if seen := c.seenOf(); seen != nil {
 		for i := range seen.entries[:seen.n] {
-			if a, ok := jitCacheAccessor(&seen.entries[i], write); ok {
+			if a, ok := r.jitCacheAccessor(&seen.entries[i], write); ok {
 				add(a)
 			}
 		}
@@ -433,7 +444,7 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 // cache c, a read's or a write's, met (notePrivateAccessor), that code is
 // compiled for, and their key: those of the key it met last. An object
 // with another evaluation's member, whose key is another, is Go's.
-func jitPrivateAccessorCases(c *propCache, write bool) (cases []jitAccessorCase, atom Atom) {
+func (r *Runtime) jitPrivateAccessorCases(c *propCache, write bool) (cases []jitAccessorCase, atom Atom) {
 	add := func(a jitAccessorCase) {
 		if int(a.idx) >= int(a.shape.n) {
 			return
@@ -443,10 +454,10 @@ func jitPrivateAccessorCases(c *propCache, write bool) (cases []jitAccessorCase,
 			atom = k
 		}
 		if k == atom {
-			cases = jitAccessorCaseTaken(cases, a, write)
+			cases = r.jitAccessorCaseTaken(cases, a, write)
 		}
 	}
-	if a, ok := jitCacheAccessor(c, write); ok {
+	if a, ok := r.jitCacheAccessor(c, write); ok {
 		add(a)
 	}
 	if seen := c.seenOf(); seen != nil {
@@ -487,16 +498,16 @@ func (f *jitRegFeedback) privateAccessorAt(rpc int, write bool) (ssa.AccessorSit
 	if cl == nil || site == 0 || site >= len(cl.ic) || !cl.ic[site].getter {
 		return ssa.AccessorSite{}, false
 	}
-	cases, atom := jitPrivateAccessorCases(&cl.ic[site], write)
+	cases, atom := f.fb.r.jitPrivateAccessorCases(&cl.ic[site], write)
 	if len(cases) == 0 {
 		return ssa.AccessorSite{}, false
 	}
 	sym := f.fb.r.atoms.symbol(atom)
-	if sym == nil {
+	if sym == 0 {
 		return ssa.AccessorSite{}, false
 	}
 	a, callee, fn, ok := f.fb.accessorSiteOf(cases, atom, write)
-	a.Property.Private = uintptr(unsafe.Pointer(sym))
+	a.Property.Private = uintptr(sym)
 	a, ok = f.accessorCalled(a, callee, fn, ok, write)
 	if !ok || a.Inline == nil && a.Call == nil {
 		return ssa.AccessorSite{}, false
@@ -508,8 +519,8 @@ func (f *jitRegFeedback) privateAccessorAt(rpc int, write bool) (ssa.AccessorSit
 // cases calls it too: a getter's, or a write's setter, of a live case, of
 // the first case's function, of a shape none of cases has, while they hold
 // fewer than jitPropertyCases.
-func jitAccessorCaseTaken(cases []jitAccessorCase, a jitAccessorCase, write bool) []jitAccessorCase {
-	if a.set == write && len(cases) < jitPropertyCases && (len(cases) == 0 || a.fn == cases[0].fn) && jitAccessorLive(&a, write) &&
+func (r *Runtime) jitAccessorCaseTaken(cases []jitAccessorCase, a jitAccessorCase, write bool) []jitAccessorCase {
+	if a.set == write && len(cases) < jitPropertyCases && (len(cases) == 0 || a.fn == cases[0].fn) && r.jitAccessorLive(&a, write) &&
 		!slices.ContainsFunc(cases, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
 		cases = append(cases, a)
 	}
@@ -520,9 +531,9 @@ func jitAccessorCaseTaken(cases []jitAccessorCase, a jitAccessorCase, write bool
 // for cases (accessorOf), with its function and the closure the code may
 // call it as, of the realm's and called with the receiver as its this; nil
 // where Go calls it.
-func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write bool) (ssa.AccessorSite, *Object, *closure, bool) {
+func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write bool) (ssa.AccessorSite, Object, *closure, bool) {
 	if len(cases) == 0 {
-		return ssa.AccessorSite{}, nil, nil, false
+		return ssa.AccessorSite{}, 0, nil, false
 	}
 	k := fb.keep()
 	holders := func(a *jitAccessorCase) ([2]ssa.Holder, []ssa.Holder) {
@@ -530,7 +541,7 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 		var more []ssa.Holder
 		k.shapes = append(k.shapes, remember(a.shape))
 		for i, p := range a.up {
-			h := ssa.Holder{Object: uintptr(unsafe.Pointer(p)), Shape: uintptr(unsafe.Pointer(a.shapes[i]))}
+			h := ssa.Holder{Object: uintptr(p), Shape: uintptr(unsafe.Pointer(a.shapes[i]))}
 			k.shapes, k.holders = append(k.shapes, remember(a.shapes[i])), append(k.holders, p)
 			if i < len(hs) {
 				hs[i] = h
@@ -551,8 +562,8 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 	callee := cases[0].fn
 	k.holders = append(k.holders, callee)
 	jitVerifyChainLayouts(&site)
-	a := ssa.AccessorSite{Property: site, Function: uintptr(unsafe.Pointer(callee)), Setter: write}
-	fd := callee.fn()
+	a := ssa.AccessorSite{Property: site, Function: uintptr(callee), Setter: write}
+	fd := fb.r.objFn(callee)
 	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != fb.r.Realm {
 		return a, callee, nil, true
 	}
@@ -617,7 +628,7 @@ func megamorphicOf(x *jitPropCtx, p *jitPolySite, c *propCache, write bool, site
 			// did for the fresh prototypes' layouts such writes then met.
 			return true
 		}
-		if c.getter && c.p1 == nil && c.cell == nil && c.shape != nil && c.shape != noShape && c.shape != dictShape {
+		if c.getter && c.p1 == 0 && c.cell == nil && c.shape != nil && c.shape != noShape && c.shape != dictShape {
 			// An accessor the receiver has itself -- an ES module's
 			// namespace getter or an object literal's get x() / set x(v):
 			// until the site has learned a single own accessor function

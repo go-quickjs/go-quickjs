@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
 	"weak"
 )
@@ -122,7 +121,7 @@ func TestRestByLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s:\ngot  %s\nwant %s", c.src, got, c.want)
 		}
 	}
@@ -141,7 +140,7 @@ func TestRestAdoptsLayout(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, restShapeSrc)); err != nil {
 		t.Fatal(err)
 	}
-	object := func(src string) *Object {
+	object := func(src string) Object {
 		t.Helper()
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {
@@ -149,9 +148,9 @@ func TestRestAdoptsLayout(t *testing.T) {
 		}
 		return v.Object()
 	}
-	kept := func(o *Object) (n int) {
-		if o.shape.side != nil {
-			for e := o.shape.side.rest; e != nil; e = e.next {
+	kept := func(o Object) (n int) {
+		if r.objShape(o).side != nil {
+			for e := r.objShape(o).side.rest; e != nil; e = e.next {
 				n++
 			}
 		}
@@ -160,29 +159,30 @@ func TestRestAdoptsLayout(t *testing.T) {
 	src := object("var src = {p0: 1, p1: 2, p2: 3}; src")
 	object("function p0(o) { var {p0, ...r} = o; return r }; p0(src)")
 	if n := kept(src); n != 1 {
-		t.Errorf("one rest made: %d kept, want 1", n)
+		countErrorf(t, "one rest made: %d kept, want 1", n)
 	}
-	x, y := object("p0(src)"), object("p0(src)")
-	if x == y || x.shape != y.shape || x.shape.n != 2 || x.shape.proto != r.proto.object {
-		t.Fatalf("rests by one pattern of one layout have layouts %p and %p", x.shape, y.shape)
+	x := keepValue(t, r, Obj(object("p0(src)"))).Object()
+	y := keepValue(t, r, Obj(object("p0(src)"))).Object()
+	if x == y || r.objShape(x) != r.objShape(y) || r.objShape(x).n != 2 || r.objShape(x).proto != r.proto.object {
+		t.Fatalf("rests by one pattern of one layout have layouts %p and %p", r.objShape(x), r.objShape(y))
 	}
-	e := src.shape.side.rest
-	if n := kept(src); n != 1 || e.to != x.shape || e.n != 1 || e.block != 0 || len(e.slots) != 2 || e.slots[0] != 1 || e.slots[1] != 2 {
-		t.Errorf("%d kept, the last %+v", n, e)
+	e := r.objShape(src).side.rest
+	if n := kept(src); n != 1 || e.to != r.objShape(x) || e.n != 1 || e.block != 0 || len(e.slots) != 2 || e.slots[0] != 1 || e.slots[1] != 2 {
+		countErrorf(t, "%d kept, the last %+v", n, e)
 	}
 	object("function p2(o) { var {p2, ...r} = o; return r }; p2(src); p2(src); p2(src)")
-	if e := src.shape.side.rest; kept(src) != 2 || e.block != 2 {
-		t.Errorf("%d kept, the last %+v, want 2 and a block of 2", kept(src), e)
+	if e := r.objShape(src).side.rest; kept(src) != 2 || e.block != 2 {
+		countErrorf(t, "%d kept, the last %+v, want 2 and a block of 2", kept(src), e)
 	}
 	object(`function by(o, k) { var {[k]: v, ...r} = o; return r }
 		for (var i = 0; i < 20; i++) r = by(src, last = 'xp0'.slice(1)); r`)
-	last := object("({last})").vals()[0].String()
-	if e := src.shape.side.rest.next; kept(src) != 2 || e.keys[0] != last {
-		t.Errorf("rests by keys made anew: %d kept, want 2, the first of the last such string", kept(src))
+	last := r.objVals(object("({last})"))[0]
+	if e := r.objShape(src).side.rest.next; kept(src) != 2 || e.keys[0] != last {
+		countErrorf(t, "rests by keys made anew: %d kept, want 2, the first of the last such string", kept(src))
 	}
 	object("for (var i = 0; i < 3; i++) for (var f in fns) fns[f](src); src")
 	if n := kept(src); n != restsKept {
-		t.Errorf("rests by ten patterns: %d kept, want %d", n, restsKept)
+		countErrorf(t, "rests by ten patterns: %d kept, want %d", n, restsKept)
 	}
 	if n := kept(object("var bare = kinds.nullproto(1); for (var i = 0; i < 5; i++) first(bare); bare")); n != 0 {
 		t.Errorf("a source of no prototype keeps %d", n)
@@ -202,6 +202,7 @@ func TestRestKeepsNoRealm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keepValue(t, r, src)
 	fn := compileForTest(t, `(function (o) {
 		var ok = true;
 		for (var i = 0; i < 20; i++) {
@@ -211,12 +212,13 @@ func TestRestKeepsNoRealm(t *testing.T) {
 		return ok })`)
 	var refs []weak.Pointer[Realm]
 	for range 10 {
-		re := r.NewRealm()
+		re, drop := rootedRealm(r)
 		refs = append(refs, weak.Make(re))
 		f, err := r.RunIn(re, fn)
 		if err != nil {
 			t.Fatal(err)
 		}
+		held := r.NewHostRoot(f)
 		v, err := r.call(f, Undefined, []Value{src})
 		if err != nil {
 			t.Fatal(err)
@@ -224,12 +226,13 @@ func TestRestKeepsNoRealm(t *testing.T) {
 		if !v.BoolValue() {
 			t.Fatal("a rest made in a realm is not the realm's own of b and c")
 		}
+		r.ReleaseHostRoot(held)
+		drop()
 	}
-	if src.Object().shape.side.rest != nil {
+	if r.objShape(src.Object()).side.rest != nil {
 		t.Error("the source's layout keeps another realm's rest")
 	}
 	if n := realmsAlive(r, refs); n != 0 {
 		t.Errorf("%d of %d realms alive", n, len(refs))
 	}
-	runtime.KeepAlive(src)
 }

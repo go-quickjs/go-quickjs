@@ -28,6 +28,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
@@ -38,6 +39,41 @@ import (
 // Every compile checks its register allocation (mir.CheckAllocations) and
 // its budget registers' ways (mir.CheckBudgets).
 func init() { mir.CheckAllocations, mir.CheckBudgets = true, true }
+
+// verifyEnc returns an 8-byte engine-heap abi.Encoding suitable for offline
+// MIR verification tests.
+func verifyEnc() abi.Encoding {
+	return abi.Encoding{
+		ValueSize:     8,
+		NumOffset:     0,
+		TagBase:       heap.TagBase,
+		TagObject:     heap.TagObject,
+		TagString:     heap.TagString,
+		TagSymbol:     heap.TagSymbol,
+		TagHeapBigInt: heap.TagHeapBigInt,
+		TagAccessor:   heap.TagAccessor,
+		TagCell:       heap.TagCell,
+		ShortBigBase:  heap.ShortBigIntBase,
+		Undefined:     uint64(heap.Undefined),
+		Null:          uint64(heap.Null),
+		True:          uint64(heap.True),
+		False:         uint64(heap.False),
+		Uninitialized: uint64(heap.Uninitialized),
+		Hole:          uint64(heap.Hole),
+		CanonicalNaN:  0x7FF8000000000000,
+		Accessor:      heap.TagAccessor,
+		Mega:          true,
+		UndefinedCell: 0x60000,
+		// Never run: addresses for the stores to jump to while the
+		// collector marks, and one to jump to for a call of Go.
+		StoreRef:      0x70000,
+		WriteBarrier:  0x71000,
+		CallGo:        0x72000,
+		FlagLogged:    heap.FlagLogged,
+		FlagCarded:    heap.FlagCarded,
+		FlagHasExtern: heap.FlagHasExtern,
+	}
+}
 
 var (
 	x86Reserved  = regexp.MustCompile(`\b(RSP|ESP|SP|SPL|RBP|EBP|BP|BPL|R14|R14L|R14W|R14B|R14D)\b`)
@@ -615,13 +651,8 @@ func (h hases) HasCache() uintptr {
 // The backend's code (internal/jit/mir) keeps the rules, for every function
 // its random and JavaScript corpora compile.
 func TestMirEmitted(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Mega: true, UndefinedCell: 0x60000,
-		// Never run: an address for the stores to jump to while the
-		// collector marks, and one to jump to for a call of Go.
-		StoreRef: 0x70000, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.WriteBarrier = 0
 	cells := map[ssa.Op]int{}
 	primProps := map[ssa.Primitive]int{}
 	// hasCalls counts the in operators Go answers from native code, with
@@ -694,10 +725,10 @@ func TestMirEmitted(t *testing.T) {
 	}
 	// Spreads, of an encoding that has what native code makes them by.
 	spreadEnc := enc
-	spreadEnc.WriteBarrier, spreadEnc.Object, spreadEnc.ShapeNext, spreadEnc.ShapeNextKey, spreadEnc.ShapeNextFlags = 0x71000, 0xFFFC000000000000, 40, 48, 52
+	spreadEnc.WriteBarrier, spreadEnc.TagObject, spreadEnc.ShapeNext, spreadEnc.ShapeNextKey, spreadEnc.ShapeNextFlags = 0x71000, 0xFFFC000000000000, 40, 48, 52
 	spreadEnc.ShapeIndex, spreadEnc.LinearScan, spreadEnc.PropDefault, spreadEnc.ObjectShape, spreadEnc.ObjectProps = 56, 8, 7, 8, 16
-	spreadEnc.ObjectPropsLen, spreadEnc.ObjectPropsCap = 24, 28
-	spreadEnc.ObjectElems, spreadEnc.ObjectClass, spreadEnc.ObjectFlags, spreadEnc.ShapeProto, spreadEnc.ClassArray = 64, 1, 2, 40, 1
+	spreadEnc.ObjectPropsLen = 24
+	spreadEnc.ObjectClass, spreadEnc.ObjectFlags, spreadEnc.ShapeProto, spreadEnc.ClassArray = 1, 2, 40, 1
 	spreadEnc.FlagSparse, spreadEnc.FlagExtensible = 4, 1
 	natives := map[string]int{}
 	for _, src := range spreadCorpus {
@@ -767,13 +798,13 @@ func TestMirEmitted(t *testing.T) {
 	// the steps that resume them.
 	genEnc := enc
 	genEnc.IterState, genEnc.ClassCursor, genEnc.IterDone, genEnc.IterArr, genEnc.IterIdx, genEnc.IterIter, genEnc.IterNext = 56, 30, 8, 16, 24, 32, 48
-	genEnc.ObjectExt, genEnc.ObjectData, genEnc.ObjectElems, genEnc.ObjectProps = 40, 8, 64, 16
-	genEnc.ObjectPropsLen, genEnc.ObjectPropsCap = 24, 28
+	genEnc.ObjectData, genEnc.ObjectProps = 8, 16
+	genEnc.ObjectPropsLen = 24
 	genEnc.GenObject, genEnc.ClassGenerator, genEnc.GenClosure, genEnc.GenThis, genEnc.GenVals = 56, 21, 0, 8, 24
 	genEnc.GenPC, genEnc.GenSaved, genEnc.GenRare = 52, 56, 64
 	genEnc.GenState, genEnc.GenStarted, genEnc.GenDelegating = 88, 89, 90
 	genEnc.GenSuspendedYield, genEnc.GenExecuting, genEnc.GenCompleted = 1, 2, 3
-	genEnc.ClosureFn, genEnc.CodeEnv, genEnc.ClosureRealm, genEnc.ClosureUpvalues = 0, 8, 16, 24
+	genEnc.ClosureFn, genEnc.CodeEnv, genEnc.ClosureRealm, genEnc.FuncCaptures = 0, 8, 16, 24
 	genEnc.LinkIn, genEnc.LinkGen, genEnc.WriteBarrier, genEnc.CallGo = 16, 72, 0x71000, 0x72000
 	genEntries, genYields, genSteps := 0, 0, 0
 	for _, src := range genCorpus {

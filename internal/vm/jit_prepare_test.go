@@ -44,11 +44,11 @@ func noTablesRuntimeForTest(t *testing.T, checks uint16) *Runtime {
 func noTablesStepForTest(t *testing.T, r *Runtime) *closure {
 	t.Helper()
 	cl := jitGlobalClosureForTest(r, "caller")
-	i := slices.IndexFunc(cl.consts, func(v Value) bool { return v.template() != nil })
+	i := slices.IndexFunc(cl.consts, func(v Value) bool { return r.templateOf(v) != nil })
 	if i < 0 {
 		t.Fatal("caller has not made step's template")
 	}
-	return cl.consts[i].template()
+	return r.templateOf(cl.consts[i])
 }
 
 // noTablesAnswersForTest checks caller's answers, each asked again and again,
@@ -69,7 +69,7 @@ func noTablesAnswersForTest(t *testing.T, r *Runtime) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s.Go()
+		return r.strGo(s)
 	}
 	answer(plain, noTablesForTest)
 	for _, src := range []string{`caller(5, -1)`, `caller(40, 17)`, `caller(40, -1)`, `caller(40, 0)`,

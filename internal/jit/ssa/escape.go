@@ -2114,7 +2114,7 @@ func (e *escaper) materialize(v *Value, objs []*virtual, cur []*vstate) {
 		if e.points == nil {
 			e.points = map[[2]int]*matPoint{}
 		}
-		if f.KeepCopies+e.makings >= maxKeepCopies {
+		if f.KeepCopies+e.makings >= f.keepLimit() {
 			// Past the keeps it may add: each making takes one, numbered
 			// when it is made (makeAt).
 			e.escape(o)
@@ -3604,7 +3604,8 @@ func (e *escaper) take(o *virtual, b *Block) []*Value {
 		// map it depends on changes: compiled again, the code checks the
 		// new one.
 		is := e.guard(b, call, OpProtoIs, None, ptr)
-		is.Index, is.Key, is.Const = o.site.ProtoIndex, o.site.ProtoKey, ir.Value{Bits: uint64(o.proto)}
+		is.Index, is.Key = o.site.ProtoIndex, o.site.ProtoKey
+		is.Const = ir.Value{Bits: uint64(o.proto) | uint64(o.site.ProtoShape)<<32}
 		is.Aux = int(ir.GuardExit)
 		vs = append(vs, ptr, is)
 	} else if o.isArray && !o.site.Literal && o.site.Alloc {

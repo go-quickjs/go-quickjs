@@ -8,25 +8,22 @@ import (
 	"testing"
 	"time"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
-// jitSweptObject is what the package's tests leave in each slot and context
+// jitSweptValue is what the package's tests leave in each slot and context
 // a poll's sweep cleared (jitTestConfig's pollSwept): an object by its tag,
-// whose class is none and which has no layout, so that Go that reads it as a
-// value faults and native code that does is sent to Go with it. Written over
-// it is no more than any stale value is. It is every runtime's, which a walk
-// of their heaps may meet (processMark).
-var jitSweptObject = Object{class: ^Class(0), mark: processMark}
-
-// jitSweptValue is the value of it, and jitSweptSlot that as native code
-// has it: made once, since a value whose address is taken at each sweep is
-// an allocation under checkptr, which the tests that count them found.
+// whose ref is null (0), so that Go that reads it as a value faults and
+// native code that does is sent to Go with it. Written over it is no more
+// than any stale value is.
+//
+// jitSweptSlot is that as native code has it: made once, since a value whose
+// address is taken at each sweep is an allocation under checkptr, which the
+// tests that count them found.
 var (
-	jitSweptValue = Value{num: mkTag(KindObject, objPlain), ref: unsafe.Pointer(&jitSweptObject)}
-	jitSweptSlot  = *(*abi.Slot)(unsafe.Pointer(&jitSweptValue))
+	jitSweptValue = Value(objectBits)
+	jitSweptSlot  = abi.Slot{Num: uint64(jitSweptValue)}
 )
 
 // jitPollSwept is the package's tests' runtimes' check of each sweep at a
@@ -74,10 +71,22 @@ func jitPollTop(r *Runtime, v *abi.Context) error {
 		var l jitRegLevel
 		if _, _, ok := r.jitRegRunTop(v, idx, &l); ok {
 			e = l.e
-		} else if id := v.CodeID(); id != 0 && id < uint64(len(s.regSelves)) && s.regSelves[id] != nil && s.regSelves[id].code.GenEntry() != 0 {
-			// A generator's level, resumed natively, whose frame is its
-			// generator's own: the stack's top is its resumer's.
-			return nil
+		} else if id := v.CodeID(); id != 0 && id < uint64(len(s.regSelves)) && s.regSelves[id] != nil {
+			named := s.regSelves[id]
+			if named.code.GenEntry() != 0 {
+				// A generator's level, resumed natively, whose frame is its
+				// generator's own: the stack's top is its resumer's.
+				return nil
+			}
+			// jitRegRunTop refuses a level whose function's register code has
+			// been made anew since its code was compiled, and only a test
+			// makes it so (TestJITRunTopRefusesOtherRegCode): the frame is
+			// laid out by the code the context names all the same.
+			if p := jitHeaderIn(v, named.code.Frame(), abi.LevelClosure); p != nil {
+				if cl := *(**closure)(unsafe.Pointer(p)); cl != nil && cl.reg != nil && cl.reg.rc != named.rc && jitKeyIsFn(named.key, cl) {
+					e = named
+				}
+			}
 		}
 	default:
 		e = s.regRuns[idx].e
@@ -146,26 +155,27 @@ func TestJITPollSweepLetsGo(t *testing.T) {
 				// As production sweeps: once the collector has run, with
 				// nothing written where it did.
 				r.jitTest.pollSwept = nil
-				var w weak.Pointer[Object]
+				var w *heapWeakObj
 				set := func(name string, f func(r *Runtime) Value) {
-					r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
+					r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
 						func(r *Runtime, _ Value, _ []Value) (Value, error) { return f(r), nil })), propDefault)
 				}
 				set("kept", func(r *Runtime) Value {
 					o := r.NewObject()
-					o.setOwnRaw(r.atoms.intern("v"), Int32(1), propDefault)
-					w = weak.Make(o)
+					r.objSetOwnRaw(o, r.atoms.intern("v"), Int32(1), propDefault)
+					w = watchObject(r, o)
 					return Obj(o)
 				})
 				set("collect", func(r *Runtime) Value {
 					e := gcEpoch.Load()
+					collectApart(r)
 					runtime.GC()
 					for end := time.Now().Add(10 * time.Second); gcEpoch.Load() == e && time.Now().Before(end); {
 						time.Sleep(time.Millisecond)
 					}
 					return Undefined
 				})
-				set("done", func(r *Runtime) Value { return Bool(w.Value() == nil) })
+				set("done", func(r *Runtime) Value { return Bool(!w.alive()) })
 				if _, err := r.Run(compileForTest(t, pollSweepSrc)); err != nil {
 					t.Fatal(err)
 				}
@@ -239,9 +249,9 @@ func TestJITPollSweepMakesNoLevel(t *testing.T) {
 	call()
 	after := r.RegNativeStats()
 	if over == 0 {
-		t.Error("no poll swept over levels whose frames were put off")
+		countErrorf(t, "no poll swept over levels whose frames were put off")
 	}
 	if made := after.LevelsMade - before.LevelsMade; made != 0 {
-		t.Errorf("%d levels made with %d sweeps over levels put off, want 0", made, over)
+		countErrorf(t, "%d levels made with %d sweeps over levels put off, want 0", made, over)
 	}
 }

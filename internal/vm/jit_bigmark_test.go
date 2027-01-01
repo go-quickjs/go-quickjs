@@ -79,7 +79,7 @@ func TestJITRegNativeBigIntMarks(t *testing.T) {
 			}
 			for k, r := range []*Runtime{r, plainRT} {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("big"))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				if cl.reg == nil {
 					t.Fatal("big has no register code")
 				}
@@ -125,7 +125,7 @@ func TestJITRegNativeBigIntMarks(t *testing.T) {
 			// Compiled now, from the marks.
 			r.SetJITWarmUp(1, 1)
 			big, _ := r.GetProp(Obj(r.Global()), r.Intern("big"))
-			for i := 0; i < 4 || big.Object().fn().closure.closureCode.jitReg == nil && i < 1000; i++ {
+			for i := 0; i < 4 || r.objFn(big.Object()).closure.closureCode.jitReg == nil && i < 1000; i++ {
 				run()
 			}
 			guards, entries := r.RegNativeStats().Guards, r.RegNativeStats().Entries

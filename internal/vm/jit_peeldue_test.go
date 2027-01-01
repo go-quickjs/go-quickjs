@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -47,7 +46,7 @@ func TestJITPeelKeptPastALeaveForACompile(t *testing.T) {
 				v := jitNativeCodeForTest(t, r, "rep")
 				leaves := 0
 				for _, st := range v.code.GoCallStates() {
-					if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(unsafe.Pointer(r.strReplaceFn)) {
+					if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(r.strReplaceFn) {
 						leaves++
 					}
 				}

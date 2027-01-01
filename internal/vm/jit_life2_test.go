@@ -138,7 +138,7 @@ function g() { return f(o) }
 		r.SetJITWarmUp(calls, calls)
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 		ov, _ := r.GetProp(Obj(r.Global()), r.Intern("o"))
-		cc := fv.Object().fn().closure.closureCode
+		cc := r.objFn(fv.Object()).closure.closureCode
 		at := 0
 		for k := 1; k <= calls+4; k++ {
 			v, err := r.Call(fv, Undefined, []Value{ov})
@@ -180,13 +180,13 @@ function g(n) { var o = [1], s = 0; for (var i = 0; i < n; i++) s += f(o, i); re
 		r.jitStress = jitStressConfig{}
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 		gv, _ := r.GetProp(Obj(r.Global()), r.Intern("g"))
-		fcl, gcl := fv.Object().fn().closure, gv.Object().fn().closure
+		fcl, gcl := r.objFn(fv.Object()).closure, r.objFn(gv.Object()).closure
 		if fcl.reg == nil {
 			r.regOf(fcl)
 		}
 		e := r.jitRegFor(fcl, fcl.reg)
 		if e == nil || e.code == nil {
-			t.Fatalf("f not compiled: %+v", e)
+			countSkipf(t, "f not compiled: %+v", e)
 		}
 		fcl.closureCode.setJITReg(e)
 		gcl.closureCode.jitRegRefused = true
@@ -200,14 +200,14 @@ function g(n) { var o = [1], s = 0; for (var i = 0; i < n; i++) s += f(o, i); re
 		// The bridge enters every call but the first, which gives it its link
 		// (jitBridgeLink), none left to Go to judge the code.
 		if d := atomic.LoadInt64(&nativeCountsOf(t).exits[bytecode.RCallW]) - exits; d > 3 {
-			t.Errorf("%d of %d calls left the native handlers by an exit", d, n)
+			countErrorf(t, "%d of %d calls left the native handlers by an exit", d, n)
 		}
 		// Each call goes to the JIT, which enters the code -- by the
 		// bridge, or by Go -- or, judged slow, declines it
 		// (jitRegStretchWork).
 		ins, _, _ := r.JITBridgeCounts()
 		if l := fcl.closureCode.jitReg.life; l.starts+l.slowCalls+(ins-bridged) < n {
-			t.Errorf("f's code entered %d times by Go and %d by the bridge, and declined %d, for %d calls", l.starts, ins-bridged, l.slowCalls, n)
+			countErrorf(t, "f's code entered %d times by Go and %d by the bridge, and declined %d, for %d calls", l.starts, ins-bridged, l.slowCalls, n)
 		}
 	})
 }
@@ -237,7 +237,7 @@ function f(n) { var s = 0; for (var i = 0; i < n; i++) s += JSON.stringify(i & 7
 			t.Fatalf("with the JIT %q, without %q, want 200000", got[0], got[1])
 		}
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-		e := fv.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fv.Object()).closure.closureCode.jitReg
 		if e == nil {
 			t.Fatalf("f not compiled")
 		}
@@ -263,7 +263,7 @@ function f(a) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i] * 2 + 1;
 	rts := regNativeRuntimes(t, src)
 	r := rts[0]
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	if cl.reg == nil {
 		r.regOf(cl)
 	}

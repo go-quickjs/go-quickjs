@@ -70,7 +70,7 @@ func (a *api) hostFrames(frames []engine.Frame) []vm.HostFrame {
 		if int(f.Func) < len(inst.Module.Functions) {
 			h.FuncStart = inst.Module.Functions[f.Func].Code.Offset
 		}
-		if o := a.wrappers.get(unsafe.Pointer(inst)); o != nil {
+		if o := a.wrappers.get(unsafe.Pointer(inst)); o != 0 {
 			h.This = vm.Obj(o)
 		}
 		out = append(out, h)
@@ -90,8 +90,8 @@ func (a *api) exportedFunction(v vm.Value) *engine.Function {
 // functionObject returns the exported function of f, made the first time it
 // is asked for: a function named by f's index, of length its parameter
 // count, which is not a constructor.
-func (a *api) functionObject(f *engine.Function) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(f)); o != nil {
+func (a *api) functionObject(f *engine.Function) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(f)); o != 0 {
 		return o
 	}
 	s := &funcSlot{fn: f, a: a}
@@ -112,6 +112,7 @@ func (a *api) callExport(s *funcSlot, args []vm.Value) (vm.Value, error) {
 	if !jsCompatible(sig) {
 		return vm.Undefined, a.rt.ThrowTypeError("%s", msgJSType)
 	}
+	defer a.unhold(len(a.held))
 	vals := make([]engine.Val, len(sig.Params))
 	for i, t := range sig.Params {
 		v, err := a.toWasm(arg(args, i), t)
@@ -119,6 +120,7 @@ func (a *api) callExport(s *funcSlot, args []vm.Value) (vm.Value, error) {
 			return vm.Undefined, err
 		}
 		vals[i] = v
+		a.hold(v.R)
 	}
 	act := &activation{}
 	s.calls = append(s.calls, act)
@@ -140,6 +142,10 @@ func (a *api) results(res []engine.Val, types []module.ValueType) (vm.Value, err
 		return vm.Undefined, nil
 	case 1:
 		return a.toJS(res[0], types[0])
+	}
+	defer a.unhold(len(a.held))
+	for _, v := range res {
+		a.hold(v.R)
 	}
 	out := make([]vm.Value, len(types))
 	for i, t := range types {
@@ -234,7 +240,7 @@ func (a *api) runError(err error) error {
 // the RangeError of the stack's exhaustion, prefixed as t names if a trap
 // of the API's own.
 func (a *api) trapError(prefix string, e *engine.Trap) error {
-	var o *vm.Object
+	var o vm.Object
 	if e.Code == engine.TrapStackOverflow {
 		o = a.rt.NewError("RangeError", "Maximum call stack size exceeded").Object()
 	} else {
@@ -291,16 +297,17 @@ func (a *api) wasmError(err error) error {
 // exported function of it is named by.
 func (a *api) hostFunction(callable vm.Value, c module.CanonicalIndex, index uint32) *engine.Function {
 	sig := module.Canonical(c).Func
+	held := a.trace(callable)
 	fn := engine.NewHostFunction(c, "", func(ctx context.Context, caller *engine.Instance, args, results []engine.Val) error {
 		if sc := stackOf(ctx); sc != nil {
 			// Wasm running on a suspendable stack calls out through the
 			// runtime's goroutine, which alone runs script.
-			return sc.callOut(stackMsg{run: func() error { return a.callImport(callable, sig, args, results) }})
+			return sc.callOut(stackMsg{run: func() error { return a.callImport(a.hostValue(held), sig, args, results) }})
 		}
 		defer a.unwoundEdge()
-		return a.callImport(callable, sig, args, results)
+		return a.callImport(a.hostValue(held), sig, args, results)
 	})
-	fn.Index = index
+	fn.Held, fn.Index = held, index
 	return fn
 }
 
@@ -367,11 +374,11 @@ func (a *api) returned(ret vm.Value, types []module.ValueType, results []engine.
 		results[0] = v
 		return nil
 	}
-	var vals []vm.Value
-	if err := a.rt.Iterate(ret, func(v vm.Value) error {
-		vals = append(vals, v)
-		return nil
-	}); err != nil {
+	held := a.rt.OpenHeld()
+	defer a.rt.CloseHeld(held)
+	defer a.unhold(len(a.held))
+	vals, err := a.rt.IterateValues(ret)
+	if err != nil {
 		return err
 	}
 	if len(vals) != len(types) {
@@ -383,6 +390,7 @@ func (a *api) returned(ret vm.Value, types []module.ValueType, results []engine.
 			return err
 		}
 		results[i] = v
+		a.hold(v.R)
 	}
 	return nil
 }

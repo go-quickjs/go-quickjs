@@ -28,7 +28,7 @@ func TestJITDataViewSetterInPureBody(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, src, got, want)
 			}
 		}

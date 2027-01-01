@@ -147,10 +147,10 @@ func (b *arrayBufferData) sharedMemory() *SharedMemory {
 // SharedMemoryOf returns the memory behind a SharedArrayBuffer, pinned so that
 // another runtime can be given a view of it, and whether v is one.
 func (r *Runtime) SharedMemoryOf(v Value) (*SharedMemory, bool, error) {
-	if !v.IsObject() || v.Object().class != ClassArrayBuffer {
+	if !v.IsObject() || r.objClass(v.Object()) != ClassArrayBuffer {
 		return nil, false, nil
 	}
-	b, ok := v.Object().dataOf().(*arrayBufferData)
+	b, ok := r.objData(v.Object()).(*arrayBufferData)
 	if !ok || b.block == nil {
 		return nil, false, nil
 	}
@@ -159,19 +159,19 @@ func (r *Runtime) SharedMemoryOf(v Value) (*SharedMemory, bool, error) {
 	}
 	// Pinning may have moved the memory, which only this runtime saw.
 	b.sharedMemory()
-	r.bufferChanged()
+	r.bufferChanged(v.Object(), b)
 	return b.block, true, nil
 }
 
 // NewSharedArrayBuffer makes a SharedArrayBuffer of this runtime over memory
 // another runtime shared.
 func (r *Runtime) NewSharedArrayBuffer(m *SharedMemory) Value {
-	o := newObject(r.proto.sharedArrayBuffer, ClassArrayBuffer)
+	o := r.newObj(r.proto.sharedArrayBuffer, ClassArrayBuffer)
 	b := &arrayBufferData{bytes: m.bytes(), shared: true, block: m, external: m.host != nil}
 	if m.max >= 0 {
 		b.resizable, b.maxByteLength = true, m.max
 	}
-	o.setData(b)
+	r.objSetData(o, b)
 	return Obj(o)
 }
 
@@ -325,6 +325,38 @@ type asyncWaits struct {
 	closed  bool
 }
 
+// allocWaitAsyncPromise stores p in the runtime's waitAsync promise table and
+// returns its non-zero slot ID. Must be called on the runtime's goroutine.
+func (r *Runtime) allocWaitAsyncPromise(p Object) uint32 {
+	if len(r.waitAsyncPromises) == 0 {
+		r.waitAsyncPromises = append(r.waitAsyncPromises, 0) // reserve slot 0
+	}
+	if n := len(r.waitAsyncFree); n > 0 {
+		id := r.waitAsyncFree[n-1]
+		r.waitAsyncFree = r.waitAsyncFree[:n-1]
+		r.waitAsyncPromises[id] = p
+		return id
+	}
+	id := uint32(len(r.waitAsyncPromises))
+	r.waitAsyncPromises = append(r.waitAsyncPromises, p)
+	return id
+}
+
+// takeWaitAsyncPromise removes and returns the promise stored at slot ID. Must
+// be called on the runtime's goroutine.
+func (r *Runtime) takeWaitAsyncPromise(id uint32) Object {
+	if id == 0 || int(id) >= len(r.waitAsyncPromises) {
+		return 0
+	}
+	p := r.waitAsyncPromises[id]
+	if p == 0 {
+		return 0
+	}
+	r.waitAsyncPromises[id] = 0
+	r.waitAsyncFree = append(r.waitAsyncFree, id)
+	return p
+}
+
 // add records a waiter, or cancels it at once for a runtime that has
 // closed. It is safe to call from any goroutine.
 func (a *asyncWaits) add(w *waiter) {
@@ -359,6 +391,14 @@ func (a *asyncWaits) close() {
 	a.mu.Unlock()
 	for w := range waiters {
 		atomicwait.Cancel(w)
+	}
+}
+
+// resolveAsyncWait settles the pending waitAsync promise stored at slotID on
+// the runtime's goroutine.
+func (r *Runtime) resolveAsyncWait(slotID uint32, outcome string) {
+	if p := r.takeWaitAsyncPromise(slotID); p != 0 {
+		r.resolvePromise(p, Str(r.newString(outcome)))
 	}
 }
 

@@ -22,13 +22,12 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/vm/internal/baselinegen"
 )
 
-// blRoutinesSrc stores pointers by every routine of the process's that
-// stores one (baseline.BuildRoutines): the barrier's store of a global's
-// and an upvalue's value, a frame slot's pointer word, the clearing of
-// one where a number replaces an object, the write-back's clearing at a
-// miss, a property's addition and a polymorphic entry's write, the
+// blRoutinesSrc stores references by every routine of the process's that
+// stores one (baseline.BuildRoutines), and beside them: a global's and an
+// upvalue's value, a frame slot's, a number over an object, the write-back
+// at a miss, a property's addition and a polymorphic entry's write, the
 // realm's additions and a megamorphic write, appends and a hole's fill,
-// and a typed array's stores, which store no pointer.
+// and a typed array's stores, which store no reference.
 const blRoutinesSrc = `"use strict";
 var g = null;
 function run(n) {
@@ -325,7 +324,7 @@ func TestBaselineCompileOffHeap(t *testing.T) {
 	}
 	t.Logf("%d inputs: %v, %d typed", len(all), counts, typed)
 	if counts["first"] == 0 || counts["budget"] == 0 || counts["background"] == 0 {
-		t.Fatalf("no input in a mode: %v", counts)
+		countFatalf(t, "no input in a mode: %v", counts)
 	}
 	c := new(baseline.Compiler)
 	defer c.Release()
@@ -352,6 +351,7 @@ func TestBaselineCompileOffHeap(t *testing.T) {
 				in.t.StressAddr = uintptr(unsafe.Pointer(&blStressCountForTest))
 			}
 			out.b = out.b[:0]
+			// Go's alone: a compile makes nothing of the engine's.
 			runtime.ReadMemStats(&ms)
 			before, n := ms.TotalAlloc, ms.Mallocs
 			code, _, st, err := c.CompileInto(blLayout, &in.t, &out.b, &out.z)
@@ -373,11 +373,11 @@ func TestBaselineCompileOffHeap(t *testing.T) {
 	}
 	t.Logf("%d compiles, %d zone growths, %d with an allocation of the process's meanwhile", compiles, grows, seen)
 	if compiles == 0 {
-		t.Fatal("nothing compiled")
+		countFatalf(t, "nothing compiled")
 	}
 	for stack, n := range compileAllocs() {
 		if n -= before[stack]; n > 0 {
-			t.Errorf("the compiles allocated %d bytes of the Go heap at%s", n, stack)
+			countErrorf(t, "the compiles allocated %d bytes of the Go heap at%s", n, stack)
 		}
 	}
 	// Into a buffer of a fixed size with no room: no code, the buffer as
@@ -396,7 +396,7 @@ func TestBaselineCompileOffHeap(t *testing.T) {
 	}
 	for stack, n := range compileAllocs() {
 		if n -= was[stack]; n > 0 {
-			t.Errorf("a compile into a buffer of no room allocated %d bytes of the Go heap at%s", n, stack)
+			countErrorf(t, "a compile into a buffer of no room allocated %d bytes of the Go heap at%s", n, stack)
 		}
 	}
 }

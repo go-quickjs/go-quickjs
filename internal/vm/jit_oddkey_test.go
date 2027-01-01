@@ -294,7 +294,7 @@ func oddKeyAnswers(t *testing.T, setup, learn, site string, op bytecode.ROp, rou
 				if err != nil {
 					t.Fatal(err)
 				}
-				return s.Go()
+				return r.strGo(s)
 			}
 			run(setup)
 			for range 20 {

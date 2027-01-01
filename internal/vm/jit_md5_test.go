@@ -139,7 +139,7 @@ func TestJITStringCalleePermissions(t *testing.T) {
 func TestJITStringRealms(t *testing.T) {
 	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	other := r.NewRealm()
+	other := keepRealm(t, r)
 	setup := compileForTest(t, `function pack(s,a){for(let i=0;i<6;i++)a[i]=s.charCodeAt(i);return a[0]}var a=new Array(6).fill(0);true`)
 	call := compileForTest(t, `pack('ABCDEF',a)===65&&a[5]===70`)
 	for _, realm := range []*Realm{r.Realm, other, r.Realm, other} {
@@ -175,7 +175,7 @@ func TestJITMD5(t *testing.T) {
 			for _, input := range inputs {
 				want := fmt.Sprintf("%x", md5.Sum([]byte(input)))
 				v, err := r.Run(compileForTest(t, "md5("+strconv.Quote(input)+")"))
-				if err != nil || !v.IsString() || v.String().Go() != want {
+				if err != nil || !v.IsString() || r.strGo(v.String()) != want {
 					t.Fatalf("MD5 of %d bytes: %v, %v; want %s", len(input), v, err, want)
 				}
 			}
@@ -205,7 +205,7 @@ func BenchmarkJITMD5FirstUse(b *testing.B) {
 				b.StartTimer()
 				v, err := r.Run(call)
 				b.StopTimer()
-				if err != nil || !v.IsString() || v.String().Go() != "c9a34cfc85d982698c6ac89f76071abd" || mode == "native" && (r.jit == nil || r.jit.entries == 0) {
+				if err != nil || !v.IsString() || r.strGo(v.String()) != "c9a34cfc85d982698c6ac89f76071abd" || mode == "native" && (r.jit == nil || r.jit.entries == 0) {
 					b.Fatalf("first MD5: %v, %v", v, err)
 				}
 				r.Close()

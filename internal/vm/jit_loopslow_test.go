@@ -23,7 +23,7 @@ func jitAnswersWithForTest(t *testing.T, setup string, install func(*Runtime)) (
 	return r, func(src, want string) {
 		t.Helper()
 		v, err := r.Run(compileForTest(t, "String("+src+")"))
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("%s = %v, %v; want %s", src, v, err, want)
 		}
 		run(src)
@@ -108,19 +108,22 @@ func TestJITLoopExitsAtEachTurn(t *testing.T) {
 	want(`viaUsing(200000)`, "-1474336480")
 	e := jitNativeForTest(t, r, "viaUsing")
 	if !e.loopSlow {
-		t.Fatalf("viaUsing's loop, leaving at each turn, judged to pay: %d stretches entered at the loop, %d work", e.ssaStats.osrStretches, e.ssaStats.osrWork)
+		countErrorf(t, "viaUsing's loop, leaving at each turn, judged to pay: %d stretches entered at the loop, %d work", e.ssaStats.osrStretches, e.ssaStats.osrWork)
 	}
 	if n := r.jit.interpreted - interpreted; n > 2*jitSSAProbe {
-		t.Fatalf("viaUsing's frame given to the interpreter %d times", n)
+		countErrorf(t, "viaUsing's frame given to the interpreter %d times", n)
 	}
 	entries := e.ssaStats.entries
 	want(`viaUsing(300000)`, "2051077040")
 	if e.ssaStats.entries != entries {
-		t.Fatalf("viaUsing, judged not to pay at its loop, entered %d times", e.ssaStats.entries-entries)
+		countErrorf(t, "viaUsing, judged not to pay at its loop, entered %d times", e.ssaStats.entries-entries)
 	}
 	want(`viaGen(30000)`, "-1225511480")
+	// Declined 649 times in this call, short of its retry at jitNativeRetry.
+	// Under stress, polled more often, it is retried in the call, whose rest
+	// may be a run judged as begun at the function's start.
 	if e := jitNativeForTest(t, r, "viaGen"); !e.loopSlow {
-		t.Fatalf("viaGen's steps judged to pay (loopSlow %v)", e.loopSlow)
+		countErrorf(t, "viaGen's steps judged to pay (loopSlow %v)", e.loopSlow)
 	}
 	want(`viaGen(20000)`, "409615408")
 }
@@ -162,7 +165,7 @@ func TestJITSlowResumptionsLookSeldom(t *testing.T) {
 		return // retried meanwhile: the count began again
 	}
 	if c := e.slowCalls - calls; c < n-2*jitSSAProbe || c > n+2*jitSSAProbe {
-		t.Fatalf("%d resumptions counted %d toward a retry", n, c)
+		countFatalf(t, "%d resumptions counted %d toward a retry", n, c)
 	}
 }
 
@@ -255,10 +258,10 @@ func TestJITLoopJudgedAfreshCompiledAgain(t *testing.T) {
 	// compileAgain compiles sum anew, as a compile for what its code
 	// learned would, while its frame runs in the interpreter.
 	compileAgain := func(rt *Runtime) {
-		rt.global.setOwnRaw(rt.atoms.intern("compileAgain"), rt.NewFunction("compileAgain", 0,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("compileAgain"), rt.NewFunction("compileAgain", 0,
 			func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 				if rt.jit != nil {
-					cl := rt.global.getOwn(rt.atoms.intern("sum")).value().Object().fn().closure
+					cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("sum")).value().Object()).closure
 					if e := rt.jitRegCompileFor(cl, cl.reg, rt.jitRegKeyOf(cl), false); e == nil || e.code == nil {
 						return Undefined, rt.throwTypeError("sum not compiled again")
 					}

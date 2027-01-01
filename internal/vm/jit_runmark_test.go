@@ -44,7 +44,7 @@ function entry(f, c, n) { var s = 0; for (var j = 0; j < c; j++) s += marked(f, 
 				var halting bool
 				within, nested := 0, uint64(0)
 				host := func(name string, fn func(args []Value) (Value, error)) {
-					r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 2, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 2, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 						return fn(args)
 					})), propWritable|propConfigurable)
 				}

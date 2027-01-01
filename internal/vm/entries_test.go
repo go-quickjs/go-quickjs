@@ -16,16 +16,15 @@ import (
 // function whose own calls do run script is not listed: it defers
 // hostLeave.
 var entriesRunNone = map[string]string{
-	"New":                      "it makes the built-ins, whose bodies the calls are in",
-	"Runtime.NewRealm":         "it makes the built-ins, whose bodies the calls are in",
-	"HostErrorClass":           "it makes a constructor, whose body the calls are in",
-	"HostDefineLazyGlobal":     "it makes a getter and a setter, whose bodies the calls are in",
-	"HostDefineModule":         "it makes a module, whose evaluation, EvaluateModule's, the calls are in",
-	"Runtime.NewHostPromise":   "it makes the resolving functions, whose bodies the calls are in",
-	"Runtime.ToString":         "an object, which alone is converted by a call, is objectToString's",
-	"Runtime.ToNumber":         "an object, which alone is converted by a call, is objectToNumber's",
-	"Runtime.OwnKeys":          "only a proxy's or a module namespace's keys run anything, which scriptKeys guards",
-	"Runtime.StoppedErrorText": "it converts a name and a message that are no objects",
+	"New":                    "it makes the built-ins, whose bodies the calls are in",
+	"Runtime.NewRealm":       "it makes the built-ins, whose bodies the calls are in",
+	"Runtime.NewHostRealm":   "it makes the built-ins, whose bodies the calls are in",
+	"HostErrorClass":         "it makes a constructor, whose body the calls are in",
+	"HostDefineLazyGlobal":   "it makes a getter and a setter, whose bodies the calls are in",
+	"Runtime.NewHostPromise": "it makes the resolving functions, whose bodies the calls are in",
+	"Runtime.ToString":       "an object, which alone is converted by a call, is objectToString's",
+	"Runtime.ToNumber":       "an object, which alone is converted by a call, is objectToNumber's",
+	"Runtime.OwnKeys":        "only a proxy's or a module namespace's keys run anything, which scriptKeys guards",
 }
 
 // entriesAnswerFirst are the calls exported functions make before they

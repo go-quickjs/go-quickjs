@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Iterator.zip and Iterator.zipKeyed.
 //
 // Both draw one value from each of several iterators per step and hand them
@@ -39,7 +41,7 @@ type zipState struct {
 	keyed bool
 }
 
-func (r *Runtime) initIteratorZip(ctor *Object) {
+func (r *Runtime) initIteratorZip(ctor Object) {
 	r.defMethod(ctor, "zip", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		iterables := arg(args, 0)
 		if !iterables.IsObject() {
@@ -50,13 +52,17 @@ func (r *Runtime) initIteratorZip(ctor *Object) {
 			return Undefined, err
 		}
 		z := &zipState{mode: mode}
-		if err := rt.zipGather(z, iterables); err != nil {
+		o := rt.newHelper(iterHelperData{kind: helperZip, zip: z})
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinValue(Obj(o).HeapValue())
+		if err := rt.zipGather(o, z, iterables); err != nil {
 			return Undefined, err
 		}
-		if err := rt.zipPadding(z, paddingOption); err != nil {
+		if err := rt.zipPadding(o, z, paddingOption); err != nil {
 			return Undefined, err
 		}
-		return rt.newZipHelper(z), nil
+		return Obj(o), nil
 	})
 
 	r.defMethod(ctor, "zipKeyed", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -69,7 +75,11 @@ func (r *Runtime) initIteratorZip(ctor *Object) {
 			return Undefined, err
 		}
 		z := &zipState{mode: mode, keyed: true}
-		if err := rt.zipGatherKeyed(z, iterables.Object()); err != nil {
+		o := rt.newHelper(iterHelperData{kind: helperZip, zip: z})
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinValue(Obj(o).HeapValue())
+		if err := rt.zipGatherKeyed(o, z, iterables.Object()); err != nil {
 			return Undefined, err
 		}
 		if mode == zipLongest {
@@ -83,10 +93,11 @@ func (r *Runtime) initIteratorZip(ctor *Object) {
 						return Undefined, rt.closeZip(z, err)
 					}
 					z.padding[i] = v
+					rt.heap.ObjectBarrier(heap.Ref(o))
 				}
 			}
 		}
-		return rt.newZipHelper(z), nil
+		return Obj(o), nil
 	})
 }
 
@@ -108,10 +119,10 @@ func (r *Runtime) zipOptions(options Value, name string) (zipMode, Value, error)
 	mode := zipShortest
 	switch {
 	case m.IsUndefined():
-	case m.IsString() && m.String().Go() == "shortest":
-	case m.IsString() && m.String().Go() == "longest":
+	case m.IsString() && r.strFlatView(m.String()) == "shortest":
+	case m.IsString() && r.strFlatView(m.String()) == "longest":
 		mode = zipLongest
-	case m.IsString() && m.String().Go() == "strict":
+	case m.IsString() && r.strFlatView(m.String()) == "strict":
 		mode = zipStrict
 	default:
 		return 0, Undefined, r.throwTypeError(`%s requires mode to be "shortest", "longest" or "strict"`, name)
@@ -148,12 +159,12 @@ func (r *Runtime) zipOpen(v Value) (zipIter, error) {
 // An error closes what has been opened so far, most recent first. It closes
 // the outer iterator too when the error was about one of its values, but not
 // when the outer iterator is what failed.
-func (r *Runtime) zipGather(z *zipState, iterables Value) error {
+func (r *Runtime) zipGather(owner Object, z *zipState, iterables Value) error {
 	method, err := r.getValueProp(iterables, r.atoms.internSymbol(r.wellKnown.iterator))
 	if err != nil {
 		return err
 	}
-	if !isCallable(method) {
+	if !r.isCallable(method) {
 		return r.throwTypeError("%s is not iterable", r.describe(iterables))
 	}
 	it, err := r.call(method, iterables, nil)
@@ -167,6 +178,10 @@ func (r *Runtime) zipGather(z *zipState, iterables Value) error {
 	if err != nil {
 		return err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(outer.HeapValue())
+	r.heap.PinValue(outerNext.HeapValue())
 	for {
 		v, ok, err := r.stepIterator(outer, outerNext)
 		if err != nil {
@@ -178,20 +193,24 @@ func (r *Runtime) zipGather(z *zipState, iterables Value) error {
 		zi, err := r.zipOpen(v)
 		if err != nil {
 			err = r.closeZip(z, err)
-			r.closeIterator(outer)
+			r.closeIterator(outer, err)
 			return err
 		}
 		z.iters = append(z.iters, zi)
+		r.heap.ObjectBarrier(heap.Ref(owner))
 	}
 }
 
 // zipGatherKeyed opens the value of each own enumerable property of zipKeyed's
 // argument, skipping those that are undefined.
-func (r *Runtime) zipGatherKeyed(z *zipState, o *Object) error {
+func (r *Runtime) zipGatherKeyed(owner Object, z *zipState, o Object) error {
 	keys, err := r.ownKeysOf(o, true)
 	if err != nil {
 		return err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(keys)
 	for _, key := range keys {
 		enumerable, err := r.isEnumerable(o, key)
 		if err != nil {
@@ -213,6 +232,7 @@ func (r *Runtime) zipGatherKeyed(z *zipState, o *Object) error {
 		}
 		z.keys = append(z.keys, key)
 		z.iters = append(z.iters, zi)
+		r.heap.ObjectBarrier(heap.Ref(owner))
 	}
 	return nil
 }
@@ -220,7 +240,7 @@ func (r *Runtime) zipGatherKeyed(z *zipState, o *Object) error {
 // zipPadding reads zip's padding, one value per iterator, from an iterable.
 // Padding shorter than the iterators leaves the rest undefined, and padding
 // longer than them is closed rather than drained.
-func (r *Runtime) zipPadding(z *zipState, padding Value) error {
+func (r *Runtime) zipPadding(owner Object, z *zipState, padding Value) error {
 	if z.mode != zipLongest {
 		return nil
 	}
@@ -229,7 +249,7 @@ func (r *Runtime) zipPadding(z *zipState, padding Value) error {
 		return nil
 	}
 	method, err := r.getValueProp(padding, r.atoms.internSymbol(r.wellKnown.iterator))
-	if err == nil && !isCallable(method) {
+	if err == nil && !r.isCallable(method) {
 		err = r.throwTypeError("%s is not iterable", r.describe(padding))
 	}
 	var it Value
@@ -246,6 +266,10 @@ func (r *Runtime) zipPadding(z *zipState, padding Value) error {
 	if err != nil {
 		return r.closeZip(z, err)
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(iter.HeapValue())
+	r.heap.PinValue(next.HeapValue())
 	for i := range z.padding {
 		v, ok, err := r.stepIterator(iter, next)
 		if err != nil {
@@ -255,6 +279,7 @@ func (r *Runtime) zipPadding(z *zipState, padding Value) error {
 			return nil
 		}
 		z.padding[i] = v
+		r.heap.ObjectBarrier(heap.Ref(owner))
 	}
 	if err := r.closeIteratorErr(iter); err != nil {
 		return r.closeZip(z, err)
@@ -272,14 +297,13 @@ func undefinedList(n int) []Value {
 	return l
 }
 
-func (r *Runtime) newZipHelper(z *zipState) Value {
-	return Obj(r.newHelper(iterHelperData{kind: helperZip, zip: z}))
-}
-
 // closeZip closes every iterator still open, most recent first, and returns
 // the error that caused it if there was one. Without one, the first failure to
 // close is the result; either way every iterator is still asked to close.
 func (r *Runtime) closeZip(z *zipState, err error) error {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.holdThrown(err)
 	for i := len(z.iters) - 1; i >= 0; i-- {
 		it := &z.iters[i]
 		if !it.open {
@@ -287,9 +311,10 @@ func (r *Runtime) closeZip(z *zipState, err error) error {
 		}
 		it.open = false
 		if err != nil {
-			r.closeIterator(it.iter)
+			r.closeIterator(it.iter, err)
 		} else {
 			err = r.closeIteratorErr(it.iter)
+			r.holdThrown(err)
 		}
 	}
 	return err
@@ -302,6 +327,8 @@ func (r *Runtime) advanceZip(h *iterHelperData) (Value, bool, error) {
 		h.done = true
 		return Undefined, false, nil
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	results := make([]Value, len(z.iters))
 	for i := range z.iters {
 		it := &z.iters[i]
@@ -318,6 +345,9 @@ func (r *Runtime) advanceZip(h *iterHelperData) (Value, bool, error) {
 		}
 		if ok {
 			results[i] = v
+			if v.IsHeapRef() {
+				r.heap.PinValue(v.HeapValue())
+			}
 			continue
 		}
 		it.open = false
@@ -372,7 +402,10 @@ func (r *Runtime) zipResults(z *zipState, results []Value) (Value, bool, error) 
 	if !z.keyed {
 		return Obj(r.newArrayFrom(results)), true, nil
 	}
-	o := newObject(nil, ClassObject)
+	o := r.newObj(0, ClassObject)
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(Obj(o).HeapValue())
 	for i, key := range z.keys {
 		if err := r.createDataProperty(o, key, results[i], propDefault); err != nil {
 			return Undefined, false, err
@@ -395,5 +428,5 @@ func (r *Runtime) stepDone(iter, next Value) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return done.Truthy(), nil
+	return r.Truthy(done), nil
 }

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -34,7 +35,7 @@ func TestRegApplyArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	if built := RegsBuilt() - before; built < 8 {
@@ -116,12 +117,15 @@ none: 1,2/2 | 1,2/2 | A,2/2A | 1,2/2A | 1,2/2 1,2/2 | 1,2/2 1,2/2 | 1,2/2 | 1,2/
 // elements as they are then, not the arguments as they were passed.
 func TestApplyOfAChangedArgumentsObject(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	v, err := r.Run(compileForTest(t, applyMadeSrc+"made(40)"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := v.String().Go(); got != applyMadeWant {
-		t.Errorf("got  %s\nwant %s", got, applyMadeWant)
+	// The native handler makes an apply itself where its this is an object.
+	for _, this := range []string{"null", "own"} {
+		r := newTestRuntime(t, Config{})
+		v, err := r.Run(compileForTest(t, strings.ReplaceAll(applyMadeSrc, "show.apply(null,", "show.apply("+this+",")+"made(40)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.strGo(v.String()); got != applyMadeWant {
+			t.Errorf("this %s: got  %s\nwant %s", this, got, applyMadeWant)
+		}
 	}
 }

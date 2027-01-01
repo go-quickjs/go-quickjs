@@ -88,14 +88,14 @@ func typedRunSrcIn(t *testing.T, cfg Config, src string, native bool, names ...s
 	}
 	for _, name := range names {
 		g, err := r.GetProp(Obj(r.Global()), r.Intern(name))
-		if err != nil || !g.IsObject() || g.Object().fn() == nil {
+		if err != nil || !g.IsObject() || r.objFn(g.Object()) == nil {
 			t.Fatalf("no function %s", name)
 		}
-		if cl := g.Object().fn().closure; cl.regTyped == nil {
+		if cl := r.objFn(g.Object()).closure; cl.regTyped == nil {
 			t.Errorf("native %v: %s was given no typed twin", native, name)
 		}
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestRegTypedProtoCalls runs typedProtoSrc with typed twins and without,
@@ -205,10 +205,10 @@ func TestRegTypedProtoInterrupt(t *testing.T) {
 			t.Errorf("native %v: stopped with %v", native, err)
 		}
 		r.SetContext(context.Background())
-		if v, err := r.Run(fin); err != nil || v.String().Go() != "6765" {
+		if v, err := r.Run(fin); err != nil || r.strGo(v.String()) != "6765" {
 			t.Errorf("native %v: after the stop: %v, %v", native, v, err)
 		}
-		if g, _ := r.GetProp(Obj(r.Global()), r.Intern("tfib")); !g.IsObject() || g.Object().fn().closure.regTyped == nil {
+		if g, _ := r.GetProp(Obj(r.Global()), r.Intern("tfib")); !g.IsObject() || r.objFn(g.Object()).closure.regTyped == nil {
 			t.Errorf("native %v: no typed twin", native)
 		}
 		r.Close()

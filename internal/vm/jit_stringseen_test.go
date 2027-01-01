@@ -31,7 +31,7 @@ func TestJITInterpreterStringAdds(t *testing.T) {
 function f(a,b,n){let s;for(let i=0;i<n;i++)s=`+tc.expr+`;return s}`)
 					run(`f(` + tc.first + `,2)`)
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-					cl := fn.Object().fn().closure
+					cl := r.objFn(fn.Object()).closure
 					if jitHasCodeOfForTest(r, cl) {
 						t.Fatal("compiled before interpreter feedback was inspected")
 					}
@@ -115,7 +115,7 @@ function f(a,b,n){let s=0;for(let i=0;i<n;i++)s=add(a,b);return s}`
 						if err != nil {
 							t.Fatal(err)
 						}
-						cl := fn.Object().fn().closure
+						cl := r.objFn(fn.Object()).closure
 						marked := func() bool {
 							t.Helper()
 							found, got := false, false
@@ -193,7 +193,7 @@ func TestJITStringAddsOfObjectsSharedCode(t *testing.T) {
 				}
 				call(first, fn1, v, 20)
 				r, fn := load()
-				if r == first || fn.Object().fn().closure.reg != fn1.Object().fn().closure.reg {
+				if r == first || r.objFn(fn.Object()).closure.reg != first.objFn(fn1.Object()).closure.reg {
 					t.Fatal("the runtimes do not share the register code")
 				}
 				call(r, fn, Int32(7), n)
@@ -203,11 +203,11 @@ func TestJITStringAddsOfObjectsSharedCode(t *testing.T) {
 					t.Fatalf("got %s, want 10", got)
 				}
 				if calls == 0 {
-					t.Error("the interpreter ran the numbers")
+					countErrorf(t, "the interpreter ran the numbers")
 				}
 				madeNow, _, leftNow := r.JITCompareCounts()
 				if calls += int(madeNow - made + leftNow - left); calls > n/20 {
-					t.Errorf("%d calls in %d turns of two numbers", calls, n)
+					countErrorf(t, "%d calls in %d turns of two numbers", calls, n)
 				}
 			})
 		}
@@ -231,7 +231,7 @@ f`)
 			args := []Value{Int32(2), Int32(3), Int32(3)}
 			want := "5"
 			if i%2 == 0 {
-				args[0], want = Str(NewString("2")), "23"
+				args[0], want = Str(r.newString("2")), "23"
 			}
 			for range 24 {
 				v, err := r.Call(fn, Undefined, args)
@@ -259,7 +259,7 @@ func TestInterpreterStringAddsWithoutJIT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fn.Object().fn().closure.reg.stringAdds.Load() != nil {
+	if r.objFn(fn.Object()).closure.reg.stringAdds.Load() != nil {
 		t.Fatal("runtime without the JIT allocated string-add feedback")
 	}
 }
@@ -274,7 +274,7 @@ func TestJITInterpreterStringAddProps(t *testing.T) {
 function f(o,a,n){for(let i=0;i<n;i++)o.t+=a;return o.t}`)
 			run(`f({t:""},"x",2)`)
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			if jitHasCodeOfForTest(r, cl) {
 				t.Fatal("compiled before interpreter feedback was inspected")
 			}

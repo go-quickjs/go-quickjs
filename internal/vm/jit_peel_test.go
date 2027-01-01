@@ -729,7 +729,7 @@ func TestJITPeeledPolymorphicCalls(t *testing.T) {
 			for _, name := range []string{"polyTwo", "polyThree", "chars", "framed", "mids"} {
 				s := shapes[name]
 				if s == nil || s.peeled == 0 {
-					t.Errorf("%s: not built with a loop peeled: %+v", name, s)
+					countErrorf(t, "%s: not built with a loop peeled: %+v", name, s)
 					continue
 				}
 				// Each check of a callee leads to its frame, and is made
@@ -823,7 +823,7 @@ func TestJITPeelsInlinedLeafLoopsOnce(t *testing.T) {
 		inner int
 	}{{"two", 1}, {"three", 2}} {
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.p == nil || e.code == nil {
 			t.Fatalf("%s: not compiled", c.name)
@@ -905,7 +905,7 @@ func TestJITPeelCountsEveryFunctionInlined(t *testing.T) {
 	r := jitAgreesForTestWith(t, jitStressConfig{}, peelArmsSetup, rounds...)
 	for _, name := range []string{"armA", "armB"} {
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		if n := jitcompile.InlineSize(fn.Object().fn().closure.reg.rc); n < 300 || n > ssa.MaxInline {
+		if n := jitcompile.InlineSize(r.objFn(fn.Object()).closure.reg.rc); n < 300 || n > ssa.MaxInline {
 			t.Errorf("%s: %d bytes; want 300 to %d", name, n, ssa.MaxInline)
 		}
 	}

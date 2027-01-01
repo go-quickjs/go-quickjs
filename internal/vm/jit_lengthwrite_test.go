@@ -4,8 +4,14 @@ package vm
 
 import (
 	"testing"
-	"unsafe"
 )
+
+func init() {
+	roomRanNatively = func(r *Runtime, name string) bool {
+		e := jitRegLifeForTest(r, name)
+		return e != nil && e.ssaStats.entries != 0
+	}
+}
 
 // lengthSetup's functions write arrays' lengths, as microbench's
 // array_length_decr does, tab.length = i: one shorter at a time, to none,
@@ -54,8 +60,7 @@ var lengthRounds = [][2]string{
 // natively (mir's lengthWrite): each answer is Node's and the
 // interpreter's, shorten's writes call no Go, and the elements past the
 // length are cleared, as setArrayLength clears them, so that they hold
-// nothing -- while the collector marks too, native code clearing their
-// pointers with Go's write barrier (mir's lengthClear): the same work
+// nothing -- while Go's collector marks too: the same work
 // (internal/jit/README.md, the write barrier's rule).
 func TestJITLengthWrites(t *testing.T) {
 	if !jitSSABackend {
@@ -83,7 +88,7 @@ func TestJITLengthWrites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", round[0], err)
 			}
-			if got := v.String().Go(); got != round[1] {
+			if got := r.strGo(v.String()); got != round[1] {
 				t.Errorf("marking %v: %s = %s, want %s", marking, round[0], got, round[1])
 			}
 		}
@@ -99,12 +104,15 @@ func TestJITLengthWrites(t *testing.T) {
 			t.Errorf("marking %v: shorten called Go %d times", marking, calls)
 		}
 		a := v.Object()
-		if n := len(a.elemsOf()); n != 0 {
+		if n := len(r.objElems(a)); n != 0 {
 			t.Fatalf("shortened to %d elements", n)
 		}
-		for i, e := range a.elemsOf()[:cap(a.elemsOf())] {
-			if e.num != 0 || e.ref != nil {
-				t.Errorf("marking %v: element %d past the length holds %#x %v", marking, i, *(*uint64)(unsafe.Pointer(&e.num)), e.ref)
+		// The elements it had, all cleared. The room past those was never
+		// written, and holds what its memory held before, which is no
+		// script's to see (TestLengthRaisedOverRoom).
+		for i, e := range r.objElemsRoom(a)[:50] {
+			if e != 0 && e != Undefined && e != elemHole {
+				t.Errorf("marking %v: element %d past the length holds %#x", marking, i, uint64(e))
 				break
 			}
 		}
@@ -119,7 +127,7 @@ func TestJITLengthWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != `0:[]0` {
+		if got := r.strGo(v.String()); got != `0:[]0` {
 			t.Fatalf("collecting: %s, want 0:[]0", got)
 		}
 	}

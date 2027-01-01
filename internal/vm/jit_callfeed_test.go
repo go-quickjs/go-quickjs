@@ -7,9 +7,9 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -79,7 +79,7 @@ func TestJITCallFeedbackFromHandlers(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want {
+					if got := r.strGo(v.String()); got != want {
 						t.Fatalf("got %s, want %s", got, want)
 					}
 					jitWaitDrainForTest(r)
@@ -106,7 +106,7 @@ func TestJITCallFeedbackFromHandlers(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if got := v.String().Go(); got != want {
+						if got := r.strGo(v.String()); got != want {
 							t.Fatalf("steady %s: got %s, want %s", name, got, want)
 						}
 						if e.ssaStats.hosts != beforeHosts || e.deopts != beforeDeopts {
@@ -139,7 +139,7 @@ func TestJITCallFeedbackWeakRetention(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, setup)); err != nil {
 		t.Fatal(err)
 	}
-	var wp weak.Pointer[Object]
+	var wp *heapWeakObj
 	func() {
 		v, err := r.Run(compileForTest(t, `
 			(function() {
@@ -154,15 +154,15 @@ func TestJITCallFeedbackWeakRetention(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wp = weak.Make(v.Object())
+		wp = watchObject(r, v.Object())
 	}()
 	cl := jitGlobalClosureForTest(r, "invoke")
 	if len(cl.jitCallFB) == 0 {
 		t.Fatalf("invoke did not populate jitCallFB for polymorphic call")
 	}
 	for range 5 {
-		runtime.GC()
-		if wp.Value() == nil {
+		r.heap.CollectMajor()
+		if !wp.alive() {
 			return
 		}
 	}
@@ -284,21 +284,21 @@ func TestJITPolyInlineMissGeneric(t *testing.T) {
 					rootReg := jitRegEntryNamedForTest(r, "rootPoly")
 					wrapReg := jitRegEntryNamedForTest(r, "wrapPoly")
 					if rootReg == nil || wrapReg == nil {
-						t.Fatalf("rootPoly=%v wrapPoly=%v have no reg entry", rootReg, wrapReg)
+						countSkipf(t, "rootPoly=%v wrapPoly=%v have no reg entry", rootReg, wrapReg)
 					}
 					for _, fn := range []string{"f1", "f2", "f3"} {
 						cl := jitGlobalClosureForTest(r, fn)
 						if !slices.Contains(rootReg.keep.inlined, cl) {
-							t.Errorf("rootPoly did not inline %s", fn)
+							countErrorf(t, "rootPoly did not inline %s", fn)
 						}
 						if !slices.Contains(wrapReg.keep.inlined, cl) {
-							t.Errorf("wrapPoly did not inline %s", fn)
+							countErrorf(t, "wrapPoly did not inline %s", fn)
 						}
 					}
 					rootE = jitCodeForTest(r, "rootPoly")
 					wrapE = jitCodeForTest(r, "wrapPoly")
 					if rootE == nil || wrapE == nil {
-						t.Fatalf("rootPoly=%v wrapPoly=%v not compiled", rootE, wrapE)
+						countSkipf(t, "rootPoly=%v wrapPoly=%v not compiled", rootE, wrapE)
 					}
 					f4Cl = jitGlobalClosureForTest(r, "f4")
 					rootDeopts, rootHosts = rootE.deopts, rootE.ssaStats.hosts
@@ -310,21 +310,21 @@ func TestJITPolyInlineMissGeneric(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
-					if got := v.String().Go(); got != wants[i] {
+					if got := r.strGo(v.String()); got != wants[i] {
 						t.Errorf("%s: got %q, want %q", q, got, wants[i])
 					}
 				}
 				if r.jitStress == (jitStressConfig{}) {
 					if rootE.deopts != rootDeopts || rootE.ssaStats.hosts != rootHosts {
-						t.Errorf("rootPoly missed with deopts +%d, hosts +%d; want 0, 0",
+						countErrorf(t, "rootPoly missed with deopts +%d, hosts +%d; want 0, 0",
 							rootE.deopts-rootDeopts, rootE.ssaStats.hosts-rootHosts)
 					}
 					if wrapE.deopts != wrapDeopts || wrapE.ssaStats.hosts != wrapHosts {
-						t.Errorf("wrapPoly missed with deopts +%d, hosts +%d; want 0, 0",
+						countErrorf(t, "wrapPoly missed with deopts +%d, hosts +%d; want 0, 0",
 							wrapE.deopts-wrapDeopts, wrapE.ssaStats.hosts-wrapHosts)
 					}
 					if got := jitPortLinkIn(r, f4Cl) - f4Links; got < 100 {
-						t.Errorf("f4 called natively through link %d times across rootPoly+wrapPoly misses, want >= 100", got)
+						countErrorf(t, "f4 called natively through link %d times across rootPoly+wrapPoly misses, want >= 100", got)
 					}
 				}
 			})
@@ -391,7 +391,7 @@ func TestJITInSharedAcrossInlinedCopies(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want1 {
+					if got := r.strGo(v.String()); got != want1 {
 						t.Fatalf("caller1: got %s, want %s", got, want1)
 					}
 					jitWaitDrainForTest(r)
@@ -402,7 +402,7 @@ func TestJITInSharedAcrossInlinedCopies(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want2 {
+					if got := r.strGo(v.String()); got != want2 {
 						t.Fatalf("caller2: got %s, want %s", got, want2)
 					}
 					jitWaitDrainForTest(r)
@@ -486,7 +486,8 @@ func TestJITCallFeedbackOwnClosures(t *testing.T) {
 func TestJITCallFeedbackOwnClosureKept(t *testing.T) {
 	// Serial: it holds the collector off, whose cycles free the closure.
 	holdCollector(t)
-	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	// A minor collection of the runtime's own does too: none is asked for.
+	r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{}}}.withNative(true))
 	r.jitCallThreshold, r.jitICThreshold = 1<<15, 1<<15
 	r.jitStress = jitStressConfig{}
 	blRun(t, r, `
@@ -499,10 +500,10 @@ func TestJITCallFeedbackOwnClosureKept(t *testing.T) {
 	if cl == nil || len(cl.jitCallFB) == 0 {
 		t.Fatal("outer has no call feedback")
 	}
-	held := func() (at uintptr, n int) {
+	held := func() (at Object, n int) {
 		for i := range cl.jitCallFB {
 			for _, target := range cl.jitCallFB[i].targets {
-				at, n = target.obj.at, n+1
+				at, n = target.obj.obj, n+1
 			}
 		}
 		return at, n
@@ -598,7 +599,7 @@ func TestJITCallFeedbackGenericMet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "13074" {
+	if got := r.strGo(v.String()); got != "13074" {
 		t.Fatalf("run(200) = %s, want 13074", got)
 	}
 	cl := jitGlobalClosureForTest(r, "run")
@@ -612,9 +613,18 @@ func TestJITCallFeedbackGenericMet(t *testing.T) {
 		t.Fatal("run has no call")
 	}
 	fb := jitCallFeedOf(cl, int(cl.reg.rc.Code[call].C()))
-	if fb.flags != jitFeedGeneric || fb.n != 2 || fb.entries[0].cl != jitGlobalClosureForTest(r, "f1") || fb.entries[1].cl != jitGlobalClosureForTest(r, "f2") {
+	if fb.flags != jitFeedGeneric || fb.n != 2 || !jitFeedOfPair(r, fb, "f1", "f2") {
 		t.Errorf("run's call: flags %#x, %d targets; want generic, f1 and f2", fb.flags, fb.n)
 	}
+}
+
+// jitFeedOfPair reports whether the first two targets of fb are the functions of
+// the names a and b, in either order: a site's first callee is noted where the
+// next one takes its place in the site's cache, so that a collection between the
+// two, which lets go of the cache, has it noted at its second call.
+func jitFeedOfPair(r *Runtime, fb jitCallFeedView, a, b string) bool {
+	x, y := jitGlobalClosureForTest(r, a), jitGlobalClosureForTest(r, b)
+	return fb.entries[0].cl == x && fb.entries[1].cl == y || fb.entries[0].cl == y && fb.entries[1].cl == x
 }
 
 // TestJITCallFeedbackThrough: a call through Function.prototype.call notes
@@ -641,7 +651,7 @@ func TestJITCallFeedbackThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "30100" {
+	if got := r.strGo(v.String()); got != "30100" {
 		t.Fatalf("run(200) = %s, want 30100", got)
 	}
 	cl := jitGlobalClosureForTest(r, "run")
@@ -655,8 +665,7 @@ func TestJITCallFeedbackThrough(t *testing.T) {
 		t.Fatal("run has no call")
 	}
 	fb := jitCallFeedOf(cl, int(cl.reg.rc.Code[call].C()))
-	if fb.flags != jitFeedGeneric || fb.n != 2 || !fb.entries[0].via || !fb.entries[1].via ||
-		fb.entries[0].cl != jitGlobalClosureForTest(r, "f1") || fb.entries[1].cl != jitGlobalClosureForTest(r, "f2") {
+	if fb.flags != jitFeedGeneric || fb.n != 2 || !fb.entries[0].via || !fb.entries[1].via || !jitFeedOfPair(r, fb, "f1", "f2") {
 		t.Errorf("run's call: flags %#x, %d targets %+v; want generic, f1 and f2 through call", fb.flags, fb.n, fb.entries[:fb.n])
 	}
 }

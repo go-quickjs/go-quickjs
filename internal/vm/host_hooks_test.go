@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,7 @@ func hostEval(t *testing.T, rt *quickjs.Runtime, src string) string {
 
 // setGlobal makes v the global name.
 func setGlobal(r *vm.Runtime, name string, v vm.Value) {
-	vm.HostDefineOwn(r.Global(), r.Intern(name), v, true, false, true)
+	vm.HostDefineOwn(r, r.Global(), r.Intern(name), v, true, false, true)
 }
 
 func TestHostNodeQuirks(t *testing.T) {
@@ -132,12 +133,12 @@ func TestHostSlot(t *testing.T) {
 func TestHostDefineOwnAndAccessor(t *testing.T) {
 	rt, r := hostRuntime(t)
 	o := r.NewPlainObject()
-	vm.HostDefineOwn(o, r.Intern("ro"), vm.Float(1), false, true, false)
-	vm.HostDefineOwn(o, vm.HostToStringTag(r), vm.Str(vm.NewString("Tagged")), false, false, true)
+	vm.HostDefineOwn(r, o, r.Intern("ro"), vm.Float(1), false, true, false)
+	vm.HostDefineOwn(r, o, vm.HostToStringTag(r), vm.Str(r.NewString("Tagged")), false, false, true)
 	g := r.NewFunc("get x", 0, func(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
 		return vm.Float(42), nil
 	})
-	vm.HostDefineAccessor(r, o, r.Intern("x"), g, nil, true, true)
+	vm.HostDefineAccessor(r, o, r.Intern("x"), g, 0, true, true)
 	setGlobal(r, "o", vm.Obj(o))
 	got := hostEval(t, rt, `
 		const d = Object.getOwnPropertyDescriptor(o, "ro");
@@ -151,11 +152,11 @@ func TestHostDefineOwnAndAccessor(t *testing.T) {
 
 func TestHostPreventExtensionsAndPrototype(t *testing.T) {
 	rt, r := hostRuntime(t)
-	o := vm.HostObject(nil, nil)
-	vm.HostPreventExtensions(o)
+	o := vm.HostObject(r, 0, nil)
+	vm.HostPreventExtensions(r, o)
 	p := r.NewPlainObject()
 	q := r.NewPlainObject()
-	vm.HostSetPrototype(q, p)
+	vm.HostSetPrototype(r, q, p)
 	setGlobal(r, "o", vm.Obj(o))
 	setGlobal(r, "p", vm.Obj(p))
 	setGlobal(r, "q", vm.Obj(q))
@@ -181,6 +182,7 @@ func TestHostHasProperty(t *testing.T) {
 	if _, err := vm.HostHasProperty(r, p, r.Intern("boom")); err == nil || !strings.Contains(err.Error(), "RangeError") {
 		t.Fatalf("boom: %v", err)
 	}
+	runtime.KeepAlive(v)
 }
 
 func TestHostBufferSource(t *testing.T) {
@@ -202,7 +204,7 @@ func TestHostBufferSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, ok := vm.HostBufferSource(hostaccess.Unwrap(v))
+		b, ok := vm.HostBufferSource(r, hostaccess.Unwrap(v))
 		if ok != c.ok || string(b) != c.want {
 			t.Errorf("%s: %q %v, want %q %v", c.src, b, ok, c.want, c.ok)
 		}
@@ -238,18 +240,18 @@ func TestHostCheckInterrupt(t *testing.T) {
 
 func TestHostStringsAndBigInts(t *testing.T) {
 	rt, r := hostRuntime(t)
-	s := vm.HostStringFromUnits([]uint16{'a', 0xD83D, 0xDE00, 0xD800})
-	if s.Len() != 4 || s.CharCodeAt(3) != 0xD800 || s.CodePointAt(1) != 0x1F600 {
-		t.Fatalf("HostStringFromUnits: %d units", s.Len())
+	s := vm.HostStringFromUnits(r, []uint16{'a', 0xD83D, 0xDE00, 0xD800})
+	if r.StrLen(s) != 4 || r.StrCharCodeAt(s, 3) != 0xD800 || r.StrCodePointAt(s, 1) != 0x1F600 {
+		t.Fatalf("HostStringFromUnits: %d units", r.StrLen(s))
 	}
 	for _, c := range []struct {
 		v    vm.Value
 		n    uint64
 		fits bool
 	}{
-		{vm.HostBigInt64(0), 0, true},
-		{vm.HostBigInt64(-1), 1<<64 - 1, false},
-		{vm.HostBigInt64(1 << 62), 1 << 62, true},
+		{vm.HostBigInt64(r, 0), 0, true},
+		{vm.HostBigInt64(r, -1), 1<<64 - 1, false},
+		{vm.HostBigInt64(r, 1<<62), 1 << 62, true},
 		{vm.True, 1, true},
 	} {
 		n, fits, err := vm.HostToBigUint64(r, c.v)
@@ -292,7 +294,7 @@ func TestHostConstructorAndObject(t *testing.T) {
 		if err != nil {
 			return vm.Undefined, err
 		}
-		return vm.Obj(vm.HostObject(p, &widget{size: 5})), nil
+		return vm.Obj(vm.HostObject(rt, p, &widget{size: 5})), nil
 	})
 	setGlobal(r, "Widget", vm.Obj(ctor))
 	got := hostEval(t, rt, `
@@ -307,17 +309,17 @@ func TestHostConstructorAndObject(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 	v, _ := rt.Eval(`w`)
-	if d, ok := vm.HostData(hostaccess.Unwrap(v)).(*widget); !ok || d.size != 5 {
-		t.Fatalf("HostData = %v", vm.HostData(hostaccess.Unwrap(v)))
+	if d, ok := vm.HostData(r, hostaccess.Unwrap(v)).(*widget); !ok || d.size != 5 {
+		t.Fatalf("HostData = %v", vm.HostData(r, hostaccess.Unwrap(v)))
 	}
-	if vm.HostData(vm.Float(1)) != nil {
+	if vm.HostData(r, vm.Float(1)) != nil {
 		t.Fatal("HostData of a number is not nil")
 	}
 }
 
 func TestHostBigInt64(t *testing.T) {
 	rt, r := hostRuntime(t)
-	setGlobal(r, "big", vm.HostBigInt64(-5))
+	setGlobal(r, "big", vm.HostBigInt64(r, -5))
 	if got := hostEval(t, rt, `typeof big + " " + big`); got != "bigint -5" {
 		t.Fatalf("got %s", got)
 	}
@@ -394,10 +396,10 @@ func TestHostArrayBuffers(t *testing.T) {
 func TestHostDefineLazyGlobal(t *testing.T) {
 	rt, r := hostRuntime(t)
 	built := 0
-	vm.HostDefineLazyGlobal(r, "Lazy", func(r *vm.Runtime) *vm.Object {
+	vm.HostDefineLazyGlobal(r, "Lazy", func(r *vm.Runtime) vm.Object {
 		built++
 		o := r.NewPlainObject()
-		vm.HostDefineOwn(o, r.Intern("n"), vm.Float(1), true, true, true)
+		vm.HostDefineOwn(r, o, r.Intern("n"), vm.Float(1), true, true, true)
 		return o
 	})
 	if built != 0 {
@@ -514,12 +516,14 @@ func TestHostKeysAreHidden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			root := r.NewHostRoot(c)
 			if got, want := call(list, c), call(list, b); !strings.Contains(src, "Symbol") && !strings.Contains(src, "Error") && got != want {
 				t.Errorf("%s cloned lists\n%s\nwant\n%s", src, got, want)
 			}
 			if vm.HostSlot(r, c) != nil {
 				t.Errorf("%s cloned has the slot", src)
 			}
+			runtime.KeepAlive(root)
 		}
 		if got := call(own, h); got != want {
 			t.Errorf("%s: a script's own properties of the names: %s, want %s", src, got, want)
@@ -527,6 +531,8 @@ func TestHostKeysAreHidden(t *testing.T) {
 		if vm.HostSlot(r, h) != 7 {
 			t.Errorf("%s: the slot holds %v", src, vm.HostSlot(r, h))
 		}
+		runtime.KeepAlive(bare)
+		runtime.KeepAlive(held)
 	}
 	global := vm.Obj(r.Global())
 	setGlobal(r, "subject", global)
@@ -569,7 +575,8 @@ func TestHostKeysInManyRuntimes(t *testing.T) {
 			defer rt.Close()
 			r := hostaccess.VM(rt)
 			_, err := rt.Eval(fmt.Sprintf(`for (let i = 0; i < %d; i++) globalThis["own" + i] = i`, 5*k))
-			o := r.NewPlainObject()
+			oVal := rt.NewObject()
+			o := hostaccess.Unwrap(oVal).Object()
 			ready.Done()
 			ready.Wait()
 			vm.HostSetSlot(r, o, k)
@@ -590,6 +597,7 @@ func TestHostKeysInManyRuntimes(t *testing.T) {
 			if a, b := vm.HostSlot(r, vm.Obj(o)), vm.HostSlot(r, vm.Obj(r.Global())); a != k || b != -k {
 				t.Errorf("runtime %d finds the data %v and %v", k, a, b)
 			}
+			runtime.KeepAlive(oVal)
 			rt.SetModuleLoader(func(specifier, _ string) (string, string, error) { return `export default 1`, specifier, nil })
 			if _, err := rt.EvalModule("main", `import "x"`); err != nil || asked == 0 {
 				t.Errorf("runtime %d: the module compiler was asked %d times, %v", k, asked, err)

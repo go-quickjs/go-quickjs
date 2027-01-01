@@ -82,7 +82,7 @@ func TestJITCallWindowRaisesHighWater(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got, want := v.String().Go(), fmt.Sprint(200*c.want); got != want {
+					if got, want := r.strGo(v.String()), fmt.Sprint(200*c.want); got != want {
 						t.Fatalf("run: got %s, want %s", got, want)
 					}
 				}

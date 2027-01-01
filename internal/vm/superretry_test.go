@@ -127,6 +127,9 @@ func superRetryRun(t *testing.T, make func() *Runtime, n int, check func(t *test
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		// The program's functions live until the runtime is closed, for check
+		// to count what the JIT knows of them.
+		keepValue(t, r, run)
 		keys := p.keys + ",z"
 		want := "1,1,true,true," + keys + " 2,2,true,true," + keys
 		for range 3 {
@@ -135,7 +138,7 @@ func superRetryRun(t *testing.T, make func() *Runtime, n int, check func(t *test
 				t.Errorf("%s: %v", name, err)
 				return
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("%s: %q, want %q", name, got, want)
 				return
 			}
@@ -196,7 +199,7 @@ func TestSuperRetryAwait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), "1,1,true,true,a,z 2,2,true,true,a,z"; got != want {
+			if got, want := r.strGo(v.String()), "1,1,true,true,a,z 2,2,true,true,a,z"; got != want {
 				t.Errorf("native=%v jit=%v: %q, want %q", native, jit, got, want)
 			}
 		}
@@ -222,7 +225,7 @@ func TestSuperRetryNative(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "1,2,TypeError,true,3,RangeError,true,true"; got != want {
+		if got, want := r.strGo(v.String()), "1,2,TypeError,true,3,RangeError,true,true"; got != want {
 			t.Errorf("native=%v: %q, want %q", native, got, want)
 		}
 	}

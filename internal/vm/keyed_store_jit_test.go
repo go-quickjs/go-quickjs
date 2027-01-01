@@ -16,7 +16,7 @@ import (
 // marks: the code compiled for a keyed store's site, a branch for each key
 // to its shapes' stores (ssa's keyedStores), answers as the interpreter
 // and Node do, and deoptimizes where its site meets what it was not
-// compiled for. While it marks, every store of a pointer word and every
+// compiled for. While it marks, every store of a pointer of Go's and every
 // call of Go fills the registers native code may keep with junk first
 // (jit.StoreRefClobber, jit.CallGoClobber): a value or an object the code
 // kept across either without saving it gives another answer.
@@ -38,7 +38,7 @@ func TestJITKeyedStoreSemantics(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", c.name, err)
 				}
-				if got := v.String().Go(); got != c.want {
+				if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("%s: got\n%s\nwant\n%s", c.name, got, c.want)
 				}
 			}
@@ -114,22 +114,22 @@ func TestJITKeyedStoreNative(t *testing.T) {
 			after := r.RegNativeStats()
 			for _, op := range []string{"set_index", "define_index"} {
 				if n := after.HostOps[op] - before.HostOps[op]; n != 0 {
-					t.Errorf("%d host exits at %s once warm", n, op)
+					countErrorf(t, "%d host exits at %s once warm", n, op)
 				}
 				for _, name := range []string{op, "whole " + op} {
 					if n := after.GoCallOps[name] - before.GoCallOps[name]; n != 0 {
-						t.Errorf("%d calls of Go at %s once warm", n, name)
+						countErrorf(t, "%d calls of Go at %s once warm", n, name)
 					}
 				}
 			}
 			if fns, _, _ := regCompileARM64(t, r); fns == 0 {
-				t.Error("nothing compiled for arm64")
+				countErrorf(t, "nothing compiled for arm64")
 			}
 			// Each loop's stores compiled by their keys.
 			keys := keyedStoreKeyTests(t, r)
 			for _, name := range []string{"lit", "set"} {
 				if keys[name] < 4 {
-					t.Errorf("%s's code tests %d keys, want each store's four", name, keys[name])
+					countErrorf(t, "%s's code tests %d keys, want each store's four", name, keys[name])
 				}
 			}
 		})
@@ -193,7 +193,7 @@ func TestJITKeyedStoreLaterShapes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	run(src + "; ''")
 	for p, m := range []string{"x", "y", "z", "w"} {
@@ -251,7 +251,7 @@ func TestJITKeyedStoreOfTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "lenn0n1n2n3n4n5n6n7n8n9n10n1110500"; got != want {
+	if got, want := r.strGo(v.String()), "lenn0n1n2n3n4n5n6n7n8n9n10n1110500"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if n == 0 || n > 6 {
@@ -319,7 +319,7 @@ func TestJITKeyedStoreLaterReceivers(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					got[i] = v.String().Go()
+					got[i] = r.strGo(v.String())
 				}
 				g, w := strings.Split(got[0], "\n"), strings.Split(got[1], "\n")
 				if len(g) != len(w) || len(w) != 3*3*27 {

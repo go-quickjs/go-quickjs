@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/arch/x86/x86asm"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -80,10 +79,7 @@ func edgeMoves(f *ssa.Func, mc *mir.Code) (all, loops int) {
 // spill slots' reads and writes and frame slots' reads, weighed by their
 // depth (loopTraffic), stays within its record.
 func TestMirPhisCoalesced(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	// Each function with its loops peeled, as the builder peels them, and
 	// with none (ir.Program's Bytes cleared, which peeling bounds a loop
 	// by): the totals below are of the unpeeled code, the code they were

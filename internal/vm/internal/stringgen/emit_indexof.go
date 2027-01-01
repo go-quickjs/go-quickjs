@@ -1,16 +1,18 @@
 package stringgen
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // emitRoutineIndexOf emits RoutineIndexOf for abi.GoStubIndexOf:
 // String.prototype.indexOf and includes of one argument (the call's form,
 // its op's high half: kind<<1 with no position), a flat ASCII string
 // searched for in a flat ASCII string of at most indexOfMaxSubject bytes,
 // as the interpreter's native handlers search it in line, its answer -- a
-// number, or a boolean for includes -- written to the call's keep cell
-// where the cell holds no pointer, so that the routine stores none and
-// does the same work while the collector marks. Anything else -- a
-// position, lastIndexOf, an array, a rope, a string of UTF-16, a longer
-// subject, which Go's search scans faster, a runtime's hooks or meter --
-// goes on to Go's routine (jitIndexOfStub), the call as it found it.
+// number, or a boolean for includes -- written directly to the call's 8-byte
+// NaN-boxed keep cell (no Go pointer write, so the routine does the same work
+// while the collector marks). Anything else -- a position, lastIndexOf, an
+// array, a rope, a string of UTF-16, a longer subject, which Go's search
+// scans faster, a runtime's hooks or meter -- goes on to Go's routine
+// (jitIndexOfStub), the call as it found it.
 // Entry: rS=ctx, r1=st (*abi.GoCallState), r0=back.
 func (e *emitter) emitRoutineIndexOf() {
 	m := e.m
@@ -37,43 +39,19 @@ func (e *emitter) emitRoutineIndexOf() {
 	m.Jcc(condNE, bail)
 	m.Bind(formOK)
 
-	// The keep cell holds no pointer: the answer's number word alone is
-	// written.
-	m.Load(r3, r1, e.offStKeep)
-	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Load(r4, rS, e.offCtxStack)
-	m.Op(aluAdd, r3, r4, true)
-	m.Load(r4, r3, e.offValRef)
-	m.Op(aluTest, r4, r4, true)
-	m.Jcc(condNE, bail)
-
-	// Both operands flat ASCII strings: r6, r7 the subject's bytes and
-	// length, r8, r9 the searched-for string's.
-	m.MovImm(r5, e.stringBits)
-	m.Load(r4, rS, e.offCtxGoArgs+e.offValNum)
-	m.Op(aluCmp, r4, r5, true)
-	m.Jcc(condNE, bail)
-	m.Load(r4, rS, e.offCtxGoArgs+16+e.offValNum)
-	m.Op(aluCmp, r4, r5, true)
-	m.Jcc(condNE, bail)
-	m.Load(r4, rS, e.offCtxGoArgs+e.offValRef)    // subject
-	m.Load(r5, rS, e.offCtxGoArgs+16+e.offValRef) // searched for
-	m.Load(r6, r4, e.offStrLeft)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condNE, bail)
-	m.Load(r6, r5, e.offStrLeft)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condNE, bail)
-	m.LoadU8(r6, r4, e.offStrASCII)
-	m.Op(aluTest, r6, r6, false)
-	m.Jcc(condE, bail)
-	m.LoadU8(r6, r5, e.offStrASCII)
-	m.Op(aluTest, r6, r6, false)
-	m.Jcc(condE, bail)
-	m.Load(r6, r4, e.offStrS)
-	m.Load(r7, r4, e.offStrS+8)
-	m.Load(r8, r5, e.offStrS)
-	m.Load(r9, r5, e.offStrS+8)
+	// Both operands flat/sliced/external ASCII strings: r6, r7 the subject's
+	// bytes and length, r8, r9 the searched-for string's.
+	m.Load(r4, rS, e.offCtxGoArgs+e.offGoArgNum)
+	e.emitUnboxString(r4, r4, r3, bail) // r4 = subject Ref
+	m.Load(r5, rS, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitUnboxString(r5, r5, r3, bail) // r5 = searched-for Ref
+	m.Load(r2, rS, e.offCtxCageBase)
+	e.emitDerefRef(r4, r4, r2) // r4 = subject ptr
+	e.emitDerefRef(r5, r5, r2) // r5 = searched-for ptr
+	e.emitLoadASCIIData(r4, r6, r2, r3, r10, bail)
+	m.LoadU32(r7, r4, e.offStrByteLen)
+	e.emitLoadASCIIData(r5, r8, r2, r3, r10, bail)
+	m.LoadU32(r9, r5, e.offStrByteLen)
 
 	found, notFound := m.NewLabel(), m.NewLabel()
 	m.MovImm(r11, 0) // the position
@@ -112,7 +90,7 @@ func (e *emitter) emitRoutineIndexOf() {
 	m.OpImm(aluAdd, r11, 1, true)
 	m.Jmp(outer)
 
-	// The answer, by the form: r3 its number word.
+	// The answer, by the form: r3 its 8-byte NaN-boxed Value.
 	answer := m.NewLabel()
 	isNumber := m.NewLabel()
 	m.Bind(found)
@@ -139,10 +117,10 @@ func (e *emitter) emitRoutineIndexOf() {
 
 	m.Bind(answer)
 	m.Load(r4, r1, e.offStKeep)
-	m.ShiftImm(shiftLeft, r4, 4, true)
+	m.ShiftImm(shiftLeft, r4, 3, true)
 	m.Load(r5, rS, e.offCtxStack)
 	m.Op(aluAdd, r4, r5, true)
-	m.Store(r4, e.offValNum, r3)
+	m.Store(r4, 0, r3)
 	// Counted with the string routines' calls made natively.
 	m.Load(r2, rS, e.offCtxHost)
 	m.Load(r2, r2, e.offRtJIT)
@@ -151,4 +129,72 @@ func (e *emitter) emitRoutineIndexOf() {
 	m.Store(r2, e.offJitStrNative, r5)
 	m.StoreImm(rS, e.offCtxGoStatus, 0)
 	m.JmpReg(r0)
+}
+
+// emitLoadASCIIData resolves the backing byte pointer of an ASCII flat, sliced,
+// or external engine-heap string at ptrReg, or of the string a flattened rope
+// leads to, into dataDst (using cageReg as the cage base), jumping to fail on
+// non-ASCII strings and ropes. Preserves ptrReg and cageReg; clobbers tmp1,
+// tmp2.
+func (e *emitter) emitLoadASCIIData(ptrReg, dataDst, cageReg, tmp1, tmp2 vreg, fail label) {
+	m := e.m
+	slow, trySlice, sNotASCII, sNotUTF8, done := m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel()
+	again, slice := m.NewLabel(), m.NewLabel()
+	m.LoadU8(tmp1, ptrReg, e.offStrKind)
+	m.OpImm(aluCmp, tmp1, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, slow)
+	m.Lea(dataDst, ptrReg, heap.StringHdrSize)
+	m.Jmp(done)
+
+	m.Bind(slow)
+	m.LoadU16(tmp2, ptrReg, e.offStrAux16)
+	m.OpImm(aluTest, tmp2, int32(heap.StrFlagASCII), false)
+	m.Jcc(condE, fail)
+	m.MovRR(dataDst, ptrReg)
+	m.Bind(again)
+	m.OpImm(aluCmp, tmp1, int32(heap.KindExternString), false)
+	m.Jcc(condNE, trySlice)
+	m.Load(dataDst, dataDst, e.offExternData)
+	m.Jmp(done)
+
+	m.Bind(trySlice)
+	m.OpImm(aluCmp, tmp1, int32(heap.KindSliceString), false)
+	m.Jcc(condE, slice)
+	m.OpImm(aluCmp, tmp1, int32(heap.KindThinString), false)
+	m.Jcc(condNE, fail)
+	m.LoadU32(tmp1, dataDst, e.offConsLeft)
+	e.emitDerefRef(dataDst, tmp1, cageReg)
+	m.LoadU8(tmp1, dataDst, e.offStrKind)
+	m.OpImm(aluCmp, tmp1, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, again)
+	m.OpImm(aluAdd, dataDst, heap.StringHdrSize, true)
+	m.Jmp(done)
+
+	m.Bind(slice)
+	// SliceString: Parent is always flat or external.
+	m.LoadU32(tmp1, dataDst, e.offSliceParent)
+	m.LoadU32(dataDst, dataDst, e.offSliceByteOff)
+	m.ShiftImm(shiftLeft, tmp1, 3, true)
+	m.Op(aluAdd, tmp1, cageReg, true)
+	m.LoadU8(tmp2, tmp1, e.offStrKind)
+	m.OpImm(aluCmp, tmp2, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, sNotASCII)
+	m.Op(aluAdd, dataDst, tmp1, true)
+	m.OpImm(aluAdd, dataDst, heap.StringHdrSize, true)
+	m.Jmp(done)
+
+	m.Bind(sNotASCII)
+	m.OpImm(aluCmp, tmp2, int32(heap.KindFlatUTF8String), false)
+	m.Jcc(condNE, sNotUTF8)
+	m.Op(aluAdd, dataDst, tmp1, true)
+	m.OpImm(aluAdd, dataDst, heap.FlatUTF8DataOffset, true)
+	m.Jmp(done)
+
+	m.Bind(sNotUTF8)
+	m.OpImm(aluCmp, tmp2, int32(heap.KindExternString), false)
+	m.Jcc(condNE, fail)
+	m.Load(tmp1, tmp1, e.offExternData)
+	m.Op(aluAdd, dataDst, tmp1, true)
+
+	m.Bind(done)
 }

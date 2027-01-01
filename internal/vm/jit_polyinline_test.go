@@ -208,7 +208,7 @@ func TestJITPolymorphicCallbackResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "" {
+	if got := r.strGo(v.String()); got != "" {
 		t.Errorf("not 1,3,1,3,1: %s", got)
 	}
 	if c := jitCallbackCodeForTest(r, "twice"); !c.code || !c.loops || c.callbacks != 1 || c.inlined < 3 {

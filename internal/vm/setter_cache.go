@@ -14,30 +14,34 @@ var setterNext = &shape{}
 // accessor is where it was: its setter, as it now is, is called with o as
 // this. It reports false for one with no setter, or not found, which the
 // long way is left to answer.
-func (r *Runtime) cachedSetter(c *propCache, o *Object, key Atom, v Value) (bool, error) {
-	h := c.holder(o)
-	if h == nil {
+func (r *Runtime) cachedSetter(c *propCache, o Object, key Atom, v Value) (bool, error) {
+	h := r.cacheHolder(c, o)
+	if h == 0 {
 		return false, nil
 	}
 	if verifyShapes {
-		checkShape(o)
-		checkShape(h)
-		if p := h.shape.keys[c.idx]; p.key != key || p.flags&propAccessor == 0 {
+		r.checkShape(o)
+		r.checkShape(h)
+		if p := r.objShape(h).keys[c.idx]; p.key != key || p.flags&propAccessor == 0 {
 			panic("write cache's accessor is not where it was for " + r.atoms.name(key))
 		}
 	}
-	a := h.vals()[c.idx].accessorPair()
-	if a == nil || a.setter == nil {
+	a := r.objVals(h)[c.idx].accessorPair()
+	if a == 0 {
 		return false, nil
 	}
-	return true, r.callSetter(a.setter, o, v)
+	setter := r.accessorSetter(a)
+	if setter == 0 {
+		return false, nil
+	}
+	return true, r.callSetter(setter, o, v)
 }
 
 // fillSetterCache remembers, after a write of key to o that left its layout
 // before as it was, the setter the write may have called: the read cache's
 // walk finds one as it finds a getter. It reports whether it did; anything
 // else the walk finds is not kept.
-func (r *Runtime) fillSetterCache(c *propCache, o *Object, key Atom, before *shape) bool {
+func (r *Runtime) fillSetterCache(c *propCache, o Object, key Atom, before *shape) bool {
 	// What the read's fill learns is counted from the entry as the write
 	// leaves it (jitCountHeld): a setter's, or what the site had.
 	saved, learns, feed := *c, r.jitLearnsNow(), jitBuilt && r.jitOn()
@@ -61,7 +65,7 @@ func (r *Runtime) fillSetterCache(c *propCache, o *Object, key Atom, before *sha
 
 // callSetter calls a setter with o as this and v, from the runtime's
 // argument stack rather than a list made for the call.
-func (r *Runtime) callSetter(setter, o *Object, v Value) error {
+func (r *Runtime) callSetter(setter, o Object, v Value) error {
 	i := len(r.argStack)
 	r.argStack = append(r.argStack, v)
 	_, err := r.callDirect(Obj(setter), Obj(o), r.argStack[i:i+1:i+1])

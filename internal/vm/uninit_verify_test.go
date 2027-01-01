@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +75,17 @@ func TestVerifyNoMarkerRead(t *testing.T) {
 		if !same {
 			t.Errorf("%s: the marker stops it in registers %v, want %v", tc.w.Op(), got, tc.want)
 		}
+	}
+	// A call that makes its first argument, a RegExp literal, does not read
+	// that register; the call after it, of no mark, does.
+	st.c.rc.Marks = []uint8{bytecode.RMarkLitArg}
+	call := bytecode.MakeR(bytecode.RCallMW, x, a, b, 0)
+	if got, want := reads(call), []int{a, a + 1, a + 3, a + 4}; !slices.Equal(got, want) {
+		t.Errorf("a call that makes its first argument: the marker stops it in registers %v, want %v", got, want)
+	}
+	st.c.rc.Marks = []uint8{bytecode.RMarkDead}
+	if got, want := reads(call), []int{a, a + 1, a + 2, a + 3, a + 4}; !slices.Equal(got, want) {
+		t.Errorf("a call of another mark: the marker stops it in registers %v, want %v", got, want)
 	}
 }
 

@@ -27,7 +27,7 @@ type jitCPUVariant struct {
 // of its length, and of the work of compiling it -- is held on any machine
 // the day it changes, not only on the machines that have the feature or
 // lack it: amd64 with SSE2 alone, with SSE4.1's rounding (Round), with
-// AVX's three-operand arithmetic, and with that and the jumps padded off
+// AVX's three-operand arithmetic and BMI2's RORX, and with those and the jumps padded off
 // 32-byte boundaries, as on cores with Intel's JCC erratum (PadJCC); arm64
 // without and with FEAT_JSCVT's FJCVTZS (JSCVT). FJCVTZS had shortened
 // arm64's code, which every arm64 machine the project ran had, so that a
@@ -38,8 +38,8 @@ type jitCPUVariant struct {
 var jitCPUVariants = []jitCPUVariant{
 	{"amd64-sse2", "amd64", abi.CPU{}},
 	{"amd64-sse41", "amd64", abi.CPU{Round: true}},
-	{"amd64-avx", "amd64", abi.CPU{Round: true, AVX: true}},
-	{"amd64-avx-padjcc", "amd64", abi.CPU{Round: true, AVX: true, PadJCC: true}},
+	{"amd64-avx", "amd64", abi.CPU{Round: true, AVX: true, BMI2: true}},
+	{"amd64-avx-padjcc", "amd64", abi.CPU{Round: true, AVX: true, BMI2: true, PadJCC: true}},
 	{"arm64", "arm64", abi.CPU{Round: true}},
 	{"arm64-jscvt", "arm64", abi.CPU{Round: true, JSCVT: true}},
 }
@@ -214,8 +214,8 @@ func linearElemListsSource(name string, n int) string {
 }
 
 // linearElemListsArgs are linearElemListsSource's arguments: x a string.
-func linearElemListsArgs(*Runtime) []Value {
-	return []Value{Float(3), Float(2), Str(NewString("abcdefgh"))}
+func linearElemListsArgs(r *Runtime) []Value {
+	return []Value{Float(3), Float(2), Str(r.newString("abcdefgh"))}
 }
 
 // linearLearnDeopts has r's function name learn each of its element reads
@@ -233,7 +233,7 @@ func linearLearnDeopts(r *Runtime, name string) {
 		return
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
 	for rpc, w := range cl.reg.rc.Code {
 		switch w.Op() {
@@ -254,9 +254,9 @@ func linearLearnElems(r *Runtime, name string) {
 		return
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
-	x := Str(NewString("abcdefgh"))
+	x := Str(r.newString("abcdefgh"))
 	for rpc, w := range cl.reg.rc.Code {
 		switch w.Op() {
 		case bytecode.RGetIndex, bytecode.RGetIndexPost, bytecode.RGetIndexI, bytecode.RGetIndexPre:
@@ -281,7 +281,7 @@ func TestJITFixedAddresses(t *testing.T) {
 			t.Errorf("GoStubs[%d]: %#x, not a fixed address", i, x)
 		}
 	}
-	if enc.BigLenMask != jitEncoding.BigLenMask || enc.Undefined != jitEncoding.Undefined || enc.Object != jitEncoding.Object || enc.String != jitEncoding.String {
-		t.Errorf("a word that is no address moved: %#x %#x %#x %#x", enc.BigLenMask, enc.Undefined, enc.Object, enc.String)
+	if enc.Undefined != jitEncoding.Undefined || enc.TagObject != jitEncoding.TagObject || enc.TagString != jitEncoding.TagString || enc.TagSymbol != jitEncoding.TagSymbol {
+		t.Errorf("a word that is no address moved: %#x %#x %#x %#x", enc.Undefined, enc.TagObject, enc.TagString, enc.TagSymbol)
 	}
 }

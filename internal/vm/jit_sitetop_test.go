@@ -107,15 +107,15 @@ func TestJITSiteTopKept(t *testing.T) {
 					r.jit.budget = r.jitBudget()
 				}
 				if e, code := jitCachedForTest(r, "f"); code {
-					t.Fatalf("f's code was not let go of: %+v", e)
+					countFatalf(t, "f's code was not let go of: %+v", e)
 				}
 				if p, v := r.jit.parkedCount != parked, r.jit.evicted != evicted; p != (how == "parked") || v != (how == "room") {
-					t.Fatalf("code parked %v, reclaimed for room %v", p, v)
+					countFatalf(t, "code parked %v, reclaimed for room %v", p, v)
 				}
 			}
 			for n := 0; f == nil || !jitRegSiteAtTop(f, read); n++ {
 				if n == 2*jitSiteDeopts {
-					t.Fatalf("f's read deoptimized %+v times in %d runs: want it at its bound", f.siteDeopts, n)
+					countFatalf(t, "f's read deoptimized %+v times in %d runs: want it at its bound", f.siteDeopts, n)
 				}
 				run()
 			}
@@ -127,14 +127,14 @@ func TestJITSiteTopKept(t *testing.T) {
 				// there, has no code of f's made.
 				c, d := f.ssaSerial-compiled, f.deopts-deopts
 				if total += c; c > 1 || d != 0 {
-					t.Errorf("run %d after f's read reached its bound: f compiled %d times, deoptimized %d: want 1 and 0", n, c, d)
+					countErrorf(t, "run %d after f's read reached its bound: f compiled %d times, deoptimized %d: want 1 and 0", n, c, d)
 				}
 			}
 			if total < jitSiteDeopts/2 {
-				t.Errorf("f compiled %d times in %d runs after its read reached its bound: its code was not let go of", total, jitSiteDeopts)
+				countErrorf(t, "f compiled %d times in %d runs after its read reached its bound: its code was not let go of", total, jitSiteDeopts)
 			}
 			if n := r.jit.topDeopts; n != 0 {
-				t.Errorf("%d deoptimizations at a site past its bound", n)
+				countErrorf(t, "%d deoptimizations at a site past its bound", n)
 			}
 		})
 	}

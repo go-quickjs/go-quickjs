@@ -4,10 +4,11 @@ package vm
 // cl's names and the cache site, in frame f of closure cl, whose pc is the
 // read's.
 func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, error) {
+	const kind = propAccessor | propPrivate | propDeleted | propUninit
 	name := cl.names[at]
 	env := cl.scope()
-	if f.evalVars != nil {
-		if p := evalVarProp(f.evalVars, name); p.ok() {
+	if f.evalVars != 0 {
+		if p := r.evalVarProp(f.evalVars, name); p.ok() {
 			return p.value(), nil
 		}
 	}
@@ -21,29 +22,19 @@ func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, 
 		}
 	}
 	site := &cl.ic[siteAt]
-	if i := uint(site.idx); i < uint(int(env.valn)) {
-		if p := env.shape.keys[i]; p.key == name &&
-			p.flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
+	h := r.head(env)
+	s, n := r.headShape(h), r.refs.PropsLen(h)
+	if i := uint(site.idx); i < uint(n) {
+		if p := s.keys[i]; p.key == name && p.flags&kind == 0 {
 			if site.p1 != env {
-				site.p1 = env
+				r.cacheGlobal(site, env)
 			}
-			return env.vals()[i], nil
+			return r.headVal(h, int32(i)), nil
 		}
 	}
-	if x := env.shapeIndex(); x != nil {
-		if e := &x.recent[name&15]; e.key == name && e.idx >= 0 && int(e.idx) < int(env.valn) {
-			if p := env.shape.keys[e.idx]; p.key == name &&
-				p.flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
-				noteGlobalSlot(site, env, e.idx)
-				return env.vals()[e.idx], nil
-			}
-		}
-	}
-	if i := env.findOwn(name); i >= 0 {
-		if p := env.shape.keys[i]; p.flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
-			noteGlobalSlot(site, env, i)
-			return env.vals()[i], nil
-		}
+	if i := s.find(int(n), name); i >= 0 && s.keys[i].flags&kind == 0 {
+		r.noteGlobalSlot(site, env, i)
+		return r.headVal(h, i), nil
 	}
 	if !r.isGlobalScope(env) {
 		if p := r.moduleLexProp(env, name); p.ok() {
@@ -56,7 +47,7 @@ func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, 
 			}
 		}
 	}
-	if chainHasProxy(env) {
+	if r.chainHasProxy(env) {
 		has, err := r.hasPropErr(env, name)
 		if err != nil {
 			return Undefined, err
@@ -69,7 +60,7 @@ func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, 
 	if err != nil {
 		return Undefined, err
 	}
-	if v.IsUndefined() && !chainHasProxy(env) && !r.hasProp(env, name) {
+	if v.IsUndefined() && !r.chainHasProxy(env) && !r.hasProp(env, name) {
 		return Undefined, r.throwReferenceError("%s is not defined", r.atoms.name(name))
 	}
 	return v, nil
@@ -81,14 +72,14 @@ func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, 
 func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value, strict bool) error {
 	name := cl.names[at]
 	env := cl.scope()
-	if f.evalVars != nil {
-		if p := evalVarProp(f.evalVars, name); p.ok() {
+	if f.evalVars != 0 {
+		if p := r.evalVarProp(f.evalVars, name); p.ok() {
 			p.setValue(v)
 			return nil
 		}
 	}
 	lex := ownProp{i: -1}
-	if r.globalLex.valn != 0 {
+	if r.objValn(r.globalLex) != 0 {
 		lex = r.globalLexProp(env, name)
 	}
 	if p := lex; p.ok() {
@@ -99,7 +90,7 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value,
 		case p.flags()&propWritable == 0:
 			return r.throwTypeError("assignment to constant variable %q", r.atoms.name(name))
 		}
-		p.o.written(p.i, v)
+		r.objWritten(p.o, p.i, v)
 		p.setValue(v)
 		return nil
 	}
@@ -118,18 +109,18 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value,
 			}
 		}
 	}
-	if i := globalSlot(env, &cl.ic[siteAt], name); i >= 0 {
+	if i := r.globalSlot(env, &cl.ic[siteAt], name); i >= 0 {
 		if s := &cl.ic[siteAt]; s.p1 != env {
-			s.p1 = env
+			r.cacheGlobal(s, env)
 		}
-		if p := env.shape.keys[i]; p.flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 &&
+		if p := r.objShape(env).keys[i]; p.flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 &&
 			p.flags&propWritable != 0 {
-			env.written(i, v)
-			env.vals()[i] = v
+			r.objWritten(env, i, v)
+			r.storeProp(env, i, v)
 			return nil
 		}
 	}
-	if strict && !(r.nodeQuirks && chainHasProxy(env)) {
+	if strict && !(r.nodeQuirks && r.chainHasProxy(env)) {
 		has, err := r.hasPropErr(env, name)
 		if err != nil {
 			return err
@@ -150,11 +141,11 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value,
 func (r *Runtime) globalRefResolves(f *frame, cl *closure, site uint32, name Atom) (bool, error) {
 	env := cl.scope()
 	switch {
-	case hasOwnGlobal(env, &cl.ic[site], name):
-	case f.evalVars != nil && evalVarProp(f.evalVars, name).ok():
+	case r.hasOwnGlobal(env, &cl.ic[site], name):
+	case f.evalVars != 0 && r.evalVarProp(f.evalVars, name).ok():
 	case r.globalLexProp(env, name).ok():
 	case !r.isGlobalScope(env) && r.moduleLexProp(env, name).ok():
-	case r.nodeQuirks && chainHasProxy(env):
+	case r.nodeQuirks && r.chainHasProxy(env):
 		// V8 asks a proxy on the global object's chain nothing before the
 		// store, which it counts as finding the name.
 	default:

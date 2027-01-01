@@ -188,7 +188,7 @@ func TestJITCompareNumbersCallNoGo(t *testing.T) {
 							t.Fatalf("got %s, want %s", got, form.want)
 						}
 						if got := calls - was; got != 0 {
-							t.Errorf("%d calls of Go in %d turns of two numbers", got, n)
+							countErrorf(t, "%d calls of Go in %d turns of two numbers", got, n)
 						}
 						if now := jitNativeForTest(t, r, "f"); now != e {
 							t.Error("the function was compiled again")

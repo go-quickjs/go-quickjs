@@ -71,7 +71,7 @@ func jitPolyWriteNoShape(t *testing.T) {
 	for _, src := range polyWriteEmpty {
 		wv, werr := want.Run(compileForTest(t, "''+("+src+")"))
 		gv, gerr := r.Run(compileForTest(t, "''+("+src+")"))
-		if werr != nil || gerr != nil || gv.String().Go() != wv.String().Go() {
+		if werr != nil || gerr != nil || r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("%s: %v, %v; the interpreter's %v, %v", src, gv, gerr, wv, werr)
 		}
 	}
@@ -85,7 +85,7 @@ func jitPolyWriteNoShapeReached(t *testing.T, r *Runtime) {
 	if st := r.JITStats(); st.SSAEntries == 0 {
 		t.Fatalf("nothing ran natively: %+v", st)
 	}
-	cl := globalObject(r, "writes").fn().closure
+	cl := r.objFn(globalObject(r, "writes")).closure
 	dict := false
 	for i := range cl.ic {
 		dict = dict || cl.ic[i].shape == dictShape

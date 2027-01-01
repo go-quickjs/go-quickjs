@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
 	"weak"
 )
@@ -135,15 +134,15 @@ log: get b,get b,get b,get b,get b,get b,ownKeys,gopd a,get a,gopd b,get b,ownKe
 func TestSpreadByLayout(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	if _, err := r.Run(compileForTest(t, spreadShapeSrc+";run(1)")); err != nil {
 		t.Fatal(err)
 	}
 	v, err := r.Run(compileForTest(t, "run(30)"))
-	r.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != spreadShapeWant {
+	if got := r.strGo(v.String()); got != spreadShapeWant {
 		t.Errorf("\ngot  %s\nwant %s", got, spreadShapeWant)
 	}
 }
@@ -168,7 +167,7 @@ func TestSpreadAdoptsLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	get := func(i int) *Object {
+	get := func(i int) Object {
 		e, err := r.getIndexed(v, Int(i))
 		if err != nil {
 			t.Fatal(err)
@@ -176,21 +175,21 @@ func TestSpreadAdoptsLayout(t *testing.T) {
 		return e.Object()
 	}
 	x, y, h, f, src, hid := get(0), get(1), get(2), get(3), get(4), get(5)
-	if x.shape != y.shape || x.shape.unique || x.shape.loose || x.shape.n != 3 {
-		t.Fatalf("spreads of one layout by one literal have layouts %p and %p", x.shape, y.shape)
+	if r.objShape(x) != r.objShape(y) || r.objShape(x).unique || r.objShape(x).loose || r.objShape(x).n != 3 {
+		t.Fatalf("spreads of one layout by one literal have layouts %p and %p", r.objShape(x), r.objShape(y))
 	}
-	root := x.shape.ancestorAt(0)
+	root := r.objShape(x).ancestorAt(0)
 	if root.parent != nil || root.proto != r.proto.object {
 		t.Errorf("the spread's layout is not grown from a root of Object.prototype")
 	}
-	sp := src.shape.side.spread
-	if sp == nil || !sp.block || sp.to[0] != x.shape || sp.from[0] != root {
+	sp := r.objShape(src).side.spread
+	if sp == nil || !sp.block || sp.to[0] != r.objShape(x) || sp.from[0] != root {
 		t.Errorf("the source's layout keeps %+v", sp)
 	}
-	if hs := hid.shape.side.spread; hs == nil || hs.block || h.shape.n != 2 {
-		t.Errorf("a source with a key not enumerable keeps %+v, its spread has %d keys", hs, h.shape.n)
+	if hs := r.objShape(hid).side.spread; hs == nil || hs.block || r.objShape(h).n != 2 {
+		t.Errorf("a source with a key not enumerable keeps %+v, its spread has %d keys", hs, r.objShape(h).n)
 	}
-	if f.shape.n != 4 || f.shape.ancestorAt(1).key != r.atoms.intern("z") {
+	if r.objShape(f).n != 4 || r.objShape(f).ancestorAt(1).key != r.atoms.intern("z") {
 		t.Errorf("{z: 0, ...src} is not z then src's keys")
 	}
 	r.Close()
@@ -207,16 +206,18 @@ func TestSpreadKeepsNoRealm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keepValue(t, r, src)
 	fn := compileForTest(t, `var own = {c: 3, d: 4}; for (var i = 0; i < 20; i++) ({...own, e: i});
 		(function (o) { var r; for (var i = 0; i < 20; i++) r = {...o}; return r })`)
 	var refs []weak.Pointer[Realm]
 	for range 10 {
-		re := r.NewRealm()
+		re, drop := rootedRealm(r)
 		refs = append(refs, weak.Make(re))
 		f, err := r.RunIn(re, fn)
 		if err != nil {
 			t.Fatal(err)
 		}
+		held := r.NewHostRoot(f)
 		for i := range 2 {
 			o, err := r.getIndexed(src, Int(i))
 			if err != nil {
@@ -226,13 +227,14 @@ func TestSpreadKeepsNoRealm(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.Object().shape.n; got != 2 {
+			if got := r.objShape(v.Object()).n; got != 2 {
 				t.Fatalf("the spread has %d keys", got)
 			}
 		}
+		r.ReleaseHostRoot(held)
+		drop()
 	}
 	if n := realmsAlive(r, refs); n != 0 {
 		t.Errorf("%d of %d realms alive", n, len(refs))
 	}
-	runtime.KeepAlive(src)
 }

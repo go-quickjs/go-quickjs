@@ -194,7 +194,7 @@ func mixedNewIs(t *testing.T, r *Runtime, src, want string) {
 	if err != nil {
 		t.Fatalf("%s: %v", src, err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("%s:\ngot  %s\nwant %s", src, got, want)
 	}
 }

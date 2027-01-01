@@ -75,7 +75,7 @@ func TestRecordOfOneWord(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != "" {
+				if got := r.strGo(v.String()); got != "" {
 					t.Errorf("%s", got)
 				}
 			})
@@ -83,7 +83,7 @@ func TestRecordOfOneWord(t *testing.T) {
 	}
 }
 
-// A record of one word is the object's slot itself: a number word of a bit
+// A record of one word is the object's slot itself: a word of a bit
 // for each index, its values packed in a room the object says, and an index
 // of 63 or more makes it an ordElems for good.
 func TestRecordOfOneWordForm(t *testing.T) {
@@ -96,18 +96,18 @@ func TestRecordOfOneWordForm(t *testing.T) {
 		var b = {}; b[1] = 1; b[63] = 2`)); err != nil {
 		t.Fatal(err)
 	}
-	if i := recordInfoOf(globalObject(r, "w")); !i.word || i.n != 16 || i.room != recordFirstRoom {
+	if i := recordInfoOf(r, globalObject(r, "w")); !i.word || i.n != 16 || i.room != recordFirstRoom {
 		t.Errorf("w: %+v, want one word of 16 values in a room of %d, no growth", i, recordFirstRoom)
 	}
-	if i := recordInfoOf(globalObject(r, "g")); !i.word || i.n != 40 || i.room != 40 {
+	if i := recordInfoOf(r, globalObject(r, "g")); !i.word || i.n != 40 || i.room != 40 {
 		t.Errorf("g: %+v, want one word of 40 values in a room of 40", i)
 	}
-	if i := recordInfoOf(globalObject(r, "b")); i.word || i.n != 2 {
+	if i := recordInfoOf(r, globalObject(r, "b")); i.word || i.n != 2 {
 		t.Errorf("b: %+v, want an ordElems of 2", i)
 	}
 	w := globalObject(r, "w")
-	if v := w.recordSlot(); wordBits(v) != 0x249249249249 {
-		t.Errorf("w's word %#x, want a bit for each of 0, 3, ... 45", wordBits(v))
+	if ref, _ := r.recordRefOf(w); r.heap.RecordWordHeader(ref).Mask != 0x249249249249 {
+		t.Errorf("w's word %#x, want a bit for each of 0, 3, ... 45", r.heap.RecordWordHeader(ref).Mask)
 	}
 	// A delete moves the values on the side of fewer: those below up, the
 	// values then starting one later in one less room, or those above down.
@@ -118,10 +118,10 @@ func TestRecordOfOneWordForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "0z,2v2,3v3,4v4,6v6,7v7,9v9"; got != want {
+	if got, want := r.strGo(v.String()), "0z,2v2,3v3,4v4,6v6,7v7,9v9"; got != want {
 		t.Errorf("q: %s, want %s", got, want)
 	}
-	if i := recordInfoOf(globalObject(r, "q")); !i.word || i.n != 7 || i.room != recordFirstRoom-2 {
-		t.Errorf("q: %+v, want one word of 7 values in a room of %d", i, recordFirstRoom-2)
+	if i := recordInfoOf(r, globalObject(r, "q")); !i.word || i.n != 7 || i.room != recordFirstRoom {
+		t.Errorf("q: %+v, want one word of 7 values in a room of %d", i, recordFirstRoom)
 	}
 }

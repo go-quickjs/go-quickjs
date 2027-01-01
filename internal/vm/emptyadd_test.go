@@ -48,7 +48,7 @@ func TestEmptyStringAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != emptyAddTestWant {
+	if got := r.strGo(v.String()); got != emptyAddTestWant {
 		t.Errorf("\ngot  %s\nwant %s", got, emptyAddTestWant)
 	}
 }

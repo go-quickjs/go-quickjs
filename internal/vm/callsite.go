@@ -16,22 +16,22 @@ type callSite struct {
 func (r *Runtime) newCallSite(fr stackFrame) Value {
 	// The prototype is made when a script first asks for a CallSite, which
 	// most never do.
-	if r.proto.callSite == nil {
+	if r.proto.callSite == 0 {
 		r.initCallSite()
 	}
-	o := newObjectExt(r.proto.callSite, ClassObject, objExtensible)
-	o.setData(&callSite{frame: fr})
+	o := r.newObjExt(r.proto.callSite, ClassObject, objExtensible)
+	r.objSetData(o, &callSite{frame: fr})
 	return Obj(o)
 }
 
 func (r *Runtime) initCallSite() {
-	proto := newObject(r.proto.object, ClassObject)
+	proto := r.newObj(r.proto.object, ClassObject)
 	r.proto.callSite = proto
 	ctor := r.newNativeFunc("CallSite", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		return Undefined, rt.throwTypeError("Illegal constructor")
 	})
-	ctor.setOwnRaw(atomPrototype, Obj(proto), 0)
-	proto.setOwnRaw(atomConstructor, Obj(ctor), propWritable|propConfigurable)
+	r.objSetOwnRaw(ctor, atomPrototype, Obj(proto), 0)
+	r.objSetOwnRaw(proto, atomConstructor, Obj(ctor), propWritable|propConfigurable)
 
 	// method defines one of the prototype's methods, each of which works only
 	// on a CallSite.
@@ -39,7 +39,7 @@ func (r *Runtime) initCallSite() {
 		r.defMethod(proto, name, 0, func(rt *Runtime, this Value, _ []Value) (Value, error) {
 			var cs *callSite
 			if this.IsObject() {
-				cs, _ = this.Object().dataOf().(*callSite)
+				cs, _ = rt.objData(this.Object()).(*callSite)
 			}
 			if cs == nil {
 				return Undefined, rt.throwTypeError("CallSite method %s expects CallSite as receiver", name)
@@ -51,7 +51,7 @@ func (r *Runtime) initCallSite() {
 		if s == "" {
 			return Null
 		}
-		return Str(NewString(s))
+		return Str(r.newString(s))
 	}
 	num := func(n int32) Value {
 		if n <= 0 {
@@ -74,17 +74,20 @@ func (r *Runtime) initCallSite() {
 		return str(rt.typeName(fr))
 	})
 	method("getFunction", func(rt *Runtime, fr *stackFrame) Value {
-		if fr.hidden() || fr.callee == nil {
+		if fr.hidden() {
 			return Undefined
 		}
 		if h := hostFrameOf(fr); h != nil {
 			// A host frame has no function object, and gives its index.
 			return Float(float64(h.Func))
 		}
+		if fr.callee == 0 {
+			return Undefined
+		}
 		return Obj(fr.callee)
 	})
 	method("getFunctionName", func(rt *Runtime, fr *stackFrame) Value {
-		return str(fr.functionName())
+		return str(fr.functionName(rt))
 	})
 	method("getMethodName", func(rt *Runtime, fr *stackFrame) Value {
 		if fr.construct() || rt.isToplevel(fr) || fr.flags&frameHost != 0 {
@@ -94,14 +97,14 @@ func (r *Runtime) initCallSite() {
 	})
 	fileName := func(rt *Runtime, fr *stackFrame) Value {
 		if name := fr.fileName(); name != "" {
-			return Str(NewString(name))
+			return Str(rt.newString(name))
 		}
 		return Undefined
 	}
 	method("getFileName", fileName)
 	method("getScriptNameOrSourceURL", func(rt *Runtime, fr *stackFrame) Value {
 		if name := fr.sourceName(); name != "" {
-			return Str(NewString(name))
+			return Str(rt.newString(name))
 		}
 		return Undefined
 	})
@@ -149,7 +152,7 @@ func (r *Runtime) initCallSite() {
 		if !fr.isEval() {
 			return Undefined
 		}
-		return Str(NewString(fr.fn.Script.EvalOrigin))
+		return Str(rt.newString(fr.fn.Script.EvalOrigin))
 	})
 	method("getPromiseIndex", func(*Runtime, *stackFrame) Value { return Null })
 	method("isToplevel", func(rt *Runtime, fr *stackFrame) Value { return Bool(rt.isToplevel(fr)) })
@@ -161,6 +164,6 @@ func (r *Runtime) initCallSite() {
 	method("toString", func(rt *Runtime, fr *stackFrame) Value {
 		var b strings.Builder
 		rt.writeCallSite(&b, fr)
-		return Str(NewString(b.String()))
+		return Str(rt.newString(b.String()))
 	})
 }

@@ -4,11 +4,9 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
-	"weak"
 )
 
 // compareNativeSetup's comparisons each meet an object whose valueOf
@@ -368,8 +366,8 @@ func TestJITCompareTakesItsStateWhole(t *testing.T) {
 				if err != nil {
 					t.Fatalf("round %d: %v", round, err)
 				}
-				if v.String().Go() != w.String().Go() {
-					t.Fatalf("round %d: %s, want %s", round, v.String().Go(), w.String().Go())
+				if r.strGo(v.String()) != want.strGo(w.String()) {
+					t.Fatalf("round %d: %s, want %s", round, r.strGo(v.String()), want.strGo(w.String()))
 				}
 			}
 			made, calls, _ := r.JITCompareCounts()
@@ -444,16 +442,16 @@ var fns = (function () {
 					}
 				})
 				src := strings.ReplaceAll(setup, "OP", op)
-				var held weak.Pointer[byte]
+				var held *heapWeakObj
 				met, lost := 0, 0
 				install := func(r *Runtime) {
 					native := func(name string, f func(args []Value)) {
-						r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+						r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 							f(args)
 							return Undefined, nil
 						})), propDefault)
 					}
-					native("hold", func(args []Value) { held = weak.Make((*byte)(args[0].ref)) })
+					native("hold", func(args []Value) { held = watchObject(r, Object(args[0].HeapValue().Ref())) })
 					// Called by Go, and what it left past the running frames, which
 					// the collector scans, cleared: no frame holds the operand but
 					// for the operator.
@@ -466,8 +464,8 @@ var fns = (function () {
 						}
 					})
 					native("collect", func([]Value) {
-						runtime.GC()
-						if met++; held.Value() == nil {
+						r.heap.CollectMajor()
+						if met++; !held.alive() {
 							lost++
 						}
 					})

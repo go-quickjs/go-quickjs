@@ -6,12 +6,21 @@ func (e *jsonEncoder) apply(holder Value, key Atom, v Value) (Value, error) {
 	// serialize one at all: without it there is no JSON form and the attempt
 	// is an error. A string, like a number or a boolean, is not asked
 	// (SerializeJSONProperty): a String.prototype.toJSON is never called.
-	if v.IsBigInt() || v.IsObject() && !e.rt.lacksToJSON(v.Object()) {
+	e.met = 0
+	asks := v.IsBigInt()
+	if v.IsObject() {
+		if l := e.rt.lacksToJSON(v.Object()); l == nil {
+			asks = true
+		} else if !e.hasFn {
+			e.met, e.metLayout = v.Object(), l
+		}
+	}
+	if asks {
 		tj, err := e.rt.getValueProp(v, atomToJSON)
 		if err != nil {
 			return Undefined, err
 		}
-		if isCallable(tj) {
+		if e.rt.isCallable(tj) {
 			e.argv[0] = Str(e.rt.keyText(key))
 			v, err = e.rt.callDirect(tj, v, e.argv[:1])
 			if err != nil {

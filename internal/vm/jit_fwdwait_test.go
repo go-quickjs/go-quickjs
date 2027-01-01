@@ -28,13 +28,13 @@ function drive(i, k) { var s = 0; for (var j = 0; j < k; j++) s += one(i + j); r
 // its own budget, not for a native caller.
 func fwdCompiledAlone(r *Runtime) bool {
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("V"))
-	e := fn.Object().fn().closure.closureCode.jitReg
+	e := r.objFn(fn.Object()).closure.closureCode.jitReg
 	return e != nil && e.code != nil && !e.callee
 }
 
 func fwdClosure(r *Runtime, name string) *closure {
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	return fn.Object().fn().closure
+	return r.objFn(fn.Object()).closure
 }
 
 // TestJITForwarderWaitsForItsCaller checks that a forwarder whose forward

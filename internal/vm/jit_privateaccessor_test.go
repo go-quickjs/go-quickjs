@@ -108,7 +108,7 @@ func TestJITPrivateAccessorCalls(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				run(privateAccessorSrc + "; var a, a2, b; function fresh() { a = new A(); b = new B(); a2 = new A2(); return '' }; function stats(n) { var c = 0; for (var i = 0; i < n; i++) c += A.stat(3); return c }; ''")
 				if c.warm != "" {
@@ -127,10 +127,10 @@ func TestJITPrivateAccessorCalls(t *testing.T) {
 				}
 				// A few more are the call's own, whatever n.
 				if calls > c.calls+8 {
-					t.Errorf("%d calls of Go, want %d", calls, c.calls)
+					countErrorf(t, "%d calls of Go, want %d", calls, c.calls)
 				}
 				if left := r.jit.hosts - hosts; left > 4 {
-					t.Errorf("native code left %d times", left)
+					countErrorf(t, "native code left %d times", left)
 				}
 			})
 		}

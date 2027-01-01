@@ -111,7 +111,7 @@ func TestSecondSuperMakesItsOwnObject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != superAgainWant {
+		if got := r.strGo(v.String()); got != superAgainWant {
 			t.Errorf("got %s\nwant %s", got, superAgainWant)
 		}
 	}
@@ -126,7 +126,7 @@ func TestSecondSuperMakesItsOwnObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "ReferenceError: super() has already been called 1"; got != want {
+	if got, want := r.strGo(v.String()), "ReferenceError: super() has already been called 1"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }

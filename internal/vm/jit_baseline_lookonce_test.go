@@ -55,7 +55,7 @@ func lookOnceRuntime(t *testing.T, n int) (r *Runtime, ccs []*closureCode, setEp
 		if err != nil {
 			t.Fatal(err)
 		}
-		cc := f.Object().fn().closure.closureCode
+		cc := r.objFn(f.Object()).closure.closureCode
 		if cc.jitBL == nil {
 			t.Fatalf("function %d has no baseline code", i)
 		}
@@ -146,10 +146,10 @@ func TestBaselineLookKeepsWhatIsHeld(t *testing.T) {
 					b := ccs[rnd.IntN(n)].jitBL
 					base := uint64(b.code.Base())
 					w := [...]uint64{base - 1, base, base + uint64(b.bytes) - 1, base + uint64(b.bytes)}[rnd.IntN(4)]
-					r.stack[r.stackTop+rnd.IntN(1000)].num = math.Float64frombits(w)
+					r.stack[r.stackTop+rnd.IntN(1000)] = Value(w)
 				}
 				for _, v := range r.stack[r.stackTop : r.stackTop+1000] {
-					words = append(words, math.Float64bits(v.num))
+					words = append(words, uint64(v))
 				}
 				if seed != 0 && way.name != "release" {
 					// (A release's tests look for contexts that hold code
@@ -200,8 +200,8 @@ func TestBaselineLookAsksOfOneCode(t *testing.T) {
 		}
 	}
 	b, at := ccs[0].jitBL, r.stackTop+5
-	r.stack[at].num = math.Float64frombits(uint64(b.code.Base()))
-	defer func() { r.stack[at].num = 0 }()
+	r.stack[at] = Value(b.code.Base())
+	defer func() { r.stack[at] = 0 }()
 	words := s.blHeld.words
 	s.blFlush(math.MaxUint64 / 2)
 	if got := s.blHeld.words - words; ccs[0].jitBL != b || got != uint64(at+1) {
@@ -243,8 +243,8 @@ func TestBaselineLookEndsInAPanic(t *testing.T) {
 		t.Fatalf("function 0's code: there %v, held", b != nil)
 	}
 	slot := &r.stack[r.stackTop+1]
-	slot.num = math.Float64frombits(uint64(b.code.Base()))
-	defer func() { slot.num = 0 }()
+	*slot = Value(b.code.Base())
+	defer func() { *slot = 0 }()
 	if !s.blOnStack(b) {
 		t.Fatal("code a word of the stack holds is not known held after a look that panicked")
 	}

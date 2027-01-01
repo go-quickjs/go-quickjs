@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
@@ -54,34 +53,43 @@ func TestJITForInClose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != forInCloseWant {
+		if got := r.strGo(v.String()); got != forInCloseWant {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, forInCloseWant)
 		}
 		e := jitNativeForTest(t, r, "brk")
-		st := e.ssaStats
 		prog := compileForTest(t, "''+brk(1000)")
+		if _, err := r.Run(prog); err != nil {
+			t.Fatalf("marking %v: brk(1000): %v", marking, err)
+		}
+		r.jitDrain()
 		// The count is the process's: no freezing beside it.
 		regcomp.AwaitFreezing()
 		release := holdCollectorNow(t)
-		var m0, m1 runtime.MemStats
-		runtime.ReadMemStats(&m0)
-		v, err = r.Run(prog)
-		runtime.ReadMemStats(&m1)
+		st, made := e.ssaStats, figures{}
+		uncollected(t, r, "brk(1000)", func() {
+			st = e.ssaStats
+			m0 := figuresOf(r)
+			v, err = r.Run(prog)
+			made = m0.since(t, r, anyBytes)
+		})
 		release()
-		if err != nil || v.String().Go() != "1000" {
+		if err != nil || r.strGo(v.String()) != "1000" {
 			t.Fatalf("marking %v: brk(1000) = %v, %v", marking, v, err)
 		}
 		if e.ssaStats.entries == st.entries || e.ssaStats.hosts != st.hosts || e.ssaStats.guards != st.guards || e.ssaStats.ended != st.ended {
-			t.Errorf("marking %v: brk(1000) did not run natively throughout: %+v, before %+v", marking, e.ssaStats, st)
+			countErrorf(t, "marking %v: brk(1000) did not run natively throughout: %+v, before %+v", marking, e.ssaStats, st)
 		}
-		allocs[k] = m1.Mallocs - m0.Mallocs
+		if made.engine > few {
+			countErrorf(t, "marking %v: brk(1000) took %d bytes of the engine's heap, want at most %d", marking, made.engine, few)
+		}
+		allocs[k] = made.mallocs
 	}
 	// The thousand loops' cursors had been a thousand objects (1,011 in
 	// all); counted where the build allocates as an ordinary one does.
 	skipUnlessAllocsOrdinary(t)
 	for k, n := range allocs {
 		if n > 100 {
-			t.Errorf("marking %v: brk(1000) allocated %d objects; want its loops to take one cursor", k == 1, n)
+			countErrorf(t, "marking %v: brk(1000) allocated %d objects; want its loops to take one cursor", k == 1, n)
 		}
 	}
 }

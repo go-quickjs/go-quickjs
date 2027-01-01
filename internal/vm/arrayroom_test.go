@@ -2,9 +2,7 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -25,14 +23,14 @@ func TestArrayLiteralRoom(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		els := v.Object().elemsOf()
+		els := r.objElemsRoom(v.Object())
 		if len(els) != n {
 			t.Fatalf("length %d, want %d", len(els), n)
 		}
 		if round == 3 && cap(els) != n {
 			t.Fatalf("fourth array has capacity %d, want its learned length %d", cap(els), n)
 		}
-		if round == 5 && cap(els) != len(arrayObject{}.inline) {
+		if round == 5 && cap(els) != 0 {
 			t.Fatalf("short array kept capacity %d", cap(els))
 		}
 		for i, v := range els {
@@ -43,12 +41,12 @@ func TestArrayLiteralRoom(t *testing.T) {
 		if len(r.arraySamples) != 0 {
 			t.Fatal("turn kept array samples")
 		}
-		fn := r.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+		fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern("fill")).value().Object()).closure
 		if len(fn.arraySites()) != 1 {
 			t.Fatalf("%d literal sites, want 1", len(fn.arraySites()))
 		}
 		s := fn.arraySites()[0]
-		if s.sample != nil || s.weak.Value() != nil || s.listed {
+		if s.sample != 0 || s.weak != 0 || s.listed {
 			t.Fatal("literal kept its sample after the turn")
 		}
 		if s.room > arrayRoomLimit || (n < 256 || n > arrayRoomLimit) && s.room != 0 {
@@ -65,7 +63,7 @@ func TestArrayLiteralRoomFirstUse(t *testing.T) {
 		return compileForTest(t, source), nil
 	})
 	checks := 0
-	r.global.setOwnRaw(r.atoms.intern("checkSamples"), r.NewFunction("checkSamples", 1,
+	r.objSetOwnRaw(r.global, r.atoms.intern("checkSamples"), r.NewFunction("checkSamples", 1,
 		func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			checks++
 			if len(rt.arraySamples) != int(args[0].Number()) {
@@ -95,25 +93,25 @@ func TestArrayLiteralRoomSamples(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	a := newArrayObject(r.proto.array, 30000)
+	a := r.newArrObj(r.proto.array, 30000)
 	s := &arrayRoom{sample: a, room: 30000, previous: 30000, listed: true}
 	r.arraySamples = []*arrayRoom{s}
 	r.frameDepth = 1
 	arraySamplesLetGo[struct{}](r)
-	if s.sample != nil || s.weak.Value() != a || !s.listed {
+	if s.sample != 0 || s.weak != a || !s.listed {
 		t.Fatal("GC sweep did not weaken its sample")
 	}
 	// The same live array can grow past the sweep. Its final length is
 	// what the next turn records, without keeping its values afterwards.
-	a.extOf().elems = append(a.elemsOf(), make([]Value, 10000)...)
+	r.objSetElemsSlice(a, append(r.objElems(a), make([]Value, 10000)...))
 	r.frameDepth = 0
 	arraySamplesLetGo[struct{}](r)
-	if s.previous != 40000 || s.room != 30000 || s.weak.Value() != nil || len(r.arraySamples) != 0 {
+	if s.previous != 40000 || s.room != 30000 || s.weak != 0 || len(r.arraySamples) != 0 {
 		t.Fatalf("final sample: room %d, previous %d, pending %d", s.room, s.previous, len(r.arraySamples))
 	}
 	// A shorter sample gives back room even if the next GC collects it
 	// before a later literal can observe it.
-	a.extOf().elems = a.elemsOf()[:0]
+	r.objSetElemsLen(a, 0)
 	s.sample, s.listed = a, true
 	r.arraySamples = append(r.arraySamples, s)
 	r.frameDepth = 1
@@ -128,21 +126,21 @@ func TestArrayLiteralRoomSamples(t *testing.T) {
 func TestArrayLiteralRoomCollected(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	var w weak.Pointer[Object]
+	var w *heapWeakObj
 	func() {
-		a := newArrayObject(r.proto.array, 1000)
-		w = weak.Make(a)
+		a := r.newArrObj(r.proto.array, 1000)
+		w = watchObject(r, a)
 		s := &arrayRoom{sample: a, listed: true}
 		r.arraySamples = []*arrayRoom{s}
 		r.frameDepth = 1
 		arraySamplesLetGo[struct{}](r)
+		r.frameDepth = 0
 	}()
-	for i := 0; i < 10 && w.Value() != nil; i++ {
-		runtime.GC()
-	}
-	if w.Value() != nil {
+	r.Heap().CollectMajor()
+	if w.alive() {
 		t.Fatal("GC sample kept its array alive")
 	}
+	r.frameDepth = 1
 	arraySamplesLetGo[struct{}](r)
 	r.frameDepth = 0
 	if len(r.arraySamples) != 0 {
@@ -162,7 +160,7 @@ func TestArrayLiteralRoomRealms(t *testing.T) {
 	}`)
 	var sites []*arrayRoom
 	for _, n := range []int{512, 1024, 2048} {
-		re := r.NewRealm()
+		re := keepRealm(t, r)
 		if _, err := r.RunIn(re, fn); err != nil {
 			t.Fatal(err)
 		}
@@ -172,22 +170,22 @@ func TestArrayLiteralRoomRealms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pair := v.Object().elemsOf()
-			if len(pair[0].Object().elemsOf()) != n || pair[1].Object().elemsOf()[0].Number() != float64(n) {
+			pair := r.objElems(v.Object())
+			if len(r.objElems(pair[0].Object())) != n || r.objElems(pair[1].Object())[0].Number() != float64(n) {
 				t.Fatal("array literal changed its contents")
 			}
-			if pair[0].Object().proto() != re.proto.array || pair[1].Object().proto() != re.proto.array {
+			if r.objProto(pair[0].Object()) != re.proto.array || r.objProto(pair[1].Object()) != re.proto.array {
 				t.Fatal("array literal has another realm's prototype")
 			}
 		}
-		cl := re.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(re.global, r.atoms.intern("fill")).value().Object()).closure
 		if len(cl.arraySites()) != 2 || cl.arraySites()[0].room != n || cl.arraySites()[1].room != 0 {
 			t.Fatalf("realm's two literal sites did not learn separately: %v", cl.arraySites())
 		}
 		sites = append(sites, cl.arraySites()[0])
 	}
 	for i, s := range sites {
-		if s.room != 512<<i || s.sample != nil || s.weak.Value() != nil {
+		if s.room != 512<<i || s.sample != 0 || s.weak != 0 {
 			t.Fatalf("realm %d has another realm's feedback or kept its sample", i)
 		}
 	}
@@ -207,11 +205,11 @@ func TestArrayLiteralRoomMemoryLimit(t *testing.T) {
 	call := compileForTest(t, "fill()")
 	for range 4 {
 		v, err := r.Run(call)
-		if err != nil || len(v.Object().elemsOf()) != 1024 {
+		if err != nil || len(r.objElems(v.Object())) != 1024 {
 			t.Fatalf("metered array: %v, %v", v, err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("fill")).value().Object()).closure
 	if len(cl.arraySites()) != 0 || len(r.arraySamples) != 0 {
 		t.Fatal("memory-limited runtime learned extra array room")
 	}
@@ -235,7 +233,7 @@ func TestArrayLiteralRoomAfterSmall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("fill")).value().Object()).closure
 	for range 35 {
 		if _, err := r.Run(long); err != nil {
 			t.Fatal(err)
@@ -277,7 +275,7 @@ func TestArrayLiteralRoomCallbackGrowth(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("fill")).value().Object()).closure
 	if len(cl.arraySites()) != 1 || cl.arraySites()[0].room != 4096 {
 		t.Fatal("callback test did not learn its array's exact room")
 	}
@@ -301,7 +299,7 @@ func TestArrayLiteralRoomCallbackGrowth(t *testing.T) {
 	out.push(a.every(function(v, i) { if (i === 0) change(a); count++; return i !== 100 || v === 9000; }), count);
 	out.join('|')`))
 	const want = "4097|4096|9000|false|-1|4095|8394959|9000,4095|4095|8394959|true|true|4095"
-	if err != nil || !v.IsString() || v.String().Go() != want {
+	if err != nil || !v.IsString() || r.strGo(v.String()) != want {
 		t.Fatalf("callback growth: %v, %v; want %s", v, err, want)
 	}
 }

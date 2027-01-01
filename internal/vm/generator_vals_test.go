@@ -3,6 +3,8 @@ package vm
 import (
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestGeneratorValues pins generators and async functions with each count
@@ -51,7 +53,7 @@ func TestGeneratorValues(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -75,7 +77,7 @@ func TestGeneratorOneAllocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []Value{Int(1), Int(2)}
-		if n := testing.AllocsPerRun(100, func() {
+		if n := allocsPerRun(t, r, 100, heap.ExoticHdrSize, func() {
 			if _, err := r.call(fn, Undefined, args); err != nil {
 				t.Fatal(err)
 			}
@@ -106,12 +108,12 @@ func TestGeneratorLoopRoom(t *testing.T) {
 	if _, err := r.call(fn, Undefined, args); err != nil {
 		t.Fatal(err)
 	}
-	if n := testing.AllocsPerRun(100, func() {
+	if n := allocsPerRun(t, r, 100, 2*heap.ExoticHdrSize, func() {
 		if v, err := r.call(fn, Undefined, args); err != nil || v.Number() != 3 {
 			t.Fatalf("got %v, %v", v, err)
 		}
 	}); n != 1 && allocsOrdinary() {
-		t.Errorf("a generator made and run by for-of: %v allocations, want 1", n)
+		countErrorf(t, "a generator made and run by for-of: %v allocations, want 1", n)
 	}
 	for _, tt := range []struct{ src, want string }{
 		{`function* g() { yield 1; yield 2; yield 3 } for (var x of g()); var it = g(), a = []; for (var v of it) { a.push(v); if (v == 1) break } for (var v of it) a.push(v); a.join()`, "1"},
@@ -125,8 +127,8 @@ func TestGeneratorLoopRoom(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tt.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tt.want {
-			t.Errorf("%s = %s, want %s", tt.src, got.Go(), tt.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tt.want {
+			t.Errorf("%s = %s, want %s", tt.src, r.strGo(got), tt.want)
 		}
 	}
 }
@@ -144,14 +146,8 @@ func TestGeneratorSavedPart(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("sizes of a 64-bit build")
 	}
-	if n := unsafe.Sizeof(generatorVals[[2]Value]{}); n != 152 {
-		t.Errorf("a generator of two values is %d bytes, want 152", n)
-	}
 	if n := unsafe.Sizeof(generator{}); n != 88 {
 		t.Errorf("a generator's state is %d bytes, want 88", n)
-	}
-	if n := unsafe.Sizeof(generatorLoopVals[[2]Value]{}); n != 240 {
-		t.Errorf("a generator of two values with its loop's cursor is %d bytes, want 240", n)
 	}
 	for _, tt := range []struct {
 		src string
@@ -175,7 +171,7 @@ func TestGeneratorSavedPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g := genOf(gv.Object())
+		g := r.genOf(gv.Object())
 		var first *genSaved
 		for i, want := range tt.saved {
 			if _, _, err := r.resume(g, Int(i), resumeNext); err != nil {
@@ -232,11 +228,11 @@ func TestGeneratorArgsKept(t *testing.T) {
 			t.Fatalf("%s: %v", tt.decl, err)
 		}
 		var res Value
-		if p, ok := v.Object().dataOf().(*promiseData); ok {
+		if p, ok := r.objData(v.Object()).(*promiseData); ok {
 			// An async function's generator is not seen: its result is.
 			res = p.value
 		} else {
-			g := genOf(v.Object())
+			g := r.genOf(v.Object())
 			// A generator of register code keeps its window, and the
 			// arguments where its code reads them, in its vals.
 			if (g.nargs != tt.nargs || len(g.vals) != tt.vals) && !g.reg {
@@ -248,7 +244,7 @@ func TestGeneratorArgsKept(t *testing.T) {
 			}
 		}
 		got, err := r.ToString(res)
-		if err != nil || got.Go() != tt.want {
+		if err != nil || r.strGo(got) != tt.want {
 			t.Errorf("%s: got %v, %v; want %s", tt.decl, got, err, tt.want)
 		}
 		r.Close()

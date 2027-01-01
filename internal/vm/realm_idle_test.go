@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
-	"weak"
 )
 
 // idleSetup and idleLib, run again and again, make functions of one source,
@@ -32,9 +31,9 @@ func idleHeld(t *testing.T, cfg Config, turns int, each func(*Runtime)) int {
 	t.Helper()
 	r := newTestRuntime(t, cfg)
 	defer r.Close()
-	var refs []weak.Pointer[Object]
-	r.global.setOwnRaw(r.atoms.intern("track"), Obj(r.newNativeFunc("track", 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		refs = append(refs, weak.Make(args[0].Object()))
+	var refs []*heapWeakObj
+	r.objSetOwnRaw(r.global, r.atoms.intern("track"), Obj(r.newNativeFunc("track", 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		refs = append(refs, watchObject(r, args[0].Object()))
 		return Undefined, nil
 	})), propDefault)
 	run := func(src string) float64 {
@@ -43,7 +42,7 @@ func idleHeld(t *testing.T, cfg Config, turns int, each func(*Runtime)) int {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.num
+		return v.Number()
 	}
 	run(idleSetup)
 	for range 40 {
@@ -55,17 +54,16 @@ func idleHeld(t *testing.T, cfg Config, turns int, each func(*Runtime)) int {
 		}
 	}
 	for range turns {
-		collectCycle()
+		collectCycle(r)
 		if each != nil {
 			each(r)
 		}
 		run("0")
 	}
-	runtime.GC()
-	runtime.GC()
+	r.heap.CollectMajor()
 	alive := 0
 	for _, ref := range refs {
-		if ref.Value() != nil {
+		if ref.alive() {
 			alive++
 		}
 	}
@@ -78,8 +76,10 @@ func idleHeld(t *testing.T, cfg Config, turns int, each func(*Runtime)) int {
 	return alive
 }
 
-// collectCycle has the collector end a cycle that the runtimes see (gcEpoch).
-func collectCycle() {
+// collectCycle has Go's collector end a cycle that the runtimes see
+// (gcEpoch), and r's heap a major collection.
+func collectCycle(r *Runtime) {
+	r.heap.CollectMajor()
 	for e := gcEpoch.Load(); gcEpoch.Load() == e; {
 		runtime.GC()
 		runtime.Gosched()
@@ -100,7 +100,7 @@ func TestIdleFunctionsLetGo(t *testing.T) {
 // global name names hold.
 func siteEntries(r *Runtime, name string) int {
 	n := 0
-	cc := globalObject(r, name).fn().closure.closureCode
+	cc := r.objFn(globalObject(r, name)).closure.closureCode
 	for i := range cc.ic {
 		if c := &cc.ic[i]; c.shape != noShape {
 			n++
@@ -135,7 +135,7 @@ func idleBusyKeep(t *testing.T, r *Runtime, turns int, each func()) {
 		return v
 	}
 	look := func() {
-		collectCycle()
+		collectCycle(r)
 		if each != nil {
 			each()
 		}
@@ -169,7 +169,7 @@ func idleBusyKeep(t *testing.T, r *Runtime, turns int, each func()) {
 	}
 	for i := range turns {
 		look()
-		if got := run("turn()").num; got != want {
+		if got := run("turn()").Number(); got != want {
 			t.Fatalf("turn() = %v, want %v", got, want)
 		}
 		for _, name := range names {
@@ -182,14 +182,14 @@ func idleBusyKeep(t *testing.T, r *Runtime, turns int, each func()) {
 	// are read from Go, so that no turn but the host's calls comes after
 	// the last turn(): a cycle before such a turn would have its look find
 	// hosted idle and empty its caches (idleLook).
-	hosted := r.global.getOwn(r.atoms.intern("hosted")).value()
-	arg, err := r.getValueProp(r.global.getOwn(r.atoms.intern("objs")).value(), Atom(atomIndexTag|0))
+	hosted := r.objGetOwn(r.global, r.atoms.intern("hosted")).value()
+	arg, err := r.getValueProp(r.objGetOwn(r.global, r.atoms.intern("objs")).value(), Atom(atomIndexTag|0))
 	if err != nil || !hosted.IsObject() || !arg.IsObject() {
 		t.Fatal(hosted, arg, err)
 	}
 	for range 4 {
 		look()
-		if v, err := r.Call(hosted, Undefined, []Value{arg}); err != nil || v.num != 1 {
+		if v, err := r.Call(hosted, Undefined, []Value{arg}); err != nil || v.Number() != 1 {
 			t.Fatalf("hosted = %v, %v, want 1", v, err)
 		}
 		if err := r.DrainJobs(); err != nil {
@@ -205,7 +205,7 @@ func idleBusyKeep(t *testing.T, r *Runtime, turns int, each func()) {
 			t.Errorf("%s: %d entries once it alone, or not at all, runs; want %d", name, got, kept)
 		}
 	}
-	if got := run("turn()").num; got != want {
+	if got := run("turn()").Number(); got != want {
 		t.Errorf("turn() = %v after its caches went, want %v", got, want)
 	}
 }
@@ -226,7 +226,7 @@ func TestIdleSuspended(t *testing.T) {
 		if !v.IsString() {
 			t.Fatalf("%s gave no string", src)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	run(`
 		var o = {}, log = [], go
@@ -239,7 +239,7 @@ func TestIdleSuspended(t *testing.T) {
 		f(o); ""`)
 	idle := func() {
 		for range 3 {
-			collectCycle()
+			collectCycle(r)
 			run(`""`)
 		}
 		for _, name := range []string{"gen", "f"} {

@@ -81,19 +81,19 @@ func TestBaselineReturnsCountRuns(t *testing.T) {
 		for _, name := range []string{"f", "g"} {
 			w, g := want[name], got[name]
 			if !g.bl {
-				t.Fatalf("%s: no baseline code", name)
+				countFatalf(t, "%s: no baseline code", name)
 			}
 			if w.bl {
-				t.Fatalf("%s: baseline code in the interpreter's run", name)
+				countFatalf(t, "%s: baseline code in the interpreter's run", name)
 			}
 			// counts[0] where both have the counts made (jitRegCounts),
 			// which a run in the interpreter makes later.
 			if g.runs != w.runs || g.enters != w.enters || g.counts0 != 0 && w.counts0 != 0 && g.counts0 != w.counts0 {
-				t.Errorf("%s in baseline code: %d runs counted, counts[0] %d, jitEnters %v; in the interpreter %d, %d, %v",
+				countErrorf(t, "%s in baseline code: %d runs counted, counts[0] %d, jitEnters %v; in the interpreter %d, %d, %v",
 					name, g.runs, g.counts0, g.enters, w.runs, w.counts0, w.enters)
 			}
 			if w.runs < n-1 || w.runs > n {
-				t.Errorf("%s: %d runs counted of %d", name, w.runs, n)
+				countErrorf(t, "%s: %d runs counted of %d", name, w.runs, n)
 			}
 			t.Logf("%s: %d runs counted, counts[0] %d, in baseline code and in the interpreter", name, g.runs, g.counts0)
 		}
@@ -136,7 +136,7 @@ func TestRunsCountedAcrossARelease(t *testing.T) {
 		// spent.
 		r.jitCallThreshold, r.jitICThreshold = 60000, 60000
 		cycles := 0
-		r.global.setOwnRaw(r.atoms.intern("cycle"), Obj(r.newNativeFunc("cycle", 0, func(*Runtime, Value, []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("cycle"), Obj(r.newNativeFunc("cycle", 0, func(*Runtime, Value, []Value) (Value, error) {
 			if cycles > 0 {
 				nativeSettled()
 			}
@@ -158,14 +158,14 @@ func TestRunsCountedAcrossARelease(t *testing.T) {
 			t.Fatal(err)
 		}
 		if r.weakMapRegistry().calls.epoch == epoch {
-			t.Fatalf("baseline %v: no collector's cycle let the caches go mid-turn", baseline)
+			countFatalf(t, "baseline %v: no collector's cycle let the caches go mid-turn", baseline)
 		}
 		if baseline && cl.closureCode.jitBL == nil {
-			t.Fatalf("g: no baseline code")
+			countFatalf(t, "g: no baseline code")
 		}
 		spent, per := before-cl.closureCode.jitRegTick, regWork(cl.reg)
 		if runs := spent / per; spent%per != 0 || runs != 3000 {
-			t.Errorf("baseline %v: g's 3,000 runs, a cycle among them, counted %d of its work %d (%d spent)", baseline, runs, per, spent)
+			countErrorf(t, "baseline %v: g's 3,000 runs, a cycle among them, counted %d of its work %d (%d spent)", baseline, runs, per, spent)
 		}
 		r.Close()
 	}

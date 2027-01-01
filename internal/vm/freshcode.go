@@ -33,7 +33,7 @@ import (
 // evaluation would ask the function's span for its handle, under its lock.
 type templateSites struct {
 	fn      weak.Pointer[bytecode.Function]
-	objects []*Object
+	objects []Object
 }
 
 // templateSitesAt is the fewest entries a realm's table is looked through at.
@@ -45,7 +45,7 @@ const templateSitesAt = 32
 // once it has doubled.
 //
 //go:noinline
-func newTemplateSites[_ any](re *Realm, table map[uintptr]*templateSites, fn *bytecode.Function, objects []*Object) *templateSites {
+func newTemplateSites[_ any](re *Realm, table map[uintptr]*templateSites, fn *bytecode.Function, objects []Object) *templateSites {
 	if len(table) >= max(int(re.templatesAt), templateSitesAt) {
 		maps.DeleteFunc(table, func(_ uintptr, s *templateSites) bool { return s.fn.Value() == nil })
 		re.templatesAt = int32(min(2*len(table), math.MaxInt32))
@@ -63,54 +63,46 @@ func newTemplateSites[_ any](re *Realm, table map[uintptr]*templateSites, fn *by
 // given q again. So it is looked through as it fills, one entry kept for
 // each object registered with q, and left room for as many again, for that
 // to be paid for.
-func protoUser[_ any](q, p *Object) weak.Pointer[Object] {
-	info := q.shape.side.info
+func (r *Runtime) protoUser(q, p Object) Object {
+	info := r.objShape(q).side.info
 	if n := len(info.users); n >= 32 && n == cap(info.users) {
-		// The up of an object kept is cleared until all are looked at, for
-		// another entry of it to go.
-		info.users = slices.DeleteFunc(info.users, func(w weak.Pointer[Object]) bool {
-			u := w.Value()
-			if u == nil {
+		info.users = slices.DeleteFunc(info.users, func(u Object) bool {
+			if u == 0 {
 				return true
 			}
-			ui := infoOf[struct{}](u.shape)
+			ui := infoOf[struct{}](r.objShape(u))
 			if ui == nil || ui.up != q {
 				return true
 			}
-			ui.up = nil
+			ui.up = 0
 			return false
 		})
-		for _, w := range info.users {
-			if u := w.Value(); u != nil {
-				infoOf[struct{}](u.shape).up = q
+		for _, u := range info.users {
+			if u != 0 {
+				infoOf[struct{}](r.objShape(u)).up = q
 			}
 		}
 		info.users = slices.Grow(info.users, len(info.users)+1)
 	}
-	return weak.Make(p)
+	return p
 }
 
-// verifyChain is, in a build with the verifier, the check of a cell of the
-// chain from p up that chainCell answers, with cell nil, or that an entry
-// hits: the cell is p's, and each object of the chain is registered with
-// the one above, on whose list it is as chainCell answers.
-//
 //go:noinline
-func verifyChain[_ any](p *Object, cell *protoCell) {
-	if p == nil {
+func (r *Runtime) verifyChain(p Object, cell *protoCell) {
+	if p == 0 {
 		if cell != nil && cell != nullChain {
 			panic("vm: an entry of the empty chain's has another's cell")
 		}
 		return
 	}
-	for q := p; q != nil; q = q.proto() {
-		info := infoOf[struct{}](q.shape)
+	for q := p; q != 0; q = r.objProto(q) {
+		info := infoOf[struct{}](r.objShape(q))
 		switch {
-		case info == nil || info.up != q.proto():
+		case info == nil || info.up != r.objProto(q):
 			panic("vm: a chain with a cell has an object not registered with its prototype")
 		case !info.cell.valid || q == p && cell != nil && cell != info.cell:
 			panic("vm: an entry's cell is not its chain's")
-		case cell == nil && info.up != nil && !slices.Contains(info.up.shape.side.info.users, weak.Make(q)):
+		case cell == nil && info.up != 0 && !slices.Contains(r.objShape(info.up).side.info.users, q):
 			panic("vm: an object registered with its prototype is not on its list")
 		}
 	}

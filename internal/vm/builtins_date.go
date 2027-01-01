@@ -3,11 +3,11 @@ package vm
 import (
 	"math"
 	"time"
-	"unsafe"
 
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/date"
 	"github.com/go-quickjs/go-intl/temporal"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Date, on go-intl's date package, which is V8's Date apart from any
@@ -26,10 +26,10 @@ import (
 
 // dateOf recovers a Date object's date from a receiver.
 func (r *Runtime) dateOf(this Value, name string) (*date.Date, error) {
-	if !this.IsObject() || this.Object().class != ClassDate {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassDate {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	d := inlineDate(this.Object())
+	d := r.inlineDate(this.Object())
 	if d == nil {
 		return nil, r.throwTypeError("%s called on an uninitialized Date", name)
 	}
@@ -66,44 +66,36 @@ func (r *Runtime) dateEnv() *date.Environment {
 	return env
 }
 
-// dateObject is a Date object and its date, which every Date has, in one
-// allocation.
-type dateObject struct {
-	Object
-	side extElems
-	d    date.Date
-}
-
 // newDateObject is a Date object of prototype proto, and its date, to be set.
-func newDateObject(proto *Object) (*Object, *date.Date) {
-	x := &dateObject{Object: Object{shape: rootFor(ClassDate, proto), class: ClassDate, flags: objExtensible | objHasExt}}
-	return &x.Object, &x.d
+func (r *Runtime) newDateObject(proto Object) (Object, *date.Date) {
+	o := r.newObj(proto, ClassDate)
+	d := &date.Date{}
+	r.objSetData(o, d)
+	return o, d
 }
 
-// inlineDate returns the embedded state of an initialized Date. A generic
-// object of this class has the ordinary data extension instead.
-func inlineDate(o *Object) *date.Date {
-	if o.flags&(objHasExt|objHasData) != objHasExt {
-		return nil
-	}
-	return &(*dateObject)(unsafe.Pointer(o)).d
+// inlineDate returns the date state of an initialized Date, or nil if
+// uninitialized.
+func (r *Runtime) inlineDate(o Object) *date.Date {
+	d, _ := r.objData(o).(*date.Date)
+	return d
 }
 
 // newDateObjectAt is a Date object of prototype proto with a time value,
 // clipped.
-func (r *Runtime) newDateObjectAt(proto *Object, t float64) *Object {
-	o, d := newDateObject(proto)
+func (r *Runtime) newDateObjectAt(proto Object, t float64) Object {
+	o, d := r.newDateObject(proto)
 	r.dateEnv().SetTime(d, t)
 	return o
 }
 
 // parseDate is Date.parse of s: an ASCII string read from its bytes
 // (date.Environment's ParseASCII), any other from its UTF-16 code units.
-func (r *Runtime) parseDate(s *String) float64 {
-	if !s.ascii || s.units16() != nil {
-		return r.dateEnv().Parse(s.codeUnits())
+func (r *Runtime) parseDate(s String) float64 {
+	if !r.strASCII(s) || r.heap.CachedUnits16View(heap.Ref(s)) != nil {
+		return r.dateEnv().Parse(r.strCodeUnits(s))
 	}
-	return r.dateEnv().ParseASCII(s.Go())
+	return r.dateEnv().ParseASCII(r.strFlatView(s)) // keeps nothing of it
 }
 
 // now returns the current time value, from the host's clock if one was
@@ -140,7 +132,7 @@ func dateToPrimitive(rt *Runtime, this Value, args []Value) (Value, error) {
 			"invalid hint for Date[Symbol.toPrimitive]")
 	}
 	var want hint
-	switch h.String().Go() {
+	switch rt.strFlatView(h.String()) {
 	case "number":
 		want = hintNumber
 	case "string", "default":
@@ -148,13 +140,13 @@ func dateToPrimitive(rt *Runtime, this Value, args []Value) (Value, error) {
 		want = hintString
 	default:
 		return Undefined, rt.throwTypeError(
-			"invalid hint %q for Date[Symbol.toPrimitive]", h.String().Go())
+			"invalid hint %q for Date[Symbol.toPrimitive]", rt.strFlatView(h.String()))
 	}
 	return rt.ordinaryToPrimitive(this, want)
 }
 
 func (r *Runtime) initDateBuiltins() {
-	r.proto.date = newObject(r.proto.object, ClassObject)
+	r.proto.date = r.newObj(r.proto.object, ClassObject)
 	p := r.proto.date
 
 	ctor := r.newCtor("Date", 7, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -162,7 +154,7 @@ func (r *Runtime) initDateBuiltins() {
 			// Called rather than constructed, Date ignores its arguments and
 			// reports the current time as a string. It is the only constructor
 			// that does something else entirely without `new`.
-			return Str(NewString(rt.dateEnv().String(rt.now()))), nil
+			return Str(rt.newString(rt.dateEnv().String(rt.now()))), nil
 		}
 		switch len(args) {
 		case 0:
@@ -173,9 +165,9 @@ func (r *Runtime) initDateBuiltins() {
 				return Obj(rt.newDateObjectAt(rt.proto.date, v.Number())), nil
 			}
 			// Copy a Date's time value without invoking its conversion methods.
-			if v.IsObject() && v.Object().class == ClassDate {
+			if v.IsObject() && rt.objClass(v.Object()) == ClassDate {
 				t := math.NaN()
-				if d := inlineDate(v.Object()); d != nil {
+				if d := rt.inlineDate(v.Object()); d != nil {
 					t = d.Value()
 				}
 				return Obj(rt.newDateObjectAt(rt.proto.date, t)), nil
@@ -199,7 +191,7 @@ func (r *Runtime) initDateBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			o, d := newDateObject(rt.proto.date)
+			o, d := rt.newDateObject(rt.proto.date)
 			rt.dateEnv().SetLocalTime(d, local)
 			return Obj(o), nil
 		}
@@ -209,7 +201,7 @@ func (r *Runtime) initDateBuiltins() {
 		return Float(rt.now()), nil
 	})
 	// Applied without a frame, by the interpreter and by native code.
-	setElemOp(r, ctor.getOwn(r.atoms.intern("now")).value().Object(), elemDateNow)
+	setElemOp(r, r.objGetOwn(ctor, r.atoms.intern("now")).value().Object(), elemDateNow)
 	r.defMethod(ctor, "parse", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.toString(arg(args, 0))
 		if err != nil {
@@ -249,7 +241,7 @@ func (r *Runtime) initDateBuiltins() {
 			return Undefined, rt.temporalErr(err)
 		}
 		rt.buildTemporal()
-		return temporalObject(rt.temporalInstantProto, instant), nil
+		return rt.temporalObject(rt.temporalInstantProto, instant), nil
 	})
 	r.defMethod(p, "setTime", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		d, err := rt.dateOf(this, "Date.prototype.setTime")
@@ -362,7 +354,7 @@ func (r *Runtime) initDateBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			return Str(NewString(write(rt.dateEnv(), t))), nil
+			return Str(rt.newString(write(rt.dateEnv(), t))), nil
 		})
 	}
 	format("toString", (*date.Environment).String)
@@ -373,7 +365,7 @@ func (r *Runtime) initDateBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(utcDateString[struct{}](t)), nil
+		return Str(utcDateString[struct{}](rt, t)), nil
 	})
 	// The three toLocale methods are Intl.DateTimeFormat with the fields each
 	// of them stands for, which is what ECMA-402 defines them as.
@@ -385,7 +377,7 @@ func (r *Runtime) initDateBuiltins() {
 				return Undefined, err
 			}
 			if math.IsNaN(t) {
-				return Str(NewString("Invalid Date")), nil
+				return Str(rt.newString("Invalid Date")), nil
 			}
 			d, err := rt.newDateTimeFormat(method, args, required, defaults, "")
 			if err != nil {
@@ -395,7 +387,7 @@ func (r *Runtime) initDateBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			return Str(NewString(text)), nil
+			return Str(rt.newString(text)), nil
 		})
 	}
 	locale("toLocaleString", intl.ComponentsAny, intl.ComponentsAll)
@@ -413,7 +405,7 @@ func (r *Runtime) initDateBuiltins() {
 			// rather than returning a placeholder string.
 			return Undefined, rt.throwRangeError("Invalid time value")
 		}
-		return Str(NewString(text)), nil
+		return Str(rt.newString(text)), nil
 	})
 	r.defMethod(p, "toJSON", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// Unlike the rest of the prototype this one is generic: it asks the
@@ -436,7 +428,7 @@ func (r *Runtime) initDateBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if !isCallable(fn) {
+		if !rt.isCallable(fn) {
 			return Undefined, rt.throwTypeError("toISOString is not a function")
 		}
 		return rt.call(fn, Obj(o), nil)
@@ -447,7 +439,7 @@ func (r *Runtime) initDateBuiltins() {
 	r.defSymbolMethod(p, r.wellKnown.toPrimitive, "[Symbol.toPrimitive]", 1, dateToPrimitive)
 	// The method is not writable, which is how a script can tell it apart from
 	// one a program installed.
-	if pd := p.getOwn(r.atoms.internSymbol(r.wellKnown.toPrimitive)); pd.ok() {
+	if pd := r.objGetOwn(p, r.atoms.internSymbol(r.wellKnown.toPrimitive)); pd.ok() {
 		pd.setFlags(pd.flags() &^ propWritable)
 	}
 }
@@ -543,12 +535,8 @@ func (r *Runtime) applyDateParts(d *date.Date, t float64, given []float64, start
 // its bytes together (newStringBytes), which go-intl writes into
 // (date.AppendUTCString). Its instantiation lays it out apart from the
 // interpreter's hot code.
-func utcDateString[_ any](t float64) *String {
+func utcDateString[_ any](r *Runtime, t float64) String {
 	var buf [32]byte
 	text := date.AppendUTCString(buf[:0], t)
-	out, b := newStringBytes(len(text))
-	copy(b, text)
-	out.setBytes(b)
-	out.length, out.ascii = len(b), true
-	return out
+	return r.asciiString(text)
 }

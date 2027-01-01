@@ -3,7 +3,7 @@ package vm
 import (
 	"fmt"
 	"strings"
-	"weak"
+	"unsafe"
 )
 
 // RegCacheDigest describes the inline caches the JIT reads of every
@@ -15,12 +15,12 @@ import (
 // (TestRegNativeCaches). It is a test's, and slow.
 func RegCacheDigest(r *Runtime) string {
 	var b strings.Builder
-	seenObj := map[*Object]bool{}
+	seenObj := map[Object]bool{}
 	seenCode := map[*closureCode]bool{}
-	var stack []*Object
+	var stack []Object
 	push := func(v Value) {
 		if v.IsObject() {
-			if o := v.Object(); o != nil && !seenObj[o] {
+			if o := v.Object(); o != 0 && !seenObj[o] {
 				seenObj[o] = true
 				stack = append(stack, o)
 			}
@@ -30,25 +30,25 @@ func RegCacheDigest(r *Runtime) string {
 	for len(stack) > 0 {
 		o := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if p := o.proto(); p != nil {
+		if p := r.objProto(o); p != 0 {
 			push(Obj(p))
 		}
-		for _, v := range o.vals() {
+		for _, v := range r.objVals(o) {
 			push(v)
 		}
-		if o.flags&objHasExt != 0 {
-			for _, v := range o.extAt().elems {
+		if r.objFlags(o)&objHasExt != 0 {
+			for _, v := range r.objElems(o) {
 				push(v)
 			}
 		}
-		fd := o.fn()
+		fd := r.objFn(o)
 		if fd == nil || fd.closure == nil {
 			continue
 		}
 		cl := fd.closure
 		for _, u := range cl.upvalues {
-			if u != nil && u.slot != nil {
-				push(u.get())
+			if u != 0 {
+				push(r.getUpval(u))
 			}
 		}
 		cc := cl.closureCode
@@ -64,7 +64,7 @@ func RegCacheDigest(r *Runtime) string {
 				n = int(s.poly.n)
 			}
 			fmt.Fprintf(&b, " ic%d own=%v shape=%v next=%v p1=%v p2=%v cell=%v idx=%d get=%v fills=%d poly=%d\n", i,
-				s.ownShape != nil, s.shape != nil, s.next != nil, s.p1 != nil, s.p2 != nil, s.cell != nil, s.idx, s.getter, s.fills, n)
+				s.ownShape != nil, s.shape != nil, s.next != nil, s.p1 != 0, s.p2 != 0, s.cell != nil, s.idx, s.getter, s.fills, n)
 		}
 		for i, ep := range cc.regEpochs {
 			fmt.Fprintf(&b, " g%d %v\n", i, ep == r.shapes.globalEpoch+1)
@@ -72,8 +72,8 @@ func RegCacheDigest(r *Runtime) string {
 		for i := range cc.regCalls {
 			e := &cc.regCalls[i]
 			callee := ""
-			if e.callee != nil {
-				if f := e.callee.fn(); f != nil && f.closure != nil && f.closure.fn != nil {
+			if e.callee != 0 {
+				if f := r.objFn(e.callee); f != nil && f.closure != nil && f.closure.fn != nil {
 					callee = f.closure.fn.Name
 				} else {
 					callee = "?"
@@ -108,7 +108,7 @@ type regCallKeep struct {
 // without regCallMarks), which is all a cache entry is made from again
 // (regCallsRestored).
 type regCallSeen struct {
-	callee weak.Pointer[Object]
+	callee Object
 	kind   uint8
 }
 
@@ -124,19 +124,40 @@ const regSeenDied = 128
 //
 //go:noinline
 func (r *Runtime) newRegCalls(cc *closureCode, n int) []regCallCache {
+	r.templateGrew(cc, n*int(unsafe.Sizeof(regCallCache{})))
 	return make([]regCallCache, n)
+}
+
+// newRegEpochs gives cc n epochs for its sites of globals, with what it had
+// of them.
+//
+//go:noinline
+func (r *Runtime) newRegEpochs(cc *closureCode, n int) {
+	e := make([]uint64, n)
+	copy(e, cc.regEpochs)
+	r.templateGrew(cc, 8*(n-len(cc.regEpochs)))
+	cc.regEpochs = e
 }
 
 // regCallsHold puts cc, whose call caches a call is about to fill, on the
 // list of templates whose caches the turn's end lets go (releaseRegCalls),
-// unless it is on it (regCallsHeld). The paths that fill a cache, misses
-// all, ask it; the calls that read one pay nothing for it.
+// unless it is on it (regCallsHeld), and on that of the caches the next
+// minor collection looks through (regCallsYoung, which a collection takes
+// back). The paths that fill a cache, misses all, ask it, where the
+// template is not on the second list; the calls that read one pay nothing
+// for it.
 //
 //go:noinline
 func (r *Runtime) regCallsHold(cc *closureCode) {
-	cc.regCallsHeld = true
-	k := &r.weakMapRegistry().calls
-	k.held = append(k.held, cc)
+	if !cc.regCallsYoung {
+		cc.regCallsYoung = true
+		r.callsListed(cc)
+	}
+	if !cc.regCallsHeld {
+		cc.regCallsHeld = true
+		k := &r.weakMapRegistry().calls
+		k.held = append(k.held, cc)
+	}
 }
 
 // releaseRegCalls empties, as a turn ends with no frame running, the call
@@ -161,10 +182,18 @@ func (r *Runtime) releaseRegCalls() {
 	k := &r.weakMaps.calls
 	for _, cc := range k.held {
 		cc.regCallsHeld = false
+		if cc.regCallsYoung {
+			// What is kept of them below may be as young, and the next
+			// fill holds them again.
+			cc.regCallsYoung = false
+			if h := cc.regSeenOf(); h != cc {
+				r.callsListed(h)
+			}
+		}
 		var seen []regCallSeen
 		for i := range cc.regCalls {
 			e := &cc.regCalls[i]
-			if e.callee == nil {
+			if e.callee == 0 {
 				continue
 			}
 			if jitBuilt && e.kind&regCallLeaf != 0 && e.cl != nil {
@@ -190,15 +219,7 @@ func (r *Runtime) releaseRegCalls() {
 				seen = seen[:len(cc.regCalls)]
 				cc.setCallsSeen(seen)
 			}
-			// The weak pointer the last let-go made, where the site called
-			// the same function since: a site that runs on calls the same
-			// one, cycle after cycle, and making one again costs Go's
-			// lookup of the object's weak handle under its lock.
-			w := seen[i].callee
-			if w.Value() != e.callee {
-				w = weak.Make(e.callee)
-			}
-			seen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
+			seen[i] = regCallSeen{callee: e.callee, kind: e.kind &^ regCallMarks}
 		}
 		clear(cc.regCalls)
 	}
@@ -226,8 +247,8 @@ func (cc *closureCode) setCallsSeen(seen []regCallSeen) {
 	}
 }
 
-// releaseRegCallsAtCycle is releaseRegCalls once each of the collector's
-// cycles (gcEpoch), mid-turn: an entry holds the function its site called
+// releaseRegCallsAtCycle is releaseRegCalls once each of the cycles of Go's
+// collector (gcEpoch), mid-turn: an entry holds the function its site called
 // last, its closure and its this, and a turn may last as long as the
 // program -- a benchmark's runs, a server's loop -- where a site the
 // interpreter no longer runs, its calls made by native code, kept what it
@@ -279,11 +300,11 @@ func (r *Runtime) releaseRegCallsAtCycle() {
 func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	calls := cl.regCalls
 	seen := cl.callsSeen()
-	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != nil {
+	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != 0 {
 		return calls
 	}
 	cl.setCallsSeen(nil)
-	if !cl.regCallsHeld {
+	if !cl.regCallsYoung {
 		r.regCallsHold(cl.closureCode)
 	}
 	// The code whose site each is: of a function with typed code, whose two
@@ -308,15 +329,15 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 			continue
 		}
 		seen[j] = regCallSeen{}
-		if j >= len(calls) || calls[j].callee != nil || x.kind == 0 {
+		if j >= len(calls) || calls[j].callee != 0 || x.kind == 0 {
 			continue
 		}
-		o := x.callee.Value()
-		if o == nil {
+		o := x.callee
+		if o == 0 {
 			seen[j].kind, died = regSeenDied, true
 			continue
 		}
-		fd := o.fn()
+		fd := r.objFn(o)
 		switch x.kind {
 		case regCallNative, regCallMarked:
 			calls[j] = regCallCache{callee: o, kind: x.kind}
@@ -339,7 +360,7 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 			if j >= own {
 				caller = typed
 			}
-			if ecl, rc, kind, this, enter := r.regCallKind(fd, x.kind != regCallThis, caller); kind != 0 && enter {
+			if ecl, rc, kind, this, enter := r.regCallKind(o, fd, x.kind != regCallThis, caller); kind != 0 && enter {
 				regCacheCallee(&calls[j], o, ecl, rc, this, kind, caller)
 			}
 		case regCallConstruct:

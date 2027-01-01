@@ -112,7 +112,7 @@ func TestJITSwitchCompares(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%s: got %q, interpreter %q", call, got, want)
 				}
 			}
@@ -130,7 +130,7 @@ func TestJITSwitchCompares(t *testing.T) {
 			calls = 0
 			run(`[strs(plain, 28000), nums(plain, 28000), eqs(plain, 28000)].join()`)
 			if h, i := r.jit.hosts-hosts, r.jit.interpreted-interpreted; h != 0 || i != 0 || calls-once > 3*280 {
-				t.Fatalf("switches and equalities: %d exits to Go, %d finished in the interpreter, %d calls of Go for ten times %d",
+				countFatalf(t, "switches and equalities: %d exits to Go, %d finished in the interpreter, %d calls of Go for ten times %d",
 					h, i, calls, once)
 			}
 			if r.jit.ssaEntries == entries {
@@ -141,5 +141,71 @@ func TestJITSwitchCompares(t *testing.T) {
 			}
 			run(all)
 		})
+	}
+}
+
+// TestJITSwitchStringForms switches natively on strings of each form of the
+// lengths of the constants: flat, ropes, ropes made flat, parts of a longer
+// string, and text of as many code units that is not all ASCII, whose bytes
+// are more. Each finds the interpreter's case.
+func TestJITSwitchStringForms(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 bytes, a rope's least
+	src := `
+		function pick(s) {
+			switch (s) {
+			case "": return 1;
+			case "a": return 2;
+			case "section": return 3;
+			case "` + long + `": return 4;
+			default: return s === "sectiom" ? 5 : 0;
+			}
+		}
+		var long = "` + long + `", two = "xy" + long + long, half = long.length / 2;
+		function forms() {
+			var rope = long.slice(0, half) + long.slice(half), flat = long.slice(0, half) + long.slice(half);
+			flat.charCodeAt(3);
+			var wide = long.slice(0, half) + "é" + long.slice(half + 1), wideFlat = wide + "";
+			wideFlat.charCodeAt(3);
+			var other = long.slice(0, 63) + String.fromCharCode(103);
+			return ["", "a", "b", "é", "sec" + "tion".slice(0), "sectiom", "sectiön", "ﬀection", rope, flat,
+				two.slice(2, 66), two.slice(1, 65), two.slice(66), wide, wideFlat, other, long, long + "!",
+				0, 7, -0, NaN, null, undefined, true, {}, Symbol.iterator, 7n];
+		}
+		function all(n) {
+			var out = "";
+			for (var i = 0; i < n; i++) {
+				var f = forms();
+				out = "";
+				for (var j = 0; j < f.length; j++) out += pick(f[j]);
+			}
+			return out;
+		}
+		`
+	var got [2]string
+	for i, cfg := range []Config{{}, {JIT: true}} {
+		r := newTestRuntime(t, cfg)
+		if cfg.JIT {
+			jitDefaultsForTest(r)
+		}
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			v, err := r.Run(compileForTest(t, `all(3000)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[i] = r.strGo(v.String())
+		}
+		if cfg.JIT {
+			jitNativeForTest(t, r, "all") // pick is inlined
+		}
+	}
+	if want := "1200350044404000400000000000"; got[0] != want || got[1] != want {
+		t.Errorf("the interpreter finds %s, native code %s, want %s", got[0], got[1], want)
 	}
 }

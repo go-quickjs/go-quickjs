@@ -117,7 +117,7 @@ var o = [1, 2];
 		r.SetJITWarmUp(calls, calls)
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 		ov, _ := r.GetProp(Obj(r.Global()), r.Intern("o"))
-		cc := fv.Object().fn().closure.closureCode
+		cc := r.objFn(fv.Object()).closure.closureCode
 		at := 0
 		for k := 1; k <= calls+8 && at == 0; k++ {
 			v, err := r.Call(fv, Undefined, []Value{ov})
@@ -162,7 +162,7 @@ func TestBaselineCappedLoopCheckSpends(t *testing.T) {
 		r.jitStress = jitStressConfig{}
 		r.SetJITWarmUp(400, 400)
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("lp"))
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		if _, err := r.Call(fv, Undefined, []Value{Int32(int32(n))}); err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // What the register interpreter's handlers run out of line: calls whose
@@ -13,22 +14,30 @@ import (
 // regDeadCall is a call of o on recv with args whose value nothing reads
 // but its truth: of the realm's exec or replace, the function told so
 // (deadCallRest); of anything else, the call.
-func (r *Runtime) regDeadCall(o *Object, recv Value, args []Value) (Value, error) {
+func (r *Runtime) regDeadCall(o Object, recv Value, args []Value) (Value, error) {
 	switch o {
 	case r.regexpExecFn:
-		var mark *Object
+		var mark Object
 		if recv.IsObject() {
 			mark = recv.Object()
 		}
-		return deadCallRest[struct{}](r, r.regexpExecDead, mark, o, o.fn(), recv, args)
+		fd := r.regexpExecFD
+		if fd == nil {
+			fd = r.objFn(o)
+		}
+		return deadCallRest[struct{}](r, r.regexpExecDead, mark, o, fd, recv, args)
 	case r.strReplaceFn:
-		var mark *Object
+		var mark Object
 		if len(args) > 0 && args[0].IsObject() {
 			mark = args[0].Object()
 		}
-		return deadCallRest[struct{}](r, r.strReplaceDead, mark, o, o.fn(), recv, args)
+		fd := r.strReplaceFD
+		if fd == nil {
+			fd = r.objFn(o)
+		}
+		return deadCallRest[struct{}](r, r.strReplaceDead, mark, o, fd, recv, args)
 	}
-	return r.callRest(o, o.fn(), recv, args)
+	return r.callRest(o, r.objFn(o), recv, args)
 }
 
 // regReuseSlot is the slot of the reuse site of rc's call at register pc
@@ -93,16 +102,13 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 		// The shape the keys led to from this root before, which the
 		// site keeps: transitions are
 		// never undone, so the values go in place.
-		var o *Object
-		if n == 2 && m == 2 {
-			o = newLiteralPair(final, vals[0], vals[1])
-		} else {
-			o = newShapedLiteral(final, ClassObject, m)
-			copy(o.vals()[:n], vals)
-			o.valn = uint32(n)
+		o := r.newShapedLiteral(final, ClassObject, m)
+		r.heap.ObjSetValn(heap.Ref(o), uint32(n))
+		for i, v := range vals {
+			r.storeProp(o, int32(i), v)
 		}
 		if verifyShapes {
-			checkShape(o)
+			r.checkShape(o)
 		}
 		regs[w.A()] = Obj(o)
 		return
@@ -115,12 +121,16 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 		cl.siteLearned(ic, was)
 		return
 	}
-	o := newShapedLiteral(root.orRoot(ClassObject, r.proto.object), ClassObject, m)
+	sh := root
+	if sh == nil {
+		sh = r.rootFor(ClassObject, r.proto.object)
+	}
+	o := r.newShapedLiteral(sh, ClassObject, m)
 	along := root != nil
 	for i, key := range keys {
 		name := cl.names[key]
-		if next := o.transition(name, propDefault); next != nil {
-			o.appendTransition(vals[i], next)
+		if next := r.objTransition(o, name, propDefault); next != nil {
+			r.objAppendTransition(o, vals[i], next)
 		} else {
 			// No transition where the shape tree is full: the long way,
 			// which for a fresh extensible object of distinct keys
@@ -129,8 +139,8 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 			_ = r.defineOwnProp(o, name, vals[i], propDefault)
 		}
 	}
-	markProgram(o.shape)
-	if s := o.shape; along && s != nil && !s.unique && !s.loose && int(s.n) == n && int(o.valn) == n &&
+	markProgram(r.objShape(o))
+	if s := r.objShape(o); along && s != nil && !s.unique && !s.loose && int(s.n) == n && int(r.objValn(o)) == n &&
 		(s.index != nil || n <= linearScanLimit) {
 		ic.next, ic.s1 = s, root
 	}
@@ -218,16 +228,18 @@ func (r *Runtime) regCatch(f *frame, c *regCode, k *regKept, regs *[1 << 16]Valu
 func (r *Runtime) regStepNext(st *iterState) (Value, bool, error) {
 	var fd *funcData
 	if st.next.IsObject() {
-		fd = st.next.Object().fn()
+		fd = r.objFn(st.next.Object())
 	}
 	if fd == nil || fd.closure == nil || fd.native != nil {
 		if fd != nil && fd.iterNext == iterNextMap && (fd.realm == nil || fd.realm == r.Realm) && st.iter.IsObject() {
-			if d, ok := st.iter.Object().dataOf().(*mapIterData); ok {
+			if d, ok := r.objData(st.iter.Object()).(*mapIterData); ok {
 				if err := r.tick(); err != nil {
 					st.done = true
 					return Undefined, false, err
 				}
-				st.mapStep = d.kind == mapIterKeys || d.kind == mapIterValues
+				if d.kind == mapIterKeys || d.kind == mapIterValues {
+					st.mapStep = d
+				}
 				v, ok := r.mapIterStep(d)
 				if !ok {
 					st.done = true
@@ -256,15 +268,15 @@ func (r *Runtime) regStepOf(st *iterState, res Value, err error) (Value, bool, e
 		st.done = true
 		return Undefined, false, err
 	}
-	if o := res.Object(); o.class == ClassObject {
+	if o := res.Object(); r.objClass(o) == ClassObject {
 		// An ordinary result's own data properties, read where they are,
 		// as Get reads them.
-		if d := o.getOwn(atomDone); d.ok() && d.flags()&(propAccessor|propPrivate|propDeleted) == 0 {
-			if d.value().Truthy() {
+		if d := r.objGetOwn(o, atomDone); d.ok() && d.flags()&(propAccessor|propPrivate|propDeleted) == 0 {
+			if r.Truthy(d.value()) {
 				st.done = true
 				return Undefined, false, nil
 			}
-			if v := o.getOwn(atomValue); v.ok() && v.flags()&(propAccessor|propPrivate|propDeleted) == 0 {
+			if v := r.objGetOwn(o, atomValue); v.ok() && v.flags()&(propAccessor|propPrivate|propDeleted) == 0 {
 				return v.value(), true, nil
 			}
 			v, err := r.getValueProp(res, atomValue)
@@ -280,7 +292,7 @@ func (r *Runtime) regStepOf(st *iterState, res Value, err error) (Value, bool, e
 		st.done = true
 		return Undefined, false, err
 	}
-	if done.Truthy() {
+	if r.Truthy(done) {
 		st.done = true
 		return Undefined, false, nil
 	}
@@ -294,18 +306,18 @@ func (r *Runtime) regStepOf(st *iterState, res Value, err error) (Value, bool, e
 
 // regColdWrap is wrap, R[A] = R[B] op R[C] for X.asUintN(w, x op y) or
 // asIntN's, the call right after it: where the callee is BigInt.asUintN
-// or asIntN and x and y BigInts held in their Values, the call's value
+// or asIntN and x and y BigInts of a word at most, the call's value
 // made at once, x op y of the call's width (wrapShort), and the call
 // passed over -- a built-in that has nothing
 // else to do; anything else the operator's value as ever, for the call.
 func (r *Runtime) regColdWrap(cl *closure, c *regCode, k *regKept, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	op := regStackOp[bytecode.ROp(regAuxAt(c, k.pc-1))&127]
 	a, b := regs[w.B()], regs[w.C()]
-	if a.isShortBig() && b.isShortBig() {
+	if a.IsBigInt() && b.IsBigInt() {
 		cw := regAt(c.code, k.pc)
 		if fv := regs[cw.A()]; fv.IsObject() {
-			if fd := fv.Object().fn(); fd != nil && (fd.mathOp == mathAsUintN || fd.mathOp == mathAsIntN) {
-				if v, ok := wrapShort(fd.mathOp == mathAsIntN, regs[int(cw.A())+2], op, a, b); ok {
+			if fd := r.objFn(fv.Object()); fd != nil && (fd.mathOp == mathAsUintN || fd.mathOp == mathAsIntN) {
+				if v, ok := r.wrapShort(fd.mathOp == mathAsIntN, regs[int(cw.A())+2], op, a, b); ok {
 					regs[w.A()] = v
 					regs[cw.B()] = v
 					k.pc++
@@ -340,12 +352,12 @@ func (r *Runtime) regColdWrap(cl *closure, c *regCode, k *regKept, w bytecode.RI
 // regGenCursor is the generator of register code st steps, or nil: its
 // step is regGenStep's, with no recover, its body throwing as register
 // code throws, with an error.
-func regGenCursor(st *iterState) *generator {
+func (r *Runtime) regGenCursor(st *iterState) *generator {
 	if !st.iter.IsObject() {
 		return nil
 	}
-	if o := st.iter.Object(); o.class == ClassGenerator {
-		if g := genOf(o); g.reg {
+	if h := r.head(st.iter.Object()); headClass(h) == ClassGenerator {
+		if g, _ := r.refs.Payload(h).(*generator); g != nil && g.reg {
 			return g
 		}
 	}
@@ -356,15 +368,15 @@ func regGenCursor(st *iterState) *generator {
 // registers regs' type covers, within the NumRegs the window was made with
 // (the verifier checks each far register an instruction names).
 func regFar(regs *[1 << 16]Value, i uint32) *Value {
-	return (*Value)(unsafe.Add(unsafe.Pointer(regs), uintptr(i)*unsafe.Sizeof(Value{})))
+	return (*Value)(unsafe.Add(unsafe.Pointer(regs), uintptr(i)*unsafe.Sizeof(Value(0))))
 }
 
 // regCallSiteNative fills the cache of call w's site, of cl, with o, fd its
 // function data, a built-in of realm, as the call path fills it
 // (regCallSlow), where it holds nothing.
-func regCallSiteNative(cl *closure, w bytecode.RInstr, o *Object, fd *funcData, realm *Realm) {
+func regCallSiteNative(cl *closure, w bytecode.RInstr, o Object, fd *funcData, realm *Realm) {
 	calls := cl.regCalls
-	if uint(w.C()) >= uint(len(calls)) || calls[w.C()].callee != nil || fd.native == nil || fd.bound || fd.realm != nil && fd.realm != realm {
+	if uint(w.C()) >= uint(len(calls)) || calls[w.C()].callee != 0 || fd.native == nil || fd.bound || fd.realm != nil && fd.realm != realm {
 		return
 	}
 	calls[w.C()] = regCallCache{callee: o, kind: regCallNative}

@@ -89,14 +89,14 @@ func TestTypeofTests(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	dda := r.NewObject()
-	dda.MarkHTMLDDA()
-	r.global.setOwnRaw(r.atoms.intern("dda"), Obj(dda), propDefault)
+	r.MarkHTMLDDA(dda)
+	r.objSetOwnRaw(r.global, r.atoms.intern("dda"), Obj(dda), propDefault)
 	v, err := r.Run(compileForTest(t, typeofTestSrc))
 	r.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != typeofTestWant {
+	if got := r.strGo(v.String()); got != typeofTestWant {
 		t.Errorf("got\n%s\nwant\n%s", got, typeofTestWant)
 	}
 }

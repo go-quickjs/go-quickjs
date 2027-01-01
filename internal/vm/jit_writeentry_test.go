@@ -70,10 +70,10 @@ func TestJITElementWritesHaveNoEntryUntilResumed(t *testing.T) {
 	hosts, guards, ended := e.ssaStats.hosts, e.ssaStats.guards, e.ssaStats.ended
 	both.agree(t, `update(1000)`)
 	if n := jitEntriesForTest(t, r, "update"); n != 1 {
-		t.Errorf("update's code has %d entries, want 1: its start", n)
+		countErrorf(t, "update's code has %d entries, want 1: its start", n)
 	}
 	if h, g, x := e.ssaStats.hosts-hosts, e.ssaStats.guards-guards, e.ssaStats.ended-ended; h != 0 || g != 0 || x != 0 {
-		t.Errorf("update left native code: %d host exits, %d guards failed, %d runs ended in the interpreter", h, g, x)
+		countErrorf(t, "update left native code: %d host exits, %d guards failed, %d runs ended in the interpreter", h, g, x)
 	}
 
 	for range 3 {
@@ -82,7 +82,7 @@ func TestJITElementWritesHaveNoEntryUntilResumed(t *testing.T) {
 	before := jitEntriesForTest(t, r, "setter")
 	both.agree(t, `setter(200, trapped())`)
 	if n := jitEntriesForTest(t, r, "setter"); n != before+1 {
-		t.Errorf("setter's code has %d entries after Go went on after its write, want %d", n, before+1)
+		countErrorf(t, "setter's code has %d entries after Go went on after its write, want %d", n, before+1)
 	}
 	// The site learns the setter it met, and its code is compiled again
 	// for it; from then on no run ends in the interpreter.
@@ -90,7 +90,7 @@ func TestJITElementWritesHaveNoEntryUntilResumed(t *testing.T) {
 	interpreted := r.jit.interpreted
 	both.agree(t, `setter(200, trapped())`, `setter(200, trapped())`)
 	if x := r.jit.interpreted - interpreted; x != 0 {
-		t.Errorf("setter's runs ended in the interpreter %d times once its write had an entry after it", x)
+		countErrorf(t, "setter's runs ended in the interpreter %d times once its write had an entry after it", x)
 	}
 	both.agree(t, `setter(200, plain())`, `setter(50, trapped())`)
 }

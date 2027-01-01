@@ -21,6 +21,8 @@ const (
 // run looks always.
 var jitWordChecksLane = os.Getenv("QJS_TEST_WORDCHECKS") == "1"
 
+var wordCheckRuns = testCheckRuns("words")
+
 // Every test of the package runs with the entry words checked
 // (jitBridgeWordsCheck): each code the cache holds has the word its state
 // makes (jitBridgeEnters, the predicate setBridgeWord sets it by), and
@@ -41,6 +43,9 @@ func init() {
 			if *n++; *n > jitWordLooksAll && *n%jitWordLooksEach != 0 {
 				return
 			}
+		}
+		if jitWordChecksLane && look {
+			wordCheckRuns.Add(1)
 		}
 		check := func(e *jitRegEntry, where string) {
 			want := uintptr(0)

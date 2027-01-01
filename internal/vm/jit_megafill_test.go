@@ -45,7 +45,7 @@ function plain(i) { var o = {}; for (var j = 0; j < i; j++) o["p" + j] = j; o.x 
 				if _, err := r.Run(compileForTest(t, src)); err != nil {
 					t.Fatal(err)
 				}
-				cl := globalObject(r, k.fn).fn().closure
+				cl := r.objFn(globalObject(r, k.fn)).closure
 				fills := func() int {
 					n := 0
 					for i := range cl.ic {
@@ -60,10 +60,10 @@ function plain(i) { var o = {}; for (var j = 0; j < i; j++) o["p" + j] = j; o.x 
 					}
 					n := fills()
 					if n != was+1 {
-						t.Fatalf("receiver %d: the site's fills went from %d to %d, want one more", i, was, n)
+						countFatalf(t, "receiver %d: the site's fills went from %d to %d, want one more", i, was, n)
 					}
 					if moved := cl.jitLearned != count; moved != k.counts(n) {
-						t.Errorf("fill %d: the count of learnings moved %v, want %v", n, moved, k.counts(n))
+						countErrorf(t, "fill %d: the count of learnings moved %v, want %v", n, moved, k.counts(n))
 					}
 				}
 				if r.jitLearns != 0 {
@@ -87,7 +87,7 @@ func TestJITLearningCrossingCounted(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `function f(o) { return o.x }`)); err != nil {
 		t.Fatal(err)
 	}
-	cl := globalObject(r, "f").fn().closure
+	cl := r.objFn(globalObject(r, "f")).closure
 	// f never runs, so that its caches learn from the fills below alone.
 	r.regOf(cl)
 	c := &cl.ic[0]

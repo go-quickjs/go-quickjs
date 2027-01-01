@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The tree's count (shapeTree.count) paces its sweeps, as a collector's
@@ -169,12 +171,12 @@ func setRoot[_ any](ps *shape, at int, s *shape) {
 // as met.
 //
 //go:noinline
-func chargeShape[_ any](t *shapeTree, p *Object) {
+func chargeShape[_ any](t *shapeTree, p Object) {
 	t.count++
 	t.settled++
 	t.stats.High = max(t.stats.High, t.count)
-	if p != nil {
-		p.flags |= objProtoMet
+	if p != 0 {
+		t.rt.objAddFlags(p, objProtoMet)
 	}
 }
 
@@ -200,7 +202,7 @@ func liveRoots[_ any](t *shapeTree, visit func(*shape)) []weak.Pointer[shape] {
 	kept := t.rootsAt[:0]
 	for _, w := range t.rootsAt {
 		s := w.Value()
-		if s == nil || seen[s] {
+		if s == nil || s.recordDead || seen[s] {
 			continue
 		}
 		seen[s] = true
@@ -234,13 +236,13 @@ func liveRoots[_ any](t *shapeTree, visit func(*shape)) []weak.Pointer[shape] {
 // from the first: rootIn asks firstRoot only for an ordinary object.
 //
 //go:noinline
-func firstRoot[_ any](_ Class, p *Object) *shape {
+func (r *Runtime) firstRoot(_ Class, p Object) *shape {
 	var t *shapeTree
-	if s := p.shape; s != nil {
+	if s := r.objShape(p); s != nil {
 		t = s.tree
 	}
 	if t == nil || !t.building {
-		p.flags |= objProtoMet
+		r.objAddFlags(p, objProtoMet)
 	}
 	return newUniqueShape(t, p, nil, nil)
 }
@@ -249,7 +251,7 @@ func firstRoot[_ any](_ Class, p *Object) *shape {
 // counting it if so (chargeShape).
 //
 //go:noinline
-func takeShape[_ any](t *shapeTree, p *Object) bool {
+func takeShape[_ any](t *shapeTree, p Object) bool {
 	if t.count >= t.sweepAt && !shapeRoom[struct{}](t) {
 		return false
 	}
@@ -266,6 +268,11 @@ func takeShape[_ any](t *shapeTree, p *Object) bool {
 func shapeRoom[_ any](t *shapeTree) bool {
 	if c := t.swept; c == nil || c.Load() || t.sweepEvery != 0 {
 		sweepShapes[struct{}](t)
+	} else if t.stats.Sweeps > 0 && t.rt != nil && t.rt.heap != nil {
+		// Dead shapes are held in r.shapeTable until an engine-heap major GC
+		// kills unreachable RecordShape entries; request one for the next
+		// safepoint so the following sweep can reclaim them.
+		t.rt.heap.RequestMajorGC()
 	}
 	if t.count < maxShapes {
 		return true
@@ -301,7 +308,7 @@ func sweepShapes[_ any](t *shapeTree) {
 	t.stats.High = max(t.stats.High, t.count)
 	var stack []*shape
 	for k, w := range t.weakEdges {
-		if c := w.Value(); c != nil {
+		if c := w.Value(); c != nil && !c.recordDead {
 			stack = append(stack, c)
 		} else {
 			delete(t.weakEdges, k)
@@ -488,8 +495,8 @@ func markProgramSlow[_ any](s *shape) {
 // undropSlow is undrop of o, whose layout a sweep dropped.
 //
 //go:noinline
-func undropSlow[_ any](o *Object) {
-	s := o.shape
+func (r *Runtime) undropSlow(o Object) {
+	s := r.objShape(o)
 	c := canonicalShape[struct{}](s)
 	if c == s {
 		return
@@ -497,8 +504,8 @@ func undropSlow[_ any](o *Object) {
 	if shapeCheck && (c.n != s.n || c.proto != s.proto || !slices.Equal(c.keys[:c.n], s.keys[:s.n])) {
 		panic("vm: an object moved to a layout of other keys")
 	}
-	o.shape = c
-	o.noteApart(apartMoved)
+	r.objSetShape(o, c)
+	r.noteApart(o, apartMoved)
 	if t := s.tree; t != nil {
 		t.stats.Migrated++
 	}
@@ -533,6 +540,9 @@ func transitionTo[_ any](s *shape, e shapeEdge) *shape {
 //
 //go:noinline
 func reviveShape[_ any](s *shape) bool {
+	if s.recordDead {
+		return false
+	}
 	if s.marks&shapeDropped == 0 {
 		return true
 	}
@@ -560,7 +570,7 @@ func reviveShape[_ any](s *shape) bool {
 //
 //go:noinline
 func canonicalShape[_ any](s *shape) *shape {
-	if s.marks&shapeDropped == 0 || reviveShape[struct{}](s) {
+	if s == nil || s.marks&shapeDropped == 0 || s.parent == nil || reviveShape[struct{}](s) {
 		return s
 	}
 	p := canonicalShape[struct{}](s.parent)
@@ -592,7 +602,7 @@ func weakChild[_ any](s *shape, e shapeEdge) *shape {
 		s.weakOut--
 	}
 	c := w.Value()
-	if c == nil {
+	if c == nil || c.recordDead {
 		return nil
 	}
 	s.addTransition(c, e)
@@ -627,7 +637,7 @@ func settleSites[_ any](r *Runtime) {
 //
 //go:noinline
 func keptCtorRoot[_ any](s *shape) *shape {
-	t, ps := s.tree, s.proto.ownLayout()
+	t, ps := s.tree, s.tree.rt.ownLayout(s.proto)
 	for i := 0; ; i++ {
 		k := rootAt[struct{}](ps, i)
 		if k == nil {
@@ -657,9 +667,8 @@ func ctorChild[_ any](s *shape, e shapeEdge) (*shape, bool) {
 	if k == s {
 		return nil, false
 	}
-	if s.apart && !k.apart {
-		// What s's objects take is k's from here on (shapeapart.go).
-		markApart[struct{}](k, apartMoved)
+	if s.apart && !k.apart && s.tree != nil && s.tree.rt != nil {
+		s.tree.rt.markApart(k, apartMoved)
 	}
 	c := k.child(e)
 	if c != nil && s.next == nil {
@@ -668,23 +677,10 @@ func ctorChild[_ any](s *shape, e shapeEdge) (*shape, bool) {
 	return c, true
 }
 
-// classProto gives ctor, a class constructor made a moment ago and so of a
-// shared layout of Function.prototype's, parent as its prototype (static
-// inheritance; linkClass), and marks parent as met. The first class made to
-// extend parent is given a layout of its own; those made after it take the
-// layout reached from the root kept on parent's own layout for functions by
-// the keys ctor has (protoTransition): a subclass made by each call of a
-// mixin or a factory, which had had a layout of its own made for each, a
-// shape and a copy of its keys, shares one with the others. linkClass so
-// gives the class's prototype object its parent's prototype too: a
-// subclass made by each call had had a layout of its own made for its
-// prototype, on which an object then made could not keep the prototype in
-// its table (polyproto.go), as on a prototype of a layout no other has.
-//
 //go:noinline
-func classProto[_ any](ctor, parent *Object) {
-	ctor.setProto(parent)
-	parent.flags |= objProtoMet
+func (r *Runtime) classProto(ctor, parent Object) {
+	r.objSetProto(ctor, parent)
+	r.objAddFlags(parent, objProtoMet)
 }
 
 // infoOf is the protoInfo of s, nil if s is nil or has none.
@@ -707,16 +703,19 @@ func sideOf[_ any](s *shape) *shapeSide {
 // layout s, on s's side (shapeKeys).
 //
 //go:noinline
-func keepForIn[_ any](s *shape, c *forInKeys) {
+func keepForIn[_ any](r *Runtime, s *shape, c *forInKeys) {
 	sideOf[struct{}](s).forIn = c
+	if s.recordID != 0 {
+		r.heap.TouchRecord(heap.RecordShape, s.recordID)
+	}
 }
 
 // newProtoInfo is a protoInfo, of a new valid cell, kept on s's side for
 // the object of layout s, a prototype (chainCell).
 //
 //go:noinline
-func newProtoInfo[_ any](s *shape) *protoInfo {
-	info := &protoInfo{cell: &protoCell{valid: true}}
+func (r *Runtime) newProtoInfo(s *shape) *protoInfo {
+	info := &protoInfo{rt: r, cell: &protoCell{valid: true}}
 	sideOf[struct{}](s).info = info
 	return info
 }
@@ -815,7 +814,7 @@ func (r *Runtime) ShapeModel() (held, layouts int) {
 	// A prototype's number, in the order the walk meets it, keys its
 	// layouts in place of its address: the same tree's model hashes alike
 	// from run to run.
-	protos := map[*Object]uint64{nil: 0}
+	protos := map[Object]uint64{0: 0}
 	var stack []item
 	push := func(s *shape) {
 		if s != nil && !seen[s] {

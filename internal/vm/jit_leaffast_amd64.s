@@ -8,7 +8,8 @@
 // LeafFast), as it jumps to jit's callGo: its context in DI, the call's
 // description in CX, where the call goes on in AX. To the Go runtime it
 // is, as callGo is, a function the Go function that entered the code
-// called. It calls jitLeafGo and goes where it says, the result's number
+// called. It has the call's description in the context (FrameMap) while
+// jitLeafGo makes the call, and goes where that says, the result's number
 // word in R11 and DI as it found it.
 TEXT ·jitLeafFast(SB), NOSPLIT|NOFRAME, $0-0
 	ADJSP $48
@@ -16,11 +17,13 @@ TEXT ·jitLeafFast(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ DI, 40(SP)
 	MOVQ DI, 0(SP)
 	MOVQ CX, 8(SP)
+	MOVQ CX, const_callFrameMap(DI)
 	MOVQ AX, 16(SP)
 	CALL ·jitLeafGo(SB)
 	MOVQ 24(SP), AX
 	MOVQ 32(SP), R11
 	MOVQ 40(SP), DI
+	MOVQ $0, const_callFrameMap(DI)
 	ADJSP $-48
 	JMP AX
 
@@ -40,10 +43,12 @@ TEXT ·jitGoFast(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ DI, 32(SP)
 	MOVQ DI, 0(SP)
 	MOVQ CX, 8(SP)
+	MOVQ CX, const_callFrameMap(DI)
 	MOVQ AX, 16(SP)
 	CALL ·jitGoDirect(SB)
 	MOVQ 24(SP), AX
 	MOVQ 32(SP), DI
+	MOVQ $0, const_callFrameMap(DI)
 	ADJSP $-40
 	JMP AX
 
@@ -107,10 +112,12 @@ TEXT name(SB), NOSPLIT|NOFRAME, $0-0; \
 	MOVQ DI, 32(SP); \
 	MOVQ DI, 0(SP); \
 	MOVQ CX, 8(SP); \
+	MOVQ CX, const_callFrameMap(DI); \
 	MOVQ AX, 16(SP); \
 	CALL fn(SB); \
 	MOVQ 24(SP), AX; \
 	MOVQ 32(SP), DI; \
+	MOVQ $0, const_callFrameMap(DI); \
 	ADJSP $-40; \
 	JMP AX
 

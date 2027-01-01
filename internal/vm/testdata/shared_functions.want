@@ -1,0 +1,29 @@
+closures 199800,3,4,false
+stores 53067,26733
+deep 72770
+callbacks 20400
+siblings 021021021021021021021021021021021021021021021021021021021021
+siblings deep in the stack 603300
+traces ba2ba2
+apply 813602,110,2,bound ,1
+accessors 100000
+constructors 280000,A2,B1001,truefalsetrue,false,truetrue,true
+own while constructing 117,true
+generators 19200,10/20 11/21 12/22 falsetruefalse
+arrows 91066
+arrows of classes t11P891P89P71t22
+this bound later 80,10ReferenceError
+names f,other,,2,false,5,p,q,pq,length/name/prototype,length/name/prototype,length/prototype/x
+homes <P1><Q2><Q1>
+classes 9200,2,20,truefalse
+own while on the stack 3870,120,n129129f0129,n100100f0100n00f00
+own while inlined 2010076,1undefined,91,1
+again 1999000,05110215320425530635740845951056161266371476581686791896910201071112211731224127513261377142814791530158116321683173417851836188719381989
+weak ab2false
+eval 11,4
+with 1number2undefined
+eval's variables number3number1
+arguments 1500
+literals B1B111true[object Number]functiontrue[object Number]functionB2B222
+sloppy object,object
+async 3,22,5,24,5,6

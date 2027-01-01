@@ -61,7 +61,7 @@ func TestJITElementUpdateReadsCells(t *testing.T) {
 		code, guards := jitRegEntryForTest(r, name), e.ssaStats.guards
 		v, err := r.Run(compileForTest(t, name+"(objs, 64)"))
 		want := map[string]string{"walk": "2016k6364", "back": "-726101408,0"}[name]
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("%s(objs, 64) = %v, %v; want %s", name, v, err, want)
 		}
 		if n := e.ssaStats.guards - guards; n != 0 || jitRegEntryForTest(r, name) != code {

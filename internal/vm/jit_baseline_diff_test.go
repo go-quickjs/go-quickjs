@@ -181,7 +181,7 @@ func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), s
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-	got := v.String().Go()
+	got := r.strGo(v.String())
 	if got != want {
 		gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
 		bad := 0
@@ -238,7 +238,7 @@ func TestBaselineDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := ref.strGo(v.String())
 	ref.Close()
 	seen := map[int]bool{}
 	for _, mode := range []string{"first", "budget"} {
@@ -494,7 +494,7 @@ func TestBaselineTypedDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := ref.strGo(v.String())
 	names := []string{"iadd", "isub", "imul2", "idivs", "idivu", "irems", "iremu", "iand", "ior", "ixor", "ishl", "ishr",
 		"iushr", "iimm", "iun", "icmp", "ibr", "ibrimm", "mv", "loop", "fops", "fread", "fcmpv", "fbr", "conv", "hmem", "glob", "consts"}
 	for name, how := range asmTypedOf(ref, "TDM", names) {
@@ -536,9 +536,9 @@ func asmTypedOf(r *Runtime, mod string, names []string) map[string]string {
 	for _, name := range names {
 		f, _ := r.GetProp(m, r.Intern(name))
 		switch {
-		case !f.IsObject() || f.Object().fn() == nil:
+		case !f.IsObject() || r.objFn(f.Object()) == nil:
 			out[name] = "no function"
-		case f.Object().fn().closure.regTyped == nil:
+		case r.objFn(f.Object()).closure.regTyped == nil:
 			out[name] = "no typed code"
 		default:
 			out[name] = ""

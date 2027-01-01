@@ -160,7 +160,7 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 		e := &calls[w.C()]
 		// The callee's tag and pointer read as words: read as a Value, the
 		// tag goes through a float register to be compared.
-		if regIsObject(&win[0]) && (*Object)(win[0].ref) == e.callee {
+		if win[0].IsObject() && win[0].Object() == e.callee {
 			// A leaf is answered first, before the frame's pc is written:
 			// its body reads nothing of the frame and throws nothing.
 			if e.kind&regCallLeaf != 0 {
@@ -176,7 +176,7 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 					return pc + 1
 				}
 				if e.rc.leaf == regLeafCode {
-					if v, ok := r.regLeafRun(e.cl, e.rc, base, int(w.X())); ok {
+					if v, ok := r.regLeafRun(e.callee, e.cl, e.rc, base, int(w.X())); ok {
 						regWindow(r.stack, wb)[w.B()] = v
 						return pc + 1
 					}
@@ -203,7 +203,7 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 					if e.rc.leaf == regLeafPure {
 						// pureCallAt checks the closure's misses.
 						r.pureRefused = false
-						v, ok = r.pureCallAt(e.callee.fn(), this, win[2:2+argc], 0, true)
+						v, ok = r.pureCallAt(e.callee, st.r.objFn(e.callee), this, win[2:2+argc], 0, true)
 					} else if ok = this.IsObject(); ok {
 						v, ok = r.leafCall(e.cl, this.Object(), win[2:2+argc])
 					}
@@ -240,13 +240,21 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 				if top > len(r.stack) || r.frameDepth >= r.maxFrames {
 					return st.done(r.throwRangeError("maximum call stack size exceeded"))
 				}
-				if r.interruptCounter--; r.interruptCounter <= 0 {
-					if err := r.checkInterruptNow(); err != nil {
-						return st.done(err)
+				saved := r.stackTop
+				if argEnd := base + 2 + argc; argEnd > r.stackTop {
+					r.stackTop = argEnd
+					if argEnd > r.stackHigh {
+						r.stackHigh = argEnd
 					}
 				}
-				saved := r.stackTop
-				if top > saved {
+				if r.interruptCounter--; r.interruptCounter <= 0 {
+					if err := r.checkInterruptNow(); err != nil {
+						r.stackTop = saved
+						return st.done(err)
+					}
+					r.safepointGC()
+				}
+				if top > r.stackTop {
 					r.stackTop = top
 					if top > r.stackHigh {
 						r.stackHigh = top
@@ -279,12 +287,11 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 				if len(nf.openUpvalues) != 0 {
 					nf.openUpvalues = nf.openUpvalues[:0]
 				}
-				if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || !nf.native.none() || nf.args != nil {
+				if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != 0 || nf.native != "" || nf.args != nil {
 					regClearFrame(nf)
 				}
-				if rc.newTarget {
-					nf.newTarget = Undefined
-				}
+				nf.this = Undefined
+				nf.newTarget = Undefined
 				nf.regKind = regFrameCall
 				var v Value
 				var err error
@@ -296,17 +303,20 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 				}
 				nf.regKind = 0
 				if rc.ncap != 0 && len(nf.openUpvalues) != 0 {
-					regCloseUpvalues(nf)
+					r.regCloseUpvalues(nf)
 				}
 				r.frameDepth--
 				r.stackTop = saved
+				if saved > r.stackHigh {
+					r.stackHigh = saved
+				}
 				if err != nil {
 					return st.done(r.regCallWEnd(nf, regFrameCall, err, saved, wb+int(w.B())))
 				}
 				regWindow(r.stack, wb)[w.B()] = v
 				return pc + 1
 			}
-		} else if regIsObject(&win[0]) && regSameTemplate(e, (*Object)(win[0].ref)) {
+		} else if win[0].IsObject() && r.regSameTemplate(f.cl, e, win[0].Object()) {
 			// Another closure of the callee's template, which the cache is
 			// now made: the call made again, which the cache answers.
 			return pc
@@ -319,18 +329,26 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 // regEnterWTyped is regEnterW for typed code rc: a frame that keeps no
 // arguments of its own and reads no new.target, run by runRegTyped in a
 // code entry of the typed table.
-func (r *Runtime) regEnterWTyped(o *Object, cl *closure, rc *regCode, base, argc int) (Value, error) {
+func (r *Runtime) regEnterWTyped(o Object, cl *closure, rc *regCode, base, argc int) (Value, error) {
 	top := base + int(rc.numRegs)
 	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
-	if r.interruptCounter--; r.interruptCounter <= 0 {
-		if err := r.checkInterruptNow(); err != nil {
-			return Undefined, err
+	saved := r.stackTop
+	if argEnd := base + 2 + argc; argEnd > r.stackTop {
+		r.stackTop = argEnd
+		if argEnd > r.stackHigh {
+			r.stackHigh = argEnd
 		}
 	}
-	saved := r.stackTop
-	if top > saved {
+	if r.interruptCounter--; r.interruptCounter <= 0 {
+		if err := r.checkInterruptNow(); err != nil {
+			r.stackTop = saved
+			return Undefined, err
+		}
+		r.safepointGC()
+	}
+	if top > r.stackTop {
 		r.stackTop = top
 		if top > r.stackHigh {
 			r.stackHigh = top
@@ -356,9 +374,10 @@ func (r *Runtime) regEnterWTyped(o *Object, cl *closure, rc *regCode, base, argc
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
+	f.this = Undefined
 	f.newTarget = Undefined
 	f.regKind = regFrameEnter
 	var v Value
@@ -370,10 +389,13 @@ func (r *Runtime) regEnterWTyped(o *Object, cl *closure, rc *regCode, base, argc
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.frameDepth--
 	r.stackTop = saved
+	if saved > r.stackHigh {
+		r.stackHigh = saved
+	}
 	return v, err
 }
 

@@ -26,16 +26,16 @@ func TestSpreadReservesRoom(t *testing.T) {
 		return e
 	}
 	plain := get(0).Object()
-	if int(plain.valc) != 20 || plain.flags&objInlineProps != 0 {
-		t.Errorf("spread of 20 made room for %d (inline %v)", int(plain.valc), plain.flags&objInlineProps != 0)
+	if int(r.objValc(plain)) != 20 || r.objFlags(plain)&objInlineProps != 0 {
+		t.Errorf("spread of 20 made room for %d (inline %v)", int(r.objValc(plain)), r.objFlags(plain)&objInlineProps != 0)
 	}
 	const want = `{"x":1,"k0":0,"k1":1,"k2":2,"k3":"three","k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,` +
 		`"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16,"k17":17,"k18":18,"k19":19,"y":2}`
-	if got := get(2).String().Go(); got != want {
+	if got := r.strGo(get(2).String()); got != want {
 		t.Errorf("got %s", got)
 	}
-	if n := get(3); n.num != 20 {
-		t.Errorf("%v keys", n.num)
+	if n := get(3); n.Number() != 20 {
+		t.Errorf("%v keys", n.Number())
 	}
 	r.Close()
 }

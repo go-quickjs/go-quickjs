@@ -50,7 +50,7 @@ func TestJITMathRandom(t *testing.T) {
 				if err != nil {
 					t.Fatalf("marking %v, %s: %v", marking, c, err)
 				}
-				if got, w := gv.String().Go(), wv.String().Go(); got != w {
+				if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 					t.Fatalf("marking %v, round %d, %s: got %.200s, interpreter %.200s", marking, round, c, got, w)
 				}
 			}
@@ -61,7 +61,7 @@ func TestJITMathRandom(t *testing.T) {
 		// (jitGoCall), which Math.random had been at each call, and never
 		// leaves: its cache's refills are calls of Go of an operation, as
 		// a Math function's are, which goCalls does not count.
-		cl := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 		e, code := jitStatsOfForTest(r, cl)
 		if e == nil {
 			t.Fatalf("marking %v: sum was not compiled: %+v", marking, e)

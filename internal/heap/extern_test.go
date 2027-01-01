@@ -38,7 +38,7 @@ func TestExternSlots(t *testing.T) {
 			t.Fatal(err)
 		}
 		refs[i] = ref
-		h.AttachExtern(ref, &refs[i], 8, ExternGoHeap)
+		h.AttachExtern(ref, &refs[i], 8)
 		words[i] = h.ExoticHeader(ref).Extern
 	}
 	check := func(when string) {
@@ -73,7 +73,7 @@ func TestExternSlots(t *testing.T) {
 		case 0:
 			refs[i] = RefNull
 		case 1:
-			h.ObjSetExtern(refs[i], nil, 0, ExternGoHeap)
+			h.ObjSetExtern(refs[i], nil, 0)
 			if h.ObjGetExtern(refs[i]) != nil || h.ExoticHeader(refs[i]).Extern != 0 || h.Header(refs[i]).HasExtern() {
 				t.Fatalf("object %d keeps the payload taken away", i)
 			}
@@ -98,7 +98,7 @@ func TestExternSlots(t *testing.T) {
 			t.Fatalf("a slot given up is taken for the new object's")
 		}
 	}
-	h.AttachExtern(ref, &refs[0], 8, ExternGoHeap)
+	h.AttachExtern(ref, &refs[0], 8)
 	words[0] = h.ExoticHeader(ref).Extern
 	if len(h.externs.freeList) != n-left-1 {
 		t.Errorf("%d slots are free, not %d: the table grew past those given up", len(h.externs.freeList), n-left-1)
@@ -135,7 +135,7 @@ func TestVerifyExternSlot(t *testing.T) {
 				if two[i], err = h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt); err != nil {
 					t.Fatal(err)
 				}
-				h.AttachExtern(two[i], &two[i], 8, ExternGoHeap)
+				h.AttachExtern(two[i], &two[i], 8)
 			}
 			h.CollectMajor()
 			h.VerifyHeap()
@@ -187,13 +187,13 @@ func TestAllocWithExtern(t *testing.T) {
 			if one == RefNull || err != nil {
 				t.Fatal(one, err)
 			}
-			heaps[1].AttachExtern(two, &data[i], uint64(size), ExternGoHeap)
+			heaps[1].AttachExtern(two, &data[i], uint64(size))
 			a, b := heaps[0].ExoticHeader(one), heaps[1].ExoticHeader(two)
 			s, z := slotAt(&a.Extern), slotAt(&b.Extern)
 			if x, y := (*[3]uint64)(unsafe.Pointer(a)), (*[3]uint64)(unsafe.Pointer(b)); *x != *y {
 				t.Fatalf("round %d: object %d has the header %x, made in two steps %x", round, i, *x, *y)
 			}
-			if s.Data != any(&data[i]) || s.owner != one || s.bytes != z.bytes || s.handle != z.handle || s.kind != z.kind || !s.inUse {
+			if s.Data != any(&data[i]) || s.owner != one || s.bytes != z.bytes || s.handle != z.handle || !s.inUse {
 				t.Fatalf("round %d: object %d has the slot %+v, made in two steps %+v", round, i, s, z)
 			}
 			if i%4 == 0 {

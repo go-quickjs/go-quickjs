@@ -42,8 +42,8 @@ type jitRegInlineLevel struct {
 	// called: known, the one the code inlined it for (abi.ExitInline's
 	// Callee), or, where the code has none -- a closure it makes, one it
 	// checked by its code -- the call's window's or the loop's callback
-	// slot's. Nil where that is no function of the closure cl.
-	callee, known *Object
+	// slot's. 0 where that is no function of the closure cl.
+	callee, known Object
 	// threw marks the innermost level whose operation Go made at its host
 	// exit threw, which its function's own code would leave for just the
 	// same (jitRegInlineLeft) -- as it would at a call in tail position that
@@ -75,9 +75,13 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	// What the callee of a call made from the innermost frame answered,
 	// where the frames are a call's (abi.ExitCalled): the call's
 	// pending answer, which the frame is finished with.
-	answer := s.regPending
+	answer := s.regPending // gcroot: its values are pinned below
+	held := r.openHeld()
+	r.heap.PinValue(answer.v.HeapValue())
+	r.heap.PinValue(answer.old.HeapValue())
+	r.holdThrown(answer.err)
 	var buf [4]jitRegInlineLevel
-	levels := buf[:0]
+	levels := buf[:0] // gcroot: each has what it names pinned
 	for i := range ins {
 		c := &ins[i]
 		var in *closure
@@ -101,7 +105,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		lv := jitRegInlineLevel{cl: in, wb: first + int(c.Base), pc: int(c.PC), kind: c.Kind, site: c.Site}
 		if c.Callee != 0 {
 			// The object, which the owner's code keeps alive.
-			lv.known = *(**Object)(unsafe.Pointer(&c.Callee))
+			lv.known = Object(c.Callee)
 		}
 		levels = append(levels, lv)
 	}
@@ -153,12 +157,14 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			// (jitRegLoopFinish's), which Go goes on calling.
 			called = r.stack[jitRegSlotIndex(owner.p, wb, owner.p.Locals+int(loop&0xffffffff)-1)+1]
 		}
-		if o := levels[k].known; o != nil {
+		if o := levels[k].known; o != 0 {
 			// The function object the code inlined the callee for, which
 			// its call's checks found (abi.ExitInline's Callee).
 			called = Obj(o)
 		}
 		levels[k].cl, levels[k].callee = r.jitInlineCallee(called, levels[k].cl)
+		r.heap.PinValue(Obj(levels[k].known).HeapValue())
+		r.heap.PinValue(Obj(levels[k].callee).HeapValue())
 		if kp := owner.keep; kp != nil && slices.Contains(kp.made, levels[k].cl) {
 			panic("vm: an inlined closure the code did not make is not where its call is")
 		}
@@ -205,7 +211,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			// stack trace shows: "at Array.forEach". Neither had been made,
 			// the callback named "Number.throwAt" by what its window's
 			// register 1 held, and the built-in left out.
-			if x.callee != nil && x.callee.fn().arrow {
+			if x.callee != 0 && r.objFn(x.callee).arrow {
 				r.jitRegPlainReceiver(x.callee, x.cl, x.wb)
 			} else {
 				r.jitRegForwardReceiver(x.cl, x.wb, r.stack[x.wb+1])
@@ -216,6 +222,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			switch regAt(caller.code, at).Op() {
 			case bytecode.RNewW:
 				x.construct, x.this = true, r.stack[x.wb+1]
+				r.heap.PinValue(x.this.HeapValue())
 			case bytecode.RCallW, bytecode.RCallWT:
 				// A plain call's receiver, for the frame (jitRegPlainReceiver).
 				r.jitRegPlainReceiver(x.callee, x.cl, x.wb)
@@ -253,7 +260,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	// which counts against nothing.
 	wanting := false
 	for k := n - 1; k >= 0; k-- {
-		x, f := &levels[k], frames[k]
+		x, f := &levels[k], frames[k] // gcroot: each has what it names pinned
 		if k == n-1 && called {
 			// Left at a native call it made: on with its callee's answer.
 			if answer.rest {
@@ -319,6 +326,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 				// call's count are Go's had left native code at every call.
 				if k := owner.keep; k != nil && !slices.ContainsFunc(l.inlines, func(y jitInline) bool { return int(y.pc) == at }) &&
 					slices.ContainsFunc(k.made, func(t *closure) bool { return t.fn == levels[0].cl.fn }) {
+					l.took()
 					l.inlines = append(l.inlines, jitInline{pc: int32(at), cl: jitWeakClosureOf(levels[0].cl), tmpl: jitTemplateOf(levels[0].cl)})
 				}
 				r.jitInlineLeft(l, at)
@@ -359,6 +367,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			v = x.this
 		}
 	}
+	r.closeHeld(held)
 	r.stackTopBack(saved)
 	s.codePaused = wanting
 	return v, err, true
@@ -434,7 +443,7 @@ func (r *Runtime) jitRegShapeMiss(x *jitRegInlineLevel) bool {
 			// p.accessors: do not treat that as a shape miss or poison p.mega.
 			if op, ok := r.jitRegPropOp(&frame{cl: x.cl}, x.cl.reg, x.wb, x.pc); ok && op.recv.IsObject() {
 				o := op.recv.Object()
-				if a, ok := r.jitAccessorCaseOf(o, o.shape, op.key, op.write); ok &&
+				if a, ok := r.jitAccessorCaseOf(o, r.objShape(o), op.key, op.write); ok &&
 					slices.ContainsFunc(p.accessors, func(k jitAccessorCase) bool { return k.set == a.set && k.fn == a.fn && k.shape == a.shape }) {
 					return false
 				}
@@ -504,7 +513,7 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		// compares it, called from the inlined frame (ssa's wholeAt).
 		// Not learned, isEOF(x)'s x == EOF inlined had left native code at
 		// each call.
-		str = r.jitRegCompareSeen(l, x.cl, c, x.wb, pc) || str
+		str = r.jitRegCompareSeen(l, c, x.wb, pc) || str
 		// An operator that met an object, whose conversion may run script.
 		str = r.jitRegObjectArithSeen(l, c, x.wb, pc) || str
 		// An operator whose operands met what the callee's lattice had not
@@ -541,8 +550,8 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 						continue
 					}
 					miss = true
-					if t.IsObject() && (y.obj.is(t.Object()) || y.byCode && t.Object().fn() != nil &&
-						t.Object().fn().closure != nil && y.cl.fn == uintptr(unsafe.Pointer(t.Object().fn().closure.fn))) {
+					if t.IsObject() && (y.obj.is(t.Object()) || y.byCode && r.objFn(t.Object()) != nil &&
+						r.objFn(t.Object()).closure != nil && y.cl.fn == uintptr(unsafe.Pointer(r.objFn(t.Object()).closure.fn))) {
 						miss = false
 						break
 					}
@@ -555,8 +564,8 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 				if miss {
 					var fd *funcData
 					o := t.Object()
-					if o != nil {
-						fd = o.fn()
+					if o != 0 {
+						fd = r.objFn(o)
 					}
 					miss = fd != nil && fd.closure != nil && fd.closure.reg != nil && r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X()))
 				}
@@ -592,7 +601,7 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		// A call of a function native callers never call, which Go calls
 		// from native code once the owner is compiled again
 		// (jitRegGenericSeen): it had left at each.
-		called = called || err == nil && fn != nil && jitRegGenericSeen(l, pc, fn)
+		called = called || err == nil && fn != 0 && r.jitRegGenericSeen(l, pc, fn)
 		// The site met what the code inlining it was not compiled for --
 		// its own code's to be compiled again for too (polyReopt) -- or
 		// a value not a number at a read the code takes for a number's
@@ -668,7 +677,7 @@ func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
 		return false
 	}
 	o := r.stack[at].Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.closure.reg == nil || fd.closure.closureCode == nil || r.jitRegCodeToCome(fd.closure) ||
 		!r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X())) {
 		return false
@@ -864,20 +873,20 @@ func jitInlineClosure(in *abi.ExitInline) *closure {
 // call into the inlined body compared it (jitCodeWord), or the function
 // itself, which had it as the code was compiled for it. One without is a
 // fault as any other value is.
-func (r *Runtime) jitInlineCallee(called Value, cl *closure) (*closure, *Object) {
-	if called.IsObject() && called.Object() != nil {
+func (r *Runtime) jitInlineCallee(called Value, cl *closure) (*closure, Object) {
+	if called.IsObject() && called.Object() != 0 {
 		o := called.Object()
-		if fd := o.fn(); fd != nil && fd.closure != nil && fd.closure.fn == cl.fn && fd.closure.reg != nil {
+		if fd := r.objFn(o); fd != nil && fd.closure != nil && fd.closure.fn == cl.fn && fd.closure.reg != nil {
 			cl = fd.closure
 		}
-		if runsClosure(o, cl) {
+		if r.runsClosure(o, cl) {
 			return cl, o
 		}
 	}
 	if r.test != nil {
 		panic("vm: an inlined callee's function is not where its call is")
 	}
-	return cl, nil
+	return cl, 0
 }
 
 // jitRegCallFrames pushes, past the frames below, the VM's frames of the
@@ -896,14 +905,26 @@ func (r *Runtime) jitRegCallFrames(i int, c *regCode, frames []*frame) []*frame 
 	if len(ins) == 0 {
 		return frames
 	}
-	jit.CallSlots(ctx, int(ins[0].Base), func(slot int, num uint64, ref unsafe.Pointer) {
+	jit.CallSlots(ctx, int(ins[0].Base), func(slot int, word, big uint64) {
 		if k := first + slot; k >= 0 && k < len(r.stack) {
-			w := abi.Slot{Num: num, Ref: ref}
-			r.stack[k] = *(*Value)(unsafe.Pointer(&w))
+			r.stack[k] = r.jitRecordValue(word, big)
 		}
 	})
 	rpc, _ := jit.CallPC(ctx)
 	return r.jitRegInlinedFrames(ins, first, c, int(rpc), frames)
+}
+
+// jitRecordValue is the value a native call's description has of word: the
+// value itself, or, big saying it is an unboxed BigInt's bits
+// (abi.RecordBigI64, RecordBigU64), the BigInt.
+func (r *Runtime) jitRecordValue(word, big uint64) Value {
+	switch big {
+	case abi.RecordBigI64:
+		return r.shortBig(int64(word))
+	case abi.RecordBigU64:
+		return r.shortBigMag(false, word)
+	}
+	return Value(word)
 }
 
 // jitRegCallFramesOf is jitRegCallFrames of the call whose state is st,
@@ -924,10 +945,9 @@ func (r *Runtime) jitRegCallFramesOf(run *abi.Context, st *abi.CallState, window
 	if !ok1 || !ok2 {
 		return frames
 	}
-	jit.CallSlotsOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(ins[0].Base), func(slot int, num uint64, ref unsafe.Pointer) {
+	jit.CallSlotsOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(ins[0].Base), func(slot int, word, big uint64) {
 		if k := first + slot; k >= 0 && k < len(r.stack) {
-			w := abi.Slot{Num: num, Ref: ref}
-			r.stack[k] = *(*Value)(unsafe.Pointer(&w))
+			r.stack[k] = r.jitRecordValue(word, big)
 		}
 	})
 	return r.jitRegInlinedFrames(ins, first, c, int(st.PC), frames)
@@ -952,7 +972,7 @@ func (r *Runtime) jitRegInlinedFrames(ins []abi.ExitInline, first int, c *regCod
 		wb := first + int(in.Base)
 		called := r.stack[wb]
 		if in.Callee != 0 {
-			called = Obj(*(**Object)(unsafe.Pointer(&in.Callee)))
+			called = Obj(Object(in.Callee))
 		}
 		cl, callee := r.jitInlineCallee(called, cl)
 		lv := jitRegLevel{cl: cl, c: cl.reg, wb: wb, inline: true, called: callee}
@@ -1062,7 +1082,7 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	if jitRegWideCall(ctx.GoOp) || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc {
 		return false
 	}
-	if (op == bytecode.RCallW || op == bytecode.RCallMW) && jitInClosure(jitGoArg(ctx, int(kind))) {
+	if (op == bytecode.RCallW || op == bytecode.RCallMW) && r.jitInClosure(jitGoArg(ctx, int(kind))) {
 		// The calls of the callee after it the handlers' (jitIn), its
 		// level given a native context for them, as for a call of its own
 		// code's -- before the inlined frames are shown past the level's.
@@ -1115,7 +1135,7 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 			v, err = r.regTailRest()
 		}
 	}
-	if err == nil && op != bytecode.RNewW && jitInClosure(callee) {
+	if err == nil && op != bytecode.RNewW && r.jitInClosure(callee) {
 		r.jitInLearn(ctx, callee)
 	}
 	if err == nil && r.stopped == nil {

@@ -28,12 +28,12 @@ func TestPrivateNamesKeepTheirAtoms(t *testing.T) {
 		r.Close()
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("%s, want %s", got, want)
 	}
 	// A symbol another table interns gets an atom of that table's,
 	// not the one the symbol remembers.
-	sym := NewSymbol("shared", true)
+	sym := r.newSymbol("shared", true)
 	mine := r.atoms.internSymbol(sym)
 	other := newAtomTable()
 	theirs := other.internSymbol(sym)

@@ -184,11 +184,11 @@ func TestApartLayoutKinds(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := v.Object()
-			if got := o.flags&objInlineProps == 0; got != tt.apart {
+			if got := r.objFlags(o)&objInlineProps == 0; got != tt.apart {
 				t.Fatalf("apart %v, want %v", got, tt.apart)
 			}
-			if o.shape.unique || o.shape.isApart() != tt.apart || o.shape.valuesInside() == tt.apart {
-				t.Fatalf("its layout: unique %v, apart %v, values inside %v; want a shared one, apart %v", o.shape.unique, o.shape.isApart(), o.shape.valuesInside(), tt.apart)
+			if r.objShape(o).unique || r.objShape(o).isApart() != tt.apart || r.objShape(o).valuesInside() == tt.apart {
+				t.Fatalf("its layout: unique %v, apart %v, values inside %v; want a shared one, apart %v", r.objShape(o).unique, r.objShape(o).isApart(), r.objShape(o).valuesInside(), tt.apart)
 			}
 			after := r.ShapeStats().Apart
 			if tt.apart && after[tt.why] == before[tt.why] {
@@ -234,7 +234,7 @@ func TestApartLayoutsReached(t *testing.T) {
 			}
 			if tt.sweep {
 				sweepShapes[struct{}](r.shapes)
-				if s := globalObject(r, tt.after).shape; s.marks&shapeDropped == 0 {
+				if s := r.objShape(globalObject(r, tt.after)); s.marks&shapeDropped == 0 {
 					t.Fatal("the sweep kept the layout")
 				}
 				if _, err := r.Run(compileForTest(t, `JSON.parse('{"q1":1,"uniq":2,"more":3,"yet":4,"last":5}'); o.q1`)); err != nil {
@@ -242,8 +242,8 @@ func TestApartLayoutsReached(t *testing.T) {
 				}
 			}
 			o := globalObject(r, tt.after)
-			if o.flags&objInlineProps != 0 || o.shape.unique {
-				t.Fatalf("not apart on a shared layout: flags %#x, unique %v", o.flags, o.shape.unique)
+			if r.objFlags(o)&objInlineProps != 0 || r.objShape(o).unique {
+				t.Fatalf("not apart on a shared layout: flags %#x, unique %v", r.objFlags(o), r.objShape(o).unique)
 			}
 			checkApartNow(t, r, tt.name)
 		})
@@ -260,13 +260,13 @@ func TestApartReservedAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := v.Object()
-	if o.shape.isApart() {
+	if r.objShape(o).isApart() {
 		t.Fatal("apart as made")
 	}
 	before := r.ShapeStats().Apart[apartReserved]
-	o.reserveProps(9)
-	if !o.shape.isApart() || r.ShapeStats().Apart[apartReserved] != before+1 {
-		t.Errorf("apart %v, counted %d after %d", o.shape.isApart(), r.ShapeStats().Apart[apartReserved], before)
+	r.objReserveProps(o, 9)
+	if !r.objShape(o).isApart() || r.ShapeStats().Apart[apartReserved] != before+1 {
+		t.Errorf("apart %v, counted %d after %d", r.objShape(o).isApart(), r.ShapeStats().Apart[apartReserved], before)
 	}
 	checkApartNow(t, r, "reserved")
 }
@@ -281,17 +281,17 @@ func TestCheckApartFinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := v.Object()
-	if err := checkApart(o); err != nil {
+	if err := r.checkApart(o); err != nil {
 		t.Fatal(err)
 	}
 	var was []*shape
-	for s := o.shape; s != nil; s = s.parent {
+	for s := r.objShape(o); s != nil; s = s.parent {
 		if s.apart {
 			s.apart = false
 			was = append(was, s)
 		}
 	}
-	if len(was) == 0 || checkApart(o) == nil {
+	if len(was) == 0 || r.checkApart(o) == nil {
 		t.Fatalf("%d marks taken away, and the object apart passes", len(was))
 	}
 	if h := r.ApartHeap(); h.Unmarked != 1 || h.First == nil {

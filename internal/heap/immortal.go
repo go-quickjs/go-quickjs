@@ -18,20 +18,9 @@ const (
 	StrFlagNearRead2 uint16 = 1 << 9
 )
 
-// TypeofStringIndex names the 8 immortal typeof result strings.
-const (
-	TypeofUndefined = iota
-	TypeofObject
-	TypeofBoolean
-	TypeofNumber
-	TypeofString
-	TypeofSymbol
-	TypeofBigInt
-	TypeofFunction
-	TypeofCount
-)
-
-var typeofNames = [TypeofCount]string{
+// typeofNames is what typeof answers, in the order the JIT's code has them in
+// (ssa.TypeofUndefined and those after it).
+var typeofNames = [...]string{
 	"undefined", "object", "boolean", "number",
 	"string", "symbol", "bigint", "function",
 }
@@ -44,7 +33,7 @@ var typeofNames = [TypeofCount]string{
 type Immortals struct {
 	EmptyString              Ref
 	Chars                    [256]Ref
-	Typeof                   [TypeofCount]Ref
+	Typeof                   [len(typeofNames)]Ref
 	HostSlotSymbol           Ref
 	HostModuleCompilerSymbol Ref
 	AbsentHolder             Ref

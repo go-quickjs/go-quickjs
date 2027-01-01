@@ -21,7 +21,6 @@ func (c *Compiler) bigToHandler(pc int, w bytecode.RInstr) {
 		c.bigOperand(w.A(), x5, x4, true, handler)
 		c.upvalAddr(uint32(w.B()), handler)
 		a.Load(x1, x3, 0)
-		a.Load(x2, x3, 8)
 		c.bigWords(x1, x3, true, handler)
 		hiSame, done := a.NewLabel(), a.NewLabel()
 		a.Cmp(x3, x4, true)

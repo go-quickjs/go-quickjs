@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A string's replace by a template without a $, both ASCII, is made in one
@@ -35,7 +37,7 @@ func TestJITRegExpReplaceFlat(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.src, got, c.want)
 			}
 		}
@@ -71,7 +73,7 @@ function match(s, re, n) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				run := func(s *String, count, n int) {
+				run := func(s String, count, n int) {
 					t.Helper()
 					want := count * n
 					if name == "replace" {
@@ -82,11 +84,11 @@ function match(s, re, n) {
 						t.Fatalf("%s /%s/g: got %v, %v, want %d", name, lit, v, err, want)
 					}
 				}
-				run(NewString("😀"+lit), 1, 2000)
+				run(r.newString("😀"+lit), 1, 2000)
 				jitNativeForTest(t, r, name)
-				s := NewString(strings.Repeat("😀"+lit, 10000))
+				s := r.newString(strings.Repeat("😀"+lit, 10000))
 				run(s, 10000, 2)
-				if s.units16() != nil {
+				if r.heap.CachedUnits16View(heap.Ref(s)) != nil {
 					t.Fatalf("%s /%s/g cached the subject's UTF-16 units", name, lit)
 				}
 			}

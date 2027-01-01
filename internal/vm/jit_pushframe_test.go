@@ -73,7 +73,7 @@ func TestJITPushDeepestFrame(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						got := v.String().Go()
+						got := r.strGo(v.String())
 						if i == 0 {
 							want = got
 							last = last || got == "RangeError"

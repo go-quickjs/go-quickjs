@@ -16,7 +16,7 @@ func regTableRunSrc(t *testing.T, src string, native bool) string {
 	if err != nil {
 		t.Fatalf("native %v: %v", native, err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestRegTableFastPaths runs what the Go table's fast paths of

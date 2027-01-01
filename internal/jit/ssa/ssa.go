@@ -117,10 +117,8 @@ const (
 	// not a hole, whatever it holds. OpLoadCell reads it, with the cell as
 	// its shadow (origin.go).
 	OpElemCell // ptr, f64 -> source
-	// OpElemStore stores any value -- tagged, its pointer word found where
-	// it came from, as OpPropWrite's -- in an Array's element that is
-	// there and not a hole, the cells a reference live after it may have
-	// been read from checked first (storeChecks); anything else is Go's
+	// OpElemStore stores any value -- tagged, as OpPropWrite's -- in an
+	// Array's element that is there and not a hole; anything else is Go's
 	// (GoElemStore). One whose value is a number is OpElemWrite's
 	// (simplify).
 	OpElemStore // ptr, f64, tagged, source... -> none
@@ -146,7 +144,7 @@ const (
 	// a store's checks.
 	// A reference read from an object: the property's cell, found as a read
 	// finds it, and the value there, whatever it is. The value's Shadow is
-	// the cell, which an exit has Go copy from (origin.go).
+	// the cell (origin.go).
 	OpPropCell // ptr -> source: the property's value's address
 	OpLoadCell // source -> tagged: the value at a cell
 	// A global name's cell (abi.Context.Global): the binding at Index of
@@ -212,7 +210,7 @@ const (
 	// building flag is set has it cleared, so that nothing appends to it in
 	// place after this, where a loop's builder is used outside the loop
 	// (stringBuilders) or a binding appends grow has been read (ir's
-	// StringFreeze, the VM's strFreeze). It writes no cell.
+	// StringFreeze). It writes no cell.
 	OpFreeze // tagged -> none
 	// OpOddballF64 is OpUnboxF64 that converts undefined, null and the
 	// booleans too, as ToNumber does -- NaN, 0, 0 and 1 -- and exits for
@@ -377,7 +375,7 @@ const (
 	// and is whether the operand is an object, whose settled value Go
 	// tells (GoAwait); any other value is its own.
 	OpAwaitReady // tagged -> bool
-	// OpSameSymbol guards that a value is the symbol at Const's address: a
+	// OpSameSymbol guards that a value is the symbol whose Ref Const is: a
 	// private member's key, which each evaluation of its class mints
 	// anew, the one its code was compiled for (ir.Instruction's Private).
 	OpSameSymbol // value -> none
@@ -394,17 +392,15 @@ const (
 	// call of Go (GoIterClose), native code going on after it where Go
 	// closes it.
 	OpIterClosed // cursor -> none
-	// OpKeepRef is a tagged value's pointer word (Args[0]), read where it
-	// came from (origin.go), or 0 for a primitive's; 0 while the collector
-	// marks. Every keep at a store reads first (keep.go).
+	// OpKeepRef is a tagged value's word (Args[0]), read before the keeps
+	// of its group (keep.go).
 	OpKeepRef // tagged -> ptr
-	// OpKeep copies a tagged value (Args[0]) into the context's keep cell
-	// Index (abi.Context.Keep) -- its number word, and its pointer word,
-	// read where it came from by the keep itself, or before it (Args[1],
-	// OpKeepRef) where another keep of its store writes that cell first
-	// (fuseKeepRefs) -- and is that cell's address: a value read from a
-	// cell a store then overwrites is read from there since (keep.go).
-	// While the collector marks Go writes it, called from native code.
+	// OpKeep copies a tagged value (Args[0]) into the frame's keep cell
+	// Index (abi.ExitFrame's KeepBase) and is that cell's address: a value
+	// read from a cell a store then overwrites is read from there since
+	// (keep.go). Args[1], if there is one, is its OpKeepRef, which stands
+	// before the keeps of its group where another of them writes the cell
+	// the value came from (fuseKeepRefs).
 	OpKeep // tagged[, ptr] -> source
 	// OpKept is a tagged value (Args[1]) whose shadow is a keep (Args[0]).
 	OpKept // source, tagged -> tagged
@@ -412,8 +408,8 @@ const (
 	// OpCall calls natively one of the functions Calls are, as V8's code
 	// calls another's: the call's operands are its arguments -- the
 	// receiver, for a method, the function, then the call's arguments --
-	// and its result is the callee's number word, its pointer word in the
-	// context's keep cell Index (OpCallCell). It fails, its state's exit,
+	// and its result is the callee's, in a register and in the
+	// frame's keep cell Index (OpCallCell). It fails, its state's exit,
 	// Go making the call, when it is none of them or cannot be made
 	// natively. Code goes on after it: what is used after it is in memory
 	// (mir's allocate), and a reference read from a cell is kept before it
@@ -421,7 +417,7 @@ const (
 	// native code, Go makes this frame from the call's state, its records
 	// (abi.RecordDirect).
 	OpCall // tagged... -> tagged
-	// OpCallCell is the keep cell a call's result's pointer word is in.
+	// OpCallCell is the keep cell a call's result is in.
 	OpCallCell // tagged -> source
 
 	// OpSqrtF64 and OpAbsF64 are Math.sqrt's and Math.abs's of a number
@@ -431,10 +427,11 @@ const (
 	OpAbsF64  // f64 -> f64
 	// OpInstanceOf is the instanceof operator's ordinary answer
 	// (InstanceOfSite): whether a value (Args[0]) has the object Args[1]
-	// among its prototypes -- false for one that is not an object -- found
+	// is, which a guard has found one, among its prototypes -- false for a
+	// value that is not an object -- found
 	// natively along the chain. It exits, Go making the operation, at a
 	// proxy, whose prototypes are its handler's.
-	OpInstanceOf // tagged, ptr -> bool
+	OpInstanceOf // tagged, tagged -> bool
 	// OpTypeIs is typeof x === the type Index says (ir.TypeNumber...),
 	// negated when Const.Bits is 1: told by x's word, and an object's
 	// class and [[IsHTMLDDA]]; an object of another class, a proxy, exits,
@@ -451,8 +448,8 @@ const (
 	// OpUpvalueCell is the cell captured binding Index's value is in now
 	// -- with Aux 1, captured local Index's of the code's own cells, in
 	// their locals' order (ir.Program's Cells, abi.Context's Cells), or,
-	// with Aux 2, captured binding Index's of the closure whose cells are
-	// at Const.Bits, an inlined callee's (InlineSite's Upvalues): its
+	// with Aux 2, captured binding Index's of the function whose
+	// reference Const.Bits is, an inlined callee's (InlineSite's Upvalues): its
 	// frame's slot while the frame runs, its own once closed -- found
 	// again each time, as closing moves it (ir.UpvalueRead).
 	OpUpvalueCell // -> source
@@ -525,16 +522,15 @@ const (
 	// unboxed, their arithmetic native.
 	//
 	// OpBigUnbox is the BigInt a tagged value (Args[0]) is: it exits unless
-	// the value is one held in a value (abi.Encoding's ShortBigTag), its low
-	// bits in the number word and its high ones the pointer word's distance
-	// from ShortBigHigh, which is read where OpKeepRef reads it.
+	// the value is one of the int64 range, held in the word itself where
+	// it is of 50 bits (abi.Encoding's ShortBigBase), otherwise in an
+	// object of the heap.
 	OpBigUnbox // tagged -> i64
-	// OpBigBox is the BigInt Args[0] as a value: its number word, the
-	// value's both words written to the context's keep cell Index, as a
-	// call's result is (OpBigCell's), with Go's write barrier while the
-	// collector marks. It writes that cell alone, which a value read from
-	// it before is kept from (keepAcrossStores), as a pool's object's
-	// construction writes its result's.
+	// OpBigBox is the BigInt Args[0] as a value, written to the frame's
+	// keep cell Index too, as a call's result is (OpBigCell's). It writes
+	// that cell alone, which a value read from it before is kept from
+	// (keepAcrossStores), as a pool's object's construction writes its
+	// result's.
 	OpBigBox // i64 -> tagged
 	// OpBigCell is the keep cell OpBigBox (Args[0]) wrote its value to.
 	OpBigCell // tagged -> source
@@ -629,9 +625,11 @@ const (
 	// known to have.
 	OpChainCheck // -> none
 	// OpProtoIs guards that a function (Args[0]) has, as its own property
-	// at Index of its table, Key's, the prototype at Const's address, which
-	// the VM keeps alive: what a construction's receiver from a pool checks
-	// (CallSite's ProtoIndex and ProtoKey), for one the code does not make.
+	// at Index of its table, Key's, the prototype whose reference Const's low
+	// half is, which the VM keeps alive: what a construction's receiver from a
+	// pool checks (CallSite's ProtoIndex and ProtoKey), for one the code does
+	// not make. Const's high half is the number of a layout with Key at Index,
+	// or 0 (CallSite's ProtoShape).
 	OpProtoIs // ptr -> none
 	// OpCodeCharOr is OpCodeChar's cell, or none (0) for a code it has no
 	// string of -- not an integer below 256 -- where a call of Go makes
@@ -667,7 +665,11 @@ const (
 	// its next is the function object at Const's address; or none (0)
 	// otherwise. Index 1 is its next's cell, read where Index 0's is some.
 	// It never exits: what is none Go steps (iterStep's split). The cells
-	// are the cursor's, which nothing writes once it is made.
+	// are the cursor's, which nothing writes once it is made. Index 2
+	// (CursorState) is where the state itself of a cursor is that a guard
+	// has found one (OpCursorOf): the same for as long as the cursor lives,
+	// it is found once, before the loop (entryGuards), and the loop's step
+	// takes it as its second operand.
 	OpCursorCell // tagged cursor -> source
 	// OpHeapLoad and OpHeapStore are typed code's heap accesses (ir's
 	// RawLoad, RawStore): the element of type Aux (abi's ElemInt8 ...) at
@@ -691,9 +693,9 @@ const (
 	OpRemU32 // i32, i32 -> i32
 	// OpCellNumLoad and OpCellNumStore are a module variable's number in
 	// its cell (ir's RawCellGetI ...), the cell Args[0] (OpUpvalueCell): its
-	// number word as a float64, and a number value's word (Args[1], a box)
-	// written to it, the pointer word as it is -- none, the cell holding
-	// a number throughout. Neither exits; the store writes no pointer.
+	// word as a float64, and a number value's word (Args[1], a box) written
+	// to it. The cell holds a number throughout, so neither exits, and the
+	// store writes no reference.
 	OpCellNumLoad  // source -> f64
 	OpCellNumStore // source, tagged -> none
 	// OpNumberF64 is the number a value proven to be one holds -- typed
@@ -754,7 +756,7 @@ const (
 	// (Args[0]): each value read from a cell that is live across the call,
 	// which the call may write (keepAcrossStores), was copied into a keep
 	// cell before the call, on the path alone (Args' keeps, each followed
-	// by its value); the check compares each cell's pointer word with the
+	// by its value); the check compares each cell's word with the
 	// one the value's origin holds now. All the same, the origins still
 	// hold the values, and the path goes on at the join, the values read
 	// there as everywhere else, kept nowhere where the stack is shallow.
@@ -766,7 +768,7 @@ const (
 	OpBoxObject // source, guarded pointer -> tagged object in a frame state
 	OpEqWord    // tagged -> bool: strict equality against the primitive in Const
 	// OpCursorOf guards that its operand is a loop's cursor (the VM's
-	// ClassCursor): its pointer word not 0, an object of that class. A
+	// ClassCursor): a reference, not 0, to an object of that class. A
 	// loop's step (CallSite's Step) whose site's Cursor is set is of an
 	// operand such a guard has checked, and asks no more of it. Only the
 	// loop's start writes the cursor's register, and an object's class never
@@ -774,6 +776,10 @@ const (
 	// invariant there, is its peeled copy's (decidePeel), not every turn's.
 	OpCursorOf // tagged -> none
 )
+
+// CursorState is the Index of an OpCursorCell that is the address of the
+// cursor's state.
+const CursorState = 2
 
 // OpTailSelf's Key bits for register code's call (OpTailSelf): its Args
 // its window (TailWindow), the code's start, which the jump goes to, a
@@ -872,9 +878,8 @@ const StoreFresh = 1
 // StoreOver marks an OpElemStore whose site has stored a number over an
 // element that was none -- an object, a string, a boolean -- as its cell
 // has it (TypedSite's Over): one whose value is a number stays OpElemStore,
-// which writes both the element's words, the old pointer through the write
-// barrier. OpElemWrite writes the number word alone, so that over such an
-// element it is a call of Go.
+// which writes over any element but a hole. OpElemWrite writes only over a
+// number, so that over such an element it is a call of Go.
 const StoreOver = 2
 
 // OpSubstringChar's Aux: SubstrLength for String.prototype.substr, whose
@@ -1200,7 +1205,7 @@ func (v *Value) Cases() []PropertyCase {
 
 // RoomCall reports whether v, an OpPropWrite that adds its property,
 // calls Go where the object has no room for it (GoAddProp): one after
-// which no reference live may have its pointer word in a property table's
+// which no reference live may have been read from a property table's
 // cell, which the call moves (storeChecks).
 func (v *Value) RoomCall() bool { return v.Op == OpPropWrite && v.Epoch != 0 }
 
@@ -1587,8 +1592,8 @@ type Func struct {
 	ThisSlot int
 	// This says the code is a derived constructor's (ir.Program's This),
 	// whose frame keeps its this binding, its instance, its new.target
-	// and its function (abi.LevelThis, LevelInstance, LevelNewTarget,
-	// LevelFunction).
+	// and its function (abi.LevelThisNum, LevelInstanceNum,
+	// LevelNewTarget, LevelFunction).
 	This bool
 	// NewTarget says the code reads new.target (ir.Program's NewTarget):
 	// its header keeps the one its entry found in its context
@@ -1607,6 +1612,10 @@ type Func struct {
 	// KeepCopies counts, of Keeps, those the optimizations added
 	// (maxKeepCopies).
 	KeepCopies int
+	// KeepsFull says keepAcrossStores found no cells left for the values
+	// of some store: a call among those has no callee, and leaves for Go to
+	// make it.
+	KeepsFull bool
 	// Inlined are the closures of the callees the code inlines
 	// (InlineSite's Closure), at every depth, in the order they were
 	// decided.
@@ -1724,6 +1733,9 @@ type Func struct {
 	// whatever it says in a build with the quickjs_verify tag. Off, each
 	// pass costs a test of it.
 	CheckPasses bool
+	// KeepLimit, where not 0, is the function's maxKeepCopies: a test's,
+	// which else needs that many values.
+	KeepLimit int
 	// Self is the word the code names itself by in the context of a native
 	// call that runs it (abi.Context's Code), which every entry that makes
 	// a native call's frame stores: the VM's id of the code, opaque here
@@ -1758,6 +1770,9 @@ type Func struct {
 	// shape a table of its own, which breaks the code that relied on it
 	// (mir's Code.Inside).
 	Inside map[uintptr]struct{}
+	// shapeIDs are the layouts the compiled code keeps, with their records'
+	// numbers, a table by their addresses (SetShapeID).
+	shapeIDs []ShapeID
 	// Bindings are the cells of the constant global bindings the sites
 	// named (GlobalSite's Valid), which the code keeps and depends on
 	// (mir's Code.Bindings).
@@ -1912,6 +1927,7 @@ func (f *Func) entryFailed() bool {
 // scratch is the optimizer's tables and lists, which it reuses: the
 // workspace's, kept from compile to compile, or the Func's own.
 type scratch struct {
+	shapeIDs                                      []ShapeID // ShapeIDRoom's
 	flags                                         []bool
 	vals, phis, ordered, front, boxes, rest, work []*Value
 	// compact is compactValues' bit of each value ID left and, after
@@ -2107,6 +2123,55 @@ func (f *Func) scr() *scratch {
 	return f.own
 }
 
+// A ShapeID is a layout, by its address, and its record's number, which the
+// objects of the layout have in their headers.
+type ShapeID struct {
+	Shape uintptr
+	ID    uint32
+}
+
+// ShapeIDRoom makes f's table of the layouts that the compiled code keeps, for n
+// calls of SetShapeID.
+func (f *Func) ShapeIDRoom(n int) {
+	size := 8
+	for size < 2*n {
+		size *= 2
+	}
+	sc := f.scr()
+	if cap(sc.shapeIDs) < size {
+		sc.shapeIDs = make([]ShapeID, size)
+	}
+	sc.shapeIDs = sc.shapeIDs[:size]
+	clear(sc.shapeIDs)
+	f.shapeIDs = sc.shapeIDs
+}
+
+// SetShapeID gives f a layout that the compiled code keeps, which may be given
+// more than once, so that a check of it compares its number, a constant, and
+// need not load it through the layout's address.
+func (f *Func) SetShapeID(shape uintptr, id uint32) {
+	*f.shapeIDAt(shape) = ShapeID{Shape: shape, ID: id}
+}
+
+// ShapeID is the number of shape's record, or 0 where f was not given it.
+func (f *Func) ShapeID(shape uintptr) uint32 {
+	if len(f.shapeIDs) == 0 {
+		return 0
+	}
+	return f.shapeIDAt(shape).ID
+}
+
+// shapeIDAt is shape's entry in the table, or the empty one it goes in.
+func (f *Func) shapeIDAt(shape uintptr) *ShapeID {
+	mask := uint64(len(f.shapeIDs) - 1)
+	h := uint64(shape) * 0x9e3779b97f4a7c15
+	for i := (h >> 32) & mask; ; i = (i + 1) & mask {
+		if e := &f.shapeIDs[i]; e.Shape == shape || e.Shape == 0 {
+			return e
+		}
+	}
+}
+
 // newState returns a new frame state like s, from a slab.
 func (f *Func) newState(s FrameState) *FrameState {
 	s.id = f.nextState
@@ -2298,6 +2363,14 @@ func (f *Func) String() string {
 // BigInt stays boxed (unboxBigPhis), an object is made where the program
 // makes it (escape.go).
 const maxKeepCopies = 1 << 16
+
+// keepLimit is f's maxKeepCopies.
+func (f *Func) keepLimit() int {
+	if f.KeepLimit != 0 {
+		return f.KeepLimit
+	}
+	return maxKeepCopies
+}
 
 // InlineWork is a call the function inlines, at its program's PC, and the
 // instructions of what it inlines there (Func's InlineWork).

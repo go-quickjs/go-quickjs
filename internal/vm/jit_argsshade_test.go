@@ -19,14 +19,12 @@ function driveA(k) { const o = {v: 1}; let s = 0; for (let i = 0; i < k; i++) s 
 `
 
 // A native call's entry lays its callee's arguments in the frame's
-// argument area from the context's Args, which the collector does not see
-// (mir's argsEntry), plainly; while the collector marks, each pointer word
-// laid there is stored again through Go's write barrier (argsShade), as
-// the marking rule has native code store every pointer. Each native entry
-// of ka and kr, with an object among its arguments, while the collector
-// marks reaches the barrier (jit.StoreRefCounting) at least once; the
-// answers are the interpreter's, idle and marking, the barrier's calls
-// clobbering what they may.
+// argument area from the context's Args (mir's argsEntry), plainly: they
+// are values, no pointers of Go's, and the frame needs no barrier. No
+// native entry of ka, with an object among its arguments, reaches Go's
+// barrier while Go's collector marks (jit.StoreRefCounting); the answers
+// of ka and kr are the interpreter's, idle and marking, the barrier's
+// calls clobbering what they may.
 func TestJITArgumentAreaShades(t *testing.T) {
 	// Serial: counts the barrier's stores, the process's (jit.StoreRefCalls).
 	if !jitSSABackend {
@@ -63,10 +61,11 @@ func TestJITArgumentAreaShades(t *testing.T) {
 					if got := regNativeShow(r, v, err); got != wantA {
 						t.Fatalf("round %d, JIT %v: driveA = %q, want %q", round, i == 0, got, wantA)
 					}
-					// ka's 11 native entries, of 10 calls of itself and
-					// driveA's, in each of k turns, each laying o.
-					if mode == "counted" && i == 0 && round == 5 && calls < 11*k {
-						t.Errorf("%d native entries laying an object argument while the collector marks: %d stores reached Go's write barrier", 11*k, calls)
+					// Under the 8-byte engine heap, object arguments are NaN-boxed
+					// Values laid on the mmap ValueStack (never Go pointers), so
+					// native entries must not invoke Go's write barrier.
+					if mode == "counted" && i == 0 && round == 5 && calls != 0 {
+						t.Errorf("%d native entries laying an object argument while the collector marks: %d stores reached Go's write barrier, want 0", 11*k, calls)
 					}
 				}
 			}

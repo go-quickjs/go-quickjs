@@ -1,69 +1,60 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // funcName is a function's name while it is no property of its own
-// (funcData's propsMaterialized), in the words of a Value: the string value
-// a read of the name gives, once one has asked for it, and until then the
-// Go string it is made of, its length a number's bits and its text the
-// pointer. It takes what the Go string took, so that a function whose name
-// nothing reads costs nothing for it, and once made it is where native code
-// loads it from, as any property's value. The zero value is the empty name.
-type funcName struct{ v Value }
+// (funcData's propsMaterialized): its text, and the string value a read of
+// the name gives, made at the first read (nameValue) and then where native
+// code loads it from, as any property's value. The zero value is the empty
+// name, its value not made.
+type funcName struct {
+	s string
+	v Value
+}
 
 // nameOf is the funcName of s, its string value not made.
-func nameOf(s string) funcName {
-	if s == "" {
-		return funcName{}
-	}
-	return funcName{Value{num: math.Float64frombits(uint64(len(s))), ref: unsafe.Pointer(unsafe.StringData(s))}}
-}
+func nameOf(s string) funcName { return funcName{s: s} }
 
 // made reports whether the name's string value has been made.
-func (n funcName) made() bool { return n.v.IsString() }
+func (n *funcName) made() bool { return n.v.IsString() }
 
 // text is the name.
-func (n funcName) text() string {
-	if s := n.v.String(); s != nil {
-		return s.Go()
-	}
-	return unsafe.String((*byte)(n.v.ref), int(math.Float64bits(n.v.num)))
-}
+func (n *funcName) text() string { return n.s }
 
-// none reports whether the name is the zero one, what a frame that runs no
-// built-in has: by its pointer, one instruction of a call's (rhCallW). An
-// empty name that has been made is not: what asks for the empty name itself
-// asks its text.
-func (n funcName) none() bool { return n.v.ref == nil }
+// none reports whether the name is the empty one.
+func (n *funcName) none() bool { return n.s == "" }
 
-// nameValue is the function's name as a string value, made at the first ask
-// and kept in the function -- and in its template, where it is the
-// template's: a function made from it after has it from the start, and one
-// made before takes it at its own first ask. fd owns its name: the store is
-// a pointer's, through the barrier the collector marks by.
-func (fd *funcData) nameValue() Value {
+// nameValue is the name of o, a function of data fd, as a string value,
+// made at the first ask and kept in the function -- and in its template,
+// where it is the template's: a function made from it after has it from the
+// start, and one made before takes it at its own first ask. The object and
+// the template's record own the string, so each store of it is followed by
+// its owner's barrier.
+func (r *Runtime) nameValue(o Object, fd *funcData) Value {
 	if fd.name.made() {
 		return fd.name.v
 	}
 	if cl := fd.closure; cl != nil && cl.closureCode != nil {
+		// The template's own name, by its text's address: a function named
+		// after a computed key has another.
 		t := &cl.closureCode.name
-		if t.made() {
-			if t.text() == fd.name.text() {
-				fd.name = *t
-				return t.v
+		if len(t.s) == len(fd.name.s) && unsafe.StringData(t.s) == unsafe.StringData(fd.name.s) {
+			if !t.made() {
+				t.v = Str(r.newString(t.s))
 			}
-		} else if t.v.sameBits(fd.name.v) {
-			// The template's own name, by its text's address: a function
-			// named after a computed key has another.
-			t.v = Str(NewString(t.text()))
-			fd.name = *t
+			fd.name.v = t.v
+			// What the functions of a template share is its record's.
+			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
+			r.heap.ObjectBarrier(heap.Ref(o))
 			return t.v
 		}
 	}
-	fd.name.v = Str(NewString(fd.name.text()))
+	fd.name.v = Str(r.newString(fd.name.s))
+	r.heap.ObjectBarrier(heap.Ref(o))
 	return fd.name.v
 }
 
@@ -71,7 +62,8 @@ func (fd *funcData) nameValue() Value {
 // itself, at a property read's site ic of cl's: the site is marked by its
 // first name so read (siteOwnNames), which is a learning of cl's. It is
 // false for any other key.
-func (r *Runtime) ownNameAt(cl *closure, ic *propCache, fd *funcData, key Atom) (Value, bool) {
+func (r *Runtime) ownNameAt(cl *closure, ic *propCache, o Object, key Atom) (Value, bool) {
+	fd := r.objFn(o)
 	if fd == nil {
 		return Undefined, false
 	}
@@ -87,7 +79,7 @@ func (r *Runtime) ownNameAt(cl *closure, ic *propCache, fd *funcData, key Atom) 
 			}
 			r.regFilled(cl, learns)
 		}
-		return fd.nameValue(), true
+		return r.nameValue(o, fd), true
 	}
 	return Undefined, false
 }

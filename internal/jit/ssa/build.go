@@ -343,7 +343,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 		// Its captured bindings, the root's slots: a local of its own,
 		// which a closure captures, or a binding it captured itself.
 		p := b.root.p
-		s.Callee, s.Closure, s.Upvalues = 0, made.Closure, 0
+		s.Callee, s.Closure = 0, made.Closure
 		s.Captured = make([]int, len(made.Captures))
 		for i, c := range made.Captures {
 			k := int(c >> 1)
@@ -2342,7 +2342,8 @@ type LiteralFeedback interface {
 // `new`, has Pool, the address of the abi.ObjectPool its receiver comes
 // from, and ProtoIndex and ProtoKey, where in the function's table its
 // own prototype property is and its name, which the call checks holds the
-// pool's prototype; its result, if not an object, is the receiver. A
+// pool's prototype, and ProtoShape, the number of the layout the function has,
+// which says that it is there, or 0; its result, if not an object, is the receiver. A
 // leaf's call of Object.create (GoLeaf) may have Pool too, the objects
 // native code makes it of (CreatePoolFeedback). One with
 // Alloc is a built-in's with nothing to run, `new Array()`: its result is
@@ -2370,7 +2371,9 @@ type CallSite struct {
 	// cursor the one operand, the result the next value or, done, the
 	// uninitialized value. Cursor marks a loop's step whose operand a
 	// guard before it found a cursor (OpCursorOf), which the step's native
-	// code then asks no more of.
+	// code then asks no more of; where that guard is before the loop, the
+	// step has a second operand, the address of the cursor's state
+	// (CursorState), which only native code reads.
 	New, Step, Cursor bool
 	// StepResult marks register code's loop's step's answer, of its
 	// cursor and the result of its iterator's next, which native code
@@ -2389,6 +2392,7 @@ type CallSite struct {
 	Pool                         uintptr
 	ProtoIndex                   int
 	ProtoKey                     uint32
+	ProtoShape                   uint32
 	Alloc                        bool
 	Array                        bool
 	PoolRoom                     uint8
@@ -2397,9 +2401,6 @@ type CallSite struct {
 	Push                         bool
 	Protos                       [2]Holder
 	Pop                          bool
-	// Upvalues is the address of the callee closure's captured bindings'
-	// cells, its context's (abi.Context.Upvalues), or 0 for none.
-	Upvalues uintptr
 	// Closes, for a scope's end (GoClose) in register code, is how many
 	// registers from Argc it closes (close_regs's B), those alone; 0
 	// closes every one from Argc on, as close_upvalues does.
@@ -2527,7 +2528,7 @@ type CallSite struct {
 	// ProtoIndex, of the key ProtoKey, holds still, the pool's -- and
 	// writes the call's receiver, or undefined, and its arguments, up to
 	// the function's Params and LocalCount, to it. Go makes any other
-	// call, and the call while the collector marks. GenArgAt is the place
+	// call. GenArgAt is the place
 	// of the first argument among the generator's values -- its window's
 	// register 2 less the registers it does not keep -- and GenThisAt, where
 	// not 0, one past the value the receiver is written to besides the
@@ -2754,7 +2755,7 @@ type CallSite struct {
 	// in its context (FastNewClosure). LexThis marks an arrow, whose this
 	// native code writes: the code's receiver, its context's (abi.Context's
 	// This), which a native call writes and Go's entry does for such code.
-	// Go makes it while the collector marks or the pool is empty -- and
+	// Go makes it where the pool is empty -- and
 	// fills the pool again. Of an entry's cells (GoCells) that have a
 	// Pool, it is the cells' locals (CellsFeedback): native code takes a
 	// block of them from the pool, its cells linked, and writes each
@@ -2771,6 +2772,9 @@ type CallSite struct {
 	// register 1, where register code has its this -- as the VM's
 	// closure_w takes it -- not the context's This.
 	LexThisReg bool
+	// LexThisAt, with LexThis, is where in the arrow, past its captured
+	// bindings, native code writes the this.
+	LexThisAt int32
 	// Leaf, of a leaf's call (GoLeaf), is the address of the function the
 	// call checked it calls (OpSameObject's), which the VM keeps alive with
 	// the code: Go takes the leaf from there (abi.GoCallState's Leaf), and
@@ -2792,7 +2796,7 @@ type CallSite struct {
 	// GoWindow, of a call of Go of a function, plain or a method's (Go's
 	// GoCall), says the call learned a built-in it calls directly: its
 	// operands go to the callee's window past the VM's stack's top, in
-	// memory the collector scans, where Go calls the built-in on them in
+	// memory a collection visits, where Go calls the built-in on them in
 	// place (abi.GoOpWindow), not to the context's GoArgs, which Go would
 	// copy there.
 	GoWindow bool
@@ -2840,13 +2844,14 @@ type CallSite struct {
 
 // ClosureSite is a closure's site that native code makes the closure at
 // (ClosureFeedback): the address of the abi.ObjectPool its closures come
-// from, which the VM keeps alive, and CallSite's Captures, LexThis and
-// LexThisReg.
+// from, which the VM keeps alive, and CallSite's Captures, LexThis,
+// LexThisReg and LexThisAt.
 type ClosureSite struct {
 	Pool       uintptr
 	Captures   []int32
 	LexThis    bool
 	LexThisReg bool
+	LexThisAt  int32
 }
 
 // FrameMade is what native code makes of a frame's arguments itself
@@ -2913,7 +2918,7 @@ type GoOp uint8
 // primitives; an object, whose conversion may run anything, or a symbol,
 // which throws, it leaves to an exit, after which Go makes it. GoRefill
 // fills an object pool that ran out again (abi.ObjectPool's Source), its
-// address the first operand's pointer word: a call that takes from one
+// address the first operand's Ref (abi.GoArg): a call that takes from one
 // makes it, and is made again from its start.
 //
 // GoCall is a call, a method call or a construction -- the call at the
@@ -2925,15 +2930,15 @@ type GoOp uint8
 // threw, or after which the code is to be compiled again, it makes and
 // leaves for Go to finish at the call's exit.
 //
-// GoPow is Math.pow of the two operands' number words where its answer is
+// GoPow is Math.pow of the two operands, float64s, where its answer is
 // not exact (OpPowF64), as V8's code calls its ieee754 pow: Go writes it
-// to the first's number word. GoMath, GoAtan2 and GoHypot are a Math
+// over the first. GoMath, GoAtan2 and GoHypot are a Math
 // function too (OpMathCall): GoMath's of one number, which of the VM's
-// the second operand's number word says.
+// the second operand says.
 //
-// GoMod is JavaScript's % of the two operands' number words where they are
+// GoMod is JavaScript's % of the two operands, float64s, where they are
 // not integers native code divides (OpModF64), as V8's code calls its
-// fmod: Go writes it to the first's number word.
+// fmod: Go writes it over the first.
 //
 // GoPoll is a loop's back edge whose budget ran out: Go gives it another
 // and checks for an interrupt, as V8's code calls its StackGuard, and native
@@ -2955,8 +2960,8 @@ type GoOp uint8
 // as V8's code calls its grow stub; or to a typed array's element where
 // native code does not find the view in its buffer -- before Go has looked
 // at it -- or does not convert to the element's type. The operands are the
-// array's pointer word, the key's and the value's number words, and the
-// site's cell (TypedCellOf), or 0, a pointer word, in which Go sets
+// array, the key and the value, float64s, and, in the fourth's Ref, the
+// site's cell (TypedCellOf), or 0, in which Go sets
 // abi.TypedCellOver where the number went over an element that was none, for
 // the code to be compiled again to store it natively (StoreOver); Go refuses
 // a store that could run a script or throw. Not a write with checks
@@ -2965,7 +2970,7 @@ type GoOp uint8
 // one; such a write exits instead.
 //
 // GoElemStore is GoElemWrite for any value (OpElemStore): its third
-// operand is the value, both its words, and its fourth's pointer word the
+// operand is the value, and its fourth's Ref the
 // site's cell (TypedCellOf), or 0, in which Go sets the bit of a BigInt
 // typed array's element type it stores in, as GoTypedSeen sets a number's,
 // for the code to be compiled again to store it natively
@@ -2975,21 +2980,20 @@ type GoOp uint8
 //
 // GoTypedRead is a typed array's element native code does not read
 // (OpElemRead): before Go has looked at the view, or of a type native code
-// does not convert. Go writes it to the first operand's number word, the
-// typed array's pointer word, the key the second's number word; it refuses
-// an element that is not a number -- a BigInt, an index the view does not
-// have.
+// does not convert. Go writes it over the first operand, the typed array,
+// the key the second, a float64; it refuses an element that is not a
+// number -- a BigInt, an index the view does not have.
 //
 // GoElemCell is an element read as a reference that native code does not
 // find -- past the array's length, or a hole: Go says whether it is
 // undefined with nothing to ask, the array's chain holding no element and
-// no index, the first operand its pointer word, the key its number word;
+// no index, the first operand the array, the second the key, a float64;
 // the read is then from Encoding's UndefinedCell.
 //
 // GoStringAbsent is a string's element read (OpStringChar) at an index
 // past the string's end: Go says whether it is undefined with nothing to
 // ask, String.prototype and its chain holding no element and no index,
-// the first operand the string's pointer word, the key its number word;
+// the first operand the string, the second the key, a float64;
 // the read is then from Encoding's UndefinedCell, as GoElemCell's is.
 //
 // GoConcat is concat (ir.StringConcat): Go converts its Argc operands to
@@ -3022,12 +3026,12 @@ type GoOp uint8
 //
 // GoRandom fills Math.random's cache again (OpRandomF64), which native
 // code found empty, as V8's code calls its runtime to: Go writes the next
-// number to the first operand's number word.
+// number over the first operand.
 //
 // GoNumber is ToNumber of an arithmetic operation's operand that is no
 // number nor an oddball (OpOddballF64 at a site whose guard has failed),
 // as V8's code calls its NonNumberToNumber builtin: Go writes the
-// first operand's number to its number word -- a string's, parsed -- and
+// first operand's number over it -- a string's, parsed -- and
 // refuses one whose conversion could run code or throws, an object, a
 // symbol, a BigInt, which leaves for Go to make the operation after an
 // exit.
@@ -3036,8 +3040,8 @@ type GoOp uint8
 // first and second operands where native code does not compare them
 // (OpEqTagged): strings it does not compare inline, a number and a string,
 // a BigInt and a string -- what equality converts runs nothing -- as V8's
-// code calls its Equal builtin. Go writes 1 or 0 to the first operand's
-// number word, and refuses an object compared loosely with a primitive
+// code calls its Equal builtin. Go writes 1 or 0 over the first operand,
+// and refuses an object compared loosely with a primitive
 // that is not null or undefined, whose conversion may run code.
 //
 // GoCells makes the cells of code whose captured locals are in cells of
@@ -3147,13 +3151,13 @@ type GoOp uint8
 //
 // GoTypedSeen is an element read or write of a number (OpElemRead,
 // OpElemWrite, OpElemStore) that met a typed array of an element type its
-// site's cell (TypedSite's Cell), the second operand's pointer word, has
+// site's cell (TypedSite's Cell), at the second operand's Ref, has
 // no bit of, the typed array the first operand: Go sets the type's bit in
 // the cell, and has the code compiled again, for that type, once it has
 // spent its budget, as V8's baseline code records a keyed access's
 // elements kind in its feedback. It never refuses.
 //
-// GoTypedView is a typed array, the first operand's pointer word, whose
+// GoTypedView is a typed array, the first operand, whose
 // copy of where its elements are and how many (abi.Encoding's TypedElems
 // and TypedLength) is of an epoch before the context's TypedEpoch: a
 // buffer's bytes have moved or changed length, or been detached, since.
@@ -3172,19 +3176,18 @@ type GoOp uint8
 // whose string the VM's table of key strings has no entry for, or one of
 // none: Go looks the string's atom up -- making none -- and remembers it
 // in the table, or that it names none, as a property read's conversion of
-// the key does, the string the first operand's pointer word; and writes 1
-// to its number word where the string names the atom of the second's
-// number word -- with the call's index KeyIsAny, any atom but an index's
+// the key does, the string the first operand; and writes 1
+// over it where the string names the atom the second operand is
+// -- with the call's index KeyIsAny, any atom but an index's
 // -- and 0 otherwise. It runs nothing and never refuses.
 //
 // GoCharCode is the code unit at an index of a string native code does
 // not read a unit of in place -- a rope, or a flat string whose code
 // units are not made -- for OpStringCode, OpStringChar and
 // OpSubstringChar: Go flattens the string or makes its units, as the
-// interpreter's charCodeAt does, the string the first operand's pointer
-// word and the index, below its length, the second's number word as an
-// integer, and writes the unit to the first's number word. It runs
-// nothing, learns nothing and never refuses.
+// interpreter's charCodeAt does, the string the first operand and the
+// index, below its length, the second, an integer, and writes the unit
+// over the first. It runs nothing, learns nothing and never refuses.
 //
 // GoAwait is what an async function's await of an object, its one
 // operand, goes on with in place (OpAwaitReady): a fulfilled promise of
@@ -3198,9 +3201,9 @@ type GoOp uint8
 // it, the code having checked all else the addition asks -- the object of
 // the shape it adds to, extensible, its prototypes those of the
 // transition: Go gives the object room and adds the property as the
-// interpreter's write does, the object the first operand's pointer word,
-// the value the second's words, the next shape's address the third's
-// number word and the key's atom the operation's index. It refuses, changing
+// interpreter's write does, the object the first operand, the value the
+// second, the next shape's address the third
+// and the key's atom the operation's index. It refuses, changing
 // nothing, where the object is no ordinary one, where its shape's
 // transition by the key is not to that shape, where code depends on the
 // object's layout, or where the room would take values out of an object at
@@ -3253,6 +3256,10 @@ const (
 	GoCharCode
 	GoTailTo
 	GoAddProp
+	// GoBigBox materializes a 64-bit unboxed BigInt (GoArgs[0].Num, unsigned
+	// when index != 0) as a HeapBigInt in the call's keep cell when it overflows
+	// EngineHeap's 50-bit ShortBigInt and the inline nursery bump path is full.
+	GoBigBox
 	// goOps is past the last.
 	goOps
 )
@@ -3288,8 +3295,7 @@ const (
 // native code made (CallSite's Gens on a call), { value, done }, of its
 // first operand, the value, and its second, the done, a boolean's word:
 // Go makes it as the realm's next makes it, and fills the call's pool of
-// them, its third operand's pointer word, if it ran out. Go refuses
-// nothing.
+// them, its third operand's Ref, if it ran out. Go refuses nothing.
 
 // GoArgument is arguments[k] in a function's own code (ir.ArgumentRead
 // at the root), of two operands, the key and the local the arguments
@@ -3325,9 +3331,10 @@ const (
 const IndexOfFrom = 1
 
 // operandUse is until when a call of Go (GoOp) reads its operands: the
-// words native code gives it (abi.Context's GoArgs), which the collector
-// does not scan. Until then what the operands were read from -- a cell, a
-// slot, a keep -- must hold their objects.
+// words native code gives it (abi.Context's GoArgs), which a collection
+// visits only of a call or an instruction Go makes whole (GoCall). Until
+// then what the operands were read from -- a cell, a slot, a keep -- must
+// hold their objects.
 type operandUse uint8
 
 const (
@@ -3416,8 +3423,8 @@ func RefillsPools(v *Value) bool {
 // callee's parameter count, its receiver's slot, or -1 if it reads none,
 // and whether a receiver that is not an object needs coercing, which only
 // Go does. A construction, `new`, has Construct, and its receiver comes
-// from Pool, as a native construction's does (CallSite's Pool, ProtoIndex
-// and ProtoKey), and is the result unless the callee returns an object
+// from Pool, as a native construction's does (CallSite's Pool, ProtoIndex,
+// ProtoKey and ProtoShape), and is the result unless the callee returns an object
 // (constructed), as V8 inlines a constructor. Restart marks a callee whose frame
 // Go cannot make: an exit in its own code has Go make the call over again,
 // from the caller's state at it, as one before it changed nothing (a
@@ -3430,9 +3437,9 @@ func RefillsPools(v *Value) bool {
 // call gave it for its frame at an exit (InlineState's Args), a forwarding
 // constructor whose code does more than forward them once
 // (bytecode's ForwardsArguments): Go makes its frame, not the construction
-// over again. Upvalues is the address of the callee closure's captured
-// bindings' cells, which its reads of them read, the closure the call's
-// check of its function fixes; or 0, Go's. ReadsArguments marks a callee
+// over again. Upvalues is the reference of the callee, whose captured
+// bindings' cells its reads of them read, the function the call's check
+// fixes; or 0 for none, Go's. ReadsArguments marks a callee
 // that reads its arguments by index (ir.ArgumentRead) -- none of them a
 // parameter its arguments object aliases: the reads are the call's
 // arguments, and its frame keeps them at an exit, as Arguments' does.
@@ -3457,6 +3464,7 @@ type InlineSite struct {
 	Pool            uintptr
 	ProtoIndex      int
 	ProtoKey        uint32
+	ProtoShape      uint32
 	Restart         bool
 	Forward         bool
 	Apply           uintptr
@@ -4063,13 +4071,13 @@ func (b *builder) inlineExit(pc int) bool {
 // read or write of a number of what the read found, at a site that has
 // learned no type of its own (TypedKindFeedback), is compiled for it.
 //
-// Epoch, for a read of the global object's own binding, is one more than
+// Epoch, for a read or a write of the global object's own binding, is one more than
 // the VM's count of changes to the global object's bindings other than
 // appends, and of the script-level lexical bindings declared of a name it
 // has, when the code was compiled (abi.Context's GlobalEpoch), and Scope
 // that object:
 // while the count is unchanged the binding is where it was, plain data,
-// unshadowed, and the read checks the count and the object rather than
+// unshadowed, a write's writable, and the code checks the count and the object rather than
 // each of those. 0 for none. ScopeShape, with an Epoch, is that object's
 // shape then, its own (a unique layout): a property write of an object of
 // that shape is a write of the global object's binding at its index.
@@ -4132,8 +4140,8 @@ type PropertySite struct {
 	More  []Holder
 	Cases []PropertyCase
 	// Private, for a private member's read, write or presence (#x in o),
-	// whose shapes are those that have it, is the address of
-	// its key, the symbol the code checks the binding holds
+	// whose shapes are those that have it, is the Ref of its
+	// key, the symbol the code checks the binding holds
 	// (OpSameSymbol), the VM keeping it.
 	Private uintptr
 	// Add, for a write whose cache adds the property, says how; Shape is
@@ -8669,7 +8677,7 @@ func (b *builder) inlineCall(blk *Block, pc int, fr *frame, gd *guarder, state f
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 		b.f.cache(call).Calls = b.f.oneSite(CallSite{Callee: site.Callee, Argc: site.Argc, ThisSlot: -1, Pool: site.Pool,
-			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, Receiver: true})
+			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, ProtoShape: site.ProtoShape, Receiver: true})
 		call.Index = fr.keep
 		cell := b.f.newValue(blk, OpCallCell, Source, call)
 		fr.receiver = b.f.newValue(blk, OpKept, Tagged, cell, call)
@@ -8820,8 +8828,8 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 }
 
 // upvalueCell is the cell of the captured binding k of the inlined
-// callee being translated (OpUpvalueCell): of the closure whose cells
-// are at its site's Upvalues (Aux 2), or, for one checked by its code
+// callee being translated (OpUpvalueCell): of the function that is
+// its site's Upvalues (Aux 2), or, for one checked by its code
 // (InlineSite's ByCode), of the function its call calls (Aux 3), its
 // frame's register 0 -- no other value of the callee's is there -- found
 // again at each binding's read, as Aux 2's cell is: no address of a
@@ -8871,7 +8879,7 @@ func (b *builder) windowCallee(blk *Block, fr *frame, gd *guarder, state func() 
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 		b.f.cache(call).Calls = b.f.oneSite(CallSite{Callee: site.Callee, Argc: site.Argc, ThisSlot: -1, Pool: site.Pool,
-			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, Receiver: true})
+			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, ProtoShape: site.ProtoShape, Receiver: true})
 		call.Index = fr.keep
 		cell := b.f.newValue(blk, OpCallCell, Source, call)
 		fr.receiver = b.f.newValue(blk, OpKept, Tagged, cell, call)
@@ -9660,7 +9668,7 @@ func (b *builder) goFrame(blk *Block, pc int, in ir.Instruction, gd *guarder) {
 			// arrow's this, as AWFY Havlak's findSet's arrow does, which Go had
 			// made at every call, 414,000 a run.
 			if cs, ok := fb.Closure(pc); ok && cs.Pool != 0 && (b.p.Cells || !capturesLocals(cs.Captures)) {
-				site.Pool, site.Captures, site.LexThis, site.LexThisReg = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg
+				site.Pool, site.Captures, site.LexThis, site.LexThisReg, site.LexThisAt = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg, cs.LexThisAt
 			}
 		}
 	}
@@ -10279,7 +10287,8 @@ func (b *builder) instanceOfOp(blk *Block, pc int, k InstanceOfSite, gd *guarder
 	if k.Ctor == 0 {
 		gd.guard(OpUnbound, None, kind, ctor)
 	}
-	proto := gd.guard(OpObjectOf, Ptr, kind, read(k.Prototype))
+	proto := read(k.Prototype)
+	gd.guard(OpObjectOf, Ptr, kind, proto)
 	yes := gd.guard(OpInstanceOf, Bool, kind, b.read(value, blk), proto)
 	b.assign(dest, blk, boxB(yes))
 }
@@ -10453,7 +10462,7 @@ func shifted(in ir.Instruction, base int) ir.Instruction {
 			in.Extra += base
 		}
 	}
-	if in.Check {
+	if in.ChecksSlot() {
 		in.CheckSlot += base
 	}
 	return in
@@ -12284,7 +12293,7 @@ func (b *builder) fill(blk *Block) {
 			// A parameter the code writes to its slot as it assigns it
 			// (storeHome) is read as a captured local is, from the slot as a
 			// cell: a reference used past the assignment is kept then, where
-			// a slot's own load has its pointer word there for good.
+			// a slot's own load is taken to be there for good.
 			for _, ix := range l {
 				if i := int(ix); b.p.Homed(i) && !b.p.IsCaptured(i) {
 					b.write(i, blk, b.loadHome(blk, i))
@@ -12292,7 +12301,7 @@ func (b *builder) fill(blk *Block) {
 			}
 		}
 		// A captured binding is what its cell holds, which native code
-		// assigns (ir.UpvalueWrite), with its pointer word there.
+		// assigns (ir.UpvalueWrite).
 		b.reloadUpvalues(blk)
 		return
 	}
@@ -12789,7 +12798,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		return v
 	}
 
-	if in.Check {
+	if in.ChecksSlot() {
 		gd.guard(OpCheckInit, None, b.thisCheckKind(pc, in.CheckSlot), b.read(in.CheckSlot, blk))
 	}
 	if in.Raw != ir.RawNone {
@@ -14472,7 +14481,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		if calls := b.callsAt(pc); calls != nil && b.cur == b.root {
 			// The call's operands, from the receiver or the function on; its
-			// result is the slot below them, its pointer word kept.
+			// result is the slot below them, and in a keep cell.
 			n := calls[0].Argc + 1
 			if calls[0].Method {
 				n++
@@ -15069,7 +15078,7 @@ func (b *builder) leftOutMake(blk *Block, pc0 int, gd *guarder) *Value {
 	site := b.f.callSite(CallSite{Go: GoClosure, Argc: int(root.Code[pc0].Key), ThisSlot: -1, Deep: true})
 	if cf, ok := b.root.fb.(ClosureFeedback); ok {
 		if cs, ok := cf.Closure(pc0); ok && cs.Pool != 0 && (root.Cells || !capturesLocals(cs.Captures)) {
-			site.Pool, site.Captures, site.LexThis, site.LexThisReg = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg
+			site.Pool, site.Captures, site.LexThis, site.LexThisReg, site.LexThisAt = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg, cs.LexThisAt
 		}
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit)

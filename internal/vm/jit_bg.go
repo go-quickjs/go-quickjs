@@ -98,6 +98,11 @@ type jitRegJob struct {
 	// root, where not nil, is what the worker lowers p of (lowerRoot): a
 	// compile handed over with its program not lowered (jitRegHandOver).
 	root *jitRegRoot
+	// list has the engine-heap Values and RecordNumbers captured on the
+	// runtime goroutine before handover, never changed after, which the
+	// collector reads while the worker compiles (TestHeapCompileJobRoots) and
+	// the job is one of regJobs.
+	list *jitRefList
 	rf   *jitRegFeedback
 	snap *jitRegSnapshot
 	// links are the links rf's keep held as it was handed over, which,
@@ -234,6 +239,7 @@ func jitRegScratchBase(p *ir.Program) int {
 // workers.
 func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 	s := r.jit
+	j.collectRefs()
 	j.done = make(chan struct{})
 	s.regJobs = append(s.regJobs, j)
 	if j.osrAt != 0 {
@@ -352,6 +358,7 @@ func (r *Runtime) jitRegDropStale() {
 			j.letGo()
 			close(j.done)
 		}
+		j.refsDone()
 		s.bgDropped++
 	}
 }
@@ -485,6 +492,7 @@ func (j *jitRegJob) workRecovering() {
 	j.rf.fb.keep().linksOnly()
 	j.looped = jitRegShape(f, j.p, j.cl, j.c)
 	ssa.Optimize(f)
+	j.rf.fb.fillShapeIDs(f)
 	j.mc, j.err = mir.CompileWith(&j.w.MIR, f, j.enc, j.opts)
 	if j.err == nil && j.arena != nil {
 		// Placed here, apart from the code the runtime's goroutine runs
@@ -579,8 +587,7 @@ func (r *Runtime) jitRegDrainJobs(stress bool, k int) {
 		if s.regPendingJobs[j.key] == j {
 			delete(s.regPendingJobs, j.key)
 		}
-		prev := r.Realm
-		r.Realm = j.realm
+		prev := r.pushRealm(j.realm)
 		if clock := r.jitCompileClock(); clock != nil && !s.timingGoroutine {
 			// The runtime goroutine's part of it (JITGoroutineTimes), the
 			// compiles the install makes among it.
@@ -603,7 +610,7 @@ func (r *Runtime) jitRegDrainJobs(stress bool, k int) {
 		} else {
 			r.jitRegInstall(j)
 		}
-		r.Realm = prev
+		r.popRealm(prev)
 	}
 }
 
@@ -721,6 +728,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// What the install took not: the workspace, and the code placed
 		// where the install threw it away or built it again.
 		j.letGoApart()
+		j.refsDone()
 		// Nor the snapshot, its copies and its answers, done with: a job
 		// a runtime's state keeps past its install keeps no more of it.
 		// Nor the function and the backend's code, the workspace's (the
@@ -823,6 +831,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 				e.refusal = r.jitRefusalOf(j.cl.fn, err)
 			} else {
 				j.f = f
+				j.rf.fb.fillShapeIDs(f)
 				j.mc, j.err = mir.CompileWith(&j.w.MIR, f, j.enc, j.opts)
 			}
 		}

@@ -4,7 +4,6 @@ package vm
 
 import (
 	"testing"
-	"unsafe"
 )
 
 // plainSetup's functions make the calls of Go a call from native code makes
@@ -122,7 +121,7 @@ func TestJITPlainGoCalls(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}
@@ -174,7 +173,7 @@ func TestJITPlainGoCallsReplaced(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}
@@ -192,9 +191,9 @@ func TestJITPlainSetHoldsEveryLeaf(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	n := 0
 	for _, o := range r.leafFns {
-		if fd := o.fn(); fd != nil && jitLeafOp(fd.elemOp) {
+		if fd := r.objFn(o); fd != nil && jitLeafOp(fd.elemOp) {
 			n++
-			if !r.jitPlainFn(uintptr(unsafe.Pointer(o))) {
+			if !r.jitPlainFn(uintptr(o)) {
 				t.Errorf("leaf %d (op %d) is not in jitPlainSet", n, fd.elemOp)
 			}
 		}

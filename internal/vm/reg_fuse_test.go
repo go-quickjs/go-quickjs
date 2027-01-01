@@ -15,7 +15,7 @@ func regRunBoth(t *testing.T, src, want string, built int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	if n := RegsBuilt() - before; n < built {

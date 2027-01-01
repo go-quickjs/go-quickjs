@@ -35,14 +35,7 @@ func (st *regState) stringSeen(pc int, a, b Value) {
 // regBinImm is bin_imm's slow path.
 func (r *Runtime) regBinImm(op bytecode.Op, a Value, imm int32) (Value, error) {
 	if op != bytecode.OpAdd && a.IsString() {
-		// A string's number, which converting it throws nothing for, as
-		// the number it is: s | 0, s * 1. A rope is flattened where it
-		// is, as numericOperand does, so that it is read once.
-		s := a.String()
-		if s.left != nil {
-			s.flatten()
-		}
-		a = Float(jsnum.ToNumber(s.s))
+		a = Float(jsnum.ToNumber(r.strFlatView(a.String())))
 	}
 	if a.IsNumber() {
 		x, y := a.Number(), imm
@@ -121,9 +114,9 @@ func (r *Runtime) regBinary(op bytecode.Op, a, b Value) (Value, error) {
 func (r *Runtime) regCompare(op bytecode.Op, a, b Value) (bool, error) {
 	switch op {
 	case bytecode.OpStrictEq:
-		return a.StrictEquals(b), nil
+		return r.StrictEquals(a, b), nil
 	case bytecode.OpStrictNe:
-		return !a.StrictEquals(b), nil
+		return !r.StrictEquals(a, b), nil
 	case bytecode.OpEq, bytecode.OpNe:
 		eq, err := r.looseEquals(a, b)
 		return eq == (op == bytecode.OpEq), err
@@ -145,17 +138,17 @@ func (r *Runtime) regCompare(op bytecode.Op, a, b Value) (bool, error) {
 // regStep is ++ or -- of a value that is not a number.
 func (r *Runtime) regStep(a Value, delta float64) (Value, error) {
 	if a.IsBigInt() {
-		if v, ok := shortArith(bytecode.OpAdd, a, shortBig(int64(delta))); ok {
+		if v, ok := r.shortArith(bytecode.OpAdd, a, r.shortBig(int64(delta))); ok {
 			return v, nil
 		}
-		return r.bigOp(bytecode.OpAdd, a, shortBig(int64(delta)))
+		return r.bigOp(bytecode.OpAdd, a, r.shortBig(int64(delta)))
 	}
 	n, err := r.toNumeric(a)
 	if err != nil {
 		return Undefined, err
 	}
 	if n.IsBigInt() {
-		return r.arith(bytecode.OpAdd, n, shortBig(int64(delta)))
+		return r.arith(bytecode.OpAdd, n, r.shortBig(int64(delta)))
 	}
 	return Float(n.Number() + delta), nil
 }
@@ -172,7 +165,7 @@ func (r *Runtime) regUnary(op bytecode.Op, a Value) (Value, error) {
 		n, err := r.toNumber(a)
 		return Float(n), err
 	case bytecode.OpNot:
-		return Bool(!regTruthy(a)), nil
+		return Bool(!r.regTruthy(a)), nil
 	case bytecode.OpTypeOf:
 		return Str(r.typeofString(a)), nil
 	case bytecode.OpToNumeric:
@@ -185,7 +178,7 @@ func (r *Runtime) regUnary(op bytecode.Op, a Value) (Value, error) {
 			return Undefined, err
 		}
 		if n.IsBigInt() {
-			return bigNot(n), nil
+			return r.bigNot(n), nil
 		}
 		a = n
 	}
@@ -196,8 +189,8 @@ func (r *Runtime) regUnary(op bytecode.Op, a Value) (Value, error) {
 // regElemMiss is the element get_index, set_index and their immediate
 // forms read or write where their fast path has found no dense element: a
 // typed array's, from or to
-// its buffer as elemAt and setElem read and write it, typedRead and
-// typedStore the rest they can; an element appended at an array's length,
+// its buffer as elemAt and setElem read and write it, the view's
+// read and store the rest they can; an element appended at an array's length,
 // or a hole filled (appendElem, fillHole). False sends what is left -- a
 // hole read, a value a typed array converts with code, a getter, a proxy
 // -- to the slow path. None of it can throw or run code.
@@ -206,21 +199,25 @@ func (r *Runtime) regUnary(op bytecode.Op, a Value) (Value, error) {
 // call it first; it tells the operations apart by the instruction.
 //
 //go:noinline
-func regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
+func (r *Runtime) regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
 	w := regAt(c.code, k.pc-1)
 	var obj, key Value
 	switch w.Op() {
 	case bytecode.RGetIndex, bytecode.RGetIndexI:
-		obj, key = regs[w.B()], Value{num: float64(w.C())}
+		obj, key = regs[w.B()], Float(float64(w.C()))
 		if w.Op() == bytecode.RGetIndex {
 			key = regs[w.C()]
 		}
-		if obj.IsObject() && obj.object().class == ClassTypedArray {
+		var t *typedArrayData
+		if obj.IsObject() {
+			t = r.headTyped(r.head(obj.object()))
+		}
+		if t != nil {
 			// The element read here, as elemAt reads it, rather than
 			// through a second call.
-			t, ok := obj.object().dataOf().(*typedArrayData)
-			i := uint32(key.num)
-			if ok && float64(i) == key.num && uint(i) < uint(t.fixedLength) {
+			kn := key.Number()
+			i := uint32(kn)
+			if float64(i) == kn && uint(i) < uint(t.fixedLength) {
 				if st := t.st; st != nil && t.end <= len(st.bytes) {
 					b, j := st.bytes[t.byteOffset:t.end], int(i)
 					var v Value
@@ -242,11 +239,9 @@ func regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
 					case elemFloat64:
 						v = Float(math.Float64frombits(binary.LittleEndian.Uint64(b[j<<3:])))
 					case elemBigInt64:
-						// A BigInt kind's here too, rather than through
-						// elemAt, typedRead and the slow path's read.
-						v = shortBig(int64(binary.LittleEndian.Uint64(b[j<<3:])))
+						v = t.rt.shortBig(int64(binary.LittleEndian.Uint64(b[j<<3:])))
 					case elemBigUint64:
-						v = bigFromUint64(binary.LittleEndian.Uint64(b[j<<3:]))
+						v = t.rt.bigFromUint64(binary.LittleEndian.Uint64(b[j<<3:]))
 					default:
 						goto long
 					}
@@ -256,28 +251,34 @@ func regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
 			}
 		}
 	long:
-		if v, ok := elemAt(obj, key); ok {
+		if v, ok := r.elemAt(obj, key); ok {
 			regs[w.A()] = v
 			return true
 		}
-		if v, ok := typedRead(obj, key.num); ok {
-			regs[w.A()] = v
-			return true
+		if t != nil {
+			if v, ok := t.read(key.Number()); ok {
+				regs[w.A()] = v
+				return true
+			}
 		}
 		return false
 	case bytecode.RSetIndex, bytecode.RSetIndexI:
-		obj, key = regs[w.A()], Value{num: float64(w.B())}
+		obj, key = regs[w.A()], Float(float64(w.B()))
 		if w.Op() == bytecode.RSetIndex {
 			key = regs[w.B()]
 		}
 		v := regs[w.C()]
-		if obj.IsObject() && obj.object().class == ClassTypedArray && v.IsNumber() {
+		var t *typedArrayData
+		if obj.IsObject() {
+			t = r.headTyped(r.head(obj.object()))
+		}
+		if t != nil && v.IsNumber() {
 			// A number stored here, as setElem stores it.
-			t, ok := obj.object().dataOf().(*typedArrayData)
-			i := uint32(key.num)
-			if ok && float64(i) == key.num && uint(i) < uint(t.fixedLength) {
+			kn := key.Number()
+			i := uint32(kn)
+			if float64(i) == kn && uint(i) < uint(t.fixedLength) {
 				if st := t.st; st != nil && t.end <= len(st.bytes) && !st.immutable {
-					b, n, j := st.bytes[t.byteOffset:t.end], v.num, int(i)
+					b, n, j := st.bytes[t.byteOffset:t.end], v.Number(), int(i)
 					switch t.kind {
 					case elemInt8, elemUint8:
 						b[j] = byte(toInt32Wrap(n))
@@ -292,17 +293,18 @@ func regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
 					case elemFloat64:
 						binary.LittleEndian.PutUint64(b[j<<3:], math.Float64bits(n))
 					default:
-						return typedStore(obj, key.num, v)
+						return t.store(kn, v)
 					}
 					return true
 				}
 			}
 		}
-		if setElem(obj, key, v) || typedStore(obj, key.num, v) {
+		kn := key.Number()
+		if r.setElemFast(obj, key, v) || t != nil && t.store(kn, v) {
 			return true
 		}
 		// An element appended at an array's length, or a hole filled.
-		return obj.IsObject() && (appendElem(obj.object(), key.num, v) || fillHole(obj.object(), key.num, v))
+		return obj.IsObject() && (r.appendElem(obj.object(), kn, v) || r.fillHole(obj.object(), kn, v))
 	}
 	return false
 }
@@ -316,19 +318,25 @@ func regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
 //go:noinline
 func (r *Runtime) regSetMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool {
 	w := regAt(c.code, k.pc-1)
-	if obj := regs[w.A()]; obj.IsObject() && obj.object().class == ClassArray {
-		key, v := regs[w.B()], regs[w.C()]
-		o := obj.object()
-		return appendElem(o, key.num, v) || fillHole(o, key.num, v)
-	} else if v := regs[w.C()]; obj.IsObject() && v.IsNumber() {
-		// A typed array's element stored as native code stores it, before
-		// regElemMiss's call: in set_index's case, the store made the
-		// loop's appends 6 to 9% slower at every placement.
-		if t, p := regTypedAt(r, obj.object(), regs[w.B()].num); t != nil && regTypedStore(t, p, v.num) {
-			return true
+	if obj := regs[w.A()]; obj.IsObject() {
+		o, key, v := obj.object(), regs[w.B()], regs[w.C()]
+		h := r.head(o)
+		switch headClass(h) {
+		case ClassArray:
+			return r.appendElem(o, key.Number(), v) || r.fillHole(o, key.Number(), v)
+		case ClassTypedArray:
+			// A typed array's element stored as native code stores it, before
+			// regElemMiss's call: in set_index's case, the store made the
+			// loop's appends 6 to 9% slower at every placement.
+			if v.IsNumber() {
+				t := r.headTyped(h)
+				if p := regTypedAt(r, t, key.Number()); p != nil && regTypedStore(t, p, v.Number()) {
+					return true
+				}
+			}
 		}
 	}
-	return regElemMiss(c, k, regs)
+	return r.regElemMiss(c, k, regs)
 }
 
 // regBackEdge is the backward jump at pc's interrupt check, when the
@@ -336,9 +344,6 @@ func (r *Runtime) regSetMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool 
 // with the JIT, where native code entered there left it (jitRegLoop); the
 // fail tail's where the check or the code threw.
 func (r *Runtime) regBackEdge(st *regState, pc, target int) int {
-	if verifyWindows {
-		fillFree(r)
-	}
 	f, c := st.f, st.c
 	st.kept.pc = pc + 1
 	if r.backEdges == 1 {
@@ -354,6 +359,7 @@ func (r *Runtime) regBackEdge(st *regState, pc, target int) int {
 	if err := r.checkInterruptPoll(); err != nil {
 		return st.fail(err)
 	}
+	r.safepointGC()
 	// The temporaries past what the loop's head has live are stale: a
 	// value a call's window was given stays there until the window is
 	// used again.
@@ -398,10 +404,6 @@ func regPrepend[_ any](r *Runtime, w bytecode.RInstr, regs *[1 << 16]Value) erro
 	var err error
 	if prefix.IsString() && suffix.IsString() {
 		p, s := prefix.String(), suffix.String()
-		if head := asciiHead(p, s); head != nil && r.meter == nil && p.length+s.length <= maxStringLength {
-			head.putPrefix(p, s)
-			return nil
-		}
 		s, err = r.prependString(p, s)
 		v = Str(s)
 	} else {
@@ -427,9 +429,9 @@ func (r *Runtime) regCharCodeAt(f *frame, c *regCode, k *regKept, regs *[1 << 16
 	if o := regs[w.B()]; o.IsString() {
 		key := f.cl.names[c.siteName[w.C()]]
 		p := r.proto.str
-		if e := &r.primProps[key&63]; e.key == key && e.proto == p && e.shape == p.shape {
-			if m := p.vals()[e.idx]; m.IsObject() {
-				if fd := m.Object().fn(); fd != nil && fd.elemOp == elemStrCharCodeAt && !fd.bound {
+		if e := &r.primProps[key&63]; e.key == key && e.proto == p && e.shape == r.objShape(p) {
+			if m := r.objVals(p)[e.idx]; m.IsObject() {
+				if fd := r.objFn(m.Object()); fd != nil && fd.elemOp == elemStrCharCodeAt && !fd.bound {
 					if a := regs[w.X()]; a.IsNumber() {
 						x := a.Number()
 						if x != x {
@@ -439,8 +441,8 @@ func (r *Runtime) regCharCodeAt(f *frame, c *regCode, k *regKept, regs *[1 << 16
 						// position above -1 and below the length is a code
 						// unit's, but in the empty string, which has none.
 						v := Float(math.NaN())
-						if s := o.String(); x > -1 && x < float64(s.Len()) && !s.IsEmpty() {
-							v = Int(s.CharCodeAt(int(x)))
+						if s := o.String(); x > -1 && x < float64(r.strLen(s)) && !r.strIsEmpty(s) {
+							v = Int(r.strCharCodeAt(s, int(x)))
 						}
 						regs[w.A()] = v
 						return nil
@@ -466,18 +468,18 @@ func (r *Runtime) regIterNext(f *frame, c *regCode, k *regKept, regs *[1 << 16]V
 	var v Value
 	var more bool
 	var err error
-	if st := cursorOf(cur); st != nil && !st.done {
-		if a := st.arr; a != nil {
-			if i := st.idx; i < int(a.arrayLength()) && i < len(a.elemsOf()) {
-				if x := a.elemsOf()[i]; !isHole(x) {
+	if st := r.cursorOf(cur); st != nil && !st.done {
+		if a := st.arr; a != 0 {
+			if i := st.idx; i < int(r.objArrayLen(a)) && i < len(r.objElems(a)) {
+				if x := r.objElems(a)[i]; !isHole(x) {
 					st.idx++
 					regs[w.A()] = x
 					return nil
 				}
 			}
-		} else if !st.forIn && r.genNextFn != nil && st.next.ref == unsafe.Pointer(r.genNextFn) {
+		} else if !st.forIn && r.genNextFn != 0 && st.next.isObjPtr(r.genNextFn) {
 			f.pc = uint32(pc) + 1
-			if g := regGenCursor(st); g != nil {
+			if g := r.regGenCursor(st); g != nil {
 				v, more, err = r.regGenStep(st, g)
 			} else {
 				v, more, err = r.regStepNext(st)
@@ -524,15 +526,15 @@ func (r *Runtime) regLit(f *frame, c *regCode, k *regKept, regs *[1 << 16]Value)
 	}
 	regs[a+1] = lit
 	test := x&bytecode.RLitTest != 0
-	if m := r.regexpLitMethod(test); m != nil {
+	if m := r.regexpLitMethod(test); m != 0 {
 		if x&(bytecode.RLitCall|bytecode.RLitDead) == bytecode.RLitCall && !regs[a+2].IsObject() {
 			// The built-in on the literal given a primitive, called
 			// at once, and the RegExp given back (RMarkLitRecv).
-			v, err := r.callRest(m, m.fn(), lit, regs[a+2:a+3])
+			v, err := r.callRest(m, r.objFn(m), lit, regs[a+2:a+3])
 			if err != nil {
 				return err
 			}
-			if !test || r.regexpLitMethod(false) != nil {
+			if !test || r.regexpLitMethod(false) != 0 {
 				// test calls exec, which must be the built-in too.
 				r.regexpLiteralDone(regConst(f.cl.fn, c, kc), lit.Object())
 			}
@@ -600,13 +602,13 @@ func (r *Runtime) regMarkedCall(f *frame, c *regCode, base, argc, pc int, m uint
 		return r.regCall(fv, recv, args)
 	}
 	o := fv.Object()
-	var rx *Object
+	var rx Object
 	if m&bytecode.RMarkLitArg != 0 {
 		if r.regexpArgCall(o, recv, args) {
 			rx = args[0].Object()
 		}
 	} else if m&bytecode.RMarkLitRecv != 0 && recv.IsObject() && (argc == 0 || !args[0].IsObject()) {
-		if exec := r.regexpLitMethod(false); exec != nil && (o == exec || o == r.regexpLitMethod(true)) {
+		if exec := r.regexpLitMethod(false); exec != 0 && (o == exec || o == r.regexpLitMethod(true)) {
 			rx = recv.Object()
 		}
 	}
@@ -616,7 +618,11 @@ func (r *Runtime) regMarkedCall(f *frame, c *regCode, base, argc, pc int, m uint
 	case m&bytecode.RMarkReuse != 0:
 		if site := regReuseAt(c, pc); site != nil && o == r.regexpExecFn {
 			wb := f.base - int(c.locals)
-			v, err = reuseCallRest[struct{}](r, site, r.stack[wb:wb+int(c.numRegs)], o, o.fn(), recv, args)
+			fd := r.regexpExecFD
+			if fd == nil {
+				fd = r.objFn(o)
+			}
+			v, err = reuseCallRest[struct{}](r, site, r.stack[wb:wb+int(c.numRegs)], o, fd, recv, args)
 		} else {
 			v, err = r.regMarkedRest(o, recv, args)
 		}
@@ -628,7 +634,7 @@ func (r *Runtime) regMarkedCall(f *frame, c *regCode, base, argc, pc int, m uint
 	if err != nil {
 		return Undefined, err
 	}
-	if rx != nil {
+	if rx != 0 {
 		r.regexpLiteralDone(regConst(f.cl.fn, c, k), rx)
 	}
 	return v, nil
@@ -646,14 +652,14 @@ func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value)
 			o = Obj(r.newPrivateArguments(f))
 			*slot = o
 		}
-		f.letArgumentsOut(o.Object())
+		r.letArgumentsOut(f, o.Object())
 		return r.call(apply, target, []Value{this, o})
 	}
 	if slot.IsObject() {
 		return r.call(apply, target, []Value{this, *slot})
 	}
 	if jitBuilt && target.IsObject() && r.jitBLTierOn() {
-		if fd := target.Object().fn(); fd != nil && fd.closure != nil && fd.closure.jitEnters && fd.closure.reg != nil {
+		if fd := r.objFn(target.Object()); fd != nil && fd.closure != nil && fd.closure.jitEnters && fd.closure.reg != nil {
 			// Its baseline budget spent: the tier's check, which a call
 			// apply answers without a frame (a leaf's) would not reach,
 			// and every apply of it after would be Go's.
@@ -686,7 +692,7 @@ func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value)
 //
 //go:nocheckptr
 func regWindow(stack []Value, base int) *[1 << 16]Value {
-	return (*[1 << 16]Value)(unsafe.Add(unsafe.Pointer(unsafe.SliceData(stack)), uintptr(base)*unsafe.Sizeof(Value{})))
+	return (*[1 << 16]Value)(unsafe.Add(unsafe.Pointer(unsafe.SliceData(stack)), uintptr(base)*unsafe.Sizeof(Value(0))))
 }
 
 // regAt is the instruction at pc, which the verifier proves is in the code.
@@ -719,13 +725,13 @@ var regDump = os.Getenv("QJS_REGDUMP") != ""
 // to a value of the same words: undefined, null, a boolean, a symbol or an
 // object.
 func regWordKind(bits uint64) bool {
-	return bits-tagBase < heapBigBits-tagBase &&
-		1<<(bits&0xFF)&(1<<KindUndefined|1<<KindNull|1<<KindBool|1<<KindSymbol|1<<KindObject) != 0
+	hi := uint32(bits >> 32)
+	return hi == uint32(tagUndefined>>32) || hi == uint32(tagNull>>32) || hi == uint32(tagBool>>32) || hi == uint32(symbolBits>>32) || hi == uint32(objectBits>>32)
 }
 
 // regTruthy is ToBoolean, a boolean's without the call.
-func regTruthy(v Value) bool {
-	return math.Float64bits(v.num) == trueBits || math.Float64bits(v.num) != falseBits && v.Truthy()
+func (r *Runtime) regTruthy(v Value) bool {
+	return r.isTruthFast(v)
 }
 
 // regJumpOff is a jump's offset: BC for a jump of a register's
@@ -742,14 +748,14 @@ func regJumpOff(w bytecode.RInstr) int32 {
 // constant: Go's loop-invariant pass takes a constant out of the loop into a
 // register of its own, one for each use, which the loop then saves and
 // restores around every case that calls anything.
-var regNaN = Value{num: math.Float64frombits(canonicalNaN)}
+var regNaN = Value(canonicalNaN)
 
 // regNum is Float, its NaN read from regNaN.
 func regNum(f float64) Value {
 	if f != f {
 		return regNaN
 	}
-	return Value{num: f}
+	return Value(math.Float64bits(f))
 }
 
 // regIsInt32 reports whether f, a number's, is an int32 exactly: what a
@@ -773,14 +779,8 @@ func regIsInt32(f float64) bool {
 // out of line, so that the case calls nothing Go would inline into it.
 //
 //go:noinline
-func regVerifyAdd(r *Runtime, s *propCache, obj *Object, cl *closure, c *regCode, w bytecode.RInstr) {
+func regVerifyAdd(r *Runtime, s *propCache, obj Object, cl *closure, c *regCode, w bytecode.RInstr) {
 	r.verifyStoreCache(s, obj, cl.names[c.siteName[w.C()]])
-}
-
-// regTagged reports whether bits, a value's, are a tagged value of kind k:
-// Value.isTag of bits the caller has read.
-func regTagged(bits uint64, k Kind) bool {
-	return bits&tagMask == tagBase && Kind(bits&0xFF) == k
 }
 
 // regKept is what the loop keeps in memory across a call: a struct Go does
@@ -793,25 +793,23 @@ type regKept struct {
 	pad [2]int
 }
 
-// regTypedAt is the address of a typed array's element at k, read and
-// written as native code does (cacheView): from the view's data pointer,
-// below its length, while its epoch is the runtime's. Nil -- another
-// object, a key that is no index in the view, a stale view, a BigInt
+// regTypedAt is the address of the element at k of the view t (headTyped),
+// read and written as native code does (cacheView): from the view's data
+// pointer, below its length, while its epoch is the runtime's. Nil -- no
+// view, a key that is no index in the view, a stale view, a BigInt
 // kind's -- leaves the element to regElemMiss. regSetMiss calls it once a
 // set_index's dense element has missed, so that asm.js-style heap writes
 // make no call; runReg's typed tail has its reads written out, as it,
 // regTypedStore and a load by the element's kind would cost past the 20
 // Go inlines into a big function. It and regTypedStore are two so that
 // each stays below Go's inlining budget, which TestIntendedInlining pins.
-func regTypedAt(r *Runtime, o *Object, k float64) (*typedArrayData, unsafe.Pointer) {
-	if o.class == ClassTypedArray {
-		if t, ok := o.dataOf().(*typedArrayData); ok && t.epoch == r.typedEpoch && t.kind <= elemFloat64 {
-			if i := uint32(k); float64(i) == k && uint(i) < uint(t.length) {
-				return t, unsafe.Add(t.data, uintptr(i)<<elemShifts[t.kind&15])
-			}
+func regTypedAt(r *Runtime, t *typedArrayData, k float64) unsafe.Pointer {
+	if t != nil && t.epoch == r.typedEpoch && t.kind <= elemFloat64 {
+		if i := uint32(k); float64(i) == k && uint(i) < uint(t.length) {
+			return unsafe.Add(t.data, uintptr(i)<<elemShifts[t.kind&15])
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // regTypedStore stores n as the element at p: a float kind's any number,

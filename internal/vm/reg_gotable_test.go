@@ -14,13 +14,13 @@ func regGoTableRuntime(t *testing.T, src string, native bool) (*Runtime, string)
 	if err != nil {
 		t.Fatalf("native %v: %v", native, err)
 	}
-	return r, v.String().Go()
+	return r, r.strGo(v.String())
 }
 
 func regGlobalFn(t *testing.T, r *Runtime, name string) Value {
 	t.Helper()
 	v, err := r.getProp(r.global, r.atoms.intern(name), Obj(r.global))
-	if err != nil || !v.IsObject() || v.Object().fn() == nil {
+	if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 		t.Fatalf("%s = %v, %v", name, v, err)
 	}
 	return v
@@ -45,7 +45,7 @@ func TestRegGoTableLeafCallbackKept(t *testing.T) {
 		t.Fatalf("got %s, want 14300", got)
 	}
 	fv := regGlobalFn(t, r, "f")
-	if m := fv.Object().fn().closure.pureMiss; m < pureMissLimit {
+	if m := r.objFn(fv.Object()).closure.pureMiss; m < pureMissLimit {
 		t.Fatalf("pureMiss %d: the evaluator has not given up on the body", m)
 	}
 	cb := r.regCallbackOf(fv, Undefined)

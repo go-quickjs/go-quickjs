@@ -173,20 +173,20 @@ func TestJITLevelCodeLetGo(t *testing.T) {
 	// The same in a realm of its own, its code let go of under its levels,
 	// then the realm let go of and the cache flushed: the first realm's
 	// levels find their own code.
-	re := r.NewRealm()
+	re := keepRealm(t, r)
 	r.InRealm(re, func() { levelCodeHost(r, r, drop) })
 	fn := compileForTest(t, levelCodeSetup)
 	if _, err := r.RunIn(re, fn); err != nil {
 		t.Fatal(err)
 	}
 	var drive Value
-	r.InRealm(re, func() { drive = r.global.getOwn(r.atoms.intern("deep")).value() })
+	r.InRealm(re, func() { drive = r.objGetOwn(r.global, r.atoms.intern("deep")).value() })
 	for i := range 60 {
 		v, err := r.Call(drive, Undefined, []Value{Float(24), Float(float64([]int{0, 1, 2, 0, 4}[i%5]))})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i%5 == 4 && i > 50 && v.String().Go() != "at 4" {
+		if i%5 == 4 && i > 50 && r.strGo(v.String()) != "at 4" {
 			t.Fatalf("the realm's deep(24, 4): %v", v)
 		}
 	}
@@ -228,10 +228,10 @@ func jitLevelAgree(t *testing.T, hook func(*Runtime, int), rounds ...string) *Ru
 		if werr != nil || gerr != nil {
 			t.Fatalf("round %d (%s): error %v, interpreter's %v", i, src, gerr, werr)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %q, interpreter %q", i, src, got, want)
 		}
-		if strings.Contains(wv.String().Go(), "maximum call stack size exceeded") {
+		if strings.Contains(want.strGo(wv.String()), "maximum call stack size exceeded") {
 			t.Fatalf("round %d (%s): out of a stack of %d values", i, src, collectingStack)
 		}
 	}
@@ -241,10 +241,10 @@ func jitLevelAgree(t *testing.T, hook func(*Runtime, int), rounds ...string) *Ru
 // levelCodeHost gives rt's global, in its realm now, levelCodeSetup's probe
 // and drop: drop calls hook, if set, where rt is the JIT's runtime jr.
 func levelCodeHost(rt, jr *Runtime, hook func(*Runtime, int)) {
-	rt.global.setOwnRaw(rt.atoms.intern("probe"), rt.NewFunction("probe", 0, func(*Runtime, Value, []Value) (Value, error) {
+	rt.objSetOwnRaw(rt.global, rt.atoms.intern("probe"), rt.NewFunction("probe", 0, func(*Runtime, Value, []Value) (Value, error) {
 		return Int(1), nil
 	}), propDefault)
-	rt.global.setOwnRaw(rt.atoms.intern("drop"), rt.NewFunction("drop", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+	rt.objSetOwnRaw(rt.global, rt.atoms.intern("drop"), rt.NewFunction("drop", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
 		if hook != nil && rt == jr && len(args) > 0 {
 			hook(rt, int(args[0].Number()))
 		}
@@ -269,7 +269,15 @@ func TestJITStandInFrameClear(t *testing.T) {
 		fv := reflect.NewAt(sf.Type, unsafe.Add(unsafe.Pointer(&s.calleeFrame), sf.Offset)).Elem()
 		switch sf.Type.Kind() {
 		case reflect.Array:
-			fv.Index(0).Set(reflect.New(sf.Type.Elem().Elem()))
+			elem := sf.Type.Elem()
+			switch elem.Kind() {
+			case reflect.Pointer:
+				fv.Index(0).Set(reflect.New(elem.Elem()))
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				fv.Index(0).SetUint(1)
+			default:
+				t.Fatalf("frame's %s, an array of %v, is set by no case here", sf.Name, elem)
+			}
 		case reflect.Slice:
 			fv.Set(reflect.MakeSlice(sf.Type, 0, 1))
 		case reflect.Pointer:
@@ -437,13 +445,13 @@ func TestJITSelfIdsGivenBack(t *testing.T) {
 				}
 			}
 			// A realm's code, then the realm let go of and its code flushed.
-			re := r.NewRealm()
+			re := keepRealm(t, r)
 			r.InRealm(re, func() { levelCodeHost(r, r, nil) })
 			if _, err := r.RunIn(re, compileForTest(t, levelCodeSetup)); err != nil {
 				t.Fatal(err)
 			}
 			var drive Value
-			r.InRealm(re, func() { drive = r.global.getOwn(r.atoms.intern("all")).value() })
+			r.InRealm(re, func() { drive = r.objGetOwn(r.global, r.atoms.intern("all")).value() })
 			for range 40 {
 				if _, err := r.Call(drive, Undefined, []Value{Float(20), Float(0)}); err != nil {
 					t.Fatal(err)

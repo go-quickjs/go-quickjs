@@ -5,23 +5,37 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A program run again in a realm.
 //
-// Each run of compiled code has that code prepared anew (prepare): new caches,
-// and so, as each object literal first runs, a new root and new shapes grown
-// from it, of which nothing the run before it learned knows. V8's literals
-// reach the same map run after run, along the transitions out of their
-// function's initial map. Here a literal whose keys the compiler says, and
-// {}, starts from the realm's root for them (literalkeys.go), which is the
-// same from run to run; any other's objects -- a literal with a spread or a
-// computed key -- start from a root of its site's own, which keeps their
-// room and their transitions apart from every other site's, and that it is
-// the same root from run to run is had by keeping it.
+// A Program's second run in a realm leaves its templates there, and the runs
+// after it run them again, as V8 runs a bound script's one function: nothing
+// is prepared, and every cache is as the run before left it. A program of a
+// few functions had taken more to prepare than to run, and its templates,
+// which only a major collection of the engine heap frees, had been most of
+// what a host that runs one again and again held. The realm holds them while
+// the program runs: a major collection that finds it has not run since the
+// last lets go of them (sweepKept), and with them of its code, which they
+// name, so that a program a host has dropped goes. A program run once, as most
+// are, leaves nothing but its literals' roots.
+//
+// Those are for the runs that have no templates to start from. Code prepared
+// anew (prepare) has new caches, and so, as each object literal first runs, a
+// new root and new shapes grown from it, of which nothing the run before it
+// learned knows. V8's literals reach the same map run after run, along the
+// transitions out of their function's initial map. Here a literal whose keys
+// the compiler says, and {}, starts from the realm's root for them
+// (literalkeys.go), which is the same from run to run; any other's objects --
+// a literal with a spread or a computed key -- start from a root of its
+// site's own, which keeps their room and their transitions apart from every
+// other site's, and that it is the same root from run to run is had by
+// keeping it.
 // A realm keeps a root for each object literal of each Program it runs, and
 // each run's caches start with them, as a literal's first run would leave
-// them (siteRoot): a run after the first makes none of the shapes its literals
+// them (siteRoot), as do the sites of kept templates that a look for idle code
+// emptied: a run after the first makes none of the shapes its literals
 // need, keeps the room they learned, and has objects of the layouts what was
 // compiled in an earlier run was compiled for.
 //
@@ -40,7 +54,7 @@ import (
 // (protoRoots), and so they go with the realm. Their table's keys are weak, so
 // that a program a host has let go goes too. A function of a program is reached
 // through its constants, as a run's closures are, so that nothing here holds
-// one.
+// one but the templates kept while it runs.
 //
 // The roots are kept for as long as the program is. What grows from them is
 // held by the objects of its layouts, and by the roots' transitions until a
@@ -86,6 +100,12 @@ type programSites struct {
 	// first call, so a program listed before its first run lists the sites
 	// of its own code alone.
 	listed bool
+	// kept is the record of the program's template, whose constants are
+	// those of the functions it makes, from its second run on until a major
+	// collection finds that it has not run since the one before, and 0
+	// otherwise; ran says that it has.
+	kept uint32
+	ran  bool
 }
 
 // siteRoom is a {} site's record, its cache entry's idx -- its names'
@@ -114,23 +134,87 @@ func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 		return Undefined, ErrUnwound
 	}
 	defer r.hostLeave(r.frameDepth)
-	cl := r.prepare(fn)
-	p := seedLiterals[struct{}](r, cl)
+	if r.frameDepth == 0 && r.noGC == 0 {
+		r.PollGoGC()
+	}
+	cl, p := programTemplate[struct{}](r, fn)
 	if r.frameDepth == 0 {
 		r.turnStarts()
 	}
-	v, err := r.run(cl, r.globalThis, nil, Undefined, nil)
+	v, err := r.run(cl, r.globalThis, nil, Undefined, 0)
 	r.endTurn()
 	if !p.listed {
 		p = relistSites[struct{}](r, p, cl)
+	} else if p.kept == 0 {
+		p.kept = cl.recordID
 	}
 	if p.rooms != nil {
 		// What the run's {} sites learned, the turn's end having read
 		// their samples, for the next run.
 		var at, fn int
-		keepRooms[struct{}](p, cl, &at, &fn)
+		keepRooms[struct{}](r, p, cl, &at, &fn)
 	}
 	return v, err
+}
+
+// programTemplate is the template a run of the program fn starts from in the
+// current realm, the kept one or one prepared, its literals' sites seeded, and
+// what the realm keeps for it.
+func programTemplate[_ any](r *Runtime, fn *bytecode.Function) (*closure, *programSites) {
+	if ps := sideOf[struct{}](r.ownLayout(r.proto.object)).programs; ps != nil {
+		if p := ps.byCode[weak.Make(fn)]; p != nil && p.kept != 0 {
+			if cl := r.templateTable[p.kept]; cl.realm == r.Realm {
+				p.ran = true
+				if len(p.fns) != 0 {
+					var at, fn int
+					seedSites[struct{}](r, p, cl, &at, &fn)
+				}
+				return cl, p
+			}
+		}
+	}
+	cl := r.prepare(fn)
+	p := seedLiterals[struct{}](r, cl)
+	p.ran = true
+	return cl, p
+}
+
+// traceKept visits the templates kept of the programs that have run since the
+// last major collection, and the roots of the literals of each there still is:
+// of one for a literal's keys, the realm's table keeps a weak name alone
+// (literalRoots).
+func traceKept[_ any](t *programTable, v *heap.Visitor) {
+	for fn, p := range t.byCode {
+		if p.kept != 0 && p.ran {
+			v.VisitRecord(heap.RecordTemplate, p.kept)
+		}
+		if fn.Value() == nil {
+			continue
+		}
+		for _, root := range p.roots {
+			if root != nil {
+				v.VisitRecord(heap.RecordShape, root.recordID)
+			}
+		}
+	}
+}
+
+// sweepKept lets go of the templates a major collection did not reach -- one that
+// a frame runs is reached by it -- and starts the time a program must run in
+// for the next to keep its own. A program Go has collected goes from the table
+// here too: the table is looked through for those as programs come
+// (seedLiterals), and with none to come it had kept them, their roots' layouts
+// with them, for good.
+func sweepKept[_ any](t *programTable, isRecordLive func(heap.RecordTable, uint32) bool) {
+	for fn, p := range t.byCode {
+		if p.kept != 0 && !isRecordLive(heap.RecordTemplate, p.kept) {
+			p.kept = 0
+		}
+		p.ran = false
+		if p.kept == 0 && fn.Value() == nil {
+			delete(t.byCode, fn)
+		}
+	}
 }
 
 // relistSites is p, the sites of cl's program as its first run in the realm
@@ -170,7 +254,7 @@ func relistSites[_ any](r *Runtime, p *programSites, cl *closure) *programSites 
 			n.rooms = make([]siteRoom, len(n.at))
 		}
 	})
-	ps := sideOf[struct{}](r.proto.object.ownLayout()).programs
+	ps := sideOf[struct{}](r.ownLayout(r.proto.object)).programs
 	ps.byCode[weak.Make(cl.fn)] = n
 	return n
 }
@@ -194,7 +278,7 @@ func eachSite[_ any](p *programSites, fn *bytecode.Function, at, idx *int, visit
 // seedLiterals starts the caches of cl, a program just prepared, with the
 // roots the realm keeps for it, and is what it keeps.
 func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
-	side := sideOf[struct{}](r.proto.object.ownLayout())
+	side := sideOf[struct{}](r.ownLayout(r.proto.object))
 	ps := side.programs
 	if ps == nil {
 		ps = &programTable{at: 32}
@@ -224,7 +308,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 // in the current realm.
 func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 	t := r.shapes
-	r.proto.object.flags |= objProtoMet
+	r.objAddFlags(r.proto.object, objProtoMet)
 	p := &programSites{}
 	listSites[struct{}](p, cl.fn, 0)
 	p.roots = make([]*shape, len(p.at))
@@ -306,7 +390,8 @@ func listSites[_ any](p *programSites, fn *bytecode.Function, constant int) bool
 }
 
 // seedSites starts the caches of cl, the closure of the function at *fn in
-// p's, whose literals' roots are at *at, and of the functions it makes.
+// p's, whose literals' roots are at *at, and of the functions it makes, but
+// those that hold something already, in a template kept from the last run.
 //
 // Each has its tables made here, for its register code, rather than as it
 // first runs (regExtend), which then finds them: p lists the functions with
@@ -328,6 +413,10 @@ func seedSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 			*at++
 			continue
 		}
+		if cl.ic[site].shape != noShape {
+			*at++
+			continue
+		}
 		cl.ic[site].shape = p.roots[*at]
 		if p.rooms != nil && p.keys[*at] == noKeysHash {
 			if room := p.rooms[*at]; room.idx != 0 {
@@ -339,7 +428,7 @@ func seedSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 		*at++
 	}
 	for range f.inner {
-		seedSites[struct{}](r, p, cl.consts[p.fns[*fn].constant].template(), at, fn)
+		seedSites[struct{}](r, p, r.templateOf(cl.consts[p.fns[*fn].constant]), at, fn)
 	}
 }
 
@@ -348,7 +437,7 @@ func seedSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 // the functions it makes: what they learned, for the next run
 // (programSites' rooms). cl is nil for a function whose maker has not run in
 // this run, which p lists where another runtime sharing the program ran it.
-func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
+func keepRooms[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 	f := p.fns[*fn]
 	*fn++
 	for range f.sites {
@@ -362,8 +451,8 @@ func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
 	for range f.inner {
 		var made *closure
 		if k := int(p.fns[*fn].constant); cl != nil && k < len(cl.consts) {
-			made = cl.consts[k].template()
+			made = r.templateOf(cl.consts[k])
 		}
-		keepRooms[struct{}](p, made, at, fn)
+		keepRooms[struct{}](r, p, made, at, fn)
 	}
 }

@@ -55,7 +55,7 @@ func TestConstructorPrototypeOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
 			}
 		})
@@ -82,7 +82,7 @@ func TestConstructorPrototypeThrows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "read,read,read,read,made,true,(?:)"; got != want {
+	if got, want := r.strGo(v.String()), "read,read,read,read,made,true,(?:)"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }

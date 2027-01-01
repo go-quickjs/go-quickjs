@@ -128,10 +128,10 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		// Its realm's no-elements protector, the realm its key names: the
 		// one whose prototypes it was compiled with, on its Array.prototype's
 		// layout while it holds.
-		if re := e.key.realm.Value(); re == nil || re.proto.array.flags&objElemsWatched == 0 {
+		if re := e.key.realm.Value(); re == nil || r.objFlags(re.proto.array)&objElemsWatched == 0 {
 			ok = false
 		} else {
-			e.deps = append(e.deps, &re.proto.array.shape.side.elems.deps)
+			e.deps = append(e.deps, &r.objShape(re.proto.array).side.elems.deps)
 		}
 	}
 	for _, u := range e.code.Inside() {
@@ -244,7 +244,7 @@ func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
 // prototypes (jitArrayProtos), and its arrays' elements so added in Go.
 type elemsWatch struct {
 	r      *Runtime
-	ap, op *Object
+	ap, op Object
 	deps   jitDeps
 }
 
@@ -255,16 +255,20 @@ type elemsWatch struct {
 // from either.
 func (r *Runtime) armElemsWatch() {
 	ap, op := r.proto.array, r.proto.object
-	if ap == nil || op == nil || ap.shape == nil || op.shape == nil || !ap.shape.unique || !op.shape.unique ||
-		ap.proto() != op || op.proto() != nil || len(ap.elemsOf()) != 0 || len(op.elemsOf()) != 0 ||
-		(ap.flags|op.flags)&objHasSparseElements != 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
+	if ap == 0 || op == 0 {
+		return
+	}
+	aps, ops := r.objShape(ap), r.objShape(op)
+	if aps == nil || ops == nil || !aps.unique || !ops.unique ||
+		r.objProto(ap) != op || r.objProto(op) != 0 || len(r.objElems(ap)) != 0 || len(r.objElems(op)) != 0 ||
+		(r.objFlags(ap)|r.objFlags(op))&objHasSparseElements != 0 || !r.objNoIndexKeys(ap) || !r.objNoIndexKeys(op) {
 		return
 	}
 	w := &elemsWatch{r: r, ap: ap, op: op, deps: jitDeps{r: r}}
-	sideOf[struct{}](ap.shape).elems = w
-	sideOf[struct{}](op.shape).elems = w
-	ap.flags |= objElemsWatched
-	op.flags |= objElemsWatched
+	sideOf[struct{}](aps).elems = w
+	sideOf[struct{}](ops).elems = w
+	r.objAddFlags(ap, objElemsWatched)
+	r.objAddFlags(op, objElemsWatched)
 }
 
 // elemsBroken breaks the no-elements protector of o, a watched prototype
@@ -274,10 +278,10 @@ func (r *Runtime) armElemsWatch() {
 // where they go on (jitDepsBreak).
 //
 //go:noinline
-func elemsBroken[_ any](o *Object) {
-	w := o.shape.side.elems
-	w.ap.flags &^= objElemsWatched
-	w.op.flags &^= objElemsWatched
+func (r *Runtime) elemsBroken(o Object) {
+	w := r.objShape(o).side.elems
+	r.objClearFlags(w.ap, objElemsWatched)
+	r.objClearFlags(w.op, objElemsWatched)
 	w.r.jitDepsBreak(&w.deps, "no elements")
 }
 
@@ -287,12 +291,12 @@ func elemsBroken[_ any](o *Object) {
 // cell, or the cell of a chain through it, has code (chainHasCode). A
 // call of Go without a frame refuses such a change, which Go's call with a
 // frame makes.
-func jitBreaksCode(o *Object) bool {
-	if o.flags&(objElemsWatched|objGlobalBindings) != 0 {
+func (r *Runtime) jitBreaksCode(o Object) bool {
+	if r.objFlags(o)&(objElemsWatched|objGlobalBindings) != 0 {
 		return true
 	}
-	s := o.shape
-	return s != nil && s.side != nil && s.side.info != nil && chainHasCode(o)
+	s := r.objShape(o)
+	return s != nil && s.side != nil && s.side.info != nil && r.chainHasCode(o)
 }
 
 // jitWriteBreaks reports whether writing o's property key would break code
@@ -302,12 +306,12 @@ func jitBreaksCode(o *Object) bool {
 // where it would (jitBreaksCode). A write of a property o has changes no
 // layout, and breaks the code that took a global object's to be constant
 // (globalCells).
-func jitWriteBreaks(o *Object, key Atom) bool {
-	if o.findOwn(key) >= 0 {
-		g := globalCellsOf(o)
+func (r *Runtime) jitWriteBreaks(o Object, key Atom) bool {
+	if r.objFindOwn(o, key) >= 0 {
+		g := r.globalCellsOf(o)
 		return g != nil && g.hasCode(key)
 	}
-	return jitBreaksCode(o)
+	return r.jitBreaksCode(o)
 }
 
 // jitDeleteBreaks reports whether deleting the property key of o, whose
@@ -319,15 +323,15 @@ func jitWriteBreaks(o *Object, key Atom) bool {
 // no delete breaks the no-elements protector, which only an addition does:
 // refused, either left the code each time, and the code was left to the
 // interpreter for the exits.
-func jitDeleteBreaks(o *Object, key Atom) bool {
+func (r *Runtime) jitDeleteBreaks(o Object, key Atom) bool {
 	switch {
-	case o.findOwn(key) >= 0:
-	case o.class == ClassFunction && (key == atomPrototype || key == atomCaller || key == atomName || key == atomLength):
-	case key.IsIndex() && o.flags&objElemRecord != 0:
+	case r.objFindOwn(o, key) >= 0:
+	case r.objClass(o) == ClassFunction && (key == atomPrototype || key == atomCaller || key == atomName || key == atomLength):
+	case key.IsIndex() && r.objFlags(o)&objElemRecord != 0:
 	default:
 		return false
 	}
-	return chainHasCode(o)
+	return r.chainHasCode(o)
 }
 
 // chainHasCode reports whether code is listed on the cell of the chain from
@@ -335,19 +339,19 @@ func jitDeleteBreaks(o *Object, key Atom) bool {
 // invalidation breaks: a list of the objects below, not a recursion, as
 // invalidate's is. An object o was the prototype of may be on o's list
 // still, and is not below it.
-func chainHasCode(o *Object) bool {
-	var buf [8]*Object
+func (r *Runtime) chainHasCode(o Object) bool {
+	var buf [8]Object
 	for below := append(buf[:0], o); len(below) != 0; {
 		o, below = below[len(below)-1], below[:len(below)-1]
-		info := infoOf[struct{}](o.shape)
+		info := infoOf[struct{}](r.objShape(o))
 		if info == nil {
 			continue
 		}
 		if d := info.cell.deps; d != nil && !d.broken && slices.ContainsFunc(d.code, func(c jitDepCode) bool { return c.e.Value() != nil }) {
 			return true
 		}
-		for _, w := range info.users {
-			if u := w.Value(); u != nil && u.proto() == o {
+		for _, u := range info.users {
+			if u != 0 && r.objProto(u) == o {
 				below = append(below, u)
 			}
 		}
@@ -448,9 +452,11 @@ func jitApartBreaks(s *shape) bool {
 }
 
 // jitAddApart reports whether giving o a property by the edge e would.
-func jitAddApart(o *Object, e shapeEdge) bool {
-	s := o.shape
-	if s == nil || s.unique || s.loose || o.valn != o.valc && (o.flags&objInlineProps != 0 || o.valc == 0) {
+func (r *Runtime) jitAddApart(o Object, e shapeEdge) bool {
+	s := r.objShape(o)
+	valn, valc := r.objValn(o), r.objValc(o)
+	flags := r.objFlags(o)
+	if s == nil || s.unique || s.loose || valn != valc && (flags&objInlineProps != 0 || valc == 0) {
 		// Of a layout of its own, or the property goes to the room o has.
 		return false
 	}
@@ -461,15 +467,18 @@ func jitAddApart(o *Object, e shapeEdge) bool {
 	if c := s.peek(e); c != nil {
 		return jitApartBreaks(c)
 	}
-	if s.parent == nil && s.rootClass == ctorRootClass && s.proto != nil && s.proto.shape != nil && s.proto.shape.unique {
-		// Or to one grown from the root its prototype keeps (ctorChild).
-		for i := 0; ; i++ {
-			k := rootAt[struct{}](s.proto.shape, i)
-			if k == nil {
-				return false
-			}
-			if k != s && k.rootClass == ctorRootClass && k.tree == s.tree {
-				return jitApartBreaks(k)
+	if s.parent == nil && s.rootClass == ctorRootClass && s.proto != 0 {
+		ps := r.objShape(s.proto)
+		if ps != nil && ps.unique {
+			// Or to one grown from the root its prototype keeps (ctorChild).
+			for i := 0; ; i++ {
+				k := rootAt[struct{}](ps, i)
+				if k == nil {
+					return false
+				}
+				if k != s && k.rootClass == ctorRootClass && k.tree == s.tree {
+					return jitApartBreaks(k)
+				}
 			}
 		}
 	}
@@ -478,9 +487,9 @@ func jitAddApart(o *Object, e shapeEdge) bool {
 
 // jitGrowBreaks reports whether giving o n properties, of keys not said,
 // may.
-func jitGrowBreaks(o *Object, n int) bool {
-	s := o.shape
-	if s == nil || s.unique || s.loose || int(o.valn)+n <= int(o.valc) && o.flags&objInlineProps != 0 {
+func (r *Runtime) jitGrowBreaks(o Object, n int) bool {
+	s := r.objShape(o)
+	if s == nil || s.unique || s.loose || int(r.objValn(o))+n <= int(r.objValc(o)) && r.objFlags(o)&objInlineProps != 0 {
 		return false
 	}
 	return jitApartBreaks(s)
@@ -622,7 +631,7 @@ func (l *jitInLeft) pending(r *Runtime, idx int, c *regCode) jitGoPending {
 func jitLeftAt(in *abi.InWords, st *abi.GoCallState, stack, call uintptr, staged bool) jitInLeft {
 	l := jitInLeft{in: in, pc: int(st.PC), inline: st.Inline != 0,
 		compare: staged && !jitGoOperates(st.Op), operate: staged && jitGoOperates(st.Op),
-		cell: (*Value)(unsafe.Add(nativePtr(&stack), uintptr(st.Keep)*unsafe.Sizeof(Value{})))}
+		cell: (*Value)(unsafe.Add(nativePtr(&stack), uintptr(st.Keep)*unsafe.Sizeof(Value(0))))}
 	if l.inline && call != 0 {
 		// The code's own call the frames are inlined at (jit.CallPC).
 		l.pc = int((*abi.CallState)(nativePtr(&call)).PC)
@@ -732,7 +741,7 @@ func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 	if returned && !v.IsObject() {
 		// The receiver, from the window that ended, before the level's
 		// frame is written over it (jit.ExpandCall).
-		if at := (uintptr(run.ResumeBase)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}) + 1; at < uintptr(len(r.stack)) {
+		if at := (uintptr(run.ResumeBase)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value(0)) + 1; at < uintptr(len(r.stack)) {
 			s.lazyRecv = r.stack[at]
 		}
 	}

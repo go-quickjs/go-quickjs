@@ -220,7 +220,11 @@ func blCalleeARM64(a *Asm, skip Label) {
 func blCallerARM64(a *Asm, skip Label) {
 	a.Load(r8, rCtx, ncDepth)
 	a.Cbz(r8, skip, true)
-	a.Load(r8, rRegs, recClos)
+	a.Load(r9, rCtx, ncRC)
+	a.LoadS32(rD, r9, offRCLocals)
+	a.AddLsl(r8, rRegs, rD, 3)
+	a.Load(r8, r8, recClos)
+	a.Cbz(r8, skip, true)
 	a.Load(r8, r8, offClCode)
 	a.Load(rD, rCtx, ncCCBase)
 	a.Op(Add, r8, r8, rD, true)
@@ -376,21 +380,27 @@ func feedbackBigARM64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeEx
 	}
 	for i, lsb := range lsbs {
 		a.Ubfx(rS, rW, lsb, 16)
-		a.AddLsl(rS, rRegs, rS, 4)
+		a.AddLsl(rS, rRegs, rS, 3)
 		a.Load(words[i], rS, 0)
 	}
 	if x != nil {
 		a.Bind(x.check)
 	}
 	a.MovImm(rC, shortBigBase)
+	a.MovImm(rD, heapBigBits>>32)
 	for _, w := range words {
+		ok := a.NewLabel()
 		a.Cmp(w, rC, true)
-		a.BCond(LO, plainOp)
+		a.BCond(HS, ok)
+		a.ShiftImm(Lsr, rS, w, 32, true)
+		a.Cmp(rS, rD, true)
+		a.BCond(NE, plainOp)
+		a.Bind(ok)
 	}
 	if x != nil {
 		a.Bind(x.known)
 	}
-	// Two BigInts held in their Values: the site's marks, none yet.
+	// Two BigInts: the site's marks, none yet.
 	a.Load(r9, rCtx, ncRC)
 	a.Load(r9, r9, seen)
 	a.Cbz(r9, exit, true)

@@ -18,13 +18,13 @@ func (r *Runtime) jitKeyAtom(k Value) (Atom, bool) {
 	if !k.IsString() {
 		return 0, false
 	}
-	n, err := r.toPropertyName(k)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(k, &n); err != nil {
 		return 0, false
 	}
 	a, ok := n.atom, n.hasAtom
 	if !ok {
-		a, ok = r.atoms.lookup(n.name)
+		a, ok = n.lookup(r)
 	}
 	return a, ok && !a.IsIndex()
 }
@@ -38,12 +38,12 @@ func (r *Runtime) jitKeyAtom(k Value) (Atom, bool) {
 // natively, where Go could not call it from native code and the read left
 // at each. A second key, or what jitAddAccessorCase makes megamorphic,
 // leaves the read as before. It reports whether it learned anything.
-func (r *Runtime) jitKeyedAccessorSeen(l *jitEntry, rpc int, o *Object, k Value) bool {
+func (r *Runtime) jitKeyedAccessorSeen(l *jitEntry, rpc int, o Object, k Value) bool {
 	atom, ok := r.jitKeyAtom(k)
 	if !ok {
 		return false
 	}
-	sh := o.cacheShape()
+	sh := r.objCacheShape(o)
 	if sh == nil {
 		return false
 	}
@@ -73,17 +73,17 @@ func (r *Runtime) jitKeyedAccessorSeen(l *jitEntry, rpc int, o *Object, k Value)
 // rpc, of either form's code, that met one key and getters by it
 // (jitKeyedAccessorSeen): a named read's of the key's atom, by the cases
 // the code learned at its exits, as accessorOf makes one.
-func (fb *jitFeedback) keyedAccessorOf(rpc int) (ssa.AccessorSite, *Object, *closure, bool) {
+func (fb *jitFeedback) keyedAccessorOf(rpc int) (ssa.AccessorSite, Object, *closure, bool) {
 	if fb.e == nil || fb.root != nil && !fb.e.reg {
-		return ssa.AccessorSite{}, nil, nil, false
+		return ssa.AccessorSite{}, 0, nil, false
 	}
 	p := jitPolyAt(fb.e.poly, rpc)
 	if p == nil || p.mega || !p.keyed {
-		return ssa.AccessorSite{}, nil, nil, false
+		return ssa.AccessorSite{}, 0, nil, false
 	}
 	var cases []jitAccessorCase
 	for _, a := range p.accessors {
-		cases = jitAccessorCaseTaken(cases, a, false)
+		cases = fb.r.jitAccessorCaseTaken(cases, a, false)
 	}
 	return fb.accessorSiteOf(cases, p.key, false)
 }

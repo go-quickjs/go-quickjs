@@ -203,7 +203,7 @@ func TestJITTypedLayout(t *testing.T) {
 			jitAgreesForTestWith(t, jitStressConfig{threshold: true, budget: 3, deopt: 7}, typedLayoutSetup, stress...)
 			for _, name := range typedLayoutNames {
 				for _, f := range []string{"rd_", "sum_", "wr_", "wrl_", "rdx_", "wrx_", "rdr_", "sumr_"} {
-					cl := r.global.getOwn(r.atoms.intern(f + name)).value().Object().fn().closure
+					cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(f+name)).value().Object()).closure
 					if cv, ok := jitViewForTest(r, cl); !ok || cv.e.ssaStats.entries == 0 {
 						t.Errorf("%s never ran natively %+v", f+name, cv.e)
 					}
@@ -242,7 +242,7 @@ func TestJITTypedLayout(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return v.String().Go(), made
+				return r2.strGo(v.String()), made
 			}
 			for _, name := range typedLayoutNames {
 				read := fmt.Sprintf("'' + tot_%[1]s(keep_%[1]s)", name)
@@ -285,7 +285,7 @@ func TestJITTypedViewGrownElsewhere(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	run(`
 	var sab = new SharedArrayBuffer(8, { maxByteLength: 64 }), g = new Uint8Array(sab)
@@ -294,7 +294,7 @@ func TestJITTypedViewGrownElsewhere(t *testing.T) {
 	for (let i = 0; i < 8; i++) g[i] = i
 	for (let i = 0; i < 300; i++) lengths(g), sum(g)
 	''`)
-	mem, _, err := r.SharedMemoryOf(r.global.getOwn(r.atoms.intern("sab")).value())
+	mem, _, err := r.SharedMemoryOf(r.objGetOwn(r.global, r.atoms.intern("sab")).value())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestJITTypedChangedByCallee(t *testing.T) {
 			}
 			// The host's clone, its buffer transferred: detached in both.
 			for _, rt := range []*Runtime{both.want, both.jit} {
-				held := rt.global.getOwn(rt.atoms.intern("held")).value()
+				held := rt.objGetOwn(rt.global, rt.atoms.intern("held")).value()
 				buf, err := rt.Run(compileForTest(t, "held.buffer"))
 				if err != nil {
 					t.Fatal(err)
@@ -411,7 +411,7 @@ func TestJITTypedSharedGrownConcurrently(t *testing.T) {
 		''`)); err != nil {
 		t.Fatal(err)
 	}
-	mem, _, err := r.SharedMemoryOf(r.global.getOwn(r.atoms.intern("sab")).value())
+	mem, _, err := r.SharedMemoryOf(r.objGetOwn(r.global, r.atoms.intern("sab")).value())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestJITTypedSharedGrownConcurrently(t *testing.T) {
 	t.Cleanup(func() { other.Close(); other.ReleaseClosed() })
 	done := make(chan error)
 	go func() {
-		other.global.setOwnRaw(other.atoms.intern("sab"), other.NewSharedArrayBuffer(mem), propWritable|propConfigurable)
+		other.objSetOwnRaw(other.global, other.atoms.intern("sab"), other.NewSharedArrayBuffer(mem), propWritable|propConfigurable)
 		_, err := other.Run(compileForTest(t, `for (let n = 16; n <= 4096; n += 16) { sab.grow(n); for (let j = 0; j < 3000; j++); }`))
 		done <- err
 	}()
@@ -446,12 +446,12 @@ func TestJITTypedSharedGrownConcurrently(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s := v.String().Go(); s != "" {
+		if s := r.strGo(v.String()); s != "" {
 			t.Fatal(s)
 		}
 	}
 	t.Logf("%d runs as the buffer grew", runs)
-	if v, err := r.Run(compileForTest(t, `check() + g.length`)); err != nil || v.String().Go() != "4096" {
+	if v, err := r.Run(compileForTest(t, `check() + g.length`)); err != nil || r.strGo(v.String()) != "4096" {
 		t.Fatalf("after the growth: %v %v, want 4096", v, err)
 	}
 }

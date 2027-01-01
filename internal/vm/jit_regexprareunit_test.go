@@ -27,7 +27,7 @@ func TestJITRegExpRareUnit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpRareUnitTestWant {
+		if got := r.strGo(v.String()); got != regexpRareUnitTestWant {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, regexpRareUnitTestWant)
 		}
 		release()

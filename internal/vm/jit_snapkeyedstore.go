@@ -108,16 +108,16 @@ func (k jitKeyedSrc) litRead(int, bytecode.RInstr) (Atom, *propCache, bool) { re
 func (k jitKeyedSrc) knownRead(int, Atom) (*propCache, bool)                { return nil, false }
 func (k jitKeyedSrc) forward(int, Atom) (ssa.PropertySite, bool)            { return ssa.PropertySite{}, false }
 func (k jitKeyedSrc) polyAt(int) *jitPolySite                               { return nil }
-func (k jitKeyedSrc) symbol(Atom) *Symbol                                   { return nil }
+func (k jitKeyedSrc) symbol(Atom) Symbol                                    { return 0 }
 func (k jitKeyedSrc) keyName(a Atom) string                                 { return k.root.keyNames[a] }
 func (k jitKeyedSrc) unindexed(next *shape) bool                            { return k.d.unindex[next] }
 func (k jitKeyedSrc) ctx() jitPropCtx                                       { return jitPropCtx{} }
 
 // protoCell and protoNow know no chain: a keyed store's chains are
 // compared (jitChainCells).
-func (k jitKeyedSrc) protoCell(*Object) *protoCell { return nil }
-func (k jitKeyedSrc) protoNow(*Object) *shape      { return nil }
-func (k jitKeyedSrc) inside(*shape) bool           { return false }
+func (k jitKeyedSrc) protoCell(Object) *protoCell { return nil }
+func (k jitKeyedSrc) protoNow(Object) *shape      { return nil }
+func (k jitKeyedSrc) inside(*shape) bool          { return false }
 
 func (k jitKeyedSrc) cellAdd(c *propCache) (jitDeepAdd, bool) {
 	for i := range k.d.cells {

@@ -169,12 +169,12 @@ func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []con
 	}
 	run(src.String())
 	if handled {
-		n, err := strconv.Atoi(run("'' + conversions.length").String().Go())
+		n, err := strconv.Atoi(r.strGo(run("'' + conversions.length").String()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := range n {
-			run(fmt.Sprintf("conversions[%d]", i)).Object().fn().closure.closureCode.jitRegRefused = true
+			r.objFn(run(fmt.Sprintf("conversions[%d]", i)).Object()).closure.closureCode.jitRegRefused = true
 		}
 	}
 	run("for (const f of firsts) f()")
@@ -192,7 +192,7 @@ func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []con
 		run(fmt.Sprintf("seconds[%d]()", i))
 		left = append(left, count() != was)
 	}
-	return strings.Split(run("answers.join('|')").String().Go(), "|"), left
+	return strings.Split(r.strGo(run("answers.join('|')").String()), "|"), left
 }
 
 // jitNoFrame says, asked at each comparison or operator left to Go, whether
@@ -259,7 +259,7 @@ func TestJITConversionsBreakCode(t *testing.T) {
 	var frameless atomic.Uint64
 	t.Cleanup(func() {
 		if frameless.Load() == 0 {
-			t.Error("nothing made with no frame")
+			countErrorf(t, "nothing made with no frame")
 		}
 	})
 	for mi, mode := range []string{"", "marking", "background", "own code", "no frame"} {
@@ -318,7 +318,7 @@ func TestJITConversionsBreakCode(t *testing.T) {
 									t.Errorf("%s, baseline tier %v:\n%s\nthe interpreter:\n%s", c.name, i == 1, got[j], want[j])
 								}
 								if i > 0 && br.depends && c.breaks && mode == "" && r.jitStress == (jitStressConfig{}) && !left[j] {
-									t.Errorf("%s, baseline tier %v: no level left the code a conversion broke", c.name, i == 1)
+									countErrorf(t, "%s, baseline tier %v: no level left the code a conversion broke", c.name, i == 1)
 								}
 							}
 							if s := r.jit; s != nil && len(s.inLeft) != 0 {

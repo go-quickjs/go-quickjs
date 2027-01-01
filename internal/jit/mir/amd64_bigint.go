@@ -7,147 +7,20 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// BigInts of 64 bits (ssa's bigint.go): Uint64s from 0 to 2^64-1, held in
-// their values in the int64 range's encoding below 2^63 and its wide one
-// past it (abi.Encoding's ShortBigWideTag), and the words of BigInts' low
-// 64 bits.
+// BigInts of 64 bits (ssa's bigint.go): Uint64s from 0 to 2^64-1, boxed as
+// 50-bit signed ShortBigInts or 1-limb HeapBigInts on the engine heap, and the
+// words of BigInts' low 64 bits.
 
-// bigHighBits is how many high bits of a BigInt held in its value its
-// pointer word holds, as its distance from ShortBigHigh: the int64's 15.
-func (c *compiler) bigHighBits() uint8 { return 64 - c.enc.ShortBigLowBits }
-
-// bigSourceWord puts the pointer word of x, a tagged value, in scratchB,
-// read where it came from (keepSource), exiting where it has no source.
-// It takes scratchA and scratchC.
-func (c *compiler) bigSourceWord(x *ssa.Value, guard guardTo) {
-	c.keepSource(x)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	guard.jump(amd64.CondE)
-	c.a.Load(scratchB, scratchC, c.enc.RefOffset)
-}
-
-// bigTagInto puts x's number word's tag, its bits past the low ones a
-// BigInt held in its value keeps there, in dst.
-func (c *compiler) bigTagInto(x *ssa.Value, dst amd64.Reg) {
-	if r := c.gpr(x, dst); r != dst {
-		c.a.MovRR(dst, r)
-	}
-	c.a.ShiftImm(amd64.Shr, dst, c.enc.ShortBigLowBits, true)
-}
-
-// bigJoin makes, in scratchB, a BigInt's word of its high bits, in
-// scratchB, and the low bits of x's number word, using scratchA.
-func (c *compiler) bigJoin(x *ssa.Value) {
-	low := c.bigHighBits()
-	c.a.ShiftImm(amd64.Shl, scratchB, c.enc.ShortBigLowBits, true)
-	if r := c.gpr(x, scratchA); r != scratchA {
-		c.a.MovRR(scratchA, r)
-	}
-	c.a.ShiftImm(amd64.Shl, scratchA, low, true)
-	c.a.ShiftImm(amd64.Shr, scratchA, low, true)
-	c.a.Op(amd64.Or, scratchB, scratchA, true)
-}
-
-// bigUnboxU64 is the BigInt a tagged value is, from 0 to 2^64-1 (ssa's
-// OpBigUnboxU64), which it guards: held in the value in the int64 range,
-// its high bits below 2^14, its sign clear; or past it, its 16 high bits
-// below 2^15, the 65th, the sign's, clear.
+// bigUnboxU64 unboxes a tagged engine-heap BigInt in [0, 2^64-1] into v
+// (ssa's OpBigUnboxU64).
 func (c *compiler) bigUnboxU64(v *ssa.Value, guard guardTo) {
-	x := v.Args[0]
-	wide, join := c.a.NewLabel(), c.a.NewLabel()
-	c.bigSourceWord(x, guard)
-	c.bigTagInto(x, scratchA)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ShortBigTag>>c.enc.ShortBigLowBits), true)
-	c.a.Jcc(amd64.CondNE, wide)
-	c.movImm(scratchA, c.enc.ShortBigHigh)
-	c.a.Op(amd64.Sub, scratchB, scratchA, true)
-	c.a.OpImm(amd64.Cmp, scratchB, 1<<(c.bigHighBits()-1), true)
-	guard.jump(amd64.CondAE)
-	c.a.Jmp(join)
-	c.a.Bind(wide)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ShortBigWideTag>>c.enc.ShortBigLowBits), true)
-	guard.jump(amd64.CondNE)
-	c.movImm(scratchA, c.enc.ShortBigWideHigh)
-	c.a.Op(amd64.Sub, scratchB, scratchA, true)
-	c.a.OpImm(amd64.Cmp, scratchB, 1<<c.bigHighBits(), true)
-	guard.jump(amd64.CondAE)
-	c.a.Bind(join)
-	c.bigJoin(x)
-	c.setG(v, scratchB)
+	c.heapBigUnboxU64(v, guard)
 }
 
-// bigLow is the low 64 bits of a BigInt's two's complement (ssa's
-// OpBigLow), which it guards to be one: held in the value, either way --
-// its 64 or 65 bits' low 64 -- or, out of line, on the heap, its first
-// digit's word, negated if it is below zero.
+// bigLow extracts the low 64 bits of any engine-heap BigInt's two's
+// complement into v (ssa's OpBigLow), guarding that it is a BigInt.
 func (c *compiler) bigLow(v *ssa.Value, guard guardTo) {
-	x := v.Args[0]
-	wide, heap, join, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.bigSourceWord(x, guard)
-	c.bigTagInto(x, scratchA)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ShortBigTag>>c.enc.ShortBigLowBits), true)
-	c.a.Jcc(amd64.CondNE, wide)
-	c.movImm(scratchA, c.enc.ShortBigHigh)
-	c.a.Op(amd64.Sub, scratchB, scratchA, true)
-	c.a.Jmp(join)
-	c.a.Bind(wide)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ShortBigWideTag>>c.enc.ShortBigLowBits), true)
-	c.a.Jcc(amd64.CondNE, heap)
-	c.movImm(scratchA, c.enc.ShortBigWideHigh)
-	c.a.Op(amd64.Sub, scratchB, scratchA, true)
-	c.a.Bind(join)
-	c.bigJoin(x)
-	c.a.Bind(done)
-	c.setG(v, scratchB)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(heap)
-		c.cmpWord(c.gpr(x, scratchA), c.enc.HeapBigTag)
-		guard.jump(amd64.CondNE)
-		// Every BigInt on the heap is past 64 bits: two digits at least.
-		c.a.Load(scratchA, scratchB, 0)
-		c.a.Load(scratchB, scratchB, c.enc.BigDigits)
-		c.a.Op(amd64.Test, scratchA, scratchA, true)
-		c.a.Jcc(amd64.CondNS, done)
-		c.a.Op(amd64.Xor, scratchA, scratchA, false)
-		c.a.Op(amd64.Sub, scratchA, scratchB, true)
-		c.a.MovRR(scratchB, scratchA)
-		c.a.Jmp(done)
-	})
-}
-
-// bigBoxWords makes, of v's operand, an unboxed BigInt, its value's words:
-// its pointer word in scratchC and its number word in scratchA -- an
-// Int64's, or a Uint64's below 2^63, in the int64 range's encoding, a
-// Uint64's past it in the wide one. It uses scratchB.
-func (c *compiler) bigBoxWords(v *ssa.Value) {
-	x := v.Args[0]
-	low := c.bigHighBits()
-	if r := c.gpr(x, scratchB); r != scratchC {
-		c.a.MovRR(scratchC, r)
-	}
-	c.a.ShiftImm(amd64.Shr, scratchC, c.enc.ShortBigLowBits, true)
-	wide, have := c.a.NewLabel(), c.a.NewLabel()
-	if x.Type == ssa.Uint64 {
-		c.a.Op(amd64.Test, c.gpr(x, scratchB), c.gpr(x, scratchB), true)
-		c.a.Jcc(amd64.CondS, wide)
-	}
-	c.movImm(scratchA, c.enc.ShortBigHigh)
-	c.a.Op(amd64.Add, scratchC, scratchA, true)
-	c.movImm(scratchB, c.enc.ShortBigTag)
-	if x.Type == ssa.Uint64 {
-		c.a.Jmp(have)
-		c.a.Bind(wide)
-		c.movImm(scratchA, c.enc.ShortBigWideHigh)
-		c.a.Op(amd64.Add, scratchC, scratchA, true)
-		c.movImm(scratchB, c.enc.ShortBigWideTag)
-		c.a.Bind(have)
-	}
-	if r := c.gpr(x, scratchA); r != scratchA {
-		c.a.MovRR(scratchA, r)
-	}
-	c.a.ShiftImm(amd64.Shl, scratchA, low, true)
-	c.a.ShiftImm(amd64.Shr, scratchA, low, true)
-	c.a.Op(amd64.Or, scratchA, scratchB, true)
+	c.heapBigLow(v, guard)
 }
 
 // bigWord makes the words' operators of ssa's bigint.go, which exit
@@ -361,29 +234,12 @@ func bigCmpCond(op ir.Operator, unsigned bool) amd64.Cond {
 	return amd64.CondL
 }
 
-// bigRebox makes v, the value a BigInt's box keeps in its cell (ssa's
-// OpBigBox), again for an exit: its words made of the unboxed BigInt and
-// written to the cell -- with Go's write barrier while the collector
-// marks -- its number word in scratchA, which it returns. It appends no
-// cold code: an exit's is laid out after the cold code.
+// bigRebox boxes v's unboxed BigInt into its keep cell (ssa's OpBigBox) and
+// returns its tagged 8-byte Value in scratchA. Emits the overflow path inline
+// because exits are laid out after cold code.
 func (c *compiler) bigRebox(v *ssa.Value) amd64.Reg {
 	box := v.Args[1]
-	at := c.keepDisp(box.Index)
-	slow, done := c.a.NewLabel(), c.a.NewLabel()
-	c.bigBoxWords(box)
-	c.a.MovQToX(xScratch0, scratchA)
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.LoadU8(scratchB, scratchB, 0)
-	c.a.Op(amd64.Test, scratchB, scratchB, false)
-	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
-	c.a.Jmp(done)
-	c.a.Bind(slow)
-	c.a.Lea(scratchA, c.kvr(), at)
-	c.valueStore(0)
-	c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-	c.a.Bind(done)
+	c.heapBigBoxAt(box, true, false)
 	return scratchA
 }
 
@@ -393,17 +249,17 @@ func (c *compiler) bigRebox(v *ssa.Value) amd64.Reg {
 // element type the one its Type reads; anything else fails.
 func (c *compiler) bigElemRead(v *ssa.Value, fail guardTo) {
 	c.typedClass(v.Args[0], fail)
-	c.typedElement(v.Args[0], v.Args[1], false, fail, nil)
+	if c.enc.TypedEpoch == 0 {
+		c.typedElement(v.Args[0], v.Args[1], false, fail, nil)
+		return
+	}
 	kind := int32(abi.ElemBigInt64)
 	if v.Type == ssa.Uint64 {
 		kind = abi.ElemBigUint64
 	}
-	c.a.OpImm(amd64.Cmp, scratchC, kind, false)
-	fail.jump(amd64.CondNE)
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	at := c.typedElementOf(v.Args[0], v.Args[1], false, kind, 3, fail, nil, fail)
 	d := c.gdst(v)
-	c.a.Load(d, scratchA, 0)
+	c.a.Load(d, scratchA, at)
 	c.setG(v, d)
 }
 
@@ -414,14 +270,14 @@ func (c *compiler) bigElemRead(v *ssa.Value, fail guardTo) {
 // names; anything else fails.
 func (c *compiler) bigElemWrite(v *ssa.Value, fail guardTo) {
 	c.typedClass(v.Args[0], fail)
-	c.typedElement(v.Args[0], v.Args[1], true, fail, nil)
+	if c.enc.TypedEpoch == 0 {
+		c.typedElement(v.Args[0], v.Args[1], true, fail, nil)
+		return
+	}
 	kind := int32(abi.ElemBigInt64)
 	if v.Index == 1 {
 		kind = abi.ElemBigUint64
 	}
-	c.a.OpImm(amd64.Cmp, scratchC, kind, false)
-	fail.jump(amd64.CondNE)
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Store(scratchA, 0, c.gpr(v.Args[2], scratchB))
+	at := c.typedElementOf(v.Args[0], v.Args[1], true, kind, 3, fail, nil, fail)
+	c.a.Store(scratchA, at, c.gpr(v.Args[2], scratchB))
 }

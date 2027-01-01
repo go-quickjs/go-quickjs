@@ -17,23 +17,18 @@ import (
 // done with it. Native code writes to none of them: a word every runtime's
 // code writes is one cache line all their threads take from each other.
 var processAddresses = map[string]string{
-	"Encoding.UndefinedCell":    "read: an absent property's value",
-	"Encoding.ShortBigHigh":     "an address BigInts' high bits are counted from, never followed",
-	"Encoding.ShortBigWideHigh": "an address BigInts' high bits are counted from, never followed",
-	"Encoding.WriteBarrier":     "read: the Go runtime's flag, which it alone writes, the world stopped",
+	"Encoding.UndefinedCell": "read: an absent property's value",
+	"Encoding.WriteBarrier":  "read: the Go runtime's flag, which it alone writes, the world stopped",
 
 	"Encoding.FuncData":    "compared: a type's word",
 	"Encoding.MapIterData": "compared: a type's word",
 
-	"nativeCtx.bigHigh":    "an address BigInts' high bits are counted from, never followed",
-	"nativeCtx.bigHighX":   "an address BigInts' high bits are counted from, never followed",
 	"nativeCtx.wb":         "read: the Go runtime's flag, which it alone writes, the world stopped",
 	"nativeCtx.table":      "read: the handlers' addresses, read-only data",
 	"nativeCtx.plainTable": "read: the handlers' addresses, read-only data",
 	"nativeCtx.goTable":    "read: the exits' Go handlers",
 	"nativeCtx.slowTable":  "read: the slow functions",
 	"nativeCtx.disp":       "read: a dispatcher's description, by Go",
-	"nativeCtx.emptyStr":   "stored as a value: the empty string",
 	"nativeCtx.setterNext": "compared: a marker continuation",
 	"nativeCtx.dictShape":  "compared: the shape of every dictionary object",
 	"nativeCtx.funcType":   "compared: a type's word",
@@ -119,6 +114,12 @@ func TestNativeCodeWritesNoProcessWord(t *testing.T) {
 		known[a], seen[field] = true, true
 	}
 	addressFields(reflect.ValueOf(jitEncoding), "Encoding", func(field string, a uint64) {
+		// HeapBigHead is a packed uint64 BigInt header constant
+		// (0x100000447), not an address, but its value can fall in Mach-O's
+		// static data range on macOS.
+		if field == "Encoding.HeapBigHead" {
+			return
+		}
 		if staticAddress(a) {
 			allow(field, a)
 		}

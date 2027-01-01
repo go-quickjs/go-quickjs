@@ -27,7 +27,7 @@ function f(x) { var v = g(x); return v + 1 }
 func learnLife(t *testing.T, r *Runtime, name string) *jitEntry {
 	t.Helper()
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	e := fn.Object().fn().closure.closureCode.jitReg
+	e := r.objFn(fn.Object()).closure.closureCode.jitReg
 	if e == nil || e.life == nil {
 		t.Fatalf("%s has no code", name)
 	}

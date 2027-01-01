@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // typeof's tests -- typeof f === 'function', typeof x !== 'undefined',
 // typeof v == 'object' -- ask the value's kind and make no string, as V8's
 // TestTypeOf does (typeofKind, which the register interpreter's typeof
@@ -33,7 +35,7 @@ const (
 
 // typeofKind is the index in typeofNames of typeof v, as Value.TypeOf
 // answers it.
-func typeofKind[_ any](v Value) int {
+func typeofKind[_ any](r *Runtime, v Value) int {
 	switch v.Kind() {
 	case KindNumber:
 		return typeNumber
@@ -49,10 +51,10 @@ func typeofKind[_ any](v Value) int {
 		return typeBigInt
 	case KindObject:
 		o := v.object()
-		if o.flags&objHTMLDDA != 0 {
+		if r.objFlags(o)&objHTMLDDA != 0 {
 			return typeUndefined
 		}
-		if o.IsCallable() {
+		if r.objIsCallable(o) {
 			return typeFunction
 		}
 		return typeObject
@@ -62,11 +64,11 @@ func typeofKind[_ any](v Value) int {
 
 // typeofOfStr is r's string of the type of index i in typeofNames, as
 // typeofString makes it.
-func typeofOfStr[_ any](r *Runtime, i int) *String {
-	if s := r.typeofStrs[i]; s != nil {
+func typeofOfStr[_ any](r *Runtime, i int) String {
+	if s := r.typeofStrs[i]; s != 0 {
 		return s
 	}
-	s := NewString(typeofNames[i])
+	s := String(heap.ImmortalTypeof(i))
 	r.typeofStrs[i] = s
 	return s
 }

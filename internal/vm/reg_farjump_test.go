@@ -69,10 +69,10 @@ func TestRegFarJumpsOnlyWhereNeeded(t *testing.T) {
 		loop()
 		return a
 	}
-	if got, w := v.String().Go(), fmt.Sprintf("%d,%d,%d,%d", want(1), want(2), want(7), want(0)); got != w {
+	if got, w := r.strGo(v.String()), fmt.Sprintf("%d,%d,%d,%d", want(1), want(2), want(7), want(0)); got != w {
 		t.Fatalf("got %s, want %s", got, w)
 	}
-	f := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	f := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	rc := r.regOf(f)
 	if rc == nil {
 		t.Fatal("f has no register code")
@@ -109,12 +109,12 @@ func TestAsmFarBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "120001,-2,120008"; got != want {
+	if got, want := r.strGo(v.String()), "120001,-2,120008"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	m, _ := r.GetProp(Obj(r.Global()), r.Intern("farMod"))
 	fv, _ := r.GetProp(m, r.Intern("f"))
-	if t2 := fv.Object().fn().closure.regTyped; t2 == nil || !t2.typed {
+	if t2 := r.objFn(fv.Object()).closure.regTyped; t2 == nil || !t2.typed {
 		t.Fatal("f has no typed code")
 	} else if n := farForms(t2.rc.Code); n < 1 || n > 2 {
 		t.Errorf("%d far branches in its typed code, want 1 or 2", n)
@@ -175,7 +175,7 @@ func regFarAnswers(t *testing.T, src, want string) {
 		if err != nil {
 			t.Fatalf("native %v: %v", native, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("native %v: got %s, want %s", native, got, want)
 		}
 		r.Close()

@@ -297,7 +297,7 @@ func TestJITOperatorAtFrameLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		run(src + "\n''")
 		for range 20 {
@@ -370,7 +370,7 @@ func TestJITOperatorInlined(t *testing.T) {
 					made, calls, _ := r.JITCompareCounts()
 					run(name + "(x, y, 2000)")
 					if now, called, _ := r.JITCompareCounts(); now-made < 1850 || called-calls < 3700 {
-						t.Errorf("%d of 2000 operators made natively, %d calls of 4000", now-made, called-calls)
+						countErrorf(t, "%d of 2000 operators made natively, %d calls of 4000", now-made, called-calls)
 					}
 					for range 3 {
 						run(name + "(leaf, leaf, 2000)")
@@ -427,13 +427,13 @@ func TestJITOperatorOfUnlinkedCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if e := v.Object().fn().closure.jitReg; e == nil || e.code == nil || e.in != nil {
+			if e := r.objFn(v.Object()).closure.jitReg; e == nil || e.code == nil || e.in != nil {
 				t.Fatalf("valueOf has no code of its own that no link names")
 			}
 			made, calls, _ := r.JITCompareCounts()
 			run("drive(2000)")
 			if now, called, _ := r.JITCompareCounts(); now-made < 1900 || called-calls < 3800 {
-				t.Errorf("%d of 2000 operators made natively, %d calls of 4000", now-made, called-calls)
+				countErrorf(t, "%d of 2000 operators made natively, %d calls of 4000", now-made, called-calls)
 			}
 			run("made.map(f => f() + ':' + f()).join(' ')")
 		})

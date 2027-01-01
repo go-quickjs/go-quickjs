@@ -26,7 +26,7 @@ func TestAsmJITStoreIntoAddress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	plain := newTestRuntime(t, nativeConfig(true).withTyped(false))
 	defer plain.Close()

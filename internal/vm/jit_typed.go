@@ -69,7 +69,7 @@ func (r *Runtime) jitTypedLinked(cl *closure, t *regCode) {
 		if !v.IsObject() {
 			return
 		}
-		fd := v.Object().fn()
+		fd := r.objFn(v.Object())
 		if fd == nil || fd.closure == nil || fd.bound {
 			return
 		}
@@ -88,12 +88,12 @@ func (r *Runtime) jitTypedLinked(cl *closure, t *regCode) {
 		}
 		switch up.Kind {
 		case bytecode.AsmUpFunc:
-			link(cl.upvalues[k].get())
+			link(r.getUpval(cl.upvalues[k]))
 		case bytecode.AsmUpTable:
 			// A function table's functions, each called through it
 			// natively from the first compile (jitTypedTableTargets).
-			if v := cl.upvalues[k].get(); v.IsObject() {
-				for _, e := range v.object().elemsOf() {
+			if v := r.getUpval(cl.upvalues[k]); v.IsObject() {
+				for _, e := range r.objElems(v.object()) {
 					if !isHole(e) {
 						link(e)
 					}
@@ -247,16 +247,17 @@ func (f *jitRegFeedback) regTableTargets(t *jitRegTargets, pc int, w bytecode.RI
 		if x.Op() != bytecode.TTabGet || c >= len(rc.Asm) || c >= len(f.fb.cl.upvalues) {
 			return
 		}
-		tab := f.fb.cl.upvalues[c].get()
+		r := f.fb.r
+		tab := r.getUpval(f.fb.cl.upvalues[c])
 		if !tab.IsObject() {
 			return
 		}
-		for _, e := range tab.object().elemsOf() {
+		for _, e := range r.objElems(tab.object()) {
 			if isHole(e) || !e.IsObject() {
 				continue
 			}
 			o := e.Object()
-			fd := o.fn()
+			fd := r.objFn(o)
 			if fd == nil || fd.closure == nil || fd.bound {
 				continue
 			}
@@ -265,8 +266,9 @@ func (f *jitRegFeedback) regTableTargets(t *jitRegTargets, pc int, w bytecode.RI
 				continue
 			}
 			n := t.n
-			f.regAddTarget(t, pc, argc, method, o, cl, crc, nil, nil, false, false)
+			f.regAddTarget(t, pc, argc, method, o, cl, crc, nil, 0, false, false)
 			if t.n > n && !jitRegCallKnown(l, rpc, o) {
+				l.took()
 				l.nativeCalls = append(l.nativeCalls, jitLearn(rpc, cl, o))
 			}
 		}
@@ -299,15 +301,15 @@ func (f *jitRegFeedback) regTableEntries(pc int, w bytecode.RInstr, argc int) (u
 		if x.Op() != bytecode.TTabGet || c >= len(rc.Asm) || c >= len(f.fb.cl.upvalues) {
 			return 0, 0
 		}
-		tab := f.fb.cl.upvalues[c].get()
+		r := f.fb.r
+		tab := r.getUpval(f.fb.cl.upvalues[c])
 		if !tab.IsObject() {
 			return 0, 0
 		}
-		elems := tab.object().elemsOf()
+		elems := r.objElems(tab.object())
 		if len(elems) <= jitCallTargets || len(elems) != rc.Asm[c].Len {
 			return 0, 0
 		}
-		r := f.fb.r
 		k := f.fb.keep()
 		entries := make([]abi.TableEntry, len(elems))
 		for i, e := range elems {
@@ -315,9 +317,9 @@ func (f *jitRegFeedback) regTableEntries(pc int, w bytecode.RInstr, argc int) (u
 				continue
 			}
 			o := e.Object()
-			entries[i].Callee = uintptr(unsafe.Pointer(o))
+			entries[i].Callee = uintptr(o)
 			k.holders = append(k.holders, o)
-			fd := o.fn()
+			fd := r.objFn(o)
 			if fd == nil || fd.closure == nil || fd.bound {
 				continue
 			}
@@ -329,7 +331,6 @@ func (f *jitRegFeedback) regTableEntries(pc int, w bytecode.RInstr, argc int) (u
 			k.links = append(k.links, l)
 			k.inlined = append(k.inlined, cl)
 			entries[i].Closure = uintptr(unsafe.Pointer(cl))
-			entries[i].Upvalues = uintptr(unsafe.Pointer(unsafe.SliceData(cl.upvalues)))
 			entries[i].Link = uintptr(unsafe.Pointer(l))
 		}
 		k.tables = append(k.tables, entries)
@@ -361,11 +362,10 @@ func jitTypedCallee(cl *closure) (*closure, *regCode) {
 // been a call of Go and a code entry: asm_fib's fib(10), 177 calls, paid
 // 185 ns for it.
 func jitTypedCross(e *regCallCache) bool {
-	if e.rc == nil || !e.rc.typed || e.cl == nil || e.cl.reg != e.rc || e.callee == nil {
+	if e.rc == nil || !e.rc.typed || e.cl == nil || e.cl.reg != e.rc || e.callee == 0 {
 		return false
 	}
-	fd := e.callee.fn()
-	return fd != nil && fd.closure != nil && jitTypedTwinOf(fd.closure, e.cl)
+	return e.rc.typedExt().twin == e.cl
 }
 
 // jitTypedTwinOf reports whether tw is the twin of cl (asmTwin), whose

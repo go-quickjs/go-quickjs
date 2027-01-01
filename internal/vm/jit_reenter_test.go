@@ -37,7 +37,7 @@ func jitLongRunForTest(t *testing.T, setup, warm, src string) (string, JITStats)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s.Go(), JITStats{Guards: after.Guards - before.Guards, Hosts: after.Hosts - before.Hosts}
+	return r.strGo(s), JITStats{Guards: after.Guards - before.Guards, Hosts: after.Hosts - before.Hosts}
 }
 
 // A long invocation whose loop fails a guard its code was compiled with
@@ -267,7 +267,7 @@ func TestJITStringReadConversionKept(t *testing.T) {
 		if !v.IsString() {
 			t.Fatalf("%s = %v, not a string", c.src, v)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s = %q, want %q", c.src, got, c.want)
 		}
 	}
@@ -333,14 +333,14 @@ func TestJITRunOutOfCodeInInterpreter(t *testing.T) {
 	}
 	var e *jitEntry
 	runs := 0
-	r.global.setOwnRaw(r.atoms.intern("slow"), r.NewFunction("slow", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("slow"), r.NewFunction("slow", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 		if e != nil && args[0].Truthy() {
 			e.entrySlow = true
 			r.jitBridgeWordsForTest()
 		}
 		return Undefined, nil
 	}), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 		if e != nil && args[0].Truthy() {
 			runs++
 		}
@@ -415,7 +415,7 @@ func TestJITNativeCalleeGoesOnAtLoops(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("callee")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("callee")).value().Object()).closure
 	checked := 0
 	for round := 0; round < 8; round++ {
 		wv, err := want.Run(compileForTest(t, `caller(50)`))

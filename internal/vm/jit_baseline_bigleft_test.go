@@ -48,16 +48,16 @@ func TestBaselineBigIntLeft(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v
+		return keepValue(t, r, v)
 	}
 	left := func(op bytecode.Op, a, b Value) bool {
 		switch op {
 		case bytecode.OpDiv, bytecode.OpMod:
-			return blBigLong(a, b) || blBigZero(b)
+			return r.blBigLong(a, b) || blBigZero(b)
 		case bytecode.OpShl, bytecode.OpShr:
-			return blBigLong(a, b) || blBigShiftLeft(b)
+			return r.blBigLong(a, b) || blBigShiftLeft(b)
 		}
-		return blBigLong(a, b)
+		return r.blBigLong(a, b)
 	}
 	words := func(n int) Value { return big(fmt.Sprintf("1n << %dn", 64*n-1)) }
 	for _, c := range []struct {
@@ -81,7 +81,7 @@ func TestBaselineBigIntLeft(t *testing.T) {
 		{bytecode.OpShl, words(2), words(2), true},
 	} {
 		if got := left(c.op, c.a, c.b); got != c.left {
-			t.Errorf("%v of %d and %d digits: left %v, want %v", c.op, len(c.a.String().Go()), len(c.b.String().Go()), got, c.left)
+			t.Errorf("%v of %d and %d characters: left %v, want %v", c.op, len(r.ValueBigIntText(c.a)), len(r.ValueBigIntText(c.b)), got, c.left)
 		}
 	}
 }

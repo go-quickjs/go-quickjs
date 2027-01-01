@@ -129,7 +129,7 @@ func TestJITNumberMethods(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", rd[0], err)
 			}
-			if got := v.String().Go(); got != rd[1] {
+			if got := rt.strGo(v.String()); got != rd[1] {
 				t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 			}
 		}

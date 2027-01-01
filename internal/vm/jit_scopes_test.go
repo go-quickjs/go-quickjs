@@ -190,7 +190,7 @@ func TestJITFunctionsInScopes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s := got.String().Go(); s != "" {
+				if s := r.strGo(got.String()); s != "" {
 					t.Errorf("answers that are not the scope's:\n%s", s)
 				}
 			})
@@ -265,7 +265,7 @@ func TestJITScopedFunctionsAreGos(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s := got.String().Go(); s != "" {
+			if s := r.strGo(got.String()); s != "" {
 				t.Errorf("answers that are not the scope's: %s", s)
 			}
 			last := globalObject(r, "last")
@@ -276,7 +276,7 @@ func TestJITScopedFunctionsAreGos(t *testing.T) {
 				if code := jitCallbackCodeForTest(r, c.name).code; code != c.free {
 					t.Errorf("%s has code: %v, want %v", c.name, code, c.free)
 				}
-				fd := last.getOwn(r.atoms.intern(c.name)).value().Object().fn()
+				fd := r.objFn(r.objGetOwn(last, r.atoms.intern(c.name)).value().Object())
 				cl := fd.closure
 				if cl.fn.NeedsScopes == c.free {
 					t.Errorf("%s needs scopes: %v, want %v", c.name, cl.fn.NeedsScopes, !c.free)

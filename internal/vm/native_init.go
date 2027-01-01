@@ -39,7 +39,7 @@ func regInitPlan(rc *bytecode.RegCode) []uint32 {
 // and parameter indexes (regExtend).
 type initCache struct {
 	from, to *shape
-	p1, p2   *Object
+	p1, p2   Object
 	s1, s2   *shape
 	cell     *protoCell
 	// slots is each store's slot, in the plan's order: as many as a plan

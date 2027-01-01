@@ -23,14 +23,15 @@ func installModuleSource(rt *quickjs.Runtime) error {
 	if err != nil {
 		return err
 	}
-	source := vm.Obj(vm.HostObject(hostaccess.Unwrap(proto).Object(), testModuleSource{}))
+	source := vm.Obj(vm.HostObject(r, hostaccess.Unwrap(proto).Object(), testModuleSource{}))
+	pinnedSource := hostaccess.Wrap(rt, source)
 	vm.HostSetModuleCompiler(r, func(name, _ string) (*vm.Module, bool, error) {
 		if name != "<module source>" {
 			return nil, false, nil
 		}
 		return vm.HostDefineModule(r, vm.HostModule{
-			Name: name, Source: source,
-			Evaluate: func([]*vm.Object) ([]vm.Value, error) { return nil, nil },
+			Name: name, Source: hostaccess.Unwrap(pinnedSource),
+			Evaluate: func([]vm.Object) ([]vm.Value, error) { return nil, nil },
 		}), true, nil
 	})
 	return nil

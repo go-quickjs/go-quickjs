@@ -73,7 +73,7 @@ func TestJITStringAdd(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", c, err)
 				}
-				if got, w := gv.String().Go(), wv.String().Go(); got != w {
+				if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 					t.Fatalf("%s: got %q, interpreter %q", c, got, w)
 				}
 			}
@@ -148,7 +148,7 @@ func TestJITStringAddCalls(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", c, err)
 					}
-					if got, w := gv.String().Go(), wv.String().Go(); got != w {
+					if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 						t.Fatalf("%s: got %q, interpreter %q", c, got, w)
 					}
 				}

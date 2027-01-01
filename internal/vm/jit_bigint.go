@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
@@ -34,17 +35,19 @@ func (r *Runtime) regBigOf(c *regCode, pc int, a, b, v Value) {
 	if !a.IsBigInt() || !b.IsBigInt() {
 		return
 	}
-	// From 0 to 2^64-1: held in its value, of no sign but zero's.
+	// From 0 to 2^64-1: non-negative and fits in a uint64 (inline or 1-limb
+	// HeapBigInt).
 	unsigned := func(v Value) bool {
-		if !v.isShortBig() {
-			return false
-		}
-		neg, mag := v.shortBigParts()
-		return !neg || mag == 0
+		_, ok := r.bigUint64Val(v)
+		return ok
+	}
+	signed := func(v Value) bool {
+		_, ok := r.bigInt64Val(v)
+		return ok
 	}
 	kind := func(s *bigSeenMarks) []atomic.Uint32 { return s.heap }
 	switch {
-	case a.isInt64Big() && b.isInt64Big() && v.isInt64Big():
+	case signed(a) && signed(b) && signed(v):
 		kind = func(s *bigSeenMarks) []atomic.Uint32 { return s.bigs }
 	case unsigned(a) && unsigned(b) && unsigned(v):
 		kind = func(s *bigSeenMarks) []atomic.Uint32 { return s.wide }
@@ -127,7 +130,7 @@ func (r *Runtime) jitRegBigIntSeen(f *frame, e *jitRegEntry, wb, site int) bool 
 	l := r.jitRegLearnedFor(f, e)
 	// What the interpreter marked of it too (regBigSeen).
 	big, wide, _ := regBigSeen(f.cl, e.rc, int(p.Origin[site]))
-	ok := jitBigIntNote(l, int32(p.Origin[site]), p.Code[site], func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, big, wide)
+	ok := r.jitBigIntNote(l, int32(p.Origin[site]), p.Code[site], func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, big, wide)
 	// A compile due again (its reopt), the code's entry word with it.
 	r.jit.jitBridgeWordOf(l)
 	return ok
@@ -161,7 +164,7 @@ func (r *Runtime) jitRegBigIntExit(f *frame, e *jitRegEntry, wb, site int) bool 
 		!jitHintHas(l.failed, key, &l.hintSteps) || jitHintHas(l.bigints, key, &l.hintSteps) {
 		return false
 	}
-	jitBigIntNote(l, key, in, func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, false, false)
+	r.jitBigIntNote(l, key, in, func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, false, false)
 	r.jit.jitBridgeWordOf(l)
 	return jitHintHas(l.bigints, key, &l.hintSteps)
 }
@@ -188,7 +191,7 @@ func (r *Runtime) jitRegOperand(p *ir.Program, wb int, o ir.Operand) Value {
 // that an operator of two BigInts has just taken, and
 // nothing else has seen -- and old's, the value of the local v is about
 // to be stored to, where flags says the local holds its values alone
-// (treeOwnRes) and old is one such a store kept (bigSoleBit), for
+// (treeOwnRes) and old is one such a store kept (heap.BigSole), for
 // bigInPlace to make another result in, but for one that is v, the
 // operator's result; and marks v as its local's alone. All of it rests on
 // an operator of BigInts never returning an operand itself, even one its
@@ -203,19 +206,19 @@ func (r *Runtime) bigRelease(v, a, b, old Value, flags int) {
 	if bits.UintSize != 64 {
 		return
 	}
-	if flags&treeFreshA != 0 && a.isHeapBig() && a.ref != v.ref {
-		r.bigGive((*BigInt)(a.ref))
+	if flags&treeFreshA != 0 && a.isHeapBig() && a != v {
+		r.bigGive(heap.Ref(a.heapBigInt()))
 	}
-	if flags&treeFreshB != 0 && b.isHeapBig() && b.ref != v.ref && b.ref != a.ref {
-		r.bigGive((*BigInt)(b.ref))
+	if flags&treeFreshB != 0 && b.isHeapBig() && b != v && b != a {
+		r.bigGive(heap.Ref(b.heapBigInt()))
 	}
 	if flags&treeOwnRes != 0 {
-		if old.isHeapBig() && old.ref != v.ref && (*BigInt)(old.ref).hdr&bigSoleBit != 0 &&
-			(flags&treeFreshA == 0 || old.ref != a.ref) && (flags&treeFreshB == 0 || old.ref != b.ref) {
-			r.bigGive((*BigInt)(old.ref))
+		if old.isHeapBig() && old != v && r.heap.HeapBigIntSole(heap.Ref(old.heapBigInt())) &&
+			(flags&treeFreshA == 0 || old != a) && (flags&treeFreshB == 0 || old != b) {
+			r.bigGive(heap.Ref(old.heapBigInt()))
 		}
 		if v.isHeapBig() {
-			(*BigInt)(v.ref).hdr |= bigSoleBit
+			r.heap.SetHeapBigIntSole(heap.Ref(v.heapBigInt()), true)
 		}
 	}
 }
@@ -230,20 +233,24 @@ func (r *Runtime) bigRelease(v, a, b, old Value, flags int) {
 // the operator's mark (regBigOf).
 //
 //go:noinline
-func (r *Runtime) regColdWrapJIT(cl *closure, c *regCode, k *regKept, cw bytecode.RInstr, fo *Object, fd *funcData, op bytecode.Op, a, b Value) {
+func (r *Runtime) regColdWrapJIT(cl *closure, c *regCode, k *regKept, cw bytecode.RInstr, fo Object, fd *funcData, op bytecode.Op, a, b Value) {
 	if cl.regCalls == nil && c.rc.CallSites > 0 {
 		cl.regCalls = r.newRegCallsCounted(cl.closureCode, c.rc.CallSites)
 	}
-	if !cl.regCallsHeld {
+	if !cl.regCallsYoung {
 		r.regCallsHold(cl.closureCode)
 	}
 	regCallSiteNative(cl, cw, fo, fd, r.Realm)
 	if !isBitwise(op) {
 		// The operator's mark: in the int64 range, or another.
-		x, ok := shortArith(op, a, b)
-		if !ok {
-			x = Undefined
+		v := Undefined
+		if x, ok := r.bigInt64Val(a); ok {
+			if y, ok := r.bigInt64Val(b); ok {
+				if _, ok := int64Arith(op, x, y); ok {
+					v = shortBigConst(0)
+				}
+			}
 		}
-		r.regBigOf(c, k.pc-2, a, b, x)
+		r.regBigOf(c, k.pc-2, a, b, v)
 	}
 }

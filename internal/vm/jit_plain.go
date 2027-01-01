@@ -97,7 +97,7 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
 			at = 1
 		}
-		if !r.jitPlainFn(ctx.GoArgs[at].Ref) {
+		if !r.jitPlainFn(uintptr(jitGoObjArg(ctx, at))) {
 			return false
 		}
 	default:
@@ -140,9 +140,15 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 }
 
 // jitGoKept is the keep cell a call of Go ctx makes writes its result to
-// (abi.Context's GoKeep, KeepAt).
+// (abi.Context's GoKeep, KeepWord).
 func jitGoKept(ctx *abi.Context) *Value {
-	return (*Value)(unsafe.Pointer(ctx.KeepAt(int(ctx.GoKeep))))
+	return jitKeepWord(ctx, ctx.GoKeep)
+}
+
+// jitKeepWord is keep cell slot of ctx's level, which the level's code has and
+// so its frame (abi.Context's KeepWord).
+func jitKeepWord(ctx *abi.Context, slot uint64) *Value {
+	return (*Value)(unsafe.Pointer(ctx.KeepWord(slot)))
 }
 
 // jitGoCallState is the description of the call of Go ctx makes
@@ -197,7 +203,7 @@ func (r *Runtime) jitPlainCall(ctx *abi.Context, in jitInstr, n int) (Value, boo
 			return Undefined, false
 		}
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	if fd == nil || !jitLeafOp(fd.elemOp) && (fd.elemOp != elemPush || argc == 1) || fd.realm != nil && fd.realm != r.Realm {
 		return Undefined, false
 	}
@@ -206,32 +212,28 @@ func (r *Runtime) jitPlainCall(ctx *abi.Context, in jitInstr, n int) (Value, boo
 		// (jitViaLeafSeen).
 		r.jitViaLeafSeen(ctx, callee.Object())
 	}
-	// The arguments where native code put them, each a Value's words
-	// (jitGoArg), read in place: no leaf keeps them, and each operand's
-	// source holds it meanwhile. Copied into an array of this frame's, they
-	// had escaped to the heap at every call -- a leaf is called through a
-	// function's value (leafOps) -- which made Date.now's calls 2.5 times
-	// slower; into the runtime's, a Map's calls paid the collector's write
-	// barrier to clear them.
-	args := jitGoArgsView(ctx, first, argc)
+	args := r.jitLeafArgs(ctx, first, argc)
 	// Straight to what applies it, past pureElemOp's and collectionOp's
 	// questions, which ask what this has asked (jitLeafOp).
+	var v Value
+	var ok bool
 	switch op := fd.elemOp; {
 	case op >= elemNativeFirst:
-		if r.meter != nil || !leafChecks[op](r, this, args) {
-			return Undefined, false
+		if r.meter == nil && leafChecks[op](r, this, args) {
+			var err error
+			v, err = r.callNative(fd, this, args)
+			ok = err == nil
 		}
-		v, err := fd.native(r, this, args)
-		return v, err == nil
 	case op > elemRandom:
-		return leafOps[op](r, this, args, true)
+		v, ok = leafOps[op](r, this, args, true)
 	case op == elemPush:
-		if r.meter != nil {
-			return Undefined, false
+		if r.meter == nil {
+			v, ok = r.pureElemOp(op, this, args, true)
 		}
-		return r.pureElemOp(op, this, args, true)
+	default:
+		v, ok = r.collectionOp(fd.elemOp, this, args, true)
 	}
-	return r.collectionOp(fd.elemOp, this, args, true)
+	return v, ok
 }
 
 // jitLeafOp reports whether native code's call of a built-in of frameless
@@ -270,10 +272,12 @@ func (r *Runtime) jitForInPlain(ctx *abi.Context) bool {
 		return false
 	}
 	if v.IsObject() {
-		for o := v.Object(); o != nil; o = o.proto() {
-			if proxyOf(o) != nil || o.class == ClassModuleNamespace {
+		for o := v.Object(); o != 0; {
+			h := r.head(o)
+			if cls := headClass(h); cls == ClassProxy || cls == ClassModuleNamespace {
 				return false
 			}
+			o = r.headProto(h, r.headShape(h))
 		}
 	}
 	c, err := r.startForIn(v)
@@ -301,7 +305,7 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 		return false
 	}
 	o := v.Object()
-	if o.class != ClassArray || o.flags&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
+	if r.objClass(o) != ClassArray || r.objFlags(o)&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
 		return false
 	}
 	// The interpreter's cursor (startForOf's arrCursor): the last one,
@@ -326,13 +330,13 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 // leaves to the call with its frame. It writes the answer to the call's
 // keep cell and reports whether it made it.
 func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
-	st := cursorOf(jitGoArg(ctx, 0))
-	if st == nil || st.arr == nil || st.done {
+	st := r.cursorOf(jitGoArg(ctx, 0))
+	if st == nil || st.arr == 0 || st.done {
 		return false
 	}
 	var v Value
-	switch i, els := st.idx, st.arr.elemsOf(); {
-	case i >= int(st.arr.arrayLength()):
+	switch i, els := st.idx, r.objElems(st.arr); {
+	case i >= int(r.objArrayLength(st.arr)):
 		st.done = true
 		v = uninitialized
 	case i < len(els) && !isHole(els[i]):
@@ -352,14 +356,14 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 // in-range number, and no memory meter is active. Anything else returns false
 // and is left to jitGoCall.
 func (r *Runtime) jitNewPlain(ctx *abi.Context) bool {
-	if r.meter != nil || ctx.GoArgs[0].Num != objectBits || ctx.GoArgs[0].Ref == 0 {
+	ctor := jitGoObjArg(ctx, 0)
+	if r.meter != nil || ctor == 0 {
 		return false
 	}
-	ref := ctx.GoArgs[0].Ref
-	kind, found := elemUint8, ref == uintptr(unsafe.Pointer(r.typedArrayCtors[elemUint8]))
+	kind, found := elemUint8, ctor == r.typedArrayCtors[elemUint8]
 	if !found {
 		for k := elemInt8; int(k) < len(r.typedArrayCtors); k++ {
-			if ref == uintptr(unsafe.Pointer(r.typedArrayCtors[k])) {
+			if ctor == r.typedArrayCtors[k] {
 				kind, found = k, true
 				break
 			}
@@ -378,7 +382,7 @@ func (r *Runtime) jitNewPlain(ctx *abi.Context) bool {
 		if v.IsUndefined() {
 			length = 0
 		} else if v.IsNumber() {
-			f := v.num
+			f := v.Number()
 			if math.IsNaN(f) || f == 0 {
 				length = 0
 			} else if f > 0 && f <= float64(maxBufferLength/int64(elemInfos[kind].size)) {
@@ -390,8 +394,7 @@ func (r *Runtime) jitNewPlain(ctx *abi.Context) bool {
 			return false
 		}
 	}
-	o := newObject(r.typedArrayProtos[kind], ClassTypedArray)
-	r.allocTypedArray(o, kind, int(length))
+	o, _ := r.newTypedArray(r.typedArrayProtos[kind], kind, int(length))
 	*jitGoKept(ctx) = Obj(o)
 	return true
 }
@@ -408,19 +411,19 @@ func (r *Runtime) jitMaybePlain(ctx *abi.Context) bool {
 		return true
 	case abi.GoCallForward:
 		// Array.apply(null, arguments), Array the call's first operand.
-		return ctx.GoArgs[0].Ref == uintptr(unsafe.Pointer(r.proto.arrayCtor))
+		return jitGoObjArg(ctx, 0) == r.proto.arrayCtor
 	case abi.GoCallNew:
 		// new TypedArray(length), the constructor the call's first operand.
-		return r.jitPlainFn(ctx.GoArgs[0].Ref)
+		return r.jitPlainFn(uintptr(jitGoObjArg(ctx, 0)))
 	case 0, abi.GoCallMethod:
 		// The function, the call's first operand, or a method call's
 		// second, past its receiver.
-		return r.jitPlainFn(ctx.GoArgs[kind].Ref)
+		return r.jitPlainFn(uintptr(jitGoObjArg(ctx, int(kind))))
 	}
 	return false
 }
 
-// jitPlainFn reports whether ref, a call's function's pointer word, may be
+// jitPlainFn reports whether ref, a call's function's reference, may be
 // one of the leaves jitPlainCall calls (jitPlainSet): true for each of
 // them, and for a few others, which jitPlainCall refuses.
 func (r *Runtime) jitPlainFn(ref uintptr) bool {
@@ -434,7 +437,7 @@ func (r *Runtime) jitPlainFn(ref uintptr) bool {
 // leaves the rest to Go's call (jitGoCall).
 func (fb *jitFeedback) MapNexts() [2]uintptr {
 	r := fb.r
-	return [2]uintptr{uintptr(unsafe.Pointer(r.jitMapNexts[0])), uintptr(unsafe.Pointer(r.jitMapNexts[1]))}
+	return [2]uintptr{uintptr(r.jitMapNexts[0]), uintptr(r.jitMapNexts[1])}
 }
 
 // jitPlainWrite makes in, a property's write of val to obj, where it runs
@@ -452,30 +455,32 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 		return false
 	}
 	o, key := obj.Object(), cl.names[in.A]
-	if key == atomLength && o.class == ClassArray {
+	cls := r.objClass(o)
+	if key == atomLength && cls == ClassArray {
 		// Not of a prototype the no-elements protector watches, whose
 		// holes a longer length makes break it (setArrayLength): Go's
 		// call with a frame writes that, after which code it broke leaves.
-		if !val.IsNumber() || o.flags&(objArrayLengthWritable|objHasSparseElements|objElemsWatched) != objArrayLengthWritable || !o.noIndexKeys() {
+		if !val.IsNumber() || r.objFlags(o)&(objArrayLengthWritable|objHasSparseElements|objElemsWatched) != objArrayLengthWritable || !r.objNoIndexKeys(o) {
 			return false
 		}
-		n := uint32(val.num)
-		if float64(n) != val.num {
+		n := uint32(val.Number())
+		if float64(n) != val.Number() {
 			return false
 		}
-		o.setArrayLength(n)
+		r.objSetArrayLen(o, n)
 		return true
 	}
-	if int(in.B) >= len(cl.ic) || o.shape == nil {
+	s := r.objShape(o)
+	if int(in.B) >= len(cl.ic) || s == nil {
 		return false
 	}
 	c := &cl.ic[in.B]
-	if o.shape != c.shape {
+	if s != c.shape {
 		var p *propPoly
 		if p = c.poly; p != nil {
 			c = nil
 			for i := range p.n {
-				if e := &p.entries[i]; e.shape == o.shape {
+				if e := &p.entries[i]; e.shape == s {
 					c = e
 					break
 				}
@@ -486,17 +491,17 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 			// ordinary object's property stored, or added, where nothing
 			// up its chain says anything of it (jitStoreProp), as the
 			// interpreter's write would after its cache's miss.
-			return o.class == ClassObject && o != r.global && r.jitStoreProp(o, key, val, true, false, nil)
+			return cls == ClassObject && o != r.global && r.jitStoreProp(o, key, val, true, false, -1, 0)
 		}
 	}
 	if c.next == setterNext {
 		return false
 	}
-	if c.next != nil && int(o.valn) == int(o.valc) && jitApartBreaks(c.next) {
+	if c.next != nil && int(r.objValn(o)) == int(r.objValc(o)) && jitApartBreaks(c.next) {
 		// It outgrows its room, at a layout code relies on (jitAddApart).
 		return false
 	}
-	from, add, room := o.shape, c.next != nil, o.valn < o.valc
+	from, add, room := r.objShape(o), c.next != nil, r.objValn(o) < r.objValc(o)
 	done, err := r.storeCached(c, o, key, val)
 	if !done || err != nil {
 		return false
@@ -531,13 +536,14 @@ func (r *Runtime) jitLeafCall(ctx *abi.Context) bool {
 		return false
 	}
 	if ctx.GoLast != 0 {
-		if st := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&ctx.GoLast))); st.Give != 0 && st.Leaf == uintptr(unsafe.Pointer(fn.Object())) && st.Op>>abi.GoOpKindShift&0xff == abi.GoCallMethod &&
+		if st := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&ctx.GoLast))); st.Give != 0 && st.Leaf == uintptr(fn.Object()) && st.Op>>abi.GoOpKindShift&0xff == abi.GoCallMethod &&
 			(fn.Object() == r.regexpExecFn || fn.Object() == r.regexpTestFn) {
 			// A RegExp literal's call: its RegExp back to its pool, as
 			// jitLeafGo gives it back.
 			argc := int(st.Op>>abi.GoOpArgcShift) & 0xff
+			var argBuf [abi.MaxGoArgs]Value
 			r.jitRegExpLeafGive((*abi.ObjectPool)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Give))), fn.Object() == r.regexpTestFn,
-				jitGoArg(ctx, 1), jitGoArgsView(ctx, 2, min(argc, abi.MaxGoArgs-2)))
+				jitGoArg(ctx, 1), jitGoArgsInto(ctx, argBuf[:], 2, min(argc, abi.MaxGoArgs-2)))
 		}
 	}
 	*jitGoKept(ctx) = v
@@ -610,7 +616,7 @@ func (r *Runtime) jitPlainRead(cl *closure, in jitInstr, obj Value) (Value, bool
 	}
 	key := cl.names[in.A]
 	if !obj.IsObject() {
-		if proto := r.jitPrimProto(obj, key); proto != nil {
+		if proto := r.jitPrimProto(obj, key); proto != 0 {
 			if r.jitMegaFillPrim(obj, key) && r.jit.megaAnswers(proto, key) {
 				v, err := r.getValueProp(obj, key)
 				if err == nil {
@@ -622,15 +628,15 @@ func (r *Runtime) jitPlainRead(cl *closure, in jitInstr, obj Value) (Value, bool
 	}
 	o := obj.Object()
 	v := Undefined
-	for p := o; p != nil; p = p.proto() {
-		if p.class != ClassObject {
+	for p := o; p != 0; p = r.objProto(p) {
+		if r.objClass(p) != ClassObject {
 			return Undefined, false
 		}
-		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if i := r.objFindOwn(p, key); i >= 0 {
+			if r.objShape(p).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return Undefined, false
 			}
-			v = p.vals()[i]
+			v = r.objVals(p)[i]
 			break
 		}
 	}

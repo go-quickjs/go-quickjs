@@ -15,123 +15,15 @@ import (
 // a word in between instructions that make no use of it.
 const tmpBig = arm64.X27
 
-func (c *a64Compiler) bigHighBits() uint8 { return 64 - c.enc.ShortBigLowBits }
-
-// bigSourceWord puts the pointer word of x, a tagged value, in B, read
-// where it came from (keepSource), exiting where it has no source. It
-// takes A and C.
-func (c *a64Compiler) bigSourceWord(x *ssa.Value, guard a64Guard) {
-	c.keepSource(x)
-	c.a.CmpImm(a64C, 0, true)
-	guard.jump(arm64.EQ)
-	c.a.Load(a64B, a64C, c.enc.RefOffset)
-}
-
-// bigTagInto puts x's number word's tag in dst.
-func (c *a64Compiler) bigTagInto(x *ssa.Value, dst arm64.Reg) {
-	c.a.ShiftImm(arm64.Lsr, dst, c.gpr(x, dst), c.enc.ShortBigLowBits, true)
-}
-
-// bigJoin makes, in B, a BigInt's word of its high bits, in B, and the low
-// bits of x's number word, using A.
-func (c *a64Compiler) bigJoin(x *ssa.Value) {
-	low := c.bigHighBits()
-	c.a.ShiftImm(arm64.Lsl, a64B, a64B, c.enc.ShortBigLowBits, true)
-	c.a.ShiftImm(arm64.Lsl, a64A, c.gpr(x, a64A), low, true)
-	c.a.ShiftImm(arm64.Lsr, a64A, a64A, low, true)
-	c.a.Op(arm64.Orr, a64B, a64B, a64A, true)
-}
-
-// bigTagIs compares A, a number word's tag, with tag's.
-func (c *a64Compiler) bigTagIs(tag uint64) {
-	c.movImm(a64C, tag>>c.enc.ShortBigLowBits)
-	c.a.Cmp(a64A, a64C, true)
-}
-
-// bigUnboxU64 is amd64's.
+// bigUnboxU64 unboxes a tagged engine-heap BigInt in [0, 2^64-1] into v.
 func (c *a64Compiler) bigUnboxU64(v *ssa.Value, guard a64Guard) {
-	x := v.Args[0]
-	wide, join := c.a.NewLabel(), c.a.NewLabel()
-	c.bigSourceWord(x, guard)
-	c.bigTagInto(x, a64A)
-	c.bigTagIs(c.enc.ShortBigTag)
-	c.a.BCond(arm64.NE, wide)
-	c.movImm(a64A, c.enc.ShortBigHigh)
-	c.a.Op(arm64.Sub, a64B, a64B, a64A, true)
-	c.a.CmpImm(a64B, 1<<(c.bigHighBits()-1), true)
-	guard.jump(arm64.HS)
-	c.a.B(join)
-	c.a.Bind(wide)
-	c.bigTagIs(c.enc.ShortBigWideTag)
-	guard.jump(arm64.NE)
-	c.movImm(a64A, c.enc.ShortBigWideHigh)
-	c.a.Op(arm64.Sub, a64B, a64B, a64A, true)
-	c.a.CmpImm(a64B, 1<<c.bigHighBits(), true)
-	guard.jump(arm64.HS)
-	c.a.Bind(join)
-	c.bigJoin(x)
-	c.setG(v, a64B)
+	c.heapBigUnboxU64(v, guard)
 }
 
-// bigLow is amd64's.
+// bigLow extracts the low 64 bits of any engine-heap BigInt's two's
+// complement into v.
 func (c *a64Compiler) bigLow(v *ssa.Value, guard a64Guard) {
-	x := v.Args[0]
-	wide, heap, join, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.bigSourceWord(x, guard)
-	c.bigTagInto(x, a64A)
-	c.bigTagIs(c.enc.ShortBigTag)
-	c.a.BCond(arm64.NE, wide)
-	c.movImm(a64A, c.enc.ShortBigHigh)
-	c.a.Op(arm64.Sub, a64B, a64B, a64A, true)
-	c.a.B(join)
-	c.a.Bind(wide)
-	c.bigTagIs(c.enc.ShortBigWideTag)
-	c.a.BCond(arm64.NE, heap)
-	c.movImm(a64A, c.enc.ShortBigWideHigh)
-	c.a.Op(arm64.Sub, a64B, a64B, a64A, true)
-	c.a.Bind(join)
-	c.bigJoin(x)
-	c.a.Bind(done)
-	c.setG(v, a64B)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(heap)
-		c.movImm(a64C, c.enc.HeapBigTag)
-		c.a.Cmp(c.gpr(x, a64A), a64C, true)
-		guard.jump(arm64.NE)
-		// Every BigInt on the heap is past 64 bits: two digits at least.
-		c.a.Load(a64A, a64B, 0)
-		c.a.Load(a64B, a64B, c.enc.BigDigits)
-		c.a.CmpImm(a64A, 0, true)
-		c.a.BCond(arm64.PL, done)
-		c.a.Neg(a64B, a64B, true)
-		c.a.B(done)
-	})
-}
-
-// bigBoxWords is amd64's: the pointer word in C and the number word in A.
-func (c *a64Compiler) bigBoxWords(v *ssa.Value) {
-	x := v.Args[0]
-	low := c.bigHighBits()
-	c.a.ShiftImm(arm64.Lsr, a64C, c.gpr(x, a64B), c.enc.ShortBigLowBits, true)
-	wide, have := c.a.NewLabel(), c.a.NewLabel()
-	if x.Type == ssa.Uint64 {
-		c.a.CmpImm(c.gpr(x, a64B), 0, true)
-		c.a.BCond(arm64.MI, wide)
-	}
-	c.movImm(a64A, c.enc.ShortBigHigh)
-	c.a.Op(arm64.Add, a64C, a64C, a64A, true)
-	c.movImm(a64B, c.enc.ShortBigTag)
-	if x.Type == ssa.Uint64 {
-		c.a.B(have)
-		c.a.Bind(wide)
-		c.movImm(a64A, c.enc.ShortBigWideHigh)
-		c.a.Op(arm64.Add, a64C, a64C, a64A, true)
-		c.movImm(a64B, c.enc.ShortBigWideTag)
-		c.a.Bind(have)
-	}
-	c.a.ShiftImm(arm64.Lsl, a64A, c.gpr(x, a64A), low, true)
-	c.a.ShiftImm(arm64.Lsr, a64A, a64A, low, true)
-	c.a.Op(arm64.Orr, a64A, a64A, a64B, true)
+	c.heapBigLow(v, guard)
 }
 
 // bigWord is amd64's.
@@ -322,24 +214,12 @@ func a64CmpCond(op ir.Operator, unsigned bool) arm64.Cond {
 	return arm64.LT
 }
 
-// bigRebox is amd64's: its number word in A, which it returns.
+// bigRebox boxes v's unboxed BigInt into its keep cell and returns its
+// tagged 8-byte Value in A.
 func (c *a64Compiler) bigRebox(v *ssa.Value) arm64.Reg {
 	box := v.Args[1]
-	at := c.keepDisp(box.Index)
-	slow, done := c.a.NewLabel(), c.a.NewLabel()
-	c.bigBoxWords(box)
-	c.a.FMovToF(a64F0, a64A)
-	c.movImm(a64B, c.enc.WriteBarrier)
-	c.a.LoadU8(a64B, a64B, 0)
-	c.a.Cbnz(a64B, slow, false)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, a64C)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, a64A)
-	c.a.B(done)
-	c.a.Bind(slow)
-	c.a.AddImm(a64A, c.kvr(), int64(at), true)
-	c.valueStore(0)
-	c.a.Load(a64A, c.kvr(), at+c.enc.NumOffset)
-	c.a.Bind(done)
+	c.heapBigBoxAt(box, true, false)
+	c.a.Load(a64A, c.kvr(), c.keepDisp(box.Index))
 	return a64A
 }
 

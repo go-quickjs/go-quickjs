@@ -113,7 +113,7 @@ function props(n) { var j, o = { x: 1, y: 2 }, s = 0; for (j = 0; j < n; j++) s 
 					res, _ := r.GetProp(Obj(r.Global()), r.Intern("res"))
 					got[k] = regNativeShow(r, v, err) + ":" + regNativeShow(r, res, nil)
 					if k == 0 && i == 0 {
-						if e := r.jit.regCache[r.jitKeyOf(fn.Object().fn().closure.fn)]; e != nil && e.frameOnly && e.code != nil {
+						if e := r.jit.regCache[r.jitKeyOf(r.objFn(fn.Object()).closure.fn)]; e != nil && e.frameOnly && e.code != nil {
 							first = slices.Clone(e.loops)
 						}
 					}
@@ -124,7 +124,7 @@ function props(n) { var j, o = { x: 1, y: 2 }, s = 0; for (j = 0; j < n; j++) s 
 			}
 			r := rts[0]
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("props"))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			e := r.jit.regCache[r.jitKeyOf(cl.fn)]
 			if e == nil || e.code == nil {
 				t.Fatal("props has no register code")

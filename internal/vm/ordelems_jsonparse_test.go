@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-// JSON.parse makes an object whose index keys are all below 63 with its
-// record's room in its own allocation, and fills the record there at its
-// close: one allocation an object. An index given twice keeps its last
-// value; keys come back indices first, ascending, then names; an index
-// past 62 makes the record apart. With a reviver the object is built as
-// before, by its table, and answers the same. The realm has a layout of
-// an object literal first, which the parse walks from (parseJSON).
+// JSON.parse makes an object whose index keys are all below 63 with a record
+// of one word, of room for those keys, and fills it at its close. An index
+// given twice keeps its last value; keys come back indices first, ascending,
+// then names; an index past 62 makes the record a dense one. With a reviver
+// the object is built as before, by its table, and answers the same. The
+// realm has a layout of an object literal first, which the parse walks from
+// (parseJSON).
 func TestJSONParseRecordInBlock(t *testing.T) {
 	t.Parallel()
 	const want = `{"0":"b","1":"c","2":"a"}|0,1,2;{"5":2,"x":3}|5,x;{"3":{"0":3,"1":2},"x":1}|3,x;{"1":2,"70":1}|1,70;{"0":0,"1":1,"x":2}|0,1,x`
@@ -29,20 +29,20 @@ func TestJSONParseRecordInBlock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want+"\n"+want {
+			if got := r.strGo(v.String()); got != want+"\n"+want {
 				t.Fatalf("got\n%s\nwant\n%s", got, want+"\n"+want)
 			}
-			objs := globalObject(r, "objs").elemsOf()
+			objs := r.objElems(globalObject(r, "objs"))
 			for _, k := range []int{0, 1, 2, 4} {
-				if o := objs[k].Object(); !recordInBlock(o) {
-					t.Errorf("object %d: its record is not in its own allocation", k)
+				if o := objs[k].Object(); !recordInBlock(r, o) {
+					t.Errorf("object %d: its record is not a word record", k)
 				}
 			}
-			inner, _ := objs[2].Object().recordGet(3)
-			if !recordInBlock(inner.Object()) {
-				t.Error("the nested object's record is not in its own allocation")
+			inner, _ := r.recordGet(objs[2].Object(), 3)
+			if !recordInBlock(r, inner.Object()) {
+				t.Error("the nested object's record is not a word record")
 			}
-			if o := objs[3].Object(); !o.hasRecord() || recordWord(o.recordSlot()) {
+			if o := objs[3].Object(); !r.objHasRecord(o) || recordInBlock(r, o) {
 				t.Error("an object with an index past 62 has no record apart")
 			}
 		})

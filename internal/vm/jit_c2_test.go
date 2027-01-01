@@ -169,6 +169,9 @@ func jitC2Counts(t *testing.T, noC2, marking bool, script string) (reads []int, 
 	r := newTestRuntime(t, Config{JIT: true})
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITBackground(false)
+	// A major collection one of the two runtimes made and the other did not
+	// has its pools of objects filled, by a call of Go, at other turns.
+	noGoCycles(t, r)
 	// Its counts are the loops', which a stress's polls and deopts would
 	// break up.
 	r.jitStress = jitStressConfig{}
@@ -196,6 +199,8 @@ func jitC2Counts(t *testing.T, noC2, marking bool, script string) (reads []int, 
 			}
 		}
 	})
+	// Both runtimes start with their pools empty.
+	r.heap.CollectMajor()
 	r.backEdges = jitC2Count(0)
 	on = true
 	run(script)
@@ -205,7 +210,7 @@ func jitC2Counts(t *testing.T, noC2, marking bool, script string) (reads []int, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reads, end, o.String().Go(), loops
+	return reads, end, r.strGo(o.String()), loops
 }
 
 // A loop that polls by its induction variable (mir's C2) counts in memory
@@ -277,13 +282,13 @@ func TestJITC2CountsExactly(t *testing.T) {
 				// an int32 induction variable to take C2, and the counts
 				// are compared all the same.
 				if loops == 0 && regNativeDefault || noLoops != 0 {
-					t.Fatalf("loops polling by their induction variable: %d with C2, %d without; want some, and none", loops, noLoops)
+					countFatalf(t, "loops polling by their induction variable: %d with C2, %d without; want some, and none", loops, noLoops)
 				}
 				if out != wantOut {
 					t.Fatalf("out %q, want %q", out, wantOut)
 				}
 				if len(wantReads) == 0 {
-					t.Fatalf("Go read no count: the loop made no call of Go")
+					countFatalf(t, "Go read no count: the loop made no call of Go")
 				}
 				if !slices.Equal(reads, wantReads) || end != wantEnd {
 					k := 0
@@ -291,7 +296,7 @@ func TestJITC2CountsExactly(t *testing.T) {
 						k++
 					}
 					lo := max(k-2, 0)
-					t.Errorf("C2's counts differ from a memory poll's at read %d of %d (want %d): from read %d, %d, want %d; after %d, want %d",
+					countErrorf(t, "C2's counts differ from a memory poll's at read %d of %d (want %d): from read %d, %d, want %d; after %d, want %d",
 						k, len(reads), len(wantReads), lo, reads[lo:min(k+3, len(reads))], wantReads[lo:min(k+3, len(wantReads))], end, wantEnd)
 				}
 			})

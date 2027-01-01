@@ -11,7 +11,7 @@ import (
 // runFD runs a call of cl -- the callee's function data fd, or nil with no
 // callee -- as register code entered as its own (regRunFD), which makes the
 // chain of tail calls the frame ends in.
-func (r *Runtime) runFD(cl *closure, this Value, args []Value, newTarget Value, callee *Object, fd *funcData) (Value, error) {
+func (r *Runtime) runFD(cl *closure, this Value, args []Value, newTarget Value, callee Object, fd *funcData) (Value, error) {
 	v, err, ok := r.regRunFD(cl, this, args, newTarget, callee, fd)
 	if !ok {
 		return Undefined, errNoRegCode(cl.fn)
@@ -40,21 +40,21 @@ var errTailCall = errors.New("tail call")
 // tailTarget resolves the callee of a tail call to a compiled function run can
 // make a frame for, looking through bound functions. It reports false for one
 // it cannot -- which is then called the ordinary way.
-func (r *Runtime) tailTarget(tc tailCall) (*closure, Value, []Value, *Object, bool, error) {
+func (r *Runtime) tailTarget(tc tailCall) (*closure, Value, []Value, Object, bool, error) {
 	if !tc.callee.IsObject() {
-		return nil, Undefined, nil, nil, false, r.throwTypeError("%s is not a function", r.describe(tc.callee))
+		return nil, Undefined, nil, 0, false, r.throwTypeError("%s is not a function", r.describe(tc.callee))
 	}
 	o, this, args := tc.callee.Object(), tc.this, tc.args
 	for {
 		if err := r.tick(); err != nil {
-			return nil, Undefined, nil, nil, false, err
+			return nil, Undefined, nil, 0, false, err
 		}
-		if proxyOf(o) != nil {
-			return nil, Undefined, nil, nil, false, nil
+		if r.proxyOf(o) != nil {
+			return nil, Undefined, nil, 0, false, nil
 		}
-		fd := o.fn()
+		fd := r.objFn(o)
 		if fd == nil || fd.native != nil {
-			return nil, Undefined, nil, nil, false, nil
+			return nil, Undefined, nil, 0, false, nil
 		}
 		if fd.bound {
 			if len(fd.extra.rare.boundArgs) > 0 {
@@ -69,14 +69,14 @@ func (r *Runtime) tailTarget(tc tailCall) (*closure, Value, []Value, *Object, bo
 		// what switches to its realm.
 		if fd.closure == nil || isGeneratorTemplate(fd.closure.fn) ||
 			isClassConstructorKind(fd.closure.fn.Kind) || fd.closure.realm != r.Realm {
-			return nil, Undefined, nil, nil, false, nil
+			return nil, Undefined, nil, 0, false, nil
 		}
 		if fd.arrow {
-			this = fd.extra.lexThis
+			this = r.arrowThis(o)
 			if !fd.extra.newTarget().IsUndefined() {
 				// An arrow inside a constructor sees its new.target, which run
 				// would have to be given: the ordinary call path does that.
-				return nil, Undefined, nil, nil, false, nil
+				return nil, Undefined, nil, 0, false, nil
 			}
 		}
 		return fd.closure, this, args, o, true, nil
@@ -160,7 +160,7 @@ func (r *Runtime) topFrame() *frame {
 // next observe the difference.
 func (r *Runtime) popFrameOf(f *frame, base int) {
 	for _, u := range f.openUpvalues {
-		u.close()
+		r.closeUpval(u)
 	}
 	r.stackTop = base
 	r.frameDepth--

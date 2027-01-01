@@ -7,7 +7,7 @@ import (
 
 // TestBuiltStringsKnowThemselves pins that the strings String's methods
 // write themselves -- trimmed, padded, repeated, joined, converted, made of
-// code units -- carry what NewString would find in their text: the length
+// code units -- carry what newString would find in their text: the length
 // in code units, whether every one is ASCII, and the unpaired surrogates at
 // either end, which indexing, comparison and the next join rely on but no
 // script can see directly. Each is made three times.
@@ -28,25 +28,30 @@ func TestBuiltStringsKnowThemselves(t *testing.T) {
 		`"abc".toWellFormed()`,
 	}
 	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	for _, e := range exprs {
 		if _, err := r.Run(compileForTest(t, "var f = () => "+e)); err != nil {
 			t.Fatalf("%s: %v", e, err)
 		}
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			got, err := r.Run(compileForTest(t, "f()"))
 			if err != nil || !got.IsString() {
 				t.Fatalf("%s: %v, %v", e, got, err)
 			}
 			s := got.String()
-			want := NewString(s.Go())
-			if s.length != want.length || s.ascii != want.ascii || s.endsHigh != want.endsHigh || s.startsLow != want.startsLow {
+			want := r.newString(r.strGo(s))
+			if r.strLen(s) != r.strLen(want) || r.strASCII(s) != r.strASCII(want) ||
+				r.strEndsHigh(s) != r.strEndsHigh(want) || r.strStartsLow(s) != r.strStartsLow(want) {
 				t.Errorf("%s: length %d ascii %v endsHigh %v startsLow %v; its text's are %d %v %v %v", e,
-					s.length, s.ascii, s.endsHigh, s.startsLow, want.length, want.ascii, want.endsHigh, want.startsLow)
+					r.strLen(s), r.strASCII(s), r.strEndsHigh(s), r.strStartsLow(s),
+					r.strLen(want), r.strASCII(want), r.strEndsHigh(want), r.strStartsLow(want))
 			}
 		}
 	}
 }
 
+// TestPartsBuilderSurrogateChain verifies that partsBuilder merges adjacent
+// high/low surrogates across 128 chunks and reports exact UTF-16 unit counts.
 func TestPartsBuilderSurrogateChain(t *testing.T) {
 	t.Parallel()
 	const hi, lo = "\xed\xa0\xbd", "\xed\xb8\x80"
@@ -62,9 +67,12 @@ func TestPartsBuilderSurrogateChain(t *testing.T) {
 	}
 }
 
+// TestRepeatedSurrogateBoundaries verifies String.prototype.repeat, padEnd,
+// and padStart when repeated pieces join unpaired surrogates at boundaries.
 func TestRepeatedSurrogateBoundaries(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
 		let fill = "\ude00é\ud83d";
 		let twice = "\ude00é😀é\ud83d";

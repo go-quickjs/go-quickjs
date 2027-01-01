@@ -93,8 +93,8 @@ func jitPolyBodyForTest(x string, k, n int) string {
 func jitClosureOfForTest(t *testing.T, r *Runtime, src string) *closure {
 	t.Helper()
 	v, err := r.Run(compileForTest(t, src))
-	if err != nil || !v.IsObject() || v.Object().fn() == nil {
+	if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 		t.Fatalf("%s: %v %v", src, v, err)
 	}
-	return v.Object().fn().closure
+	return r.objFn(v.Object()).closure
 }

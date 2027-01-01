@@ -53,7 +53,7 @@ func TestJITRegLongCalleeWarms(t *testing.T) {
 		r.SetJITWarmUp(budget, budget)
 		closure := func(name string) *closure {
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-			return fn.Object().fn().closure
+			return r.objFn(fn.Object()).closure
 		}
 		for _, c := range []struct {
 			name    string
@@ -164,7 +164,7 @@ func TestJITRegLongCalleeWarmsFirst(t *testing.T) {
 	r := rts[0]
 	r.SetJITWarmUp(1000, 1000)
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("always"))
-	caller := fn.Object().fn().closure
+	caller := r.objFn(fn.Object()).closure
 	for n := range 20 {
 		if _, err := r.Call(fn, Undefined, []Value{Float(float64(n))}); err != nil {
 			t.Fatal(err)
@@ -183,7 +183,7 @@ func TestJITRegLongCalleeWarmsFirst(t *testing.T) {
 		}
 	}
 	hv, _ := r.GetProp(Obj(r.Global()), r.Intern("huge"))
-	if hc := hv.Object().fn().closure; hc.closureCode.jitReg != nil {
+	if hc := r.objFn(hv.Object()).closure; hc.closureCode.jitReg != nil {
 		t.Errorf("huge compiled at its native caller's call, before its budget was spent")
 	}
 }
@@ -219,7 +219,7 @@ function seldom(n) { var t = 0; for (var i = 0; i < 50; i++) t += i; return n %%
 		jitNoInlineForTest(t, "plain")
 		closure := func(name string) *closure {
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-			return fn.Object().fn().closure
+			return r.objFn(fn.Object()).closure
 		}
 		for _, name := range []string{"loopy", "plain"} {
 			cl := closure(name)
@@ -256,18 +256,18 @@ function seldom(n) { var t = 0; for (var i = 0; i < 50; i++) t += i; return n %%
 		code := func(name string) bool { return closure(name).closureCode.jitReg != nil }
 		run(0, 2*budget)
 		if !code("seldom") {
-			t.Fatal("seldom not compiled")
+			countFatalf(t, "seldom not compiled")
 		}
 		if code("loopy") {
-			t.Errorf("loopy, which no caller inlines, compiled at its native caller's first call, before its budget was spent")
+			countErrorf(t, "loopy, which no caller inlines, compiled at its native caller's first call, before its budget was spent")
 		}
 		if code("plain") {
-			t.Errorf("plain, which a caller may inline, compiled at its native caller's first call, before its budget was spent")
+			countErrorf(t, "plain, which a caller may inline, compiled at its native caller's first call, before its budget was spent")
 		}
 		run(2*budget, 60*budget)
 		for _, name := range []string{"loopy", "plain"} {
 			if !code(name) {
-				t.Errorf("%s not compiled once its budget was spent", name)
+				countErrorf(t, "%s not compiled once its budget was spent", name)
 			}
 		}
 	})

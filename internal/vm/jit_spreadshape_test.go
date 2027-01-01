@@ -26,7 +26,7 @@ func TestJITSpreadByLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != spreadShapeWant {
+		if got := r.strGo(v.String()); got != spreadShapeWant {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, spreadShapeWant)
 		}
 		release()
@@ -65,7 +65,7 @@ func TestJITSpreadConsecutiveSlots(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Fatalf("got %q, want %q", got, want)
 				}
 			}

@@ -30,11 +30,11 @@ func TestPureMissPerTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	elems := v.Object().elemsOf()
+	elems := r.objElems(v.Object())
 	if got := elems[0].Number(); got != 20500 {
 		t.Errorf("sum %v, want 20500", got)
 	}
-	fd := elems[1].Object().fn()
+	fd := r.objFn(elems[1].Object())
 	if k := fd.closure.fn.RegCompiled().Leaf; k != bytecode.LeafPure {
 		t.Fatalf("the callback is leaf %d, not pure", k)
 	}

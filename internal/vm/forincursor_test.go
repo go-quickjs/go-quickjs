@@ -3,7 +3,6 @@ package vm
 import (
 	"runtime"
 	"testing"
-	"weak"
 )
 
 // forInCursorTestSrc runs loops around, inside and after one another, which
@@ -95,7 +94,7 @@ func TestForInCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != forInCursorTestWant {
+	if got := r.strGo(v.String()); got != forInCursorTestWant {
 		t.Errorf("got\n%s\nwant\n%s", got, forInCursorTestWant)
 	}
 }
@@ -116,16 +115,15 @@ func TestForInCursorUsedAgain(t *testing.T) {
 		loops(100)`)); err != nil {
 		t.Fatal(err)
 	}
-	var a, b runtime.MemStats
 	runtime.GC()
-	runtime.ReadMemStats(&a)
+	a := figuresOf(r)
 	v, err := r.Run(compileForTest(t, `loops(10000)`))
-	runtime.ReadMemStats(&b)
+	b := a.since(t, r, few)
 	if err != nil || v.Number() != 30000 {
 		t.Fatalf("= %v, %v", v, err)
 	}
-	if n := b.Mallocs - a.Mallocs; n > 1000 && allocsOrdinary() {
-		t.Errorf("10,000 loops made %d allocations", n)
+	if n := b.mallocs; n > 1000 && allocsOrdinary() {
+		countErrorf(t, "10,000 loops made %d allocations", n)
 	}
 }
 
@@ -164,7 +162,7 @@ func TestForInCursorKept(t *testing.T) {
 	if third.Object() != second.Object() {
 		t.Errorf("a loop did not take the cursor of a loop that had finished")
 	}
-	if st := cursorOf(third); st.done || st.idx != 0 || !st.forIn {
+	if st := r.cursorOf(third); st.done || st.idx != 0 || !st.forIn {
 		t.Errorf("the cursor taken is done %v at %d, for-in %v", st.done, st.idx, st.forIn)
 	}
 }
@@ -184,14 +182,16 @@ func TestForInCursorLetsGo(t *testing.T) {
 	if r.forInLast != nil {
 		t.Errorf("the turn's end left the cursor")
 	}
-	p := weak.Make(v.Object())
+	p := watchObject(r, v.Object())
 	v = Undefined
 	if _, err := r.Run(compileForTest(t, `big = null`)); err != nil {
 		t.Fatal(err)
 	}
-	if !collected(r, p) {
+	r.Heap().CollectMajor()
+	if p.alive() {
 		t.Errorf("the object a loop walked was not collected")
 	}
+	r.sweepStaleSlots(0)
 	r.forInLast = new(forInObject)
 	r.sweptEpoch = gcEpoch.Load()
 	r.sweepStaleSlots(0)
@@ -202,5 +202,91 @@ func TestForInCursorLetsGo(t *testing.T) {
 	r.sweepStaleSlots(0)
 	if r.forInLast != nil {
 		t.Errorf("a collection left the cursor")
+	}
+}
+
+// forInReplacedSrc is loops over an object with a record of its index keys,
+// which their first turn has the object replace -- by one of more room, and
+// by one that holds an index past a word's -- and then take an index out of.
+const forInReplacedSrc = `
+function walk(o, f) {
+	let s = "", n = 0
+	for (const k in o) { s += k + ","; if (n++ === 0) f(o) }
+	return s
+}
+const make = () => ({ 1: 1, 2: 2, 3: 3, b: 1 })
+const none = o => {}
+const grown = o => { for (let i = 30; i < 50; i++) o[i] = 1; delete o[3] }
+const past = o => { o[100] = 1; delete o[3] }
+const round = () => [walk(make(), none), walk(make(), grown), walk(make(), past)].join(";")
+`
+
+const forInReplacedWant = "1,2,3,b,;1,2,b,;1,2,b,"
+
+// A loop over the index keys of a record asks the record it started with: one
+// its object has replaced has none, whatever is taken out of the new one.
+func TestForInRecordReplaced(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, forInReplacedSrc+`
+		const rounds = new Set
+		for (let i = 0; i < 20; i++) rounds.add(round());
+		[...rounds].join("|")`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.strGo(v.String()); got != forInReplacedWant {
+		t.Errorf("got %s, want %s", got, forInReplacedWant)
+	}
+}
+
+// A loop keeps the layout its keys are of: it asks for it by its identity,
+// which another layout would be given once it was gone.
+func TestForInKeepsItsLayout(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	// The program that makes the object, whose sites name its layout, goes.
+	v, err := r.Run(compileForTest(t, `(function () {
+		const o = {}; o.forInKeeps1 = 1; o.forInKeeps2 = 1; o.forInKeeps3 = 1; return o
+	})()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := v.Object()
+	defer runtime.KeepAlive(r.NewHostRoot(Obj(o)))
+	cur, err := r.startForIn(Obj(o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.KeepAlive(r.NewHostRoot(cur))
+	if _, ok, err := r.iterNext(cur); !ok || err != nil {
+		t.Fatalf("the first step: %v, %v", ok, err)
+	}
+	id := r.cursorOf(cur).forInOf().shapeID
+	s := r.shapeByID(id)
+	if s == nil || s != r.objShape(o) {
+		t.Fatalf("the loop is of layout %d, not its object's", id)
+	}
+	// An object of its layout alone, given another prototype and a key less.
+	r.objSetProto(o, r.NewObject())
+	if ok, err := r.deleteProp(o, r.Intern("forInKeeps2"), false); !ok || err != nil {
+		t.Fatalf("the delete: %v, %v", ok, err)
+	}
+	if r.objShape(o) == s {
+		t.Fatal("the object kept its layout")
+	}
+	s = nil
+	r.forInLast = nil
+	for range 3 {
+		r.heap.CollectMajor()
+	}
+	if s := r.shapeByID(id); s == nil || s.recordID != id {
+		t.Error("the layout a loop under way asks for by its identity was let go")
+	}
+	k, ok, err := r.iterNext(cur)
+	if !ok || err != nil || r.strGo(k.String()) != "forInKeeps3" {
+		t.Errorf("the next step: %v, %v, %v; want forInKeeps3", k, ok, err)
 	}
 }

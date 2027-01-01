@@ -63,3 +63,45 @@ func TestJITViewBackTakesTheDescription(t *testing.T) {
 	}
 	runtime.KeepAlive(st)
 }
+
+// TestJITGoLastCleared checks that GoLast is cleared when a Go call succeeds,
+// when a throw is caught, and when a view ends, while remaining set on refusal
+// so the exit path can read the call description.
+func TestJITGoLastCleared(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	s := r.jitState()
+	for len(s.ssaCtxs) == 0 {
+		if !r.jitGrowContexts() {
+			t.Fatal("no contexts")
+		}
+	}
+	st := onHeap(abi.GoCallState{Op: uint64(ssa.GoCall), Fail: 12, Catch: 24})
+	p := uintptr(unsafe.Pointer(st))
+
+	ctx := s.ssaCtxs[0]
+	ctx.GoLast = p
+	jitStubDone(ctx, st, 100, true, false)
+	if ctx.GoLast != 0 || ctx.GoStatus != 0 {
+		t.Errorf("jitStubDone(ok): GoLast=%#x GoStatus=%d, want 0, 0", ctx.GoLast, ctx.GoStatus)
+	}
+
+	ctx.GoLast, ctx.GoStatus = p, abi.GoCaught
+	if got := jitStubEnd(ctx, st, 100, false); got != 124 || ctx.GoLast != 0 || ctx.GoStatus != 0 {
+		t.Errorf("jitStubEnd(caught): to=%d GoLast=%#x GoStatus=%d, want 124, 0, 0", got, ctx.GoLast, ctx.GoStatus)
+	}
+
+	ctx.GoLast, ctx.GoStatus = p, 1
+	if got := jitStubEnd(ctx, st, 100, false); got != 112 || ctx.GoLast != p {
+		t.Errorf("jitStubEnd(refused): to=%d GoLast=%#x, want 112, %#x", got, ctx.GoLast, p)
+	}
+
+	jitViewEnded(ctx)
+	if ctx.GoLast != 0 {
+		t.Errorf("jitViewEnded: GoLast=%#x, want 0", ctx.GoLast)
+	}
+	runtime.KeepAlive(st)
+}

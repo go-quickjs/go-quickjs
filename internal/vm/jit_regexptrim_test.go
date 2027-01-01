@@ -31,7 +31,7 @@ func TestJITRegExpTrimReplace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, want)
 		}
 		release()

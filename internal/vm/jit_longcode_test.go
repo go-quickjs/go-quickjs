@@ -126,15 +126,24 @@ func TestJITLongCode(t *testing.T) {
 				for _, r := range rts {
 					r.jitMemoryLimit = 1 << 36
 				}
-				call := func(i int, a, v, w Value) {
+				call := func(i int, a Value, v, w any) {
 					t.Helper()
+					valFor := func(rt *Runtime, x any) Value {
+						switch u := x.(type) {
+						case Value:
+							return u
+						case string:
+							return Str(rt.newString(u))
+						}
+						panic("unexpected arg")
+					}
 					args := []Value{a, Undefined, Float(3)}
-					args[1] = longCodeObject(rts[1], v, w)
+					args[1] = longCodeObject(rts[1], valFor(rts[1], v), valFor(rts[1], w))
 					fn1, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern(name))
 					want1, err1 := rts[1].Call(fn1, Undefined, args)
 					want := regNativeShow(rts[1], want1, err1)
 					fn0, _ := rts[0].GetProp(Obj(rts[0].Global()), rts[0].Intern(name))
-					args[1] = longCodeObject(rts[0], v, w)
+					args[1] = longCodeObject(rts[0], valFor(rts[0], v), valFor(rts[0], w))
 					st := rts[0].RegNativeStats()
 					start := time.Now()
 					res := rts[0].RegNativeCall(fn0, args, false)
@@ -159,7 +168,7 @@ func TestJITLongCode(t *testing.T) {
 				jitOnAgainForTest(rts[0])
 				call(0, Float(7), Float(5), Float(1))
 				fn0, _ := rts[0].GetProp(Obj(rts[0].Global()), rts[0].Intern(name))
-				cl := fn0.Object().fn().closure
+				cl := rts[0].objFn(fn0.Object()).closure
 				e := rts[0].jit.regCache[rts[0].jitRegKeyOf(cl)]
 				if e == nil || e.code == nil {
 					t.Fatalf("%s: no code", name)
@@ -178,8 +187,8 @@ func TestJITLongCode(t *testing.T) {
 				call(2, Float(9), Float(6), Float(2))
 				// A deoptimization at the top, and one at the bottom.
 				guards := rts[0].RegNativeStats().Guards
-				call(3, Float(9), Str(NewString("x")), Float(2))
-				call(4, Float(9), Float(6), Str(NewString("y")))
+				call(3, Float(9), "x", Float(2))
+				call(4, Float(9), Float(6), "y")
 				if rts[0].RegNativeStats().Guards == guards {
 					t.Errorf("%s: no deoptimization", name)
 				}
@@ -208,7 +217,7 @@ func TestJITLongCodeCompilesARM64(t *testing.T) {
 		r.jitMemoryLimit = 1 << 36
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 		r.RegNativeCall(fn, []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}, false)
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.p == nil {
 			t.Fatalf("%s: not lowered", name)
@@ -221,6 +230,7 @@ func TestJITLongCodeCompilesARM64(t *testing.T) {
 			jitRegShape(f, e.p, cl, cl.reg)
 			ssa.Optimize(f)
 			var before, after runtime.MemStats
+			// Go's alone: a compile makes nothing of the engine's.
 			runtime.ReadMemStats(&before)
 			start := time.Now()
 			mc, err := v.compile(f, jitEncoding, r.jit.opts)
@@ -252,7 +262,7 @@ func TestJITLongCodeBudget(t *testing.T) {
 	r.jitMemoryLimit = 1 << 36
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 	r.RegNativeCall(fn, []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}, false)
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	key := r.jitRegKeyOf(cl)
 	old := r.jit.regCache[key]
 	if old == nil || old.p == nil || old.code == nil {

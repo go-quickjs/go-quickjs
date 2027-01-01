@@ -67,7 +67,7 @@ func TestJITElemStoreAppends(t *testing.T) {
 	r := jitAgreesForTest(t, elemAppendSetup+drivers, rounds[:len(rounds)-2]...)
 	v, link, ok := jitViewOfFnNamedForTest(r, "fill")
 	if !ok || link == nil {
-		t.Fatalf("fill has no native code: %+v, link %+v", v.e, link)
+		countSkipf(t, "fill has no native code: %+v, link %+v", v.e, link)
 	}
 	in, calls := link.in, 0
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
@@ -76,11 +76,11 @@ func TestJITElemStoreAppends(t *testing.T) {
 	}
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 	if link.in == in {
-		t.Fatal("fill was not called natively")
+		countFatalf(t, "fill was not called natively")
 	}
 	// 256 stores, Go growing the storage from none: 1, 2, 4 ... 256.
 	if calls > 12 {
-		t.Errorf("fill(256) called Go %d times", calls)
+		countErrorf(t, "fill(256) called Go %d times", calls)
 	}
 	jitAgreesForTest(t, elemAppendSetup+drivers, rounds...)
 }

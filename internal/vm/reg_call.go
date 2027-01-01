@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"math"
 	"slices"
 	"sync/atomic"
 	"unsafe"
@@ -25,7 +24,7 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 		return r.callDirect(callee, this, args)
 	}
 	o := callee.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound {
 		return r.callDirect(callee, this, args)
 	}
@@ -44,7 +43,7 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 		if !fd.arrow || x.lexThisRef != nil || x.rare != nil {
 			return r.callDirect(callee, this, args)
 		}
-		this = x.lexThis
+		this = r.arrowThis(o)
 	}
 	if c.coerceThis && !this.IsObject() {
 		if !this.IsNullish() {
@@ -105,14 +104,14 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 	if f.withScopes != nil {
 		f.withScopes = nil
 	}
-	if f.evalVars != nil {
-		f.evalVars = nil
+	if f.evalVars != 0 {
+		f.evalVars = 0
 	}
 	if len(f.handlers) != 0 {
 		f.handlers = f.handlers[:0]
 	}
-	if !f.native.none() {
-		f.native = funcName{}
+	if f.native != "" {
+		f.native = ""
 	}
 	if f.savedSP != 0 {
 		f.savedSP = 0
@@ -145,7 +144,7 @@ func (r *Runtime) regCallMiss(f *frame, c *regCode, w bytecode.RInstr, wb, pc in
 // the body does not run until the object is stepped; an async function's
 // first step is made at once (runAsync), an error binding its parameters
 // rejecting its promise.
-func (r *Runtime) regGenCall(o *Object, cl *closure, method bool, base, argc int) (Value, error) {
+func (r *Runtime) regGenCall(o Object, cl *closure, method bool, base, argc int) (Value, error) {
 	if err := r.tick(); err != nil {
 		return Undefined, err
 	}
@@ -169,7 +168,7 @@ func (r *Runtime) regGenCall(o *Object, cl *closure, method bool, base, argc int
 		// Its first run made as a call, the generator made only where it
 		// suspends (regAsyncRun).
 		if c := r.regGenOf(cl, o); c != nil && !c.args {
-			if fd := o.fn(); fd != nil && fd.extra == nil {
+			if fd := r.objFn(o); fd != nil && fd.extra == nil {
 				return r.regAsyncRun(o, cl, c, this, base, argc), nil
 			}
 		}
@@ -178,13 +177,13 @@ func (r *Runtime) regGenCall(o *Object, cl *closure, method bool, base, argc int
 	if err != nil {
 		if async {
 			p := r.newPromise()
-			r.rejectPromise(p, thrownValue(err))
+			r.rejectPromise(p, r.thrownValue(err))
 			return Obj(p), nil
 		}
 		return Undefined, err
 	}
 	if async {
-		return r.runAsync(genOf(gen)), nil
+		return r.runAsync(r.genOf(gen)), nil
 	}
 	return Obj(gen), nil
 }
@@ -192,8 +191,8 @@ func (r *Runtime) regGenCall(o *Object, cl *closure, method bool, base, argc int
 // regMarkedRest is regMarkedCall's call of o on recv with args: a
 // built-in's as callRest makes it, without callDirect's search; anything
 // else's as register code calls (regCall).
-func (r *Runtime) regMarkedRest(o *Object, recv Value, args []Value) (Value, error) {
-	if fd := o.fn(); fd != nil && fd.native != nil {
+func (r *Runtime) regMarkedRest(o Object, recv Value, args []Value) (Value, error) {
+	if fd := r.objFn(o); fd != nil && fd.native != nil {
 		return r.callRest(o, fd, recv, args)
 	}
 	return r.regCall(Obj(o), recv, args)
@@ -205,7 +204,7 @@ func (r *Runtime) regMarkedRest(o *Object, recv Value, args []Value) (Value, err
 // replace whose value is dead, or exec's reused at a site execReuseOf has
 // (regReuseSites). What regMarkedCall does otherwise is the call
 // regNative or rhCallW makes, slower.
-func (r *Runtime) regMarked(c *regCode, o *Object, pc int, m uint8) bool {
+func (r *Runtime) regMarked(c *regCode, o Object, pc int, m uint8) bool {
 	switch {
 	case m&bytecode.RMarkLitArg != 0:
 		return true
@@ -262,7 +261,7 @@ func regReuseAt(c *regCode, pc int) *execReuseSite {
 // frame; its ordinary code otherwise. A site enters code of its own
 // code's kind and heap alone (regCacheCallee). caller is the site's code,
 // nil for none.
-func (r *Runtime) regCallKind(fd *funcData, method bool, caller *regCode) (cl *closure, rc *regCode, kind uint8, this Value, enter bool) {
+func (r *Runtime) regCallKind(o Object, fd *funcData, method bool, caller *regCode) (cl *closure, rc *regCode, kind uint8, this Value, enter bool) {
 	cl = fd.closure
 	if rc = cl.reg; rc == nil {
 		rc = r.regOf(cl)
@@ -289,7 +288,7 @@ func (r *Runtime) regCallKind(fd *funcData, method bool, caller *regCode) (cl *c
 			kind = regCallEnter
 		}
 	} else if fd.arrow && x.lexThisRef == nil && x.rare == nil {
-		kind, this = regCallThis, x.lexThis
+		kind, this = regCallThis, r.arrowThis(o)
 	}
 	if cl.regTyped != nil || !cl.asmTried {
 		if t := r.regTypedOf(cl); t != nil && (caller != nil && caller.typed || rc.leaf == regLeafNone) {
@@ -309,7 +308,7 @@ func (r *Runtime) regCallKind(fd *funcData, method bool, caller *regCode) (cl *c
 // regCallMiss: a leaf, a frame that keeps its arguments, and code a code
 // entry of its own runs (regCallCross, regTypedCross). caller is the site's
 // code, nil for none.
-func regCacheCallee(e *regCallCache, o *Object, cl *closure, rc *regCode, this Value, kind uint8, caller *regCode) {
+func regCacheCallee(e *regCallCache, o Object, cl *closure, rc *regCode, this Value, kind uint8, caller *regCode) {
 	e.callee, e.cl, e.rc, e.this, e.kind = o, cl, rc, this, kind
 	if rc.leaf != regLeafNone {
 		e.kind |= regCallOut | regCallLeaf
@@ -352,7 +351,7 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 		var e *regCallCache
 		if calls := f.cl.regCalls; uint(w.C()) < uint(len(calls)) {
 			e = &calls[w.C()]
-			if !f.cl.regCallsHeld {
+			if !f.cl.regCallsYoung {
 				r.regCallsHold(f.cl.closureCode)
 			}
 		}
@@ -381,9 +380,9 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 			// Function.prototype.call (regCallThrough), whose kind says how
 			// that call enters it.
 			cl, rc, kind, this = e.cl, e.rc, e.kind&^regCallMarks, e.this
-		} else if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound {
+		} else if fd := r.objFn(o); fd != nil && fd.closure != nil && !fd.bound {
 			var enter bool
-			cl, rc, kind, this, enter = r.regCallKind(fd, method, c)
+			cl, rc, kind, this, enter = r.regCallKind(o, fd, method, c)
 			if fn := cl.fn; !enter && e != nil && fn.Generator != fn.Async && fd.extra == nil && cl.realm == r.Realm {
 				// A generator or an async function of this realm: the site
 				// makes its object as callClosure makes one (regCallGen),
@@ -422,7 +421,7 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 			if leaf := rc.leaf; leaf != regLeafNone {
 				if leaf == regLeafPure {
 					if cl.pureMiss < pureMissLimit {
-						if v, ok := r.pureCall(o.fn(), r.stack[base+1], r.stack[base+2:base+2+argc]); ok {
+						if v, ok := r.pureCall(o, r.objFn(o), r.stack[base+1], r.stack[base+2:base+2+argc]); ok {
 							if r.runNative {
 								r.regTickTail(cl.closureCode)
 							}
@@ -468,12 +467,12 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 		// typed code, whose native code would call it with no exit, after
 		// which it would read its heap as it was before the call.
 		o := callee.Object()
-		if fd := o.fn(); fd != nil && fd.native != nil && !fd.bound && (fd.realm == nil || fd.realm == r.Realm) && o != r.callFn {
-			calls[w.C()] = regCallCache{callee: o, kind: regCallNative}
+		if fd := r.objFn(o); fd != nil && fd.native != nil && !fd.bound && (fd.realm == nil || fd.realm == r.Realm) && o != r.callFn {
+			calls[w.C()] = regCallCache{callee: o, kind: regCallNative, elemOp: fd.elemOp}
 		}
 	}
 	if regReportOn {
-		regCrossOf(regCrossOut, callee)
+		r.regCrossOf(regCrossOut, callee)
 	}
 	this := Undefined
 	if method {
@@ -514,9 +513,9 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 	if argc < 1 || uint(w.C()) >= uint(len(calls)) || !regIsObject(&r.stack[base+1]) {
 		return Undefined, nil, false
 	}
-	e, o := &calls[w.C()], (*Object)(r.stack[base+1].ref)
+	e, o := &calls[w.C()], r.stack[base+1].Object()
 	if e.callee != o || e.kind&regCallThrough == 0 {
-		fd := o.fn()
+		fd := r.objFn(o)
 		switch {
 		case fd == nil || fd.bound:
 			return Undefined, nil, false
@@ -532,7 +531,7 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 			// passed them (regDirectLegacy): callThrough's.
 			return Undefined, nil, false
 		default:
-			cl, rc, kind, this, enter := r.regCallKind(fd, true, c)
+			cl, rc, kind, this, enter := r.regCallKind(o, fd, true, c)
 			if !enter || kind == 0 || regTypedCross(rc, c) {
 				return Undefined, nil, false
 			}
@@ -584,14 +583,46 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 // regCallCache is a call site's cache: the function it called last, its
 // closure and register code, how it is entered, and the this a call that
 // is not a method's gives it.
+// ctorFast caches the steady-state instance shape, inline room, and optional
+// LeafSetThis inline-init layout for native bump allocation in RNewW. Kept
+// behind a pointer on regCallCache so non-constructor call sites pay only 8B.
+type ctorFast struct {
+	root          *shape
+	final         *shape
+	s1            *shape
+	s2            *shape
+	initFnShape   *shape       // forwarder: shape of proto.initialize (proving no own apply)
+	fnProtoShape  *shape       // forwarder: shape of Function.prototype
+	initCC        *closureCode // forwarder: closureCode of proto.initialize (check jitEnters == 0)
+	argIdx        uint64       // byte i = parameter index (0..255) for inline slot i (up to 8)
+	proto         Object
+	p1            Object
+	p2            Object
+	initFn        Object // forwarder: expected proto.initialize function (0 for direct ctor)
+	fnProto       Object // forwarder: Function.prototype
+	applyFn       Object // forwarder: intrinsic Function.prototype.apply
+	initMethodIdx int32  // forwarder: slot of initialize on proto
+	applyIdx      int32  // forwarder: slot of apply on Function.prototype
+	room          uint8
+	initN         uint8
+	enterDirect   uint8 // not 0 when RNewW can bump-allocate itself: 1, enter ctor; 2, try its native initializer first
+	zeroMask      uint8 // bit i = 1 when slot i defaults falsy arg to +0.0
+	initTries     uint8 // attempts before falling back to enterDirect
+}
+
 type regCallCache struct {
-	callee *Object
-	cl     *closure
-	rc     *regCode
-	// this is a call's receiver; for regCallConstruct its unused words
-	// cache the constructor's prototype slot (regCtorThis).
+	callee   Object
+	protoIdx int32
+	cl       *closure
+	rc       *regCode
+	// this is a call's receiver.
 	this Value
-	kind uint8
+	// protoShape and protoIdx cache the constructor's prototype slot for
+	// regCallConstruct (regCtorThis).
+	protoShape *shape
+	ctor       *ctorFast
+	kind       uint8
+	elemOp     uint8
 }
 
 // The kinds of regCallCache: what entering the callee takes of its this.
@@ -650,7 +681,7 @@ const regCallMarks = regCallOut | regCallLeaf | regCallCross
 
 // regIsObject reports whether *v is an object, its tag read as a word.
 func regIsObject(v *Value) bool {
-	return *(*uint64)(unsafe.Pointer(v)) == objectBits
+	return v.IsObject()
 }
 
 // regClearFrame clears what a frame's last user left that a register
@@ -658,20 +689,24 @@ func regIsObject(v *Value) bool {
 //
 //go:noinline
 func regClearFrame(f *frame) {
+	f.this = Undefined
+	f.newTarget = Undefined
 	f.thisRef = nil
 	f.withScopes = nil
-	f.evalVars = nil
-	f.native = funcName{}
+	f.evalVars = 0
+	f.native = ""
 	f.args = nil
 }
 
 // regClosure is closure_w: a closure of the nested function constant BC,
 // each upvalue it takes from this frame open on the register the code's
 // capture table names for it.
-func (r *Runtime) regClosure(f *frame, c *regCode, w bytecode.RInstr, wb int) *Object {
+func (r *Runtime) regClosure(f *frame, c *regCode, w bytecode.RInstr, wb int) Object {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
 	k := w.BC()
 	tmpl := f.cl.consts[k]
-	t := tmpl.template()
+	t := r.templateOf(tmpl)
 	caps := c.rc.Caps[k]
 	if c.wide {
 		// What an arrow captures of this is the frame's register 1, which
@@ -681,50 +716,38 @@ func (r *Runtime) regClosure(f *frame, c *regCode, w bytecode.RInstr, wb int) *O
 	if t.fn.CapturesByValue {
 		// What it takes by value copied from its registers, as
 		// newClosureIn's newClosureByValue copies it from the slots.
-		return regMadeClosure(newClosureByValue[struct{}](r, f, t, caps, wb))
+		return r.regMadeClosure(newClosureByValue[struct{}](r, f, t, caps, wb))
 	}
 	// Fill the closure's capture list directly from the register mapping.
 	// Only bindings first opened here need cells of their own.
 	ups := t.fn.Upvalues
-	o, fd, child, captured, extra := newScriptFuncObject(
-		r.funcProtoFor(t.fn), ClassFunction, len(ups), t.fn.Kind == bytecode.KindArrow)
-	var room []upvalue
+	o, fd, captured := r.newFunction(f, t)
 	for i, u := range ups {
 		if !u.FromParent {
-			captured[i] = f.cl.upvalues[u.Index]
+			captured[i] = r.captures(f.callee)[u.Index]
 			continue
 		}
 		slot := &r.stack[wb+int(caps[i])]
-		var up *upvalue
-		for _, o := range f.openUpvalues {
-			if o.slot == slot {
-				up = o
-				break
-			}
-		}
-		if up == nil {
-			if len(room) == 0 {
-				room = make([]upvalue, cellsWanted[struct{}](r, f, ups, i, caps, wb))
-			}
-			up, room = &room[0], room[1:]
-			up.slot = slot
+		up := r.openOn(f, slot)
+		if up == 0 {
+			up = r.newOpenUpvalPtr(slot)
 			f.openUpvalues = append(f.openUpvalues, up)
 		}
 		captured[i] = up
 	}
-	made := r.finishClosure(f, t, o, fd, child, captured, extra)
+	made := r.finishClosure(f, t, o, fd)
 	if verifyShapes {
 		checkScopes(t.fn, fd.extra)
 	}
-	return regMadeClosure(made)
+	return r.regMadeClosure(made)
 }
 
 // regMadeClosure is closure_w's closure o, its function's code planned
 // where it has been built, as makeClosure plans: a function's code is built
 // at its first call, which plans the closure called (planCall), so that one
 // never called is never compiled (bytecode.RegLater).
-func regMadeClosure(o *Object) *Object {
-	if fd := o.fn(); fd != nil {
+func (r *Runtime) regMadeClosure(o Object) Object {
+	if fd := r.objFn(o); fd != nil {
 		if atomic.LoadPointer(&fd.closure.fn.VMCode) != nil {
 			planCall(fd)
 			// A pure body's too, which planCall leaves undecided for
@@ -749,7 +772,7 @@ func regMadeClosure(o *Object) *Object {
 // here, in its place.
 //
 //go:noinline
-func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Value, callee *Object, fd *funcData) (Value, error, bool) {
+func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Value, callee Object, fd *funcData) (Value, error, bool) {
 	if verifyWindows {
 		verifyScriptEntered(r, "script")
 	}
@@ -798,15 +821,17 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 		if this.IsNullish() {
 			this = r.globalThis
 		} else {
+			r.EnterNoGC()
 			o, err := r.toObject(this)
+			r.LeaveNoGC()
 			if err != nil {
 				return Undefined, err, true
 			}
 			this = Obj(o)
 		}
 	}
-	var with []*Object
-	var evalVars *Object
+	var with []Object // gcroot: the callee has them, and then the frame
+	var evalVars Object
 	if fd != nil && fd.extra != nil {
 		if w := fd.extra.with(); len(w) > 0 {
 			with = w[:len(w):len(w)]
@@ -816,7 +841,8 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 	if fn.HasDirectEval {
 		// A scope of its own for the variables the eval declares, inside
 		// what the functions around it put on the chain, as runFD's.
-		evalVars = &Object{class: ClassObject, flags: objExtensible | objEvalVars}
+		evalVars = r.newObj(0, ClassObject)
+		r.objAddFlags(evalVars, objEvalVars)
 		with = append(with[:len(with):len(with)], evalVars)
 	}
 	base := r.stackTop
@@ -826,7 +852,7 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 	m := min(int(c.params), len(args))
 	w := r.stack[base : base+2+m : base+2+m]
 	w[0] = Undefined
-	if callee != nil {
+	if callee != 0 {
 		w[0] = Obj(callee)
 	}
 	w[1] = this
@@ -855,18 +881,27 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 
 // regEnterScoped is regEnterW's entry of a frame regRunFD has made the
 // window of, given the surroundings regRunFD found for it.
-func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value, thisRef *thisBinding, with []*Object, evalVars *Object) (Value, error) {
+func (r *Runtime) regEnterScoped(o Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value, thisRef *thisBinding, with []Object, evalVars Object) (Value, error) {
 	top := base + int(rc.numRegs)
 	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
 		return Undefined, r.regEnterRefused(base, argc, nil)
 	}
-	if r.interruptCounter--; r.interruptCounter <= 0 {
-		if err := r.checkInterruptNow(); err != nil {
-			return Undefined, r.regEnterRefused(base, argc, err)
+	saved := r.stackTop
+	if argEnd := base + 2 + argc; argEnd > r.stackTop {
+		r.stackTop = argEnd
+		if argEnd > r.stackHigh {
+			r.stackHigh = argEnd
 		}
 	}
-	saved := r.stackTop
-	if top > saved {
+	var pollGC bool
+	if r.interruptCounter--; r.interruptCounter <= 0 {
+		if err := r.checkInterruptNow(); err != nil {
+			r.stackTop = saved
+			return Undefined, r.regEnterRefused(base, argc, err)
+		}
+		pollGC = true
+	}
+	if top > r.stackTop {
 		r.stackTop = top
 		if top > r.stackHigh {
 			r.stackHigh = top
@@ -914,16 +949,19 @@ func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc
 		p := int(rc.params)
 		f.locals = r.stack[base+2 : base+2+p : base+2+p]
 	}
+	if pollGC {
+		r.safepointGC()
+	}
 	var v Value
 	var err error
-	if jitBuilt && cl.jitEnters && thisRef == nil && with == nil && evalVars == nil {
+	if jitBuilt && cl.jitEnters && thisRef == nil && with == nil && evalVars == 0 {
 		// Its function's calls go to the JIT, as regEnterW's (jitRegEnter):
 		// a frame of nothing more of its surroundings than regEnterW's --
 		// no this binding a derived constructor shares, no with or eval
 		// scope, which native code does not look in.
 		v, err = r.jitRegEnter(f, cl, rc, base, 0)
 	} else {
-		if jitBuilt && cl.jitEnters && with == nil && evalVars == nil {
+		if jitBuilt && cl.jitEnters && with == nil && evalVars == 0 {
 			// A this binding, which Go does not enter code with: its runs
 			// still spend its budget, for its native callers
 			// (jitRegScopedTier). One in a with or an eval's scope has
@@ -937,11 +975,14 @@ func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
-	f.withScopes, f.evalVars, f.thisRef = nil, nil, nil
+	f.withScopes, f.evalVars, f.thisRef = nil, 0, nil
 	r.frameDepth--
 	r.stackTop = saved
+	if saved > r.stackHigh {
+		r.stackHigh = saved
+	}
 	if a := f.args; a != nil {
 		r.argStack = r.argStack[:len(r.argStack)-len(a)]
 	}
@@ -1088,19 +1129,14 @@ func regLeafOps(fn *bytecode.Function, rc *bytecode.RegCode) []regLeafOp {
 // regHeld is a store regLeafRun holds until its body returns: the slot of
 // an upvalue and the value.
 type regHeld struct {
-	p *Value
+	u upvalue
 	v Value
 }
 
-// regLeafStore makes regLeafRun's held stores, in their order. A number
-// over a number writes its word alone, with no write barrier's check.
-func regLeafStore(held []regHeld) {
+// regLeafStore makes regLeafRun's held stores, in their order.
+func (r *Runtime) regLeafStore(held []regHeld) {
 	for _, h := range held {
-		if h.v.IsNumber() && h.p.IsNumber() {
-			h.p.num = h.v.num
-		} else {
-			*h.p = h.v
-		}
+		r.storeUpval(h.u, h.v)
 	}
 }
 
@@ -1108,11 +1144,18 @@ func regLeafStore(held []regHeld) {
 // not been run yet, and kept in its template for regCall's next call of it;
 // or nil.
 func (r *Runtime) regOf(cl *closure) *regCode {
+	built := atomic.LoadPointer(&cl.fn.VMCode) == nil
 	c := firstReg(cl.fn)
+	if built && c != nil {
+		r.templateCompiled(cl, c)
+	}
 	if c != nil && cl.reg == nil {
 		r.regExtend(cl, c)
 	}
 	cl.reg = c
+	if c != nil && cl.closureCode != nil {
+		r.attachCodeRecord(cl.closureCode, c)
+	}
 	return c
 }
 
@@ -1165,13 +1208,17 @@ var regJumpCmp = [256]struct {
 // (regCallConstruct), which the native handler enters itself, its object
 // made by Go with no exit (nativeNew). Anything else is constructed as
 // construct constructs it.
-func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, base, argc int) (Value, error) {
+func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, argc int) (Value, error) {
+	var calls []regCallCache
+	if at != nil {
+		calls = at.regCalls
+	}
 	args := r.stack[base+2 : base+2+argc : base+2+argc]
 	if !callee.IsObject() {
 		return r.construct(callee, args)
 	}
 	o := callee.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	// Whether the site's cache holds this constructor already, from an
 	// earlier construction: then none of the work below that fills it
 	// is done again, as none was before the native handler had a cache.
@@ -1182,19 +1229,19 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 	}
 	// regCtorBase, in line: asked at every construction of the Go table's.
 	if fd == nil || fd.closure == nil || fd.bound || fd.ctorKind != ctorBase || fd.closure.realm != r.Realm ||
-		proxyOf(o) != nil || fd.extra != nil && !regCtorScopesOK(fd) {
+		r.proxyOf(o) != nil || fd.extra != nil && !regCtorScopesOK(fd) {
 		if !noted && fd != nil && fd.ctorKind == ctorDerived && uint(site) < uint(len(calls)) {
 			if cl, rc, ok := r.regCtorEntered(o, fd); ok {
 				// A derived class's, which the native handler enters with
 				// its this binding (nativeNew); its construction here is
 				// construct's, as before.
-				regCtorNote(&calls[site], o, cl, rc)
+				r.regCtorNote(at, site, o, cl, rc)
 			}
 		}
 		return r.construct(callee, args)
 	}
 	cl := fd.closure
-	if jitBuilt && cl.jitEnters && cl.reg != nil && fd.fieldInit() == nil {
+	if jitBuilt && cl.jitEnters && cl.reg != nil && fd.fieldInit() == 0 {
 		// The link the owned handlers' bridge enters its code by from now
 		// on, as nativeJITCall gives it to a call's callee: a base
 		// constructor with no fields to initialize, whose frame a
@@ -1212,11 +1259,11 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 		// frame (leafForward); the native handler enters it with one,
 		// whose apply_args it makes too, once its objects' room is
 		// settled.
-		if !noted && uint(site) < uint(len(calls)) && fd.fieldInit() == nil {
-			if p := o.getOwnVisible(atomPrototype); p.ok() && p.flags()&propAccessor == 0 && p.value().IsObject() {
-				if root := r.shapes.ctorRoot(fd, p.value().Object()); root == nil || root.tracked() {
+		if !noted && uint(site) < uint(len(calls)) && fd.fieldInit() == 0 {
+			if p := r.objGetOwnVisible(o, atomPrototype); p.ok() && p.flags()&propAccessor == 0 && p.value().IsObject() {
+				if root := r.shapes.ctorRoot(o, fd, p.value().Object()); root == nil || root.tracked() {
 					if ecl, rc, ok := r.regCtorEntered(o, fd); ok {
-						regCtorNote(&calls[site], o, ecl, rc)
+						r.regCtorNote(at, site, o, ecl, rc)
 					}
 				}
 			}
@@ -1232,25 +1279,28 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 	}
 	var protoVal Value
 	var err error
-	if p := o.getOwnVisible(atomPrototype); p.ok() && p.flags()&propAccessor == 0 {
+	if p := r.objGetOwnVisible(o, atomPrototype); p.ok() && p.flags()&propAccessor == 0 {
 		protoVal = p.value()
 	} else if protoVal, err = r.getProp(o, atomPrototype, Obj(o)); err != nil {
 		return Undefined, err
 	}
-	var proto *Object
+	var proto Object
 	if protoVal.IsObject() {
 		proto = protoVal.Object()
 	} else if proto, err = r.protoForNewTarget(o, r.proto.object); err != nil {
 		return Undefined, err
 	}
-	root := r.shapes.ctorRoot(fd, proto)
-	if !noted && uint(site) < uint(len(calls)) && (root == nil || root.tracked()) && fd.fieldInit() == nil {
+	root := r.shapes.ctorRoot(o, fd, proto)
+	if !noted && uint(site) < uint(len(calls)) && (root == nil || root.tracked()) && fd.fieldInit() == 0 {
 		// Its objects' room settled and nothing to give them but what its
 		// body stores: the site's to construct with from now on.
-		regCtorNote(&calls[site], o, cl, rc)
+		r.regCtorNote(at, site, o, cl, rc)
 	}
-	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(fd))
+	obj := r.newOrdinary(fd, root, proto, root.roomFor(fd))
 	this := Obj(obj)
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(this.HeapValue())
+	defer r.heap.CloseHandleScope(sc)
 	if err := r.initInstanceElements(o, this); err != nil {
 		return Undefined, err
 	}
@@ -1258,7 +1308,7 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 		// A body that only stores its parameters in this, without a frame
 		// where leafCall can.
 		if _, done := r.leafCall(cl, obj, args); done {
-			root.noteBuilt(fd, int(obj.valn))
+			root.noteBuilt(fd, int(r.objValn(obj)))
 			return this, nil
 		}
 	}
@@ -1267,20 +1317,24 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 	if err != nil {
 		return Undefined, err
 	}
-	root.noteBuilt(fd, int(obj.valn))
+	root.noteBuilt(fd, int(r.objValn(obj)))
 	if res.IsObject() {
 		return res, nil
 	}
 	return this, nil
 }
 
-// regCtorNote makes e, a new_w site's cache, the construction's with o, of
+// regCtorNote makes the cache of at's new_w site the construction's with o, of
 // closure cl and register code rc (regCallConstruct), written only where
 // it holds something else: a construction the native handler leaves to Go
 // passes here each time, and the three pointers' stores, barriers and all,
 // had been made at every one.
-func regCtorNote(e *regCallCache, o *Object, cl *closure, rc *regCode) {
+func (r *Runtime) regCtorNote(at *closure, site uint16, o Object, cl *closure, rc *regCode) {
+	e := &at.regCalls[site]
 	if e.callee != o || e.cl != cl || e.rc != rc || e.kind != regCallConstruct {
+		if !at.regCallsYoung {
+			r.regCallsHold(at.closureCode)
+		}
 		*e = regCallCache{callee: o, cl: cl, rc: rc, kind: regCallConstruct}
 	}
 }
@@ -1291,8 +1345,8 @@ func regCtorNote(e *regCallCache, o *Object, cl *closure, rc *regCode) {
 // with or eval scope of its surroundings to establish, which runFD's frames
 // would have. regConstruct, which the Go table's loop calls for every
 // construction, spells the same test out in line.
-func (r *Runtime) regCtorBase(o *Object, fd *funcData) bool {
-	return !fd.bound && fd.ctorKind == ctorBase && fd.closure.realm == r.Realm && proxyOf(o) == nil &&
+func (r *Runtime) regCtorBase(o Object, fd *funcData) bool {
+	return !fd.bound && fd.ctorKind == ctorBase && fd.closure.realm == r.Realm && r.objClass(o) != ClassProxy &&
 		(fd.extra == nil || regCtorScopesOK(fd))
 }
 
@@ -1301,7 +1355,7 @@ func (r *Runtime) regCtorBase(o *Object, fd *funcData) bool {
 // with or eval scope of its surroundings.
 func regCtorScopesOK(fd *funcData) bool {
 	x := fd.extra
-	return !fd.arrow && x.lexThisRef == nil && len(x.with()) == 0 && x.evalVars() == nil
+	return !fd.arrow && x.lexThisRef == nil && len(x.with()) == 0 && x.evalVars() == 0
 }
 
 // regCtorEntered is the closure and register code of o, of funcData fd,
@@ -1312,8 +1366,8 @@ func regCtorScopesOK(fd *funcData) bool {
 // scope, of the form's own layout, neither suspending nor with a direct
 // eval, that gives its objects no fields of its own (no instance
 // initializer to run). ok is false for anything else.
-func (r *Runtime) regCtorEntered(o *Object, fd *funcData) (cl *closure, rc *regCode, ok bool) {
-	if fd.closure == nil || fd.fieldInit() != nil {
+func (r *Runtime) regCtorEntered(o Object, fd *funcData) (cl *closure, rc *regCode, ok bool) {
+	if fd.closure == nil || fd.fieldInit() != 0 {
 		return nil, nil, false
 	}
 	switch fd.ctorKind {
@@ -1322,7 +1376,7 @@ func (r *Runtime) regCtorEntered(o *Object, fd *funcData) (cl *closure, rc *regC
 			return nil, nil, false
 		}
 	case ctorDerived:
-		if fd.bound || fd.closure.realm != r.Realm || proxyOf(o) != nil || fd.extra != nil {
+		if fd.bound || fd.closure.realm != r.Realm || r.proxyOf(o) != nil || fd.extra != nil {
 			return nil, nil, false
 		}
 	default:
@@ -1355,41 +1409,85 @@ func (r *Runtime) regCtorEntered(o *Object, fd *funcData) (cl *closure, rc *regC
 // prototype -- the shape in ref, the slot in num -- so that a construction
 // reads the slot by one compare; the value is read afresh, so that one
 // assigned takes effect, and a shape remembered is changed in place by
-// nothing (remember).
-func (r *Runtime) regCtorThis(e *regCallCache, fd *funcData) *Object {
+// nothing (remember). at is the template whose cache e is, nil for none.
+func (r *Runtime) regCtorThis(at *closureCode, e *regCallCache, fd *funcData) Object {
 	o := e.callee
-	o.undrop()
+	r.objUndrop(o)
 	var p Value
-	if s := o.shape; s != nil && s == (*shape)(e.this.ref) {
-		p = o.vals()[int(e.this.num)]
+	if s := r.objShape(o); s != nil && s == e.protoShape {
+		p = r.objVals(o)[e.protoIdx]
 	} else {
-		own := o.getOwnVisible(atomPrototype)
+		own := r.objGetOwnVisible(o, atomPrototype)
 		if !own.ok() || own.flags()&propAccessor != 0 {
-			return nil
+			return 0
 		}
 		p = own.value()
-		if i := o.findOwn(atomPrototype); i >= 0 && s != nil && !s.loose &&
+		if i := r.objFindOwn(o, atomPrototype); i >= 0 && s != nil && !s.loose &&
 			s.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
-			e.this = Value{num: float64(i), ref: unsafe.Pointer(remember(s))}
+			e.protoShape, e.protoIdx = remember(s), i
 		}
 	}
 	if !p.IsObject() {
-		return nil
+		return 0
 	}
 	proto := p.Object()
-	root := r.shapes.ctorRoot(fd, proto)
+	root := r.shapes.ctorRoot(o, fd, proto)
+	var obj Object
 	if root != nil {
 		if root.tracked() {
 			if fd.closure.sharedProtos {
-				return newRoomyObject(root, ClassObject, int(root.slack))
+				obj = r.newRoomyObject(root, ClassObject, int(root.slack))
 			}
 		} else if fd.ctorKind != ctorDerived {
-			return nil
+			return 0
 		} else {
 			root.noteBuilt(fd, 0)
 		}
 	}
-	return newOrdinary[struct{}](fd, root, proto, root.roomFor(fd))
+	if obj == 0 {
+		obj = r.newOrdinary(fd, root, proto, root.roomFor(fd))
+	}
+	if obj != 0 && root != nil && root.tracked() && fd.ctorKind != ctorDerived && e.protoShape != nil &&
+		r.objFlags(proto)&(objPolyProto|objProtoMet) == objProtoMet &&
+		r.objShape(proto) != nil && r.objShape(proto).unique && root.recordID != 0 {
+		room := int(root.slack)
+		if room <= 0 {
+			room = 3
+		}
+		if room <= maxBlockRoom && r.objShape(obj) == root {
+			cf := e.ctor
+			var direct uint8
+			needsInit := e.rc != nil && (len(e.rc.initPlan) > 0 || e.rc.fwdKind == fwdApply)
+			if !needsInit {
+				if leaf := leafKind(fd.closure); leaf == bytecode.LeafNone || leaf == bytecode.LeafPure || leaf == bytecode.LeafForward {
+					direct = r.ctorDirect(e.rc)
+				}
+			}
+			if cf == nil || cf.proto != proto || cf.root != root {
+				cf = &ctorFast{
+					root:        remember(root),
+					proto:       proto,
+					room:        uint8(room),
+					enterDirect: direct,
+				}
+				e.ctor = cf
+				if at != nil && !at.regCallsYoung {
+					r.regCallsHold(at)
+				}
+			} else {
+				cf.room = uint8(room)
+				if cf.initN == 0 && (!needsInit || cf.initTries >= 2) {
+					cf.enterDirect = direct
+					if needsInit {
+						if leaf := leafKind(fd.closure); leaf == bytecode.LeafNone || leaf == bytecode.LeafPure || leaf == bytecode.LeafForward {
+							cf.enterDirect = r.ctorDirect(e.rc)
+						}
+					}
+				}
+			}
+		}
+	}
+	return obj
 }
 
 // regThisBinding is the this binding of a derived constructor's frame,
@@ -1500,20 +1598,23 @@ func (r *Runtime) regIn(key, obj Value) (Value, error) {
 	// An index straight to its walk; a name to the cache, then to its walk,
 	// which remembers the answer there (hasCached).
 	o := obj.Object()
-	if i := uint32(key.num); float64(i) == key.num && i < atomIndexTag {
-		if has, ok := hasIndexQuick(o, i); ok {
-			return Bool(has), nil
+	if key.IsNumber() {
+		f := key.Number()
+		if i := uint32(f); float64(i) == f && i < atomIndexTag {
+			if has, ok := hasIndexQuick(r, o, i); ok {
+				return Bool(has), nil
+			}
 		}
 	} else if has, ok := hasCached(r, key, o); ok {
 		return Bool(has), nil
 	} else if has, ok := hasQuick(r, key, o); ok {
 		return Bool(has), nil
 	}
-	n, err := r.toPropertyName(key)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(key, &n); err != nil {
 		return Undefined, err
 	}
-	k, known := r.keyFor(obj.Object(), n)
+	k, known := r.keyFor(obj.Object(), &n)
 	if !known {
 		return False, nil
 	}
@@ -1526,16 +1627,17 @@ func (r *Runtime) regDelete(obj, key Value, strict bool) (Value, error) {
 	if obj.IsNullish() {
 		return Undefined, r.throwTypeError("cannot delete a property of %s", r.describe(obj))
 	}
-	n, err := r.toPropertyName(key)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(key, &n); err != nil {
 		return Undefined, err
 	}
 	if !obj.IsObject() {
+		var err error
 		if obj, err = toObjectValue(r, obj); err != nil {
 			return Undefined, err
 		}
 	}
-	k, has := r.keyFor(obj.Object(), n)
+	k, has := r.keyFor(obj.Object(), &n)
 	if !has {
 		return True, nil
 	}
@@ -1603,14 +1705,14 @@ func (r *Runtime) regNoteGlobalLex(f *frame, cl *closure, site uint16, name Atom
 		return
 	}
 	if cl.regEpochs == nil {
-		cl.regEpochs = make([]uint64, len(cl.ic))
+		r.newRegEpochs(cl.closureCode, len(cl.ic))
 	}
 	cl.regEpochs[site] = 0
 	lex := r.globalLex
-	if f.evalVars != nil || !r.isGlobalScope(cl.scope()) || lex.shape == nil {
+	if f.evalVars != 0 || !r.isGlobalScope(cl.scope()) || r.objShape(lex) == nil {
 		return
 	}
-	i := lex.findOwn(name)
+	i := r.objFindOwn(lex, name)
 	if i < 0 {
 		return
 	}
@@ -1620,13 +1722,14 @@ func (r *Runtime) regNoteGlobalLex(f *frame, cl *closure, site uint16, name Atom
 		mask |= propWritable
 		want = propWritable
 	}
-	if lex.shape.keys[i].flags&mask != want || lex.vals()[i].IsUninitialized() {
+	if r.objShape(lex).keys[i].flags&mask != want || r.objVals(lex)[i].IsUninitialized() {
 		return
 	}
 	s := &cl.ic[site]
-	s.p1, s.idx = lex, i
+	s.idx = i
+	r.cacheGlobal(s, lex)
 	cl.regEpochs[site] = r.shapes.globalEpoch + 1
-	if jitBuilt && write && !globalVaries(lex, name) {
+	if jitBuilt && write && !r.globalVaries(lex, name) {
 		// As regNoteGlobal's.
 		cl.regEpochs[site] = -cl.regEpochs[site]
 	}
@@ -1648,18 +1751,18 @@ func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool)
 		return
 	}
 	if cl.regEpochs == nil {
-		cl.regEpochs = make([]uint64, len(cl.ic))
+		r.newRegEpochs(cl.closureCode, len(cl.ic))
 	}
 	cl.regEpochs[site] = 0
 	s := &cl.ic[site]
 	env := s.p1
-	if env == nil || env != cl.scope() || s.idx < 0 || int(s.idx) >= int(env.valn) || env.shape == nil {
+	if env == 0 || env != cl.scope() || s.idx < 0 || int(s.idx) >= int(r.objValn(env)) || r.objShape(env) == nil {
 		// The scope is another object than the site found the name in where
 		// its realm has become a context since (Contextify).
 		return
 	}
-	sh := env.shape
-	if env.flags&objGlobalBindings == 0 || !sh.unique || sh.loose || sh.tree != r.shapes {
+	sh := r.objShape(env)
+	if r.objFlags(env)&objGlobalBindings == 0 || !sh.unique || sh.loose || sh.tree != r.shapes {
 		return
 	}
 	p := sh.keys[s.idx]
@@ -1674,7 +1777,7 @@ func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool)
 	}
 	if p.flags&mask == want {
 		cl.regEpochs[site] = r.shapes.globalEpoch + 1
-		if jitBuilt && write && !globalVaries(env, name) {
+		if jitBuilt && write && !r.globalVaries(env, name) {
 			// A constant binding, whose value the site compares, and whose
 			// next one Go writes (globalCells).
 			cl.regEpochs[site] = -cl.regEpochs[site]
@@ -1700,8 +1803,8 @@ func (r *Runtime) regGetProp(cl *closure, c *regCode, w bytecode.RInstr, obj Val
 	if obj.IsObject() {
 		o := obj.Object()
 		ic := &cl.ic[site]
-		if o.class == ClassFunction && o.synthesizes(name) {
-			if v, ok := r.ownNameAt(cl, ic, o.fn(), name); ok {
+		if r.objClass(o) == ClassFunction && r.objSynthesizes(o, name) {
+			if v, ok := r.ownNameAt(cl, ic, o, name); ok {
 				return v, nil
 			}
 		}
@@ -1727,8 +1830,8 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
 		ic := &cl.ic[site]
-		if o := obj.Object(); o.class == ClassFunction && o.synthesizes(name) {
-			if v, ok := r.ownNameAt(cl, ic, o.fn(), name); ok {
+		if o := obj.Object(); r.objClass(o) == ClassFunction && r.objSynthesizes(o, name) {
+			if v, ok := r.ownNameAt(cl, ic, o, name); ok {
 				return v, nil
 			}
 		}
@@ -1746,17 +1849,17 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 		// A string's or a number's method, from the cache of its
 		// prototype's data properties that primProp fills: s.indexOf,
 		// n.toString.
-		var p *Object
+		var p Object
 		if obj.IsString() {
 			p = r.proto.str
 		} else if obj.IsNumber() {
 			p = r.proto.number
 		}
-		if e := &r.primProps[name&63]; p != nil && e.key == name && e.proto == p && e.shape == p.shape {
+		if e := &r.primProps[name&63]; p != 0 && e.key == name && e.proto == p && e.shape == r.objShape(p) {
 			if verifyShapes {
-				checkShape(p)
+				r.checkShape(p)
 			}
-			return p.vals()[e.idx], nil
+			return r.objVals(p)[e.idx], nil
 		}
 	}
 	return r.getValueProp(obj, name)
@@ -1787,19 +1890,19 @@ func (r *Runtime) regDefineField(cl *closure, name Atom, obj, v Value) error {
 		return nil
 	}
 	// An index is the record's (ordelems.go), which defineOwnProp gives it.
-	if o := obj.Object(); o.class == ClassObject && o.flags&objExtensible != 0 && !name.IsIndex() {
-		if next := o.transition(name, propDefault); next != nil {
-			o.appendTransition(v, markProgram(next))
+	if o := obj.Object(); r.objClass(o) == ClassObject && r.objFlags(o)&objExtensible != 0 && !name.IsIndex() {
+		if next := r.objTransition(o, name, propDefault); next != nil {
+			r.objAppendTransition(o, v, markProgram(next))
 			return nil
 		}
 	}
 	err := r.defineOwnProp(obj.Object(), name, v, propDefault)
-	markProgram(obj.Object().shape)
+	markProgram(r.objShape(obj.Object()))
 	return err
 }
 
 // regNewObject is new_object, at pc of cl's register code.
-func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
+func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) Object {
 	// With the room the site's objects came to need (outgrowProps learns
 	// it on a site's own root), where the literal says less: of the
 	// realm's root for {}, the room the site learned (literalkeys.go).
@@ -1824,7 +1927,7 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 		m = int(root.slack)
 	}
 	if root == nil {
-		return newShapedLiteral(rootFor(ClassObject, r.proto.object), ClassObject, m)
+		return r.newShapedLiteral(r.rootFor(ClassObject, r.proto.object), ClassObject, m)
 	}
 	if root.rootClass == emptyRootClass {
 		// {}: the room its site learned of its own objects, for names and
@@ -1832,12 +1935,12 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 		if ic.fills != 0 {
 			return siteMake[struct{}](r, ic, root, m)
 		}
-		return newShapedRecord(root, ClassObject, max(m, emptySiteNames(ic)), siteRecord(ic))
+		return r.newShapedRecord(root, ClassObject, max(m, emptySiteNames(ic)), siteRecord(ic))
 	}
 	if ic.idx&siteRecNone != 0 {
 		// A site a sample of which had no record: the room the literal and
 		// its root say.
-		return newShapedLiteral(root, ClassObject, m)
+		return r.newShapedLiteral(root, ClassObject, m)
 	}
 	return siteObject[struct{}](r, ic, root, m)
 }
@@ -1911,15 +2014,23 @@ func (r *Runtime) directCatch(f *frame) bool {
 	}
 	switch regAt(c.code, pc).Op() {
 	case bytecode.RCallW, bytecode.RCallMW:
+		if c.rc.HandlerAt(pc) == nil {
+			return false
+		}
 		rec := regWindow(r.stack, f.base-bytecode.RFrameRecRegs)
+		if rec[1] == Int(int(cl.recordID)) &&
+			rec[2] == Int(pc) &&
+			rec[3] == Int(caller.base-int(c.locals)) {
+			return true
+		}
 		at := uintptr(c.code) + uintptr(pc)*8
-		if jitBuilt && jitLevelsRecord(uintptr(math.Float64bits(rec[0].num))) {
+		if jitBuilt && jitLevelsRecord(uintptr(rec[0])) {
 			at = uintptr(c.code)
 		}
-		return rec[0].ref == unsafe.Pointer(cl) &&
-			uintptr(math.Float64bits(rec[1].num)) == at &&
-			rec[1].ref == unsafe.Pointer(regWindow(r.stack, caller.base-int(c.locals))) &&
-			c.rc.HandlerAt(pc) != nil
+		return rec[0] != 0 &&
+			uintptr(rec[1]) == uintptr(unsafe.Pointer(cl)) &&
+			uintptr(rec[2]) == at &&
+			uintptr(rec[3]) == uintptr(unsafe.Pointer(regWindow(r.stack, caller.base-int(c.locals))))
 	}
 	return false
 }

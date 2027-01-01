@@ -47,7 +47,7 @@ func TestJITQueuedCalleeRunsByJitIn(t *testing.T) {
 		if err != nil || !fv.IsObject() {
 			t.Fatalf("T's run: %v, %v", fv, err)
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		key := r.jitRegKeyOf(cl)
 		goCalls := func() uint64 {
 			ops := r.RegNativeStats().GoCallOps
@@ -62,15 +62,15 @@ func TestJITQueuedCalleeRunsByJitIn(t *testing.T) {
 			run(600, 6)
 		}
 		if r.jit.regPendingJobs[key] == nil || jitHasCodeOfForTest(r, cl) {
-			t.Fatalf("T's run's compile not waiting: pending %v, code %v", r.jit.regPendingJobs[key] != nil, jitHasCodeOfForTest(r, cl))
+			countFatalf(t, "T's run's compile not waiting: pending %v, code %v", r.jit.regPendingJobs[key] != nil, jitHasCodeOfForTest(r, cl))
 		}
 		ins1, _, _, _ := r.JITInCounts()
 		n := goCalls() - before
 		if n > calls/jitQueuedPeriod+8 {
-			t.Errorf("T's run called through Go %d times of %d; want about one in %d", n, calls, jitQueuedPeriod)
+			countErrorf(t, "T's run called through Go %d times of %d; want about one in %d", n, calls, jitQueuedPeriod)
 		}
 		if ins1-ins0 < calls*3/4 {
-			t.Errorf("jitIn made %d of T's run's %d calls", ins1-ins0, calls)
+			countErrorf(t, "jitIn made %d of T's run's %d calls", ins1-ins0, calls)
 		}
 		t.Logf("T's run: %d calls, %d through Go, %d by jitIn, its compile waiting", calls, n, ins1-ins0)
 		// Let go: installed at the next look, its code entered.
@@ -79,7 +79,7 @@ func TestJITQueuedCalleeRunsByJitIn(t *testing.T) {
 			run(600, 6)
 		}
 		if !jitHasCodeOfForTest(r, cl) {
-			t.Errorf("T's run not installed once its compile was let go")
+			countErrorf(t, "T's run not installed once its compile was let go")
 		}
 	})
 }

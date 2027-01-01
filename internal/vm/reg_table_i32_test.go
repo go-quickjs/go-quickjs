@@ -19,7 +19,7 @@ func regI32Eval(t *testing.T, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // A body of mul_imm, return x * k, is one the leaf runner runs without a

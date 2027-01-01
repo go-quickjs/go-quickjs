@@ -370,10 +370,10 @@ func callViews(calls []*abi.CallState) []callView {
 	return views
 }
 
-// exitSlotView is a slot an exit writes, its constant words in it.
+// exitSlotView is a slot an exit writes, its constant word in it.
 type exitSlotView struct {
 	abi.ExitSlot
-	ValueWord, ShadowWord uint64
+	ValueWord uint64
 }
 
 // exitSlotOf is e as an exitSlotView: a constant's word where it is, not
@@ -388,7 +388,7 @@ func exitSlotOf(f *abi.ExitFrame, e *abi.ExitSlot) exitSlotView {
 		l.N = 0
 		return w
 	}
-	v.ValueWord, v.ShadowWord = word(&v.Value), word(&v.Shadow)
+	v.ValueWord = word(&v.Value)
 	return v
 }
 

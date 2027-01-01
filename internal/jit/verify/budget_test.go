@@ -32,11 +32,8 @@ var budgetCorpus = []string{
 // budget back before it and loads it after (Go may read and change it).
 // A loop that calls counts in memory, as its callees' loops do.
 func TestMirBudgetInRegister(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
 	inRegister, inMemory, goCalls, entries := 0, 0, 0, 0
 	for _, src := range append(append([]string(nil), budgetCorpus...), jsCorpus...) {
 		for i, p := range lowered(t, src) {
@@ -130,12 +127,20 @@ func TestMirBudgetInRegister(t *testing.T) {
 					}
 					if stored != 0 {
 						goCalls++
+						// Skip the FrameMap clear emitted right after callGo
+						// returns before checking the budget register update.
+						next := j + 1
+						if next+1 < len(ins) && ins[next].Op == x86asm.MOV {
+							if mem, ok := ins[next].Args[0].(x86asm.Mem); ok && mem.Base == x86asm.RDI && mem.Disp == int64(abi.OffFrameMap) {
+								next++
+							}
+						}
 						// The poll's call of Go, which gives a new budget,
 						// reads it again at once.
-						r, ok := ins[j+1].Args[0].(x86asm.Reg)
-						emptied := ok && ins[j+1].Op == x86asm.XOR && ins[j+1].Args[1] == r && r-x86asm.R8L == stored-x86asm.R8
-						a, isMem := ins[j+1].Args[1].(x86asm.Mem)
-						loaded := isMem && ins[j+1].Op == x86asm.MOV && a.Base == x86asm.RDI && a.Disp == int64(abi.OffBackEdges)
+						r, ok := ins[next].Args[0].(x86asm.Reg)
+						emptied := ok && ins[next].Op == x86asm.XOR && ins[next].Args[1] == r && r-x86asm.R8L == stored-x86asm.R8
+						a, isMem := ins[next].Args[1].(x86asm.Mem)
+						loaded := isMem && ins[next].Op == x86asm.MOV && a.Base == x86asm.RDI && a.Disp == int64(abi.OffBackEdges)
 						if !emptied && !loaded {
 							t.Errorf("%s: %s: a call of Go stores the budget back, but neither empties nor reads its register after: %v", name, m.Tag, ins[j:])
 						}
@@ -216,11 +221,8 @@ func isBackEdges(ins []x86asm.Inst) bool {
 // it on every turn: microbench's prop_read, prop_write and
 // array_length_read a few percent slower.
 func TestMirLoopExitsOutOfLine(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
 	exits := 0
 	for _, src := range budgetCorpus[:3] {
 		for i, p := range lowered(t, src) {
@@ -281,11 +283,8 @@ func TestMirLoopExitsOutOfLine(t *testing.T) {
 // where the loop's blocks before its header -- a for loop's update, a
 // join on the way back -- end in the edge back to it.
 func TestMirLoopsAligned(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
 	backs, aligned := 0, 0
 	for _, src := range append(append(append([]string(nil), budgetCorpus...), moveCorpus...), jsCorpus...) {
 		for i, p := range lowered(t, src) {

@@ -6,6 +6,7 @@ package stdlib
 
 import (
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Path installs the "path" module, which is pure computation: it works on the
@@ -22,6 +23,9 @@ import (
 // process.cwd(), read when they are called, as node's do; with no process,
 // against the root.
 func Path(rt *quickjs.Runtime) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	make, err := pathMaker(rt)
 	if err != nil {
 		return err

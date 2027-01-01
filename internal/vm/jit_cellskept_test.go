@@ -149,6 +149,7 @@ func TestJITCellsKept(t *testing.T) {
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 					v, err := r.Call(fn, Undefined, []Value{Float(float64(n))})
 					if err == nil {
+						keepValue(t, r, v)
 						err = r.DrainJobs()
 					}
 					got[i] = regNativeShow(r, v, err)

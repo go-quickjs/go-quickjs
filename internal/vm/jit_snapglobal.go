@@ -72,7 +72,7 @@ func (f *jitRegFeedback) globalAt(rpc int, w bytecode.RInstr) (ssa.GlobalSite, b
 	}
 	s, ok := f.fb.globalSite(name, site, write, check)
 	if ok && s.Epoch != 0 && f.fb.e != nil && jitListHas(f.fb.e.failed, int32(rpc)) {
-		// A read whose guard has failed is generic, Go's where it fails
+		// A read or a write whose guard has failed is generic, Go's where it fails
 		// again (ssa's Generic), which goes on in the code after it: it
 		// checks its own binding from then on, which a change to another
 		// of the global object's bindings, which moves the epoch, does
@@ -179,6 +179,7 @@ type jitClosureLit struct {
 	// the compiler lays out among package vm's code.
 	_     [0]func()
 	rpc   int32
+	tpl   *closure
 	pool  *abi.ObjectPool
 	eff   int32
 	bound bool
@@ -224,7 +225,7 @@ func gatherClosure(s *jitSnapshot, fb *jitRegFeedback) {
 		eff := s.end(f, before)
 		if l != nil {
 			s.root.pools = append(s.root.pools, l.pool)
-			d.lits = append(d.lits, jitClosureLit{rpc: int32(rpc), pool: l.pool, eff: eff})
+			d.lits = append(d.lits, jitClosureLit{rpc: int32(rpc), tpl: f.r.templateOf(f.cl.consts[int(w.BC())]), pool: l.pool, eff: eff})
 		}
 	}
 }
@@ -241,7 +242,14 @@ func deriveClosure(s *jitSnapshot) {
 			continue
 		}
 		var eff int32
-		r0, r1 := jitClosureOf(s.p, s.rc, d.consts, pc, func(rpc, k int) (*abi.ObjectPool, bool) {
+		r0, r1 := jitClosureOf(s.p, s.rc, d.consts, pc, func(rpc, k int) *closure {
+			for i := range d.lits {
+				if l := &d.lits[i]; int(l.rpc) == rpc {
+					return l.tpl
+				}
+			}
+			return nil
+		}, func(rpc, k int) (*abi.ObjectPool, bool) {
 			for i := range d.lits {
 				if l := &d.lits[i]; int(l.rpc) == rpc {
 					l.bound, eff = true, l.eff

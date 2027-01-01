@@ -34,6 +34,9 @@ import (
 // way. The engine calls it in the middle of a built-in and promises nothing
 // about script run from it.
 func WebAPIs(rt *quickjs.Runtime, random io.Reader) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	_, err := webAPIs(rt, random, nil)
 	return err
 }

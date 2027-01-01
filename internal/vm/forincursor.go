@@ -1,5 +1,11 @@
 package vm
 
+import (
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
 // A for...in's cursor, used again. A loop's cursor is a 160-byte object no
 // script can reach, and rendering a page makes thousands of them, a loop
 // over each element's props: 15% of the bytes the SSR benchmark's render
@@ -34,7 +40,11 @@ package vm
 //
 // The cursor holds the object its loop walked, so the runtime lets it go
 // each time the collector has run and when its turn ends
-// (clearReturnedFrames), as it does a stale slot's value.
+// (clearReturnedFrames), as it does a stale slot's value. While it is the
+// runtime's, a collection visits it (traceHeapRoots), and native code's start
+// needs no barrier for what it writes there: the barrier is run as the
+// runtime lets go of it or takes another, for a loop still under way
+// (forInLeave).
 //
 // The code here is generic, instantiated with struct{}, laid out after
 // every function and closure of the package, and newForInObject checks
@@ -46,59 +56,59 @@ package vm
 //
 //go:noinline
 func forInCursor[_ any](r *Runtime, in *forInState, done bool) Value {
-	fo := &forInObject{iterObject: iterObject{Object: Object{class: ClassCursor},
-		st: iterState{forIn: true, done: done}}, in: *in}
+	fo := &forInObject{iterObject: iterObject{st: iterState{forIn: true, done: done}}, in: *in}
+	o := r.newStateWith(ClassCursor, 0, fo, unsafe.Sizeof(*fo))
+	fo.obj = o
 	if !done {
+		forInLeave[struct{}](r)
 		r.forInLast = fo
 	}
-	return Obj(&fo.Object)
+	return Obj(o)
 }
 
-// forInAgain is newForInObject's copy of what a used cursor walks now.
-//
 //go:noinline
 func forInAgain[_ any](fo *forInObject, in *forInState) { fo.in = *in }
 
-// forInLetGo lets the last cursor go, and what it walked: a for...in's
-// and an array's (arrCursor); and the last dictionary's keys (dictForIn).
-//
 //go:noinline
-func forInLetGo[_ any](r *Runtime) { r.forInLast, r.ofLast, r.dictKeys = nil, nil, dictKeys{} }
+func forInLetGo[_ any](r *Runtime) {
+	forInLeave[struct{}](r)
+	r.forInLast, r.ofLast, r.dictKeys = nil, nil, dictKeys{}
+}
 
-// arrCursor is startForOf's cursor over o, an array iterated by the
-// intrinsic iterator: the last one made (Runtime.ofLast), where its loop
-// or pattern has closed it, or a new one, kept.
-//
-// A cursor is released (iterState.released) by iter_close or
-// iter_close_throw, the last instruction of its loop or pattern that reads
-// it, natively or by Go; a break out of a loop, a pattern's end. No
-// script reaches a cursor, so its register is its only reader, and that
-// register is read no more once it is closed: what is left of a pattern
-// after the close is the jump past its handler, and a loop's close is on
-// its way out. A loop that ends by its last step, or by a throw, leaves
-// its cursor unreleased, for the collector.
+// forInLeave has the next minor collection look at the runtime's last cursor,
+// which is to be its last no more.
 //
 //go:noinline
-func arrCursor[_ any](r *Runtime, o *Object) Value {
+func forInLeave[_ any](r *Runtime) {
+	if fo := r.forInLast; fo != nil && !r.heapClosed {
+		r.heap.ObjectBarrier(heap.Ref(fo.obj))
+	}
+}
+
+//go:noinline
+func arrCursor[_ any](r *Runtime, o Object) Value {
 	if io := r.ofLast; io != nil && io.st.released {
 		io.st = iterState{arr: o}
-		return Obj(&io.Object)
+		r.heap.ObjectBarrier(heap.Ref(io.obj))
+		return Obj(io.obj)
 	}
-	io := &iterObject{Object: Object{class: ClassCursor}, st: iterState{arr: o}}
+	io := &iterObject{st: iterState{arr: o}}
+	co := r.newStateWith(ClassCursor, 0, io, unsafe.Sizeof(*io))
+	io.obj = co
 	r.ofLast = io
-	return Obj(&io.Object)
+	return Obj(co)
 }
 
 // forInChain is a prototype chain a for...in found no enumerable key on,
 // by its first object, while its validity cell is valid.
 type forInChain struct {
-	proto *Object
+	proto Object
 	cell  *protoCell
 }
 
-// protosNoEnum reports whether nothing on o's prototype chain has an
-// enumerable key, as noEnumerableKeys finds of each: then a for...in over
-// o walks o's own keys alone. The answer is kept for the chain, in the
+// protosNoEnum reports whether nothing on the prototype chain from p on has an
+// enumerable key, as noEnumerableKeys finds of each: then a for...in over an
+// object of it walks its own keys alone. The answer is kept for the chain, in the
 // realm, while its validity cell (chainCell) is valid: a key added to an
 // object of it, deleted or redefined, or a prototype changed, invalidates
 // it. What a cell does not see, an element added to a prototype, is
@@ -106,24 +116,25 @@ type forInChain struct {
 // keys (ordelems.go), no more than a few words.
 //
 //go:noinline
-func protosNoEnum[_ any](r *Runtime, o *Object) bool {
-	p := o.proto()
-	if p == nil {
+func protosNoEnum[_ any](r *Runtime, p Object) bool {
+	if p == 0 {
 		return true
 	}
 	re := r.Realm
 	for i := range re.forInChains {
 		if e := &re.forInChains[i]; e.proto == p && e.cell.valid {
-			for cur := p; cur != nil; cur = cur.proto() {
-				if cur.hasIndexed() {
-					return false
+			for cur := p; cur != 0; {
+				h := r.head(cur)
+				if f := headFlags(h); f&objElemRecord != 0 || f&objHasExt != 0 && r.refs.ElemsLen(h) != 0 {
+					return false // objHasIndexed
 				}
+				cur = r.headProto(h, r.headShape(h))
 			}
 			return true
 		}
 	}
-	for cur := p; cur != nil; cur = cur.proto() {
-		if !noEnumerableKeys(cur) {
+	for cur := p; cur != 0; cur = r.objProto(cur) {
+		if !r.noEnumerableKeys(cur) {
 			return false
 		}
 	}
@@ -157,7 +168,7 @@ type dictKeys struct {
 }
 
 // dictForIn is the keys a for...in visits on o, a plain object with no
-// elements whose layout is its own (a dictionary), with that layout, or
+// elements whose layout, s, is its own (a dictionary), or
 // nil where its table has an index key (tableKeys). They are made once
 // for the layout and kept, the last dictionary's (Runtime.dictKeys), the
 // layout remembered as a cache remembers one: a layout remembered is
@@ -169,18 +180,17 @@ type dictKeys struct {
 // remembers it, is not one.
 //
 //go:noinline
-func dictForIn[_ any](r *Runtime, o *Object) (*forInKeys, *shape) {
-	s := o.shape
+func dictForIn[_ any](r *Runtime, o Object, s *shape) *forInKeys {
 	if s == nil || !s.unique || s.loose {
-		return nil, nil
+		return nil
 	}
 	if d := &r.dictKeys; d.shape == s && s.seen() && d.rec == nil {
-		return d.keys, s
+		return d.keys
 	}
 	ks, ok := r.tableKeys(o)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	r.dictKeys = dictKeys{shape: remember(s), keys: &ks}
-	return &ks, s
+	return &ks
 }

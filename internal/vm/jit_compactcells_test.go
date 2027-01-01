@@ -72,14 +72,14 @@ func TestJITCompactFrameCells(t *testing.T) {
 			do(`for (let i = 0; i < 1200; i++) { N = 0; rd(() => i); rd(function () { return i }) }`)
 			// Made anew, its helper warm.
 			for i := range 4 {
-				if got := do(`run((0, eval)("(function(){'use strict';" + body + "})"))`).String().Go(); got != want {
+				if got := r.strGo(do(`run((0, eval)("(function(){'use strict';" + body + "})"))`).String()); got != want {
 					t.Fatalf("made anew, %d: %s, want %s", i, got, want)
 				}
 			}
 			// One function, many times.
-			if got := do(`var h = (0, eval)("(function(){'use strict';" + body + "})"), wrong = ""
+			if got := r.strGo(do(`var h = (0, eval)("(function(){'use strict';" + body + "})"), wrong = ""
 				for (let i = 0; i < 800 && !wrong; i++) { const r = run(h); if (r !== "` + want + `") wrong = i + ": " + r }
-				wrong`).String().Go(); got != "" {
+				wrong`).String()); got != "" {
 				t.Errorf("one function, call %s, want %s", got, want)
 			}
 		})
@@ -137,10 +137,9 @@ func TestJITCompactFrameCloseRegs(t *testing.T) {
 	for k := wb; k < end; k++ {
 		r.stack[k] = Int(1000 + k)
 	}
-	cells, was := make([]*upvalue, len(regs)), make([]*upvalue, len(regs))
+	cells, was := make([]upvalue, len(regs)), make([]upvalue, len(regs))
 	for k := range cells {
-		u := &upvalue{closed: Int(k)}
-		u.slot = &u.closed
+		u := r.newClosedUpval(Int(k))
 		cells[k], was[k] = u, u
 	}
 	r.jitSetHeaderRef(ctx, abi.LevelCells, unsafe.Pointer(unsafe.SliceData(cells)))
@@ -165,7 +164,7 @@ func TestJITCompactFrameCloseRegs(t *testing.T) {
 			continue
 		}
 		closed++
-		if u := cells[k]; u == was[k] || u.slot != &u.closed || !u.closed.sameBits(Int(k)) {
+		if u := cells[k]; u == was[k] || r.upvalIsOpen(u) || !r.getUpval(u).sameBits(Int(k)) {
 			t.Errorf("register %d: its cell not one of its own, closed, of the value %d", reg, k)
 		}
 	}
@@ -316,7 +315,7 @@ func expandedCellsRun(t *testing.T, src string, cfg Config, set func(*Runtime)) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestJITExpandedFrameCells runs functions that keep their arguments and

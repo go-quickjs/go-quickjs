@@ -38,7 +38,7 @@ f()`
 		t.Fatal(err)
 	}
 	got, err := r.ToString(v)
-	if err != nil || got.Go() != want {
+	if err != nil || r.strGo(got) != want {
 		t.Errorf("got %v, %v; want %s", got, err, want)
 	}
 	r.Close()
@@ -51,12 +51,12 @@ func TestDateTextFromBytes(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	for _, ms := range []float64{math.NaN(), -8.64e15, -62167219200001, 0, 1710054000000, 253402300799999, 8.64e15} {
-		s := utcDateString[struct{}](ms)
-		if want := date.UTCString(ms); s.Go() != want || !s.ascii || s.Len() != len(want) {
-			t.Fatalf("toUTCString of %v: %q, want %q", ms, s.Go(), want)
+		s := utcDateString[struct{}](r, ms)
+		if want := date.UTCString(ms); r.strGo(s) != want || !r.strASCII(s) || r.strLen(s) != len(want) {
+			t.Fatalf("toUTCString of %v: %q, want %q", ms, r.strGo(s), want)
 		}
 		text := date.UTCString(ms)
-		got, want := r.parseDate(NewString(text)), r.dateEnv().Parse(utf16.Encode([]rune(text)))
+		got, want := r.parseDate(r.newString(text)), r.dateEnv().Parse(utf16.Encode([]rune(text)))
 		if math.Float64bits(got) != math.Float64bits(want) && !(math.IsNaN(got) && math.IsNaN(want)) {
 			t.Fatalf("Date.parse(%q): %v from bytes, %v from code units", text, got, want)
 		}

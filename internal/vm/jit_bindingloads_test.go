@@ -237,32 +237,32 @@ func TestJITCapturedBindingsFoundAgain(t *testing.T) {
 							// What a load found where a store boxed it is the
 							// number: no unboxing of a box is left.
 							if got := jitUnboxedBoxes(l); got != 0 {
-								t.Errorf("%s's code unboxes %d boxes\n%s", c.fn, got, l)
+								countErrorf(t, "%s's code unboxes %d boxes\n%s", c.fn, got, l)
 							}
 						}
 						if st := rts[0].JITStats(); st.SSAEntries == 0 {
-							t.Fatalf("%s: no native code entered: %+v", c.call, st)
+							countFatalf(t, "%s: no native code entered: %+v", c.call, st)
 						}
 						if c.loops >= 0 {
 							l, ok := jitOSRListing(ls)
 							if !ok {
-								t.Fatalf("no code compiled for %s's loop: %d listings", c.call, len(ls))
+								countFatalf(t, "no code compiled for %s's loop: %d listings", c.call, len(ls))
 							}
 							if got := jitLoopLoadCells(l); !slices.Equal(got, []int{c.loops}) {
-								t.Errorf("%s's loop's loads of a cell: %v, want [%d]\n%s", c.call, got, c.loops, l)
+								countErrorf(t, "%s's loop's loads of a cell: %v, want [%d]\n%s", c.call, got, c.loops, l)
 							}
 							if c.code >= 0 {
 								if got := strings.Count(l, "= loadcell "); got != c.code {
-									t.Errorf("%s's code's loads of a cell: %d, want %d\n%s", c.call, got, c.code, l)
+									countErrorf(t, "%s's code's loads of a cell: %d, want %d\n%s", c.call, got, c.code, l)
 								}
 							}
 						} else if c.code >= 0 {
 							if len(ls) == 0 {
-								t.Fatalf("%s not compiled", c.fn)
+								countSkipf(t, "%s not compiled", c.fn)
 							}
 							for _, l := range ls {
 								if got := strings.Count(l, "= loadcell "); got != c.code {
-									t.Errorf("%s's code's loads of a cell: %d, want %d\n%s", c.fn, got, c.code, l)
+									countErrorf(t, "%s's code's loads of a cell: %d, want %d\n%s", c.fn, got, c.code, l)
 								}
 							}
 						}

@@ -47,9 +47,9 @@ func TestTypedViewCache(t *testing.T) {
 		t.Helper()
 		// The elements read before the loop, which the loop needs
 		// (go run ./internal/cmd/hoistcheck).
-		els := views.elemsOf()
+		els := r.objElems(views)
 		for i := range els {
-			v := els[i].Object().dataOf().(*typedArrayData)
+			v := r.objData(els[i].Object()).(*typedArrayData)
 			if v.epoch == r.typedEpoch {
 				b := v.storage()
 				count := v.countIn(b)
@@ -109,7 +109,7 @@ func TestTypedViewCache(t *testing.T) {
 	check("SharedMemoryOf of a buffer below its maximum")
 	run("sab.grow(64)")
 	check("sab.grow")
-	if got := run("views.map(v => v.length).join()").String().Go(); got == "" {
+	if got := r.strGo(run("views.map(v => v.length).join()").String()); got == "" {
 		t.Fatal("no views")
 	}
 }

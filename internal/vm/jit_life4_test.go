@@ -78,7 +78,7 @@ func TestJITRegRecursiveRecompiled(t *testing.T) {
 		w, _ := r.GetProp(Obj(r.Global()), r.Intern("Walker"))
 		proto, _ := r.GetProp(w, r.Intern("prototype"))
 		walk, _ := r.GetProp(proto, r.Intern("walk"))
-		cl := walk.Object().fn().closure
+		cl := r.objFn(walk.Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.code == nil || e.life == nil {
 			t.Fatal("the walk has no register code")

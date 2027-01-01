@@ -1,3 +1,5 @@
+//go:build amd64
+
 #include "go_asm.h"
 #include "funcdata.h"
 #include "textflag.h"
@@ -33,17 +35,32 @@ at:
 	MOVQ nativeCtx_budget(DI), R11
 	JMP CX
 
+// nativeStoreRef stores the pointer in CX at the slot in AX, in Go's heap,
+// by nativeStoreRefGo, with Go's write barrier, and goes on at R11. It
+// keeps BX, DI, R12, R13 and R15, as nativeRememberObj does, and refreshes
+// R10.
 TEXT ·nativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
-	ADJSP $40
+	ADJSP $72
 	NO_LOCAL_POINTERS
 	MOVQ AX, 0(SP)
 	MOVQ CX, 8(SP)
 	MOVQ DI, 16(SP)
 	MOVQ R11, 24(SP)
+	MOVQ BX, 32(SP)
+	MOVQ R12, 40(SP)
+	MOVQ R13, 48(SP)
+	MOVQ R15, 56(SP)
+	MOVQ TLS, R14
+	MOVQ 0(R14)(TLS*1), R14
+	XORPS X15, X15
 	CALL ·nativeStoreRefGo(SB)
+	MOVQ 56(SP), R15
+	MOVQ 48(SP), R13
+	MOVQ 40(SP), R12
+	MOVQ 32(SP), BX
 	MOVQ 16(SP), DI
 	MOVQ 24(SP), AX
-	ADJSP $-40
+	ADJSP $-72
 	MOVQ nativeCtx_wb(DI), R10
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
@@ -56,32 +73,28 @@ TEXT ·nativeStoreRefAddr(SB), NOSPLIT, $0-8
 	RET
 
 // nativeStoreRefClobber is nativeStoreRef with junk first in every register
-// but its arguments' and the context's.
+// but its arguments' and those it keeps.
 TEXT ·nativeStoreRefClobber(SB), NOSPLIT|NOFRAME, $0-0
-	MOVQ $0x7ff5a5a5a5a5a5a5, BX
-	MOVQ BX, DX
-	MOVQ BX, SI
-	MOVQ BX, R8
-	MOVQ BX, R9
-	MOVQ BX, R10
-	MOVQ BX, R12
-	MOVQ BX, R13
-	MOVQ BX, R15
-	MOVQ BX, X0
-	MOVQ BX, X1
-	MOVQ BX, X2
-	MOVQ BX, X3
-	MOVQ BX, X4
-	MOVQ BX, X5
-	MOVQ BX, X6
-	MOVQ BX, X7
-	MOVQ BX, X8
-	MOVQ BX, X9
-	MOVQ BX, X10
-	MOVQ BX, X11
-	MOVQ BX, X12
-	MOVQ BX, X13
-	MOVQ BX, X14
+	MOVQ $0x7ff5a5a5a5a5a5a5, DX
+	MOVQ DX, SI
+	MOVQ DX, R8
+	MOVQ DX, R9
+	MOVQ DX, R10
+	MOVQ DX, X0
+	MOVQ DX, X1
+	MOVQ DX, X2
+	MOVQ DX, X3
+	MOVQ DX, X4
+	MOVQ DX, X5
+	MOVQ DX, X6
+	MOVQ DX, X7
+	MOVQ DX, X8
+	MOVQ DX, X9
+	MOVQ DX, X10
+	MOVQ DX, X11
+	MOVQ DX, X12
+	MOVQ DX, X13
+	MOVQ DX, X14
 	JMP ·nativeStoreRef(SB)
 
 TEXT ·nativeStoreRefClobberAddr(SB), NOSPLIT, $0-8
@@ -148,5 +161,79 @@ TEXT ·nativeBridgeNoCode(SB), NOSPLIT|NOFRAME, $0-0
 
 TEXT ·nativeBridgeNoAddr(SB), NOSPLIT, $0-8
 	LEAQ ·nativeBridgeNoCode(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+// nativeRememberObj calls nativeRememberObjGo(ctx, owner) for the StickyImmix
+// object barrier when FlagLogged is 0. owner Ref is in CX, return address in
+// R11, context in DI. Preserves BX, DI, R12, R13, R15 and refreshes R10.
+TEXT ·nativeRememberObj(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $72
+	NO_LOCAL_POINTERS
+	MOVQ DI, 0(SP)
+	MOVQ CX, 8(SP)
+	MOVQ DI, 16(SP)
+	MOVQ R11, 24(SP)
+	MOVQ BX, 32(SP)
+	MOVQ R12, 40(SP)
+	MOVQ R13, 48(SP)
+	MOVQ R15, 56(SP)
+	MOVQ TLS, R14
+	MOVQ 0(R14)(TLS*1), R14
+	XORPS X15, X15
+	CALL ·nativeRememberObjGo(SB)
+	MOVQ 56(SP), R15
+	MOVQ 48(SP), R13
+	MOVQ 40(SP), R12
+	MOVQ 32(SP), BX
+	MOVQ 16(SP), DI
+	MOVQ 24(SP), AX
+	ADJSP $-72
+	MOVQ nativeCtx_wb(DI), R10
+	MOVBLZX (R10), R10
+	ORQ nativeCtx_tagHi(DI), R10
+	MOVQ R10, nativeCtx_tagBase(DI)
+	JMP AX
+
+TEXT ·nativeRememberObjAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeRememberObj(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+// nativeElemBarrier calls nativeElemBarrierGo(ctx, store, idx) for the
+// StickyImmix element barrier on ValueArray / PropStore. store Ref is in AX,
+// idx in CX, return address in R11, context in DI. Preserves BX, DI, R12,
+// R13, R15 and refreshes R10.
+TEXT ·nativeElemBarrier(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $80
+	NO_LOCAL_POINTERS
+	MOVQ DI, 0(SP)
+	MOVQ AX, 8(SP)
+	MOVQ CX, 16(SP)
+	MOVQ DI, 24(SP)
+	MOVQ R11, 32(SP)
+	MOVQ BX, 40(SP)
+	MOVQ R12, 48(SP)
+	MOVQ R13, 56(SP)
+	MOVQ R15, 64(SP)
+	MOVQ TLS, R14
+	MOVQ 0(R14)(TLS*1), R14
+	XORPS X15, X15
+	CALL ·nativeElemBarrierGo(SB)
+	MOVQ 64(SP), R15
+	MOVQ 56(SP), R13
+	MOVQ 48(SP), R12
+	MOVQ 40(SP), BX
+	MOVQ 24(SP), DI
+	MOVQ 32(SP), AX
+	ADJSP $-80
+	MOVQ nativeCtx_wb(DI), R10
+	MOVBLZX (R10), R10
+	ORQ nativeCtx_tagHi(DI), R10
+	MOVQ R10, nativeCtx_tagBase(DI)
+	JMP AX
+
+TEXT ·nativeElemBarrierAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeElemBarrier(SB), AX
 	MOVQ AX, ret+0(FP)
 	RET

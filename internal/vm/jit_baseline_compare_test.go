@@ -136,9 +136,8 @@ func TestBaselineCompareUpvalBigInts(t *testing.T) {
 
 // TestBaselineCompareUpvalWritesBack compares numbers with an upvalue where
 // the block holds numbers just made in registers whose frame slots held
-// objects: the write-back before the branch clears their pointer words, by
-// the collector's barrier while it marks, which loses every register but
-// the block's own (nativeMarking's stores fill them with junk). The number
+// objects: the write-back before the branch writes the numbers over them,
+// Go's collector marking or not (nativeMarking). The number
 // compared, another number of the block, and both, by every relational
 // operator, in a branch and as a loop's condition: the interpreter's
 // answers, idle and marking.

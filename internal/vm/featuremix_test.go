@@ -89,7 +89,7 @@ func TestFeatureMix(t *testing.T) {
 					t.Fatal(err)
 				}
 				s, err := r.ToString(v)
-				if w := strings.TrimSuffix(strings.Repeat(strconv.Itoa(want)+",", 6), ","); err != nil || s.Go() != w {
+				if w := strings.TrimSuffix(strings.Repeat(strconv.Itoa(want)+",", 6), ","); err != nil || r.strGo(s) != w {
 					t.Errorf("%v, %v, want %s", s, err, w)
 				}
 			})

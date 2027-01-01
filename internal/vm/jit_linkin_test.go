@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // jitHandlerCallsForTest is how many calls of callees with no optimized
@@ -62,7 +64,8 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 			if e == nil {
 				// The precondition of the runs after: each callee let go of
 				// had code of its own to let go of.
-				t.Fatalf("%s has no code to let go of: the setup did not compile it on its own", name)
+				countFatalf(t, "%s has no code to let go of: the setup did not compile it on its own", name)
+				continue
 			}
 			r.jit.regLetGo(r.jitRegKeyOf(jitGlobalClosureForTest(r, name)), e)
 		}
@@ -74,7 +77,7 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 		if err != nil {
 			got = "throws " + err.Error()
 		} else {
-			got = v.String().Go()
+			got = r.strGo(v.String())
 		}
 	}
 	ins, tails, ends = r.JITLinkCounts()
@@ -145,7 +148,7 @@ func TestJITLinkInCalls(t *testing.T) {
 					t.Errorf("got %s, want %s", got, want)
 				}
 				if ins == 0 || ends == 0 {
-					t.Errorf("%d calls made by linkIn, %d of the callees' frames ended by Go; want some of each", ins, ends)
+					countErrorf(t, "%d calls made by linkIn, %d of the callees' frames ended by Go; want some of each", ins, ends)
 				}
 				t.Logf("linkIn calls %d, frames Go ended %d", ins, ends)
 			})
@@ -181,7 +184,7 @@ func TestJITLinkInNested(t *testing.T) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			if ins == 0 || ends == 0 {
-				t.Errorf("%d calls made by linkIn, %d of the callees' frames ended by Go; want some of each", ins, ends)
+				countErrorf(t, "%d calls made by linkIn, %d of the callees' frames ended by Go; want some of each", ins, ends)
 			}
 			t.Logf("linkIn calls %d, frames Go ended %d", ins, ends)
 		})
@@ -220,7 +223,7 @@ func TestJITLinkInHalted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := wv.String().Go()
+	want := wr.strGo(wv.String())
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
 			t.Parallel()
@@ -262,7 +265,7 @@ func TestJITLinkInHalted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("run %d after the stop: %v", k, err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("run %d after the stop: got %s, want %s", k, got, want)
 				}
 			}
@@ -388,5 +391,76 @@ func TestJITLinkTailRefusedFloats(t *testing.T) {
 			}
 			t.Logf("linkTail calls %d", tails)
 		})
+	}
+}
+
+// TestJITLinkInOperandsNotContexts collects in a callee linkIn runs, with a
+// word in the operands of its caller's context that is no value: where a
+// string's routine, whose scratch they are, leaves one before the call. The
+// call has its operands in the callee's window, and the collection reads
+// none of the context's, though the call's description counts some.
+func TestJITLinkInOperandsNotContexts(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// More callees than a call learns, each of which collects.
+	const setup = `
+	function g0(x) { probe(); return x }
+	function g1(x) { probe(); return x + 1 }
+	function g2(x) { probe(); return x + 2 }
+	function g3(x) { probe(); return x + 3 }
+	function g4(x) { probe(); return x + 4 }
+	function g5(x) { probe(); return x + 5 }
+	function g6(x) { probe(); return x + 6 }
+	var gs = [g0, g1, g2, g3, g4, g5, g6];
+	function probes(n) { var s = 0; for (var i = 0; i < n; i++) s += gs[i % 7](i); return "" + s }
+	for (const g of gs) { g(1); g(1) }`
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	r.jitStress = jitStressConfig{} // the callees stay without code (linkInRunForTest)
+	r.SetJITWarmUp(1, 1)
+	put, linked := false, 0
+	r.objSetOwnRaw(r.global, r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		for _, c := range rt.jit.ssaCtxs {
+			if !put || c.In == 0 || c.Ins().InLinkRet == 0 {
+				continue
+			}
+			linked++
+			// Inside an object: no object begins there.
+			for i := range c.GoArgs {
+				c.GoArgs[i].Num = uint64(heap.TagObject) | uint64(rt.global) + 1
+			}
+		}
+		if put {
+			collectApart(rt)
+		}
+		return Undefined, nil
+	})), propDefault)
+	run := func(src string) string {
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.strGo(v.String())
+	}
+	run(setup)
+	for range 2 {
+		run("probes(400)")
+		run("probes(400)")
+		for _, name := range []string{"g0", "g1", "g2", "g3", "g4", "g5", "g6"} {
+			if e := regEntryNamedForTest(r, name); e != nil {
+				r.jit.regLetGo(r.jitRegKeyOf(jitGlobalClosureForTest(r, name)), e)
+			}
+		}
+	}
+	r.SetJITWarmUp(0xffff, 0xffff)
+	want := jitInWantForTest(t, "function probe() {}"+setup, "probes(400)")
+	put = true
+	if got := run("probes(400)"); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	if linked == 0 {
+		countErrorf(t, "no collection came in a call linkIn made")
 	}
 }

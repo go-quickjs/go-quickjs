@@ -48,7 +48,7 @@ func TestRegCompiledLazily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "174,6,829"; got != want {
+	if got, want := r.strGo(v.String()), "174,6,829"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	for _, name := range []string{"never", "made"} {
@@ -85,7 +85,7 @@ func TestRegCompiledLazilyConcurrently(t *testing.T) {
 			v, err := r.Run(fn)
 			if err != nil {
 				errs[i] = err.Error()
-			} else if got := v.String().Go(); got != "174,6,829" {
+			} else if got := r.strGo(v.String()); got != "174,6,829" {
 				errs[i] = got
 			}
 		}()

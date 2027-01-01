@@ -8,7 +8,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-	"weak"
 )
 
 // jitFlushForTest has the cache's clocks (jitEpochNow, jitFlushNow) stand
@@ -31,7 +30,7 @@ func jitNoFlushForTest(t *testing.T) {
 
 // jitGlobalClosure is the closure the global name holds.
 func jitGlobalClosure(r *Runtime, name string) *closure {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 }
 
 // Code that has gone unused is flushed, whatever room the budget has, and
@@ -73,7 +72,7 @@ func TestJITFlushesUnusedCode(t *testing.T) {
 	if e := s.regCache[r.jitRegKeyOf(fl)]; e == nil || e.code == nil || len(e.life.nativeCalls) == 0 {
 		t.Fatalf("f's code does not call g natively: %+v", e)
 	}
-	probe := weak.Make(r.global.getOwn(r.atoms.intern("probe")).value().Object())
+	probe := watchObject(r, r.objGetOwn(r.global, r.atoms.intern("probe")).value().Object())
 	if _, err := r.Run(compileForTest(t, `probe = null; g = null;`)); err != nil {
 		t.Fatal(err)
 	}
@@ -93,9 +92,9 @@ func TestJITFlushesUnusedCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		runtime.GC()
+		r.heap.CollectMajor()
 	}
-	if probe.Value() != nil {
+	if probe.alive() {
 		t.Fatal("the array g read is alive, kept by f's flushed code")
 	}
 	for i := 0; i < 300; i++ {
@@ -112,6 +111,55 @@ func TestJITFlushesUnusedCode(t *testing.T) {
 	if flushed := r.JITCacheCounts(); flushed-flushed0 != 3 {
 		t.Fatalf("%d flushed", flushed-flushed0)
 	}
+}
+
+// What code names of the classes its functions met, the classes' prototypes
+// and so what their methods captured, is alive as long as the code is, and
+// goes with it (TestMemoryLimitRequestsLetGo): wherever a collection comes
+// between the turns, code keeps no more than a class for each of the
+// functions' two reads, and once flushed none.
+func TestJITCodeLetsClassesGo(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	most := 0
+	for collect := 2; collect < 60; collect += 3 {
+		setEpoch := jitFlushForTest(t)
+		r := newTestRuntime(t, Config{MemoryLimit: 32 << 20, JIT: true})
+		jitDefaultsForTest(r)
+		stressRun(t, r, requestsSource)
+		for i := range 100 {
+			stressRun(t, r, `turn(true), ""`)
+			r.endTurn()
+			if i == collect {
+				r.heap.CollectMajor()
+			}
+		}
+		stressRun(t, r, `for (let i = 0; i < 100; i++) turn(false); ""`)
+		r.heap.CollectMajor()
+		held := requestsLive(t, r)
+		most = max(most, held)
+		if held > 8 {
+			countErrorf(t, "a collection after turn %d: %d of 400 buffers live, want at most 8", collect, held)
+		}
+		r.endTurn()
+		setEpoch(1000 + jitFlushAge)
+		r.jit.flush()
+		setEpoch(1000 + 2*jitFlushAge)
+		r.jit.flush()
+		if e, _ := jitCachedForTest(r, "f0"); e != nil {
+			t.Fatalf("f0's unused code was not flushed: %+v", e)
+		}
+		for range 3 {
+			r.heap.CollectMajor()
+		}
+		if n := requestsLive(t, r); n != 0 {
+			t.Errorf("a collection after turn %d: %d of 400 buffers live once the code is flushed", collect, n)
+		}
+		r.Close()
+	}
+	t.Logf("at most %d of 400 buffers live with the code", most)
 }
 
 // Code in use is never flushed: a function that ran between the cache's
@@ -451,6 +499,9 @@ func TestJITCollectedFunctionsLetGo(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		if code, _, _ := gone(); code >= 40 {
 			break
+		}
+		if r.heap != nil {
+			r.heap.CollectMajor()
 		}
 		runtime.GC()
 		time.Sleep(time.Millisecond)

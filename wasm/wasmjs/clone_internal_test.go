@@ -39,17 +39,17 @@ func TestCloneSharesCompiledModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := func(arr quickjs.Value, i int) any {
+	data := func(rt *quickjs.Runtime, arr quickjs.Value, i int) any {
 		e, err := arr.Index(i)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return vm.HostData(hostaccess.Unwrap(e))
+		return vm.HostData(hostaccess.VM(rt), hostaccess.Unwrap(e))
 	}
-	if a, b := data(v, 0).(*moduleData), data(got, 0).(*moduleData); a == nil || a != b || a.code != b.code {
+	if a, b := data(from, v, 0).(*moduleData), data(to, got, 0).(*moduleData); a == nil || a != b || a.code != b.code {
 		t.Errorf("the clone's module is %p, the original's %p", b, a)
 	}
-	if a, b := data(v, 1).(*memoryData), data(got, 1).(*memoryData); a == nil || b == nil || a == b || a.mem != b.mem {
+	if a, b := data(from, v, 1).(*memoryData), data(to, got, 1).(*memoryData); a == nil || b == nil || a == b || a.mem != b.mem {
 		t.Errorf("the clone's memory is %+v, the original's %+v", b, a)
 	}
 	_, err = bare.Deserialize(again, nil)

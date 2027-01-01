@@ -20,7 +20,7 @@ func TestBaselineOnStackKept(t *testing.T) {
 	_, r := baselineRunSrc(t, src)
 	defer r.Close()
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	cc := fn.Object().fn().closure.closureCode
+	cc := r.objFn(fn.Object()).closure.closureCode
 	b := cc.jitBL
 	if b == nil {
 		t.Fatal("f has no baseline code")
@@ -29,8 +29,8 @@ func TestBaselineOnStackKept(t *testing.T) {
 	// A record's return address, two registers below a window at the
 	// stack's top.
 	slot := r.stackTop + 1
-	r.stack[slot].num = math.Float64frombits(uint64(b.code.Base()) + 16)
-	defer func() { r.stack[slot].num = 0 }()
+	r.stack[slot] = Value(uint64(b.code.Base()) + 16)
+	defer func() { r.stack[slot] = 0 }()
 	blClearUsed(s)
 	s.blFlush(math.MaxUint64 / 2)
 	if cc.jitBL != b {
@@ -45,7 +45,7 @@ func TestBaselineOnStackKept(t *testing.T) {
 	if cc.jitBL != b {
 		t.Fatal("makeRoom's victim dropped code a record returns into")
 	}
-	r.stack[slot].num = 0
+	r.stack[slot] = 0
 	blClearUsed(s)
 	s.blFlush(math.MaxUint64 / 2)
 	if cc.jitBL != nil {

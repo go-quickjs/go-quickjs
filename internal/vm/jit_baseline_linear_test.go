@@ -50,7 +50,7 @@ func blLinearCompile(t *testing.T, src, name string) (blBuilt, int, time.Duratio
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 	r.RegNativeCall(fn, []Value{Int32(3), Int32(2)}, false)
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	in, ok := r.jitBLInput(cl.closureCode, cl.reg)
 	if !ok {
 		t.Fatalf("%s: no input", name)

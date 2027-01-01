@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -18,7 +21,7 @@ import (
 type bytecodeFunc = bytecode.Function
 
 // vmObj is a small helper so this file does not repeat the conversion.
-func vmObj(o *vm.Object) vm.Value { return vm.Obj(o) }
+func vmObj(o vm.Object) vm.Value { return vm.Obj(o) }
 
 // Kind classifies a Value.
 type Kind uint8
@@ -72,27 +75,86 @@ func (k Kind) String() string {
 // are compared with Equal and StrictEqual rather than ==, because JavaScript
 // equality is not Go equality.
 //
+// A Value keeps what it names alive -- an object, and all that it reaches --
+// until Go's collector has found that the host dropped it, or Release is
+// called. One that a Go function given to the script captured is kept for as
+// long as the script has the function: a function that captured its own object
+// keeps it until the Runtime is closed.
+//
 // The zero Value is the number zero, wherever it goes: handed to the engine --
 // Set, a call's arguments, a Go function's result, a struct's field -- it is 0,
 // and Kind, String, Float, Decode and the comparisons say so. It belongs to no
 // runtime, so what needs one -- Get, Set, Call, New -- returns ErrClosed.
 type Value struct {
-	v  vm.Value
-	rt *vm.Runtime
+	v    vm.Value
+	root *heap.RootCell
+	rt   *vm.Runtime
+}
+
+// wrapValue wraps a vm.Value for return to the Go host, allocating a host-root
+// cell for engine-heap values so the collector traces them and Close() can
+// snapshot them before unmapping the cage.
+func wrapValue(rt *vm.Runtime, v vm.Value) Value {
+	var root *heap.RootCell
+	if rt != nil && v.NeedsHostRoot() {
+		root = rt.NewHostRoot(v)
+	}
+	return Value{v: v, root: root, rt: rt}
 }
 
 // foreign reports whether v belongs to a runtime other than rt, which must
 // not take it (ErrForeignValue).
 func (v Value) foreign(rt *vm.Runtime) bool { return v.rt != nil && v.rt != rt }
 
+// checkIncoming validates a Value passed from the host into rt, rejecting
+// foreign values with ErrForeignValue and released or closed values with
+// ErrClosed.
+func (v Value) checkIncoming(rt *vm.Runtime) error {
+	if v.foreign(rt) {
+		return ErrForeignValue
+	}
+	if v.closed() {
+		return ErrClosed
+	}
+	return nil
+}
+
 // closed reports whether v belongs to a Runtime that has been closed, whose
-// heap a method of v must neither read nor write.
+// heap a method of v must neither read nor write, or was released, so that
+// what it names may be gone.
 func (v Value) closed() bool {
 	if v.rt == nil {
 		return false
 	}
+	if v.root != nil && v.root.Released() {
+		return true
+	}
 	host, _ := v.rt.Host.(*Runtime)
 	return host != nil && host.closed
+}
+
+// gone reports whether what v names is not to be read: v was released, or its
+// runtime's heap closed. That of a runtime closed from inside its script, or
+// broken by a panic, is there until the call that ran it has ended or the
+// host closes it.
+func (v Value) gone() bool { return v.released() || v.rt != nil && v.rt.HeapClosed() }
+
+// released reports whether v or a copy of it was released (Release).
+func (v Value) released() bool { return v.root != nil && v.root.Released() }
+
+// Release releases the host root held for v so the runtime's collector can
+// reclaim the underlying JavaScript value without waiting for Go's garbage
+// collector. It is safe and idempotent to call on primitives, the zero Value,
+// a closed runtime's value, or copies of the same Value.
+//
+// A released value and its copies name nothing any more. Their methods answer
+// as those of a closed runtime's values do -- with ErrClosed, or with what a
+// Value knows without its runtime, which of a string or a BigInt is nothing --
+// and passing one to the runtime is ErrClosed.
+func (v Value) Release() {
+	if v.root != nil && v.rt != nil {
+		v.rt.ReleaseHostValue(v.root, v.v)
+	}
 }
 
 // Kind returns the value's type, distinguishing arrays and functions from plain
@@ -114,10 +176,21 @@ func (v Value) Kind() Kind {
 	case vm.KindBigInt:
 		return KindBigInt
 	}
+	if v.rt == nil || v.gone() {
+		if v.root != nil {
+			switch v.root.ClosedKind() {
+			case heap.ClosedKindFunction:
+				return KindFunction
+			case heap.ClosedKindArray:
+				return KindArray
+			}
+		}
+		return KindObject
+	}
 	switch {
-	case vm.IsCallable(v.v):
+	case v.rt.IsCallable(v.v):
 		return KindFunction
-	case vm.IsArray(v.v):
+	case v.rt.IsArray(v.v):
 		return KindArray
 	}
 	return KindObject
@@ -140,10 +213,20 @@ func (v Value) IsString() bool { return v.v.Kind() == vm.KindString }
 func (v Value) IsObject() bool { return v.v.IsObject() }
 
 // IsFunction reports whether the value can be called.
-func (v Value) IsFunction() bool { return vm.IsCallable(v.v) }
+func (v Value) IsFunction() bool {
+	if v.rt == nil || v.gone() {
+		return v.root != nil && v.root.ClosedKind() == heap.ClosedKindFunction
+	}
+	return v.rt.IsCallable(v.v)
+}
 
 // IsArray reports whether the value is an array.
-func (v Value) IsArray() bool { return vm.IsArray(v.v) }
+func (v Value) IsArray() bool {
+	if v.rt == nil || v.gone() {
+		return v.root != nil && v.root.ClosedKind() == heap.ClosedKindArray
+	}
+	return v.rt.IsArray(v.v)
+}
 
 // String returns the value's string form, as String(v) would in script.
 //
@@ -155,17 +238,71 @@ func (v Value) String() string {
 		return "0" // the zero Value
 	}
 	if v.v.IsString() {
-		return v.v.String().Go()
+		text, _ := v.stringText()
+		return text
 	}
-	s, err := v.rt.ToString(v.v)
-	if err != nil {
-		return "<" + v.Kind().String() + ">"
+	if g, _, ok := v.enterHost(false); ok {
+		defer g.Exit()
+		s, err := v.rt.ToString(v.v)
+		g.Complete()
+		if err != nil {
+			return "<" + v.Kind().String() + ">"
+		}
+		return v.rt.StrCopyGo(s)
 	}
-	return s.Go()
+	switch v.v.Kind() {
+	case vm.KindUndefined:
+		return "undefined"
+	case vm.KindNull:
+		return "null"
+	case vm.KindBool:
+		return strconv.FormatBool(v.v.BoolValue())
+	case vm.KindNumber:
+		return jsnum.FormatFloat(v.v.Number())
+	case vm.KindBigInt:
+		if !v.v.IsHeapBigInt() {
+			return v.rt.ValueBigIntText(v.v)
+		}
+		if neg, words, ok := v.bigIntParts(); ok {
+			return vm.FormatBigIntParts(neg, words)
+		}
+		return ""
+	}
+	return "<" + v.Kind().String() + ">"
 }
 
 // Bool returns the value's truthiness, as a condition would treat it.
-func (v Value) Bool() bool { return v.v.Truthy() }
+func (v Value) Bool() bool {
+	if v.gone() {
+		if c := v.root.Closed(); c != nil {
+			switch c.Kind {
+			case heap.ClosedKindString:
+				return c.Text != ""
+			case heap.ClosedKindBigInt:
+				return len(c.Words) > 0
+			}
+			return true
+		}
+		switch v.v.Kind() {
+		case vm.KindUndefined, vm.KindNull:
+			return false
+		case vm.KindBool:
+			return v.v.BoolValue()
+		case vm.KindNumber:
+			n := v.v.Number()
+			return n != 0 && !math.IsNaN(n)
+		case vm.KindBigInt:
+			return v.v.IsHeapBigInt() || v.v.HeapValue().ShortBigInt() != 0
+		default:
+			return true
+		}
+	}
+	if v.rt == nil {
+		n := v.v.Number()
+		return n != 0 && !math.IsNaN(n)
+	}
+	return v.rt.Truthy(v.v)
+}
 
 // Float returns the value as a float64, converting if necessary. A value that
 // cannot be converted yields NaN.
@@ -176,11 +313,29 @@ func (v Value) Float() float64 {
 	if v.v.IsNumber() {
 		return v.v.Number()
 	}
-	n, err := v.rt.ToNumber(v.v)
-	if err != nil {
-		return math.NaN()
+	if g, _, ok := v.enterHost(false); ok {
+		defer g.Exit()
+		n, err := v.rt.ToNumber(v.v)
+		g.Complete()
+		if err != nil {
+			return math.NaN()
+		}
+		return n
 	}
-	return n
+	switch v.v.Kind() {
+	case vm.KindString:
+		if text, ok := v.stringText(); ok {
+			return jsnum.ToNumber(text)
+		}
+	case vm.KindNull:
+		return 0
+	case vm.KindBool:
+		if v.v.BoolValue() {
+			return 1
+		}
+		return 0
+	}
+	return math.NaN()
 }
 
 // Int returns the value as an int, truncating toward zero.
@@ -192,12 +347,75 @@ func (v Value) Int() int {
 	return int(f)
 }
 
-// StrictEqual reports whether two values are === to each other.
-func (v Value) StrictEqual(other Value) bool { return v.v.StrictEquals(other.v) }
+func (v Value) stringText() (string, bool) {
+	if !v.v.IsString() {
+		return "", false
+	}
+	if c := v.root.Closed(); c != nil {
+		return c.Text, c.Kind == heap.ClosedKindString
+	}
+	if v.rt != nil && !v.gone() {
+		return v.rt.StrCopyGo(v.v.String()), true
+	}
+	return "", false
+}
+
+func (v Value) bigIntParts() (neg bool, words []uint64, ok bool) {
+	if !v.v.IsHeapBigInt() {
+		return false, nil, false
+	}
+	if c := v.root.Closed(); c != nil {
+		return c.Neg, c.Words, c.Kind == heap.ClosedKindBigInt
+	}
+	if v.rt != nil && !v.gone() {
+		return v.rt.HeapBigIntParts(v.v)
+	}
+	return false, nil, false
+}
+
+// StrictEqual reports whether two values are === to each other. Objects and
+// symbols of two runtimes never are.
+func (v Value) StrictEqual(other Value) bool {
+	if v.v.Kind() != other.v.Kind() {
+		return false
+	}
+	if v.v.IsString() && other.v.IsString() {
+		if v.rt == other.rt && v.rt != nil && !v.gone() && !other.gone() {
+			return v.rt.StrictEquals(v.v, other.v)
+		}
+		a, okA := v.stringText()
+		b, okB := other.stringText()
+		if !okA || !okB {
+			return v.root != nil && v.root == other.root
+		}
+		return a == b
+	}
+	if v.v.IsHeapBigInt() && other.v.IsHeapBigInt() {
+		if v.rt == other.rt && v.rt != nil && !v.gone() && !other.gone() {
+			return v.rt.StrictEquals(v.v, other.v)
+		}
+		negA, wordsA, okA := v.bigIntParts()
+		negB, wordsB, okB := other.bigIntParts()
+		if !okA || !okB {
+			return v.root != nil && v.root == other.root
+		}
+		return vm.EqualBigIntParts(negA, wordsA, negB, wordsB)
+	}
+	if v.v.NeedsHostRoot() && other.v.NeedsHostRoot() && v.root != other.root && (v.rt != other.rt || v.released() || other.released()) {
+		// An object or a symbol is named by its place in its runtime's heap:
+		// that of another runtime may have the same, and so may what was made
+		// there since one was released.
+		return false
+	}
+	if v.rt != nil {
+		return v.rt.StrictEquals(v.v, other.v)
+	}
+	return other.rt.StrictEquals(v.v, other.v)
+}
 
 // Equal reports whether two values are == to each other, applying the coercion
 // rules that the loose equality operator uses.
-func (v Value) Equal(other Value) (bool, error) {
+func (v Value) Equal(other Value) (_ bool, err error) {
 	if v.closed() || other.closed() {
 		return false, ErrClosed
 	}
@@ -217,12 +435,32 @@ func (v Value) Equal(other Value) (bool, error) {
 		return res.Truthy(), wrapThrown(rt, err)
 	}
 	// Loose equality can call user code through valueOf, so it can fail.
+	host, _ := rt.Host.(*Runtime)
+	var onAbn func()
+	if host != nil {
+		onAbn = host.closeBroken
+	}
+	g := rt.EnterEntry(false, onAbn)
+	defer g.ExitTo(&err)
+	if v.v.IsObject() == other.v.IsObject() {
+		// Nothing is converted, or no object is: no script runs.
+		res, err := rt.LooseEquals(v.v, other.v)
+		g.Complete()
+		return rt.Truthy(res), wrapThrown(rt, err)
+	}
 	res, err := rt.Call(rt.NewFunction("", 2, looseEqualsNative), vm.Undefined,
 		[]vm.Value{v.v, other.v})
+	if host != nil && host.closed {
+		rt.ReleaseClosed()
+		g.Complete()
+		return false, ErrClosed
+	}
 	if err != nil {
+		g.Complete()
 		return false, wrapThrown(rt, err)
 	}
-	return res.Truthy(), nil
+	g.Complete()
+	return rt.Truthy(res), nil
 }
 
 // looseEqualsNative exposes the interpreter's == so that Equal can reuse it
@@ -232,51 +470,92 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 }
 
 // Get reads a property.
-func (v Value) Get(name string) (Value, error) {
-	if v.rt == nil || v.closed() {
+func (v Value) Get(name string) (_ Value, err error) {
+	g, host, ok := v.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
+	defer g.ExitTo(&err)
 	res, err := v.rt.GetProp(v.v, v.rt.Intern(name))
+	if host != nil && host.closed {
+		v.rt.ReleaseClosed()
+		g.Complete()
+		return Value{}, ErrClosed
+	}
 	if err != nil {
+		g.Complete()
 		return Value{}, wrapThrown(v.rt, err)
 	}
-	return Value{v: res, rt: v.rt}, nil
+	g.Complete()
+	return wrapValue(v.rt, res), nil
 }
 
 // Set writes a property, converting the Go value with Encode's rules.
-func (v Value) Set(name string, val any) error {
-	if v.rt == nil || v.closed() {
+func (v Value) Set(name string, val any) (err error) {
+	g, host, ok := v.enterHost(false)
+	if !ok {
 		return ErrClosed
 	}
+	defer g.ExitTo(&err)
 	encoded, err := encodeValue(v.rt, val)
 	if err != nil {
+		g.Complete()
 		return err
 	}
-	return wrapThrown(v.rt, v.rt.SetProp(v.v, v.rt.Intern(name), encoded))
+	sc := v.rt.Heap().OpenHandleScope()
+	v.rt.Heap().PinValue(v.v.HeapValue())
+	v.rt.Heap().PinValue(encoded.HeapValue())
+	err = v.rt.SetProp(v.v, v.rt.Intern(name), encoded)
+	if (host == nil || !host.closed) && !v.rt.HeapClosed() {
+		v.rt.Heap().CloseHandleScope(sc)
+	}
+	if host != nil && host.closed {
+		v.rt.ReleaseClosed()
+		g.Complete()
+		return ErrClosed
+	}
+	g.Complete()
+	return wrapThrown(v.rt, err)
 }
 
 // Index reads an array element.
-func (v Value) Index(i int) (Value, error) {
-	if v.rt == nil || v.closed() {
+func (v Value) Index(i int) (_ Value, err error) {
+	g, host, ok := v.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
+	defer g.ExitTo(&err)
 	res, err := v.rt.GetProp(v.v, v.rt.Intern(fmt.Sprint(i)))
+	if host != nil && host.closed {
+		v.rt.ReleaseClosed()
+		g.Complete()
+		return Value{}, ErrClosed
+	}
 	if err != nil {
+		g.Complete()
 		return Value{}, wrapThrown(v.rt, err)
 	}
-	return Value{v: res, rt: v.rt}, nil
+	g.Complete()
+	return wrapValue(v.rt, res), nil
 }
 
 // Len returns an array's length, or 0 for a value that is not array-like.
 func (v Value) Len() int {
-	if v.rt == nil || !v.v.IsObject() || v.closed() {
+	if !v.v.IsObject() {
 		return 0
 	}
+	g, _, ok := v.enterHost(false)
+	if !ok {
+		return 0
+	}
+	defer g.Exit()
 	n, err := v.rt.GetProp(v.v, v.rt.Intern("length"))
 	if err != nil {
+		g.Complete()
 		return 0
 	}
 	f, err := toNumber(v.rt, n)
+	g.Complete()
 	if err != nil || math.IsNaN(f) {
 		return 0
 	}
@@ -285,14 +564,20 @@ func (v Value) Len() int {
 
 // Keys returns an object's own enumerable string keys, in specification order.
 func (v Value) Keys() []string {
-	if v.rt == nil || !v.v.IsObject() || v.closed() {
+	if !v.v.IsObject() {
 		return nil
 	}
+	g, _, ok := v.enterHost(false)
+	if !ok {
+		return nil
+	}
+	defer g.Exit()
 	atoms := v.rt.OwnKeys(v.v.Object())
 	out := make([]string, len(atoms))
 	for i, a := range atoms {
 		out[i] = v.rt.AtomName(a)
 	}
+	g.Complete()
 	return out
 }
 
@@ -305,26 +590,36 @@ func (v Value) Call(args ...any) (Value, error) {
 }
 
 // CallWithThis invokes the value as a function with an explicit receiver.
-func (v Value) CallWithThis(this Value, args ...any) (Value, error) {
-	if v.rt == nil {
+func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
+	g, host, ok := v.enterHost(true)
+	if !ok {
 		return Value{}, ErrClosed
 	}
-	host, _ := v.rt.Host.(*Runtime)
-	if host != nil && host.closed {
-		return Value{}, ErrClosed
-	}
-	if !vm.IsCallable(v.v) {
+	defer g.ExitTo(&err)
+	if !v.rt.IsCallable(v.v) {
+		g.Complete()
 		return Value{}, fmt.Errorf("quickjs: %s is not a function", v.Kind())
 	}
 	if this.foreign(v.rt) {
+		g.Complete()
 		return Value{}, ErrForeignValue
 	}
+	if this.closed() {
+		g.Complete()
+		return Value{}, ErrClosed
+	}
+	sc := v.rt.Heap().OpenHandleScope()
+	v.rt.Heap().PinValue(v.v.HeapValue())
+	v.rt.Heap().PinValue(this.v.HeapValue())
 	vals := make([]vm.Value, len(args))
 	for i, a := range args {
 		enc, err := encodeValue(v.rt, a)
 		if err != nil {
+			v.rt.Heap().CloseHandleScope(sc)
+			g.Complete()
 			return Value{}, err
 		}
+		v.rt.Heap().PinValue(enc.HeapValue())
 		vals[i] = enc
 	}
 	v.rt.ClearStop()
@@ -332,12 +627,22 @@ func (v Value) CallWithThis(this Value, args ...any) (Value, error) {
 	if host != nil && host.closed {
 		// The function closed its Runtime, which stopped it.
 		v.rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		if !v.rt.HeapClosed() {
+			v.rt.Heap().CloseHandleScope(sc)
+		}
+		g.Complete()
 		return Value{}, wrapThrown(v.rt, err)
 	}
-	return Value{v: res, rt: v.rt}, nil
+	out := wrapValue(v.rt, res)
+	if !v.rt.HeapClosed() {
+		v.rt.Heap().CloseHandleScope(sc)
+	}
+	g.Complete()
+	return out, nil
 }
 
 // CallContext is Call with cancellation, as EvalContext is Eval with it: the
@@ -360,8 +665,8 @@ func (v Value) CallWithThisContext(ctx context.Context, this Value, args ...any)
 		return Value{}, ErrClosed
 	}
 	outer := v.rt.Context()
-	nested, leave := r.enter(ctx)
-	defer leave()
+	nested, ctxL := r.enter(ctx)
+	defer ctxL.leave()
 	res, err := v.CallWithThis(this, args...)
 	var jsErr *Error
 	if err != nil && !errors.As(err, &jsErr) &&
@@ -373,20 +678,23 @@ func (v Value) CallWithThisContext(ctx context.Context, this Value, args ...any)
 }
 
 // New invokes the value as a constructor.
-func (v Value) New(args ...any) (Value, error) {
-	if v.rt == nil {
+func (v Value) New(args ...any) (_ Value, err error) {
+	g, host, ok := v.enterHost(true)
+	if !ok {
 		return Value{}, ErrClosed
 	}
-	host, _ := v.rt.Host.(*Runtime)
-	if host != nil && host.closed {
-		return Value{}, ErrClosed
-	}
+	defer g.ExitTo(&err)
+	sc := v.rt.Heap().OpenHandleScope()
+	v.rt.Heap().PinValue(v.v.HeapValue())
 	vals := make([]vm.Value, len(args))
 	for i, a := range args {
 		enc, err := encodeValue(v.rt, a)
 		if err != nil {
+			v.rt.Heap().CloseHandleScope(sc)
+			g.Complete()
 			return Value{}, err
 		}
+		v.rt.Heap().PinValue(enc.HeapValue())
 		vals[i] = enc
 	}
 	v.rt.ClearStop()
@@ -394,12 +702,22 @@ func (v Value) New(args ...any) (Value, error) {
 	if host != nil && host.closed {
 		// The constructor closed its Runtime, which stopped it.
 		v.rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		if !v.rt.HeapClosed() {
+			v.rt.Heap().CloseHandleScope(sc)
+		}
+		g.Complete()
 		return Value{}, wrapThrown(v.rt, err)
 	}
-	return Value{v: res, rt: v.rt}, nil
+	out := wrapValue(v.rt, res)
+	if !v.rt.HeapClosed() {
+		v.rt.Heap().CloseHandleScope(sc)
+	}
+	g.Complete()
+	return out, nil
 }
 
 // Error is a JavaScript exception that reached Go.
@@ -415,11 +733,12 @@ type Error struct {
 }
 
 // wrapThrown is an error from the engine as the API reports it: an exception
-// is an *Error.
+// is an *Error, whose thrown value it holds for the host (wrapValue). It runs
+// none of the script's code.
 func wrapThrown(rt *vm.Runtime, err error) error {
 	var thrown *vm.Thrown
 	if errors.As(err, &thrown) {
-		return &Error{value: Value{v: thrown.Value, rt: rt}, stack: thrown.Stack(), thrown: thrown}
+		return &Error{value: wrapValue(rt, thrown.Value), stack: thrown.Stack(), thrown: thrown}
 	}
 	return err
 }
@@ -430,7 +749,10 @@ func wrapThrown(rt *vm.Runtime, err error) error {
 // they are data properties: a Go function may panic with the *Error of a
 // call it made, and a host report it.
 func (e *Error) Error() string {
-	if rt := e.value.rt; rt != nil {
+	if c := e.value.root.Closed(); c != nil && c.HasText {
+		return c.Text
+	}
+	if rt := e.value.rt; rt != nil && !e.value.gone() {
 		if s, ok := rt.StoppedErrorText(e.value.v); ok {
 			return s
 		}
@@ -458,11 +780,15 @@ func (e *Error) Unwrap() error {
 // what is reported for one; anything else thrown gets the frames recorded at
 // the throw.
 func (e *Error) Stack() string {
-	if len(e.stack) == 0 && e.value.rt != nil {
-		// Read as Get would, but also once the runtime is closed: an error a
-		// host reports after closing it keeps its trace, as its message.
-		if v, err := e.value.rt.GetProp(e.value.v, e.value.rt.Intern("stack")); err == nil && !v.IsUndefined() {
-			return Value{v: v, rt: e.value.rt}.String()
+	if len(e.stack) == 0 {
+		if c := e.value.root.Closed(); c != nil {
+			if c.Stack != nil {
+				if text := c.Stack(); text != "" {
+					return text
+				}
+			}
+		} else if text := e.ownStack(); text != "" {
+			return text
 		}
 	}
 	var sb strings.Builder
@@ -481,6 +807,23 @@ func (e *Error) Stack() string {
 		}
 	}
 	return sb.String()
+}
+
+// ownStack is the stack property of the value thrown, "" where it has none.
+// It is read as Get would, but also of a runtime that is closed and has its
+// heap still.
+func (e *Error) ownStack() (text string) {
+	rt := e.value.rt
+	if rt == nil || e.value.gone() {
+		return ""
+	}
+	g := rt.EnterEntry(false, nil)
+	defer g.Exit()
+	if v, err := rt.GetProp(e.value.v, rt.Intern("stack")); err == nil && !v.IsUndefined() {
+		text = wrapValue(rt, v).String()
+	}
+	g.Complete()
+	return text
 }
 
 // SyntaxError reports source that failed to parse or compile, and where: the

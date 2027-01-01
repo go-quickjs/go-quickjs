@@ -28,7 +28,7 @@ func chainScript(t *testing.T, cfg Config, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestChainSwapped has two objects change places as each other's prototype,
@@ -96,7 +96,7 @@ func TestChainUsersBounded(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	p, q, c, x := r.NewObject(), r.NewObject(), r.NewObject(), r.Intern("x")
-	var others []*Object
+	var others []Object
 	below := func(n int) {
 		t.Helper()
 		for range n {
@@ -107,10 +107,10 @@ func TestChainUsersBounded(t *testing.T) {
 			others = append(others, o)
 		}
 	}
-	list := func(o *Object) (all, moves int) {
-		users := infoOf[struct{}](o.shape).users
+	list := func(o Object) (all, moves int) {
+		users := infoOf[struct{}](r.objShape(o)).users
 		for _, w := range users {
-			if w.Value() == c {
+			if w == c {
 				moves++
 			}
 		}

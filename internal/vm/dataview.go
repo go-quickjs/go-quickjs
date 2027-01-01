@@ -23,7 +23,7 @@ func initDataViewLeaves() {
 
 // dataViewLeaves defines the accessors on proto, a realm's
 // DataView.prototype, each declared its leaf, and then the toStringTag.
-func dataViewLeaves[_ any](r *Runtime, proto *Object) {
+func dataViewLeaves[_ any](r *Runtime, proto Object) {
 	for i, spec := range dataViewTypes {
 		// The declared length stops at the first optional parameter, so every
 		// getter reports one and every setter two however many bytes it moves
@@ -42,19 +42,19 @@ func dataViewLeaves[_ any](r *Runtime, proto *Object) {
 // is one of the view's with size bytes from it in the view, as the
 // accessor's ToIndex and bounds checks would find it -- false for
 // anything else.
-func dataViewBytes[_ any](this Value, args []Value, size int) (*arrayBufferData, int, bool) {
+func dataViewBytes[_ any](r *Runtime, this Value, args []Value, size int) (*arrayBufferData, int, bool) {
 	if !this.IsObject() {
 		return nil, 0, false
 	}
-	o := this.Object()
-	if o.class != ClassDataView {
+	h := r.head(this.Object())
+	if headClass(h) != ClassDataView {
 		return nil, 0, false
 	}
-	d, ok := o.dataExtAt().data.(*dataViewData)
-	if !ok || d.buffer == nil {
+	d, ok := r.refs.Payload(h).(*dataViewData)
+	if !ok || d.buffer == 0 {
 		return nil, 0, false
 	}
-	b, ok := d.buffer.dataOf().(*arrayBufferData)
+	b, ok := r.refs.Payload(r.head(d.buffer)).(*arrayBufferData)
 	if !ok || b.detached || b.block != nil {
 		return nil, 0, false
 	}
@@ -64,7 +64,7 @@ func dataViewBytes[_ any](this Value, args []Value, size int) (*arrayBufferData,
 		case a.IsNumber():
 			// ToIntegerOrInfinity: NaN is 0, and -0 and what truncates to
 			// it are 0 too, which the comparisons below take as 0.
-			if i = math.Trunc(a.num); i != i {
+			if i = math.Trunc(a.Number()); i != i {
 				i = 0
 			}
 		case !a.IsUndefined():
@@ -88,12 +88,12 @@ func (spec *dataViewLeaf[_]) get(r *Runtime, this Value, args []Value, _ bool) (
 	if r.meter != nil {
 		return Undefined, false
 	}
-	b, off, ok := dataViewBytes[struct{}](this, args, spec.size)
+	b, off, ok := dataViewBytes[struct{}](r, this, args, spec.size)
 	if !ok {
 		return Undefined, false
 	}
-	little := spec.argc == 2 && len(args) > 1 && args[1].Truthy()
-	return decodeView(b.bytes[off:off+spec.size], spec.dataViewType, little), true
+	little := spec.argc == 2 && len(args) > 1 && (args[1] == True || r.Truthy(args[1]))
+	return r.decodeView(b.bytes[off:off+spec.size], spec.kind, little), true
 }
 
 // put is the setter's leaf (leafFunc): it stores a number, or a BigInt for a
@@ -108,15 +108,15 @@ func (spec *dataViewLeaf[_]) put(r *Runtime, this Value, args []Value, mayStore 
 	if big && !args[1].IsBigInt() || !big && !args[1].IsNumber() {
 		return Undefined, false
 	}
-	b, off, ok := dataViewBytes[struct{}](this, args, spec.size)
+	b, off, ok := dataViewBytes[struct{}](r, this, args, spec.size)
 	if !ok || b.immutable {
 		return Undefined, false
 	}
-	little := spec.argc == 2 && len(args) > 2 && args[2].Truthy()
-	var bv *BigInt
+	little := spec.argc == 2 && len(args) > 2 && (args[2] == True || r.Truthy(args[2]))
+	var bv Value
 	if big {
-		bv = args[1].BigInt()
+		bv = args[1]
 	}
-	encodeView(b.bytes[off:off+spec.size], spec.dataViewType, little, args[1].num, bv)
+	r.encodeView(b.bytes[off:off+spec.size], spec.kind, little, args[1].Number(), bv)
 	return Undefined, true
 }

@@ -73,15 +73,10 @@ func (a *Asm) StoreSDIdx(base, index Reg, scale uint8, disp int32, src XReg) {
 	a.modrmIdx(byte(src), base, index, scale, disp)
 }
 
-// CmpIdx compares r with [base + index*scale + disp], 64 bits.
-func (a *Asm) CmpIdx(r, base, index Reg, scale uint8, disp int32) {
-	a.idx1(true, 0x3B, byte(r), base, index, scale, disp)
-}
-
-// CmpIdxImm8 compares the 64 bits at [base + index*scale + disp] with
+// CmpIdx32Imm8 compares the 32 bits at [base + index*scale + disp] with
 // imm, sign-extended.
-func (a *Asm) CmpIdxImm8(base, index Reg, scale uint8, disp int32, imm int8) {
-	a.rexX(true, 0, byte(index), byte(base))
+func (a *Asm) CmpIdx32Imm8(base, index Reg, scale uint8, disp int32, imm int8) {
+	a.rexX(false, 0, byte(index), byte(base))
 	a.emit(0x83)
 	a.modrmIdx(7, base, index, scale, disp)
 	a.emit(byte(imm))
@@ -107,4 +102,32 @@ func (a *Asm) JmpIdx(base, index Reg, scale uint8, disp int32) {
 // sign-extended.
 func (a *Asm) CmpMemImm8(base Reg, disp int32, imm int8) {
 	a.memImm8(0x83, 7, base, disp, byte(imm))
+}
+
+// CmpMemImm compares the 64 bits at [base + disp] with imm, sign-extended.
+func (a *Asm) CmpMemImm(base Reg, disp int32, imm int32) {
+	n := len(a.buf)
+	if imm == int32(int8(imm)) {
+		a.memImm8(0x83, 7, base, disp, byte(imm))
+	} else {
+		a.memImm32(0x81, 7, base, disp, imm)
+	}
+	a.noteFuse(n)
+}
+
+// CmpMem16Imm8 compares the 16 bits at [base + disp] with imm,
+// sign-extended.
+func (a *Asm) CmpMem16Imm8(base Reg, disp int32, imm int8) {
+	n := len(a.buf)
+	a.mem1(0x66, false, 0x83, 7, base, disp, false)
+	a.emit(byte(imm))
+	a.noteFuse(n)
+}
+
+// CmpMem32Imm compares the 32 bits at [base + disp] with imm.
+func (a *Asm) CmpMem32Imm(base Reg, disp int32, imm int32) {
+	n := len(a.buf)
+	a.mem1(0, false, 0x81, 7, base, disp, false)
+	a.imm32(imm)
+	a.noteFuse(n)
 }

@@ -125,6 +125,9 @@ type jitInlineData struct {
 	keptTargets []jitKeptTarget
 	keptRuns    []jitKeptRuns
 	keptLists   *jitSnapLists
+	// templates maps template constant Values in the closure's consts to their
+	// *closure templates so the worker never reads r.templateTable concurrently.
+	templates map[Value]*closure
 }
 
 // jitKeptTargets is the call at register pc rpc, its window at window
@@ -147,7 +150,7 @@ type jitKeptTargets struct {
 // site, object and closure).
 type jitKeptTarget struct {
 	site ssa.CallSite
-	obj  *Object
+	obj  Object
 	cl   *closure
 }
 
@@ -164,7 +167,7 @@ type jitKeptRuns struct {
 type jitLoopFact struct {
 	i           int
 	kind, typed int
-	obj, proto  *Object
+	obj, proto  Object
 	cbLeft      bool
 }
 
@@ -471,6 +474,16 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 		return
 	}
 	d.derives = true
+	if cl := fb.fb.cl; cl != nil {
+		for _, v := range cl.consts {
+			if v.templateID() != 0 {
+				if d.templates == nil {
+					d.templates = map[Value]*closure{}
+				}
+				d.templates[v] = r.templateOf(v)
+			}
+		}
+	}
 	l := fb.fb.e
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
@@ -482,7 +495,7 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 		// its code (target).
 		cb, cbObj, _ := x.target()
 		obj, proto := x.object(), x.typedProto()
-		if cb == nil || obj == nil {
+		if cb == nil || obj == 0 {
 			continue
 		}
 		f := jitLoopFact{i: i, kind: r.jitLoopKind(obj), typed: slices.Index(r.typedArrayProtos[:], proto), obj: obj, proto: proto, cbLeft: x.cbLeft}
@@ -504,7 +517,7 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 			if tm := (*closure)(x.tmpl); tm != nil && !x.byCode {
 				// Its template's too, which it names once learned by its
 				// code (jitLearnedByCode).
-				t.target(s, r, nil, tm, tm.reg, argc)
+				t.target(s, r, 0, tm, tm.reg, argc)
 			}
 		}
 	}
@@ -853,7 +866,7 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 	}
 	if s == s.root {
 		for _, wi := range rc.Code {
-			if t, _ := jitCalledTemplate(rc, s.d.calls.cl, wi); t != nil {
+			if t, _ := jitCalledTemplate(r, rc, s.d.calls.cl, wi); t != nil {
 				t.fn.RegCode()
 				n := s.prepareNode(r, t)
 				if w.eager != jitWalkDerived {
@@ -1227,7 +1240,7 @@ func (q jitInlineSnap) megaGetter(cl *closure) bool {
 	return n.mega
 }
 
-func (q jitInlineSnap) forwardsInline(cl *closure, ctor *Object, argc int) bool {
+func (q jitInlineSnap) forwardsInline(cl *closure, ctor Object, argc int) bool {
 	n := q.fact(cl)
 	if q.gather {
 		if q.s.d.rt.jitRegForwardsInline(cl, ctor, argc, jitInlineDepth) {
@@ -1249,7 +1262,7 @@ func (q jitInlineSnap) forwardsInline(cl *closure, ctor *Object, argc int) bool 
 // arguments (jitRegForwardsInline): constructed with ctor, or called, of
 // argc arguments.
 type jitForwardAsk struct {
-	ctor *Object
+	ctor Object
 	argc int
 }
 
@@ -1384,7 +1397,7 @@ func (q jitInlineSnap) siteAtTop(rpc int) bool {
 	return slices.Contains(q.s.d.inline.atTop, int32(rpc))
 }
 
-func (q jitInlineSnap) loopKind(o *Object) int {
+func (q jitInlineSnap) loopKind(o Object) int {
 	for _, f := range q.s.d.inline.loops {
 		if f.obj == o {
 			return f.kind
@@ -1393,7 +1406,7 @@ func (q jitInlineSnap) loopKind(o *Object) int {
 	panic(jitSnapMiss{snapForEach, 0, q.s.depth})
 }
 
-func (q jitInlineSnap) typedProto(proto *Object) int {
+func (q jitInlineSnap) typedProto(proto Object) int {
 	for _, f := range q.s.d.inline.loops {
 		if f.proto == proto {
 			return f.typed
@@ -1412,6 +1425,13 @@ func (q jitInlineSnap) cbLeft(i int, _ *jitInline) bool {
 }
 
 func (q jitInlineSnap) global() Value { return q.w().global }
+
+func (q jitInlineSnap) templateOf(v Value) *closure {
+	if q.gather {
+		return q.s.d.rt.templateOf(v)
+	}
+	return q.s.d.inline.templates[v]
+}
 
 // kept is the call's targets at c's program's instruction pc kept by the
 // gather (jitKeptTargets), what finding them appended put back in c's

@@ -31,3 +31,16 @@ func TestJITCrashFailsTheRunner(t *testing.T) {
 		t.Fatalf("after a crash: %v %q; want a failure naming hot's crash", res, reason)
 	}
 }
+
+// A runtime that an internal error closed fails its test, whatever the error
+// the test expects: the runner had ended with a nil dereference of its own.
+func TestClosedRuntimeFailsTheTest(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	if err := rt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if res, reason := jitCrashOutcome(rt, resultPass, "expected TypeError"); res != resultFail || !strings.Contains(reason, "closed itself") || !strings.Contains(reason, "expected TypeError") {
+		t.Errorf("%v %q; want a failure that says the runtime closed itself", res, reason)
+	}
+}

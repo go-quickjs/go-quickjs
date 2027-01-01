@@ -7,11 +7,11 @@ package vm
 // sparse, or k so far past its end that the element is to be a property
 // (setElem's run of holes) -- which Go stores from native code
 // (jitStoreSparse).
-func jitSparseStoreAt(o *Object, k Value) bool {
-	if o.class != ClassArray || !k.IsNumber() {
+func (r *Runtime) jitSparseStoreAt(o Object, k Value) bool {
+	if r.objClass(o) != ClassArray || !k.IsNumber() {
 		return false
 	}
-	return o.flags&objHasSparseElements != 0 || k.num > float64(len(o.elemsOf()))+maxHoleRun
+	return r.objFlags(o)&objHasSparseElements != 0 || k.Number() > float64(len(r.objElems(o)))+maxHoleRun
 }
 
 // jitStoreSparse is o[n] = v, o an Array, where storing it runs nothing
@@ -29,45 +29,44 @@ func jitSparseStoreAt(o *Object, k Value) bool {
 // (jitRegElemSeen's keyedWrites), as V8's keyed store of a dictionary's
 // elements calls its stub: an array filled from its end down stored each
 // of its first 3,072 elements so at an exit.
-func jitStoreSparse(o *Object, n float64, v Value, store bool) bool {
+func (r *Runtime) jitStoreSparse(o Object, n float64, v Value, store bool) bool {
 	i := uint32(n)
 	// A watched prototype (objElemsWatched) is refused, as jitStoreElem
 	// refuses it: the store would break the no-elements protector under
 	// the code that called.
-	if float64(i) != n || i >= atomIndexTag || o.class != ClassArray || o.flags&(objMappedArguments|objElemsWatched) != 0 || o.shape == nil {
+	h := r.head(o)
+	s := r.headShape(h)
+	flags := headFlags(h)
+	if float64(i) != n || i >= atomIndexTag || headClass(h) != ClassArray || flags&(objMappedArguments|objElemsWatched) != 0 || s == nil {
 		return false
 	}
-	if uint(i) < uint(len(o.elemsOf())) && !isHole(o.elemsOf()[i]) {
+	el := r.headElems(h)
+	if uint(i) < uint(len(el)) && !isHole(el[i]) {
 		if store {
-			o.ownElems()
-			o.extOf().elems[i] = v
+			r.objOwnElems(o)
+			r.storeElem(o, i, v)
 		}
 		return true
 	}
 	const plain = propAccessor | propPrivate | propDeleted | propUninit | propWritable
-	key := Atom(atomIndexTag | i)
-	if x := o.findOwn(key); x >= 0 {
-		if o.shape.keys[x].flags&plain != propWritable {
+	key := indexAtomOf(i)
+	if x := s.find(int(r.refs.PropsLen(h)), key); x >= 0 {
+		if s.keys[x].flags&plain != propWritable {
 			return false
 		}
 		if store {
-			o.written(x, v)
-			o.vals()[x] = v
+			r.written(o, x, v)
+			r.storeProp(o, x, v)
 		}
 		return true
 	}
 	const want = objExtensible | objArrayLengthWritable
-	if o.flags&want != want {
+	if flags&want != want || !r.noneIndexed(r.headProto(h, s)) {
 		return false
 	}
-	for p := o.proto(); p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || len(p.elemsOf()) != 0 || !p.noIndexKeys() {
-			return false
-		}
-	}
-	if store && !o.setElem(i, v) && !densifyAdd[struct{}](o, i, v) {
-		o.noteArrayIndex(i)
-		o.setOwnRaw(key, v, propDefault)
+	if store && !r.objSetElem(o, i, v) && !r.densifyAdd(o, i, v) {
+		r.objNoteArrayIndex(o, i)
+		r.objSetOwnRaw(o, key, v, propDefault)
 	}
 	return true
 }

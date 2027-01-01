@@ -88,7 +88,7 @@ func TestJITMapStep(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}
@@ -101,7 +101,7 @@ func TestJITMapStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	if calls > 4*30 {
-		t.Errorf("sumValues called Go %d times for 30 loops of 100 steps", calls)
+		countErrorf(t, "sumValues called Go %d times for 30 loops of 100 steps", calls)
 	}
 }
 
@@ -132,7 +132,7 @@ func TestJITMapStepNextReplaced(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}

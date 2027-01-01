@@ -32,13 +32,13 @@ type jitLeafSrc struct {
 	fn            *bytecode.Function
 	calls         *jitCallsData
 	realm         *Realm
-	strReplace    *Object
-	strReplaceAll *Object
-	strMatch      *Object
-	strSplit      *Object
-	strSearch     *Object
-	arrJoin       *Object
-	lit           [2]*Object
+	strReplace    Object
+	strReplaceAll Object
+	strMatch      Object
+	strSplit      Object
+	strSearch     Object
+	arrJoin       Object
+	lit           [2]Object
 	learned       bool
 	failed        []int32
 	missed        []int32
@@ -51,7 +51,7 @@ func (f *jitRegFeedback) leafSrc() jitLeafSrc {
 		strReplace: r.strReplaceFn, strReplaceAll: r.strReplaceAllFn,
 		strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
 		arrJoin: r.arrJoinFn,
-		lit:     [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+		lit:     [2]Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	if e := f.fb.e; e != nil {
 		s.learned, s.failed, s.missed = true, e.failed, e.leafMissed
 	}
@@ -83,11 +83,11 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 		if w.X()&bytecode.RLitTest != 0 {
 			m = src.lit[1]
 		}
-		if m == nil || !src.litFed(int(src.p.Origin[pc])) {
+		if m == 0 || !src.litFed(int(src.p.Origin[pc])) {
 			return 0, false
 		}
 		k.holders = append(k.holders, m)
-		return uintptr(unsafe.Pointer(m)), true
+		return uintptr(m), true
 	}
 	call := jitRegCallOp(w.Op())
 	if !ok || op != ir.Host || !src.p.Code[pc].Window || call != bytecode.RCallW && call != bytecode.RCallMW {
@@ -109,7 +109,7 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 	if !ok || cl != nil {
 		return 0, false
 	}
-	fd := callee.fn()
+	fd := src.calls.fnOf(callee)
 	if fd == nil || fd.native == nil || fd.bound || fd.realm != nil && fd.realm != src.realm {
 		return 0, false
 	}
@@ -148,7 +148,7 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 		return 0, false
 	}
 	k.holders = append(k.holders, callee)
-	return uintptr(unsafe.Pointer(callee)), true
+	return uintptr(callee), true
 }
 
 // jitRegClosureBefore reports whether the instruction immediately before
@@ -168,9 +168,9 @@ func jitRegClosureBefore(rc *bytecode.RegCode, rpc, reg int) bool {
 type jitLeafData struct {
 	gathered   bool
 	realm      *Realm
-	strReplace *Object
-	execFn     *Object
-	lit        [2]*Object
+	strReplace Object
+	execFn     Object
+	lit        [2]Object
 	learned    bool
 	// failed is the failed sites' list and, as ^rpc, the calls whose leaf
 	// met another built-in (jitEntry's leafMissed), copied into one list
@@ -191,7 +191,7 @@ type jitLeafCreate struct {
 	// the compiler lays out among package vm's code.
 	_    [0]func()
 	rpc  int32
-	fn   *Object
+	fn   Object
 	pool uintptr
 	eff  int32
 	// bound marks one a Leaf answered at a PC of (deriveLeaf).
@@ -217,7 +217,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	*d = jitLeafData{gathered: true, realm: r.Realm,
 		strReplace: r.strReplaceFn,
 		execFn:     r.regexpExecFn,
-		lit:        [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+		lit:        [2]Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	s.root.strMatch, s.root.strSplit, s.root.strSearch, s.root.strReplaceAll, s.root.arrJoin = r.strMatchFn, r.strSplitFn, r.strSearchFn, r.strReplaceAllFn, r.arrJoinFn
 	if e != nil {
 		d.learned, d.failed = true, slices.Clip(e.failed)
@@ -236,8 +236,8 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	d.reg = cl.reg
 	d.own = d.reg != nil && d.reg.rc == fb.rc && jitReuseOwn[struct{}](d.reg)
 	for _, m := range d.lit {
-		if m != nil {
-			s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(m)))
+		if m != 0 {
+			s.root.leaves = append(s.root.leaves, uintptr(m))
 		}
 	}
 	calls := s.d.calls.calls(-1)
@@ -262,15 +262,15 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 		} else if k.cl != nil {
 			continue
 		}
-		if callee == nil {
+		if callee == 0 {
 			continue
 		}
-		fd := callee.fn()
+		fd := r.objFn(callee)
 		if fd == nil || fd.native == nil || fd.bound || fd.realm != nil && fd.realm != d.realm {
 			continue
 		}
 		// A leaf's kind the build may ask (LeafKind).
-		s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(callee)))
+		s.root.leaves = append(s.root.leaves, uintptr(callee))
 		if fd.elemOp != elemObjCreate || e == nil || k.kind&regCallThrough != 0 {
 			continue
 		}
@@ -319,7 +319,7 @@ func deriveLeaf(s *jitSnapshot) {
 		if d.learned && pc < len(s.p.Origin) {
 			rpc := int32(s.p.Origin[pc])
 			for i := range d.creates {
-				if c := &d.creates[i]; c.rpc == rpc && uintptr(unsafe.Pointer(c.fn)) == r0 {
+				if c := &d.creates[i]; c.rpc == rpc && uintptr(c.fn) == r0 {
 					pool, peff, c.bound = c.pool, c.eff, true
 					break
 				}

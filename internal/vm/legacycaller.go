@@ -33,13 +33,13 @@ func isLegacyFunc(fd *funcData) bool {
 
 // legacyFunc is the function a caller or arguments accessor was called on, or
 // the TypeError V8 throws for anything else.
-func (r *Runtime) legacyFunc(this Value) (*Object, error) {
+func (r *Runtime) legacyFunc(this Value) (Object, error) {
 	if this.IsObject() {
-		if o := this.Object(); o.class == ClassFunction && isLegacyFunc(o.fn()) {
+		if o := this.Object(); r.objClass(o) == ClassFunction && isLegacyFunc(r.objFn(o)) {
 			return o, nil
 		}
 	}
-	return nil, r.throwTypeError(errLegacyReflection)
+	return 0, r.throwTypeError(errLegacyReflection)
 }
 
 // initLegacyReflection defines Function.prototype's caller and arguments:
@@ -58,7 +58,7 @@ func (r *Runtime) initLegacyReflection() {
 	for _, prop := range []struct {
 		key    Atom
 		name   string
-		answer func(*Runtime, *Object) Value
+		answer func(*Runtime, Object) Value
 	}{
 		{atomCaller, "caller", (*Runtime).legacyCaller},
 		{atomArguments, "arguments", (*Runtime).legacyArguments},
@@ -83,8 +83,8 @@ func (r *Runtime) initLegacyReflection() {
 
 // owesCaller reports whether o is a function whose own caller is not in its
 // table yet (materializeCaller).
-func (r *Runtime) owesCaller(o *Object) bool {
-	fd := o.fn()
+func (r *Runtime) owesCaller(o Object) bool {
+	fd := r.objFn(o)
 	return fd != nil && !fd.callerMade && !r.nodeQuirks && isLegacyFunc(fd)
 }
 
@@ -99,15 +99,15 @@ func (r *Runtime) owesCaller(o *Object) bool {
 // It goes after length, name and prototype, wherever those are yet, and
 // before anything a script has added: a prototype built later goes before
 // it, as length and name, made later, go before both.
-func (r *Runtime) materializeCaller(o *Object) {
+func (r *Runtime) materializeCaller(o Object) {
 	if !r.owesCaller(o) {
 		return
 	}
-	fd := o.fn()
+	fd := r.ownFn(o)
 	fd.callerMade = true
 	at := 0
-	for at < int(o.valn) {
-		if k := o.shape.keys[at].key; k != atomLength && k != atomName && k != atomPrototype {
+	for at < int(r.objValn(o)) {
+		if k := r.objShape(o).keys[at].key; k != atomLength && k != atomName && k != atomPrototype {
 			break
 		}
 		at++
@@ -117,7 +117,7 @@ func (r *Runtime) materializeCaller(o *Object) {
 		realm = r.Realm
 	}
 	get, set := r.legacyCallerAccessors(realm)
-	o.insertProp(at, Property{key: atomCaller, value: accessorValue(&accessor{getter: get, setter: set}),
+	r.objInsertProp(o, at, Property{key: atomCaller, value: r.newAccessor(get, set),
 		flags: propAccessor | propConfigurable})
 }
 
@@ -125,10 +125,9 @@ func (r *Runtime) materializeCaller(o *Object) {
 // caller, made when the first of them is put in a table. Every function of
 // the realm shares them, as they answer for whatever function they are
 // called on; the TypeError of one that has no caller is the realm's.
-func (r *Runtime) legacyCallerAccessors(realm *Realm) (get, set *Object) {
-	if realm.callerAccessors[0] == nil {
-		here := r.Realm
-		r.Realm = realm
+func (r *Runtime) legacyCallerAccessors(realm *Realm) (get, set Object) {
+	if realm.callerAccessors[0] == 0 {
+		here := r.pushRealm(realm)
 		realm.callerAccessors[0] = r.newNativeFunc("get caller", 0, func(rt *Runtime, this Value, _ []Value) (Value, error) {
 			fn, err := rt.legacyFunc(this)
 			if err != nil {
@@ -140,7 +139,7 @@ func (r *Runtime) legacyCallerAccessors(realm *Realm) (get, set *Object) {
 			_, err := rt.legacyFunc(this)
 			return Undefined, err
 		})
-		r.Realm = here
+		r.popRealm(here)
 	}
 	return realm.callerAccessors[0], realm.callerAccessors[1]
 }
@@ -148,13 +147,13 @@ func (r *Runtime) legacyCallerAccessors(realm *Realm) (get, set *Object) {
 // activationOf is the depth of a function's innermost activation on the
 // stack -- its own frame, not that of an eval inside it -- or -1 when it is
 // not running.
-func (r *Runtime) activationOf(o *Object) int {
-	fd := o.fn()
+func (r *Runtime) activationOf(o Object) int {
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil {
 		return -1
 	}
 	for i := r.frameDepth - 1; i >= 0; i-- {
-		if f := r.frameAt(i); f.callee == o && f.cl != nil && (f.cl.fn == fd.closure.fn || runsClosure(o, f.cl)) && !f.cl.fn.TopLevel {
+		if f := r.frameAt(i); f.callee == o && f.cl != nil && (f.cl.fn == fd.closure.fn || r.runsClosure(o, f.cl)) && !f.cl.fn.TopLevel {
 			return i
 		}
 	}
@@ -170,34 +169,34 @@ func (r *Runtime) activationOf(o *Object) int {
 // is strict code is null, as the standard requires, and so is one that is a
 // built-in that calls back, such as Array.prototype.map, one across a
 // ShadowRealm's boundary, and a job or a host with no function at all.
-func (r *Runtime) legacyCaller(o *Object) Value {
+func (r *Runtime) legacyCaller(o Object) Value {
 	i := r.activationOf(o)
 	if i < 0 {
 		return Null
 	}
-	here := frameRealm(r.frameAt(i))
-	if r.skippedConstructor(r.frameAt(i), i) != nil {
+	here := r.frameRealm(r.frameAt(i))
+	if r.skippedConstructor(r.frameAt(i), i) != 0 {
 		// Called by a constructor whose frame is not there, a class's.
 		return Null
 	}
 	for j := i - 1; j >= 0; j-- {
 		f := r.frameAt(j)
-		if re := frameRealm(f); re != nil && here != nil && re != here && (re.shadow || here.shadow) {
+		if re := r.frameRealm(f); re != nil && here != nil && re != here && (re.shadow || here.shadow) {
 			return Null
 		}
 		if f.cl == nil {
 			// eval called indirectly passes the call on too, to its code.
-			if f.native.text() != "" && (r.isFrameless(f.callee) || isEvalFn(f.callee)) {
+			if f.native != "" && (r.isFrameless(f.callee) || r.isEvalFn(f.callee)) {
 				continue
 			}
 			return Null
 		}
-		if f.callee == nil || f.cl.fn.TopLevel {
+		if f.callee == 0 || f.cl.fn.TopLevel {
 			// A script's, a module's or an eval's code.
 			continue
 		}
-		fd := f.callee.fn()
-		if fd == nil || fd.closure == nil || fd.closure.fn != f.cl.fn && !runsClosure(f.callee, f.cl) {
+		fd := r.objFn(f.callee)
+		if fd == nil || fd.closure == nil || fd.closure.fn != f.cl.fn && !r.runsClosure(f.callee, f.cl) {
 			continue
 		}
 		if strictCode(f.cl.fn) {
@@ -214,7 +213,7 @@ func (r *Runtime) legacyCaller(o *Object) Value {
 // passed them -- but for a parameter kept in the frame alone, which V8 reads
 // as it is now: one of a plain parameter list, in a function that uses
 // neither arguments nor a direct eval, and that no closure captures.
-func (r *Runtime) legacyArguments(o *Object) Value {
+func (r *Runtime) legacyArguments(o Object) Value {
 	i := r.activationOf(o)
 	if i < 0 {
 		return Null
@@ -236,19 +235,19 @@ func (r *Runtime) legacyArguments(o *Object) Value {
 			args[k] = f.locals[k]
 		}
 	}
-	a := newObject(r.proto.object, ClassArguments)
-	a.extOf().elems = args
-	a.setOwnRaw(atomLength, Int(len(args)), propWritable|propConfigurable)
-	a.setOwnRaw(atomCallee, Obj(o), propWritable|propConfigurable)
-	a.setOwnRaw(r.atoms.internSymbol(r.wellKnown.iterator), Obj(r.arrayValuesFn), propWritable|propConfigurable)
+	a := r.newObj(r.proto.object, ClassArguments)
+	r.objSetElems(a, args)
+	r.objSetOwnRaw(a, atomLength, Int(len(args)), propWritable|propConfigurable)
+	r.objSetOwnRaw(a, atomCallee, Obj(o), propWritable|propConfigurable)
+	r.objSetOwnRaw(a, r.atoms.internSymbol(r.wellKnown.iterator), Obj(r.arrayValuesFn), propWritable|propConfigurable)
 	return Obj(a)
 }
 
 // isEvalFn reports whether a function is some realm's %eval%.
-func isEvalFn(o *Object) bool {
-	if o == nil {
+func (r *Runtime) isEvalFn(o Object) bool {
+	if o == 0 {
 		return false
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	return fd != nil && fd.realm != nil && fd.realm.evalFn == o
 }

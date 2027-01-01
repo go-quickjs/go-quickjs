@@ -97,7 +97,7 @@ func TestJITPolyProtoCases(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%s: %v", c.src, err)
 						}
-						if got := v.String().Go(); got != c.want {
+						if got := r.strGo(v.String()); got != c.want {
 							t.Errorf("%s = %s, want %s", c.src, got, c.want)
 						}
 					}
@@ -133,7 +133,7 @@ func TestJITPolyProtoOneReceiverNative(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := globalObject(r, c.obj)
-			if o.flags&objPolyProto == 0 {
+			if r.objFlags(o)&objPolyProto == 0 {
 				t.Fatalf("%s keeps no prototype in its table: the test tests nothing", c.obj)
 			}
 			for i := range 6 {
@@ -143,7 +143,7 @@ func TestJITPolyProtoOneReceiverNative(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != c.want {
+				if got := r.strGo(v.String()); got != c.want {
 					t.Fatalf("%s = %s, want %s", c.call, got, c.want)
 				}
 				if i < 2 {
@@ -159,7 +159,7 @@ func TestJITPolyProtoOneReceiverNative(t *testing.T) {
 			if l := jitCodeForTest(r, c.fn); l == nil || l.entrySlow {
 				t.Errorf("%s's code judged slow, or none", c.fn)
 			}
-			if o.flags&objPolyProto != 0 {
+			if r.objFlags(o)&objPolyProto != 0 {
 				t.Errorf("%s still keeps its prototype in its table", c.obj)
 			}
 		})
@@ -198,7 +198,7 @@ func TestJITPolyProtoFactoryEnds(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := v.String().Go(), strconv.Itoa(n*(n-1)/2); got != want {
+				if got, want := r.strGo(v.String()), strconv.Itoa(n*(n-1)/2); got != want {
 					t.Errorf("%s = %s, want %s", src, got, want)
 				}
 				made := globalObject(r, "made")
@@ -208,7 +208,7 @@ func TestJITPolyProtoFactoryEnds(t *testing.T) {
 					if err != nil || !e.IsObject() {
 						t.Fatalf("made[%d]: %v", i, err)
 					}
-					if e.Object().flags&objPolyProto == 0 {
+					if r.objFlags(e.Object())&objPolyProto == 0 {
 						own++
 					}
 				}

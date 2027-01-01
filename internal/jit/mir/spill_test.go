@@ -83,7 +83,7 @@ func TestRepeatedPhiInputs(t *testing.T) {
 			w.init()
 			opts := Settings()
 			opts.CheckAllocations = true
-			enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+			enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 			for range 2 {
 				var code *Code
 				if arch == "amd64" {

@@ -188,7 +188,7 @@ func TestJITThrowResumesAtHandler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", rd[0], err)
 				}
-				if got := v.String().Go(); got != rd[1] {
+				if got := r.strGo(v.String()); got != rd[1] {
 					t.Errorf("%s = %q, want %q", rd[0], got, rd[1])
 				}
 			}

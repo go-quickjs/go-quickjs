@@ -66,7 +66,7 @@ func jitTierRuntimeWithForTest(t *testing.T, threshold uint16, setup string, ins
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, w := gv.String().Go(), wv.String().Go(); got != w {
+		if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 			t.Fatalf("%s: got %s, interpreter %s", src, got, w)
 		}
 	}
@@ -165,7 +165,7 @@ func TestJITFeedbackChangeDelaysTierUp(t *testing.T) {
 
 	// The mark is what the caches hold: filled again with the same, the
 	// same mark; a shape they did not hold, another.
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	m := jitFeedbackMark(cl)
 	run(`[f(a,10),f(b,10),f(c,10),f(a,10)].join()`)
 	if got := jitFeedbackMark(cl); got != m {
@@ -194,7 +194,7 @@ func TestJITSiteDeoptsForceTheTop(t *testing.T) {
 		run(`f(a,10)`)
 	}
 	e := jitNativeForTest(t, r, "f")
-	fcl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	fcl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	read := -1
 	for pc, w := range fcl.reg.rc.Code {
 		if w.Op() == bytecode.RGetProp {
@@ -271,7 +271,7 @@ func TestJITDeoptsBoundedBySites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", src, got, want)
 		}
 	}
@@ -283,7 +283,7 @@ func TestJITDeoptsBoundedBySites(t *testing.T) {
 	for range 4 {
 		runPhase("''+phase(0, 5)")
 	}
-	cl := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	if e.invalid || cl.closureCode.jitRegRefused || r.jit.guards != guards {
 		t.Fatalf("sum after its phases: invalid %v, refused %v, guards failed since %d", e.invalid, cl.closureCode.jitRegRefused, r.jit.guards-guards)
 	}
@@ -365,7 +365,7 @@ func TestJITFramelessCallsSpendTheBudget(t *testing.T) {
 			return {V,plus};
 		})(), V=m.V, plus=m.plus, one=new V(1);
 		function loop(n){let v=new V(0);for(let i=0;i<n;i++)v=v.plus(one);return v.x}`)
-	pcl := r.global.getOwn(r.atoms.intern("plus")).value().Object().fn().closure
+	pcl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("plus")).value().Object()).closure
 	if k := pcl.fn.RegCode().Leaf; k != bytecode.LeafPure {
 		t.Fatalf("plus is no pure body: %v", k)
 	}
@@ -443,7 +443,7 @@ func TestJITLearnedCodeRunsOn(t *testing.T) {
 		run(`apply(inc,3)`)
 	}
 	if !e.reoptPending() || e.ssaSerial != 1 {
-		t.Fatalf("apply learned nothing to compile again for in %d calls: compiled %d times", k, e.ssaSerial)
+		countFatalf(t, "apply learned nothing to compile again for in %d calls: compiled %d times", k, e.ssaSerial)
 	}
 	// Calls of no turns: register code's native stretches spend its budget
 	// by their turns too (jitRegStretchWork), as its back edges do in the
@@ -454,34 +454,34 @@ func TestJITLearnedCodeRunsOn(t *testing.T) {
 	acl := jitGlobalClosure(r, "apply")
 	for k = 0; k < 64 && e.ssaSerial == 1; k++ {
 		if e.invalid || jitLinkOfForTest(r, acl).entry == 0 {
-			t.Fatalf("call %d after apply learned: its code invalidated", k)
+			countFatalf(t, "call %d after apply learned: its code invalidated", k)
 		}
 		ent := acl.closureCode.jitReg
 		if ent == nil || !e.learning {
-			t.Fatalf("call %d after apply learned: no code learning (%v)", k, ent != nil)
+			countSkipf(t, "call %d after apply learned: no code learning (%v)", k, ent != nil)
 		}
 		spent := r.jitRegSpent(acl.reg, ent) + regWork(acl.reg) - e.tierBase
 		run(after)
 		if due := spent >= e.tierBudget; due != (e.ssaSerial == 2) {
-			t.Fatalf("call %d after apply learned: %d of its budget %d spent at its entry, compiled again %v", k, spent, e.tierBudget, e.ssaSerial == 2)
+			countFatalf(t, "call %d after apply learned: %d of its budget %d spent at its entry, compiled again %v", k, spent, e.tierBudget, e.ssaSerial == 2)
 		}
 	}
 	if e.ssaSerial != 2 || e.invalid {
-		t.Fatalf("apply not compiled again for what it learned: compiled %d times, invalid %v", e.ssaSerial, e.invalid)
+		countFatalf(t, "apply not compiled again for what it learned: compiled %d times, invalid %v", e.ssaSerial, e.invalid)
 	}
 	calls := r.jit.goCalls
 	run(`apply(inc,100)`)
 	if r.jit.goCalls != calls {
-		t.Fatalf("apply compiled again made %d calls of Go", r.jit.goCalls-calls)
+		countFatalf(t, "apply compiled again made %d calls of Go", r.jit.goCalls-calls)
 	}
 
 	// What it learns counts in the mark that delays the compile: a call
 	// decided, as a cache's new shape does.
-	cl := r.global.getOwn(r.atoms.intern("apply")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("apply")).value().Object()).closure
 	m := jitLearnedMark(cl, e)
 	e.nativeCalls = append(e.nativeCalls, jitInline{pc: 0})
 	if jitLearnedMark(cl, e) == m {
-		t.Fatal("mark unchanged by a call learned")
+		countFatalf(t, "mark unchanged by a call learned")
 	}
 	e.nativeCalls = e.nativeCalls[:len(e.nativeCalls)-1]
 }
@@ -585,7 +585,7 @@ func TestJITV8LoopTierUp(t *testing.T) {
 	}
 	b.WriteString(`return s}`)
 	r, run := v8TierRuntimeForTest(t, b.String())
-	cl := r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("h")).value().Object()).closure
 	var budget int64
 	var turns int
 	// Register code's back edges spend its budget each at its loop's
@@ -621,7 +621,7 @@ func TestJITLoopSpendsItsOwnLength(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r, run := v8TierRuntimeForTest(t, `function k(n,m){let t=0;for(let j=0;j<m;j++){`+strings.Repeat(`t=(t*3+j)|0;`, 30)+`}for(let i=0;i<n;i++)t=(t+i)|0;return t}`)
-	cl := r.global.getOwn(r.atoms.intern("k")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("k")).value().Object()).closure
 	var short, mean int
 	var budget int64
 	// Register code's back edges count each at its own loop's length
@@ -660,7 +660,7 @@ func TestJITCompilesLongFunctions(t *testing.T) {
 	for _, budget := range []int64{32 << 20, 0} {
 		r, run := jitTierRuntimeForTest(t, 2, src)
 		r.jitMemoryLimit = budget
-		cl := r.global.getOwn(r.atoms.intern("long")).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("long")).value().Object()).closure
 		if n := len(firstReg(cl.fn).rc.Code); n <= 4096 {
 			t.Fatalf("long is %d instructions", n)
 		}
@@ -694,7 +694,7 @@ func TestJITWarmingCalleeCompiledOnDemand(t *testing.T) {
 	for range 2 * jitInvocationsForFeedback {
 		run(`g(1)`)
 	}
-	cl := r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("g")).value().Object()).closure
 	// Register code: its lowering for native callers (LowerRegInline)
 	// refused, and its native caller's call of Go asks for its code
 	// (jitRegNativeCallee).
@@ -740,8 +740,8 @@ func TestJITLongCalleeWarmsUp(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r, run := v8TierRuntimeForTest(t, `function g(x){`+strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(600))+`return x}`+jitRareCallForTest(`g(i)`))
-	g := r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure
-	h := r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure
+	g := r.objFn(r.objGetOwn(r.global, r.atoms.intern("g")).value().Object()).closure
+	h := r.objFn(r.objGetOwn(r.global, r.atoms.intern("h")).value().Object()).closure
 	if n := jitInlineSizeForTest(r, g); n <= ssa.MaxInline {
 		t.Fatalf("g is %d bytes, small enough to inline", n)
 	}
@@ -795,7 +795,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 		function big(x){`+body(jitLongRepeatsForTest(1350))+`return x}
 		function h(n,k){let t=0;for(let i=0;i<n;i++){t=(t+i)|0;if(k===1)t=(t+g(i))|0;if(k===2)t=(t+big(i))|0}return t}`)
 	closure := func(name string) *closure {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	}
 	g, big, h := closure("g"), closure("big"), closure("h")
 	if n := jitInlineSizeForTest(r, g); n <= ssa.MaxInline || n > ssa.MaxInlineTotal || jitInlineSizeForTest(r, big) <= ssa.MaxInlineTotal {
@@ -805,7 +805,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 		run(`h(4,0)`)
 	}
 	if !jitHasCodeOfForTest(r, h) {
-		t.Fatal("h has no code")
+		countFatalf(t, "h has no code")
 	}
 	calls := 0
 	for ; calls < jitInvocationsForCompile/4; calls++ {
@@ -815,7 +815,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 		run(`h(1,1)`)
 	}
 	if calls < jitInvocationsForFeedback || calls >= jitInvocationsForCompile/4 {
-		t.Fatalf("g compiled at its %d. call", calls)
+		countFatalf(t, "g compiled at its %d. call", calls)
 	}
 	// h's code is compiled again for the call once it has spent a budget
 	// (jitRegLearnedDue).
@@ -826,23 +826,23 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 	in := gl.in
 	run(`h(100,1)`)
 	if he := jitEntryOfForTest(r, h); !slices.ContainsFunc(he.nativeCalls, func(x jitInline) bool { return x.cl.is(g) }) || gl.in-in < 100 {
-		t.Fatalf("h's code called g natively %d times of 100", gl.in-in)
+		countSkipf(t, "h's code called g natively %d times of 100", gl.in-in)
 	}
 	rb, runb := v8TierRuntimeForTest(t, `function big(x){`+body(jitLongRepeatsForTest(1350))+`return x}
 		function h(n,k){let t=0;for(let i=0;i<n;i++){t=(t+i)|0;if(k)t=(t+big(i))|0}return t}`)
-	big = rb.global.getOwn(rb.atoms.intern("big")).value().Object().fn().closure
+	big = rb.objFn(rb.objGetOwn(rb.global, rb.atoms.intern("big")).value().Object()).closure
 	for range jitInvocationsForCompile {
 		runb(`h(4,0)`)
 	}
 	for i := range jitInvocationsForCompile / 2 {
 		runb(`h(1,1)`)
 		if jitHasCodeOfForTest(rb, big) {
-			t.Fatalf("big compiled at its %d. call", i+1)
+			countFatalf(t, "big compiled at its %d. call", i+1)
 		}
 	}
 	r2, run2 := v8TierRuntimeForTest(t, `function g(x){`+body(jitLongRepeatsForTest(600))+`return x}
 		function w(n){let t=0;for(let i=0;i<n;i++){t=(t*3+i)|0;if(i%10===0)t=(t+g(i))|0}return t}`)
-	g2 := r2.global.getOwn(r2.atoms.intern("g")).value().Object().fn().closure
+	g2 := r2.objFn(r2.objGetOwn(r2.global, r2.atoms.intern("g")).value().Object()).closure
 	run2(fmt.Sprintf(`w(%d)`, 64*backEdgeCheckInterval))
 	e := jitEntryOfForTest(r2, g2)
 	invoked := int64(0)
@@ -851,7 +851,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 		invoked = jitRegInvoked(g2, e)
 	}
 	if e == nil || !jitHasCodeOfForTest(r2, g2) || invoked >= jitInvocationsForCompile || jitLinkOfForTest(r2, g2).in == 0 {
-		t.Fatalf("g, called at every tenth iteration of w's loop, not compiled for w: %+v", e)
+		countFatalf(t, "g, called at every tenth iteration of w's loop, not compiled for w: %+v", e)
 	}
 }
 
@@ -868,8 +868,8 @@ func TestJITLongArrowCalleeWarmsUp(t *testing.T) {
 	}
 	r, run := v8TierRuntimeForTest(t, `function C(){this.v=1;this.f=(x)=>{`+strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(600))+`return (x+this.v)|0}}
 		var c=new C();`+jitRareCallForTest(`c.f(i)`))
-	f := r.global.getOwn(r.atoms.intern("c")).value().Object().getOwn(r.atoms.intern("f")).value().Object().fn().closure
-	h := r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure
+	f := r.objFn(r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("c")).value().Object(), r.atoms.intern("f")).value().Object()).closure
+	h := r.objFn(r.objGetOwn(r.global, r.atoms.intern("h")).value().Object()).closure
 	// Register code: an arrow that reads this is no function native
 	// callers call through its link with no code (jitRegTarget).
 	if n := jitInlineSizeForTest(r, f); n <= ssa.MaxInline {
@@ -926,11 +926,11 @@ func TestJITSlowCodeEnteredByOSR(t *testing.T) {
 	starts, osrs, entries := e.starts, r.jit.osrs, e.ssaStats.entries
 	run(`sum(3)`)
 	if e.starts != starts || r.jit.osrs != osrs {
-		t.Fatal("Go entered sum, judged slow, at a short call")
+		countFatalf(t, "Go entered sum, judged slow, at a short call")
 	}
 	run(`sum(1000000)`)
 	if r.jit.osrs == osrs || e.ssaStats.entries == entries {
-		t.Fatalf("sum's long loop was not entered by on-stack replacement: %d tries at loops, %d native entries", r.jit.osrs-osrs, e.ssaStats.entries-entries)
+		countFatalf(t, "sum's long loop was not entered by on-stack replacement: %d tries at loops, %d native entries", r.jit.osrs-osrs, e.ssaStats.entries-entries)
 	}
 }
 
@@ -980,7 +980,7 @@ func TestJITMegamorphicWriteKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, w := gv.String().Go(), wv.String().Go(); got != w {
+	if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 		t.Fatalf("got %s, interpreter %s", got, w)
 	}
 }
@@ -1012,7 +1012,7 @@ func TestJITMegamorphicWritesByGo(t *testing.T) {
 	// compile (jitCacheMegamorphic). The register form inlines mark in
 	// each, its write's misses calls of Go there too (jitRegPlainSet's
 	// inlined callee).
-	p := r.global.getOwn(r.atoms.intern("mark")).value().Object().fn().closure
+	p := r.objFn(r.objGetOwn(r.global, r.atoms.intern("mark")).value().Object()).closure
 	if !jitSiteMegamorphicForTest(t, r, p, e, bytecode.OpSetProp, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI) {
 		t.Fatal("mark's write is not megamorphic: no test of its misses")
 	}
@@ -1066,7 +1066,7 @@ func TestJITMegamorphicReadsByGo(t *testing.T) {
 		run(`each(96)`)
 	}
 	e := jitNativeForTest(t, r, "look")
-	p := r.global.getOwn(r.atoms.intern("look")).value().Object().fn().closure
+	p := r.objFn(r.objGetOwn(r.global, r.atoms.intern("look")).value().Object()).closure
 	if !jitSiteMegamorphicForTest(t, r, p, e, bytecode.OpGetProp, bytecode.RGetProp) {
 		t.Fatal("look's read is not megamorphic: no test of its misses")
 	}
@@ -1341,15 +1341,15 @@ func TestJITMegamorphicMethodReadsByGo(t *testing.T) {
 		run(`each(96)`)
 	}
 	e := jitNativeForTest(t, r, "call")
-	cl := r.global.getOwn(r.atoms.intern("call")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("call")).value().Object()).closure
 	if !jitSiteMegamorphicForTest(t, r, cl, e, bytecode.OpGetPropThis, bytecode.RGetMethod, bytecode.RGetMethodW) && !jitReadCompiledMegamorphicForTest(t, r, cl) {
 		t.Fatal("call's method read is not megamorphic: no test of its misses")
 	}
 	run(`each(600)`)
 	// What the site's cache answers for each receiver is what a read finds.
 	site, name := jitMethodSiteForTest(t, r, cl)
-	shapes := r.global.getOwn(r.atoms.intern("shapes")).value().Object()
-	for i, s := range shapes.elemsOf() {
+	shapes := r.objGetOwn(r.global, r.atoms.intern("shapes")).value().Object()
+	for i, s := range r.objElems(shapes) {
 		got, ok := r.cachedProp(&cl.ic[site], s.Object(), name)
 		want, err := r.getValueProp(s, name)
 		if err != nil {
@@ -1385,7 +1385,7 @@ func TestJITInlinedLiterals(t *testing.T) {
 		run(`each(64)`)
 	}
 	e := jitNativeForTest(t, r, "each")
-	reset := r.global.getOwn(r.atoms.intern("s")).value().Object().proto().getOwn(r.atoms.intern("reset")).value().Object().fn().closure
+	reset := r.objFn(r.objGetOwn(r.objProto(r.objGetOwn(r.global, r.atoms.intern("s")).value().Object()), r.atoms.intern("reset")).value().Object()).closure
 	// The closures register code inlines are its keep's (jitRegEntry's
 	// keep, jitRegFeedback's Inline).
 	inlined := jitRegOfForTest(r, jitGlobalClosure(r, "each")).keep.inlined

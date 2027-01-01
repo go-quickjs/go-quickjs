@@ -43,6 +43,14 @@ func jitReturned(r *Runtime) {
 	}
 	s.jitBridgeClean()
 	r.jitEntriesClean()
+	if r.frameDepth == 0 {
+		for _, c := range s.ssaCtxs {
+			c.FrameMap = 0
+		}
+		if s.rtCtx != nil {
+			s.rtCtx.FrameMap = 0
+		}
+	}
 	if jitBridgeWordsCheck != nil {
 		jitBridgeWordsCheck(s, false)
 	}
@@ -212,9 +220,10 @@ func (s *jitState) parkSpan() time.Duration {
 // holds a copy that holds no object (regForgotten).
 type jitParked struct {
 	// at is the flush's tick the entry was parked at (regAgeParked).
-	at      uint64
-	slots   []jitParkSlot
-	learned *jitLearned
+	at       uint64
+	slots    []jitParkSlot
+	learned  *jitLearned
+	heapDead bool
 	// pools are the object pools the entry's code and state take from,
 	// its function's and its inlined callees' (an inlined callee's literal
 	// is made from the callee's pool), each parked once, if at all, for all
@@ -237,17 +246,26 @@ type jitParked struct {
 }
 
 // jitParkSlot is a pointer slot a parked entry cleared, and a weak pointer
-// to what it held.
+// to what it held. kind distinguishes engine-heap-tracked Go records
+// (*shape, *closure) whose engine-heap death must invalidate the parked entry
+// even before Go's GC collects the Go struct.
 type jitParkSlot struct {
-	at *unsafe.Pointer
-	w  weak.Pointer[byte]
+	at   *unsafe.Pointer
+	w    weak.Pointer[byte]
+	kind uint8
 }
+
+const (
+	jitParkSlotOther uint8 = iota
+	jitParkSlotShape
+	jitParkSlotClosure
+)
 
 // hold clears the pointer slot at, keeping a weak pointer to what it held
 // -- one of the package's static objects too, the caches' sentinels and
 // the holder of what is found nowhere, in the binary's data, whose weak
 // pointer never goes nil.
-func (p *jitParked) hold(at *unsafe.Pointer) {
+func (p *jitParked) hold(at *unsafe.Pointer, kind uint8) {
 	x := *at
 	if x == nil {
 		return
@@ -259,7 +277,7 @@ func (p *jitParked) hold(at *unsafe.Pointer) {
 			p.weaks[x] = w
 		}
 	}
-	p.slots = append(p.slots, jitParkSlot{at: at, w: w})
+	p.slots = append(p.slots, jitParkSlot{at: at, w: w, kind: kind})
 	*at = nil
 }
 
@@ -283,9 +301,11 @@ var (
 		reflect.TypeFor[*jitRegFeedback]():  true,
 		reflect.TypeFor[*jitForwardFrame](): true,
 	}
-	jitParkValue = reflect.TypeFor[Value]()
-	jitParkPool  = reflect.TypeFor[*abi.ObjectPool]()
-	jitParkCells = reflect.TypeFor[[]*Value]()
+	jitParkValue   = reflect.TypeFor[Value]()
+	jitParkPool    = reflect.TypeFor[*abi.ObjectPool]()
+	jitParkCells   = reflect.TypeFor[[]*Value]()
+	jitParkShape   = reflect.TypeFor[*shape]()
+	jitParkClosure = reflect.TypeFor[*closure]()
 )
 
 // jitParkPlan is how a parking walks a value of one type: what of the
@@ -310,11 +330,12 @@ type jitParkPlan struct {
 // pool, a Value, the cells, or a structure walked into, a slice or an
 // array of elem's values of size bytes, n of the array's.
 type jitParkOp struct {
-	kind uint8
-	off  uintptr
-	elem *jitParkPlan
-	size uintptr
-	n    int
+	kind     uint8
+	slotKind uint8
+	off      uintptr
+	elem     *jitParkPlan
+	size     uintptr
+	n        int
 }
 
 // The kinds of a plan's steps, those with an elem's plan from
@@ -375,6 +396,12 @@ func (b jitParkBuild) ops(pl *jitParkPlan, t reflect.Type, off uintptr) {
 		switch {
 		case jitParkWeak[t]:
 			op.kind = jitParkHold
+			switch t {
+			case jitParkShape:
+				op.slotKind = jitParkSlotShape
+			case jitParkClosure:
+				op.slotKind = jitParkSlotClosure
+			}
 		case t == jitParkPool:
 			op.kind = jitParkPoolOp
 		case jitParkInto[t]:
@@ -416,7 +443,7 @@ func (p *jitParked) walk(pl *jitParkPlan, x unsafe.Pointer) {
 		at := unsafe.Add(x, op.off)
 		switch op.kind {
 		case jitParkHold:
-			p.hold((*unsafe.Pointer)(at))
+			p.hold((*unsafe.Pointer)(at), op.slotKind)
 		case jitParkPoolOp:
 			p.pool(*(**abi.ObjectPool)(at))
 		case jitParkIntoOp:
@@ -454,11 +481,11 @@ type jitParkSliceHeader struct {
 
 // value holds weakly what x holds: a value of an object's tag holds the
 // object, an accessor pair or a template, each the heap's but for the
-// statics hold leaves as they are.
+// statics hold leaves as they are. Under the 8-byte engine-heap model,
+// Values carry no Go pointers (engine-heap objects are uint32 Refs), so
+// there is no Go pointer slot to weaken here.
 func (p *jitParked) value(x *Value) {
-	if b := math.Float64bits(x.num); b == objectBits || b == accessorBits || b == templateBits {
-		p.hold(&x.ref)
-	}
+	_ = x
 }
 
 // once reports whether x is walked for the first time.
@@ -501,10 +528,11 @@ func (p *jitParked) pool(pool *abi.ObjectPool) {
 		return
 	}
 	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
-	pool.Count, pool.Proto = 0, nil
+	clear(pool.Refs[:min(pool.Count, uint64(len(pool.Refs)))])
+	pool.Count, pool.Proto, pool.ProtoRef = 0, nil, 0
 	rp := &jitParked{s: s, weaks: p.weaks}
 	if src := (*jitPoolSource)(pool.Source); src != nil {
-		src.sample, src.samples = nil, [jitArraySamples]*Object{}
+		src.sample, src.samples = 0, [jitArraySamples]Object{}
 		rp.walk(jitParkPlans.source, unsafe.Pointer(src))
 	}
 	rp.weaks = nil
@@ -542,14 +570,31 @@ func (p *jitParked) take() (held []unsafe.Pointer, ok bool) {
 
 // takeSlots is take of p's own slots, appended to held.
 func (p *jitParked) takeSlots(held []unsafe.Pointer) ([]unsafe.Pointer, bool) {
+	if p.heapDead {
+		return held, false
+	}
 	for i := range p.slots {
 		x := p.slots[i].w.Value()
-		if x == nil {
+		if x == nil || p.slots[i].dead(x) {
 			return held, false
 		}
 		held = append(held, unsafe.Pointer(x))
 	}
 	return held, true
+}
+
+// dead reports whether x, what the slot held, has died in the engine heap
+// though the Go collector has not taken its record yet: a layout, or a
+// closure whose realm or template did.
+func (s *jitParkSlot) dead(x *byte) bool {
+	switch s.kind {
+	case jitParkSlotShape:
+		return (*shape)(unsafe.Pointer(x)).recordDead
+	case jitParkSlotClosure:
+		cl := (*closure)(unsafe.Pointer(x))
+		return cl.realm != nil && cl.realm.recordDead || cl.closureCode != nil && cl.closureCode.recordDead
+	}
+	return false
 }
 
 // put writes back what take read, the slots of p and of its pools parked
@@ -603,7 +648,8 @@ func (s *jitState) poolPutBack(pool *abi.ObjectPool, rp *jitParked) {
 // made wrong.
 func jitPoolCutLoose(pool *abi.ObjectPool) {
 	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
-	pool.Count, pool.Proto, pool.Source = 0, nil, nil
+	clear(pool.Refs[:min(pool.Count, uint64(len(pool.Refs)))])
+	pool.Count, pool.Proto, pool.ProtoRef, pool.Source = 0, nil, 0, nil
 }
 
 // regPoolsTaken has the pools e's code takes be in use as it is put in
@@ -645,7 +691,7 @@ func (s *jitState) regPoolsLetGo() {
 // bound in the code made so. A length's site has its count begun again as
 // its cases go (deoptsKept).
 func regForgotten(o *jitLearned) *jitLearned {
-	return &jitLearned{reg: o.reg, regLink: o.regLink,
+	return &jitLearned{reg: o.reg, regLink: o.regLink, lists: o.lists,
 		failed: o.failed, failedEntries: o.failedEntries, siteDeopts: o.deoptsKept(), bigints: o.bigints, bigwide: o.bigwide, resumed: o.resumed,
 		typedReads: o.typedReads, stringReads: o.stringReads, keyedReads: o.keyedReads, keyedWrites: o.keyedWrites,
 		regHints: o.regHints, poly: o.topSites()}
@@ -803,7 +849,7 @@ func (s *jitState) jitRegParkSome(n int) {
 	var cands jitParkCands
 	for key, e := range s.regCache {
 		if e.code == nil || e.parked != nil || s.regInUseOf(e, called) || key.gone() ||
-			e == s.regGoOnFrom || e == s.regGoMark.e || e.life != nil && e.life.osrJob != nil {
+			e == s.regGoOnFrom || uint64(e.serial) == s.regGoMark.serial || e.life != nil && e.life.osrJob != nil {
 			continue
 		}
 		serial, _ := s.regVictimSerial(key, uint64(e.serial))
@@ -925,6 +971,7 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	if l := e.life; l != nil && l.jitLearned != nil {
 		p.learned = l.jitLearned
 		l.jitLearned = regForgotten(p.learned)
+		p.learned.parked = true
 		p.own = true
 		p.walk(plans.learned, unsafe.Pointer(p.learned))
 		p.own = false
@@ -935,6 +982,7 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	globalsLetGo(e.code.Bindings())
 	p.seen, p.weaks, p.inUse = nil, nil, nil
 	e.parked = p
+	s.young.entry(e)
 	delete(s.regCache, key)
 	if s.regParked == nil {
 		s.regParked = map[jitKey]*jitRegEntry{}
@@ -983,6 +1031,7 @@ func (s *jitState) regUnpark(e *jitRegEntry) bool {
 	if l := e.life; l != nil && p.learned != nil {
 		regRemembered(p.learned, l.jitLearned)
 		l.jitLearned = p.learned
+		l.parked = false
 	}
 	if s.regCache == nil {
 		s.regCache = map[jitKey]*jitRegEntry{}

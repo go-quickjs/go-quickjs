@@ -24,7 +24,7 @@ func jitShapeRunForTest(t *testing.T, setup, name string, rounds ...string) (*Ru
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	var out []jitShapeRound
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, "String("+src+")"))
@@ -39,7 +39,7 @@ func jitShapeRunForTest(t *testing.T, setup, name string, rounds ...string) (*Ru
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, w := gv.String().Go(), wv.String().Go(); got != w {
+		if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 			t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, got, w)
 		}
 		if _, ok := jitViewForTest(r, cl); !ok {
@@ -56,7 +56,7 @@ type jitShapeRound struct{ deopts, hosts, compiles uint64 }
 // as its code is compiled now (jitFeedback.Property), and its cache.
 func jitReadSite(t *testing.T, r *Runtime, name, key string) (siteMega bool, c *propCache) {
 	t.Helper()
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	cv, ok := jitViewForTest(r, cl)
 	if !ok || cv.reg == nil {
 		t.Fatalf("%s has no code", name)

@@ -55,7 +55,7 @@ func TestJITRecursiveCallsSeeded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	trace := r.global.getOwn(r.atoms.intern("w")).value().Object().proto().getOwn(r.atoms.intern("walk")).value().Object().fn().closure
+	trace := r.objFn(r.objGetOwn(r.objProto(r.objGetOwn(r.global, r.atoms.intern("w")).value().Object()), r.atoms.intern("walk")).value().Object()).closure
 	if n := jitRegInlineSize(firstReg(trace.fn)); n <= ssa.MaxInline {
 		t.Fatalf("walk is %d bytes, small enough to inline", n)
 	}

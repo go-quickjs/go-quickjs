@@ -216,7 +216,7 @@ func bridgeGivenRun(t *testing.T, setup, want string, baseline, marking, native,
 		if s.ssaCtxs[b.slot].Given != 0 {
 			marks++
 		}
-		if cl := r.stack[b.base].object().fn().closure; n.cl != uintptr(unsafe.Pointer(cl)) {
+		if cl := r.objFn(r.stack[b.base].Object()).closure; n.cl != uintptr(unsafe.Pointer(cl)) {
 			others++
 			n.cl = uintptr(unsafe.Pointer(cl))
 		}
@@ -229,11 +229,11 @@ func bridgeGivenRun(t *testing.T, setup, want string, baseline, marking, native,
 	}
 	r.jitTest.goCallWork = nil
 	r.jitTest.jitStubWorks()
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %.400s, want %.400s", got, want)
 	}
 	bridgeStackEmptyForTest(t, r, args)
 	if (marks < 100) != none || (others < 100) != (native || none) {
-		t.Errorf("%d calls of Go of a level whose context is marked, %d of one whose frame was given", marks, others)
+		countErrorf(t, "%d calls of Go of a level whose context is marked, %d of one whose frame was given", marks, others)
 	}
 }

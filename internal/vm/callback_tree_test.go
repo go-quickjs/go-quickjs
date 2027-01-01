@@ -69,19 +69,21 @@ func TestCallbackTreeRest(t *testing.T) {
 		"RangeError at 2 | RangeError at 2 | RangeError at 2 | bottom0,bottom0 | outer0,outer0"
 	r := newTestRuntime(t, Config{})
 	v, err := r.Run(compileForTest(t, src))
+	var got string
 	var planned bool
 	if err == nil {
+		got = r.strCopyGo(v.String())
 		g, gerr := r.Run(compileForTest(t, `last`))
 		if gerr != nil {
 			t.Fatal(gerr)
 		}
-		planned = g.Object().fn().regCall != nil
+		planned = r.objFn(g.Object()).regCall != nil
 	}
 	r.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got != want {
 		t.Errorf("got:\n%s\nwant\n%s", got, want)
 	}
 	if !planned {
@@ -152,14 +154,14 @@ func TestRetainedCallbackArguments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("jit %v: got %q, want %q", jit, got, want)
 		}
 		if len(r.argStack) != 0 {
 			t.Fatalf("jit %v: kept %d arguments after a throw", jit, len(r.argStack))
 		}
 		for _, name := range []string{"outer", "nested"} {
-			cb := r.regCallbackOf(r.global.getOwn(r.atoms.intern(name)).value(), Undefined)
+			cb := r.regCallbackOf(r.objGetOwn(r.global, r.atoms.intern(name)).value(), Undefined)
 			if cb == nil || !cb.c.args {
 				t.Fatalf("jit %v: %s was not kept with its arguments", jit, name)
 			}
@@ -217,7 +219,7 @@ func TestBuiltinEntryFrames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	var depths string
 	for i, cfg := range []Config{nativeConfig(true), nativeConfig(false), {JIT: true}} {

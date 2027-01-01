@@ -100,7 +100,7 @@ func privateAccessorCheck(t *testing.T, r *Runtime, rounds int) {
 		if err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
-		if got := v.String().Go(); got != privateAccessorWant {
+		if got := r.strGo(v.String()); got != privateAccessorWant {
 			t.Fatalf("round %d:\n got %s\nwant %s", i, got, privateAccessorWant)
 		}
 	}
@@ -269,7 +269,7 @@ func privateAccessorEdgeCheck(t *testing.T, r *Runtime, rounds int) {
 		if err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
-		got := strings.Split(v.String().Go(), "\n")
+		got := strings.Split(r.strGo(v.String()), "\n")
 		if len(got) != len(want) {
 			t.Fatalf("round %d: %d lines, want %d", i, len(got), len(want))
 		}
@@ -286,7 +286,7 @@ func privateAccessorEdgeCheck(t *testing.T, r *Runtime, rounds int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "RangeError: maximum call stack size exceeded" {
+	if got := r.strGo(v.String()); got != "RangeError: maximum call stack size exceeded" {
 		t.Errorf("a getter without end: %s", got)
 	}
 }

@@ -101,7 +101,9 @@ func numberElemsRun(t *testing.T, m numberElemsMode, noInline, src, warm, last s
 	if m.cfg.JIT {
 		jitDefaultsForTest(r)
 	}
-	other := r.NewRealm()
+	other := keepRealm(t, r)
+	otherRoot := r.NewRealmRoot(other)
+	defer r.heap.ReleaseHostRoot(otherRoot)
 	run := func(re *Realm, code string) Value {
 		t.Helper()
 		var v Value
@@ -123,7 +125,8 @@ func numberElemsRun(t *testing.T, m numberElemsMode, noInline, src, warm, last s
 		}
 	}
 	run(nil, numberElemsPrelude)
-	otherPut, err := r.Call(run(other, "(function (del) { return function (a, k, v) { if (v === del) delete a[k]; else a[k] = v; return 0; } })"), Undefined, []Value{run(nil, "DEL")})
+	makePut := keepValue(t, r, run(other, "(function (del) { return function (a, k, v) { if (v === del) delete a[k]; else a[k] = v; return 0; } })"))
+	otherPut, err := r.Call(makePut, Undefined, []Value{run(nil, "DEL")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +151,7 @@ func numberElemsRun(t *testing.T, m numberElemsMode, noInline, src, warm, last s
 		}
 		before = numberElemsNative(r)
 	}
-	got := run(nil, last).String().Go()
+	got := r.strGo(run(nil, last).String())
 	if m.name == "optimizing" && numberElemsNative(r) == before {
 		t.Errorf("%s: work did not run in its code", last)
 	}

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // jsonRepeated runs each case four times in one runtime, and then all of them
@@ -606,6 +606,7 @@ func TestJSONBatchesAreBounded(t *testing.T) {
 	const records = 100000
 	rt := quickjs.New()
 	defer rt.Close()
+	before := hostaccess.Live(rt)
 	if _, err := rt.Eval(fmt.Sprintf(`var parts = [];
 		for (var i = 0; i < %d; i++) parts.push('{"id":"i' + i + '","a":"a","b":"b","c":"c","d":"d","e":"e","f":"f","g":"g","h":"h","i":"i"}');
 		var doc = "[" + parts.join(",") + "]"; parts = null;`, records)); err != nil {
@@ -615,24 +616,17 @@ func TestJSONBatchesAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	heap := func() int64 {
-		runtime.GC()
-		runtime.GC()
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-		return int64(m.HeapAlloc)
-	}
-	before := heap()
 	if _, err := rt.Eval(`var d = JSON.parse(doc); doc = null; var kept = d.map(function (r) { return r.id; }); d = null;`); err != nil {
 		t.Fatal(err)
 	}
-	held := heap() - before
-	// What is kept is the document, held by the slices, and an array of
-	// strings and their headers; of what the batches hold, no more than the
-	// document again. Before, it was all of a million headers, 48 MB.
-	limit := int64(size.Int()) + records*(16+48) + 1<<20
+	held := hostaccess.Live(rt) - before
+	// What is kept is an array of strings, each a copy, being short; of what
+	// the batches hold, and of the document, nothing. Before, it was all of a
+	// million headers, 48 MB. The heap lists the holes that what died left
+	// between the strings, of 16 bytes each, for as long as they lie so.
+	limit := int64(records*(8+32+16) + 1<<20)
 	if held > limit {
-		t.Errorf("a tenth of the strings holds %d bytes of a document of %d, more than %d", held, size.Int(), limit)
+		countErrorf(t, "a tenth of the strings holds %d bytes of a document of %d, more than %d", held, size.Int(), limit)
 	}
 }
 

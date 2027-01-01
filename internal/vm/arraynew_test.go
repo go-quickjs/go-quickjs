@@ -42,10 +42,10 @@ func TestArrayConstructionLeaf(t *testing.T) {
 		r.Close()
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
-	if op := r.proto.arrayCtor.fn().elemOp; op != elemArrayNew {
+	if op := r.objFn(r.proto.arrayCtor).elemOp; op != elemArrayNew {
 		t.Errorf("Array's op is %d, want elemArrayNew", op)
 	}
 	r.Close()

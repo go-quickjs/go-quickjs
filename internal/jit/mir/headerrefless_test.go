@@ -1,19 +1,16 @@
 package mir
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// TestHeaderReflessSlots checks that the entries clear the pointer word of
-// every slot of the header that holds no pointer (headerReflessInto), each
-// layout's: a generator level's generator and cursor and a new.target
-// kept alone are number words whose slots' pointer words nothing wrote,
-// which had been left holding what the VM's stack held there before.
-func TestHeaderReflessSlots(t *testing.T) {
+// TestHeaderLayout checks that layHeader assigns a distinct 8-byte slot to
+// every active level header word starting at headerBase, and reports the
+// exact slot count in headerSlots.
+func TestHeaderLayout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -30,31 +27,28 @@ func TestHeaderReflessSlots(t *testing.T) {
 			c := &core{f: &f}
 			c.hdrCallTarget, c.hdrCallCallee, c.hdrTailsSelf, c.hdrAwaits = hdr.calls, hdr.calls, hdr.tails, hdr.awaits
 			c.layHeader()
-			var want []int32
-			for s := range c.headerSlots {
-				slot, laid, ref := int32(c.keepBase()+c.keeps+s), false, false
-				for w, at := range c.header {
-					if at == slot {
-						laid = true
-						ref = ref || abi.LevelWord(w).Ref()
-					}
+			seen := make(map[int32]abi.LevelWord)
+			base := int32(c.headerBase())
+			for w, at := range c.header {
+				if at < 0 {
+					continue
 				}
-				if laid && !ref {
-					want = append(want, slot)
+				if at < base || at >= base+int32(c.headerSlots) {
+					t.Errorf("%s, %+v: word %d at slot %d outside [%d,%d)", tc.name, hdr, w, at, base, base+int32(c.headerSlots))
 				}
-			}
-			var buf [abi.NumLevelWords]int32
-			got := c.headerReflessInto(&buf)
-			if !slices.Equal(got, want) {
-				t.Errorf("%s, %+v: refless slots %v, want %v", tc.name, hdr, got, want)
-			}
-			for _, w := range []abi.LevelWord{abi.LevelGenObject, abi.LevelGenCursor, abi.LevelCallTarget, abi.LevelCallCallee, abi.LevelAwaitJob} {
-				if s := c.header[w]; s >= 0 && !slices.Contains(got, s) {
-					t.Errorf("%s, %+v: word %d's slot %d not cleared", tc.name, hdr, w, s)
+				if prev, dup := seen[at]; dup {
+					t.Errorf("%s, %+v: word %d shares slot %d with word %d", tc.name, hdr, w, at, prev)
 				}
+				seen[at] = abi.LevelWord(w)
 			}
-			if s := c.header[abi.LevelNewTarget]; s >= 0 && !f.This && !slices.Contains(got, s) {
-				t.Errorf("%s: new.target's slot %d, alone, not cleared", tc.name, s)
+			if len(seen) != c.headerSlots {
+				t.Errorf("%s, %+v: laid %d words, headerSlots=%d", tc.name, hdr, len(seen), c.headerSlots)
+			}
+			if f.This && (c.header[abi.LevelThisNum] < 0 || c.header[abi.LevelInstanceNum] < 0) {
+				t.Errorf("%s, %+v: derived LevelThisNum/LevelInstanceNum not assigned", tc.name, hdr)
+			}
+			if f.NewTarget && c.header[abi.LevelNewTarget] < 0 {
+				t.Errorf("%s, %+v: LevelNewTarget not assigned", tc.name, hdr)
 			}
 		}
 	}

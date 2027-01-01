@@ -125,24 +125,24 @@ func TestJITArgumentsRead(t *testing.T) {
 			after := r.RegNativeStats().HostOps
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 			if n := r.jit.frameOps - ops; n != 0 {
-				t.Errorf("%d operations on a frame in a warm run of hot(200)", n)
+				countErrorf(t, "%d operations on a frame in a warm run of hot(200)", n)
 			}
 			for _, op := range []string{"args_index", "args_len", "arguments"} {
 				if n := after[op] - before[op]; n != 0 {
-					t.Errorf("%d exits at %s once warm: %v", n, op, after)
+					countErrorf(t, "%d exits at %s once warm: %v", n, op, after)
 				}
 			}
 			// 200 turns of 5 calls of list and append, which read their
 			// arguments some 3,000 times: the calls of Go left are the
 			// pools' refills.
 			if calls > 100 {
-				t.Errorf("%d calls of Go in a warm run of hot(200): its arguments' reads are Go's", calls)
+				countErrorf(t, "%d calls of Go in a warm run of hot(200): its arguments' reads are Go's", calls)
 			}
 			t.Logf("%d calls of Go in a warm run of hot(200)", calls)
 			for _, name := range []string{"list", "append"} {
 				v := jitCodeNamedForTest(t, r, name)
 				if l := v.link(r, jitGlobalClosureForTest(r, name)); l == nil || l.in == 0 {
-					t.Errorf("%s was never called natively", name)
+					countErrorf(t, "%s was never called natively", name)
 				}
 			}
 			if fns, _, _ := regCompileARM64(t, r); fns == 0 {

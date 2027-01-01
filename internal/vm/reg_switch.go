@@ -2,7 +2,6 @@ package vm
 
 import (
 	"math"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -71,7 +70,7 @@ func newRegSwitchTable(cases []bytecode.SwitchCase) *regSwitchTable {
 		most := 0
 		lens := make([]int, len(strs))
 		for i, s := range strs {
-			lens[i] = NewString(s.Str).length
+			_, lens[i] = scanString(s.Str)
 			most = max(most, lens[i])
 		}
 		t.byLen = make([]int32, most+2)
@@ -107,10 +106,10 @@ func newRegSwitchTable(cases []bytecode.SwitchCase) *regSwitchTable {
 
 // lookup is the pc of the body v goes to, or -1: a string the constant a
 // case was made from first by its pointer.
-func (t *regSwitchTable) lookup(v Value, consts []Value) int32 {
+func (t *regSwitchTable) lookup(r *Runtime, v Value, consts []Value) int32 {
 	switch {
 	case v.IsNumber():
-		f := v.num
+		f := v.Number()
 		if t.dense != nil {
 			if f >= t.lo && f <= t.hi {
 				if i := int(f - t.lo); float64(i)+t.lo == f {
@@ -130,18 +129,16 @@ func (t *regSwitchTable) lookup(v Value, consts []Value) int32 {
 			}
 		}
 	case v.IsString():
-		s := (*String)(v.ref)
-		if s.length >= len(t.byLen)-1 {
+		s := v.stringUnsafe()
+		sl := r.strLen(s)
+		if sl >= len(t.byLen)-1 {
 			return -1
 		}
-		for _, e := range t.flat[t.byLen[s.length]:t.byLen[s.length+1]] {
-			if int(e.K) < len(consts) && consts[e.K].ref == unsafe.Pointer(s) {
+		for _, e := range t.flat[t.byLen[sl]:t.byLen[sl+1]] {
+			if int(e.K) < len(consts) && consts[e.K].sameRef(v) {
 				return int32(e.To)
 			}
-			if s.left != nil {
-				s.Go()
-			}
-			if s.s == e.Str {
+			if r.strFlatView(s) == e.Str {
 				return int32(e.To)
 			}
 		}

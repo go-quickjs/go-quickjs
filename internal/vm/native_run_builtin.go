@@ -23,13 +23,13 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // regNative's, which asks again.
 func nativeBuiltin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if r := st.r; r.meter == nil {
-		fd := st.cl.regCalls[w.C()].callee.fn()
+		fd := st.r.objFn(st.cl.regCalls[w.C()].callee)
 		if fd.mathOp != 0 || fd.elemOp != 0 {
 			base := st.wb + int(w.A())
 			args := r.stack[base+2 : base+2+int(w.X())]
 			v, ok := Undefined, false
 			if fd.mathOp != 0 {
-				v, ok = mathCall(fd.mathOp, args)
+				v, ok = r.mathCall(fd.mathOp, args)
 			} else {
 				this := Undefined
 				if w.Op().MethodCall() {
@@ -39,7 +39,7 @@ func nativeBuiltin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 					v, ok = r.pureElemOp(op, this, args, true)
 				} else if leafChecks[op](r, this, args) {
 					var err error
-					v, err = fd.native(r, this, args)
+					v, err = r.callNative(fd, this, args)
 					ok = err == nil
 				}
 			}
@@ -92,10 +92,10 @@ func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 	r, f, c := st.r, st.f, st.c
 	win := regWindow(r.stack, st.wb+int(w.A()))
 	calls := f.cl.regCalls
-	if uint(w.C()) >= uint(len(calls)) || !regIsObject(&win[0]) {
+	if uint(w.C()) >= uint(len(calls)) || !win[0].IsObject() {
 		return regTable[w.Op()](regs, w, pc, st)
 	}
-	e, o := &calls[w.C()], (*Object)(win[0].ref)
+	e, o := &calls[w.C()], win[0].Object()
 	method := w.Op().MethodCall()
 	if jitBuilt && e.callee != o && r.jitOn() {
 		if o == r.callFn {
@@ -106,7 +106,7 @@ func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 	if e.callee == o || e.kind == regCallGen || e.kind == regCallMarked || method && pc < len(c.rc.Marks) && c.rc.Marks[pc] != 0 {
 		return regTable[w.Op()](regs, w, pc, st)
 	}
-	if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound {
+	if fd := st.r.objFn(o); fd != nil && fd.closure != nil && !fd.bound {
 		// A callee the handler enters with a frame, and a leaf whose
 		// answer the handler reads itself, from the regcomp's
 		// classification -- a parameter, a constant, a captured binding
@@ -121,12 +121,12 @@ func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 		// the call made again as it dispatches it again: the first count
 		// is taken back (jitRegUncount), so that the site's frequency, which
 		// the JIT inlines by, counts the call once.
-		cl, rc, kind, this, enter := r.regCallKind(fd, method, c)
+		cl, rc, kind, this, enter := r.regCallKind(o, fd, method, c)
 		if jitBuilt && r.jitOn() {
 			r.jitNoteCallKind(f.cl, c, int(w.C()), e, o, cl, kind, enter)
 		}
 		if enter && kind != 0 && (rc.leaf == regLeafNone || rc.leaf >= regLeafArg || rc.leafUp != 0) && !rc.args && !regTypedCross(rc, c) && (kind != regCallObjThis || win[1].IsObject()) {
-			if !f.cl.regCallsHeld {
+			if !f.cl.regCallsYoung {
 				r.regCallsHold(f.cl.closureCode)
 			}
 			regCacheCallee(e, o, cl, rc, this, kind, c)
@@ -225,7 +225,7 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	if len(nf.openUpvalues) != 0 {
 		nf.openUpvalues = nf.openUpvalues[:0]
 	}
-	if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || !nf.native.none() || nf.args != nil {
+	if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != 0 || nf.native != "" || nf.args != nil {
 		regClearFrame(nf)
 	}
 	if rc.newTarget {
@@ -241,10 +241,13 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	}
 	nf.regKind = 0
 	if rc.ncap != 0 && len(nf.openUpvalues) != 0 {
-		regCloseUpvalues(nf)
+		r.regCloseUpvalues(nf)
 	}
 	r.frameDepth--
 	r.stackTop = saved
+	if saved > r.stackHigh {
+		r.stackHigh = saved
+	}
 	if err != nil {
 		return st.done(r.regCallWEnd(nf, regFrameCall, err, saved, wb+int(w.B())))
 	}

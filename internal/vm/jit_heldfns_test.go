@@ -127,7 +127,7 @@ func heldFnsWarm(t *testing.T, c heldFnsCase) (*Runtime, weak.Pointer[bytecode.F
 		if v, err := r.Call(use, Undefined, []Value{f, Float(400)}); err != nil || v.Number() != c.want {
 			t.Fatalf("use = %v, %v; want %v", v, err, c.want)
 		}
-		cl := f.Object().fn().closure
+		cl := r.objFn(f.Object()).closure
 		fn, link = weak.Make(cl.fn), r.jit.regLinks[r.jitRegKeyOf(cl)]
 	}
 	return r, fn, link
@@ -191,14 +191,15 @@ func TestJITFunctionsHeldLetGo(t *testing.T) {
 			r.SetJITBackground(false)
 			var realms []weak.Pointer[Realm]
 			for range 4 {
-				re := r.Realm
+				re, drop := r.Realm, func() {}
 				if !own {
-					re = r.NewRealm()
+					re, drop = rootedRealm(r)
 					realms = append(realms, weak.Make(re))
 				}
 				if v, err := r.RunIn(re, compileForTest(t, src)); err != nil || v.Number() != want {
 					t.Fatalf("got %v, %v; want %v", v, err, want)
 				}
+				drop()
 			}
 			var fns []weak.Pointer[bytecode.Function]
 			held := 0
@@ -209,7 +210,7 @@ func TestJITFunctionsHeldLetGo(t *testing.T) {
 				}
 			}
 			if held == 0 {
-				t.Fatal("no code holds a function it calls")
+				countFatalf(t, "no code holds a function it calls")
 			}
 			if n := jitRealmFlushed(t, r, setEpoch, nil); n != 0 {
 				t.Errorf("%d entries of dropped realms left", n)

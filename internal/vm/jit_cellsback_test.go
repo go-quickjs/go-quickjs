@@ -77,7 +77,7 @@ func TestJITCellsBack(t *testing.T) {
 	r := jitAgreesForTestWith(t, jitStressConfig{}, cellsBackSetup, rounds[:7]...)
 	for _, name := range []string{"scale", "deep"} {
 		if _, _, unmade, ok := jitCalledForTest(r, name); !ok || unmade == 0 {
-			t.Errorf("%s does not inline its callback unmade: %+v", name, jitCodeEntryNamedForTest(r, name))
+			countErrorf(t, "%s does not inline its callback unmade: %+v", name, jitCodeEntryNamedForTest(r, name))
 		}
 	}
 	// Each a loop of 2,000 native calls -- deep's of itself five deep --
@@ -90,10 +90,10 @@ func TestJITCellsBack(t *testing.T) {
 	// calls make some 15, and 2,064 with each call's block of cells.
 	for _, f := range []string{"scale(i, -1)", "turns(i)", "deep(4, i)"} {
 		prog := compileForTest(t, `(() => { let r = 0; for (let i = 0; i < 2000; i++) r += `+f+`; return r })()`)
-		jitRunMallocs(t, r, prog)
-		n := jitRunMallocs(t, r, prog)
+		jitRunMallocs(t, r, prog, anyBytes)
+		n := jitRunMallocs(t, r, prog, few)
 		if n > 600 {
-			t.Errorf("2,000 calls of %s: %d allocations", f, n)
+			countErrorf(t, "2,000 calls of %s: %d allocations", f, n)
 		}
 	}
 	// And while the collector marks, the cells go back with Go's write
@@ -103,24 +103,23 @@ func TestJITCellsBack(t *testing.T) {
 	r = jitAgreesForTestWith(t, jitStressConfig{}, cellsBackSetup, rounds[:7]...)
 	for _, f := range []string{"scale(i, -1)", "turns(i)", "deep(4, i)"} {
 		prog := compileForTest(t, `(() => { let r = 0; for (let i = 0; i < 2000; i++) r += `+f+`; return r })()`)
-		jitRunMallocs(t, r, prog)
-		n := jitRunMallocs(t, r, prog)
+		jitRunMallocs(t, r, prog, anyBytes)
+		n := jitRunMallocs(t, r, prog, few)
 		if n > 600 {
-			t.Errorf("while marking, 2,000 calls of %s: %d allocations", f, n)
+			countErrorf(t, "while marking, 2,000 calls of %s: %d allocations", f, n)
 		}
 	}
 }
 
 // jitRunMallocs is the allocations of a run of prog in r, the collector
-// held off, counted once the freezing worker is done (jitCallbackMallocs).
-func jitRunMallocs(t *testing.T, r *Runtime, prog *bytecode.Function) uint64 {
+// held off, counted once the freezing worker is done, most what it may take of
+// the engine's heap (jitCallbackMallocs).
+func jitRunMallocs(t *testing.T, r *Runtime, prog *bytecode.Function, most uint64) uint64 {
 	t.Helper()
-	var before, after runtime.MemStats
 	regcomp.AwaitFreezing()
-	runtime.ReadMemStats(&before)
+	before := figuresOf(r)
 	if _, err := r.Run(prog); err != nil {
 		t.Fatal(err)
 	}
-	runtime.ReadMemStats(&after)
-	return after.Mallocs - before.Mallocs
+	return before.since(t, r, most).mallocs
 }

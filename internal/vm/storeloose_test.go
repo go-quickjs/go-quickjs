@@ -72,14 +72,14 @@ func TestStoreCacheKeepsNoLooseLayout(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if got := v.String().Go(); got != want {
+						if got := r.strGo(v.String()); got != want {
 							t.Errorf("%s of prototype %s, another property beside %v: got %s, want %s", object, proto, beside, got, want)
 						}
 					}
 				}
 			}
 			if m.cfg.JIT && r.JITStats().Entries == 0 {
-				t.Error("no native code ran")
+				countErrorf(t, "no native code ran")
 			}
 		})
 	}
@@ -96,7 +96,7 @@ func TestStoreCacheGivesALooseObjectALayoutOnce(t *testing.T) {
 	for _, native := range []bool{true, false} {
 		r := newTestRuntime(t, Config{}.withNative(native))
 		defer r.Close()
-		get := func(src string) *Object {
+		get := func(src string) Object {
 			t.Helper()
 			v, err := r.Run(compileForTest(t, src))
 			if err != nil {
@@ -106,7 +106,7 @@ func TestStoreCacheGivesALooseObjectALayoutOnce(t *testing.T) {
 		}
 		site := func(name string) *propCache {
 			t.Helper()
-			cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 			for _, w := range cl.fn.RegCompiled().Code {
 				if w.Op() == bytecode.RSetProp {
 					return &cl.ic[w.C()]
@@ -122,29 +122,29 @@ func TestStoreCacheGivesALooseObjectALayoutOnce(t *testing.T) {
 			function write(o, v) { o.y = v }
 			function fresh(o, v) { o.y = v }
 			var o = make(); add(o, 1); o`)
-		if s := o.shape; !s.loose {
+		if s := r.objShape(o); !s.loose {
 			t.Fatalf("native %v: an addition gave the object a layout a cache may remember", native)
 		}
 		get(`write(o, 2); o`)
-		s := o.shape
+		s := r.objShape(o)
 		if s.loose || !s.unique {
 			t.Errorf("native %v: a write left the object a layout loose %v, unique %v", native, s.loose, s.unique)
 		}
 		get(`for (var i = 0; i < 50; i++) write(o, i); o`)
-		if c := site("write"); o.shape != s || c.shape != s || c.fills != 1 {
-			t.Errorf("native %v: after 50 writes the object's layout is the first's %v, the site's entry's %v, its fills %d", native, o.shape == s, c.shape == s, c.fills)
+		if c := site("write"); r.objShape(o) != s || c.shape != s || c.fills != 1 {
+			t.Errorf("native %v: after 50 writes the object's layout is the first's %v, the site's entry's %v, its fills %d", native, r.objShape(o) == s, c.shape == s, c.fills)
 		}
 		all := get(`
 			var all = []
 			for (var i = 0; i < 50; i++) { var a = make(); a.y = 0; fresh(a, i); all.push(a) }
 			all`)
 		given := 0
-		for i, v := range all.elemsOf() {
+		for i, v := range r.objElems(all) {
 			o := v.Object()
-			if got := o.vals()[o.findOwn(r.atoms.intern("y"))]; !got.sameBits(Int(i)) {
+			if got := r.objVals(o)[r.objFindOwn(o, r.atoms.intern("y"))]; !got.sameBits(Int(i)) {
 				t.Errorf("native %v: object %d was given %v", native, i, got)
 			}
-			if !o.shape.loose {
+			if !r.objShape(o).loose {
 				given++
 			}
 		}

@@ -17,7 +17,7 @@ func shapeOfNew(t *testing.T, r *Runtime, src string) *shape {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.Object().shape
+	return r.objShape(v.Object())
 }
 
 // Register code's literals made at once (new_object_lit) take the realm's
@@ -28,8 +28,15 @@ func TestRegLiteralKeysShareALayout(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
-		want := shapeOfNew(t, r, `(function () { return {a: 1, b: 2} })()`)
+		first, err := r.Run(compileForTest(t, `(function () { return {a: 1, b: 2} })()`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinValue(first.HeapValue())
+		want := r.objShape(first.Object())
 		if want == nil || want.unique || want.loose || want.n != 2 {
+			r.heap.CloseHandleScope(sc)
 			t.Fatalf("native %v: no shared layout: %+v", native, want)
 		}
 		for _, src := range []string{
@@ -50,6 +57,7 @@ func TestRegLiteralKeysShareALayout(t *testing.T) {
 				t.Errorf("native %v: %s: the layout of {a, b}", native, src)
 			}
 		}
+		r.heap.CloseHandleScope(sc)
 		r.Close()
 	}
 }
@@ -60,18 +68,24 @@ func TestLiteralKeysByRealm(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	fn := compileForTest(t, `({a: 1, b: 2})`)
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	run := func(re *Realm) *shape {
 		t.Helper()
 		v, err := r.RunIn(re, fn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.Object().shape
+		r.heap.PinValue(v.HeapValue())
+		return r.objShape(v.Object())
 	}
-	a, b := r.NewRealm(), r.NewRealm()
+	a, b := keepRealm(t, r), keepRealm(t, r)
+	ra, rb := r.NewRealmRoot(a), r.NewRealmRoot(b)
+	defer r.ReleaseHostRoot(ra)
+	defer r.ReleaseHostRoot(rb)
 	x, y := run(a), run(b)
 	if x == y || x.proto != a.proto.object || y.proto != b.proto.object {
-		t.Fatalf("realms' layouts %p, %p of prototypes %p, %p", x, y, x.proto, y.proto)
+		t.Fatalf("realms' layouts %p, %p of prototypes %#x, %#x", x, y, x.proto, y.proto)
 	}
 	if run(a) != x {
 		t.Error("a realm's second run had another layout")
@@ -101,7 +115,7 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 	}
 	newRun := func() (*Runtime, func(int, bool)) {
 		r := newTestRuntime(t, Config{})
-		r.global.setOwnRaw(r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+		r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
 			func(*Runtime, Value, []Value) (Value, error) {
 				runtime.GC()
 				return Undefined, nil
@@ -123,7 +137,7 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 	for i := 1; i <= 500; i++ {
 		run(i, false)
 		if r.shapes.count != count {
-			t.Fatalf("run %d: the tree counts %d shapes, %d after the first", i, r.shapes.count, count)
+			countFatalf(t, "run %d: the tree counts %d shapes, %d after the first", i, r.shapes.count, count)
 		}
 	}
 	sweepShapes[struct{}](r.shapes)
@@ -139,7 +153,7 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 		run2(i, i%7 == 0)
 	}
 	if r2.shapes.count == live {
-		t.Fatalf("collections inside the runs made no shape again: %d", r2.shapes.count)
+		countFatalf(t, "collections inside the runs made no shape again: %d", r2.shapes.count)
 	}
 	sweepShapes[struct{}](r2.shapes)
 	if r2.shapes.count != live {
@@ -164,11 +178,11 @@ func TestLiteralKeysRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objs := v.Object().elemsOf()
-	if c := objs[0].Object().valc; c != 7 {
+	objs := r.objElems(v.Object())
+	if c := r.objValc(objs[0].Object()); c != 7 {
 		t.Errorf("a literal of the grown literal's keys has room for %d, want 7", c)
 	}
-	if c := objs[1].Object().valc; c != 2 {
+	if c := r.objValc(objs[1].Object()); c != 2 {
 		t.Errorf("a literal of other keys has room for %d, want 2", c)
 	}
 	v, err = r.Run(compileForTest(t, `
@@ -181,11 +195,11 @@ func TestLiteralKeysRoom(t *testing.T) {
 	}
 	runtime.GC()
 	pair := v.Object()
-	if pair.valn != 2 || pair.valc != 2 {
-		t.Fatalf("pair has %d values in room for %d", pair.valn, pair.valc)
+	if r.objValn(pair) != 2 || r.objValc(pair) != 2 {
+		t.Fatalf("pair has %d values in room for %d", r.objValn(pair), r.objValc(pair))
 	}
 	for i, want := range []string{"first", "second"} {
-		if got := pair.valAt(i); !got.IsObject() || got.Object().valAt(0).String().Go() != want {
+		if got := r.objValAt(pair, i); !got.IsObject() || r.strGo(r.objValAt(got.Object(), 0).String()) != want {
 			t.Fatalf("pair value %d did not retain its object", i)
 		}
 	}
@@ -200,9 +214,14 @@ func TestLiteralKeysRoom(t *testing.T) {
 func TestLiteralKeysMadeUp(t *testing.T) {
 	// Serial: forces collections (runtime.GC, liveShapes), each of every
 	// running test's heap.
+	//
+	// No cycle but those: one that marks as a run begins has the engine's
+	// collection put off to a run after (PollGoGC), and the table's next size
+	// is by the roots found dead till then.
+	holdCollector(t)
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	roots := func() *literalRoots { return r.proto.object.shape.side.programs.roots }
+	roots := func() *literalRoots { return r.objShape(r.proto.object).side.programs.roots }
 	kept := shapeOfNew(t, r, `var kept = {first: 1}; kept`)
 	first, base := roots(), liveShapes(r)
 	const runs, each = 24000, 500
@@ -363,7 +382,7 @@ func testLiteralKeysCollision(t *testing.T, r *Runtime) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	src := `
 		function a(i) { return {p: i, q: 2} }
@@ -383,10 +402,10 @@ func testLiteralKeysCollision(t *testing.T, r *Runtime) {
 		}
 	}
 	x, y := globalObject(r, "top1"), globalObject(r, "top2")
-	if x.shape.root() != y.shape.root() {
+	if r.objShape(x).root() != r.objShape(y).root() {
 		t.Error("two lists of one hash have two roots")
 	}
-	if x.shape == y.shape {
+	if r.objShape(x) == r.objShape(y) {
 		t.Error("two lists of keys have one layout")
 	}
 }
@@ -415,7 +434,7 @@ func TestLiteralOfManyKeysHasOneLayout(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			run(b.String())
 			before := r.shapes.count
@@ -430,11 +449,11 @@ func TestLiteralOfManyKeysHasOneLayout(t *testing.T) {
 			case n > 255:
 				// Past what new_object_lit takes: each object a layout
 				// of its own (literalOwnTable).
-				if a.shape == bo.shape || !a.shape.unique {
-					t.Fatalf("two objects of the site: layouts %p and %p, unique %v; want one each of its own", a.shape, bo.shape, a.shape.unique)
+				if r.objShape(a) == r.objShape(bo) || !r.objShape(a).unique {
+					t.Fatalf("two objects of the site: layouts %p and %p, unique %v; want one each of its own", r.objShape(a), r.objShape(bo), r.objShape(a).unique)
 				}
-			case a.shape != bo.shape || a.shape.unique:
-				t.Fatalf("two objects of the site: layouts %p and %p, unique %v; want one shared", a.shape, bo.shape, a.shape.unique)
+			case r.objShape(a) != r.objShape(bo) || r.objShape(a).unique:
+				t.Fatalf("two objects of the site: layouts %p and %p, unique %v; want one shared", r.objShape(a), r.objShape(bo), r.objShape(a).unique)
 			}
 			grew := r.shapes.count - before
 			if n >= literalMapCacheSize && grew > 2 || n < literalMapCacheSize && grew < n {
@@ -469,7 +488,7 @@ func TestLiteralSiteKeyedAfterSweep(t *testing.T) {
 	}
 	site := func(name string) *propCache {
 		t.Helper()
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		rc := cl.fn.RegCompiled()
 		for pc, w := range rc.Code {
 			if w.Op() == bytecode.RNewObjectLit {
@@ -529,13 +548,13 @@ func TestObjectLiteralOfNamesSharesRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objs := got.Object().elemsOf()
-	want := objs[0].Object().shape
+	objs := r.objElems(got.Object())
+	want := r.objShape(objs[0].Object())
 	if want == nil || want.unique || want.n != 2 {
 		t.Fatalf("{a, m()}: no shared layout of two keys: %+v", want)
 	}
 	for i, v := range objs {
-		if s := v.Object().shape; s != want {
+		if s := r.objShape(v.Object()); s != want {
 			t.Errorf("object %d has another layout", i)
 		}
 	}
@@ -554,7 +573,7 @@ func TestObjectLiteralOfNamesSharesRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.String().Go(); s != "1,3,6,9,8" {
+	if s := r.strGo(v.String()); s != "1,3,6,9,8" {
 		t.Errorf("got %s, want 1,3,6,9,8", s)
 	}
 }

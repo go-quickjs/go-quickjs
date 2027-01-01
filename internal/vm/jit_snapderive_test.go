@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"reflect"
 	"slices"
@@ -51,7 +50,7 @@ func jitSnapLiveAsk(fb *jitFeedback, call func()) (own, kept jitSnapLists) {
 // back to them.
 func jitSnapCut(f *jitFeedback, n jitSnapLens) (l jitSnapLists) {
 	l.shapes, f.shapes = append([]*shape(nil), f.shapes[n[0]:]...), f.shapes[:n[0]]
-	l.holders, f.holders = append([]*Object(nil), f.holders[n[1]:]...), f.holders[:n[1]]
+	l.holders, f.holders = append([]Object(nil), f.holders[n[1]:]...), f.holders[:n[1]]
 	l.cells, f.cells = append([]*Value(nil), f.cells[n[2]:]...), f.cells[:n[2]]
 	l.links, f.links = append([]*jitLink(nil), f.links[n[3]:]...), f.links[:n[3]]
 	l.inlined, f.inlined = append([]*closure(nil), f.inlined[n[4]:]...), f.inlined[:n[4]]
@@ -83,7 +82,7 @@ func jitSnapListsEqual(a, b jitSnapLists) bool {
 			}
 		}
 		add(0, len(l.shapes), func(j int) any { return uintptr(unsafe.Pointer(l.shapes[j])) })
-		add(1, len(l.holders), func(j int) any { return uintptr(unsafe.Pointer(l.holders[j])) })
+		add(1, len(l.holders), func(j int) any { return uintptr(l.holders[j]) })
 		add(2, len(l.cells), func(j int) any { return jitSnapCellOf(l.cells[j]) })
 		add(3, len(l.links), func(j int) any { return uintptr(unsafe.Pointer(l.links[j])) })
 		add(4, len(l.inlined), func(j int) any { return jitSnapClosureOf(l.inlined[j]) })
@@ -770,7 +769,7 @@ func jitSnapInlineNormal(v any, own, kept jitSnapLists) any {
 			cl = c.cl
 			out.Late, out.Program = true, c.p == in.Program
 			if c.fwd != nil {
-				out.Forwards, out.Argc, out.Ctor = true, c.fwd.argc, uintptr(unsafe.Pointer(c.fwd.ctor))
+				out.Forwards, out.Argc, out.Ctor = true, c.fwd.argc, uintptr(c.fwd.ctor)
 			}
 		}
 		out.Of = uintptr(unsafe.Pointer(cl))
@@ -877,7 +876,7 @@ func jitSnapCellOf(c *Value) [2]uintptr {
 	if c == nil {
 		return [2]uintptr{}
 	}
-	return [2]uintptr{uintptr(math.Float64bits(c.num)), uintptr(c.ref)}
+	return [2]uintptr{uintptr(*c), 0}
 }
 
 // jitSnapCellAt is what the cell at address p, one of the effects' own and

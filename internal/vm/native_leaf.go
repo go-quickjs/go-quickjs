@@ -11,7 +11,7 @@ func regBinaryLeaf(c *regCode, stepsUpvalue bool) uint64 {
 	ops := c.leafOps
 	// The register compiler checked this counter's load, step and store.
 	if stepsUpvalue {
-		step := uint32(int32(ops[1].k.num))
+		step := uint32(int32(ops[1].k.Number()))
 		return 0xff | uint64(ops[0].b)<<8 | uint64(step)<<32
 	}
 	for i, o := range ops {

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"runtime"
 	"testing"
 )
 
@@ -121,7 +122,7 @@ func regexpPristineCheck(t *testing.T, r *Runtime, c regexpPristineCase, where s
 		if err != nil {
 			t.Fatalf("%s: %s: %s: %v", where, c.name, src, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	if _, err := r.Run(compileForTest(t, regexpPristineSrc+"\nfunction change() { "+c.change+" }")); err != nil {
 		t.Fatal(err)
@@ -134,9 +135,9 @@ func regexpPristineCheck(t *testing.T, r *Runtime, c regexpPristineCase, where s
 			t.Fatalf("%s: %s: prep() = %s, want %s", where, c.name, got, regexpPristinePrep)
 		}
 	}
-	if !r.proto.regexp.shape.pristine || !r.proto.regexpCtor.shape.pristine {
+	if !r.objShape(r.proto.regexp).pristine || !r.objShape(r.proto.regexpCtor).pristine {
 		t.Errorf("%s: %s: before the change, RegExp.prototype pristine %v, RegExp %v", where, c.name,
-			r.proto.regexp.shape.pristine, r.proto.regexpCtor.shape.pristine)
+			r.objShape(r.proto.regexp).pristine, r.objShape(r.proto.regexpCtor).pristine)
 	}
 	if c.host {
 		// The host's getter, as Object.defineProperty's in Node's run:
@@ -150,7 +151,7 @@ func regexpPristineCheck(t *testing.T, r *Runtime, c regexpPristineCase, where s
 			if err != nil {
 				return Undefined, err
 			}
-			_, err = rt.call(push, log, []Value{Str(NewString("hasIndices"))})
+			_, err = rt.call(push, log, []Value{Str(rt.newString("hasIndices"))})
 			return Bool(false), err
 		})
 	} else {
@@ -161,10 +162,10 @@ func regexpPristineCheck(t *testing.T, r *Runtime, c regexpPristineCase, where s
 			t.Errorf("%s: %s: after the change\ngot  %s\nwant %s", where, c.name, got, c.want)
 		}
 	}
-	if p := r.proto.regexp.shape.pristine; p != c.proto {
+	if p := r.objShape(r.proto.regexp).pristine; p != c.proto {
 		t.Errorf("%s: %s: RegExp.prototype pristine %v after the change, want %v", where, c.name, p, c.proto)
 	}
-	if p := r.proto.regexpCtor.shape.pristine; p != c.ctor {
+	if p := r.objShape(r.proto.regexpCtor).pristine; p != c.ctor {
 		t.Errorf("%s: %s: RegExp pristine %v after the change, want %v", where, c.name, p, c.ctor)
 	}
 }
@@ -191,23 +192,25 @@ func TestRegExpPristineRealms(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	p, ctor := r.proto.regexp, r.proto.regexpCtor
-	if !p.shape.pristine || !ctor.shape.pristine || !p.shape.seen() || !p.shape.unique {
+	if !r.objShape(p).pristine || !r.objShape(ctor).pristine || !r.objShape(p).seen() || !r.objShape(p).unique {
 		t.Fatalf("RegExp.prototype pristine %v (seen %v, unique %v), RegExp pristine %v",
-			p.shape.pristine, p.shape.seen(), p.shape.unique, ctor.shape.pristine)
+			r.objShape(p).pristine, r.objShape(p).seen(), r.objShape(p).unique, r.objShape(ctor).pristine)
 	}
-	if int(p.valn) <= pristineMinProps || int(ctor.valn) <= pristineMinProps {
-		t.Fatalf("RegExp.prototype has %d properties, RegExp %d: no more than native code searches", int(p.valn), int(ctor.valn))
+	if int(r.objValn(p)) <= pristineMinProps || int(r.objValn(ctor)) <= pristineMinProps {
+		t.Fatalf("RegExp.prototype has %d properties, RegExp %d: no more than native code searches", int(r.objValn(p)), int(r.objValn(ctor)))
 	}
-	re := r.NewRealm()
-	var other *Object
+	re := keepRealm(t, r)
+	reRoot := r.NewRealmRoot(re)
+	defer runtime.KeepAlive(reRoot)
+	var other Object
 	r.InRealm(re, func() { other = r.proto.regexp })
-	if other == p || !other.shape.pristine {
+	if other == p || !r.objShape(other).pristine {
 		t.Fatalf("the second realm's RegExp.prototype is the first's (%v) or not pristine", other == p)
 	}
 	if _, err := r.Run(compileForTest(t, "delete RegExp.prototype.compile")); err != nil {
 		t.Fatal(err)
 	}
-	if p.shape.pristine || !other.shape.pristine {
-		t.Errorf("after a delete, RegExp.prototype pristine %v, the second realm's %v", p.shape.pristine, other.shape.pristine)
+	if r.objShape(p).pristine || !r.objShape(other).pristine {
+		t.Errorf("after a delete, RegExp.prototype pristine %v, the second realm's %v", r.objShape(p).pristine, r.objShape(other).pristine)
 	}
 }

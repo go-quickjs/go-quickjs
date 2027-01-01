@@ -34,7 +34,7 @@ func TestJITInLeftWalked(t *testing.T) {
 		r := newTestRuntime(t, Config{JIT: jit}.withNative(true))
 		defer r.Close()
 		left := 0
-		r.global.setOwnRaw(r.atoms.intern("sent"), Obj(r.newNativeFunc("sent", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("sent"), Obj(r.newNativeFunc("sent", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if r.jit != nil {
 				for _, l := range r.jit.inLeft {
 					ctx := r.jit.jitInCtx(uintptr(unsafe.Pointer(l.in)))
@@ -70,9 +70,9 @@ func TestJITInLeftWalked(t *testing.T) {
 			t.Fatal(err)
 		}
 		if jit && left == 0 {
-			t.Error("no level was sent to its call's refusal as the stack was walked")
+			countErrorf(t, "no level was sent to its call's refusal as the stack was walked")
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	for _, way := range []struct{ name, src string }{
 		{"a function's call", `function live(o, x) { let s = 0, q; for (let i = 0; i < 6; i++) { s += o.k; if (i == 2) q = change(x) } return s + q.r }`},

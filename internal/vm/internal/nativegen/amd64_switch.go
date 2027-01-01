@@ -6,16 +6,17 @@ import (
 
 // switchW is switch: the body of R[A]'s case in the table switches[BC],
 // as regSwitchTable.lookup finds it, for a number of a dense table and a
-// flat string, by its cases' constants and then their texts, up to
-// nativeFlatEqMax bytes; past the instruction where its table has no case
-// for it; a boolean's or null's case, and none for anything else. The
-// rest is Go's: a number of a table of few or scattered cases, a rope, a
-// longer text.
+// string whose text strText finds, by its cases' constants and then their texts, up to nativeFlatEqMax
+// bytes; past the instruction where its table has no case for it; a
+// boolean's or null's case, and none for anything else. The rest is Go's:
+// a number of a table of few or scattered cases, a rope,
+// a longer text.
 func (g *nativeGen) switchW() {
 	a := g.a
 	str, to, none, loop, next := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	text, words, bytes, found := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	isStr, null, other := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	isStr, notStr, chkFalse, chkNull, null, other :=
+		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// t := switches[BC].
 	a.MovRR(RCX, RAX)
 	a.ShiftImm(Shr, RCX, 32, true)
@@ -62,77 +63,88 @@ func (g *nativeGen) switchW() {
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondS, none)
 	a.Jmp(to)
-	// A string, flat: a case of its length whose constant it is, or
-	// whose text its is. The loop's state is in the scratch: sI the case
-	// at hand, sEnd past the last, sV0 the case, sV1 the string.
+	// Tagged value: string, boolean, null, or none for anything else.
 	a.Bind(str)
-	a.MovRR(RCX, R9)
-	a.Op(Xor, RCX, R10, true)
-	a.ShiftImm(Shr, RCX, 16, true)
-	a.Jcc(CondNE, none)
-	a.MovZX8(RCX, R9)
-	a.OpImm(Cmp, RCX, int32(KindString), false)
-	a.Jcc(CondE, isStr)
+	a.Load(RCX, RDI, ncStrBits)
+	a.Op(Xor, RCX, R9, true)
+	a.MovRR32(RDX, RCX)
+	a.Op(Cmp, RCX, RDX, true)
+	a.Jcc(CondNE, notStr)
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondE, g.exit)
+	a.Jmp(isStr)
 	// A boolean's case or null's (other); anything else has none.
-	a.OpImm(Cmp, RCX, int32(KindNull), false)
-	a.Jcc(CondE, null)
-	a.OpImm(Cmp, RCX, int32(KindBool), false)
-	a.Jcc(CondNE, none)
-	a.LoadS32(RCX, R8, offSwOther+4)
+	a.Bind(notStr)
 	a.CmpMem(R9, RDI, ncTrue, true)
-	a.Jcc(CondNE, other)
+	a.Jcc(CondNE, chkFalse)
 	a.LoadS32(RCX, R8, offSwOther)
 	a.Jmp(other)
+	a.Bind(chkFalse)
+	a.CmpMem(R9, RDI, ncFalse, true)
+	a.Jcc(CondNE, chkNull)
+	a.LoadS32(RCX, R8, offSwOther+4)
+	a.Jmp(other)
+	a.Bind(chkNull)
+	a.CmpMem(R9, RDI, ncNull, true)
+	a.Jcc(CondE, null)
+	a.Jmp(none)
 	a.Bind(null)
 	a.LoadS32(RCX, R8, offSwOther+8)
 	a.Bind(other)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondS, none)
 	a.Jmp(to)
+	// A string, flat: a case of its length whose constant it is, or
+	// whose text its is. Scratch: sI the case at hand, sEnd past the last,
+	// sE flat.ptr, sV0 the case, sV1 the selector Value, sWin dataPtr,
+	// sTop byteLen.
 	a.Bind(isStr)
-	a.LoadIdx(RSI, R12, RDX, 1, 8)
-	a.CmpMemImm8(RSI, offStrLeft, 0)
-	a.Jcc(CondNE, g.exit)
-	a.Store(RDI, scr(sV1), RSI)
-	a.Load(RCX, RSI, offStrLen)
-	a.Load(R9, R8, offSwByLen+8)
+	g.refToPtr(RSI, RDX, RCX)
+	a.Store(RDI, scr(sV1), R9)
+	a.MovRR(R9, RSI)
+	g.strText(R9, RCX, RDX, offStrByteLen, g.exit)
+	a.Store(RDI, scr(sWin), R9)
+	a.Store(RDI, scr(sTop), RCX)
+	a.LoadU32(RCX, RSI, offStrLength)
+	offByLen := off("regSwitchTable.byLen")
+	a.Load(R9, R8, offByLen+8)
 	a.OpImm(Sub, R9, 1, true)
 	a.Op(Cmp, RCX, R9, true)
 	a.Jcc(CondGE, none)
-	a.Load(R9, R8, offSwByLen)
+	a.Load(R9, R8, offByLen)
 	a.LeaIdx(RDX, R9, RCX, 4, 0)
 	a.LoadS32(RAX, RDX, 0)
 	a.Store(RDI, scr(sI), RAX)
 	a.LoadS32(RAX, RDX, 4)
 	a.Store(RDI, scr(sEnd), RAX)
-	a.Load(R9, R8, offSwFlat)
+	a.Load(R9, R8, off("regSwitchTable.flat"))
 	a.Store(RDI, scr(sE), R9)
 	a.Bind(loop)
 	a.Load(RAX, RDI, scr(sI))
 	a.CmpMem(RAX, RDI, scr(sEnd), true)
 	a.Jcc(CondGE, none)
-	a.MovImm(RCX, uint64(size("SwitchCase")))
+	a.MovImm(RCX, uint64(sizeSC))
 	a.Imul(RCX, RAX)
 	a.AddMem(RCX, RDI, scr(sE))
 	a.Store(RDI, scr(sV0), RCX)
 	// Its constant.
-	a.Load(RSI, RDI, scr(sV1))
 	a.Load(R8, RDI, ncCC)
 	a.LoadU32(RDX, RCX, offSCK)
 	a.CmpMem(RDX, R8, offCCConsts+8, true)
 	a.Jcc(CondAE, text)
-	a.ShiftImm(Shl, RDX, 4, true)
-	a.AddMem(RDX, R8, offCCConsts)
-	a.CmpMem(RSI, RDX, 8, true)
+	a.Load(R8, R8, offCCConsts)
+	a.LoadIdx(RDX, R8, RDX, 8, 0)
+	a.CmpMem(RDX, RDI, scr(sV1), true)
 	a.Jcc(CondE, found)
 	// Its text: the bytes, eight at a time, up to nativeFlatEqMax.
 	a.Bind(text)
-	a.Load(R9, RSI, offStrS+8)
+	offSCStr := off("SwitchCase.Str")
+	a.Load(R9, RDI, scr(sTop))
 	a.CmpMem(R9, RCX, offSCStr+8, true)
 	a.Jcc(CondNE, next)
 	a.OpImm(Cmp, R9, nativeFlatEqMax, true)
 	a.Jcc(CondA, g.exit)
-	a.Load(R8, RSI, offStrS)
+	a.Load(R8, RDI, scr(sWin))
 	a.Load(RDX, RCX, offSCStr)
 	a.Bind(words)
 	a.OpImm(Cmp, R9, 8, true)

@@ -5,6 +5,8 @@ package vm
 import (
 	"fmt"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Native code makes no cut of its own: its substring, slice, substr and charAt
@@ -44,14 +46,15 @@ func TestJITCutsUnderALimit(t *testing.T) {
 			if r.JITStats().SSAEntries == 0 {
 				t.Fatal("the loop never ran native code")
 			}
-			big := r.global.getOwn(r.atoms.intern("big")).value().String()
-			han := r.global.getOwn(r.atoms.intern("han")).value().String()
-			elems := v.Object().elemsOf()
+			big := r.heap.StringRootRef(heap.Ref(r.objGetOwn(r.global, r.atoms.intern("big")).value().String()))
+			han := r.heap.StringRootRef(heap.Ref(r.objGetOwn(r.global, r.atoms.intern("han")).value().String()))
+			elems := r.objElems(v.Object())
 			for i, e := range elems {
 				s := e.String()
-				shared := strWithin(s.s, big.s) || strWithin(s.s, han.s)
-				if long := i >= len(elems)-3; shared != long || long != (s.ropes&strRooted != 0) {
-					t.Errorf("cut %d of %d bytes: shared %v, ropes %#x", i, len(s.s), shared, s.ropes)
+				parent, isSlice := r.heap.StringSliceParent(heap.Ref(s))
+				shared := isSlice && (parent == big || parent == han)
+				if long := i >= len(elems)-3; shared != long {
+					t.Errorf("cut %d of %d bytes: shared %v, isSlice %v", i, r.strLen(s), shared, isSlice)
 				}
 			}
 		})

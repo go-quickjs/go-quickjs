@@ -111,7 +111,7 @@ func TestJITBigIntsOfPropertiesRandom(t *testing.T) {
 				args := []string{"big, 5n", "obj, five", "big, big", "five, big"}
 				r := jitBigAgrees(t, c, jitBigPropSource(&jitProgram{data: jitBigSeed(uint64(i), 33)}), args, i)
 				native += r.RegNativeStats().Entries
-				for _, w := range r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure.reg.rc.Code {
+				for _, w := range r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure.reg.rc.Code {
 					if w.ArithMarks()&bytecode.RArithOwnA != 0 {
 						owned++
 					}

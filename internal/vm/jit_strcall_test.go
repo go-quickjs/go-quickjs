@@ -28,7 +28,7 @@ func TestJITSavedStringCallScriptInlining(t *testing.T) {
 			p := compileForTest(t, `custom(1000)+":"+override(1000)`)
 			for range 12 {
 				v, err := r.Run(p)
-				if err != nil || v.String().Go() != "8468:8468" {
+				if err != nil || r.strGo(v.String()) != "8468:8468" {
 					t.Fatalf("got %v, %v; want 8468:8468", v, err)
 				}
 			}
@@ -71,8 +71,8 @@ func TestJITSavedStringCallLegacyArguments(t *testing.T) {
 			p := compileForTest(t, `legacy(42)`)
 			for range 10 {
 				v, err := r.Run(p)
-				if err != nil || v.String().Go() != "1:42" {
-					t.Fatalf("got %q, %v; want 1:42", v.String().Go(), err)
+				if err != nil || r.strGo(v.String()) != "1:42" {
+					t.Fatalf("got %q, %v; want 1:42", r.strGo(v.String()), err)
 				}
 			}
 			jitNativeForTest(t, r, "legacy")
@@ -134,7 +134,7 @@ func TestJITStringUnitCalls(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%s %s round %d: %v", m, tc.name, round, err)
 						}
-						if got := v.String().Go(); got != tc.want[k] {
+						if got := r.strGo(v.String()); got != tc.want[k] {
 							t.Fatalf("%s %s round %d: got %q, want %q", m, tc.name, round, got, tc.want[k])
 						}
 					}

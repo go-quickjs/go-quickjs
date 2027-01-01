@@ -34,17 +34,22 @@ func TestJITRegBoolWholeRun(t *testing.T) {
 	r := rts[0]
 	for _, c := range []struct {
 		name string
-		args []Value
+		args func(*Runtime) []Value
 		want string
 	}{
 		{"objs", nil, "5,false,true,true"},
-		{"strs", []Value{Float(2), Str(NewString("string"))}, "truefalsetruefalse"},
-		{"strs", []Value{Float(2), Str(NewString("number"))}, "truetruefalsetrue"},
-		{"strs", []Value{Str(NewString("s")), Str(NewString("string"))}, "falsetruefalsetrue"},
+		{"strs", func(rt *Runtime) []Value { return []Value{Float(2), Str(rt.newString("string"))} }, "truefalsetruefalse"},
+		{"strs", func(rt *Runtime) []Value { return []Value{Float(2), Str(rt.newString("number"))} }, "truetruefalsetrue"},
+		{"strs", func(rt *Runtime) []Value { return []Value{Str(rt.newString("s")), Str(rt.newString("string"))} }, "falsetruefalsetrue"},
 		{"lits", nil, "0,ab,b,3,0,ab,b,3,0,ab,b,3,0,ab,b,3,false,a(b)?"},
 	} {
+		var args0, args1 []Value
+		if c.args != nil {
+			args0 = c.args(r)
+			args1 = c.args(rts[1])
+		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
-		res := r.RegLowerCall(fn, c.args, 1<<20)
+		res := r.RegLowerCall(fn, args0, 1<<20)
 		if res.Skipped != "" {
 			t.Fatalf("%s: not evaluated: %s", c.name, res.Skipped)
 		}
@@ -55,7 +60,7 @@ func TestJITRegBoolWholeRun(t *testing.T) {
 			t.Errorf("%s: the VM ran no instruction whole", c.name)
 		}
 		plain, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern(c.name))
-		v, err := rts[1].Call(plain, Undefined, c.args)
+		v, err := rts[1].Call(plain, Undefined, args1)
 		if got := regNativeShow(rts[1], v, err); got != c.want {
 			t.Errorf("%s: called %s, want %s", c.name, got, c.want)
 		}

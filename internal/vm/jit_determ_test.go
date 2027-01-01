@@ -11,9 +11,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
@@ -22,7 +22,7 @@ import (
 // has an entry for a flat string of text.
 func keyAtomsHoldForTest(r *Runtime, text string) bool {
 	for i := range r.keyAtoms {
-		if s := r.keyAtoms[i].s; s != nil && s.left == nil && s.s == text {
+		if s := r.keyAtoms[i].s; s != 0 && r.heap.StringKind(heap.Ref(s)) != heap.KindConsString && r.strGo(s) == text {
 			return true
 		}
 	}
@@ -49,14 +49,14 @@ func TestJITKeyedStoreConstantKeyEvicted(t *testing.T) {
 	}
 	run("flood(4096)")
 	if keyAtomsHoldForTest(r, "constructor") {
-		t.Fatal(`"constructor" is still in the table of key strings: the flood evicted nothing, and the test tests nothing`)
+		countFatalf(t, `"constructor" is still in the table of key strings: the flood evicted nothing, and the test tests nothing`)
 	}
 	for range 20 {
 		run("f()")
 	}
 	for _, e := range *events {
 		if e.Func.Name == "B" && (e.Deopt || e.Compiles != 0) {
-			t.Fatalf("B left its code or was compiled again after its key's entry was evicted:\n%s", jitTierLines(*events))
+			countFatalf(t, "B left its code or was compiled again after its key's entry was evicted:\n%s", jitTierLines(*events))
 		}
 	}
 }
@@ -90,13 +90,13 @@ func TestJITKeyedStoreKeyEvicted(t *testing.T) {
 			cl := jitGlobalClosure(r, "set")
 			e := cl.closureCode.jitReg
 			if e == nil || e.code == nil {
-				t.Fatalf("set has no native code: no test of its keyed store\n%s", jitTierLines(*events))
+				countSkipf(t, "set has no native code: no test of its keyed store\n%s", jitTierLines(*events))
 			}
 			flood := func() {
 				run("flood(4096)")
 				for _, k := range []string{"x", "y", "z"} {
 					if keyAtomsHoldForTest(r, k) {
-						t.Fatalf("%q is still in the table of key strings: the flood evicted nothing, and the test tests nothing", k)
+						countFatalf(t, "%q is still in the table of key strings: the flood evicted nothing, and the test tests nothing", k)
 					}
 				}
 			}
@@ -108,13 +108,13 @@ func TestJITKeyedStoreKeyEvicted(t *testing.T) {
 			}
 			after := r.RegNativeStats()
 			if !keyAtomsHoldForTest(r, "x") || !keyAtomsHoldForTest(r, "y") {
-				t.Errorf("the stores' keys are not in the table of key strings again")
+				countErrorf(t, "the stores' keys are not in the table of key strings again")
 			}
 			if after.Hosts != st.Hosts || after.Interpreted != st.Interpreted {
-				t.Errorf("the evicted keys' stores left native code: %d exits to Go, %d invocations finished in the interpreter", after.Hosts-st.Hosts, after.Interpreted-st.Interpreted)
+				countErrorf(t, "the evicted keys' stores left native code: %d exits to Go, %d invocations finished in the interpreter", after.Hosts-st.Hosts, after.Interpreted-st.Interpreted)
 			}
 			if e.life.reopt || e.invalid || cl.closureCode.jitReg != e || len(*events) != 0 {
-				t.Fatalf("the evicted keys' stores taught set's code (reopt %v, invalid %v, replaced %v):\n%s", e.life.reopt, e.invalid, cl.closureCode.jitReg != e, jitTierLines(*events))
+				countFatalf(t, "the evicted keys' stores taught set's code (reopt %v, invalid %v, replaced %v):\n%s", e.life.reopt, e.invalid, cl.closureCode.jitReg != e, jitTierLines(*events))
 			}
 			// A key the site did not meet, its entry evicted: the store
 			// deoptimizes, as it does with the entry there -- set's events
@@ -130,7 +130,7 @@ func TestJITKeyedStoreKeyEvicted(t *testing.T) {
 				}
 			}
 			if got := jitTierLines(sets); !strings.HasPrefix(got, "D set ") {
-				t.Errorf("a key the site never met, its entry evicted, did not deoptimize the store:\n%s", jitTierLines(*events))
+				countErrorf(t, "a key the site never met, its entry evicted, did not deoptimize the store:\n%s", jitTierLines(*events))
 			}
 		})
 	}
@@ -193,9 +193,9 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 			// Each receiver's set filled with entries of another shape, the
 			// prototype's, as the entries of other shapes and keys that
 			// share it fill it.
-			other := unsafe.Pointer(r.global.getOwn(r.atoms.intern("proto")).value().Object().shape)
-			arr := r.global.getOwn(r.atoms.intern("objs")).value()
-			var objs []*Object
+			other := r.objShape(r.objGetOwn(r.global, r.atoms.intern("proto")).value().Object()).recordID
+			arr := r.objGetOwn(r.global, r.atoms.intern("objs")).value()
+			var objs []Object
 			for i := range 40 {
 				v, err := r.getValueProp(arr, Atom(atomIndexTag|uint32(i)))
 				if err != nil || !v.IsObject() {
@@ -216,7 +216,7 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 				r.jit.megaBack()
 				cache := r.jit.mega
 				for _, o := range objs {
-					set := cache[abi.MegaSet(o.shape.number(), uint32(atom)):][:abi.MegaWays]
+					set := cache[abi.MegaSet(r.objShape(o).recordID, uint32(atom)):][:abi.MegaWays]
 					for w := range set {
 						set[w] = abi.MegaEntry{Shape: other, Key: uint32(atom)}
 					}

@@ -165,7 +165,7 @@ func TestPropertyCreationAgreesWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := v.String().Go()
+		got := r.strGo(v.String())
 		if got != propCreateWant {
 			g, w := strings.Split(got, "\n"), strings.Split(propCreateWant, "\n")
 			for i := range max(len(g), len(w)) {
@@ -235,32 +235,32 @@ func TestObjectRoomLearnedFromGrowth(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := globalObject(r, "rec")
-	if n, c := int(rec.valn), int(rec.valc); n != 11 || c != 11 {
+	if n, c := int(r.objValn(rec)), int(r.objValc(rec)); n != 11 || c != 11 {
 		t.Errorf("a record's table: %d properties in room for %d, want 11 in 11", n, c)
 	}
-	if root := rec.shape.root(); root.slack != 11 {
+	if root := r.objShape(rec).root(); root.slack != 11 {
 		t.Errorf("the record literal's root notes room for %d, want 11", root.slack)
 	}
 	// The second object grows once, to what the first came to have along
 	// the transitions it follows; the third is made with it.
-	if third := globalObject(r, "firsts").elemsOf()[2].Object(); int(third.valn) != 20 || int(third.valc) != 20 {
-		t.Errorf("a literal's third object: %d properties in room for %d, want 20 in 20", int(third.valn), int(third.valc))
+	if third := r.objElems(globalObject(r, "firsts"))[2].Object(); int(r.objValn(third)) != 20 || int(r.objValc(third)) != 20 {
+		t.Errorf("a literal's third object: %d properties in room for %d, want 20 in 20", int(r.objValn(third)), int(r.objValc(third)))
 	}
-	if tab := globalObject(r, "tab"); !tab.shape.unique || int(tab.valn) != 60 {
-		t.Errorf("a table of 60 names is not a dictionary: unique %v, %d properties", tab.shape.unique, int(tab.valn))
+	if tab := globalObject(r, "tab"); !r.objShape(tab).unique || int(r.objValn(tab)) != 60 {
+		t.Errorf("a table of 60 names is not a dictionary: unique %v, %d properties", r.objShape(tab).unique, int(r.objValn(tab)))
 	}
 	small := globalObject(r, "small")
-	if root := small.shape.root(); root.slack > maxSlack+1 {
+	if root := r.objShape(small).root(); root.slack > maxSlack+1 {
 		t.Errorf("the table literal's root notes room for %d: its keyed stores taught it", root.slack)
 	}
 	// {}'s objects teach its root nothing: its room is fixed, as V8's
 	// Object function's initial map's is, and every {} of the realm shares
 	// it, whatever one of them grows to.
-	if emp := globalObject(r, "emp"); emp.shape.root().slack != emptyLiteralRoom || int(emp.valn) != 10 {
-		t.Errorf("{} grown to %d properties: its root notes room for %d, want %d", emp.valn, emp.shape.root().slack, emptyLiteralRoom)
+	if emp := globalObject(r, "emp"); r.objShape(emp).root().slack != emptyLiteralRoom || int(r.objValn(emp)) != 10 {
+		t.Errorf("{} grown to %d properties: its root notes room for %d, want %d", r.objValn(emp), r.objShape(emp).root().slack, emptyLiteralRoom)
 	}
 	pl := globalObject(r, "pl")
-	if root := pl.shape.root(); !root.generic || root.slack > maxSlack+1 {
+	if root := r.objShape(pl).root(); !root.generic || root.slack > maxSlack+1 {
 		t.Errorf("objects of no site taught their class's root room for %d", root.slack)
 	}
 }
@@ -297,7 +297,7 @@ func TestFindOwnPastTheTable(t *testing.T) {
 	// Node v26.10.0's answer.
 	want := "0 3 9 21 45 93 189 381 765 1533 3069 6141 12285 24573 49149 98301 196605 393213 786429 1572861 3145725 " +
 		"ten eleven false 12 false true 14 false three k17,k3 false 20"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s, want %s", got, want)
 	}
 }

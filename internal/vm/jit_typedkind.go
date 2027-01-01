@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
 	"weak"
 
@@ -15,8 +14,8 @@ import (
 // number has met, as V8's feedback keeps a keyed access's elements kind,
 // are learned as native code runs, which is where most such reads run: the
 // interpreter keeps nothing of a site's. Each site has a cell, its
-// function's lowering's (jitLowering's typedCells), whose number word has
-// bit 1<<k for each element type k it met. Code compiled with the cell
+// function's lowering's (jitLowering's typedCells), whose word has bit
+// 1<<k for each element type k it met. Code compiled with the cell
 // reads it as it reads a typed array's element the site's code was not
 // made for -- of another type, or at a site that met none, or several --
 // and calls Go (ssa.GoTypedSeen) to set the type's bit where it has none,
@@ -26,26 +25,26 @@ import (
 
 // jitTypedCellBytes is what a site's cell costs its lowering: the cell
 // and its slot in the lowering's table.
-const jitTypedCellBytes = int(unsafe.Sizeof(Value{})) + jitMapSlot
+const jitTypedCellBytes = int(unsafe.Sizeof(Value(0))) + jitMapSlot
 
 // jitTypedSeen is ssa.GoTypedSeen: the typed array in the first operand,
-// the site's cell in the second's pointer word. It sets the bit of the
+// the site's cell in the second's Ref, a pointer of Go's. It sets the bit of the
 // array's element type in the cell, and marks the code the call was made
 // from to be compiled again (jitRegReopt). It refuses only what native
 // code never asks, which exits.
 func (r *Runtime) jitTypedSeen(ctx *abi.Context) bool {
-	o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
+	o := r.jitGoHeldObj(ctx, 0)
 	cell := *(**Value)(unsafe.Pointer(&ctx.GoArgs[1].Ref))
-	if o == nil || cell == nil || o.class != ClassTypedArray {
+	if o == 0 || cell == nil || r.objClass(o) != ClassTypedArray {
 		return false
 	}
-	t, ok := o.dataOf().(*typedArrayData)
+	t, ok := r.objData(o).(*typedArrayData)
 	if !ok || t.kind > abi.ElemBigUint64 {
 		return false
 	}
-	bits := math.Float64bits(cell.num)
+	bits := uint64(*cell)
 	if bit := uint64(1) << t.kind; bits&bit == 0 {
-		cell.num = math.Float64frombits(bits | bit)
+		*cell = Value(bits | bit)
 		if e := r.jitRegCtxEntry(ctx); e != nil {
 			// Register code's: compiled again as what its calls of Go
 			// learn has it (jitRegReopt).
@@ -58,21 +57,21 @@ func (r *Runtime) jitTypedSeen(ctx *abi.Context) bool {
 // An element write's cell says one thing more: that a number the site
 // stored has gone over an element that was no number (abi.TypedCellOver) --
 // an object, a string, a boolean, undefined. Native code's store of a number
-// writes the element's number word alone, and Go had made each such store,
-// from native code: a loop that puts an object and then a number in one
-// element took three times the interpreter's instructions. With the bit the
-// site's store is one of any value (ssa.StoreOver), which writes both words,
-// the old pointer through the write barrier. The bit is set once and stays:
-// the site's history decides, not what it met last.
+// writes only over a number, and Go had made each such store, from native
+// code: a loop that puts an object and then a number in one element took
+// three times the interpreter's instructions. With the bit the site's store
+// is one of any value (ssa.StoreOver), which writes over any element, with
+// the element barrier. The bit is set once and stays: the site's history
+// decides, not what it met last.
 
 // jitElemOver reports whether o is an Array with an element at index n that
 // is no number and no hole.
-func jitElemOver(o *Object, n float64) bool {
-	if o == nil || o.class != ClassArray {
+func (r *Runtime) jitElemOver(o Object, n float64) bool {
+	if o == 0 || r.objClass(o) != ClassArray {
 		return false
 	}
 	i := uint32(n)
-	e := o.elemsOf()
+	e := r.objElems(o)
 	return float64(i) == n && uint(i) < uint(len(e)) && !e[i].IsNumber() && !isHole(e[i])
 }
 
@@ -99,8 +98,8 @@ func (r *Runtime) jitOverSeen(ctx *abi.Context, cell *Value) {
 // jitOverSet sets abi.TypedCellOver in cell, and reports whether it was
 // not set.
 func jitOverSet(cell *Value) bool {
-	bits := math.Float64bits(cell.num)
-	cell.num = math.Float64frombits(bits | abi.TypedCellOver)
+	bits := uint64(*cell)
+	*cell = Value(bits | abi.TypedCellOver)
 	return bits&abi.TypedCellOver == 0
 }
 
@@ -112,7 +111,7 @@ func jitOverSet(cell *Value) bool {
 // site had not learned it.
 func (r *Runtime) jitOverExitSeen(c *regCode, rpc int, o, k, v Value) bool {
 	if op := c.rc.Code[rpc].Op(); op != bytecode.RSetIndex && op != bytecode.RSetIndexI ||
-		!v.IsNumber() || !k.IsNumber() || !o.IsObject() || !jitElemOver(o.Object(), k.num) {
+		!v.IsNumber() || !k.IsNumber() || !o.IsObject() || !r.jitElemOver(o.Object(), k.Number()) {
 		return false
 	}
 	l := r.jit.lowered[weak.Make(c.fn)]
@@ -130,11 +129,11 @@ func (r *Runtime) jitOverExitSeen(c *regCode, rpc int, o, k, v Value) bool {
 // code to read it again, and leaves the operand as it is. It refuses only
 // what is no typed array, which native code never asks.
 func (r *Runtime) jitTypedView(ctx *abi.Context) bool {
-	o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-	if o == nil || o.class != ClassTypedArray {
+	o := r.jitGoHeldObj(ctx, 0)
+	if o == 0 || r.objClass(o) != ClassTypedArray {
 		return false
 	}
-	t, ok := o.dataOf().(*typedArrayData)
+	t, ok := r.objData(o).(*typedArrayData)
 	if !ok {
 		return false
 	}

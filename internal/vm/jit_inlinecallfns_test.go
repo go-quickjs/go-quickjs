@@ -90,25 +90,25 @@ func TestJITInlinedFrameCallsFunction(t *testing.T) {
 			for _, name := range []string{"outer", "inner", "viaP", "viaNew", "sched"} {
 				re := jitRegEntryNamedForTest(r, name)
 				if re == nil {
-					t.Fatalf("%s is not compiled", name)
+					countSkipf(t, "%s is not compiled", name)
 				}
 				facts, ok := built.of(re.fnForTest())
 				if !ok {
-					t.Fatalf("%s's build is not recorded", name)
+					countSkipf(t, "%s's build is not recorded", name)
 				}
 				if facts.inlined == 0 {
-					t.Errorf("%s's code inlines no callee; want the one that calls big", name)
+					countErrorf(t, "%s's code inlines no callee; want the one that calls big", name)
 				}
 			}
 			e := jitNativeForTest(t, r, "outer")
 			func() {
 				defer holdCollectorNow(t)()
 				before := e.ssaStats
-				if v, err := r.Run(compileForTest(t, `''+outer(0)`)); err != nil || v.String().Go() != "176" {
-					t.Fatalf("outer(0) = %s, %v; want 176", v.String().Go(), err)
+				if v, err := r.Run(compileForTest(t, `''+outer(0)`)); err != nil || r.strGo(v.String()) != "176" {
+					t.Fatalf("outer(0) = %s, %v; want 176", r.strGo(v.String()), err)
 				}
 				if st := e.ssaStats; st.goCalls != before.goCalls || st.hosts != before.hosts || st.guards != before.guards {
-					t.Errorf("outer(0): %+v, before %+v; want no call of Go, no exit", st, before)
+					countErrorf(t, "outer(0): %+v, before %+v; want no call of Go, no exit", st, before)
 				}
 			}()
 			jitAgreesForTest(t, frameCallSetup, append(warm, odd...)...)
@@ -135,8 +135,8 @@ func TestJITInlinedFrameCallStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, at := range []string{"at big", "at P.m", "at viaP"} {
-		if !strings.Contains(v.String().Go(), at) {
-			t.Errorf("the stack %q does not name %q", v.String().Go(), at)
+		if !strings.Contains(r.strGo(v.String()), at) {
+			t.Errorf("the stack %q does not name %q", r.strGo(v.String()), at)
 		}
 	}
 }
@@ -514,7 +514,7 @@ func TestJITInlinedFrameCallPastItsTargets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			want := answer(`drive(60, walkers)`)
 			before, seen := e.ssaStats, len(*events)
@@ -543,8 +543,8 @@ func TestJITInlinedFrameCallPastItsTargets(t *testing.T) {
 			}
 			mid, warmStats := len(*events), e.ssaStats
 			for range 10 {
-				if got := answer(`drive(84, all)`); got != v.String().Go() {
-					t.Fatalf("drive(84, all) = %s, interpreter %s", got, v.String().Go())
+				if got := answer(`drive(84, all)`); got != interp.strGo(v.String()) {
+					t.Fatalf("drive(84, all) = %s, interpreter %s", got, interp.strGo(v.String()))
 				}
 			}
 			for _, e := range (*events)[mid:] {

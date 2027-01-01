@@ -257,7 +257,7 @@ type DebugScope struct {
 	Bindings []DebugBinding
 	// Object is a with, a script or the global scope's object, whose
 	// properties are its bindings.
-	Object *Object
+	Object Object
 }
 
 // ScopeKind says what a DebugScope is.
@@ -608,6 +608,10 @@ func (r *Runtime) debugThrow(err error) {
 	if caught && d.exceptions == PauseOnUncaughtExceptions {
 		return
 	}
+	// What the pause evaluates may collect, and nothing else has the value.
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdThrown(err)
 	r.debugPause(&DebugPause{Reason: PauseException, Exception: t.Value, Caught: caught})
 }
 
@@ -742,8 +746,8 @@ func (df *DebugFrame) Scopes() []DebugScope {
 			switch p := df.local(b.Index); {
 			case b.FromLocal && p != nil:
 				v = *p
-			case !b.FromLocal && int(b.Index) < len(f.cl.upvalues):
-				v = f.cl.upvalues[b.Index].get()
+			case !b.FromLocal && int(b.Index) < len(r.captures(f.callee)):
+				v = r.getUpval(r.captures(f.callee)[b.Index])
 			default:
 				continue
 			}
@@ -768,7 +772,7 @@ func (df *DebugFrame) Scopes() []DebugScope {
 	if len(closure.Bindings) > 0 {
 		out = append(out, closure)
 	}
-	if r.globalLex != nil && r.globalLex.valn != 0 {
+	if r.globalLex != 0 && df.r.objValn(r.globalLex) != 0 {
 		out = append(out, DebugScope{Kind: ScopeScript, Object: r.globalLex})
 	}
 	return append(out, DebugScope{Kind: ScopeGlobal, Object: r.global})

@@ -1,23 +1,10 @@
 package vm
 
-import "weak"
-
-// cellCollected is what a cleanup of a registration does once its target
-// has been collected (watchForCollection): it queues the cell, if its
-// registry has not gone with it. It runs on a goroutine of its own, and
-// reads only what is set before the cleanup is, which never changes.
-func cellCollected[_ any](q *cleanupQueue, w weak.Pointer[finalizationCell]) {
-	if w.Value() != nil {
-		q.push(pendingCleanup{cell: w})
-	}
-}
-
 // keepRegistry has the realm of reg's callback keep reg, which a registration
-// has just been made in (watchForCollection). The registries that have no
-// cell left are let go of as the set doubles, which costs a constant for each
-// registration.
-func keepRegistry[_ any](r *Runtime, reg *Object) {
-	d, ok := reg.dataOf().(*finalizationData)
+// has just been made in (watchForCollection). Registries with no live cells
+// left are dropped as the set doubles.
+func keepRegistry[_ any](r *Runtime, reg Object) {
+	d, ok := r.objData(reg).(*finalizationData)
 	if !ok || !d.cleanup.IsObject() {
 		return
 	}
@@ -27,14 +14,14 @@ func keepRegistry[_ any](r *Runtime, reg *Object) {
 	}
 	if len(re.finalizing) >= re.finalizingAt {
 		for o := range re.finalizing {
-			if d, ok := o.dataOf().(*finalizationData); !ok || len(d.cells) == 0 {
+			if d, ok := r.objData(o).(*finalizationData); !ok || len(d.cells) == 0 {
 				delete(re.finalizing, o)
 			}
 		}
 		re.finalizingAt = max(2*len(re.finalizing), 8)
 	}
 	if re.finalizing == nil {
-		re.finalizing = map[*Object]struct{}{}
+		re.finalizing = map[Object]struct{}{}
 	}
 	re.finalizing[reg] = struct{}{}
 }
@@ -42,16 +29,13 @@ func keepRegistry[_ any](r *Runtime, reg *Object) {
 // setMathFns records the realm's Math.pow, atan2 and hypot.
 //
 //go:noinline
-func setMathFns[_ any](re *Realm, pow, atan2, hypot *Object) {
+func setMathFns[_ any](re *Realm, pow, atan2, hypot Object) {
 	re.powFn, re.atan2Fn, re.hypotFn = pow, atan2, hypot
 }
 
 // turnLeftovers lets go of what the runtime's buffers keep of the code that
 // ran, at the end of a turn and at the checks a running script makes for
-// interrupts: the objects joined last, past the joins under way, and the
-// arguments of the last call in tail position, which only a frame running
-// reads. Each holds a realm's objects, and so the realm, past its last run.
-// It settles the shapes the code counted too.
+// interrupts.
 //
 //go:noinline
 func turnLeftovers[_ any](r *Runtime) {

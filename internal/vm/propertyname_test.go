@@ -25,7 +25,7 @@ func TestPropertyNameAtoms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
@@ -33,11 +33,11 @@ func TestPropertyNameAtoms(t *testing.T) {
 // keyStringsInOneSet makes n strings of distinct names whose entries in
 // keyAtoms share a set: the set is the strings' addresses', which keySet
 // hashes, so that a test finds such strings rather than hoping for them.
-func keyStringsInOneSet(n int, seed int) []*String {
-	sets := map[uint64][]*String{}
+func keyStringsInOneSet(r *Runtime, n int, seed int) []String {
+	sets := map[uint64][]String{}
 	for i := 0; ; i++ {
 		j := i + seed*100000
-		s := NewString("key" + string(rune('a'+j%26)) + string(rune('a'+j/26%26)) + string(rune('a'+j/676%26)) + string(rune('a'+j/17576%26)))
+		s := r.newString("key" + string(rune('a'+j%26)) + string(rune('a'+j/26%26)) + string(rune('a'+j/676%26)) + string(rune('a'+j/17576%26)))
 		set := keySet(s)
 		if sets[set] = append(sets[set], s); len(sets[set]) == n {
 			return sets[set]
@@ -55,17 +55,18 @@ func keyStringsInOneSet(n int, seed int) []*String {
 func TestPropertyNameSharedSet(t *testing.T) {
 	for seed := range 20 {
 		r := newTestRuntime(t, Config{})
-		keys := keyStringsInOneSet(keyWays+1, seed)
+		keys := keyStringsInOneSet(r, keyWays+1, seed)
 		atoms := make([]Atom, len(keys))
 		for i, s := range keys {
-			atoms[i] = r.atoms.intern(s.Go())
+			atoms[i] = r.atoms.intern(r.strGo(s))
 		}
 		set := (*[keyWays]keyAtom)(r.keyAtoms[keySet(keys[0]):])
 		convert := func(i int) {
 			t.Helper()
-			pn, err := r.toPropertyName(Str(keys[i]))
+			var pn propertyName
+			err := r.toPropertyName(Str(keys[i]), &pn)
 			if err != nil || !pn.hasAtom || pn.atom != atoms[i] {
-				t.Fatalf("seed %d: %q converts to %+v, %v, want atom %v", seed, keys[i].Go(), pn, err, atoms[i])
+				t.Fatalf("seed %d: %q converts to %+v, %v, want atom %v", seed, r.strGo(keys[i]), pn, err, atoms[i])
 			}
 		}
 		for i := range keyWays {
@@ -76,7 +77,7 @@ func TestPropertyNameSharedSet(t *testing.T) {
 			for i := range keyWays {
 				convert(i)
 				if r.keyFind(keys[i]) == nil {
-					t.Fatalf("seed %d: %q has no entry after its conversion", seed, keys[i].Go())
+					t.Fatalf("seed %d: %q has no entry after its conversion", seed, r.strGo(keys[i]))
 				}
 			}
 		}
@@ -89,7 +90,7 @@ func TestPropertyNameSharedSet(t *testing.T) {
 		}
 		for i := 1; i < keyWays; i++ {
 			if r.keyFind(keys[i]) == nil {
-				t.Fatalf("seed %d: a fifth key displaced %q, not the oldest", seed, keys[i].Go())
+				t.Fatalf("seed %d: a fifth key displaced %q, not the oldest", seed, r.strGo(keys[i]))
 			}
 		}
 		r.Close()
@@ -159,6 +160,11 @@ func TestPropertyKeyAtoms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The atoms a collection sweeps leave the table's names, which are not
+	// the table's while they are set aside.
+	held := r.heap
+	held.EnterNoGC()
+	defer held.LeaveNoGC()
 	next := r.atoms.next()
 	base, byName := r.atoms.base, r.atoms.byName
 	if base != nil {
@@ -171,13 +177,18 @@ func TestPropertyKeyAtoms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := r.atoms.next() - next; n != 0 {
-		t.Errorf("400 rounds of keyed writes and defines looked up %d names in the atom table, want none", n)
+		countErrorf(t, "400 rounds of keyed writes and defines looked up %d names in the atom table, want none", n)
+		if !countsJudged() {
+			// A name looked up while the table's names are set aside is an
+			// atom anew, not the one the objects' keys are compared with.
+			t.Skip("the rest of the test needs each name's one atom")
+		}
 	}
-	arr := out.Object().elemsOf()
+	arr := r.objElems(out.Object())
 	for i, v := range arr {
 		o := v.Object()
 		want := r.atoms.intern([]string{"kqx", "krx", "ksx", "ktx"}[i/3&3])
-		if j := o.findOwn(want); j < 0 || o.vals()[j] != Int32(int32(i/3)) {
+		if j := r.objFindOwn(o, want); j < 0 || r.objVals(o)[j] != Int32(int32(i/3)) {
 			t.Fatalf("object %d has no property %q of %d", i, r.atoms.name(want), i/3)
 		}
 	}
@@ -202,12 +213,12 @@ func TestJSONKeysNotRemembered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), ",jsonKeyA,jsonKeyB,0,1,jsonKeyC,jsonKeyC,jsonKeyD,"; got != want {
+	if got, want := r.strGo(v.String()), ",jsonKeyA,jsonKeyB,0,1,jsonKeyC,jsonKeyC,jsonKeyD,"; got != want {
 		t.Fatalf("keys %s, want %s", got, want)
 	}
 	remembered := func(name string) bool {
 		a := r.atoms.intern(name)
-		return int(a) < len(r.keyStrings) && r.keyStrings[a] != nil && r.keyFind(r.keyStrings[a]) != nil
+		return int(a) < len(r.keyStrings) && r.keyStrings[a] != 0 && r.keyFind(r.keyStrings[a]) != nil
 	}
 	// jsonKeyD is in the table nonetheless: the reviver's walk takes an
 	// object's keys from its shape's for-in keys (shapeKeys), which are

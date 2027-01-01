@@ -241,7 +241,7 @@ const jsonTextBatch = 1 << 12
 // a string that outlives the rest holds: no more than jsonTextBatch, and no
 // more than is left of the document it would otherwise be a slice of.
 func (p *jsonParser) keepText(b []byte) string {
-	if len(b) > jsonTextBatch/8 || p.doc != nil {
+	if len(b) > jsonTextBatch/8 || p.doc != 0 {
 		return string(b)
 	}
 	if cap(p.text)-len(p.text) < len(b) {
@@ -252,8 +252,13 @@ func (p *jsonParser) keepText(b []byte) string {
 	return unsafe.String(unsafe.SliceData(p.text[at:]), len(b))
 }
 
+// jsonSliceMin is the fewest bytes a slice of a string is made of
+// (heap.AllocSliceString).
+const jsonSliceMin = 64
+
 // parseStringValue parses a string that is a value.
 func (p *jsonParser) parseStringValue() (Value, error) {
+	start := p.pos + 1
 	s, ascii, err := p.parseStringASCII()
 	if err != nil {
 		return Undefined, err
@@ -261,50 +266,18 @@ func (p *jsonParser) parseStringValue() (Value, error) {
 	if s == "" {
 		return Str(emptyString), nil
 	}
-	if p.doc != nil {
+	if p.doc != 0 {
 		return jsonKept[struct{}](p, s), nil
 	}
 	if !ascii {
-		// WTF-8 joined from an escape's pairs is what NewString reads, as it
-		// reads any other.
-		ascii, length := scanString(s)
-		out := p.newString()
-		out.s, out.length, out.ascii = s, length, ascii
-		if !ascii {
-			out.endsHigh, out.startsLow = wtf8.UnpairedEnds(s)
-		}
-		return Str(out), nil
+		return Str(p.rt.newString(s)), nil
 	}
-	out := p.newString()
-	out.s, out.length, out.ascii = s, len(s), true
-	return Str(out), nil
-}
-
-// jsonMaxStrs is the most strings made at once.
-const jsonMaxStrs = 32
-
-// newString is a new empty String. A document's strings are made a batch at a
-// time, which is one allocation for many, and a string that outlives the rest
-// holds its batch, as it holds the document its text is a slice of. So that
-// what the batches of a document hold together is never more than its size
-// again, whichever strings outlive it -- one of each record's ten had held
-// every String of a document, four times its size -- they take strRoom's
-// bytes in all, and the strings past that one allocation each. A batch is
-// smaller than what is left of the document too, which has room for that
-// many strings.
-func (p *jsonParser) newString() *String {
-	if len(p.strs) == 0 {
-		size := int(unsafe.Sizeof(String{}))
-		n := min((len(p.src)-p.pos)/(2*size), p.strRoom/size, jsonMaxStrs)
-		if n < 2 {
-			return new(String)
-		}
-		p.strRoom -= n * size
-		p.strs = make([]String, n)
+	// A text without an escape, which is always longer than what it stands
+	// for, is the document's own.
+	if len(s) >= jsonSliceMin && p.from != 0 && start+len(s) == p.pos-1 {
+		return Str(p.rt.strSubstring(p.from, start, p.pos-1)), nil
 	}
-	s := &p.strs[0]
-	p.strs = p.strs[1:]
-	return s
+	return Str(p.rt.asciiString(unsafe.Slice(unsafe.StringData(s), len(s)))), nil
 }
 
 // parseUnicodeEscape reads \uXXXX, combining a surrogate pair when the next

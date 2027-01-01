@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestStringChain pins a + b + c joined in one concat once a string literal
@@ -45,7 +46,7 @@ func TestStringChain(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -68,24 +69,35 @@ func TestStringChainAllocs(t *testing.T) {
 	// Every run's text new: AllocsPerRun's runs and its warm-up one.
 	var fresh [][]Value
 	for i := range 101 {
-		fresh = append(fresh, []Value{Str(NewString(fmt.Sprint("x", i))), Str(NewString("y"))})
+		fresh = append(fresh, []Value{Str(r.newString(fmt.Sprint("x", i))), Str(r.newString("y"))})
 	}
-	next := 0
+	next, at := 0, r.heap.TotalAllocatedBytes()
 	if n := testing.AllocsPerRun(100, func() {
 		if _, err := r.Call(v, Undefined, fresh[next]); err != nil {
 			t.Fatal(err)
 		}
 		next++
-	}); n != 1 {
-		t.Errorf("%v allocations a call, want 1", n)
+	}); n != 0 {
+		t.Errorf("%v allocations of Go's a call, want 0", n)
 	}
-	args := []Value{Str(NewString("x")), Str(NewString("y"))}
+	want := uint64(0)
+	for i := range 101 {
+		want += uint64(heap.StringHdrSize+len(fmt.Sprintf("key x%d and y end", i))+7) &^ 7
+	}
+	if n := r.heap.TotalAllocatedBytes() - at; n != want {
+		t.Errorf("%d bytes of the engine's heap for 101 strings, want %d", n, want)
+	}
+	args := []Value{Str(r.newString("x")), Str(r.newString("y"))}
+	at = r.heap.TotalAllocatedBytes()
 	if n := testing.AllocsPerRun(100, func() {
 		if _, err := r.Call(v, Undefined, args); err != nil {
 			t.Fatal(err)
 		}
 	}); n != 0 {
 		t.Errorf("%v allocations a call of a text made before, want 0", n)
+	}
+	if n := r.heap.TotalAllocatedBytes() - at; n != 0 {
+		t.Errorf("%d bytes of the engine's heap for a text made before, want 0", n)
 	}
 }
 

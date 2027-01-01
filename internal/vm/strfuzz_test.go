@@ -379,7 +379,7 @@ func strFuzzRun(t *testing.T, r *Runtime, src string, debug bool) string {
 		if err != nil {
 			return "uncaught: " + err.Error(), 0
 		}
-		return s.Go(), 0
+		return r.strGo(s), 0
 	}()
 	return got
 }
@@ -392,16 +392,16 @@ func TestStrAppendRandom(t *testing.T) {
 	}
 	first, count := strFuzzRange(t, count)
 	// The seeds run beside each other, each holding a heavy slot (heavy): a
-	// seed's strings may grow to gigabytes -- seeds 382's and 388's
-	// runtimes peak at 2.5 to 2.9 GB, most seeds' under 100 MB -- and each
-	// seed's reference and its runs, each on a runtime of its own, run one
-	// after another, each runtime closed before the next is made, so that a
-	// seed holds one runtime's memory at a time. Run three at a time for
-	// each of -parallel's seeds, seeds 382 and 388 met with their six
-	// runtimes at once: the package's process peaked at 16 GB on a machine
-	// of 32 CPUs, and ran a runner of 16 GB out of memory beside the root
-	// package's tests. Seeds 382 and 388 hold every slot (heavyOnly): under
-	// the JIT's stress 388 beside another seed had 7.3 GB live.
+	// seed's strings may grow to gigabytes -- seeds 382's and 388's runtimes
+	// peak at 2.5 to 2.9 GB, most seeds' under 100 MB -- and each seed's
+	// reference and its runs, each on a runtime of its own, run one after
+	// another, each runtime's heap released before the next is made, so that a
+	// seed holds one runtime's memory at a time. Run three at a time for each
+	// of -parallel's seeds, seeds 382 and 388 met with their six runtimes at
+	// once: the package's process peaked at 16 GB on a machine of 32 CPUs, and
+	// ran a runner of 16 GB out of memory beside the root package's tests.
+	// Seeds 382 and 388 hold every slot (heavyOnly): under the JIT's stress
+	// 388 beside another seed had 7.3 GB live.
 	//
 	// They run on as many workers as there are heavy slots, each running
 	// its seeds one after another, under this test's -parallel slot, not on

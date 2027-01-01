@@ -80,10 +80,10 @@ const (
 	Opaque
 	String
 	// Word is no value of the language's: a word an exit writes as it is,
-	// Bits, into a slot's number word, its pointer word none -- what a frame
-	// state names an object the code does not make by, and its shape and
-	// prototype at the object's home, which Go makes it of (ssa's
-	// escape.go, abi.VirtualBase). Only the new pipeline's states have it.
+	// Bits, into a slot -- what a frame state names an object the code does
+	// not make by, and its shape and prototype at the object's home, which
+	// Go makes it of (ssa's escape.go, abi.VirtualBase). Only the new
+	// pipeline's states have it.
 	Word
 )
 
@@ -423,7 +423,8 @@ func (s Form) Pair() (Operator, float64) {
 // Update stores the increment/decrement in Dest and, when Extra >= 0, pushes
 // either the old or new value there. Branch takes Target when its condition
 // equals When; otherwise execution falls through. Check guards CheckSlot
-// against the temporal dead zone before any writes.
+// against the temporal dead zone before any writes -- or, on an UpvalueRead
+// or an UpvalueWrite, the captured binding it names (ChecksSlot).
 // ArrayRead/ArrayWrite use Left as the array handle and Right as the numeric
 // index; Third is the stored number. ArrayUpdate commits an updated index in
 // Extra only after the read succeeds. ArrayKey writes Dest the property key of
@@ -560,6 +561,13 @@ type Instruction struct {
 	// Generic). The evaluator has no Go: one whose check fails after a
 	// commit is ErrGeneric (Evaluate).
 	Generic bool
+}
+
+// ChecksSlot reports whether in guards CheckSlot against the temporal dead
+// zone (Check), and so reads it: not a captured binding's read or write,
+// whose check is of the binding's cell and whose CheckSlot is unset.
+func (in *Instruction) ChecksSlot() bool {
+	return in.Check && in.Op != UpvalueRead && in.Op != UpvalueWrite
 }
 
 // MayExit reports whether in may leave native code at its state: a guard
@@ -981,6 +989,12 @@ type Program struct {
 	// call writes to its callee's context (abi.Context's Function), where
 	// Go finds it for the frames it makes of the callee's level.
 	FrameCallee bool
+	// ReadsThis marks code that reads its this, register code's register 1
+	// (bytecode.Function's UsesThis), as far as the compiler records it:
+	// it does not for a program's code, taken to, nor for a class's fields'
+	// initializer, whose reads of the register the liveness has. A plain
+	// native call writes a receiver to the callee's window for no other.
+	ReadsThis bool
 	// NewTarget marks code that reads new.target, or makes an arrow that
 	// does (bytecode.Function's UsesNewTarget), whose frame keeps the one
 	// its construction gave it in its header
@@ -990,7 +1004,7 @@ type Program struct {
 	NewTarget bool
 	// Kinds is, for typed code, each of the first Regs slots' kind
 	// (SlotValue, SlotI32, SlotF64): a raw slot holds an int32 or a
-	// float64 in its number word, which an entry loads and an exit writes
+	// float64 in its word, which an entry loads and an exit writes
 	// as such; nil for register code, every slot a value.
 	Kinds []uint8
 	// ArgumentParams, where not 0, is how many parameters a sloppy
@@ -1007,8 +1021,8 @@ type Program struct {
 	// frame's slots of another activation, so native code writes each
 	// assignment of one there too, as the interpreter's register does (the
 	// ssa builder's assign), rather than only at its exits. An entry reads
-	// one from its slot as from a cell (Homed): a reference read there
-	// keeps its pointer word in the slot, which the assignment writes.
+	// one from its slot as from a cell (Homed): the slot does not hold
+	// what was read there once the assignment has written it.
 	HomeParams []bool
 	// ShownParams marks a sloppy function under WithNodeQuirks, whose
 	// parameters any call it makes may read through legacy

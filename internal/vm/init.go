@@ -6,6 +6,7 @@ import (
 	"time"
 
 	intl "github.com/go-quickjs/go-intl"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Config configures a new Runtime.
@@ -54,6 +55,9 @@ type Config struct {
 	// default, unless its waits find another goroutine wanting the P;
 	// GCYieldOn whatever runs beside it; GCYieldOff never.
 	GCYieldMode GCYieldMode
+	// HeapHooks optionally overrides OS reservation/commit hooks in internal/heap
+	// for testing reservation failure and initErr teardown.
+	HeapHooks *heap.ReserveHooks
 
 	// test is what a test makes the runtime with in place of the
 	// process's defaults; nil is them.
@@ -117,6 +121,12 @@ type testConfig struct {
 	// released, if set, is given the stack ReleaseClosed gives back, as
 	// the pool takes it: cleared, before another runtime may take it.
 	released func(stack []Value)
+	// noStackScan has no collection read the goroutine's stack, as on a
+	// build where it cannot (heap.ScansStack).
+	noStackScan bool
+	// heapChecks, if set, is the checks of the runtime's heap, in place of
+	// the process's (heapChecksDefault).
+	heapChecks *heap.Checks
 	// releasing, if set, is called as the runtime releases its JIT, before
 	// its compiles in the background are let go.
 	releasing func(*Runtime)
@@ -150,7 +160,9 @@ func (s testSwitch) or(def bool) bool {
 	return s == switchOn || s == switchDefault && def
 }
 
-// New creates a Runtime with the standard globals installed.
+// New creates a Runtime with the standard globals installed. Where the
+// system gives its heap no address space, or no memory for the globals, the
+// runtime runs nothing and InitErr says why; it holds no mapping then.
 func New(cfg Config) *Runtime {
 	stackSize := cfg.StackSize
 	if stackSize <= 0 {
@@ -165,7 +177,6 @@ func New(cfg Config) *Runtime {
 	r := &Runtime{
 		atoms:  newAtomTable(),
 		shapes: &shapeTree{sweepAt: firstSweep, stats: new(ShapeStats)},
-		stack:  newStack(stackSize),
 		// The frames are allocated in blocks as the depth grows. None of the
 		// blocks ever moves, which is what lets the interpreter hold a *frame
 		// across nested calls; what bounds recursion is the depth limit
@@ -176,8 +187,7 @@ func New(cfg Config) *Runtime {
 		locale:           cfg.Locale,
 		nodeQuirks:       cfg.NodeQuirks,
 		interruptCounter: interruptCheckInterval,
-		symbolRegistry:   make(map[string]*Symbol),
-		cleanups:         &cleanupQueue{},
+		symbolRegistry:   make(map[string]Symbol),
 		hostJobs:         hostQueue{ready: make(chan struct{}, 1)},
 		asyncCtx:         Undefined,
 		typedEpoch:       1,
@@ -187,17 +197,30 @@ func New(cfg Config) *Runtime {
 	if NativeCountExits {
 		r.nativeCounts = new(nativeCounters)
 	}
+	r.noStackScan = noStackScanDefault
 	if t := cfg.test; t != nil {
 		r.test, r.nativeCounts = t, t.counters
 		r.runNative = regNativeBuilt && t.native.or(regNativeDefault)
 		r.regTyped = t.typed.or(regTypedDefault)
+		r.noStackScan = t.noStackScan || noStackScanDefault
 	}
 	if cfg.Debug {
 		r.debug = newDebugState()
 	}
-	r.Realm = newRealm(r)
-	r.initWellKnownSymbols()
-	r.initRealm()
+	r.atoms.rt = r
+	checks := heapChecksDefault
+	if cfg.test != nil && cfg.test.heapChecks != nil {
+		checks = *cfg.test.heapChecks
+	}
+	r.atoms.keepDead = checks.Stress != 0
+	if err := r.initHeap(checks, stackSize, cfg.HeapHooks); err != nil {
+		r.initErr = &noHeapError{what: "heap", err: err}
+		return r
+	}
+	r.shapes.rt = r
+	if r.makeMainRealm(); r.initErr != nil {
+		return r
+	}
 	r.setMemoryLimit(cfg.MemoryLimit)
 	r.initJIT(cfg.JIT, cfg.JITMemoryLimit, cfg.JITNoBaseline)
 	r.gcYieldInit(cfg.GCYieldMode, cfg.test)
@@ -205,6 +228,32 @@ func New(cfg Config) *Runtime {
 		r.seedRandom(uint64(cfg.RandomSeed))
 	}
 	return r
+}
+
+// makeMainRealm makes the realm the runtime starts with. A heap that has no
+// room for it is given back at once, and what stopped it is initErr; so is
+// the heap under any other panic, which goes on: nothing has the runtime
+// yet that could close it.
+func (r *Runtime) makeMainRealm() {
+	made := false
+	defer func() {
+		if made {
+			return
+		}
+		r.closeHeap()
+		if p := recover(); p == any(ErrMemoryLimit) {
+			r.initErr = &noHeapError{what: "globals"}
+		} else if p != nil {
+			panic(p)
+		}
+	}()
+	r.EnterNoGC()
+	r.Realm = newRealm(r)
+	r.mainRealm = r.Realm
+	r.initWellKnownSymbols()
+	r.initRealm()
+	r.LeaveNoGC()
+	made = true
 }
 
 // SetClock installs the source of the current time, which Date and Date.now
@@ -323,7 +372,7 @@ func (r *Runtime) Context() context.Context { return r.ctx }
 func (r *Runtime) ContextDone() <-chan struct{} { return r.ctxDone }
 
 // Global returns the global object.
-func (r *Runtime) Global() *Object { return r.global }
+func (r *Runtime) Global() Object { return r.global }
 
 // Atoms exposes the intern table so that the public API can build keys.
 func (r *Runtime) Intern(name string) Atom { return r.atoms.intern(name) }
@@ -332,8 +381,8 @@ func (r *Runtime) Intern(name string) Atom { return r.atoms.intern(name) }
 func (r *Runtime) AtomName(a Atom) string { return r.atoms.name(a) }
 
 func (r *Runtime) initWellKnownSymbols() {
-	mk := func(name string) *Symbol {
-		return &Symbol{Description: "Symbol." + name, HasDescription: true}
+	mk := func(name string) Symbol {
+		return r.newSymbol("Symbol."+name, true)
 	}
 	r.wellKnown = wellKnownSymbols{
 		iterator:           mk("iterator"),
@@ -361,23 +410,23 @@ func (r *Runtime) initWellKnownSymbols() {
 // exist first, and Function.prototype must exist before any native function can
 // be created.
 func (r *Runtime) initIntrinsics() {
-	r.proto.object = newObject(nil, ClassObject)
+	r.proto.object = r.newObj(0, ClassObject)
 	// The root of every ordinary chain has the first shape of the runtime's
 	// tree, which every object inheriting from it joins.
-	r.proto.object.shape = newUniqueShape(r.shapes, nil, nil, nil)
+	r.objSetShape(r.proto.object, newUniqueShape(r.shapes, 0, nil, nil))
 	// Every ordinary chain ends here, so giving this object a prototype would
 	// put whatever it was given above everything in the realm. It is refused
 	// however extensible the object is.
-	r.proto.object.flags |= objImmutableProto
+	r.objAddFlags(r.proto.object, objImmutableProto)
 
 	// Function.prototype is itself callable and returns undefined.
-	r.proto.function = newObject(r.proto.object, ClassFunction)
-	*r.proto.function.dataSlot() = &funcData{
+	r.proto.function = r.newObj(r.proto.object, ClassFunction)
+	r.objSetData(r.proto.function, &funcData{
 		realm: r.Realm,
 		native: func(*Runtime, Value, []Value) (Value, error) {
 			return Undefined, nil
 		},
-	}
+	})
 
 	// %ThrowTypeError% is the one function both reading and writing a
 	// restricted property calls. There is exactly one per realm, it is frozen,
@@ -387,42 +436,42 @@ func (r *Runtime) initIntrinsics() {
 			return Undefined, rt.throwTypeError(
 				"this property may not be read or written")
 		})
-	r.throwTypeErrorFn.setOwnRaw(atomLength, Int(0), 0)
-	r.throwTypeErrorFn.setOwnRaw(atomName, Str(NewString("")), 0)
-	if fd := r.throwTypeErrorFn.fn(); fd != nil {
+	r.objSetOwnRaw(r.throwTypeErrorFn, atomLength, Int(0), 0)
+	r.objSetOwnRaw(r.throwTypeErrorFn, atomName, Str(r.newString("")), 0)
+	if fd := r.objFn(r.throwTypeErrorFn); fd != nil {
 		fd.propsMaterialized = true
 	}
-	r.throwTypeErrorFn.flags &^= objExtensible
-	r.throwTypeErrorPair = accessorValue(&accessor{getter: r.throwTypeErrorFn, setter: r.throwTypeErrorFn})
+	r.objClearFlags(r.throwTypeErrorFn, objExtensible)
+	r.throwTypeErrorPair = r.newAccessor(r.throwTypeErrorFn, r.throwTypeErrorFn)
 
-	r.proto.array = newObject(r.proto.object, ClassArray)
-	r.proto.str = newObject(r.proto.object, ClassStringWrapper)
-	r.proto.str.setData(emptyString)
-	r.proto.number = newObject(r.proto.object, ClassNumberWrapper)
-	r.proto.number.setData(float64(0))
-	r.proto.boolean = newObject(r.proto.object, ClassBooleanWrapper)
-	r.proto.boolean.setData(false)
-	r.proto.symbol = newObject(r.proto.object, ClassObject)
-	r.proto.bigint = newObject(r.proto.object, ClassObject)
-	r.proto.iterator = newObject(r.proto.object, ClassObject)
-	r.proto.asyncIterator = newObject(r.proto.object, ClassObject)
-	r.proto.arrayIter = newObject(r.proto.iterator, ClassObject)
-	r.proto.mapIter = newObject(r.proto.iterator, ClassObject)
-	r.proto.setIter = newObject(r.proto.iterator, ClassObject)
-	r.proto.stringIter = newObject(r.proto.iterator, ClassObject)
-	r.proto.regexpStringIter = newObject(r.proto.iterator, ClassObject)
+	r.proto.array = r.newObj(r.proto.object, ClassArray)
+	r.proto.str = r.newObj(r.proto.object, ClassStringWrapper)
+	r.setStringWrapper(r.proto.str, r.emptyStr())
+	r.proto.number = r.newObj(r.proto.object, ClassNumberWrapper)
+	r.objSetData(r.proto.number, float64(0))
+	r.proto.boolean = r.newObj(r.proto.object, ClassBooleanWrapper)
+	r.objSetData(r.proto.boolean, false)
+	r.proto.symbol = r.newObj(r.proto.object, ClassObject)
+	r.proto.bigint = r.newObj(r.proto.object, ClassObject)
+	r.proto.iterator = r.newObj(r.proto.object, ClassObject)
+	r.proto.asyncIterator = r.newObj(r.proto.object, ClassObject)
+	r.proto.arrayIter = r.newObj(r.proto.iterator, ClassObject)
+	r.proto.mapIter = r.newObj(r.proto.iterator, ClassObject)
+	r.proto.setIter = r.newObj(r.proto.iterator, ClassObject)
+	r.proto.stringIter = r.newObj(r.proto.iterator, ClassObject)
+	r.proto.regexpStringIter = r.newObj(r.proto.iterator, ClassObject)
 
 	// Error.prototype and the native error prototypes chained from it.
 	// The prototypes are ordinary objects: an Error is what the constructor
 	// makes, and Error.prototype is not one -- Object.prototype.toString on it
 	// says so.
-	r.proto.err = newObject(r.proto.object, ClassObject)
+	r.proto.err = r.newObj(r.proto.object, ClassObject)
 	for k := errorKind(0); k < errorKindCount; k++ {
 		if k == errError {
 			r.proto.nativeErrors[k] = r.proto.err
 			continue
 		}
-		r.proto.nativeErrors[k] = newObject(r.proto.err, ClassObject)
+		r.proto.nativeErrors[k] = r.newObj(r.proto.err, ClassObject)
 	}
 }
 
@@ -431,61 +480,92 @@ func (r *Runtime) initIntrinsics() {
 // ---------------------------------------------------------------------------
 
 // newNativeFunc creates a callable object wrapping a Go function.
-func (r *Runtime) newNativeFunc(name string, length int, fn NativeFunc) *Object {
+func (r *Runtime) newNativeFunc(name string, length int, fn NativeFunc) Object {
 	o, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
 	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
 	return o
 }
 
-// newNativeFuncPair creates two callable objects in one allocation, for the
-// pairs that are made together and live together -- a promise's resolving
-// functions, an await's continuations.
-func (r *Runtime) newNativeFuncPair(len1, len2 int, fn1, fn2 NativeFunc) (*Object, *Object) {
-	pair := new(struct{ a, b funcObject })
-	proto := r.proto.function
-	pair.a.Object = Object{shape: rootFor(ClassFunction, proto), class: ClassFunction, flags: objExtensible}
-	pair.a.embedExt(&pair.a.side)
-	pair.a.side.data = &pair.a.fn
-	pair.a.fn = funcData{native: fn1, length: int32(len1), ctorKind: ctorNone, realm: r.Realm}
-	pair.b.Object = Object{shape: rootFor(ClassFunction, proto), class: ClassFunction, flags: objExtensible}
-	pair.b.embedExt(&pair.b.side)
-	pair.b.side.data = &pair.b.fn
-	pair.b.fn = funcData{native: fn2, length: int32(len2), ctorKind: ctorNone, realm: r.Realm}
-	return &pair.a.Object, &pair.b.Object
+// newNativeFuncWith creates a callable object wrapping a non-capturing Go
+// function with explicit capture slots stored in funcData.extra.rare.captures
+// (docs/engine-heap-design.md, "Func values"). Inside fn, the callee reads
+// captures via rt.currentCallee().fn().capture(i).
+func (r *Runtime) newNativeFuncWith(name string, length int, fn NativeFunc, captures ...Value) Object {
+	o, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
+	*fd = funcData{
+		native:   fn,
+		name:     nameOf(name),
+		length:   int32(length),
+		ctorKind: ctorNone,
+		realm:    r.Realm,
+		extra:    &funcExtra{rare: &funcRare{captures: captures}},
+	}
+	return o
+}
+
+// currentCallee returns the active frame's callee object (used by native
+// functions created with newNativeFuncWith to read their capture slots).
+func (r *Runtime) currentCallee() Object {
+	return r.frameAt(r.frameDepth - 1).callee
+}
+
+// newNativeFuncPairWith creates two callable objects sharing the same explicit
+// capture slice, with non-capturing package functions.
+func (r *Runtime) newNativeFuncPairWith(len1, len2 int, fn1, fn2 NativeFunc, captures ...Value) (Object, Object) {
+	extra := &funcExtra{rare: &funcRare{captures: captures}}
+	a, fda := r.newSlabFuncObject(r.proto.function, ClassFunction)
+	*fda = funcData{native: fn1, length: int32(len1), ctorKind: ctorNone, realm: r.Realm, extra: extra}
+	b, fdb := r.newSlabFuncObject(r.proto.function, ClassFunction)
+	*fdb = funcData{native: fn2, length: int32(len2), ctorKind: ctorNone, realm: r.Realm, extra: extra}
+	return a, b
 }
 
 // defBuiltin installs a property of an object the engine builds.
 //
 // The table is made with room for a few: a prototype is given its methods one
 // after another, and growing from nothing costs an allocation per doubling.
-func defBuiltin(target *Object, key Atom, v Value, flags propFlags) {
-	target.reserveProps(8)
-	target.setOwnRaw(key, v, flags)
+func (r *Runtime) defBuiltin(target Object, key Atom, v Value, flags propFlags) {
+	if r.building {
+		r.objReserveProps(target, 8)
+		r.objSetOwnRaw(target, key, v, flags)
+		return
+	}
+	r.EnterNoGC()
+	r.objReserveProps(target, 8)
+	r.objSetOwnRaw(target, key, v, flags)
+	r.LeaveNoGC()
 }
 
 // defMethod defines a built-in method, which is writable and configurable but
 // not enumerable, as every specification-defined method is.
-func (r *Runtime) defMethod(target *Object, name string, length int, fn NativeFunc) *Object {
+func (r *Runtime) defMethod(target Object, name string, length int, fn NativeFunc) Object {
 	f := r.newNativeFunc(name, length, fn)
-	defBuiltin(target, r.atoms.intern(name), Obj(f), propWritable|propConfigurable)
+	r.defBuiltin(target, r.atoms.intern(name), Obj(f), propWritable|propConfigurable)
+	return f
+}
+
+// defMethodWith defines a built-in method with explicit capture slots.
+func (r *Runtime) defMethodWith(target Object, name string, length int, fn NativeFunc, captures ...Value) Object {
+	f := r.newNativeFuncWith(name, length, fn, captures...)
+	r.defBuiltin(target, r.atoms.intern(name), Obj(f), propWritable|propConfigurable)
 	return f
 }
 
 // defSymbolMethod defines a method keyed by a well-known symbol.
-func (r *Runtime) defSymbolMethod(target *Object, sym *Symbol, name string, length int, fn NativeFunc) *Object {
+func (r *Runtime) defSymbolMethod(target Object, sym Symbol, name string, length int, fn NativeFunc) Object {
 	f := r.newNativeFunc(name, length, fn)
-	defBuiltin(target, r.atoms.internSymbol(sym), Obj(f), propWritable|propConfigurable)
+	r.defBuiltin(target, r.atoms.internSymbol(sym), Obj(f), propWritable|propConfigurable)
 	return f
 }
 
 // defValue defines a non-enumerable data property.
-func (r *Runtime) defValue(target *Object, name string, v Value) {
-	defBuiltin(target, r.atoms.intern(name), v, propWritable|propConfigurable)
+func (r *Runtime) defValue(target Object, name string, v Value) {
+	r.defBuiltin(target, r.atoms.intern(name), v, propWritable|propConfigurable)
 }
 
 // defConst defines a read-only, non-enumerable data property.
-func (r *Runtime) defConst(target *Object, name string, v Value) {
-	defBuiltin(target, r.atoms.intern(name), v, 0)
+func (r *Runtime) defConst(target Object, name string, v Value) {
+	r.defBuiltin(target, r.atoms.intern(name), v, 0)
 }
 
 // defToStringTag sets Symbol.toStringTag, which is what
@@ -493,39 +573,62 @@ func (r *Runtime) defConst(target *Object, name string, v Value) {
 //
 // The key must be the symbol itself; a property literally named
 // "[Symbol.toStringTag]" is an ordinary string key that nothing consults.
-func (r *Runtime) defToStringTag(target *Object, name string) {
-	defBuiltin(target, r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString(name)), propConfigurable)
+func (r *Runtime) defToStringTag(target Object, name string) {
+	r.defBuiltin(target, r.atoms.internSymbol(r.wellKnown.toStringTag),
+		Str(r.newString(name)), propConfigurable)
 }
 
 // defGetter defines a non-enumerable accessor with only a getter.
-func (r *Runtime) defGetter(target *Object, name string, fn NativeFunc) {
+func (r *Runtime) defGetter(target Object, name string, fn NativeFunc) {
 	g := r.newNativeFunc("get "+name, 0, fn)
-	r.defineAccessor(target, r.atoms.intern(name), g, nil, propConfigurable)
+	r.defineAccessor(target, r.atoms.intern(name), g, 0, propConfigurable)
 }
 
 // newCtor creates a global constructor function with its prototype link
 // established in both directions.
-func (r *Runtime) newCtor(name string, length int, proto *Object, fn NativeFunc) *Object {
+func (r *Runtime) newCtor(name string, length int, proto Object, fn NativeFunc) Object {
 	c := r.newMemberCtor(name, length, proto, fn)
 	r.defValue(r.global, name, Obj(c))
 	return c
 }
 
+// newCtorWith creates a global constructor function with explicit capture slots.
+func (r *Runtime) newCtorWith(name string, length int, proto Object, fn NativeFunc, captures ...Value) Object {
+	c := r.newMemberCtor(name, length, proto, fn)
+	r.setNativeCaptures(c, captures...)
+	r.defValue(r.global, name, Obj(c))
+	return c
+}
+
+// setNativeCaptures attaches explicit capture slots to a native function object.
+func (r *Runtime) setNativeCaptures(o Object, captures ...Value) {
+	fd := r.objFn(o)
+	r.heap.ObjectBarrier(heap.Ref(o))
+	if fd.extra == nil {
+		fd.extra = &funcExtra{rare: &funcRare{captures: captures}}
+		return
+	}
+	if fd.extra.rare == nil {
+		fd.extra.rare = &funcRare{captures: captures}
+		return
+	}
+	fd.extra.rare.captures = captures
+}
+
 // newMemberCtor is newCtor for a constructor that is not a global but a
 // member of a namespace, as Intl's are, which the caller puts there.
-func (r *Runtime) newMemberCtor(name string, length int, proto *Object, fn NativeFunc) *Object {
+func (r *Runtime) newMemberCtor(name string, length int, proto Object, fn NativeFunc) Object {
 	c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
 	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 	// Both are about to be given their methods.
-	c.reserveProps(8)
-	proto.reserveProps(8)
-	c.setOwnRaw(atomPrototype, Obj(proto), 0)
+	r.objReserveProps(c, 8)
+	r.objReserveProps(proto, 8)
+	r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
 	r.registerIntrinsic(name, proto)
 	// The keys of both in V8's order (keyorder.go), the prototype's from
 	// its constructor on.
 	keyOrder[struct{}](r, c, proto, name)
-	proto.setOwnRaw(atomConstructor, Obj(c), propWritable|propConfigurable)
+	r.objSetOwnRaw(proto, atomConstructor, Obj(c), propWritable|propConfigurable)
 	return c
 }
 
@@ -553,13 +656,13 @@ func arg(args []Value, i int) Value {
 
 // initGlobals installs the global object and the standard library.
 func (r *Runtime) initGlobals() {
-	r.global = newObject(r.proto.object, ClassObject)
-	r.global.flags |= objGlobalBindings
-	r.globalLex = newObject(nil, ClassObject)
+	r.global = r.newObj(r.proto.object, ClassObject)
+	r.objAddFlags(r.global, objGlobalBindings)
+	r.globalLex = r.newObj(0, ClassObject)
 	r.globalThis = Obj(r.global)
 
 	// The value properties of the global object.
-	r.global.setOwnRaw(atomUndefined, Undefined, 0)
+	r.objSetOwnRaw(r.global, atomUndefined, Undefined, 0)
 	r.defConst(r.global, "NaN", Float(nan()))
 	r.defConst(r.global, "Infinity", Float(inf(1)))
 	r.defValue(r.global, "globalThis", Obj(r.global))

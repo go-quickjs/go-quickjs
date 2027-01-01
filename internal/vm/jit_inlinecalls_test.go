@@ -68,8 +68,8 @@ func TestJITInlinedFrameCallsBuiltin(t *testing.T) {
 			func() {
 				defer holdCollectorNow(t)()
 				before := e.ssaStats
-				if v, err := r.Run(compileForTest(t, `''+fill(50)`)); err != nil || v.String().Go() != "1225" {
-					t.Fatalf("fill(50) = %s, %v; want 1225", v.String().Go(), err)
+				if v, err := r.Run(compileForTest(t, `''+fill(50)`)); err != nil || r.strGo(v.String()) != "1225" {
+					t.Fatalf("fill(50) = %s, %v; want 1225", r.strGo(v.String()), err)
 				}
 				if st := e.ssaStats; st.goCalls != before.goCalls || st.hosts != before.hosts || st.guards != before.guards {
 					t.Errorf("fill(50): %+v, before %+v; want no call of Go, no exit", st, before)

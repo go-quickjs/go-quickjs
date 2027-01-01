@@ -45,7 +45,7 @@ func TestJITSlowCodeJudgedAgain(t *testing.T) {
 			made := func(cfg Config) *Runtime {
 				r := newTestRuntime(t, cfg)
 				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
-				r.global.setOwnRaw(r.atoms.intern("nop"), Obj(r.newNativeFunc("nop", 0, func(*Runtime, Value, []Value) (Value, error) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("nop"), Obj(r.newNativeFunc("nop", 0, func(*Runtime, Value, []Value) (Value, error) {
 					return Int(1), nil
 				})), propDefault)
 				if _, err := r.Run(compileForTest(t, setup)); err != nil {
@@ -57,7 +57,7 @@ func TestJITSlowCodeJudgedAgain(t *testing.T) {
 			if r.jitCallThreshold <= 1 {
 				t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
 			}
-			cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 			short := fmt.Sprintf(`for (let k = 0; k < %d; k++) f(0)`, jitInvocationsForCompile+2*jitSSAProbe)
 			if _, err := r.Run(compileForTest(t, short)); err != nil {
 				t.Fatal(err)
@@ -114,7 +114,7 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 	if r.jitCallThreshold <= 1 {
 		t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
 	}
-	r.global.setOwnRaw(r.atoms.intern("hostAdd"), Obj(r.newNativeFunc("hostAdd", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("hostAdd"), Obj(r.newNativeFunc("hostAdd", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
 		return Float(args[0].Number() + args[1].Number()), nil
 	})), propDefault)
 	const setup = `
@@ -130,7 +130,7 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("h")).value().Object()).closure
 	// Its register code's state that outlives its compiles (regLearned),
 	// its call sites by register pc.
 	e := jitHintForTest(r, cl)
@@ -179,8 +179,8 @@ func TestJITCallsOfNotNativeCalleesAreGos(t *testing.T) {
 	}
 	// Their register code's states that outlive their compiles, and the
 	// links native callers call them through.
-	leaf := jitHintForTest(r, r.global.getOwn(r.atoms.intern("leaf")).value().Object().fn().closure)
-	mid := jitHintForTest(r, r.global.getOwn(r.atoms.intern("mid")).value().Object().fn().closure)
+	leaf := jitHintForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("leaf")).value().Object()).closure)
+	mid := jitHintForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("mid")).value().Object()).closure)
 	leafLink, midLink := jitEntryLinkForTest(leaf), jitEntryLinkForTest(mid)
 	if !jitEntryCodeForTest(r, leaf) || leafLink == nil || !jitEntryCodeForTest(r, mid) || midLink == nil || midLink.in == 0 {
 		t.Skipf("mid not called natively, or leaf without code: %+v %+v", mid, leaf)
@@ -298,7 +298,7 @@ func TestJITInlinedConcat(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%+v: %v", c, err)
 		}
-		if s, err := r.ToString(v); err != nil || s.Go() != "0:16" {
+		if s, err := r.ToString(v); err != nil || r.strGo(s) != "0:16" {
 			t.Errorf("%+v: %v %v, want 0:16", c, s, err)
 		}
 		if r.JITStats().SSAEntries == 0 {
@@ -334,7 +334,7 @@ func TestJITKnownNotNativeCalleeCounted(t *testing.T) {
 		}
 	}
 	fnOf := func(name string) *closure {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	}
 	// Their register code's states that outlive their compiles, and the
 	// links native callers call them through.

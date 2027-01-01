@@ -18,14 +18,14 @@ func TestRegExpASCIISubjectKeepsNoUnits(t *testing.T) {
 		subjects.forEach((s, i) => fns[i](s)); /é/.test(wide)`)); err != nil {
 		t.Fatal(err)
 	}
-	get := func(name string) Value { return r.global.getOwn(r.atoms.intern(name)).value() }
+	get := func(name string) Value { return r.objGetOwn(r.global, r.atoms.intern(name)).value() }
 	subjects := get("subjects").Object()
-	for i, v := range subjects.elemsOf() {
-		if s := v.String(); s.units16() != nil {
-			t.Errorf("subject %d, %q: given code units", i, s.Go())
+	for i, v := range r.objElems(subjects) {
+		if s := v.String(); r.strUnits(s) != nil {
+			t.Errorf("subject %d, %q: given code units", i, r.strGo(s))
 		}
 	}
-	if get("wide").String().units16() == nil {
+	if r.strUnits(get("wide").String()) == nil {
 		t.Error("a subject not ASCII was matched without its code units")
 	}
 }

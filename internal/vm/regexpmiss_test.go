@@ -80,7 +80,7 @@ func TestRegExpLeafMisses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpMissTestWant {
+		if got := r.strGo(v.String()); got != regexpMissTestWant {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, regexpMissTestWant)
 		}
 	}

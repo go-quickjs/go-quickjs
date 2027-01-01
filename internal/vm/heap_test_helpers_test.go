@@ -1,0 +1,123 @@
+package vm
+
+import (
+	"runtime"
+	"testing"
+)
+
+// heapWeakObj tracks whether an engine-heap Object or String has been
+// reclaimed by Runtime.heap's collector, replacing Go weak.Pointer[Object]
+// in engine-heap tests.
+type heapWeakObj struct {
+	collected bool
+}
+
+// watchObject registers an engine-heap finalizer on o so tests can observe
+// whether o is reclaimed by CollectMajor.
+func watchObject(r *Runtime, o Object) *heapWeakObj {
+	w := &heapWeakObj{}
+	r.OnObjectCollected(o, func() { w.collected = true })
+	return w
+}
+
+// alive reports whether the watched object has not yet been reclaimed.
+func (w *heapWeakObj) alive() bool { return !w.collected }
+
+// Every runtime the tests make overwrites what its collector finds dead, so
+// that a value no root held is no value where it is used.
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) {
+		if c.heapChecks == nil {
+			checks := heapChecksDefault
+			checks.Poison = true
+			c.heapChecks = &checks
+		}
+	})
+}
+
+// collectApart makes a full collection of r's heap for a test of what is let
+// go of. The collection reads the stack of the goroutine it runs on, and on
+// that of the frames under way is what calls that are over left there, any of
+// which may be the object the test drops: a word of the kind is chance, and
+// no hold of the engine's. So it is made on a goroutine of its own, whose
+// stack, which Go may have taken from another, is cleared first. A test that
+// collects inside a built-in of the engine's may not: what the built-in
+// has in variables is found on its stack alone.
+//
+// The goroutine's own function, whose frame is not cleared, takes no argument
+// and calls nothing with one: an argument has a home in its caller's frame
+// that nothing writes while it stays in its register, and what another
+// goroutine had there kept an object now and then. InFrame is also suppressed
+// for the collection so the helper goroutine's own frames are not scanned
+// conservatively when collectApart is called from a JS collect() hook.
+func collectApart(r *Runtime) {
+	done := make(chan struct{})
+	c := &struct{ collect func() }{func() {
+		defer close(done)
+		inFrame := r.heap.InFrame
+		r.heap.InFrame = nil
+		defer func() { r.heap.InFrame = inFrame }()
+		r.heap.CollectMajor()
+	}}
+	go func() {
+		clearStack()
+		c.collect()
+	}()
+	<-done
+}
+
+// clearStack clears the 4 KB of the goroutine's stack below its caller.
+//
+//go:noinline
+func clearStack() {
+	var words [512]uint64
+	runtime.KeepAlive(&words)
+}
+
+// installHeapGC installs minorGC() and majorGC() globals on r for tests that
+// exercise engine-heap collections directly.
+func installHeapGC(t *testing.T, r *Runtime) {
+	t.Helper()
+	minorFn := r.NewFunction("minorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		rt.heap.CollectMinor()
+		return Undefined, nil
+	})
+	majorFn := r.NewFunction("majorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		rt.heap.CollectMajor()
+		return Undefined, nil
+	})
+	if err := r.SetProp(Obj(r.Global()), r.Intern("minorGC"), minorFn); err != nil {
+		t.Fatalf("install minorGC: %v", err)
+	}
+	if err := r.SetProp(Obj(r.Global()), r.Intern("majorGC"), majorFn); err != nil {
+		t.Fatalf("install majorGC: %v", err)
+	}
+}
+
+// keepValue is v, kept alive by a root of the host's until t ends: a test
+// that holds a value of the engine's heap in a Go variable while scripts run
+// keeps it so, which Go's collector does not. The root's cell is held for as
+// long, since a cell Go's collector finds dropped gives its root back.
+func keepValue(t testing.TB, r *Runtime, v Value) Value {
+	t.Helper()
+	cell := r.NewHostRoot(v)
+	t.Cleanup(func() { runtime.KeepAlive(cell) })
+	return v
+}
+
+// rootedRealm is a realm made in r and what drops it: until that is called
+// its root keeps it, for a test of what outlives a realm.
+func rootedRealm(r *Runtime) (re *Realm, drop func()) {
+	re = r.NewRealm()
+	cell := r.NewRealmRoot(re)
+	return re, func() { r.ReleaseHostRoot(cell) }
+}
+
+// keepRealm is a realm made in r, kept as keepValue keeps a value.
+func keepRealm(t testing.TB, r *Runtime) *Realm {
+	t.Helper()
+	re := r.NewRealm()
+	cell := r.NewRealmRoot(re)
+	t.Cleanup(func() { runtime.KeepAlive(cell) })
+	return re
+}

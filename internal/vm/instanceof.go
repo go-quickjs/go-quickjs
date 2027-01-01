@@ -1,7 +1,5 @@
 package vm
 
-import "unsafe"
-
 // instanceOfEntry is a constructor instanceof has answered for by
 // OrdinaryHasInstance, with what proves it still would be: its layout as it
 // was then, and where its prototype property is in it.
@@ -23,7 +21,7 @@ import "unsafe"
 // once each time the collector has run (sweepStaleSlots), so that a realm
 // whose constructor one was can go.
 type instanceOfEntry struct {
-	ctor  *Object
+	ctor  Object
 	shape *shape
 	idx   int32
 }
@@ -32,21 +30,21 @@ type instanceOfEntry struct {
 const instanceOfEntries = 8
 
 // instanceOfSlot is the entry c would be remembered in.
-func instanceOfSlot(c *Object) uintptr {
-	return uintptr(unsafe.Pointer(c)) >> 5 & (instanceOfEntries - 1)
+func instanceOfSlot(c Object) uintptr {
+	return uintptr(c) >> 2 & (instanceOfEntries - 1)
 }
 
 // instanceOfKnown answers v instanceof c from the entry remembered for c, in
 // ok, or reports false there for instanceOfAt to answer.
-func (r *Runtime) instanceOfKnown(c *Object, v Value) (yes, ok bool) {
+func (r *Runtime) instanceOfKnown(c Object, v Value) (yes, ok bool) {
 	e := &r.ctorsKnown[instanceOfSlot(c)]
-	if e.ctor != c || c.shape != e.shape {
+	if e.ctor != c || r.objShape(c) != e.shape {
 		return false, false
 	}
 	if !v.IsObject() {
 		return false, true
 	}
-	p := c.vals()[e.idx]
+	p := r.objVals(c)[e.idx]
 	if !p.IsObject() {
 		// A TypeError, which instanceOfAt throws.
 		return false, false
@@ -54,8 +52,8 @@ func (r *Runtime) instanceOfKnown(c *Object, v Value) (yes, ok bool) {
 	target := p.Object()
 	// A proxy in the chain runs its getPrototypeOf trap, which instanceOfAt
 	// calls.
-	for o := v.Object(); o.class != ClassProxy; {
-		if o = o.proto(); o == nil {
+	for o := v.Object(); r.objClass(o) != ClassProxy; {
+		if o = r.objProto(o); o == 0 {
 			return false, true
 		}
 		if o == target {
@@ -68,30 +66,30 @@ func (r *Runtime) instanceOfKnown(c *Object, v Value) (yes, ok bool) {
 // noteInstanceOf remembers c, whose instanceof has just been answered by the
 // realm's Symbol.hasInstance found on its prototype, if it is an ordinary
 // function and its layout is one that proves it (instanceOfEntry).
-func (r *Runtime) noteInstanceOf(c *Object) {
-	s := c.shape
-	if s == nil || s == dictShape || s.loose || c.flags&objPolyProto != 0 {
+func (r *Runtime) noteInstanceOf(c Object) {
+	s := r.objShape(c)
+	if s == nil || s == dictShape || s.loose || r.objFlags(c)&objPolyProto != 0 {
 		return
 	}
-	if fd := c.fn(); fd == nil || fd.bound {
+	if fd := r.objFn(c); fd == nil || fd.bound {
 		return
 	}
-	if c.findOwn(r.hasInstanceAtom) >= 0 {
+	if r.objFindOwn(c, r.hasInstanceAtom) >= 0 {
 		return
 	}
 	// Its prototype's Symbol.hasInstance is the realm's, for good.
 	h := s.proto
-	if h == nil || h.class == ClassProxy {
+	if h == 0 || r.objClass(h) == ClassProxy {
 		return
 	}
-	hi := h.findOwn(r.hasInstanceAtom)
-	if hi < 0 || h.shape.keys[hi].flags&(propAccessor|propWritable|propConfigurable|propDeleted|propUninit) != 0 {
+	hi := r.objFindOwn(h, r.hasInstanceAtom)
+	if hi < 0 || r.objShape(h).keys[hi].flags&(propAccessor|propWritable|propConfigurable|propDeleted|propUninit) != 0 {
 		return
 	}
-	if hv := h.vals()[hi]; !hv.IsObject() || hv.Object() != r.hasInstanceFn {
+	if hv := r.objVals(h)[hi]; !hv.IsObject() || hv.Object() != r.hasInstanceFn {
 		return
 	}
-	i := c.findOwn(atomPrototype)
+	i := r.objFindOwn(c, atomPrototype)
 	if i < 0 || s.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 		return
 	}
@@ -102,12 +100,12 @@ func (r *Runtime) noteInstanceOf(c *Object) {
 // site too. Unlike the runtime's small constructor cache it survives a
 // collection, without keeping any constructor or realm beyond what the
 // property cache already holds. refill clears it on a change of shape.
-func (r *Runtime) noteInstanceOfSite(ic *propCache, c *Object) {
-	if ic == nil || ic.instanceProto != 0 || ic.shape != c.shape {
+func (r *Runtime) noteInstanceOfSite(ic *propCache, c Object) {
+	if ic == nil || ic.instanceProto != 0 || ic.shape != r.objShape(c) {
 		return
 	}
 	e := &r.ctorsKnown[instanceOfSlot(c)]
-	if e.ctor == c && e.shape == c.shape && uint32(e.idx) < uint32(siteOwnNames-1) {
+	if e.ctor == c && e.shape == r.objShape(c) && uint32(e.idx) < uint32(siteOwnNames-1) {
 		ic.instanceProto = siteSlot(e.idx + 1)
 	}
 }

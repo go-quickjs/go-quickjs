@@ -42,7 +42,7 @@ func rsSetIndexKeyed(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSta
 		if c := regKeyedSite(st.c, st.cl, pc); c != nil && c.fills < maxCacheFills {
 			if k := r.keyedAtom(key); !k.IsIndex() {
 				o, v := obj.Object(), regs[w.C()]
-				if keyedStore(c, o, k, v, r.shapes) {
+				if keyedStore(r, c, o, k, v, r.shapes) {
 					return pc + 1
 				}
 				r.jitElemWroteSeen(st.cl, pc, obj, key, v)
@@ -85,17 +85,17 @@ func (r *Runtime) keyedAtom(key Value) Atom {
 // prototypes. An assignment's addition is made as setIndexed makes it,
 // under tree's keyed (shapeAdded, outgrowProps): an object a keyed store
 // grows teaches its literal's root no room.
-func keyedStore(c *propCache, o *Object, k Atom, v Value, tree *shapeTree) bool {
-	s := o.shape
+func keyedStore(r *Runtime, c *propCache, o Object, k Atom, v Value, tree *shapeTree) bool {
+	s := r.objShape(o)
 	if s == nil {
 		return false
 	}
-	if c.shape == s && keyedEntryStore(c, o, k, v, tree) {
+	if c.shape == s && keyedEntryStore(r, c, o, k, v, tree) {
 		return true
 	}
 	if p := c.poly; p != nil {
 		for i := range p.n {
-			if e := &p.entries[i]; e.shape == s && keyedEntryStore(e, o, k, v, tree) {
+			if e := &p.entries[i]; e.shape == s && keyedEntryStore(r, e, o, k, v, tree) {
 				return true
 			}
 		}
@@ -105,33 +105,33 @@ func keyedStore(c *propCache, o *Object, k Atom, v Value, tree *shapeTree) bool 
 
 // keyedEntryStore is keyedStore's store by entry e, which is of o's shape,
 // where its key is k.
-func keyedEntryStore(e *propCache, o *Object, k Atom, v Value, tree *shapeTree) bool {
+func keyedEntryStore(r *Runtime, e *propCache, o Object, k Atom, v Value, tree *shapeTree) bool {
 	if e.next == nil {
 		if e.shape.keys[e.idx].key != k {
 			return false
 		}
 		if verifyShapes {
-			checkShape(o)
+			r.checkShape(o)
 		}
-		o.vals()[e.idx] = v
+		r.storeProp(o, e.idx, v)
 		return true
 	}
 	if e.next == setterNext || e.next.key != k {
 		return false
 	}
-	if o.flags&objExtensible != 0 && (e.p1 == nil || e.p1.shape == e.s1 || e.cell != nil && e.cell.valid) &&
-		(e.p2 == nil || e.p2.shape == e.s2) {
+	if r.objFlags(o)&objExtensible != 0 && (e.p1 == 0 || r.objShape(e.p1) == e.s1 || e.cell != nil && e.cell.valid) &&
+		(e.p2 == 0 || r.objShape(e.p2) == e.s2) {
 		if verifyShapes {
-			checkShape(o)
+			r.checkShape(o)
 		}
 		if tree != nil {
 			was := tree.keyed
 			tree.keyed = o
-			o.appendTransition(v, e.next)
+			r.objAppendTransition(o, v, e.next)
 			tree.keyed = was
 			return true
 		}
-		o.appendTransition(v, e.next)
+		r.objAppendTransition(o, v, e.next)
 		return true
 	}
 	return false
@@ -140,8 +140,8 @@ func keyedEntryStore(e *propCache, o *Object, k Atom, v Value, tree *shapeTree) 
 // keyedSet is o[key] = v, k key's atom, made the long way (setIndexed),
 // then remembered by keyed site c, which has not given up, where it can
 // be.
-func (r *Runtime) keyedSet(c *propCache, o *Object, k Atom, key, v Value, strict bool) error {
-	before := o.shape
+func (r *Runtime) keyedSet(c *propCache, o Object, k Atom, key, v Value, strict bool) error {
+	before := r.objShape(o)
 	if err := r.setIndexed(Obj(o), key, v, strict); err != nil {
 		return err
 	}
@@ -168,8 +168,8 @@ func (r *Runtime) keyedSet(c *propCache, o *Object, k Atom, key, v Value, strict
 // its shape: o's table is all there is to it for k, and k is no array
 // index -- not even one past an index atom's reach, an interned name
 // that names an element of an array as much as an index atom does.
-func (r *Runtime) keyedCacheable(o *Object, k Atom) bool {
-	if k.IsIndex() || !shapeClass(o.class) || o.synthesizes(k) || r.dictObject(o) {
+func (r *Runtime) keyedCacheable(o Object, k Atom) bool {
+	if k.IsIndex() || !shapeClass(r.objClass(o)) || r.objSynthesizes(o, k) || r.dictObject(o) {
 		return false
 	}
 	_, index := r.atoms.arrayIndex(k)
@@ -183,19 +183,19 @@ func (r *Runtime) keyedCacheable(o *Object, k Atom) bool {
 // attributes, whose value the define alone changes, or one the define
 // added along a shared transition. A define passes no prototype, so the
 // entry has none to check.
-func (r *Runtime) keyedDefine(c *propCache, o *Object, k Atom, v Value) error {
-	o.undrop()
-	if keyedStore(c, o, k, v, nil) {
+func (r *Runtime) keyedDefine(c *propCache, o Object, k Atom, v Value) error {
+	r.objUndrop(o)
+	if keyedStore(r, c, o, k, v, nil) {
 		return nil
 	}
-	before := o.shape
+	before := r.objShape(o)
 	if err := r.createDataProperty(o, k, v, memberFlags(0)); err != nil {
 		return err
 	}
 	const attrs = propAccessor | propPrivate | propDeleted | propUninit | propDefault
-	if before != nil && !before.loose && o.flags&objPolyProto == 0 && r.keyedCacheable(o, k) {
-		if next := o.shape; next == before {
-			if i := o.findOwn(k); i >= 0 && next.keys[i].flags&attrs == propDefault {
+	if before != nil && !before.loose && r.objFlags(o)&objPolyProto == 0 && r.keyedCacheable(o, k) {
+		if next := r.objShape(o); next == before {
+			if i := r.objFindOwn(o, k); i >= 0 && next.keys[i].flags&attrs == propDefault {
 				r.fillKeyed(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1})
 				return nil
 			}
@@ -214,9 +214,10 @@ func (r *Runtime) keyedDefine(c *propCache, o *Object, k Atom, v Value) error {
 func (r *Runtime) fillKeyed(c *propCache, n propCache) {
 	if jitBuilt && r.jitOn() {
 		r.jitFillKeyed(c, n)
-		return
+	} else {
+		c.refillKeyed(n)
 	}
-	c.refillKeyed(n)
+	r.cacheTook(c)
 }
 
 // refillKeyed makes keyed site c's entry n, keeping the entry it had among
@@ -224,6 +225,12 @@ func (r *Runtime) fillKeyed(c *propCache, n propCache) {
 func (c *propCache) refillKeyed(n propCache) {
 	poly := noteKeyed(c.poly, *c, n)
 	n.ownShape = ownOf(&n)
+	if n.ownShape != nil {
+		n.ownShapeID = n.ownShape.recordID
+	}
+	if n.shape != nil {
+		n.shapeID = n.shape.recordID
+	}
 	*c = n
 	c.poly = poly
 }

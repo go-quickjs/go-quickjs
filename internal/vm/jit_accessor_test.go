@@ -120,7 +120,7 @@ func TestJITAccessors(t *testing.T) {
 				if werr != nil {
 					continue
 				}
-				if got, w := gv.String().Go(), wv.String().Go(); got != w {
+				if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 					t.Fatalf("marking %v, round %d, %s:\n got %.400s\nwant %.400s", marking, round, c, got, w)
 				}
 			}
@@ -164,7 +164,7 @@ func TestJITAccessorThrows(t *testing.T) {
 			if werr != nil || gerr != nil {
 				t.Fatalf("round %d, %s: %v, interpreter's %v", round, c, gerr, werr)
 			}
-			if got, w := gv.String().Go(), wv.String().Go(); got != w {
+			if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 				t.Fatalf("round %d, %s:\n got %s\nwant %s", round, c, got, w)
 			}
 		}
@@ -207,7 +207,7 @@ func TestJITAccessorsNative(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		cl := r.global.getOwn(r.atoms.intern(c.name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.name)).value().Object()).closure
 		v, ok := jitViewForTest(r, cl)
 		if !ok {
 			t.Fatalf("%s was not compiled: %+v", c.run, v.e)

@@ -70,7 +70,7 @@ func TestJITStringElementsNative(t *testing.T) {
 		}
 	}
 	e := jitNativeForTest(t, r, "count")
-	if len(e.stringReads) == 0 && len(jitElemReadPCs(globalObject(r, "count").fn().closure, jitElemString)) == 0 {
+	if len(e.stringReads) == 0 && len(jitElemReadPCs(r.objFn(globalObject(r, "count")).closure, jitElemString)) == 0 {
 		t.Fatalf("count's read neither learned as a string's nor so in its element lattice: %+v", e)
 	}
 	hosts := e.ssaStats.hosts
@@ -380,7 +380,7 @@ func TestJITKeyedReadsByGo(t *testing.T) {
 	jitNativeForTest(t, r, "count")
 	interpreted := r.JITStats().Interpreted
 	v, err := r.Run(compileForTest(t, `(() => { let t = ''; for (let k = 0; k < 20; k++) t = count(map, many); return t })()`))
-	if want := "833" + strings.Repeat("number", 167); err != nil || v.String().Go() != want {
+	if want := "833" + strings.Repeat("number", 167); err != nil || r.strGo(v.String()) != want {
 		t.Fatalf("= %v, %v", v, err)
 	}
 	if n := r.JITStats().Interpreted - interpreted; n > 2 {

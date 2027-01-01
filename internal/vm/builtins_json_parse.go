@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // JSON.parse's parser.
 
 // jsonParser is a recursive-descent parser for JSON text.
@@ -39,10 +41,6 @@ type jsonParser struct {
 	// ctx says where in the document the next value is: the keys' positions
 	// that lead to it, whichever array it is an element of.
 	ctx uint32
-	// strs is strings made and not yet used, and strRoom how many bytes of
-	// them may still be made together (newString).
-	strs    []String
-	strRoom int
 	// esc is the buffer a string with an escape is built in, and text the
 	// batch it goes on to (keepText).
 	esc  []byte
@@ -58,7 +56,12 @@ type jsonParser struct {
 	// doc is the document, in a runtime with a memory limit, and nil
 	// otherwise: its strings then go by the rule of kept, and none shares
 	// an allocation with another (jsonKept).
-	doc *String
+	doc String
+
+	// from is the document where it is ASCII and has no limit: a string of
+	// its text goes by AllocSliceString's rule then, a long one that is much
+	// of it a slice of it (parseStringValue). It is 0 otherwise.
+	from String
 
 	// indices collects, as scratch does, the index keys of the objects
 	// being parsed and their values, which go to each one's record of its
@@ -121,16 +124,16 @@ func (r *Runtime) jsonCaches() *jsonState {
 }
 
 // parseJSON parses the whole of src.
-func (r *Runtime) parseJSON(src string, records bool, doc *String) (Value, *jsonRecord, error) {
+func (r *Runtime) parseJSON(src string, records bool, doc, from String) (Value, *jsonRecord, error) {
 	st := r.jsonCaches()
-	p := jsonParser{rt: r, src: src, st: st, records: records, scratch: st.values, strRoom: len(src), doc: doc}
+	p := jsonParser{rt: r, src: src, st: st, records: records, scratch: st.values, doc: doc, from: from}
 	// No script runs while the text is parsed, so the levels the parser may
 	// enter are known when it starts: jsonLevelsPerNest to each level of the
 	// Go recursion left, past which nest would refuse the next.
 	p.room = (maxGoRecursion - r.nesting) * jsonLevelsPerNest
 	st.values = nil
 	if !records {
-		if root := rootFor(ClassObject, r.proto.object); root != nil && !root.unique && !root.loose && root.tree != nil {
+		if root := r.rootFor(ClassObject, r.proto.object); root != nil && !root.unique && !root.loose && root.tree != nil {
 			p.root = root
 			if r.Realm.jsonHints == nil {
 				r.Realm.jsonHints = new(jsonHints)
@@ -175,6 +178,24 @@ type jsonRecord struct {
 	source   string
 	elements []*jsonRecord
 	entries  map[Atom]*jsonRecord
+}
+
+// traceHeld visits what the record is compared by as the reviver walks: a
+// value the reviver has replaced is another one, not a new one in the memory
+// of the old.
+func (j *jsonRecord) traceHeld(v *heap.Visitor) {
+	v.VisitValue(j.value.HeapValue())
+	for _, e := range j.elements {
+		if e != nil {
+			e.traceHeld(v)
+		}
+	}
+	for k, e := range j.entries {
+		v.VisitAtom(uint32(k))
+		if e != nil {
+			e.traceHeld(v)
+		}
+	}
 }
 
 // skipSpace steps over white space, of which minified text has none.

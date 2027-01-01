@@ -117,7 +117,7 @@ func hostCallbackRun(t *testing.T, leaf string, cfg Config, set func(*Runtime)) 
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		got = append(got, v.String().Go())
+		got = append(got, r.strGo(v.String()))
 	}
 	callback := compileForTest(t, "callback()")
 	calls := 0
@@ -224,7 +224,7 @@ func hostCallbackEnd(t *testing.T, how string, cfg Config) string {
 		if err != nil {
 			done <- "error: " + err.Error()
 		} else {
-			done <- "done: " + v.String().Go()
+			done <- "done: " + r.strGo(v.String())
 		}
 	}()
 	return <-done + fmt.Sprintf(", %d calls", calls)

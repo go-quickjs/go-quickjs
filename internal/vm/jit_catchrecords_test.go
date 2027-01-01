@@ -40,7 +40,7 @@ func catchRecordsSource(n int) string {
 // A function is compiled whatever the values it holds where a call of Go
 // throws into its handler, or at a generator's yield. The code goes on at
 // the handler, or suspends the generator, natively, writing the frame from
-// records the context has room for 320 of (abi.MaxRecords); a function of
+// records the context has room for 384 of (abi.MaxRecords); a function of
 // more was not compiled, its compile a crash of the backend's, and is now
 // left there to an exit. Each answer is the interpreter's, the collector
 // idle and marking.
@@ -48,7 +48,7 @@ func TestJITCatchAndYieldPastRecords(t *testing.T) {
 	t.Parallel()
 	const run = `var o = []; for (var k = 0; k < 40; k++) o.push(f(k), each(k)); String(o)`
 	for _, marking := range []bool{false, true} {
-		for _, n := range []int{100, 318, 320, 321, 322, 700} {
+		for _, n := range []int{100, 382, 384, 385, 386, 700} {
 			t.Run(fmt.Sprintf("%d/marking=%v", n, marking), func(t *testing.T) {
 				if marking {
 					// Serial: the collector's gate, which marking holds.
@@ -69,7 +69,7 @@ func TestJITCatchAndYieldPastRecords(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					out[i] = v.String().Go()
+					out[i] = rt.strGo(v.String())
 				}
 				if out[0] != out[1] {
 					t.Fatalf("got %s, interpreter %s", out[1], out[0])

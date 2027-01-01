@@ -22,7 +22,7 @@ func (r *Runtime) initAnnexB() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(escapeLegacy(s.Go()))), nil
+		return Str(rt.newString(escapeLegacy(rt.strFlatView(s)))), nil
 	})
 
 	r.defMethod(r.global, "unescape", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -30,7 +30,7 @@ func (r *Runtime) initAnnexB() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(unescapeLegacy(s.Go()))), nil
+		return Str(rt.newString(unescapeLegacy(rt.strFlatView(s)))), nil
 	})
 
 	r.initHTMLStringMethods()
@@ -125,9 +125,9 @@ func (r *Runtime) initHTMLStringMethods() {
 				if err != nil {
 					return Undefined, err
 				}
-				open += " " + attr + "=\"" + strings.ReplaceAll(v.Go(), "\"", "&quot;") + "\""
+				open += " " + attr + "=\"" + strings.ReplaceAll(rt.strFlatView(v), "\"", "&quot;") + "\""
 			}
-			return Str(NewString(open + ">" + s.Go() + "</" + tag + ">")), nil
+			return Str(rt.newString(open + ">" + rt.strFlatView(s) + "</" + tag + ">")), nil
 		})
 	}
 
@@ -150,7 +150,7 @@ func (r *Runtime) initHTMLStringMethods() {
 // interesting; it survives because pages still call it.
 func (r *Runtime) initLegacyDateMethods() {
 	p := r.proto.date
-	if p == nil {
+	if p == 0 {
 		return
 	}
 
@@ -193,7 +193,7 @@ func (r *Runtime) initLegacyDateMethods() {
 
 	// toGMTString is not a method of its own but toUTCString under another
 	// name: the same function object.
-	if utc := p.getOwn(r.atoms.intern("toUTCString")); utc.ok() {
-		p.setOwnRaw(r.atoms.intern("toGMTString"), utc.value(), propWritable|propConfigurable)
+	if utc := r.objGetOwn(p, r.atoms.intern("toUTCString")); utc.ok() {
+		r.objSetOwnRaw(p, r.atoms.intern("toGMTString"), utc.value(), propWritable|propConfigurable)
 	}
 }

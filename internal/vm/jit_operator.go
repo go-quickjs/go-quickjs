@@ -54,12 +54,12 @@ func (r *Runtime) jitGoOperatePlain(ctx *abi.Context, a, b Value) bool {
 	if a.IsNumber() && b.IsNumber() {
 		v := jitOperateNumbers(ir.Operator(ctx.GoOp>>abi.GoOpIndexShift), a, b)
 		if ir.Form(ctx.GoOp>>abi.GoOpFormShift) == ir.FormInt32 {
-			v = Int32(jsnum.ToInt32(v.num))
+			v = Int32(jsnum.ToInt32(v.Number()))
 		}
 		*jitGoKept(ctx) = v
 		return true
 	}
-	if !jitPlainOperand(a) || !jitPlainOperand(b) {
+	if !r.jitPlainOperand(a) || !r.jitPlainOperand(b) {
 		return false
 	}
 	v, err := r.jitOperate(jitOperateSite{}, ctx.GoOp, a, b, -1)
@@ -98,7 +98,7 @@ func (r *Runtime) jitRegOperatorMade(ctx *abi.Context, idx int, run jitRegRun, r
 	}
 	f.pc = uint32(rpc) + 1
 	s.goCalls++
-	r.noteRegGoCall(w, true, Value{})
+	r.noteRegGoCall(w, true, 0)
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	v, err := r.jitOperate(at, ctx.GoOp, a, b, after)
 	s.ssaCtx = last
@@ -205,7 +205,7 @@ func (r *Runtime) jitOperate(at jitOperateSite, word uint64, a, b Value, after i
 	case ir.FormInt32:
 		v, err = r.jitOperate(at, word&^(0xff<<abi.GoOpFormShift), a, b, -1)
 		if err != nil || v.IsNumber() {
-			return Int32(jsnum.ToInt32(v.num)), err
+			return Int32(jsnum.ToInt32(v.Number())), err
 		}
 		if at.c != nil && r.frameDepth > 0 {
 			// The | 0's own position, where a BigInt's throws (regOrZero).
@@ -218,12 +218,6 @@ func (r *Runtime) jitOperate(at jitOperateSite, word uint64, a, b Value, after i
 	case ir.FormPrepend:
 		if !a.IsString() || !b.IsString() {
 			return r.add(a, b)
-		}
-		if p, s := a.String(), b.String(); r.meter == nil && p.length+s.length <= maxStringLength {
-			if head := asciiHead(p, s); head != nil {
-				head.putPrefix(p, s)
-				return b, nil
-			}
 		}
 		s, err := r.prependString(a.String(), b.String())
 		return Str(s), err
@@ -300,7 +294,7 @@ func (r *Runtime) jitOperateInlined(ctx *abi.Context, idx int, run jitRegRun, p 
 	site := jitOperateSite{c, x.pc, a, b}
 	a, b, after := jitCmpApply(a, b, p)
 	s.goCalls++
-	r.noteRegGoCall(x.w, true, Value{})
+	r.noteRegGoCall(x.w, true, 0)
 	run.f.pc = uint32(at) + 1
 	shown := r.jitRegCallFrames(idx, run.c, nil)
 	last, shared := s.ssaCtx, s.ssaSharedGen
@@ -353,7 +347,7 @@ func (r *Runtime) jitInlineOperatedDone(ctx *abi.Context, idx int, run *jitRegRu
 // pending is x's answer, or what it threw, as the exit of its call, of the
 // level in context idx, takes it (regFinishWhole).
 func (x *jitInlineOperated) pending(r *Runtime, idx int) jitGoPending {
-	p := jitComparePending(x.w, x.pc, idx, x.res, x.err)
+	p := jitComparePending(x.w, x.pc, idx, x.res, x.err) // gcroot: the operator is made, and a postfix step of its answer runs nothing
 	if x.operate {
 		p = r.jitOperatorPending(x.w, x.pc, idx, x.v, x.err)
 	}

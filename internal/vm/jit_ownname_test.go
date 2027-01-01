@@ -219,7 +219,7 @@ func TestJITLoopCallbackOwnNameMade(t *testing.T) {
 			t.Errorf("%s: %+v; want %d callbacks inlined, %d not made", c.name, jitCallbackCodeForTest(r, c.name), c.callbacks, c.unmade)
 			continue
 		}
-		cl := r.global.getOwn(r.atoms.intern(c.name)).value().Object().fn().closure
+		cl := r.objFn(globalObject(r, c.name)).closure
 		fb := &blindFeedback{jitRegFeedback: r.jitRegFeedbackFor(cl, e.p)}
 		f, err := func() (f *ssa.Func, err error) {
 			defer func() {
@@ -246,7 +246,7 @@ func TestJITLoopCallbackOwnNameMade(t *testing.T) {
 	}
 	// A compile that found one has the function's next ones told: built
 	// once, the callback made from the first.
-	cl := r.global.getOwn(r.atoms.intern("names")).value().Object().fn().closure
+	cl := r.objFn(globalObject(r, "names")).closure
 	e := regEntryNamedForTest(r, "names")
 	e.life.callbackSeen = true
 	f, err := ssa.BuildWith(e.p, r.jitRegFeedbackFor(cl, e.p))

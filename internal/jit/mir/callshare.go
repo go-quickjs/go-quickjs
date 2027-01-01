@@ -28,7 +28,7 @@ type callShare struct {
 	recHead []int32
 	recs    []callRecOf
 	// cellHead chains so, by keep cell, the leaves of the nodes with a
-	// value that is read from the cell, or whose pointer word is.
+	// value that is read from the cell, or whose source it is.
 	cellHead []int32
 	leaves   []callLeaf
 	// kids is callNode's stack of the entries of the nodes it is making,
@@ -228,7 +228,7 @@ func (c *core) callNode(nd *ssa.SlotNode, h, base int) callNode {
 				k = sh.recs[k-1].next
 			}
 			if k == 0 {
-				rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: v, at: -1}
+				rec, r := abi.CallRecord{Slot: int32(i), At: -1}, callRecord{slot: i, x: v, at: -1}
 				c.stateRecord(&rec, &r, nil, -1)
 				if r.num || r.ref {
 					x.own = true
@@ -242,7 +242,9 @@ func (c *core) callNode(nd *ssa.SlotNode, h, base int) callNode {
 			}
 			sh.kids = append(sh.kids, uint32(k-1))
 			if v.Shadow != nil {
-				sh.cells = c.keepCellsOf(v.Shadow, sh.cells)
+				if k, ok := keepCellIndex(v.Shadow); ok && v.Op != ssa.OpPhi {
+					sh.cells = append(sh.cells, k)
+				}
 			}
 		}
 		if !x.own {
@@ -262,32 +264,6 @@ func (c *core) callNode(nd *ssa.SlotNode, h, base int) callNode {
 	sh.kids = sh.kids[:at]
 	sh.nodes[nd.ID()] = x
 	return x
-}
-
-// keepCellsOf adds to cells the keep cells the pointer-word source s may
-// be the address of: its own, or those of the sources a phi is of.
-func (c *core) keepCellsOf(s *ssa.Value, cells []int) []int {
-	c.shadowSeen = c.shadowSeen[:0]
-	var walk func(s *ssa.Value)
-	walk = func(s *ssa.Value) {
-		if k, ok := keepCellIndex(s); ok {
-			cells = append(cells, k)
-		}
-		if s == nil || s.Op != ssa.OpPhi {
-			return
-		}
-		for _, id := range c.shadowSeen {
-			if id == s.ID {
-				return
-			}
-		}
-		c.shadowSeen = append(c.shadowSeen, s.ID)
-		for _, a := range s.Args {
-			walk(a)
-		}
-	}
-	walk(s)
-	return cells
 }
 
 // callTreeNode adds a node of entries to the frame's CallTree, as

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestCaptureRoom pins the bindings a closure is the first to capture being
@@ -30,7 +32,7 @@ func TestCaptureRoom(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -44,23 +46,23 @@ func TestCaptureRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := 0; i < 4; i += 2 {
-			a := v.Object().elemsOf()[i].Object().fn().closure
-			b := v.Object().elemsOf()[i+1].Object().fn().closure
-			if a.closureCode != b.closureCode || a.realm != r.Realm || b.realm != r.Realm || a.env != nil {
+			a := r.objFn(r.objElems(v.Object())[i].Object()).closure
+			b := r.objFn(r.objElems(v.Object())[i+1].Object()).closure
+			if a.closureCode != b.closureCode || a.realm != r.Realm || b.realm != r.Realm || a.env != 0 {
 				t.Error("closures of one template do not share their environment, or are not of the realm")
 			}
 		}
 	})
 }
 
-// TestCaptureRoomAllocs pins a closure's function object and capture list
-// sharing an allocation, with one more for the bindings first opened here.
+// TestCaptureRoomAllocs pins what making a closure costs: of Go's heap, and
+// of the engine's, its object with its captures and a cell for each binding first opened here.
 func TestCaptureRoomAllocs(t *testing.T) {
 	skipUnlessAllocsOrdinary(t)
 	for _, tt := range []struct {
 		n    int
 		want float64
-	}{{3, 2}, {5, 2}, {6, 2}, {9, 2}, {10, 2}, {13, 2}, {14, 2}, {17, 2}, {18, 3}} {
+	}{{3, 0}, {5, 0}, {6, 0}, {9, 0}, {10, 0}, {13, 0}, {14, 0}, {17, 0}, {18, 0}} {
 		t.Run(fmt.Sprint(tt.n), func(t *testing.T) {
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
@@ -83,8 +85,13 @@ func TestCaptureRoomAllocs(t *testing.T) {
 			for range 10 {
 				makeClosure()
 			}
+			at := r.heap.TotalAllocatedBytes()
 			if n := testing.AllocsPerRun(100, makeClosure); n != tt.want {
-				t.Errorf("%v allocations a call, want %v", n, tt.want)
+				countErrorf(t, "%v allocations a call, want %v", n, tt.want)
+			}
+			want := uint64(heap.FunctionHdrSize + (tt.n*heap.CaptureRefSize+7)&^7 + tt.n*heap.CellSize)
+			if n := (r.heap.TotalAllocatedBytes() - at) / 101; n != want {
+				t.Errorf("%d bytes of the engine's heap a call, want %d", n, want)
 			}
 			got, err := r.Call(cl, Undefined, nil)
 			if err != nil || got != Int(tt.n*(tt.n+1)/2) {
@@ -121,7 +128,7 @@ func TestArgumentsRoom(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -130,17 +137,18 @@ func TestArgumentsRoom(t *testing.T) {
 }
 
 // TestArgumentsRoomAllocs pins what an arguments object of three costs:
-// one allocation, and a mapped one three more -- its aliases, the slice of
-// them and what holds the slice -- rather than one for each alias and a map
-// of the parameters' names.
+// its object and elements of the engine's heap, and a mapped one its aliases
+// too, with the slice of them and what holds the slice of Go's, rather than
+// one for each alias and a map of the parameters' names.
 func TestArgumentsRoomAllocs(t *testing.T) {
 	skipUnlessAllocsOrdinary(t)
 	for _, tt := range []struct {
-		src  string
-		want float64
+		src    string
+		want   float64
+		engine uint64 // bytes of the engine's heap
 	}{
-		{`function f() { 'use strict'; return arguments }`, 1},
-		{`function f(a, b, c) { return arguments }`, 4},
+		{`function f() { 'use strict'; return arguments }`, 0, 96},
+		{`function f(a, b, c) { return arguments }`, 2, 144},
 	} {
 		r := newTestRuntime(t, Config{})
 		v, err := r.Run(compileForTest(t, tt.src+`; for (let i = 0; i < 10; i++) f(1, 2, 3); f`))
@@ -148,12 +156,16 @@ func TestArgumentsRoomAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []Value{Int(1), Int(2), Int(3)}
+		at := r.heap.TotalAllocatedBytes()
 		if n := testing.AllocsPerRun(100, func() {
 			if _, err := r.Call(v, Undefined, args); err != nil {
 				t.Fatal(err)
 			}
 		}); n != tt.want {
-			t.Errorf("%s: %v allocations a call, want %v", tt.src, n, tt.want)
+			countErrorf(t, "%s: %v allocations a call, want %v", tt.src, n, tt.want)
+		}
+		if n := (r.heap.TotalAllocatedBytes() - at) / 101; n != tt.engine {
+			t.Errorf("%s: %d bytes of the engine's heap a call, want %d", tt.src, n, tt.engine)
 		}
 		r.Close()
 	}
@@ -171,7 +183,7 @@ func TestArgumentsCalleePerRealm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := r.NewRealm()
+	other := keepRealm(t, r)
 	var got [2]Value
 	for i := range got {
 		if got[i], err = r.RunIn(other, compileForTest(t, src)); err != nil {

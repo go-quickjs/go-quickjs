@@ -293,6 +293,7 @@ type regScratch struct {
 	falls      []bool
 	far        []int32
 	stepped    []int32
+	unread     []ir.LiveOp
 	starts     []bool
 	blockStart []int32
 	blockOf    []int32
@@ -1161,6 +1162,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	markBools(p)
 	p.FrameArgs = frameArgs(fn)
 	p.FrameCallee = fn.FrameCallee
+	p.ReadsThis = fn.UsesThis || fn.HasDirectEval || fn.TopLevel
 	p.NewTarget = fn.UsesNewTarget
 	if forwardsNatively(fn) && !m.forward && slices.ContainsFunc(rc.Code, func(w bytecode.RInstr) bool { return w.Op() == bytecode.RApplyArgs }) {
 		p.Forwards = true
@@ -1173,6 +1175,9 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	}
 	p.ShownParams = m.hints.KeepParams
 	liveRegsWithScratch(p, rc, m.hints.KeepParams, ls)
+	if LiveCheck != nil {
+		LiveCheck(p, fn)
+	}
 	regStringParts(p)
 	if live := l.litsLive(p, start); len(live) != 0 {
 		// Their window's registers read past them, which the lowering
@@ -2424,6 +2429,10 @@ func regOneForm(w bytecode.RInstr) ir.Form {
 	return ir.FormNone
 }
 
+// LiveCheck, which the VM's tests set, is told of each program lowered from
+// fn's register code once its liveness is made.
+var LiveCheck func(p *ir.Program, fn *bytecode.Function)
+
 // liveRegs fills p's Live (ir.Program's): for each instruction, the
 // registers the code from there may read before it writes them, a backward
 // dataflow over the program, each Host's registers by its register
@@ -2603,6 +2612,12 @@ func liveRegsWithScratch(p *ir.Program, rc *bytecode.RegCode, keepParams bool, l
 	}
 	opAt[m] = int32(len(ops))
 	ls.ops = ops
+	ls.unread = ls.unread[:0]
+	for r, read := range [2]bool{p.FrameCallee, p.ReadsThis} {
+		if !read && r < n && !captured(r) {
+			ls.unread = append(ls.unread, ir.LiveOp{Slot: int32(r), Clear: true})
+		}
+	}
 
 	// The blocks: an instruction that any but the one before goes to starts
 	// one, and one that goes anywhere but to the next ends its own, so that
@@ -2759,7 +2774,17 @@ func liveTransfer(ls *regScratch, p *ir.Program, always ir.LiveSet, m, k int, ro
 			cur = always
 		}
 		if all[i] {
+			// Every register, but the function's and its this where the
+			// code reads neither: a native call leaves those of its
+			// callee's window as the stack had them (ssa.CallSite's
+			// ReadsFunction). One read after it is live all the same.
+			next := cur
 			cur = lb.Full()
+			for k, u := range ls.unread {
+				if !lb.Has(next, int(u.Slot)) {
+					cur = lb.Apply(cur, ls.unread[k:k+1])
+				}
+			}
 		} else {
 			cur = lb.Apply(cur, ops[opAt[i]:opAt[i+1]])
 		}
@@ -2794,7 +2819,7 @@ func irReads(in *ir.Instruction) []int {
 // array (out[:0]), read before the next call given it and kept by no
 // caller past that.
 func irReadsInto(in *ir.Instruction, out []int) []int {
-	if in.Check {
+	if in.ChecksSlot() {
 		out = append(out, in.CheckSlot)
 	}
 	switch in.Op {

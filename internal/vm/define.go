@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Defining a property.
 //
 // Object.defineProperty is where an object's shape is actually decided, and it
@@ -16,8 +18,8 @@ package vm
 // while {} leaves whatever was there alone.
 type propDesc struct {
 	value  Value
-	getter *Object
-	setter *Object
+	getter Object
+	setter Object
 
 	writable     bool
 	enumerable   bool
@@ -45,6 +47,11 @@ func (r *Runtime) toDescriptor(desc Value) (*propDesc, error) {
 	}
 	o := desc.Object()
 	d := &propDesc{value: Undefined}
+	// A getter of the descriptor may be the only one to have what the one
+	// before it gave.
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.hold(d)
 
 	read := func(name Atom) (Value, bool, error) {
 		has, err := r.hasPropErr(o, name)
@@ -59,13 +66,13 @@ func (r *Runtime) toDescriptor(desc Value) (*propDesc, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.enumerable, d.hasEnumerable = v.Truthy(), ok
+	d.enumerable, d.hasEnumerable = r.Truthy(v), ok
 
 	v, ok, err = read(atomConfigurable)
 	if err != nil {
 		return nil, err
 	}
-	d.configurable, d.hasConfigurable = v.Truthy(), ok
+	d.configurable, d.hasConfigurable = r.Truthy(v), ok
 
 	v, ok, err = read(atomValue)
 	if err != nil {
@@ -77,14 +84,14 @@ func (r *Runtime) toDescriptor(desc Value) (*propDesc, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.writable, d.hasWritable = v.Truthy(), ok
+	d.writable, d.hasWritable = r.Truthy(v), ok
 
 	v, ok, err = read(atomGet)
 	if err != nil {
 		return nil, err
 	}
 	if ok {
-		if !isCallable(v) && !v.IsUndefined() {
+		if !r.isCallable(v) && !v.IsUndefined() {
 			return nil, r.throwTypeError("a getter must be a function")
 		}
 		d.hasGet = true
@@ -98,7 +105,7 @@ func (r *Runtime) toDescriptor(desc Value) (*propDesc, error) {
 		return nil, err
 	}
 	if ok {
-		if !isCallable(v) && !v.IsUndefined() {
+		if !r.isCallable(v) && !v.IsUndefined() {
 			return nil, r.throwTypeError("a setter must be a function")
 		}
 		d.hasSet = true
@@ -115,12 +122,12 @@ func (r *Runtime) toDescriptor(desc Value) (*propDesc, error) {
 }
 
 // definePropertyFromDescriptor implements Object.defineProperty.
-func (r *Runtime) definePropertyFromDescriptor(target *Object, key Atom, desc Value) error {
+func (r *Runtime) definePropertyFromDescriptor(target Object, key Atom, desc Value) error {
 	d, err := r.toDescriptor(desc)
 	if err != nil {
 		return err
 	}
-	ok, err := r.defineProperty(target, key, d)
+	ok, err := r.defineHeld(target, key, d)
 	if err != nil {
 		return err
 	}
@@ -130,36 +137,55 @@ func (r *Runtime) definePropertyFromDescriptor(target *Object, key Atom, desc Va
 	return nil
 }
 
+// defineHeld is defineProperty of a descriptor read from a script's object,
+// whose values nothing else need have.
+func (r *Runtime) defineHeld(o Object, key Atom, d *propDesc) (bool, error) {
+	sc := r.openHeld()
+	r.hold(d)
+	ok, err := r.defineProperty(o, key, d)
+	r.closeHeld(sc)
+	return ok, err
+}
+
+func (d *propDesc) traceHeld(v *heap.Visitor) {
+	if d == nil {
+		return
+	}
+	v.VisitValue(d.value.HeapValue())
+	visitObjRef(v, d.getter)
+	visitObjRef(v, d.setter)
+}
+
 // defineProperty applies a descriptor, reporting whether it was allowed.
 //
 // The caller decides what a refusal means: Object.defineProperty throws,
 // Reflect.defineProperty returns false.
-func (r *Runtime) defineProperty(o *Object, key Atom, d *propDesc) (bool, error) {
+func (r *Runtime) defineProperty(o Object, key Atom, d *propDesc) (bool, error) {
 	if o == r.global {
-		if settle := r.lazyGlobals[key]; settle != nil {
-			settle(r)
+		if entry := r.lazyGlobals[key]; entry != nil {
+			entry.settleNow(r)
 		}
 	}
 	// A proxy decides for itself what defining a property means.
-	if p := proxyOf(o); p != nil {
+	if p := r.proxyOf(o); p != nil {
 		return r.proxyDefineProperty(p, key, r.descriptorObject(d))
 	}
 	// A module namespace's exports are fixed. Its symbol-keyed properties are
 	// ordinary, which is why only the string keys are diverted.
-	if o.class == ClassModuleNamespace {
+	if r.objClass(o) == ClassModuleNamespace {
 		if err := r.touchDeferred(o, key); err != nil {
 			return false, err
 		}
 	}
-	if o.class == ClassModuleNamespace && !r.atoms.IsSymbol(key) {
+	if r.objClass(o) == ClassModuleNamespace && !r.atoms.IsSymbol(key) {
 		return r.namespaceDefine(o, key, d)
 	}
-	if key == atomLength && o.class == ClassArray {
+	if key == atomLength && r.objClass(o) == ClassArray {
 		return r.defineArrayLength(o, d)
 	}
 	// A numeric key on a typed array names a slot in its buffer, not a
 	// property, and the attributes of those are fixed.
-	if o.class == ClassTypedArray {
+	if r.objClass(o) == ClassTypedArray {
 		if ix := r.typedArrayIndex(o, key); ix.numeric {
 			return r.typedArrayDefine(o, ix, d)
 		}
@@ -167,8 +193,8 @@ func (r *Runtime) defineProperty(o *Object, key Atom, d *propDesc) (bool, error)
 	// An array whose length cannot change cannot grow, so an index at or past
 	// the end is refused before anything is defined. An index below the end is
 	// a property like any other.
-	if o.class == ClassArray && o.flags&objArrayLengthWritable == 0 {
-		if ix, ok := r.atoms.arrayIndex(key); ok && ix >= o.arrayLength() {
+	if r.objClass(o) == ClassArray && r.objFlags(o)&objArrayLengthWritable == 0 {
+		if ix, ok := r.atoms.arrayIndex(key); ok && ix >= r.objArrayLen(o) {
 			return false, nil
 		}
 	}
@@ -182,11 +208,11 @@ func (r *Runtime) defineProperty(o *Object, key Atom, d *propDesc) (bool, error)
 	}
 	if existing == nil {
 		// A new property needs room for it.
-		if !o.IsExtensible() {
+		if !r.objIsExtensible(o) {
 			return false, nil
 		}
 		r.installProperty(o, key, d, nil)
-		if o.class == ClassArray {
+		if r.objClass(o) == ClassArray {
 			if ix, ok := r.atoms.arrayIndex(key); ok {
 				r.growArrayLength(o, ix)
 			}
@@ -242,7 +268,7 @@ func (r *Runtime) validateRedefine(cur *propDesc, d *propDesc) bool {
 		if d.hasWritable && d.writable {
 			return false
 		}
-		if d.hasValue && !d.value.SameValue(cur.value) {
+		if d.hasValue && !r.SameValue(d.value, cur.value) {
 			return false
 		}
 	}
@@ -251,15 +277,15 @@ func (r *Runtime) validateRedefine(cur *propDesc, d *propDesc) bool {
 
 // currentDescriptor reads an own property into descriptor form, or nil if there
 // is none.
-func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
+func (r *Runtime) currentDescriptor(o Object, key Atom) (*propDesc, error) {
 	if o == r.global {
 		// A global built when first read is the data property it stands
 		// for to anything that looks at its attributes.
-		if settle := r.lazyGlobals[key]; settle != nil {
-			settle(r)
+		if entry := r.lazyGlobals[key]; entry != nil {
+			entry.settleNow(r)
 		}
 	}
-	if o.class == ClassModuleNamespace {
+	if r.objClass(o) == ClassModuleNamespace {
 		if err := r.touchDeferred(o, key); err != nil {
 			return nil, err
 		}
@@ -271,7 +297,7 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 			return d, err
 		}
 	}
-	if o.class == ClassTypedArray {
+	if r.objClass(o) == ClassTypedArray {
 		ix := r.typedArrayIndex(o, key)
 		if ix.numeric {
 			if !ix.valid {
@@ -279,7 +305,7 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 			}
 			// An element of an immutable buffer is as fixed as a frozen
 			// property: it cannot be written or reconfigured.
-			t := o.dataOf().(*typedArrayData)
+			t := r.objData(o).(*typedArrayData)
 			mutable := !t.storage().immutable
 			return &propDesc{
 				value: t.getElem(ix.i), hasValue: true,
@@ -289,12 +315,12 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 			}, nil
 		}
 	}
-	if o.class == ClassStringWrapper {
+	if r.objClass(o) == ClassStringWrapper {
 		// A String object's characters are own properties, read-only and not
 		// configurable: the object is a box round an immutable string, and its
 		// length says the same.
-		if s, ok := o.dataOf().(*String); ok {
-			if key.IsIndex() && int(key.Index()) < s.Len() {
+		if s, ok := r.stringWrapperOf(o); ok {
+			if key.IsIndex() && int(key.Index()) < r.strLen(s) {
 				i := int(key.Index())
 				return &propDesc{
 					value: Str(r.unitString(s, i)), hasValue: true,
@@ -303,9 +329,9 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 					configurable: false, hasConfigurable: true,
 				}, nil
 			}
-			if key == atomLength && !o.getOwn(atomLength).ok() {
+			if key == atomLength && !r.objGetOwn(o, atomLength).ok() {
 				return &propDesc{
-					value: Int(s.Len()), hasValue: true,
+					value: Int(r.strLen(s)), hasValue: true,
 					writable: false, hasWritable: true,
 					enumerable: false, hasEnumerable: true,
 					configurable: false, hasConfigurable: true,
@@ -313,20 +339,20 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 			}
 		}
 	}
-	if o.class == ClassArray && key == atomLength {
+	if r.objClass(o) == ClassArray && key == atomLength {
 		// An array's length is synthesized rather than stored, but it is an own
 		// property like any other and has to describe itself as one. It is
 		// never enumerable and never configurable; only its writability can
 		// change, which freezing and defineProperty do.
 		return &propDesc{
-			value: Uint32(o.arrayLength()), hasValue: true,
-			writable: o.flags&objArrayLengthWritable != 0, hasWritable: true,
+			value: Uint32(r.objArrayLen(o)), hasValue: true,
+			writable: r.objFlags(o)&objArrayLengthWritable != 0, hasWritable: true,
 			enumerable: false, hasEnumerable: true,
 			configurable: false, hasConfigurable: true,
 		}, nil
 	}
 	if key.IsIndex() {
-		if v, ok := o.getElem(key.Index()); ok {
+		if v, ok := r.objGetElem(o, key.Index()); ok {
 			// A dense element is a plain data property with every attribute on.
 			return &propDesc{
 				value: v, hasValue: true,
@@ -336,7 +362,7 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 			}, nil
 		}
 	}
-	p := o.getOwnVisible(key)
+	p := r.objGetOwnVisible(o, key)
 	if !p.ok() {
 		return nil, nil
 	}
@@ -347,14 +373,14 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 	if p.isAccessor() {
 		a := p.getterSetter()
 		d.hasGet, d.hasSet = true, true
-		if a != nil {
-			d.getter, d.setter = a.getter, a.setter
+		if a != 0 {
+			d.getter, d.setter = r.accessorGetter(a), r.accessorSetter(a)
 		}
 		return d, nil
 	}
 	d.value, d.hasValue = p.value(), true
-	if u := mappedArgument(o, key); u != nil {
-		d.value = u.get()
+	if u := r.mappedArgument(o, key); u != 0 {
+		d.value = r.getUpval(u)
 	}
 	d.writable, d.hasWritable = p.flags()&propWritable != 0, true
 	return d, nil
@@ -362,7 +388,7 @@ func (r *Runtime) currentDescriptor(o *Object, key Atom) (*propDesc, error) {
 
 // installProperty writes the descriptor, filling in from the existing property
 // whatever the new one leaves unsaid.
-func (r *Runtime) installProperty(o *Object, key Atom, d *propDesc, cur *propDesc) {
+func (r *Runtime) installProperty(o Object, key Atom, d *propDesc, cur *propDesc) {
 	// A descriptor that says nothing about the value defines one holding
 	// undefined, so the starting point is undefined rather than the zero Value
 	// -- which is the number zero.
@@ -381,7 +407,7 @@ func (r *Runtime) installProperty(o *Object, key Atom, d *propDesc, cur *propDes
 	case d.isAccessor():
 		// Changing kind discards whatever the other kind held.
 		if cur == nil || !cur.isAccessor() {
-			merged.getter, merged.setter = nil, nil
+			merged.getter, merged.setter = 0, 0
 			merged.value, merged.hasValue, merged.hasWritable = Undefined, false, false
 			merged.writable = false
 		}
@@ -395,7 +421,7 @@ func (r *Runtime) installProperty(o *Object, key Atom, d *propDesc, cur *propDes
 	case d.isData():
 		if cur != nil && cur.isAccessor() {
 			merged.hasGet, merged.hasSet = false, false
-			merged.getter, merged.setter = nil, nil
+			merged.getter, merged.setter = 0, 0
 			merged.value, merged.writable = Undefined, false
 		}
 		if d.hasValue {
@@ -422,13 +448,12 @@ func (r *Runtime) installProperty(o *Object, key Atom, d *propDesc, cur *propDes
 
 	if merged.hasGet || merged.hasSet {
 		// Vacate any dense slot, which cannot hold an accessor.
-		if key.IsIndex() && uint(key.Index()) < uint(len(o.elemsOf())) {
-			o.ownElems()
-			o.markSparse()
-			o.extOf().elems[key.Index()] = elemHole
+		if key.IsIndex() && uint(key.Index()) < uint(len(r.objElems(o))) {
+			r.objOwnElems(o)
+			r.objMarkSparse(o)
+			r.storeElem(o, key.Index(), elemHole)
 		}
-		o.setOwnRaw(key, accessorValue(&accessor{getter: merged.getter, setter: merged.setter}),
-			flags|propAccessor)
+		r.objSetOwnRaw(o, key, r.newAccessor(merged.getter, merged.setter), flags|propAccessor)
 		return
 	}
 	if merged.writable {
@@ -445,30 +470,30 @@ func (r *Runtime) installProperty(o *Object, key Atom, d *propDesc, cur *propDes
 // Without the check, `Object.setPrototypeOf(a, b)` where b already inherits
 // from a makes a ring that every property lookup walks forever -- a hang the
 // interpreter's interrupt check cannot reach, since the loop is in Go.
-func (r *Runtime) setProtoOfChecked(o *Object, proto Value) bool {
-	if !o.IsExtensible() || o.flags&objImmutableProto != 0 {
+func (r *Runtime) setProtoOfChecked(o Object, proto Value) bool {
+	if !r.objIsExtensible(o) || r.objFlags(o)&objImmutableProto != 0 {
 		// Setting it to what it already is succeeds, since nothing changes.
-		return proto.SameValue(protoValue(o))
+		return r.SameValue(proto, r.protoValue(o))
 	}
 	if proto.IsObject() {
-		for p := proto.Object(); p != nil; p = p.proto() {
+		for p := proto.Object(); p != 0; p = r.objProto(p) {
 			if p == o {
 				return false
 			}
 			// A proxy's prototype is whatever its trap says, which may not be
 			// walkable here; the cycle it could form is its own problem.
-			if proxyOf(p) != nil {
+			if r.proxyOf(p) != nil {
 				break
 			}
 		}
 	}
-	return setProtoOf(o, proto)
+	return r.setProtoOf(o, proto)
 }
 
 // growArrayLength extends an array's length to cover a newly defined index.
-func (r *Runtime) growArrayLength(o *Object, i uint32) {
-	if int64(i)+1 > int64(o.arrayLength()) {
-		o.setArrayLength(i + 1)
+func (r *Runtime) growArrayLength(o Object, i uint32) {
+	if int64(i)+1 > int64(r.objArrayLen(o)) {
+		r.objSetArrayLen(o, i+1)
 	}
 }
 
@@ -477,7 +502,7 @@ func (r *Runtime) growArrayLength(o *Object, i uint32) {
 // Shortening deletes the elements beyond the new length, and stops at the first
 // one that refuses to go -- leaving the length just above it, so that the array
 // never claims to be shorter than what it still holds.
-func (r *Runtime) defineArrayLength(o *Object, d *propDesc) (bool, error) {
+func (r *Runtime) defineArrayLength(o Object, d *propDesc) (bool, error) {
 	if !d.hasValue {
 		// Nothing to convert, so this is an ordinary redefinition of a
 		// property that is never configurable and never enumerable.
@@ -485,12 +510,12 @@ func (r *Runtime) defineArrayLength(o *Object, d *propDesc) (bool, error) {
 		case d.hasConfigurable && d.configurable, d.hasEnumerable && d.enumerable,
 			d.isAccessor():
 			return false, nil
-		case o.flags&objArrayLengthWritable == 0:
+		case r.objFlags(o)&objArrayLengthWritable == 0:
 			// Non-configurable and non-writable: nothing about it may change,
 			// and making it writable again is refused rather than ignored.
 			return !(d.hasWritable && d.writable), nil
 		case d.hasWritable && !d.writable:
-			o.flags &^= objArrayLengthWritable
+			r.objClearFlags(o, objArrayLengthWritable)
 		}
 		return true, nil
 	}
@@ -516,18 +541,18 @@ func (r *Runtime) defineArrayLength(o *Object, d *propDesc) (bool, error) {
 		d.isAccessor():
 		return false, nil
 	}
-	if o.flags&objArrayLengthWritable == 0 {
+	if r.objFlags(o)&objArrayLengthWritable == 0 {
 		// A non-writable length is also non-configurable, so nothing about it
 		// may change: neither the value nor the writability the descriptor
 		// asks for. Describing what is already there is still allowed.
-		return want == o.arrayLength() && !(d.hasWritable && d.writable), nil
+		return want == r.objArrayLen(o) && !(d.hasWritable && d.writable), nil
 	}
 	reached := shrinkArray(o, want, r.atoms)
-	o.setArrayLength(reached)
+	r.objSetArrayLen(o, reached)
 	// The writability change applies even when the shortening stopped short,
 	// which is what stops a second attempt from getting any further.
 	if d.hasWritable && !d.writable {
-		o.flags &^= objArrayLengthWritable
+		r.objClearFlags(o, objArrayLengthWritable)
 	}
 	return reached == want, nil
 }
@@ -539,13 +564,13 @@ func (r *Runtime) defineArrayLength(o *Object, d *propDesc) (bool, error) {
 // above it: an array never claims to be shorter than what it still holds. Only
 // an index redefined as non-configurable can refuse, so the dense elements --
 // which are configurable by construction -- always go.
-func shrinkArray(o *Object, newLen uint32, atoms *atomTable) uint32 {
-	if newLen >= o.arrayLength() {
+func shrinkArray(o Object, newLen uint32, atoms *atomTable) uint32 {
+	if newLen >= atoms.rt.objArrayLen(o) {
 		return newLen
 	}
 	stop := newLen
 	var keys []indexedAtom
-	for _, p := range o.keys() {
+	for _, p := range atoms.rt.objKeys(o) {
 		if p.flags&propDeleted != 0 {
 			continue
 		}
@@ -557,7 +582,7 @@ func shrinkArray(o *Object, newLen uint32, atoms *atomTable) uint32 {
 	}
 	sortIndexedAtoms(keys)
 	for j := len(keys) - 1; j >= 0; j-- {
-		p := o.getOwn(keys[j].atom)
+		p := atoms.rt.objGetOwn(o, keys[j].atom)
 		if !p.ok() {
 			continue
 		}
@@ -565,16 +590,16 @@ func shrinkArray(o *Object, newLen uint32, atoms *atomTable) uint32 {
 			stop = keys[j].index + 1
 			break
 		}
-		o.deleteOwn(keys[j].atom)
+		atoms.rt.objDeleteOwn(o, keys[j].atom)
 	}
 	return stop
 }
 
 // descriptorObject renders a descriptor as the object a trap is handed.
 func (r *Runtime) descriptorObject(d *propDesc) Value {
-	o := newObject(r.proto.object, ClassObject)
+	o := r.newObj(r.proto.object, ClassObject)
 	set := func(name string, v Value) {
-		o.setOwnRaw(r.atoms.intern(name), v, propDefault)
+		r.objSetOwnRaw(o, r.atoms.intern(name), v, propDefault)
 	}
 	if d.hasValue {
 		set("value", d.value)
@@ -597,8 +622,8 @@ func (r *Runtime) descriptorObject(d *propDesc) Value {
 	return Obj(o)
 }
 
-func objOrUndefined(o *Object) Value {
-	if o == nil {
+func objOrUndefined(o Object) Value {
+	if o == 0 {
 		return Undefined
 	}
 	return Obj(o)
@@ -610,14 +635,14 @@ func objOrUndefined(o *Object) Value {
 // proxy has none, and an object that refuses to make a property permanent has
 // to say so rather than be quietly left alone. Sealing makes every property
 // non-configurable; freezing also makes the data ones read-only.
-func (r *Runtime) setIntegrity(o *Object, freeze bool) error {
+func (r *Runtime) setIntegrity(o Object, freeze bool) error {
 	// A function's name and length are synthesized on demand, and about to be
 	// constrained, so they have to exist first.
 	r.materializeFunctionProp(o, atomLength)
 	// So are the globals built when first read.
 	if o == r.global {
-		for _, settle := range r.lazyGlobals {
-			settle(r)
+		for _, entry := range r.lazyGlobals {
+			entry.settleNow(r)
 		}
 	}
 	ok, err := r.preventExtensionsOf(o)
@@ -631,6 +656,9 @@ func (r *Runtime) setIntegrity(o *Object, freeze bool) error {
 	if err != nil {
 		return err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(keys)
 	for _, k := range keys {
 		d := &propDesc{configurable: false, hasConfigurable: true}
 		if freeze {
@@ -657,7 +685,7 @@ func (r *Runtime) setIntegrity(o *Object, freeze bool) error {
 }
 
 // testIntegrity implements Object.isSealed and Object.isFrozen.
-func (r *Runtime) testIntegrity(o *Object, frozen bool) (bool, error) {
+func (r *Runtime) testIntegrity(o Object, frozen bool) (bool, error) {
 	ext, err := r.isExtensibleOf(o)
 	if err != nil {
 		return false, err
@@ -669,6 +697,9 @@ func (r *Runtime) testIntegrity(o *Object, frozen bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(keys)
 	for _, k := range keys {
 		d, err := r.ownPropDesc(o, k)
 		if err != nil {
@@ -689,32 +720,32 @@ func (r *Runtime) testIntegrity(o *Object, frozen bool) (bool, error) {
 
 // preventExtensionsOf makes an object non-extensible, asking a proxy's trap
 // when the object is one.
-func (r *Runtime) preventExtensionsOf(o *Object) (bool, error) {
-	if p := proxyOf(o); p != nil {
+func (r *Runtime) preventExtensionsOf(o Object) (bool, error) {
+	if p := r.proxyOf(o); p != nil {
 		return r.proxyPreventExtensions(p)
 	}
-	if !canPreventExtensions(o) {
+	if !r.canPreventExtensions(o) {
 		return false, nil
 	}
 	// Dense elements cannot express attributes, so an object about to have
 	// them constrained moves them into the property table first.
-	if len(o.elemsOf()) > 0 {
-		for i, el := range o.elemsOf() {
+	if len(r.objElems(o)) > 0 {
+		for i, el := range r.objElems(o) {
 			if !isHole(el) {
-				o.setOwnRaw(r.atoms.indexAtom(uint32(i)), el, propDefault)
+				r.objSetOwnRaw(o, r.atoms.indexAtom(uint32(i)), el, propDefault)
 			}
 		}
-		o.markSparse()
-		o.flags &^= objSharedElems
-		o.extOf().elems = nil
+		r.objMarkSparse(o)
+		r.objClearFlags(o, objSharedElems)
+		r.objSetElems(o, nil)
 	}
-	o.flags &^= objExtensible
+	r.objClearFlags(o, objExtensible)
 	return true, nil
 }
 
 // createDataProperty defines a property the caller promised to create, so a
 // define the object refuses is an error rather than something to ignore.
-func (r *Runtime) createDataProperty(o *Object, key Atom, val Value, flags propFlags) error {
+func (r *Runtime) createDataProperty(o Object, key Atom, val Value, flags propFlags) error {
 	ok, err := r.defineProperty(o, key, &propDesc{
 		value: val, hasValue: true,
 		writable: flags&propWritable != 0, hasWritable: true,
@@ -732,7 +763,7 @@ func (r *Runtime) createDataProperty(o *Object, key Atom, val Value, flags propF
 
 // defineHalfAccessorChecked is defineHalfAccessor through the checked define,
 // so that a key the object will not part with is reported.
-func (r *Runtime) defineHalfAccessorChecked(o *Object, key Atom, fn *Object, getter bool,
+func (r *Runtime) defineHalfAccessorChecked(o Object, key Atom, fn Object, getter bool,
 	flags propFlags) error {
 	d := &propDesc{
 		enumerable: flags&propEnumerable != 0, hasEnumerable: true,

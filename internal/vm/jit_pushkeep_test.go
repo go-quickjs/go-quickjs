@@ -99,6 +99,7 @@ const run = (from, to) => {
 			if err != nil {
 				t.Fatal(err)
 			}
+			keepValue(t, r, junk)
 			var held [][]Value
 			calls, collecting := 0, false
 			jitTestSwitch(t, func(jc *jitTestConfig) {
@@ -132,7 +133,7 @@ const run = (from, to) => {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != "" {
+				if got := r.strGo(v.String()); got != "" {
 					t.Error(got)
 				}
 				collecting = true

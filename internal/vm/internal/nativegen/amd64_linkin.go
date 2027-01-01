@@ -3,6 +3,7 @@ package nativegen
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
@@ -23,22 +24,8 @@ var (
 	linkSavedX = []XReg{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
 )
 
-// The InSave words past the registers, linkTail's: the context's words it
-// changes as it gives the frame up (Locals, Stack, Code, the VM's stack's
-// top), the call's kind and argument count, and the code's depth word.
-const (
-	saveLocals = 24 + iota
-	saveStack
-	saveCode
-	saveTop
-	saveOp
-	saveDepth
-)
-
-// saveAt is the offset in the In words of InSave's word i.
-func saveAt(i int) int32 { return abi.OffInSave + int32(8*i) }
-
-// The words past the registers lie in InSave.
+// saveLocals..saveDepth and saveAt are defined in offsets.go (shared with
+// arm64_linkin.go).
 var _ [abi.InSaveWords - 1 - saveDepth]struct{}
 
 // linkSave keeps linkSaved in the In words at in.
@@ -100,12 +87,12 @@ func (g *nativeGen) linkIn() {
 	a.MovZX8(RDX, RDX)
 	a.Store(R10, scr(sArgc), RDX)
 	// The callee's window, at the stack's top: the level's frame ends there
-	// (jitLevel's levelEndAt), the call's record in its last two slots. Its
+	// (jitLevel's levelEndAt), the call's record in its last four slots. Its
 	// operands are the window's.
 	a.Load(RSI, R10, ncRT)
 	a.Load(RDX, RSI, offRtStackTop)
 	a.Store(R10, scr(sBase), RDX)
-	a.ShiftImm(Shl, RDX, 4, true)
+	a.ShiftImm(Shl, RDX, 3, true)
 	a.AddMem(RDX, RSI, offRtStack)
 	a.Store(R10, scr(sV1), RDX)
 	g.linkCall(false, fail, failN)
@@ -183,7 +170,7 @@ func (g *nativeGen) linkTail() {
 	a.Store(RDI, abi.OffStack, RDX)
 	a.MovRR(RDX, RSI)
 	a.OpMem(Sub, RDX, RDI, abi.OffStackBase, true)
-	a.ShiftImm(Shr, RDX, 4, true)
+	a.ShiftImm(Shr, RDX, 3, true)
 	a.Load(RCX, RDI, abi.OffStackTop)
 	a.Store(RCX, 0, RDX)
 	g.jitLevel(failEarly)
@@ -202,12 +189,12 @@ func (g *nativeGen) linkTail() {
 	a.Store(R10, scr(sKind), RDX)
 	a.MovZX8(RAX, RAX)
 	a.Store(R10, scr(sArgc), RAX)
-	// The operands where the code staged them; the window two slots past
+	// The operands where the code staged them; the window four slots past
 	// the level's frame's end, the record's room below it.
 	a.Lea(RDX, RDI, abi.OffGoArgs)
 	a.Store(R10, scr(sV1), RDX)
 	a.Load(RDX, R11, saveAt(saveTop))
-	a.Lea(RDX, RDX, 2)
+	a.Lea(RDX, RDX, bytecode.RFrameRecRegs)
 	a.Store(R10, scr(sBase), RDX)
 	g.linkCall(true, fail, failN)
 	g.linkFail(true, fail, failN, failEarly)
@@ -220,8 +207,7 @@ func (g *nativeGen) linkTail() {
 // JITInSeen, linkIn's alone: a call in tail position is the caller's
 // call's), the room for its window at the scratch's sBase, jitSetUp, and
 // its frame made by enter's copy -- linkTail's window written first from
-// the operands, each pointer word through the barrier while the collector
-// marks.
+// the operands.
 func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 	a := g.a
 	// The callee: a function of a closure, not bound nor with what only
@@ -230,24 +216,15 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 	// typed code, learned by Go as its native callers' callee
 	// (closureCode's jitInKnown), whose call Go has made here (GoCallState's
 	// JITInSeen) -- as jitIn checks it.
-	a.Load(RDX, R10, scr(sV1))
-	a.Load(R9, RDX, 0)
-	a.CmpMem(R9, R10, ncObjBits, true)
-	a.Jcc(CondNE, fail)
-	a.Load(RSI, RDX, 8)
-	a.LoadU16(RDX, RSI, offObjFlags)
-	a.OpImm(And, RDX, int32(objHasData), false)
-	a.Jcc(CondE, fail)
-	a.Load(RDX, RSI, sizeObj+offExtData)
-	a.CmpMem(RDX, R10, ncFuncT, true)
-	a.Jcc(CondNE, fail)
-	a.Load(RDX, RSI, sizeObj+offExtData+8)
+	a.Load(RCX, R10, scr(sV1))
+	a.Load(R9, RCX, 0)
+	g.valToFuncDataCtx(R10, RDX, R9, R8, fail)
 	a.LoadU8(R8, RDX, offFDBound)
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondNE, fail)
-	a.CmpMemImm8(RDX, off("funcData.extra"), 0)
+	a.CmpMemImm8(RDX, offFDExtra, 0)
 	a.Jcc(CondNE, fail)
-	a.Load(RCX, RDX, offFdClosure)
+	a.Load(RCX, RDX, offFDClosure)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, fail)
 	a.Store(R10, scr(sV0), RCX)
@@ -315,8 +292,15 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, thisOK)
 	a.Load(RDX, R10, scr(sV1))
-	a.Load(RDX, RDX, 16)
-	a.CmpMem(RDX, R10, ncObjBits, true)
+	recvOff := int32(8)
+	if tail {
+		recvOff = 16 // GoArgs[1].Num
+	}
+	a.Load(RDX, RDX, recvOff)
+	a.Load(R8, R10, ncObjBits)
+	a.Op(Xor, R8, RDX, true)
+	a.MovRR32(RDX, R8)
+	a.Op(Cmp, R8, RDX, true)
 	a.Jcc(CondNE, fail)
 	a.Bind(thisOK)
 	// Room for the callee's registers past the window; a frame past the
@@ -342,7 +326,7 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 	// The stack's top the level's frame's end, which the callee's return
 	// gives back (linkBack): linkIn's window's start; linkTail's the given
 	// up level's window, its caller's frame's end. jitSetUp's is jitIn's,
-	// two slots below a window it lays past the level's frame.
+	// four slots below a window it lays past the level's frame.
 	if tail {
 		a.Load(RAX, R9, offRtStackTop)
 	} else {
@@ -350,7 +334,7 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 	}
 	a.Store(RSI, abi.OffInBaseTop, RAX)
 	a.Load(RAX, RDI, scr(sBase))
-	a.ShiftImm(Shl, RAX, 4, true)
+	a.ShiftImm(Shl, RAX, 3, true)
 	a.AddMem(RAX, R9, offRtStack)
 	a.Store(RDI, scr(sWin), RAX)
 	goArgs := func(i int32) func() {
@@ -360,6 +344,24 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 		}
 	}
 	if tail {
+		// Raise stackHigh past the window slots linkTail writes before enter
+		// can bail to failN.
+		a.Load(R8, RDI, scr(sRC))
+		a.LoadS32(RCX, R8, offRCParams)
+		a.Load(RAX, RDI, scr(sArgc))
+		a.Op(Cmp, RAX, RCX, true)
+		minOK := a.NewLabel()
+		a.Jcc(CondLE, minOK)
+		a.MovRR(RAX, RCX)
+		a.Bind(minOK)
+		a.Store(RDI, scr(sEnd), RAX)
+		a.Lea(RAX, RAX, 2)
+		a.AddMem(RAX, RDI, scr(sBase))
+		hiOK := a.NewLabel()
+		a.CmpMem(RAX, R9, offRtStackHigh, true)
+		a.Jcc(CondLE, hiOK)
+		a.Store(R9, offRtStackHigh, RAX)
+		a.Bind(hiOK)
 		// linkTail's window: its function, staged first.
 		g.jitCopy(0, goArgs(0))
 	}
@@ -382,10 +384,7 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 	a.Bind(undef)
 	a.Load(RAX, RDI, scr(sWin))
 	a.Load(R8, RDI, ncUndef)
-	a.Store(RAX, 16, R8)
-	a.Lea(RAX, RAX, 24)
-	a.Op(Xor, RCX, RCX, true)
-	g.ptrTo()
+	a.Store(RAX, 8, R8)
 	a.Jmp(thisDone)
 	a.Bind(own)
 	if tail {
@@ -417,33 +416,37 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 			a.Lea(RCX, RCX, abi.OffGoArgs+32)
 		}, func() {
 			a.Load(RAX, RDI, scr(sI))
-			a.ShiftImm(Shl, RAX, 4, true)
+			a.ShiftImm(Shl, RAX, 3, true)
 			a.AddMem(RAX, RDI, scr(sWin))
-			a.Lea(RAX, RAX, 32)
+			a.Lea(RAX, RAX, 16)
 		})
 		a.IncMem(RDI, scr(sI))
 		a.Jmp(next)
 		a.Bind(done)
 	}
 	// The entry the frame is made from: the callee's closure and register
-	// code, each pointer word through the barrier.
+	// code, each a pointer of Go's, through the barrier.
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offECl)
 	a.Load(RCX, RDI, scr(sV0))
 	g.ptrTo()
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offERC)
 	a.Load(RCX, RDI, scr(sRC))
 	g.ptrTo()
+	// Store callee Object Ref into jitE.callee for regFrameEnter.
+	a.Load(RCX, RDI, scr(sV1))
+	a.LoadU32(RCX, RCX, 0)
+	a.Store32(RDI, off("nativeCtx.jitE")+offECallee, RCX)
 	a.Lea(RCX, RDI, off("nativeCtx.jitE"))
 	a.Load(RSI, RDI, scr(sWin))
 	a.MovImm(R9, uint64(regCallEnter))
 	a.Load(RAX, RDI, scr(sArgc))
 	a.ShiftImm(Shl, RAX, 8, true)
-	g.jitting, g.linking, g.entFast, g.callCount = true, true, true, off("jitState.linkIns")
+	g.jitting, g.linking, g.callCount = true, true, off("jitState.linkIns")
 	if tail {
 		g.callCount = off("jitState.linkTails")
 	}
 	g.enter(enterCall, failN)
-	g.jitting, g.linking, g.entFast, g.callCount = false, false, false, 0
+	g.jitting, g.linking, g.callCount = false, false, 0
 	g.linkLaid()
 }
 
@@ -496,12 +499,12 @@ func (g *nativeGen) linkFail(tail bool, fail, failN, failEarly Label) {
 }
 
 // linkBack is where the callee of a native call linkIn made returns, its
-// frame popped (retPop), the value in RAX and RCX: what jitBack does but
+// frame popped (ret), the 8-byte value in RAX: what jitBack does but
 // for the call's result -- the budget the runtime's again, the stack's top
 // the level's frame's end, what jitSetUp raised put back (jitRestore), the
 // loop's top frame the record's caller, the native context's level the one
 // before -- and then the level's return as every native callee's return
-// leaves it (mir's returnTail): the value in RAX and RCX, R8 the window
+// leaves it (mir's returnTail): the value in RAX, R8 the window
 // that ended, RSI and RDX the level's window and operands' first, RDI its
 // context, on at the call's continuation (InLinkRet), the call's
 // description cleared and its mark (ExitNative) with it.
@@ -511,7 +514,7 @@ func (g *nativeGen) linkBack() {
 	a.Bind(g.linkBackL)
 	var after Label
 	g.contIn(&after)
-	g.callerState(1)
+	g.callerState()
 	a.Bind(after)
 	a.Load(R9, RDI, ncRT)
 	a.Store(R9, offRtBackEdges, R11)
@@ -519,7 +522,7 @@ func (g *nativeGen) linkBack() {
 	a.Load(RDX, RDI, off("nativeCtx.jitL"))
 	a.Load(RCX, RDX, abi.OffIn)
 	a.Load(RCX, RCX, abi.OffInBaseTop)
-	a.Store(R9, offRtStackTop, RCX)
+	g.storeStackTop(R9, RCX)
 	g.jitRestore()
 	// Its Go frame the one at the frame depth linkIn found.
 	a.Load(RDX, RDI, off("nativeCtx.jitL"))
@@ -527,7 +530,7 @@ func (g *nativeGen) linkBack() {
 	a.Load(RSI, RSI, abi.OffInDepth0)
 	a.Lea(RSI, RSI, -1)
 	a.Load(R9, RDI, ncRT)
-	g.goFrame(RSI)
+	g.goFrame(RSI, R9, RAX, RCX)
 	a.Store(RDI, ncNF, RSI)
 	a.Load(RDX, RDI, off("nativeCtx.jitL"))
 	a.Load(RCX, RDX, abi.OffIn)
@@ -543,10 +546,9 @@ func (g *nativeGen) linkBack() {
 	a.Load(R11, R8, abi.OffInLinkRet)
 	a.StoreImm(R8, abi.OffInLinkRet, 0)
 	a.Load(R8, R8, abi.OffInBaseTop)
-	a.ShiftImm(Shl, R8, 4, true)
+	a.ShiftImm(Shl, R8, 3, true)
 	a.AddMem(R8, RDX, abi.OffStackBase)
 	a.Load(RAX, R10, scr(sV0))
-	a.Load(RCX, R10, scr(sV1))
 	a.MovRR(RDI, RDX)
 	a.MovRR(R9, RDI)
 	a.Load(RSI, RDI, abi.OffLocals)

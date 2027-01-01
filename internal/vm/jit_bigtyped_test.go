@@ -85,7 +85,7 @@ func TestJITBigTypedArrays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != bigTypedWant {
+		if got := r.strGo(v.String()); got != bigTypedWant {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, bigTypedWant)
 		}
 		for _, name := range []string{"reads", "readsU", "loops", "loopsU"} {
@@ -155,7 +155,7 @@ func TestJITBigTypedWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != bigWriteWant {
+		if got := r.strGo(v.String()); got != bigWriteWant {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, bigWriteWant)
 		}
 		for _, name := range []string{"wr", "wrU"} {
@@ -163,7 +163,7 @@ func TestJITBigTypedWrites(t *testing.T) {
 			st := e.ssaStats
 			call := name + "(" + map[string]string{"wr": "a", "wrU": "u"}[name] + ", 5000)"
 			v, calls := jitCountGoCalls(t, r, "''+"+call)
-			if got, want := v.String().Go(), "14989"; got != want {
+			if got, want := r.strGo(v.String()), "14989"; got != want {
 				t.Errorf("marking %v: %s = %s, want %s", marking, call, got, want)
 			}
 			if e.ssaStats.entries == st.entries {
@@ -172,7 +172,7 @@ func TestJITBigTypedWrites(t *testing.T) {
 			// A poll's call of Go each thousand turns or so, not a store's
 			// at every turn: 10,004 and 5,005 had been.
 			if calls > 10 || e.ssaStats.hosts != st.hosts || e.ssaStats.guards != st.guards || e.ssaStats.ended != st.ended {
-				t.Errorf("marking %v: %s made %d calls of Go, %d host exits, %d guard failures, ended %d times in the interpreter", marking, call,
+				countErrorf(t, "marking %v: %s made %d calls of Go, %d host exits, %d guard failures, ended %d times in the interpreter", marking, call,
 					calls, e.ssaStats.hosts-st.hosts, e.ssaStats.guards-st.guards, e.ssaStats.ended-st.ended)
 			}
 		}
@@ -204,6 +204,6 @@ func TestJITTypedArrayMethodsNoted(t *testing.T) {
 			return s
 		}`, rounds...)
 	if e := jitNativeForTest(t, r, "f"); e.ssaSerial > 1 || e.ssaStats.hosts+e.ssaStats.guards > 1 {
-		t.Errorf("f was compiled %d times and left its code %d times", e.ssaSerial, e.ssaStats.hosts+e.ssaStats.guards)
+		countErrorf(t, "f was compiled %d times and left its code %d times", e.ssaSerial, e.ssaStats.hosts+e.ssaStats.guards)
 	}
 }

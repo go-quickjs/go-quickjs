@@ -16,18 +16,60 @@ func (g *armGen) initEntry() Label {
 	return g.initL
 }
 
-// initRun is amd64's: rS the object, rD the plan and rW the store's
-// index while the stores are checked; then the scratch alone, which
-// ptrStore keeps.
+// initValCap loads the property value capacity of the engine-heap object at
+// obj into dst (InlineCap if Valn != 255, else ValueArrayHeader.AllocCap
+// when Valn == 255 && Vals != 0), jumping to fail if Vals == 0 when
+// Valn == 255. tmp is scratch (distinct from dst and obj).
+func (g *armGen) initValCap(dst, obj, tmp Reg, fail Label) {
+	a := g.a
+	ool, done := a.NewLabel(), a.NewLabel()
+	a.LoadU8(tmp, obj, offObjValn)
+	a.CmpImm(tmp, 255, false)
+	a.BCond(EQ, ool)
+	a.LoadU8(dst, obj, offObjInlineCap)
+	a.B(done)
+	a.Bind(ool)
+	a.LoadU32(tmp, obj, offObjVals)
+	a.Cbz(tmp, fail, false)
+	a.Load(dst, rCtx, ncCageBase)
+	a.AddLsl(tmp, dst, tmp, 3)
+	a.AddImm(tmp, tmp, -int64(heapValueArrayHdrSize), true)
+	a.LoadU32(dst, tmp, offVAAllocCap)
+	a.Bind(done)
+}
+
+// initValLen loads the property count of the engine-heap object at obj into
+// dst (Valn if != 255, else ValueArrayHeader.InitLen), jumping to fail if
+// Vals == 0 when Valn == 255. tmp is scratch (distinct from dst and obj).
+func (g *armGen) initValLen(dst, obj, tmp Reg, fail Label) {
+	a := g.a
+	done := a.NewLabel()
+	a.LoadU8(dst, obj, offObjValn)
+	a.CmpImm(dst, 255, false)
+	a.BCond(NE, done)
+	a.LoadU32(tmp, obj, offObjVals)
+	a.Cbz(tmp, fail, false)
+	a.Load(dst, rCtx, ncCageBase)
+	a.AddLsl(tmp, dst, tmp, 3)
+	a.AddImm(tmp, tmp, -int64(heapValueArrayHdrSize), true)
+	a.LoadU32(dst, tmp, offVAInitLen)
+	a.Bind(done)
+}
+
+// initRun is amd64's: rS the object (*heap.ObjectHeader), rD the plan and
+// rW the store's index while the stores are checked; then the scratch
+// alone, which propBarrier and ptrStore keep.
 func (g *armGen) initRun() {
 	a := g.a
-	shapeOff := off("Object.shape")
 	L := a.NewLabel
 	loop1, existing, next1, cold, idxok, p1ok, hit, hitLoop, hitNext := L(), L(), L(), L(), L(), L(), L(), L(), L()
-	phase2, p2start, loop2, zero, have, own, cached, slot, nofit := L(), L(), L(), L(), L(), L(), L(), L(), L()
-	ok, made, done, miss := L(), L(), L(), L()
+	phase2, p2start, loop2, zero, have, own, cached, slot, nofit, nextStore := L(), L(), L(), L(), L(), L(), L(), L(), L(), L()
+	ok, okOOL, okSetShape, made, done, miss := L(), L(), L(), L(), L(), L()
 	short, general := L(), L()
 	ic := func(f string) int32 { return off("initCache." + f) }
+	offCCInit := ccRel(off("closureCode.ctorInit"))
+	offRCInitPlan := off("regCode.initPlan")
+
 	a.Bind(g.initL)
 	a.Load(r9, rCtx, scr(sV1))
 	a.Store(rCtx, scr(sBase), r9)
@@ -37,8 +79,7 @@ func (g *armGen) initRun() {
 	a.Load(rC, rW, offRCInitPlan+8)
 	a.Store(rCtx, scr(sSaved), rC)
 	a.Load(rS, rCtx, scr(sKa))
-	a.Load(r8, rS, shapeOff)
-	a.Cbz(r8, miss, true)
+	g.loadShape(r8, rS, rC, rT, miss)
 	a.Store(rCtx, scr(sRC), ZR)
 
 	// The template's cache, as amd64's: r9 it, r8 the object's layout.
@@ -47,36 +88,52 @@ func (g *armGen) initRun() {
 	g.cmpMem(r8, r9, ic("from"))
 	a.BCond(NE, cold)
 	a.Load(rC, r9, ic("to"))
-	g.cmpMem(rC, rS, shapeOff)
+	a.Cbz(rC, cold, true)
+	a.Cmp(rC, r8, true)
 	a.BCond(EQ, hit)
-	a.LoadU32(rW, rC, off("shape.n"))
-	a.LoadU32(rT, rS, off("Object.valc"))
+	a.LoadU32(rW, rC, offShapeRecordID)
+	a.Cbz(rW, cold, false)
+	g.initValCap(rT, rS, rW, cold)
+	a.LoadU32(rW, rC, offShapeN)
 	a.Cmp(rW, rT, false)
 	a.BCond(HI, cold)
 	a.CmpImm(rW, int64(linearScanLimit), false)
 	a.BCond(LS, idxok)
-	g.cmpMemImm(rC, off("shape.index"), 0)
+	g.cmpMemImm(rC, offShapeIndex, 0)
 	a.BCond(EQ, cold)
 	a.Bind(idxok)
-	a.LoadU16(rW, rS, offObjFlags)
+	a.LoadU16(rW, rS, offHdrAux16)
 	a.AndImm(rW, rW, uint64(objExtensible|objPolyProto), false)
 	a.CmpImm(rW, int64(objExtensible), false)
 	a.BCond(NE, cold)
-	a.Load(rC, r9, ic("p1"))
-	a.Cbz(rC, p1ok, true)
-	a.Load(rW, rC, shapeOff)
-	g.cmpMem(rW, r9, ic("s1"))
+	a.LoadU32(rC, r9, ic("p1"))
+	a.Cbz(rC, p1ok, false)
+	g.refToPtr(rC, rC, rT)
+	// An entry whose chain a cell answers for has no layout here (s1 nil).
+	byCell := a.NewLabel()
+	a.Load(rW, r9, ic("s1"))
+	a.Cbz(rW, byCell, true)
+	a.LoadU32(rW, rW, offShapeRecordID)
+	a.Cbz(rW, byCell, false)
+	a.LoadU32(rT, rC, offHdrAux32)
+	a.Cmp(rW, rT, false)
 	a.BCond(EQ, p1ok)
+	a.Bind(byCell)
 	a.Load(rC, r9, ic("cell"))
 	a.Cbz(rC, cold, true)
 	a.LoadU8(rW, rC, offCellValid)
 	a.Cbz(rW, cold, false)
 	a.Bind(p1ok)
-	a.Load(rC, r9, ic("p2"))
-	a.Cbz(rC, hit, true)
-	a.Load(rW, rC, shapeOff)
-	g.cmpMem(rW, r9, ic("s2"))
+	a.LoadU32(rC, r9, ic("p2"))
+	a.Cbz(rC, hit, false)
+	g.refToPtr(rC, rC, rT)
+	a.Load(rW, r9, ic("s2"))
+	a.Cbz(rW, cold, true)
+	a.LoadU32(rW, rW, offShapeRecordID)
+	a.LoadU32(rT, rC, offHdrAux32)
+	a.Cmp(rW, rT, false)
 	a.BCond(NE, cold)
+
 	a.Bind(hit)
 	a.Load(rC, r9, ic("to"))
 	a.Store(rCtx, scr(sV1), rC)
@@ -85,6 +142,7 @@ func (g *armGen) initRun() {
 	a.LoadU8(r8, r9, ic("plain"))
 	a.Cbnz(r8, short, false)
 	a.Bind(general)
+	a.Load(rD, rCtx, scr(sNF))
 	a.MovImm(rW, 0)
 	a.Bind(hitLoop)
 	g.cmpMem(rW, rCtx, scr(sSaved))
@@ -95,17 +153,18 @@ func (g *armGen) initRun() {
 	a.B(hitLoop)
 
 	a.Bind(cold)
-	a.Load(r8, rS, shapeOff)
+	g.loadShape(r8, rS, rC, rT, miss)
 	a.Store(rCtx, scr(sV1), r8)
-	a.LoadU32(r9, rS, off("Object.valn"))
+	g.initValLen(r9, rS, rC, miss)
 	a.Store(rCtx, scr(sTop), r9)
+	a.Load(rD, rCtx, scr(sNF))
 	a.MovImm(rW, 0)
 	a.Bind(loop1)
 	g.cmpMem(rW, rCtx, scr(sSaved))
 	a.BCond(HS, phase2)
 	g.initSite()
 	a.Load(r8, rCtx, scr(sV1))
-	g.cmpMem(r8, rC, off("propCache.ownShape"))
+	g.cmpMem(r8, rC, offPCOwnShape)
 	a.BCond(EQ, existing)
 	g.initAdds(miss)
 	a.Bind(existing)
@@ -143,13 +202,13 @@ func (g *armGen) initRun() {
 	a.TstImm(r8, 1<<63, true)
 	a.BCond(NE, cached)
 	g.initSite()
-	a.Load(r8, rC, off("propCache.next"))
+	a.Load(r8, rC, offPCNext)
 	a.Cbz(r8, own, true)
-	a.LoadU32(rS, r8, off("shape.n"))
+	a.LoadU32(rS, r8, offShapeN)
 	a.AddImm(rS, rS, -1, true)
 	g.initRecord(slot, nofit)
 	a.Bind(own)
-	a.LoadS32(rS, rC, off("propCache.idx"))
+	a.LoadS32(rS, rC, offPCIdx)
 	g.initRecord(slot, nofit)
 	a.Bind(nofit)
 	a.Load(r8, rCtx, scr(sRC))
@@ -163,9 +222,7 @@ func (g *armGen) initRun() {
 	a.AddLsl(r9, r9, rW, 1)
 	a.LoadU16(rS, r9, ic("slots"))
 	a.Bind(slot)
-	a.Load(r8, rCtx, scr(sKa))
-	a.Load(r8, r8, off("Object.valp"))
-	a.AddLsl(rS, r8, rS, 4)
+	// rS = slot index, rW = store index i, rD = plan.ptr.
 	a.Load(r8, rCtx, scr(sRC))
 	a.ShiftReg(Lsr, r8, r8, rW, true)
 	a.TstImm(r8, 1, true)
@@ -175,13 +232,17 @@ func (g *armGen) initRun() {
 	g.initArg()
 	a.B(have)
 	a.Bind(zero)
-	a.MovImm(r9, 0)
-	a.MovImm(r8, 0)
+	a.MovImm(r9, 0) // +0.0
 	a.Bind(have)
-	a.Store(rS, 0, r9)
-	a.MovRR(rC, r8)
-	a.AddImm(rW, rS, 8, true)
-	g.ptrStore()
+	// Store 8-byte Value r9 at obj.Vals[idx], then run StickyImmix propBarrier.
+	a.MovRR32(r8, rS)
+	a.Load(rS, rCtx, scr(sKa))
+	a.LoadU32(rC, rS, offObjVals)
+	a.AddUxtw(rC, rCage, rC, 3)
+	a.AddLsl(rC, rC, r8, 3)
+	a.Store(rC, 0, r9)
+	g.propBarrier(rS, r8, r9, nextStore)
+	a.Bind(nextStore)
 	g.incMem(rCtx, scr(sTop), 1)
 	a.B(loop2)
 
@@ -189,12 +250,24 @@ func (g *armGen) initRun() {
 	a.Bind(ok)
 	a.Load(rS, rCtx, scr(sKa))
 	a.Load(rC, rCtx, scr(sV1))
-	g.cmpMem(rC, rS, shapeOff)
+	a.LoadU32(r8, rC, offShapeRecordID)
+	a.LoadU32(rT, rS, offHdrAux32)
+	a.Cmp(r8, rT, false)
 	a.BCond(EQ, made)
-	a.LoadU32(rD, rC, off("shape.n"))
-	a.Store32(rS, off("Object.valn"), rD)
-	a.AddImm(rW, rS, int64(shapeOff), true)
-	g.ptrStore()
+	a.LoadU32(rD, rC, offShapeN)
+	a.LoadU8(rT, rS, offObjValn)
+	a.CmpImm(rT, 255, false)
+	a.BCond(EQ, okOOL)
+	a.Store8(rS, offObjValn, rD)
+	a.B(okSetShape)
+	a.Bind(okOOL)
+	a.LoadU32(rT, rS, offObjVals)
+	a.Load(r9, rCtx, ncCageBase)
+	a.AddLsl(rT, r9, rT, 3)
+	a.AddImm(rT, rT, -int64(heapValueArrayHdrSize), true)
+	a.Store32(rT, offVAInitLen, rD)
+	a.Bind(okSetShape)
+	a.Store32(rS, offHdrAux32, r8)
 	a.Bind(made)
 	a.Load(r8, rCtx, scr(sRC))
 	a.TstImm(r8, 1<<62, true)
@@ -213,55 +286,25 @@ func (g *armGen) initRun() {
 }
 
 // initShortStores makes a cached plan's at most four stores without
-// defaults. sTop keeps the cache across barriers, with its argument
-// indexes and slots; sSaved keeps the number of stores.
+// defaults directly when the object is inline (Valn != 255), already
+// logged (FlagLogged != 0, true for all fresh young objects), and all
+// needed arguments are present; otherwise falls back to general.
 func (g *armGen) initShortStores(done, slow Label) {
 	a := g.a
-	idle, marking := a.NewLabel(), a.NewLabel()
-	a.B(idle)
-	a.Bind(marking)
-	// Append the idle path to keep the existing native code at its offsets.
-	g.end = append(g.end, func() { g.initShortIdle(idle, marking, done, slow) })
-	g.cmpMem(r8, rCtx, scr(sEnd))
-	a.BCond(HI, slow)
-	a.Store(rCtx, scr(sTop), r9)
-	for i := 0; i < 4; i++ {
-		if i != 0 {
-			a.Load(rW, rCtx, scr(sSaved))
-			a.CmpImm(rW, int64(i), true)
-			a.BCond(LS, done)
-		}
-		a.Load(rD, rCtx, scr(sTop))
-		a.LoadU8(rC, rD, off("initCache.args")+int32(i))
-		a.LoadU16(rD, rD, off("initCache.slots")+int32(i*2))
-		a.Load(rS, rCtx, scr(sI))
-		a.AddLsl(rC, rS, rC, 4)
-		a.Load(r9, rC, 0)
-		a.Load(r8, rC, 8)
-		a.Load(rS, rCtx, scr(sKa))
-		a.Load(rS, rS, off("Object.valp"))
-		a.AddLsl(rS, rS, rD, 4)
-		a.Store(rS, 0, r9)
-		a.MovRR(rC, r8)
-		a.AddImm(rW, rS, 8, true)
-		g.ptrStore()
-	}
-	a.B(done)
-}
-
-// initShortIdle copies a short plan while the collector is idle. There
-// is no safe point between the flag's test and the stores; marking takes
-// the existing per-pointer barrier path, with need already in r8.
-func (g *armGen) initShortIdle(start, marking, done, slow Label) {
-	a := g.a
-	a.Bind(start)
+	// r9 = *initCache, rS = objPtr.
+	a.LoadU8(rT, rS, offObjValn)
+	a.CmpImm(rT, 255, false)
+	a.BCond(EQ, slow)
+	a.LoadU8(rT, rS, offHdrFlags)
+	a.TstImm(rT, uint64(heapFlagLogged), false)
+	a.BCond(EQ, slow)
 	a.LoadU8(r8, r9, off("initCache.need"))
-	g.wbTest(marking)
 	g.cmpMem(r8, rCtx, scr(sEnd))
 	a.BCond(HI, slow)
 	a.MovRR(rD, r9)
-	a.Load(rS, rCtx, scr(sKa))
-	a.Load(rS, rS, off("Object.valp"))
+	a.LoadU32(r8, rS, offObjVals)
+	a.Load(rT, rCtx, ncCageBase)
+	a.AddLsl(rS, rT, r8, 3) // valsBase in rS
 	a.Load(rC, rCtx, scr(sI))
 	for i := 0; i < 4; i++ {
 		if i != 0 {
@@ -271,12 +314,9 @@ func (g *armGen) initShortIdle(start, marking, done, slow Label) {
 		}
 		a.LoadU8(rW, rD, off("initCache.args")+int32(i))
 		a.LoadU16(rT, rD, off("initCache.slots")+int32(i*2))
-		a.AddLsl(rJ, rS, rT, 4)
-		a.AddLsl(rW, rC, rW, 4)
-		a.Load(r9, rW, 0)
-		a.Load(r8, rW, 8)
+		a.LoadIdx(r9, rC, rW, true)
+		a.AddLsl(rJ, rS, rT, 3)
 		a.Store(rJ, 0, r9)
-		a.Store(rJ, 8, r8)
 	}
 	a.B(done)
 }
@@ -308,7 +348,7 @@ func (g *armGen) initRecord(slot, nofit Label) {
 	a.CmpImm(rS, 0xFFFF, true)
 	a.BCond(HI, nofit)
 	a.Load(r9, rCtx, scr(sBase))
-	a.Load(r9, r9, offCCInit)
+	a.Load(r9, r9, ccRel(off("closureCode.ctorInit")))
 	a.AddLsl(r9, r9, rW, 1)
 	a.Store16(r9, off("initCache.slots"), rS)
 	a.B(slot)
@@ -321,7 +361,9 @@ func (g *armGen) initFill(done Label) {
 	loop, next, first, put, own := L(), L(), L(), L(), L()
 	pc := func(f string) int32 { return off("propCache." + f) }
 	ic := func(f string) int32 { return off("initCache." + f) }
-	chain := []string{"p1", "s1", "p2", "s2", "cell"}
+	offCCInit := ccRel(off("closureCode.ctorInit"))
+	chainRefs := []string{"p1", "p2"}
+	chainPtrs := []string{"s1", "s2", "cell"}
 	a.Store(rCtx, scr(sV1), ZR)
 	a.Store(rCtx, scr(sTop), ZR)
 	a.Bind(loop)
@@ -334,7 +376,13 @@ func (g *armGen) initFill(done Label) {
 	a.Cbz(r9, next, true)
 	a.Load(r8, rCtx, scr(sV1))
 	a.Cbz(r8, first, true)
-	for _, f := range chain {
+	for _, f := range chainRefs {
+		a.LoadU32(r9, rC, pc(f))
+		a.LoadU32(rT, r8, pc(f))
+		a.Cmp(r9, rT, false)
+		a.BCond(NE, done)
+	}
+	for _, f := range chainPtrs {
 		a.Load(r9, rC, pc(f))
 		g.cmpMem(r9, r8, pc(f))
 		a.BCond(NE, done)
@@ -359,12 +407,25 @@ func (g *armGen) initFill(done Label) {
 		a.Load(r9, rCtx, scr(sBase))
 		a.Load(r9, r9, offCCInit)
 	}
+	// cache.to = rt.shapeTable[obj.Aux32] (via ptrStore).
+	a.Load(rS, rCtx, scr(sKa))
+	g.loadShape(rC, rS, r8, rT, done)
 	cache()
 	a.AddImm(rW, r9, int64(ic("to")), true)
-	a.Load(rS, rCtx, scr(sKa))
-	a.Load(rC, rS, off("Object.shape"))
 	g.ptrStore()
-	for _, f := range chain {
+	// Copy 32-bit Object Refs p1, p2 directly.
+	cache()
+	a.Load(r8, rCtx, scr(sV1))
+	for _, f := range chainRefs {
+		skip := L()
+		a.MovImm(rC, 0)
+		a.Cbz(r8, skip, true)
+		a.LoadU32(rC, r8, pc(f))
+		a.Bind(skip)
+		a.Store32(r9, ic(f), rC)
+	}
+	// Copy Go pointers s1, s2, cell via ptrStore.
+	for _, f := range chainPtrs {
 		skip := L()
 		cache()
 		a.AddImm(rW, r9, int64(ic(f)), true)
@@ -391,58 +452,72 @@ func (g *armGen) initSite() {
 	a.AddLsl(rC, rD, rW, 2)
 	a.LoadU32(rC, rC, 0)
 	a.ShiftImm(Lsr, rC, rC, 16, false)
-	a.MovImm(r8, uint64(size("propCache")))
+	a.MovImm(r8, uint64(sizePropCache))
 	a.Mul(rC, rC, r8)
 	a.Load(r8, rCtx, scr(sBase))
 	g.addMem(rC, r8, offCCIC)
 }
 
 // initAdds is amd64's, of the cache at rC, the object at rS and the
-// shape in r8. r9 is its scratch.
+// shape in r8. Preserves rW, rD, rS; r8, r9, rC, rT and rK are its scratch.
 func (g *armGen) initAdds(miss Label) {
 	a := g.a
 	p1ok, p2ok, idxok := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	shapeOff := off("Object.shape")
-	g.cmpMem(r8, rC, off("propCache.shape"))
+	g.cmpMem(r8, rC, offPCShape)
 	a.BCond(NE, miss)
-	a.Load(r8, rC, off("propCache.next"))
+	a.Load(r8, rC, offPCNext)
 	a.Cbz(r8, miss, true)
 	g.cmpMem(r8, rCtx, ncSetterNx)
 	a.BCond(EQ, miss)
-	a.LoadU16(r9, rS, offObjFlags)
+	a.LoadU32(r9, r8, offShapeRecordID)
+	a.Cbz(r9, miss, false)
+	a.Store(rCtx, scr(sV1), r8)
+	a.LoadU16(r9, rS, offHdrAux16)
 	a.TstImm(r9, uint64(objExtensible), false)
 	a.BCond(EQ, miss)
-	a.Load(r9, rC, off("propCache.p1"))
-	a.Cbz(r9, p1ok, true)
-	a.Load(r9, r9, shapeOff)
-	g.cmpMem(r9, rC, off("propCache.s1"))
+	a.LoadU32(r9, rC, offPCP1)
+	a.Cbz(r9, p1ok, false)
+	g.refToPtr(r9, r9, rT)
+	// An entry whose chain a cell answers for has no layout here (s1 nil).
+	byCell := a.NewLabel()
+	a.Load(rT, rC, offPCS1)
+	a.Cbz(rT, byCell, true)
+	a.LoadU32(rT, rT, offShapeRecordID)
+	a.Cbz(rT, byCell, false)
+	a.LoadU32(rK, r9, offHdrAux32)
+	a.Cmp(rT, rK, false)
 	a.BCond(EQ, p1ok)
-	a.Load(r9, rC, off("propCache.cell"))
+	a.Bind(byCell)
+	a.Load(r9, rC, offPCCell)
 	a.Cbz(r9, miss, true)
 	a.LoadU8(r9, r9, offCellValid)
 	a.Cbz(r9, miss, false)
 	a.Bind(p1ok)
-	a.Load(r9, rC, off("propCache.p2"))
-	a.Cbz(r9, p2ok, true)
-	a.Load(r9, r9, shapeOff)
-	g.cmpMem(r9, rC, off("propCache.s2"))
+	a.LoadU32(r9, rC, offPCP2)
+	a.Cbz(r9, p2ok, false)
+	g.refToPtr(r9, r9, rT)
+	a.Load(rT, rC, offPCS2)
+	a.Cbz(rT, miss, true)
+	a.LoadU32(rT, rT, offShapeRecordID)
+	a.LoadU32(rK, r9, offHdrAux32)
+	a.Cmp(rT, rK, false)
 	a.BCond(NE, miss)
 	a.Bind(p2ok)
+	g.initValCap(rC, rS, r9, miss)
 	a.Load(r9, rCtx, scr(sTop))
-	a.LoadU32(rC, rS, off("Object.valc"))
 	a.Cmp(r9, rC, true)
 	a.BCond(HS, miss)
-	g.cmpMemImm(r8, off("shape.index"), 0)
+	a.Load(r8, rCtx, scr(sV1))
+	g.cmpMemImm(r8, offShapeIndex, 0)
 	a.BCond(NE, idxok)
 	a.CmpImm(r9, int64(linearScanLimit), true)
 	a.BCond(HS, miss)
 	a.Bind(idxok)
 	g.incMem(rCtx, scr(sTop), 1)
-	a.Store(rCtx, scr(sV1), r8)
 }
 
-// initArg is amd64's: the argument the plan's word in r9 stores, in r9
-// and r8. rC is its scratch.
+// initArg is amd64's: the 8-byte Value of the argument the plan's word in
+// r9 stores, in r9. rC is its scratch.
 func (g *armGen) initArg() {
 	a := g.a
 	undef, done := a.NewLabel(), a.NewLabel()
@@ -450,17 +525,15 @@ func (g *armGen) initArg() {
 	g.cmpMem(r9, rCtx, scr(sEnd))
 	a.BCond(HS, undef)
 	a.Load(rC, rCtx, scr(sI))
-	a.AddLsl(rC, rC, r9, 4)
-	a.Load(r9, rC, 0)
-	a.Load(r8, rC, 8)
+	a.LoadIdx(r9, rC, r9, true)
 	a.B(done)
 	a.Bind(undef)
 	a.Load(r9, rCtx, ncUndef)
-	a.MovImm(r8, 0)
 	a.Bind(done)
 }
 
-// initFalsy is amd64's, of the value in r9 and r8. rC is its scratch.
+// initFalsy is amd64's, of the 8-byte Value in r9. Preserves rW, rD, rS;
+// rC, r8, rT and rK are its scratch.
 func (g *armGen) initFalsy(truthy, miss Label) {
 	a := g.a
 	notNum, falsy := a.NewLabel(), a.NewLabel()
@@ -480,9 +553,14 @@ func (g *armGen) initFalsy(truthy, miss Label) {
 	}
 	g.cmpMem(r9, rCtx, ncTrue)
 	a.BCond(EQ, truthy)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, miss)
-	a.LoadU16(rC, r8, offObjFlags)
+	a.Load(rT, rCtx, ncObjBits)
+	a.Op(Eor, rT, r9, rT, true)
+	a.ShiftImm(Lsr, rC, rT, 32, true)
+	a.Cbnz(rC, miss, true)
+	a.Cbz(rT, miss, false)
+	a.MovRR32(r8, rT)
+	g.refToPtr(r8, r8, rC)
+	a.LoadU16(rC, r8, offHdrAux16)
 	a.TstImm(rC, uint64(objHTMLDDA), false)
 	a.BCond(NE, miss)
 	a.B(truthy)
@@ -499,9 +577,12 @@ func (g *armGen) newInit(hook, resume, done Label) {
 	a.Load(rW, rIP, 0)
 	g.newSite()
 	a.Load(r8, rC, offERC)
-	a.LoadU32(r9, r8, offRCFwdKind)
+	a.LoadU32(r9, r8, off("regCode.fwdKind"))
 	a.Cbnz(r9, fwd, false)
-	a.Load(r9, rS, 24)
+	// The constructor's own plan: object at win[1] (offset 8), args at win[2] (offset 16).
+	a.Load(r9, rS, 8)
+	a.MovRR32(r9, r9)
+	g.refToPtr(r9, r9, rD)
 	a.Store(rCtx, scr(sKa), r9)
 	a.Load(r9, rC, offECl)
 	a.Load(r9, r9, offClCode)
@@ -515,10 +596,10 @@ func (g *armGen) newInit(hook, resume, done Label) {
 	a.Cbz(rW, resume, true)
 	a.Load(rW, rIP, 0)
 	g.regA(rD)
-	a.Load(r9, rD, 16)
-	a.Load(r8, rD, 24)
-	g.regB(rW)
-	g.storeValue()
+	a.Load(r9, rD, 8)
+	g.regB(rD)
+	a.Store(rD, 0, r9)
+	g.next()
 	a.Bind(fwd)
 	g.forwardInit(back, resume)
 }
@@ -526,7 +607,7 @@ func (g *armGen) newInit(hook, resume, done Label) {
 // initWindowArgs is amd64's: the instruction in rW, its window at rS.
 func (g *armGen) initWindowArgs() {
 	a := g.a
-	a.AddImm(r9, rS, 32, true)
+	a.AddImm(r9, rS, 16, true)
 	a.Store(rCtx, scr(sI), r9)
 	a.Ubfx(r9, rW, 8, 8)
 	a.Store(rCtx, scr(sEnd), r9)
@@ -538,14 +619,17 @@ func (g *armGen) forwardInit(back, resume Label) {
 	a := g.a
 	have, isCall, cmpFn, callArgs, argLoop, konst, undef, put, run := a.NewLabel(), a.NewLabel(), a.NewLabel(),
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	propCache := uint64(size("propCache"))
+	propCache := uint64(sizePropCache)
+	ncFwdArgs := off("nativeCtx.fwdArgs")
 	saved := g.exit
 	g.exit = resume
-	a.Load(r9, rS, 24)
+	a.Load(r9, rS, 8)
+	a.MovRR32(r9, r9)
+	g.refToPtr(r9, r9, rD)
 	a.Store(rCtx, scr(sKa), r9)
-	a.LoadU32(r9, r8, offRCFwdKind)
+	a.LoadU32(r9, r8, off("regCode.fwdKind"))
 	a.Store(rCtx, scr(sRC), r9)
-	a.LoadU32(r9, r8, offRCFwdSites)
+	a.LoadU32(r9, r8, off("regCode.fwdSites"))
 	a.Store(rCtx, scr(sTop), r9)
 	a.Store(rCtx, scr(sNF), r8)
 	a.Load(r9, rC, offECl)
@@ -558,10 +642,10 @@ func (g *armGen) forwardInit(back, resume Label) {
 	a.MovImm(r8, propCache)
 	a.Mul(rD, rD, r8)
 	a.Op(Add, rC, rC, rD, true)
-	a.LoadU8(rD, rC, off("propCache.fills"))
+	a.LoadU8(rD, rC, offPCFills)
 	a.CmpImm(rD, int64(maxCacheFills), false)
 	a.BCond(LO, have)
-	a.Load(rC, r9, offCCFwd)
+	a.Load(rC, r9, ccRel(off("closureCode.fwd")))
 	a.Cbz(rC, resume, true)
 	// The table's entry of the object's shape, which the shape's number
 	// picks, out of line (final), past the handlers whose places the
@@ -572,9 +656,8 @@ func (g *armGen) forwardInit(back, resume Label) {
 	g.final = append(g.final, func() {
 		a.Bind(table)
 		a.Load(rS, rCtx, scr(sKa))
-		a.Load(rD, rS, off("Object.shape"))
-		a.Cbz(rD, resume, true)
-		a.LoadU32(rD, rD, off("shape.num"))
+		g.loadShape(rD, rS, r9, rT, resume)
+		a.LoadU32(rD, rD, offShapeNum)
 		a.AndImm(rD, rD, uint64(fwdWays-1), false)
 		a.Mul(rD, rD, r8)
 		a.Op(Add, rC, rC, rD, true)
@@ -582,21 +665,13 @@ func (g *armGen) forwardInit(back, resume Label) {
 	})
 	a.Bind(have)
 	a.Load(rS, rCtx, scr(sKa))
-	g.readSlot()
+	g.readSlot(rS)
+	// Method Value in r9; validate non-bound closure function with a non-class initPlan.
 	a.Load(r9, rC, 0)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, resume)
-	a.Load(rS, rC, 8)
-	a.LoadU16(rD, rS, offObjFlags)
-	a.TstImm(rD, uint64(objHasData), false)
-	a.BCond(EQ, resume)
-	a.Load(rD, rS, sizeObj+offExtData)
-	g.cmpMem(rD, rCtx, ncFuncT)
-	a.BCond(NE, resume)
-	a.Load(rD, rS, sizeObj+offExtData+8)
+	g.valToFuncData(rD, r9, r8, resume)
 	a.LoadU8(r8, rD, offFDBound)
 	a.Cbnz(r8, resume, false)
-	a.Load(rD, rD, offFdClosure)
+	a.Load(rD, rD, offFDClosure)
 	a.Cbz(rD, resume, true)
 	a.Load(rD, rD, offClCode)
 	g.addMem(rD, rCtx, ncCCBase)
@@ -604,10 +679,13 @@ func (g *armGen) forwardInit(back, resume Label) {
 	a.Load(r8, rD, offCCReg)
 	a.Cbz(r8, resume, true)
 	// Not a class's constructor's, which a call of it throws for.
-	a.LoadU32(r9, r8, offRCInitNew)
-	a.Cbnz(r9, resume, false)
-	a.Load(r8, r8, offRCInitPlan+8)
+	a.LoadU32(rC, r8, off("regCode.initNew"))
+	a.Cbnz(rC, resume, false)
+	a.Load(r8, r8, off("regCode.initPlan")+8)
 	a.Cbz(r8, resume, true)
+	// Method object pointer in rS for reading its apply or call.
+	a.MovRR32(rS, r9)
+	g.refToPtr(rS, rS, r8)
 	a.Load(r9, rCtx, scr(sBase))
 	a.Load(rC, r9, offCCIC)
 	a.Load(rD, rCtx, scr(sTop))
@@ -615,13 +693,15 @@ func (g *armGen) forwardInit(back, resume Label) {
 	a.MovImm(r8, propCache)
 	a.Mul(rD, rD, r8)
 	a.Op(Add, rC, rC, rD, true)
-	g.readSlot()
+	g.readSlot(rS)
 	a.Load(r9, rC, 0)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, resume)
-	a.Load(r8, rC, 8)
+	a.Load(rT, rCtx, ncObjBits)
+	a.Op(Eor, rT, r9, rT, true)
+	a.ShiftImm(Lsr, rC, rT, 32, true)
+	a.Cbnz(rC, resume, true)
+	a.MovRR32(r8, rT)
 	a.Load(rD, rCtx, ncRT)
-	a.Load(rD, rD, rtRel(0))
+	a.Load(rD, rD, offRtRealm)
 	g.cmpMemImm(rCtx, scr(sRC), int64(fwdCall))
 	a.BCond(EQ, isCall)
 	g.addMem(rD, rCtx, ncApplyAt)
@@ -629,7 +709,8 @@ func (g *armGen) forwardInit(back, resume Label) {
 	a.Bind(isCall)
 	g.addMem(rD, rCtx, ncCallFn)
 	a.Bind(cmpFn)
-	g.cmpMem(r8, rD, 0)
+	a.LoadU32(rT, rD, 0)
+	a.Cmp(r8, rT, false)
 	a.BCond(NE, resume)
 	g.exit = saved
 	a.Load(rW, rIP, 0)
@@ -639,40 +720,34 @@ func (g *armGen) forwardInit(back, resume Label) {
 	g.initWindowArgs()
 	a.B(run)
 	a.Bind(callArgs)
-	// rD the next argument's plan, rC twice its index, r8 the
-	// forwarder's argument count.
+	// rD the next argument's plan, rC its index, r8 the forwarder's
+	// argument count.
 	a.Load(r8, rCtx, scr(sNF))
-	a.Load(rD, r8, offRCFwdArgs)
-	a.Load(rC, r8, offRCFwdArgs+8)
+	a.Load(rD, r8, off("regCode.fwdArgs"))
+	a.Load(rC, r8, off("regCode.fwdArgs")+8)
 	a.Store(rCtx, scr(sEnd), rC)
-	a.Op(Add, rC, rC, rC, true)
-	a.Store(rCtx, scr(sSaved), rC)
 	a.Ubfx(r8, rW, 8, 8)
 	a.MovImm(rC, 0)
 	a.Bind(argLoop)
-	g.cmpMem(rC, rCtx, scr(sSaved))
+	g.cmpMem(rC, rCtx, scr(sEnd))
 	a.BCond(HS, run)
 	a.Load(rW, rD, off("fwdArg.param"))
 	a.CmpImm(rW, 0, true)
 	a.BCond(LT, konst)
 	a.Cmp(rW, r8, true)
 	a.BCond(HS, undef)
-	a.AddLsl(rW, rS, rW, 4)
-	a.Load(r9, rW, 32)
-	a.Load(rW, rW, 40)
+	a.AddLsl(rW, rS, rW, 3)
+	a.Load(r9, rW, 16)
 	a.B(put)
 	a.Bind(konst)
 	a.Load(r9, rD, off("fwdArg.k"))
-	a.Load(rW, rD, off("fwdArg.k")+8)
 	a.B(put)
 	a.Bind(undef)
 	a.Load(r9, rCtx, ncUndef)
-	a.MovImm(rW, 0)
 	a.Bind(put)
 	a.AddLsl(rT, rCtx, rC, 3)
 	a.Store(rT, ncFwdArgs, r9)
-	a.Store(rT, ncFwdArgs+8, rW)
-	a.AddImm(rC, rC, 2, true)
+	a.AddImm(rC, rC, 1, true)
 	a.AddImm(rD, rD, int64(size("fwdArg")), true)
 	a.B(argLoop)
 	a.Bind(run)
@@ -695,13 +770,15 @@ func (g *armGen) applyInit(hook, resume Label) {
 	a.Cbz(rW, g.exit, true)
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(rS, rCtx, scr(sWin))
-	a.Load(r9, rS, 24)
+	a.Load(r9, rS, 8)
+	a.MovRR32(r9, r9)
+	g.refToPtr(r9, r9, rD)
 	a.Store(rCtx, scr(sKa), r9)
 	a.Load(r9, rC, offECl)
 	a.Load(r9, r9, offClCode)
 	g.addMem(r9, rCtx, ncCCBase)
 	a.Store(rCtx, scr(sV1), r9)
-	a.AddImm(r9, rS, 32, true)
+	a.AddImm(r9, rS, 16, true)
 	a.Store(rCtx, scr(sI), r9)
 	a.Load(r9, rCtx, scr(sArgc))
 	a.Store(rCtx, scr(sEnd), r9)
@@ -711,18 +788,6 @@ func (g *armGen) applyInit(hook, resume Label) {
 	a.Bind(back)
 	a.Cbz(rW, resume, true)
 	a.Load(rW, rIP, 0)
-	g.regA(rW)
 	a.Load(r9, rCtx, ncUndef)
-	a.MovImm(r8, 0)
-	g.storeValue()
-}
-
-// log2 is n's base-2 logarithm, n a power of 2.
-func log2(n int) int {
-	k := 0
-	for n > 1 {
-		n >>= 1
-		k++
-	}
-	return k
+	g.storeRegA(r9)
 }

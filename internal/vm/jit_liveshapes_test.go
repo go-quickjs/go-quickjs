@@ -38,7 +38,7 @@ func TestJITSSAReadsKeepLiveAncestorShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// The existing tiers meet both shapes at each read, the descendant
 	// last; the code is compiled meeting only the descendant; then the
 	// ancestor's objects come.

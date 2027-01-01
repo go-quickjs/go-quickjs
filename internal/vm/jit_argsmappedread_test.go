@@ -113,7 +113,7 @@ func TestJITMappedArgumentsReads(t *testing.T) {
 		}
 		for _, name := range []string{"at0", "count", "objs"} {
 			if _, e := regProfitEntry(t, rts[0], name); e.life.notNative || e.life.entrySlow {
-				t.Errorf("%s not native: notNative %v, judged slow %v", name, e.life.notNative, e.life.entrySlow)
+				countErrorf(t, "%s not native: notNative %v, judged slow %v", name, e.life.notNative, e.life.entrySlow)
 			}
 		}
 		for _, tc := range cases {
@@ -123,7 +123,7 @@ func TestJITMappedArgumentsReads(t *testing.T) {
 				t.Errorf("%s: with the JIT %q, without %q, want %q", tc.name, got[0], got[1], tc.want)
 			}
 			if n := argsReadHosts(rts[0]) - before; tc.native && n != 0 {
-				t.Errorf("%s: %d host exits at element reads once warm, want 0", tc.name, n)
+				countErrorf(t, "%s: %d host exits at element reads once warm, want 0", tc.name, n)
 			}
 			show("warm()")
 		}
@@ -200,7 +200,7 @@ func TestJITMappedArgumentsKeepWhatIsRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e := fv.Object().fn().closure.closureCode.jitReg; e == nil || e.code == nil {
+		if e := rts[0].objFn(fv.Object()).closure.closureCode.jitReg; e == nil || e.code == nil {
 			t.Error("elemParam was not compiled")
 		}
 	})

@@ -1,6 +1,9 @@
 package heap
 
-import "unsafe"
+import (
+	"math"
+	"unsafe"
+)
 
 // What only the package's own tests read of a heap, or make in one.
 
@@ -204,4 +207,55 @@ func (h *Heap) AllocFlatUTF8String(utf8Bytes []byte, utf16Len uint32, flags uint
 		copy(unsafe.Slice((*byte)(unsafe.Add(ptr, FlatUTF8DataOffset)), len(utf8Bytes)), utf8Bytes)
 	}
 	return ref, nil
+}
+
+// FloatValue boxes a float64, canonicalizing any NaN to CanonicalNaNBits.
+func FloatValue(f float64) Value {
+	if f != f {
+		return Value(CanonicalNaNBits)
+	}
+	return Value(math.Float64bits(f))
+}
+
+// BoolValue boxes a boolean.
+func BoolValue(b bool) Value {
+	if b {
+		return True
+	}
+	return False
+}
+
+// ShortBigIntValue boxes an int64 in [-2^49, 2^49-1] without allocation.
+func ShortBigIntValue(i int64) (Value, bool) {
+	if i < shortBigMin || i > shortBigMax {
+		return 0, false
+	}
+	return Value(ShortBigIntBase | (uint64(i) & shortBigMask)), true
+}
+
+func StringValue(ref Ref) Value { return RefValue(TagString, ref) }
+func CellValue(ref Ref) Value   { return RefValue(TagCell, ref) }
+
+func (v Value) IsUndefined() bool   { return v == Undefined }
+func (v Value) IsNull() bool        { return v == Null }
+func (v Value) IsBool() bool        { return uint32(uint64(v)>>32) == uint32(TagBool>>32) }
+func (v Value) Bool() bool          { return uint64(v)&1 != 0 }
+func (v Value) IsCell() bool        { return uint32(uint64(v)>>32) == uint32(TagCell>>32) }
+func (v Value) IsReservedNaN() bool { return uint64(v) == TagBase }
+
+func (v Value) Float64() float64 {
+	return math.Float64frombits(uint64(v))
+}
+
+// ObjGetExtern returns the Go payload attached to obj, or nil.
+func (h *Heap) ObjGetExtern(obj Ref) any {
+	ptr := h.cage.ptrAt(obj)
+	hdr := (*Header)(ptr)
+	if hdr.Flags&FlagHasExtern == 0 {
+		return nil
+	}
+	if s := h.externAt(ptr, hdr); s != nil {
+		return s.Data
+	}
+	return nil
 }

@@ -5,7 +5,7 @@ import "testing"
 // siteEntry is the read cache entry of fn's site that remembers a chain by
 // its validity cell, or nil.
 func siteEntry(r *Runtime, fn string) *propCache {
-	cl := globalObject(r, fn).fn().closure
+	cl := r.objFn(globalObject(r, fn)).closure
 	for i := range cl.ic {
 		if cl.ic[i].cell != nil {
 			return &cl.ic[i]
@@ -30,7 +30,7 @@ func TestProtoCellDeepReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	run(`
 		class A { m() { return "A" } }
@@ -41,7 +41,7 @@ func TestProtoCellDeepReads(t *testing.T) {
 		function call(o) { return o.m() }
 		for (var i = 0; i < 5; i++) call(d)`)
 	e := siteEntry(r, "call")
-	if e == nil || e.p2 != globalObject(r, "d").proto().proto().proto().proto() || !e.cell.valid {
+	if e == nil || e.p2 != r.objProto(r.objProto(r.objProto(r.objProto(globalObject(r, "d"))))) || !e.cell.valid {
 		t.Fatalf("the method four prototypes up is not remembered by the chain's cell: %+v", e)
 	}
 	cell := e.cell
@@ -83,7 +83,7 @@ func TestProtoCellAbsentReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), ",,,5,5,,,,"; got != want {
+	if got, want := r.strGo(v.String()), ",,,5,5,,,,"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	for _, fn := range []string{"get", "getBare"} {
@@ -112,14 +112,14 @@ func TestProtoCellAbsentKeepsPresent(t *testing.T) {
 		for (var i = 0; i < 20; i++) if (get(new L(i)) === undefined) out++`)); err != nil {
 		t.Fatal(err)
 	}
-	cl := globalObject(r, "get").fn().closure
+	cl := r.objFn(globalObject(r, "get")).closure
 	for i := range cl.ic {
 		c := &cl.ic[i]
 		if c.shape == noShape {
 			continue
 		}
 		if c.fills > 2 {
-			t.Fatalf("the site traded its entries: %d fills", c.fills)
+			countFatalf(t, "the site traded its entries: %d fills", c.fills)
 		}
 		entries := []*propCache{c}
 		if c.poly != nil {
@@ -136,10 +136,10 @@ func TestProtoCellAbsentKeepsPresent(t *testing.T) {
 			}
 		}
 		if !absent || !present {
-			t.Fatalf("the site keeps an entry for the absent property %v, for the present one %v", absent, present)
+			countFatalf(t, "the site keeps an entry for the absent property %v, for the present one %v", absent, present)
 		}
 	}
-	if v := r.global.getOwn(r.atoms.intern("out")).value(); v.Number() != 10 {
+	if v := r.objGetOwn(r.global, r.atoms.intern("out")).value(); v.Number() != 10 {
 		t.Fatalf("%v reads of undefined, want 10", v)
 	}
 }

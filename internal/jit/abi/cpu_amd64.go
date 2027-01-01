@@ -10,6 +10,7 @@ func detectCPU() CPU {
 	return CPU{
 		Round:  cpu.X86.HasSSE41,
 		AVX:    cpu.X86.HasAVX,
+		BMI2:   cpu.X86.HasBMI2,
 		PadJCC: detectJCCErratum(),
 	}
 }

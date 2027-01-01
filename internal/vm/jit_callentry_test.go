@@ -100,8 +100,8 @@ func TestJITCallEntryClearsLocals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if gv.String().Go() != wv.String().Go() {
-			t.Fatalf("%s = %s; interpreter %s", tc.run, gv.String().Go(), wv.String().Go())
+		if r.strGo(gv.String()) != want.strGo(wv.String()) {
+			t.Fatalf("%s = %s; interpreter %s", tc.run, r.strGo(gv.String()), want.strGo(wv.String()))
 		}
 		switch {
 		case tc.byGo && entries() == entered:
@@ -173,8 +173,8 @@ func TestJITCallStateRebuildsTheFrame(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if gv.String().Go() != wv.String().Go() {
-			t.Fatalf("caller = %.300s...; interpreter %.300s...", gv.String().Go(), wv.String().Go())
+		if r.strGo(gv.String()) != want.strGo(wv.String()) {
+			t.Fatalf("caller = %.300s...; interpreter %.300s...", r.strGo(gv.String()), want.strGo(wv.String()))
 		}
 	}
 	if tl.in == in || r.jit.ssaRecords == records {

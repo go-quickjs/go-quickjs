@@ -54,7 +54,8 @@ func TestJITArrayElements(t *testing.T) {
 				})
 				src := fmt.Sprintf(`%s let out = ''; for (let r = 0; r < 300; r++) %s; out += %[2]s;
 					for (let r = 0; r < 300; r++) { const v = %[3]s; if (r %% 100 === 0) out += ' ' + v; %[2]s } out`, arrayElemsSetup, c.warm, c.then)
-				want, err := newTestRuntime(t, Config{}).Run(compileForTest(t, src))
+				interp := newTestRuntime(t, Config{})
+				wv, err := interp.Run(compileForTest(t, src))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -64,8 +65,8 @@ func TestJITArrayElements(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.String().Go() != want.String().Go() {
-					t.Errorf("%s, the interpreter %s", got.String().Go(), want.String().Go())
+				if got, want := r.strGo(got.String()), interp.strGo(wv.String()); got != want {
+					t.Errorf("%s, the interpreter %s", got, want)
 				}
 				if known < c.arrays {
 					t.Errorf("%d accesses of a known Array in any compile, want %d", known, c.arrays)

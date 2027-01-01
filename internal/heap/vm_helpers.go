@@ -429,23 +429,10 @@ func (h *Heap) ObjEnsureElemsCap(obj Ref, needCap uint32) (Ref, error) {
 
 // --- Extern payload helpers ---
 
-// ObjGetExtern returns the Go payload attached to obj, or nil.
-func (h *Heap) ObjGetExtern(obj Ref) any {
-	ptr := h.cage.ptrAt(obj)
-	hdr := (*Header)(ptr)
-	if hdr.Flags&FlagHasExtern == 0 {
-		return nil
-	}
-	if s := h.externAt(ptr, hdr); s != nil {
-		return s.Data
-	}
-	return nil
-}
-
 // ObjSetExtern makes data, of extBytes, the Go payload of obj, in place of
 // the one it has, or takes that away where data is nil. A payload replaced
 // keeps its slot, and so obj its place in the list of its age.
-func (h *Heap) ObjSetExtern(obj Ref, data any, extBytes uint64, kind ExternKind) {
+func (h *Heap) ObjSetExtern(obj Ref, data any, extBytes uint64) {
 	hdr := h.Header(obj)
 	slot := h.externOf(obj, hdr)
 	if data == nil {
@@ -456,17 +443,12 @@ func (h *Heap) ObjSetExtern(obj Ref, data any, extBytes uint64, kind ExternKind)
 		return
 	}
 	if slot == nil {
-		h.AttachExtern(obj, data, extBytes, kind)
+		h.AttachExtern(obj, data, extBytes)
 		return
 	}
 	slot.Data = data
 	if h.goStack.on && !h.isLiveHeader(hdr) {
 		h.replacedExterns = append(h.replacedExterns, obj)
-	}
-	if slot.kind != kind {
-		*h.externs.charged(slot.kind) -= slot.bytes
-		*h.externs.charged(kind) += slot.bytes
-		slot.kind = kind
 	}
 	if hdr.Flags&FlagLogged == 0 {
 		h.RememberOwner(obj)

@@ -46,9 +46,8 @@ func (c *Compiler) toExit(pc int, w bytecode.RInstr) {
 
 // layStub lays s's code, s the compile's own entry of its stubs, read in
 // place. Where a stub's routine is reached through the context's word,
-// the assembler encodes a link's, a 32-bit immediate's and an uncounted
-// miss's sequence at once (EmitStubLink, EmitStubImm, EmitStubMiss): the
-// bytes of the calls that follow each.
+// the assembler encodes a link's and an uncounted miss's sequence at once
+// (EmitStubLink, EmitStubMiss): the bytes of the calls that follow each.
 func (c *Compiler) layStub(s *stub) {
 	a := &c.a
 	a.Bind(s.stubAt())
@@ -56,10 +55,6 @@ func (c *Compiler) layStub(s *stub) {
 	case stubNaN:
 		a.LoadSD(s.x, RDI, c.l.CtxNaN)
 		a.Jmp(s.stubBack())
-	case stubLea:
-		a.Lea(RAX, R12, s.stubOff())
-		a.LeaLabel(R14, s.stubBack())
-		c.jmpTo(s.stubTo())
 	case stubLink:
 		if id := c.routineOf(s.stubTo()); id >= 0 {
 			if off, ok := c.ctxRoutine(id); ok {
@@ -67,31 +62,6 @@ func (c *Compiler) layStub(s *stub) {
 				return
 			}
 		}
-		a.LeaLabel(R14, s.stubBack())
-		c.jmpTo(s.stubTo())
-	case stubImm:
-		if s.imm>>32 == 0 {
-			if id := c.routineOf(s.stubTo()); id >= 0 {
-				if off, ok := c.ctxRoutine(id); ok {
-					a.EmitStubImm(uint32(s.imm), s.stubBack(), off)
-					return
-				}
-			}
-		}
-		a.MovImm(RAX, s.imm)
-		a.LeaLabel(R14, s.stubBack())
-		c.jmpTo(s.stubTo())
-	case stubStoreAt:
-		if id := c.routineOf(s.stubTo()); id >= 0 {
-			if off, ok := c.ctxRoutine(id); ok {
-				a.EmitStubStoreAt(s.stubBack(), off)
-				return
-			}
-		}
-		a.Lea(RAX, RAX, 8)
-		a.CmpMem(R8, RAX, 0, true)
-		a.Jcc(CondE, s.stubBack())
-		a.MovRR(RCX, R8)
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubMiss:
@@ -231,26 +201,32 @@ func (c *Compiler) megaTails(slot Reg) {
 func (c *Compiler) megaStep(i int, handler Label) {
 	a := &c.a
 	op := MegaOps[i]
-	obj := uint8(32 - 4) // B, above its register's 16-byte slot
+	obj := uint8(32 - 3) // B, above its register's 8-byte slot
 	if op == bytecode.RSetProp {
-		obj = 16 - 4 // A
+		obj = 16 - 3 // A
 	}
 	notObject := a.NewLabel()
 	a.MovRR(RCX, RAX)
 	a.ShiftImm(Shr, RCX, obj, true)
-	a.OpImm(And, RCX, 0xffff<<4, true)
-	a.LoadIdx(RSI, R12, RCX, 1, slotOff(0))
-	a.CmpMem(RSI, RDI, c.l.CtxObjBits, true)
+	a.OpImm(And, RCX, 0xffff<<3, true)
+	a.LoadIdx(R8, R12, RCX, 1, slotOff(0))
+	a.Load(RSI, RDI, c.l.CtxObjBits)
+	a.Op(Xor, RSI, R8, true)
+	a.MovRR32(RCX, RSI)
+	a.Op(Cmp, RSI, RCX, true)
 	a.Jcc(CondNE, notObject)
-	a.LoadIdx(RSI, R12, RCX, 1, slotOff(0)+8)
+	a.Op(Test, RCX, RCX, false)
+	a.Jcc(CondE, notObject)
+	a.Load(RSI, RDI, c.l.CtxCageBase)
+	a.LeaIdx(RSI, RSI, RCX, 8, 0)
 	switch op {
 	case bytecode.RGetMethodW:
-		a.Store(RDI, c.l.CtxScrV0, RSI)
+		a.Store(RDI, c.l.CtxScrV0, R8)
 	case bytecode.RSetProp:
 		// B, the value's register.
 		a.MovRR(RDX, RAX)
-		a.ShiftImm(Shr, RDX, 32-4, true)
-		a.OpImm(And, RDX, 0xffff<<4, true)
+		a.ShiftImm(Shr, RDX, 32-3, true)
+		a.OpImm(And, RDX, 0xffff<<3, true)
 		a.Op(Add, RDX, R12, true)
 	}
 	a.Load(RCX, RDI, c.l.CtxPlainTable)
@@ -261,69 +237,37 @@ func (c *Compiler) megaStep(i int, handler Label) {
 }
 
 // layWB lays the write-back routine (wbRoutine), of the registers the
-// compile's descriptors name: each register's number to its slot, a NaN
-// made the canonical one, then each slot's pointer word cleared, its
-// offset in the descriptor counted in RCX. A store while the collector
-// marks is the barrier routine's, the count, the descriptor's place and
-// the link kept in the context's scratch meanwhile.
+// compile's descriptors name: each register's 8-byte float64 Value to its
+// slot on ValueStack, a NaN made the canonical one. ValueStack slots hold
+// no Go pointers, so no pointer clearing or write barrier is needed.
 func (c *Compiler) layWB() {
 	c.wbLaid = true
 	a := &c.a
 	l := c.l
 	a.Bind(c.wb)
-	phase2 := a.NewLabel()
+	done := a.NewLabel()
 	for i, x := range cacheRegs[:c.wbRegs] {
 		next, nan, store := a.NewLabel(), a.NewLabel(), a.NewLabel()
 		if i > 0 {
-			// Past the descriptor's last register: its pointer words.
 			a.CmpMemImm8(RDX, descCount, int8(2*i))
-			a.Jcc(CondBE, phase2)
+			a.Jcc(CondBE, done)
 		}
 		a.LoadU16(RAX, RDX, int32(2*i))
 		a.Op(Test, RAX, RAX, false)
 		a.Jcc(CondE, next)
-		a.ShiftImm(Shl, RAX, 4, false)
+		a.ShiftImm(Shl, RAX, 3, false)
 		a.SSEOp(UcomiSD, x, x)
 		a.Jcc(CondP, nan)
 		a.Bind(store)
-		a.StoreSDIdx(R12, RAX, 1, -16, x)
+		a.StoreSDIdx(R12, RAX, 1, -8, x)
 		a.Jmp(next)
 		a.Bind(nan)
 		a.LoadSD(x, RDI, l.CtxNaN)
 		a.Jmp(store)
 		a.Bind(next)
 	}
-	loop, next, bar, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Bind(phase2)
-	a.Op(Xor, RCX, RCX, false)
-	a.Bind(loop)
-	a.LoadU16Idx(RAX, RDX, RCX, 0)
-	a.Op(Test, RAX, RAX, false)
-	a.Jcc(CondE, next)
-	a.ShiftImm(Shl, RAX, 4, false)
-	a.CmpIdxImm8(R12, RAX, 1, -8, 0)
-	a.Jcc(CondE, next)
-	a.LeaIdx(RAX, R12, RAX, 1, -8)
-	TestMarking(a)
-	a.Jcc(CondNE, bar)
-	a.StoreImm(RAX, 0, 0)
-	a.Bind(next)
-	a.OpImm(Add, RCX, 2, false)
-	a.CmpMem(RCX, RDX, descCount, true)
-	a.Jcc(CondB, loop)
+	a.Bind(done)
 	a.JmpReg(R14)
-	a.Bind(bar)
-	a.Store(RDI, l.CtxScratch+48, R14)
-	a.Store(RDI, l.CtxScratch+56, RDX)
-	a.Store(RDI, l.CtxScratch+64, RCX)
-	a.Op(Xor, RCX, RCX, false)
-	a.LeaLabel(R14, back)
-	c.jmpTo(c.barrier)
-	a.Bind(back)
-	a.Load(R14, RDI, l.CtxScratch+48)
-	a.Load(RDX, RDI, l.CtxScratch+56)
-	a.Load(RCX, RDI, l.CtxScratch+64)
-	a.Jmp(next)
 }
 
 // loadFailRoutine is the loaders' shared way out where a slot is not a

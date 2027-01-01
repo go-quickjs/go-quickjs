@@ -14,130 +14,51 @@ import (
 // remainder -- made of the same unpacked 128-bit integers.
 
 // bigOperand puts in lo and hi, a 128-bit two's complement integer, the
-// BigInt register r holds in its Value: one of the int64 range, and where
-// wide one past it; anything else goes to miss. It uses RDX and RCX.
+// 50-bit ShortBigInt register r holds in its Value; anything else goes to
+// miss. It uses RCX.
 func (c *Compiler) bigOperand(r uint16, lo, hi Reg, wide bool, miss Label) {
 	c.a.Load(lo, R12, slotOff(r))
-	c.a.Load(RDX, R12, slotOff(r)+8)
 	c.bigWords(lo, hi, wide, miss)
 }
 
-// bigWords is bigOperand of the Value whose number word is in lo and whose
-// pointer word is in RDX.
-func (c *Compiler) bigWords(lo, hi Reg, wide bool, miss Label) {
+// bigWords unpacks the 50-bit signed ShortBigInt Value in lo into the
+// 128-bit two's-complement integer hi:lo; non-ShortBigInt values go to
+// miss. It uses RCX.
+func (c *Compiler) bigWords(lo, hi Reg, _ bool, miss Label) {
 	a := &c.a
 	l := c.l
-	low := l.ShortBigLowBits
-	notInt, done := a.NewLabel(), a.NewLabel()
-	if !wide {
-		notInt = miss
-	}
-	a.MovImm(RCX, l.ShortIntBase)
-	a.Op(Cmp, lo, RCX, true)
-	a.Jcc(CondB, notInt)
-	// The low bits from the number word, the high ones the byte of the
-	// table the pointer word points at.
-	a.ShiftImm(Shl, lo, 64-low, true)
-	a.ShiftImm(Shr, lo, 64-low, true)
-	a.Load(RCX, RDI, l.CtxBigHigh)
-	a.Op(Sub, RDX, RCX, true)
-	a.ShiftImm(Shl, RDX, low, true)
-	a.Op(Or, lo, RDX, true)
-	a.MovRR(hi, lo)
-	a.ShiftImm(Sar, hi, 63, true)
-	a.Bind(done)
-	if !wide {
-		return
-	}
-	c.laterK(coldItem{f: ckBigWordsWide, l: labs(notInt, miss, done), r: [2]uint16{uint16(lo), uint16(hi)}})
-}
-
-// layBigWordsWide is bigWords' wide path, k's labels notInt, miss and
-// done, its registers lo and hi.
-func (c *Compiler) layBigWordsWide(k *coldItem) {
-	a := &c.a
-	l := c.l
-	low := l.ShortBigLowBits
-	notInt, miss, done := k.lab(0), k.lab(1), k.lab(2)
-	lo, hi := Reg(k.r[0]), Reg(k.r[1])
-	// One past the int64 range: the low bits of its 65 from the
-	// number word, the next ones and the 65th the byte of the wide
-	// table.
-	a.Bind(notInt)
+	shift := uint8(64 - l.ShortBigLowBits)
 	a.MovImm(RCX, l.ShortBigBase)
 	a.Op(Cmp, lo, RCX, true)
 	a.Jcc(CondB, miss)
-	a.ShiftImm(Shl, lo, 64-low, true)
-	a.ShiftImm(Shr, lo, 64-low, true)
-	a.Load(RCX, RDI, l.CtxBigHighX)
-	a.Op(Sub, RDX, RCX, true)
-	a.MovRR(hi, RDX)
-	a.ShiftImm(Shr, hi, 64-low, true)
-	a.ShiftImm(Shl, hi, 63, true)
+	a.ShiftImm(Shl, lo, shift, true)
+	a.ShiftImm(Sar, lo, shift, true)
+	a.MovRR(hi, lo)
 	a.ShiftImm(Sar, hi, 63, true)
-	a.OpImm(And, RDX, 1<<(64-low)-1, true)
-	a.ShiftImm(Shl, RDX, low, true)
-	a.Op(Or, lo, RDX, true)
-	a.Jmp(done)
 }
 
-// bigStore stores the 128-bit integer R8:R9 to register A as a BigInt held
-// in its Value: of the int64 range where R8 is R9's sign, else, where
-// wide, one past it where R8 is 0 (2^63 up) or -1 (below -2^63, -2^64
-// not); anything else goes to miss. It uses RCX and RDX.
-func (c *Compiler) bigStore(A uint16, wide bool, miss Label) {
+// bigStore stores the 128-bit integer R8:R9 to register A as a 50-bit
+// signed ShortBigInt Value ([-2^49, 2^49-1]); anything outside that range
+// goes to miss. It uses RCX and RDX.
+func (c *Compiler) bigStore(A uint16, _ bool, miss Label) {
 	a := &c.a
 	l := c.l
-	low := l.ShortBigLowBits
-	past, done := a.NewLabel(), a.NewLabel()
-	if !wide {
-		past = miss
-	}
+	shift := uint8(64 - l.ShortBigLowBits)
 	a.MovRR(RDX, R9)
 	a.ShiftImm(Sar, RDX, 63, true)
 	a.Op(Cmp, RDX, R8, true)
-	a.Jcc(CondNE, past)
-	a.MovRR(R8, R9)
-	a.ShiftImm(Shr, R8, low, true)
-	a.AddMem(R8, RDI, l.CtxBigHigh)
-	a.MovImm(RCX, l.ShortIntBase)
-	a.Bind(done)
-	a.ShiftImm(Shl, R9, 64-low, true)
-	a.ShiftImm(Shr, R9, 64-low, true)
+	a.Jcc(CondNE, miss)
+	a.MovRR(RDX, R9)
+	a.ShiftImm(Shl, RDX, shift, true)
+	a.ShiftImm(Sar, RDX, shift, true)
+	a.Op(Cmp, RDX, R9, true)
+	a.Jcc(CondNE, miss)
+	a.ShiftImm(Shl, R9, shift, true)
+	a.ShiftImm(Shr, R9, shift, true)
+	a.MovImm(RCX, l.ShortBigBase)
 	a.Op(Or, R9, RCX, true)
 	c.cache.drop(A)
-	c.storeNumPtr(A)
-	if !wide {
-		return
-	}
-	c.laterK(coldItem{f: ckBigStoreWide, l: labs(past, miss, done)})
-}
-
-// layBigStoreWide is bigStore's wide path, k's labels past, miss and done.
-func (c *Compiler) layBigStoreWide(k *coldItem) {
-	a := &c.a
-	l := c.l
-	low := l.ShortBigLowBits
-	past, miss, done := k.lab(0), k.lab(1), k.lab(2)
-	pos, store := a.NewLabel(), a.NewLabel()
-	a.Bind(past)
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, pos)
-	a.OpImm(Cmp, R8, -1, true)
-	a.Jcc(CondNE, miss)
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, miss)
-	a.MovImm(R8, 1<<(64-low))
-	a.Jmp(store)
-	a.Bind(pos)
-	a.Op(Xor, R8, R8, false)
-	a.Bind(store)
-	a.MovRR(RDX, R9)
-	a.ShiftImm(Shr, RDX, low, true)
-	a.Op(Add, R8, RDX, true)
-	a.AddMem(R8, RDI, l.CtxBigHighX)
-	a.MovImm(RCX, l.ShortBigBase)
-	a.Jmp(done)
+	a.Store(R12, slotOff(A), R9)
 }
 
 // bigArith is R[A] = R[B] op R[C] of two BigInts held in their Values,
@@ -322,13 +243,7 @@ func (c *Compiler) typedView(kind uint8, write bool, miss Label) {
 	a.LoadU8(RDX, RSI, l.ObjClass)
 	a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 	a.Jcc(CondNE, miss)
-	a.LoadU16(RDX, RSI, l.ObjFlags)
-	a.OpImm(And, RDX, int32(l.FlagHasData), false)
-	a.Jcc(CondE, miss)
-	a.Load(R8, RSI, l.ObjExtData)
-	a.CmpMem(R8, RDI, l.CtxTypedType, true)
-	a.Jcc(CondNE, miss)
-	a.Load(R8, RSI, l.ObjExtData+8)
+	c.externData(R8, RSI, l.ObjExtData, l.CtxTypedType, RDX, miss)
 	a.Load(RDX, RDI, l.CtxTypedEpoch)
 	a.Load(RDX, RDX, 0)
 	a.CmpMem(RDX, R8, l.TEpoch, true)

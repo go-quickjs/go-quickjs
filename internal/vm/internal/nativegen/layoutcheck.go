@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // readSet is what the emitters read of a layout while the files of a
@@ -40,14 +43,50 @@ func (s *readSet) note(name string, v int64, size bool) {
 	m[name] = v
 }
 
+// words are the words native code of every generator shares, whose offsets the
+// emitters take from package abi's constants, not from the layout they read.
+var words = []reflect.Type{reflect.TypeFor[abi.Context](), reflect.TypeFor[abi.InWords](), reflect.TypeFor[abi.Bounds]()}
+
+// noteWords records the offset of every field of words: a field that moves
+// moves code that is not made again with it, whichever generator's.
+func (s *readSet) noteWords() {
+	for _, t := range words {
+		for i := range t.NumField() {
+			if f := t.Field(i); f.IsExported() {
+				s.note(t.Name()+"."+f.Name, int64(f.Offset), false)
+			}
+		}
+	}
+}
+
 // qualified are the types of other packages the layout gives offsets of,
 // by the name the layout gives them, and the package each is in.
 var qualified = map[string][2]string{
-	"SwitchCase": {"bytecode.SwitchCase", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
-	"Function":   {"bytecode.Function", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
-	"RegCode":    {"bytecode.RegCode", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
-	"Constant":   {"bytecode.Constant", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
-	"NativeFast": {"regexp.NativeFast", "github.com/go-quickjs/go-quickjs/internal/regexp"},
+	"Context":          {"abi.Context", "github.com/go-quickjs/go-quickjs/internal/jit/abi"},
+	"InWords":          {"abi.InWords", "github.com/go-quickjs/go-quickjs/internal/jit/abi"},
+	"Bounds":           {"abi.Bounds", "github.com/go-quickjs/go-quickjs/internal/jit/abi"},
+	"SwitchCase":       {"bytecode.SwitchCase", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"Function":         {"bytecode.Function", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"RegCode":          {"bytecode.RegCode", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"Constant":         {"bytecode.Constant", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"NativeFast":       {"regexp.NativeFast", "github.com/go-quickjs/go-quickjs/internal/regexp"},
+	"Header":           {"heap.Header", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ValueArrayHeader": {"heap.ValueArrayHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"RawArrayHeader":   {"heap.RawArrayHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ObjectHeader":     {"heap.ObjectHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ArrayHeader":      {"heap.ArrayHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ExoticHeader":     {"heap.ExoticHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"FunctionHeader":   {"heap.FunctionHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"CellHeader":       {"heap.CellHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"StringHeader":     {"heap.StringHeader", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ConsStringObj":    {"heap.ConsStringObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ExternStringObj":  {"heap.ExternStringObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"SliceStringObj":   {"heap.SliceStringObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"AccessorObj":      {"heap.AccessorObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"SymbolObj":        {"heap.SymbolObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"RecordWordObj":    {"heap.RecordWordObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"HeapBigIntObj":    {"heap.HeapBigIntObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"ExternSlot":       {"heap.ExternSlot", "github.com/go-quickjs/go-quickjs/internal/heap"},
 }
 
 // layoutCheck is the Go file, built where build holds, that checks at

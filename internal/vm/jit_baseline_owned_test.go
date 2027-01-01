@@ -92,7 +92,7 @@ func baselineOwnedWait(t *testing.T, how string) {
 	defer r.Close()
 	var rec *closureCode
 	probes, kept := 0, 0
-	r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		if rec == nil {
 			return Int(1), nil
 		}
@@ -134,7 +134,7 @@ func baselineOwnedWait(t *testing.T, how string) {
 		}
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("rec"))
-	rec = fn.Object().fn().closure.closureCode
+	rec = r.objFn(fn.Object()).closure.closureCode
 	if rec.jitBL == nil {
 		t.Fatal("rec has no baseline code")
 	}

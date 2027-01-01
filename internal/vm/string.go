@@ -1,100 +1,58 @@
 package vm
 
 import (
+	"encoding/binary"
 	"math"
 	"math/bits"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
 
-// String is a JavaScript string.
-//
-// Two representation choices matter here.
-//
-// First, a string is stored as UTF-8 with a flag recording whether it is pure
-// ASCII. JavaScript strings are sequences of UTF-16 code units, so indexing and
-// length must be in code units; for ASCII, byte offsets and code-unit offsets
-// coincide. Three-byte units also have a fixed stride. Indexing a variable-
-// width string builds a UTF-16 side table on first access and caches it.
-//
-// Second, concatenation builds a rope rather than copying. Repeated `s += x` is
-// the single most common way a script builds a large string, and copying on
-// each step makes that quadratic. A rope defers the copy until something
-// actually needs the bytes, at which point the whole tree is flattened once.
-type String struct {
-	// s is the flattened UTF-8 form. It is valid only when left is nil.
-	s string
-	// left is non-nil for an unflattened rope, whose right side is aux's
-	// (rightSide).
-	left *String
-	// aux is a rope's right side, *String, or a flat string's code units,
-	// *uint16, once units or codeUnits has made them, length of them
-	// (units16): its own, or, for a cut by Substring, those of the string
-	// it was cut from, from where it begins (withUnitsOf). One word for the
-	// two, which no string has both of. Kept apart, a String took 56 bytes,
-	// Go's size class of 64; one word, 48, the class below -- every string,
-	// and the node every += makes.
-	aux unsafe.Pointer
-	// length is the length in UTF-16 code units, and is always valid, rope or
-	// not, so that .length never forces a flatten.
-	length int
-	// ascii reports that every code unit is below 0x80, which makes indexing a
-	// byte index. It is always valid.
-	ascii bool
-	// endsHigh and startsLow record an unpaired surrogate at either end.
-	//
-	// Joining a high surrogate to a low one makes a code point, and WTF-8
-	// spells a code point one way -- so a concatenation across such a boundary
-	// has to combine them, or the same string would have two encodings and
-	// comparing them by bytes would say they differ. Both are always valid,
-	// rope or not, so the check costs nothing on the ordinary path.
-	endsHigh, startsLow bool
-	// building marks a string an append makes, which appends grow in place
-	// while nothing else can see it. There are two kinds, told apart by
-	// tailed and by jitBuilder's list. One is native code's loop's (GoAppend,
-	// jitAppend) until it freezes it (OpFreeze), or Go does, at any exit
-	// from native code (jitFreezeBuilders). The other is a binding's
-	// (strAppend) until a read of the binding freezes it (strFreeze).
-	building bool
-	// mark is the memory meter's, which it sets on a string it has counted.
-	mark uint16
-	// tailed says a string's right side is a strTail, which appends grow
-	// while it is building, and which stays when it is read; ropes is how
-	// many appends in a row have made a rope (strAppend) or, past strRooted,
-	// the size of the root of a cut under a memory limit (keptCut), which is
-	// never building. On a flat string with neither use it can count
-	// the first reads near an end (nearPoint). The fields fill the struct to
-	// the 48 bytes aux's comment is about.
-	tailed bool
-	ropes  uint8
+// String is a 32-bit compressed engine-heap reference to a JavaScript string
+// inside Runtime.heap (KindFlatASCIIString, KindFlatUTF8String, KindConsString,
+// KindThinString, KindSliceString, KindExternString, or an immortal string).
+// Zero (String(0)) represents nil/absent; the empty string "" is always the
+// process-wide immortal Ref heap.ImmortalEmptyString().
+type String uint32
+
+// stringBox is the Go payload of a ClassStringWrapper object (new String("x")),
+// storing the wrapped String Ref and tracing it on GC.
+type stringBox struct {
+	s String
 }
 
-// rightSide is a rope's right side.
-func (s *String) rightSide() *String { return (*String)(s.aux) }
-
-// units16 is a flat string's code units, if made, or nil, and nil for a
-// rope, whose aux is its right side.
-func (s *String) units16() *uint16 {
-	if s.left != nil {
-		return nil
+func (b *stringBox) TracePayload(v *heap.Visitor) {
+	if b != nil && b.s != 0 {
+		v.VisitRef(heap.Ref(b.s))
 	}
-	return (*uint16)(s.aux)
 }
 
-// emptyString is shared, since scripts produce it constantly.
-var emptyString = &String{ascii: true}
+func (r *Runtime) stringWrapperOf(o Object) (String, bool) {
+	if b, ok := r.objData(o).(*stringBox); ok && b != nil {
+		return b.s, true
+	}
+	return 0, false
+}
+
+func (r *Runtime) setStringWrapper(o Object, s String) {
+	r.objSetData(o, &stringBox{s: s})
+}
+
+// emptyString is the process-wide immortal Ref for "".
+var emptyString = String(heap.ImmortalEmptyString())
+
+// emptyStr returns the process-wide immortal Ref for "".
+func (r *Runtime) emptyStr() String { return String(r.heap.ImmortalRefs().EmptyString) }
 
 // maxStringLength is the longest a string may be, in code units: V8's,
 // 2^29 - 24 -- or on a 32-bit platform 2^28 - 16 -- beyond which making one
-// throws "Invalid string length". It keeps every length within an int, and
-// a string doubled again and again from growing until writing it out
-// exhausts the process, or a 32-bit one's address space.
+// throws "Invalid string length".
 const maxStringLength = is64Bit*(1<<29-24) + (1-is64Bit)*(1<<28-16)
 
 // is64Bit is 1 where an int has 64 bits, and 0 where it has 32.
@@ -107,42 +65,85 @@ func (r *Runtime) throwStringLength() error {
 
 // builtString is the string a builder made, refused if it is too long.
 func (r *Runtime) builtString(s string) (Value, error) {
-	out := NewString(s)
-	if out.length > maxStringLength {
+	out := r.newString(s)
+	if r.strLen(out) > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
 	return Str(out), nil
 }
 
-// NewString returns a String for a Go string. A Go string may hold any
-// bytes; a String's are canonical WTF-8, which every walk over them relies
-// on, so a byte no UTF-8 sequence takes becomes U+FFFD, one for each such
-// byte, as ranging over the Go string decodes it, and surrogates encoded
-// one by one that make a pair become the pair's code point.
-func NewString(s string) *String {
+// newFlatASCII allocates a FlatASCIIString of n bytes in r.heap and returns
+// its Ref and writable inline byte buffer.
+func (r *Runtime) newFlatASCII(n int) (String, []byte) {
+	if n == 0 {
+		return r.emptyStr(), nil
+	}
+	ref, buf, err := r.heap.AllocFlatASCIIBytes(n)
+	if err != nil {
+		panic(err)
+	}
+	return String(ref), buf
+}
+
+// newFlatUTF8 allocates a FlatUTF8String of byteLen bytes in r.heap and returns
+// its Ref and writable inline byte buffer.
+func (r *Runtime) newFlatUTF8(byteLen, utf16Len int, flags uint16) (String, []byte) {
+	if byteLen == 0 {
+		return r.emptyStr(), nil
+	}
+	ref, buf, err := r.heap.AllocFlatUTF8Bytes(byteLen, uint32(utf16Len), flags)
+	if err != nil {
+		panic(err)
+	}
+	return String(ref), buf
+}
+
+// newString allocates (or returns an immortal) JavaScript String in r.heap for
+// a Go string, canonicalizing WTF-8 so unpaired surrogate pairs join cleanly.
+func (r *Runtime) newString(s string) String {
 	if s == "" {
-		return emptyString
+		return r.emptyStr()
+	}
+	if len(s) == 1 && s[0] < 0x80 {
+		return String(r.heap.ImmortalRefs().Chars[s[0]])
 	}
 	i := wtf8.ASCIIPrefix(s)
 	if i == len(s) {
-		return &String{s: s, length: len(s), ascii: true}
+		ref, err := r.heap.AllocFlatASCIIString(s)
+		if err != nil {
+			panic(err)
+		}
+		return String(ref)
 	}
 	n, canonical := wtf8.Scan(s[i:])
 	if !canonical {
 		s = s[:i] + wtf8.Canonical(s[i:])
 	}
-	ascii, length := false, i+n
-	out := &String{s: s, length: length, ascii: ascii}
-	if !ascii {
-		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(s)
+	length := i + n
+	if length == 1 {
+		if cp, sz := utf8.DecodeRuneInString(s); sz == len(s) && cp >= 0x80 && cp <= 0xFF {
+			return String(r.heap.ImmortalRefs().Chars[cp])
+		}
 	}
-	return out
+	endsHigh, startsLow := wtf8.UnpairedEnds(s)
+	var flags uint16
+	if endsHigh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if startsLow {
+		flags |= heap.StrFlagStartsLow
+	}
+	ref, buf, err := r.heap.AllocFlatUTF8Bytes(len(s), uint32(length), flags)
+	if err != nil {
+		panic(err)
+	}
+	copy(buf, s)
+	return String(ref)
 }
 
 // scanString reports whether s is pure ASCII and how many UTF-16 code units it
-// encodes. The two are computed together because both need one pass.
+// encodes.
 func scanString(s string) (ascii bool, length int) {
-	// The common case is all-ASCII, so that is checked first.
 	i := wtf8.ASCIIPrefix(s)
 	if i == len(s) {
 		return true, len(s)
@@ -150,190 +151,139 @@ func scanString(s string) (ascii bool, length int) {
 	return false, i + wtf8.Count(s[i:])
 }
 
-// Len returns the length in UTF-16 code units.
-func (s *String) Len() int { return s.length }
-
-// IsEmpty reports whether the string has no code units.
-func (s *String) IsEmpty() bool { return s.length == 0 }
-
-// Go returns the string as a Go string, flattening a rope if necessary.
-func (s *String) Go() string {
-	s.flatten()
-	return s.s
+func (r *Runtime) strLen(s String) int {
+	if s == 0 {
+		return 0
+	}
+	l, _, _ := r.refs.StringMeta(heap.Ref(s))
+	return int(l)
 }
 
-// flatten collapses a rope into a single contiguous string.
+func (r *Runtime) strIsEmpty(s String) bool {
+	return s == 0 || heap.Ref(s) == r.heap.ImmortalRefs().EmptyString || r.strLen(s) == 0
+}
+
+func (r *Runtime) strByteLen(s String) int {
+	if s == 0 {
+		return 0
+	}
+	_, bl, _ := r.refs.StringMeta(heap.Ref(s))
+	return int(bl)
+}
+
+func (r *Runtime) strASCII(s String) bool {
+	if s == 0 {
+		return true
+	}
+	_, _, f := r.refs.StringMeta(heap.Ref(s))
+	return f&heap.StrFlagASCII != 0
+}
+
+func (r *Runtime) strEndsHigh(s String) bool {
+	if s == 0 {
+		return false
+	}
+	_, _, f := r.refs.StringMeta(heap.Ref(s))
+	return f&heap.StrFlagEndsHigh != 0
+}
+
+func (r *Runtime) strStartsLow(s String) bool {
+	if s == 0 {
+		return false
+	}
+	_, _, f := r.refs.StringMeta(heap.Ref(s))
+	return f&heap.StrFlagStartsLow != 0
+}
+
+// strFlatView is s's text, WTF-8, where it lies in r.heap: s is flattened
+// first, and nothing is copied. It is for a function's locals, and good for as
+// long as those are, whatever runs meanwhile: the heap moves nothing, a
+// collection keeps what Go's stack points into or, where it cannot read that,
+// waits for the function's end (mayCollect), and a runtime that is closed
+// keeps its memory until its script has returned. What is kept anywhere else
+// -- in an object, a cache, an atom, go-intl -- or given to the host is a copy
+// (strGo, internCopy): rootcheck follows each view and fails on any that is
+// not (internal/cmd/rootcheck, views.go, which has the exceptions).
+func (r *Runtime) strFlatView(s String) string {
+	if s == 0 {
+		return ""
+	}
+	if flat := r.refs.FlatText(heap.Ref(s)); flat != "" {
+		return flat
+	}
+	return r.strFlatViewSlow(s)
+}
+
+// strFlatViewSlow is strFlatView of a string that is not flat, or is empty.
 //
-// The tree is walked iteratively rather than recursively, because a rope built
-// by repeated appends is a left-leaning chain as deep as the number of appends,
-// and recursion would overflow the goroutine stack on a long enough loop. Such
-// a chain is walked down its left spine, its buffer filled from the end, each
-// node's right side written before its left: a stack of the nodes still to be
-// written, which held every right side the spine had passed, had cost 40
-// bytes a character of a string built a character at a time, and byteLen's
-// as much again. Only a right side that is a rope itself is walked with one.
-func (s *String) flatten() {
-	if s.left == nil {
-		return
+//go:noinline
+func (r *Runtime) strFlatViewSlow(s String) string {
+	_, view, err := r.heap.FlattenAndView(heap.Ref(s))
+	if err != nil {
+		panic(err)
 	}
-	b := make([]byte, s.byteLen())
-	end := len(b)
-	n := s
-	for ; n.left != nil; n = n.left {
-		end -= n.rightSide().writeTo(b[:end])
-	}
-	copy(b, n.s)
-	s.s = unsafe.String(unsafe.SliceData(b), len(b))
-	s.left, s.aux = nil, nil
+	return view
 }
 
-// writeTo writes s at the end of b, which has room for it, and reports how
-// many bytes it wrote.
-func (s *String) writeTo(b []byte) int {
-	if s.left == nil {
-		return copy(b[len(b)-len(s.s):], s.s)
+// strGo returns a Go-heap-owned string containing s's canonical WTF-8 bytes.
+func (r *Runtime) strGo(s String) string {
+	if s == 0 {
+		return ""
 	}
-	// From its last piece back: right before left.
-	end := len(b)
-	stack := make([]*String, 0, 16)
-	stack = append(stack, s)
-	for len(stack) > 0 {
-		n := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if n.left == nil {
-			end -= copy(b[end-len(n.s):end], n.s)
-			continue
-		}
-		stack = append(stack, n.left, n.rightSide())
-	}
-	return len(b) - end
-}
-
-// byteLen sizes the flattening buffer. ASCII has one byte per code unit;
-// other strings need the byte lengths of their leaves.
-func (s *String) byteLen() int {
-	if s.ascii {
-		return s.length
-	}
-	total := 0
-	n := s
-	for ; n.left != nil; n = n.left {
-		r := n.rightSide()
-		if r.left == nil {
-			total += len(r.s)
-			continue
-		}
-		stack := make([]*String, 0, 16)
-		stack = append(stack, r)
-		for len(stack) > 0 {
-			m := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if m.left == nil {
-				total += len(m.s)
-				continue
-			}
-			stack = append(stack, m.rightSide(), m.left)
-		}
-	}
-	return total + len(n.s)
+	return r.heap.CopyGo(heap.Ref(s))
 }
 
 // ropeThreshold is the length in bytes from which a concatenation is a rope
 // rather than a copy.
 const ropeThreshold = 64
 
-// Concat returns the concatenation of two strings.
-//
-// Short results are copied immediately; only a result long enough for the
-// deferred copy to pay off becomes a rope. This keeps small concatenations from
-// paying for a node they will flatten on the next operation anyway.
-func (s *String) Concat(t *String) *String {
-	switch {
-	case s.length == 0:
+// strConcat returns the concatenation of two strings in r.heap.
+func (r *Runtime) strConcat(s, t String) String {
+	sl, sb, sf := r.refs.StringMeta(heap.Ref(s))
+	if sl == 0 {
 		return t
-	case t.length == 0:
+	}
+	tl, tb, tf := r.refs.StringMeta(heap.Ref(t))
+	if tl == 0 {
 		return s
 	}
-	if s.endsHigh && t.startsLow {
-		// The join makes a code point out of two halves, which WTF-8 spells as
-		// one sequence rather than two. The halves come off the ends and go
-		// back as one, leaving the rest of either rope as it is: flattening
-		// both made building a string a half at a time quadratic.
-		hi, lo := s.lastLeaf().s, t.firstLeaf().s
-		pair := NewString(wtf8.Join(hi[len(hi)-3:], lo[:3]))
-		return s.withoutLast().Concat(pair).Concat(t.withoutFirst())
+	if sf&heap.StrFlagEndsHigh != 0 && tf&heap.StrFlagStartsLow != 0 {
+		// Surrogate pair boundary join without flattening entire long ropes.
+		hi := r.strFlatView(r.strLastLeaf(s))
+		lo := r.strFlatView(r.strFirstLeaf(t))
+		pair := r.newString(wtf8.Join(hi[len(hi)-3:], lo[:3]))
+		return r.strConcat(r.strConcat(r.strWithoutLast(s), pair), r.strWithoutFirst(t))
 	}
-	ascii := s.ascii && t.ascii
-	length := s.length + t.length
-
-	if n := s.byteLenShallow() + t.byteLenShallow(); n < ropeThreshold {
-		out, b := newStringBytes(n)
-		out.length, out.ascii, out.endsHigh, out.startsLow = length, ascii, t.endsHigh, s.startsLow
-		copy(b[copy(b, s.Go()):], t.Go())
-		out.s = unsafe.String(unsafe.SliceData(b), n)
+	ascii := sf&heap.StrFlagASCII != 0 && tf&heap.StrFlagASCII != 0
+	length := sl + tl
+	totalBytes := sb + tb
+	if totalBytes < ropeThreshold {
+		sv := r.strFlatView(s)
+		tv := r.strFlatView(t)
+		if ascii {
+			out, buf := r.newFlatASCII(int(totalBytes))
+			n := copy(buf, sv)
+			copy(buf[n:], tv)
+			return out
+		}
+		flags := (sf & heap.StrFlagStartsLow) | (tf & heap.StrFlagEndsHigh)
+		out, buf := r.newFlatUTF8(int(totalBytes), int(length), flags)
+		n := copy(buf, sv)
+		copy(buf[n:], tv)
 		return out
 	}
-	out := &String{length: length, ascii: ascii,
-		endsHigh: t.endsHigh, startsLow: s.startsLow}
-	out.left, out.aux = s, unsafe.Pointer(t)
-	return out
-}
-
-// newStringBytes makes a String with room for n bytes in the same
-// allocation, n at most 80, and returns them to be filled before the String
-// is given them: a short string is then one allocation rather than two. Each
-// room fills its String up to one of Go's size classes, on a 64-bit platform.
-func newStringBytes(n int) (*String, []byte) {
-	switch {
-	case n <= 16:
-		x := new(struct {
-			String
-			b [16]byte
-		})
-		return &x.String, x.b[:n]
-	case n <= 32:
-		x := new(struct {
-			String
-			b [32]byte
-		})
-		return &x.String, x.b[:n]
-	case n <= 48:
-		x := new(struct {
-			String
-			b [48]byte
-		})
-		return &x.String, x.b[:n]
-	case n <= 64:
-		x := new(struct {
-			String
-			b [64]byte
-		})
-		return &x.String, x.b[:n]
+	flags := (sf & heap.StrFlagStartsLow) | (tf & heap.StrFlagEndsHigh)
+	if ascii {
+		flags |= heap.StrFlagASCII
 	}
-	x := new(struct {
-		String
-		b [80]byte
-	})
-	return &x.String, x.b[:n]
-}
-
-// newFlatBytes makes a flat String of n bytes, n > 0, and returns them to be
-// filled before the String is given them (setBytes): in one allocation where
-// n is at most 80 (newStringBytes), and otherwise the String and the bytes.
-// The caller sets the String's length and flags.
-func newFlatBytes(n int) (*String, []byte) {
-	if n <= 80 {
-		return newStringBytes(n)
+	ref, err := r.heap.AllocConsStringFlags(heap.Ref(s), heap.Ref(t), length, totalBytes, flags)
+	if err != nil {
+		panic(err)
 	}
-	return new(String), make([]byte, n)
+	return String(ref)
 }
 
-// setBytes gives s the bytes newFlatBytes made it, which are not written
-// again.
-func (s *String) setBytes(b []byte) { s.s = unsafe.String(unsafe.SliceData(b), len(b)) }
-
-// fillRepeat fills b with copies of t, the last cut where b ends: doubling
-// what it has written, as strings.Repeat does, a copy at a time.
+// fillRepeat fills b with copies of t, doubling what it has written.
 func fillRepeat(b []byte, t string) {
 	if len(t) == 1 {
 		for i := range b {
@@ -347,82 +297,111 @@ func fillRepeat(b []byte, t string) {
 	}
 }
 
-// A lone surrogate is three bytes of WTF-8, and the four functions below find
-// and take off the one at either end of a string without flattening it.
-
-// lastLeaf is the piece of a rope its last code unit is in.
-func (s *String) lastLeaf() *String {
-	for s.left != nil {
-		s = s.rightSide()
+func (r *Runtime) strLastLeaf(s String) String {
+	for {
+		_, right := r.heap.StringConsParts(heap.Ref(s))
+		if right == heap.RefNull {
+			return s
+		}
+		s = String(right)
 	}
-	return s
 }
 
-// firstLeaf is the piece of a rope its first code unit is in.
-func (s *String) firstLeaf() *String {
-	for s.left != nil {
-		s = s.left
+func (r *Runtime) strFirstLeaf(s String) String {
+	for {
+		left, right := r.heap.StringConsParts(heap.Ref(s))
+		if right == heap.RefNull {
+			return s
+		}
+		s = String(left)
 	}
-	return s
 }
 
-// trimSurrogate drops a lone surrogate from a flat leaf, from the start
-// when from is 3 and otherwise from the end. Its three bytes account for
-// one code unit, so neither the length nor the ASCII test needs a scan.
-func (s *String) trimSurrogate(from int) *String {
-	if s.length == 1 {
-		return emptyString
+func (r *Runtime) strTrimSurrogate(s String, from int) String {
+	sl, sb, _ := r.heap.StringMeta(heap.Ref(s))
+	if sl <= 1 {
+		return r.emptyStr()
 	}
-	n := len(s.s) - 3
-	return s.cut(new(String), from, from+n, s.length-1, n == s.length-1)
+	n := int(sb) - 3
+	ascii := n == int(sl)-1
+	var flags uint16
+	if ascii {
+		flags = heap.StrFlagASCII
+	} else {
+		view := r.strFlatView(s)[from : from+n]
+		eh, st := wtf8.UnpairedEnds(view)
+		if eh {
+			flags |= heap.StrFlagEndsHigh
+		}
+		if st {
+			flags |= heap.StrFlagStartsLow
+		}
+	}
+	unitOff := uint32(0)
+	if from != 0 {
+		unitOff = 1
+	}
+	ref, err := r.heap.AllocSliceString(heap.Ref(s), uint32(from), uint32(n), unitOff, sl-1, flags)
+	if err != nil {
+		panic(err)
+	}
+	return String(ref)
 }
 
-// withoutLast is s without the lone high surrogate it ends with.
-func (s *String) withoutLast() *String {
-	var spine []*String
-	for s.left != nil {
-		spine = append(spine, s)
-		s = s.rightSide()
+func (r *Runtime) strWithoutLast(s String) String {
+	var spine []String
+	for {
+		left, right := r.heap.StringConsParts(heap.Ref(s))
+		if right == heap.RefNull {
+			break
+		}
+		spine = append(spine, String(left))
+		s = String(right)
 	}
-	out := s.trimSurrogate(0)
+	out := r.strTrimSurrogate(s, 0)
 	for i := len(spine) - 1; i >= 0; i-- {
-		out = spine[i].left.Concat(out)
+		out = r.strConcat(spine[i], out)
 	}
 	return out
 }
 
-// withoutFirst is s without the lone low surrogate it starts with.
-func (s *String) withoutFirst() *String {
-	var spine []*String
-	for s.left != nil {
-		spine = append(spine, s)
-		s = s.left
+func (r *Runtime) strWithoutFirst(s String) String {
+	var spine []String
+	for {
+		left, right := r.heap.StringConsParts(heap.Ref(s))
+		if right == heap.RefNull {
+			break
+		}
+		spine = append(spine, String(right))
+		s = String(left)
 	}
-	out := s.trimSurrogate(3)
+	out := r.strTrimSurrogate(s, 3)
 	for i := len(spine) - 1; i >= 0; i-- {
-		out = out.Concat(spine[i].rightSide())
+		out = r.strConcat(out, spine[i])
 	}
 	return out
 }
 
-// prefix is at most the first max bytes of s, cut where a character begins,
-// read off a rope without flattening it.
-func (s *String) prefix(max int) string {
-	if s.left == nil && len(s.s) <= max {
-		return s.s
+// strPrefix reads at most the first max bytes of s without flattening a long rope.
+func (r *Runtime) strPrefix(s String, max int) string {
+	if s == 0 {
+		return ""
+	}
+	if view, ok := r.heap.StringFlatView(heap.Ref(s)); ok && len(view) <= max {
+		return strings.Clone(view)
 	}
 	var sb strings.Builder
-	stack := []*String{s}
+	stack := []String{s}
 	for len(stack) > 0 && sb.Len() < max {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if n.left == nil {
-			sb.WriteString(n.s[:min(len(n.s), max-sb.Len())])
+		if view, ok := r.heap.StringFlatView(heap.Ref(n)); ok {
+			sb.WriteString(view[:min(len(view), max-sb.Len())])
 			continue
 		}
-		stack = append(stack, n.rightSide(), n.left)
+		left, right := r.heap.StringConsParts(heap.Ref(n))
+		stack = append(stack, String(right), String(left))
 	}
-	// A character cut short is left out.
 	out := sb.String()
 	i := len(out) - 1
 	for i > 0 && out[i]&0xC0 == 0x80 {
@@ -434,7 +413,6 @@ func (s *String) prefix(max int) string {
 	return out
 }
 
-// utf8SeqLen is how long a UTF-8 sequence is that begins with b.
 func utf8SeqLen(b byte) int {
 	switch {
 	case b < 0xC0:
@@ -447,34 +425,22 @@ func utf8SeqLen(b byte) int {
 	return 4
 }
 
-// partsBuilder assembles a string out of pieces a script can see, joining the
-// halves of a surrogate pair that meet at a boundary.
-//
-// A string is its code units, so two halves that meet are the character the
-// pair spells -- and a character has one WTF-8 spelling, without which two
-// strings with the same code units would not compare equal. The last piece is
-// held back rather than written, so that the one after it can still be joined
-// to it; everything before is already settled.
-//
-// What it writes is charged to its runtime's memory limit as it goes (see
-// heldMeter), so it is made by Runtime.newParts.
+// partsBuilder assembles a string out of pieces, joining surrogate pairs at
+// boundaries and charging growth to its runtime's memory limit.
 type partsBuilder struct {
 	meter heldMeter
 	sb    strings.Builder
-	last  string
-	// endsHigh records that the piece held back ends with an unpaired high
-	// surrogate, which is the only thing the next piece could complete.
+	// last is the half of a pair that what was written ends with, if endsHigh,
+	// which the next piece may complete. No piece is held back, that a
+	// collection made before the next one would not see (strFlatView).
+	last     string
 	endsHigh bool
-	// counting records that what has been written is long enough for its
-	// code units to be counted, and units is how many sb holds.
 	counting bool
 	units    int
 }
 
-// newParts is a builder whose output is charged to r.
 func (r *Runtime) newParts() partsBuilder { return partsBuilder{meter: heldMeter{r: r}} }
 
-// Grow makes room for n more bytes, charging them first.
 func (b *partsBuilder) Grow(n int) error {
 	if err := b.meter.charge(b.sb.Len() + len(b.last) + n); err != nil {
 		return err
@@ -483,10 +449,6 @@ func (b *partsBuilder) Grow(n int) error {
 	return nil
 }
 
-// check reports a builder that has written more than a string may hold, or
-// more than its runtime's memory limit allows, which a builder asks as it
-// goes so that it gives up before it has built what could never be
-// returned.
 func (b *partsBuilder) check() error {
 	if b.overlong() {
 		return b.meter.r.throwStringLength()
@@ -494,11 +456,6 @@ func (b *partsBuilder) check() error {
 	return b.meter.charge(b.sb.Len() + len(b.last))
 }
 
-// overlong reports whether what has been written is already too long to be
-// a string, which a builder asks as it goes so that it gives up before it has
-// built what could never be returned. A code unit takes at least a byte, so
-// nothing is counted until there are more bytes than a string may have code
-// units; from then on the code units are counted as they are written.
 func (b *partsBuilder) overlong() bool {
 	if b.sb.Len()+len(b.last) <= maxStringLength {
 		return false
@@ -511,16 +468,14 @@ func (b *partsBuilder) overlong() bool {
 	return b.units+last > maxStringLength
 }
 
-// flush writes the piece held back.
-func (b *partsBuilder) flush() {
-	b.sb.WriteString(b.last)
+func (b *partsBuilder) add(s string) {
+	b.sb.WriteString(s)
 	if b.counting {
-		_, n := scanString(b.last)
+		_, n := scanString(s)
 		b.units += n
 	}
 }
 
-// WriteString adds a piece.
 func (b *partsBuilder) WriteString(s string) {
 	if s == "" {
 		return
@@ -529,42 +484,42 @@ func (b *partsBuilder) WriteString(s string) {
 	b.write(s, endsHigh, startsLow)
 }
 
-// WriteStr adds a String, whose unpaired ends it knows already.
-func (b *partsBuilder) WriteStr(s *String) {
-	if s.length != 0 {
-		b.write(s.Go(), s.endsHigh, s.startsLow)
+func (b *partsBuilder) WriteStr(s String) {
+	r := b.meter.r
+	if r.strLen(s) != 0 {
+		b.write(r.strFlatView(s), r.strEndsHigh(s), r.strStartsLow(s))
 	}
 }
 
-// write adds a piece that is not empty, with its unpaired ends.
 func (b *partsBuilder) write(s string, endsHigh, startsLow bool) {
-	if b.endsHigh && startsLow {
-		// Only the two boundary units can change. Commit the prefix and
-		// their pair now so a chain of joins copies each piece once.
-		at := len(b.last) - 3
-		hi, _ := wtf8.DecodeSurrogateAt(b.last, at)
-		lo, _ := wtf8.DecodeSurrogateAt(s, 0)
-		b.last = b.last[:at]
-		b.flush()
-		b.sb.WriteRune(utf16.DecodeRune(hi, lo))
-		if b.counting {
-			b.units += 2
+	if b.endsHigh {
+		if startsLow {
+			hi, _ := wtf8.DecodeSurrogateAt(b.last, 0)
+			lo, _ := wtf8.DecodeSurrogateAt(s, 0)
+			b.sb.WriteRune(utf16.DecodeRune(hi, lo))
+			if b.counting {
+				b.units += 2
+			}
+			s = s[3:]
+		} else {
+			b.add(b.last)
 		}
-		b.last, b.endsHigh = s[3:], endsHigh
-		return
+		b.last, b.endsHigh = "", false
 	}
-	b.flush()
-	b.last, b.endsHigh = s, endsHigh
+	if endsHigh {
+		at := len(s) - 3
+		b.last, b.endsHigh = strings.Clone(s[at:]), true
+		s = s[:at]
+	}
+	b.add(s)
 }
 
-// String returns what has been written.
 func (b *partsBuilder) String() string {
-	b.flush()
+	b.add(b.last)
 	b.last, b.endsHigh = "", false
 	return b.sb.String()
 }
 
-// copyJoinPart copies short pieces with fixed-width loads and stores.
 func copyJoinPart(dst []byte, s string) int {
 	switch len(s) {
 	case 1:
@@ -581,55 +536,73 @@ func copyJoinPart(dst []byte, s string) int {
 	return len(s)
 }
 
-// joinASCII copies flat ASCII pieces into one result. Keeping each piece
-// short leaves a concat around a long string free to build a rope. The
-// bound on the number also bounds the size calculation on 32-bit hosts.
-func joinASCII(prefix string, parts []Value, sep string) *String {
+// joinASCII copies flat ASCII pieces into one FlatASCIIString in r.heap.
+func (r *Runtime) joinASCII(prefix string, parts []Value, sep string) String {
 	if len(parts) == 0 || len(parts) > 1<<16 || len(prefix) >= longJoinPart || len(sep) >= longJoinPart {
-		return nil
+		return 0
 	}
 	size := len(prefix) + (len(parts)-1)*len(sep)
+	refs := r.refs
 	for _, v := range parts {
-		s := v.String()
-		if s == nil || !s.ascii || s.left != nil || len(s.s) >= longJoinPart {
-			return nil
+		if !v.IsString() {
+			return 0
 		}
-		size += len(s.s)
+		s := v.stringUnsafe()
+		n := refs.FlatASCIILen(heap.Ref(s))
+		if n == 0 {
+			_, bl, f := r.refs.StringMeta(heap.Ref(s))
+			if f&heap.StrFlagASCII == 0 {
+				return 0
+			}
+			if _, ok := r.heap.StringFlatView(heap.Ref(s)); !ok {
+				return 0
+			}
+			n = int(bl)
+		}
+		if n >= longJoinPart {
+			return 0
+		}
+		size += n
 	}
 	if size == 0 {
-		return emptyString
+		return r.emptyStr()
 	}
-	out, b := newFlatBytes(size)
-	// The size pass checked each payload, and copying calls no script.
-	n := copy(b, prefix)
-	if len(sep) == 0 {
-		for _, v := range parts {
-			n += copyJoinPart(b[n:], (*String)(v.ref).s)
+	if size == 1 {
+		if len(prefix) == 1 {
+			return String(r.heap.ImmortalRefs().Chars[prefix[0]])
 		}
-	} else {
-		for i, v := range parts {
-			if i > 0 {
+	}
+	out, b := r.newFlatASCII(size)
+	n := copy(b, prefix)
+	for i, v := range parts {
+		if len(sep) != 0 && i > 0 {
+			if len(sep) == 1 {
+				b[n] = sep[0]
+				n++
+			} else {
 				n += copy(b[n:], sep)
 			}
-			n += copyJoinPart(b[n:], (*String)(v.ref).s)
 		}
+		// A short part is its string's first word, written whole: the next
+		// part goes over what is not its.
+		word, m := refs.FlatASCIIWord(heap.Ref(v.stringUnsafe()))
+		if uint(m-1) < 8 && n+8 <= len(b) {
+			binary.NativeEndian.PutUint64(b[n:], word)
+			n += m
+			continue
+		}
+		view := refs.FlatASCII(heap.Ref(v.stringUnsafe()))
+		if view == "" {
+			view = r.strFlatView(v.stringUnsafe())
+		}
+		n += copyJoinPart(b[n:], view)
 	}
-	out.length, out.ascii = size, true
-	out.setBytes(b)
 	return out
 }
 
-// joinParts is joinValues, the join charged to r's memory limit first: a
-// template can repeat one string any number of times, and writes out all
-// of them.
-//
-// A join with a long part is made as + makes it, a pair at a time, which
-// for a long string is a rope over it rather than a copy of it: a loop
-// that wraps a string, s = '(' + s + ')', would otherwise copy all of it
-// every time round.
-func (r *Runtime) joinParts(parts []Value) (*String, error) {
+func (r *Runtime) joinParts(parts []Value) (String, error) {
 	for _, p := range parts {
-		if p.IsString() && p.String().byteLenShallow() >= longJoinPart {
+		if p.IsString() && r.strByteLen(p.stringUnsafe()) >= longJoinPart {
 			return r.joinPairwise(parts)
 		}
 	}
@@ -637,82 +610,62 @@ func (r *Runtime) joinParts(parts []Value) (*String, error) {
 		n := 0
 		for _, p := range parts {
 			if p.IsString() {
-				n += guessBytes(p.String())
+				n += r.strByteLen(p.stringUnsafe())
 			} else {
 				n += 24
 			}
 		}
 		h := heldMeter{r: r}
 		if err := h.charge(n); err != nil {
-			return nil, err
+			return 0, err
 		}
 	}
 	return r.joinMemoized(parts), nil
 }
 
-// longJoinPart is the length in bytes from which a part of a join is
-// joined to the others as a rope rather than copied with them.
 const longJoinPart = 4 * ropeThreshold
 
-// joinPairwise is joinParts for parts of which one is long: each is joined
-// to what the ones before it made as + joins two strings, charged as it
-// charges them.
-func (r *Runtime) joinPairwise(parts []Value) (*String, error) {
-	out := emptyString
+func (r *Runtime) joinPairwise(parts []Value) (String, error) {
+	out := r.emptyStr()
 	for _, p := range parts {
-		var s *String
+		var s String
 		if p.IsString() {
-			s = p.String()
+			s = p.stringUnsafe()
 		} else {
 			s = r.numberString(p.Number())
 		}
 		var err error
 		if out, err = r.concat(out, s); err != nil {
-			return nil, err
+			return 0, err
 		}
 	}
 	return out, nil
 }
 
-// joinValues builds the string a template literal produces.
-//
-// The pieces go into one buffer rather than being concatenated in turn: a
-// template with k substitutions would otherwise build k intermediate strings,
-// and a number among them would cost a string of its own before being copied
-// into the next. Every part must already be a string or a number -- the caller
-// converts anything else first, because a toString may run user code and when
-// it does is fixed.
-func joinValues(parts []Value) *String {
+func (r *Runtime) joinValues(parts []Value) String {
 	if len(parts) == 0 {
-		return emptyString
+		return r.emptyStr()
 	}
-
-	// A join that pairs a trailing high surrogate with a leading low one makes
-	// one code point out of two halves, which WTF-8 spells as a single
-	// sequence. It is rare, and Concat already knows how.
 	size, prevHigh := 0, false
 	for _, p := range parts {
 		if !p.IsString() {
-			// A number's text is short and ASCII, so it can neither pair with
-			// a surrogate nor be worth measuring exactly.
 			size += 24
 			prevHigh = false
 			continue
 		}
-		s := p.String()
-		if s.length == 0 {
-			// Nothing of it keeps the halves of a pair apart.
+		s := p.stringUnsafe()
+		ul, bl, f := r.heap.StringMeta(heap.Ref(s))
+		if ul == 0 {
 			continue
 		}
-		if prevHigh && s.startsLow {
-			return concatPairwise(parts)
+		if prevHigh && f&heap.StrFlagStartsLow != 0 {
+			return r.concatPairwise(parts)
 		}
-		size += s.byteLenShallow()
-		prevHigh = s.endsHigh
+		size += int(bl)
+		prevHigh = f&heap.StrFlagEndsHigh != 0
 	}
-
 	if size <= 72 {
-		return joinShort(parts)
+		return r.joinShort(parts)
 	}
 	var sb strings.Builder
 	sb.Grow(size)
@@ -726,28 +679,38 @@ func joinValues(parts []Value) *String {
 			endsHigh = false
 			continue
 		}
-		s := p.String()
+		s := p.stringUnsafe()
+		ul, _, f := r.heap.StringMeta(heap.Ref(s))
 		if units == 0 {
-			// The first part with text starts the join (joinShort).
-			startsLow = s.startsLow
+			startsLow = f&heap.StrFlagStartsLow != 0
 		}
-		if s.length != 0 {
-			endsHigh = s.endsHigh
+		if ul != 0 {
+			endsHigh = f&heap.StrFlagEndsHigh != 0
 		}
-		sb.WriteString(s.Go())
-		units += s.length
-		ascii = ascii && s.ascii
+		sb.WriteString(r.strFlatView(s))
+		units += int(ul)
+		ascii = ascii && f&heap.StrFlagASCII != 0
 	}
 	if units == 0 {
-		return emptyString
+		return r.emptyStr()
 	}
-	return &String{s: sb.String(), length: units, ascii: ascii, startsLow: startsLow, endsHigh: endsHigh}
+	text := sb.String()
+	if ascii {
+		return r.asciiString(textBytes(text))
+	}
+	var flags uint16
+	if endsHigh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if startsLow {
+		flags |= heap.StrFlagStartsLow
+	}
+	out, buf := r.newFlatUTF8(len(text), units, flags)
+	copy(buf, text)
+	return out
 }
 
-// joinShort is joinValues for a join of at most 72 bytes, as most are: the
-// text is put together on the stack and copied into the String's own
-// allocation, one allocation where a builder and the String are two.
-func joinShort(parts []Value) *String {
+func (r *Runtime) joinShort(parts []Value) String {
 	var buf [72]byte
 	b := buf[:0]
 	units, ascii, startsLow, endsHigh := 0, true, false, false
@@ -759,115 +722,94 @@ func joinShort(parts []Value) *String {
 			endsHigh = false
 			continue
 		}
-		s := p.String()
+		s := p.stringUnsafe()
+		ul, _, f := r.heap.StringMeta(heap.Ref(s))
 		if len(b) == 0 {
-			// The first part with text starts the join; an empty one
-			// before it has no unpaired half.
-			startsLow = s.startsLow
+			startsLow = f&heap.StrFlagStartsLow != 0
 		}
-		if s.length != 0 {
-			endsHigh = s.endsHigh
+		if ul != 0 {
+			endsHigh = f&heap.StrFlagEndsHigh != 0
 		}
-		b = append(b, s.Go()...)
-		units += s.length
-		ascii = ascii && s.ascii
+		b = append(b, r.strFlatView(s)...)
+		units += int(ul)
+		ascii = ascii && f&heap.StrFlagASCII != 0
 	}
 	if units == 0 {
-		return emptyString
+		return r.emptyStr()
 	}
-	var out *String
-	if len(b) <= 72 {
-		var room []byte
-		out, room = newStringBytes(len(b))
-		copy(room, b)
-		out.s = unsafe.String(unsafe.SliceData(room), len(b))
-	} else {
-		// The measure joinValues made is an upper bound, so this is not
-		// reached; it is here so that it cannot go wrong if it ever were.
-		out = &String{s: string(b)}
+	if ascii {
+		return r.asciiString(b)
 	}
-	out.length, out.ascii = units, ascii
-	out.startsLow, out.endsHigh = startsLow, endsHigh
+	var flags uint16
+	if endsHigh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if startsLow {
+		flags |= heap.StrFlagStartsLow
+	}
+	out, room := r.newFlatUTF8(len(b), units, flags)
+	copy(room, b)
 	return out
 }
 
-// concatPairwise joins the parts one at a time, which is what a join across a
-// surrogate pair needs.
-func concatPairwise(parts []Value) *String {
-	out := emptyString
+func (r *Runtime) concatPairwise(parts []Value) String {
+	out := r.emptyStr()
 	for i, p := range parts {
-		s := p.String()
-		if !p.IsString() {
-			s = NewString(jsnum.FormatFloat(p.Number()))
+		var s String
+		if p.IsString() {
+			s = p.stringUnsafe()
+		} else {
+			s = r.newString(jsnum.FormatFloat(p.Number()))
 		}
 		if i == 0 {
 			out = s
 			continue
 		}
-		out = out.Concat(s)
+		out = r.strConcat(out, s)
 	}
 	return out
 }
 
-// byteLenShallow returns the byte length without walking a rope, which is all
-// Concat needs for its size heuristic.
-func (s *String) byteLenShallow() int {
-	if s.left == nil {
-		return len(s.s)
-	}
-	// A rope is already at least the threshold, so any large value works.
-	return 1 << 20
-}
-
-// units returns the UTF-16 code units, building and caching them for a
-// non-ASCII string.
-func (s *String) units() []uint16 {
-	if s.ascii {
+// strUnits returns the UTF-16 code units of a non-ASCII string (nil for ASCII),
+// caching the KindRawArray in r.heap through the object barrier.
+func (r *Runtime) strUnits(s String) []uint16 {
+	if s == 0 || r.strASCII(s) {
 		return nil
 	}
-	return s.cachedUnits()
-}
-
-// cachedUnits is the string's code units, which are made the first time
-// they are asked for and kept. The string is not empty.
-func (s *String) cachedUnits() []uint16 {
-	if s.units16() == nil {
-		u := wtf8.DecodeUTF16(s.Go(), s.length)
-		s.aux = unsafe.Pointer(unsafe.SliceData(u))
+	u, err := r.heap.Units16View(heap.Ref(s))
+	if err != nil {
+		panic(err)
 	}
-	return unsafe.Slice(s.units16(), s.length)
+	return u
 }
 
-// codeUnits returns the UTF-16 code units of the string, caching them.
-//
-// It differs from units in answering for an ASCII string too: indexing one does
-// not need the units, but matching a pattern against it does, and matching the
-// same string over and over is what a program does with a pattern. The slice is
-// the string's own and must not be written to.
-func (s *String) codeUnits() []uint16 {
-	if s.length == 0 {
-		// Nothing to cache -- and the empty string is shared by every
-		// runtime, which a write to it would race between.
+// strCodeUnits returns the UTF-16 code units of any string (including ASCII).
+func (r *Runtime) strCodeUnits(s String) []uint16 {
+	if s == 0 || r.strLen(s) == 0 {
 		return nil
 	}
-	return s.cachedUnits()
+	if !r.strASCII(s) {
+		return r.strUnits(s)
+	}
+	view := r.strFlatView(s)
+	u := make([]uint16, len(view))
+	for i := 0; i < len(view); i++ {
+		u[i] = uint16(view[i])
+	}
+	return u
 }
 
-// edgeUnit reads either end without making a UTF-16 copy of the
-// string. The last character begins at most four bytes from the end.
-func (s *String) edgeUnit(first bool) uint16 {
-	// Read just the child at the requested end. Flatten it once rather
-	// than walking the spine again on every read.
-	if s.left != nil {
-		edge := s.left
+func (r *Runtime) strEdgeUnit(s String, first bool) uint16 {
+	if left, right := r.heap.StringConsParts(heap.Ref(s)); right != heap.RefNull {
+		edge := String(left)
 		if !first {
-			edge = s.rightSide()
+			edge = String(right)
 		}
-		if edge.length != 0 {
+		if r.strLen(edge) != 0 {
 			s = edge
 		}
 	}
-	text := s.Go()
+	text := r.strFlatView(s)
 	if !first {
 		i := len(text) - 1
 		for !utf8.RuneStart(text[i]) {
@@ -886,195 +828,146 @@ func (s *String) edgeUnit(first bool) uint16 {
 	return uint16(lo)
 }
 
-// threeByteUnits reports whether each code unit of a nonempty flat
-// string occupies three bytes. This is the most any one unit takes:
-// even a surrogate pair takes only four bytes for its two units.
-// A lone surrogate takes three, just like any other unit above 0x7ff.
-func (s *String) threeByteUnits() bool {
-	return s.left == nil && len(s.s) == 3*s.length
-}
-
-func (s *String) threeByteUnit(i int) int {
-	b := s.s[3*i : 3*i+3]
-	return int(b[0]&15)<<12 | int(b[1]&63)<<6 | int(b[2]&63)
-}
-
-// CharCodeAt returns the UTF-16 code unit at i, or -1 if i is out of range.
-func (s *String) CharCodeAt(i int) int {
-	if i < 0 || i >= s.length {
+func (r *Runtime) strCharCodeAt(s String, i int) int {
+	ul, bl, f := r.refs.StringMeta(heap.Ref(s))
+	if i < 0 || i >= int(ul) {
 		return -1
 	}
-	if s.ascii {
-		s.flatten()
-		return int(s.s[i])
+	view := r.strFlatView(s)
+	if f&heap.StrFlagASCII != 0 {
+		return int(view[i])
 	}
-	// Flatten a rope: the handlers and compiled code read the units after
-	// this one themselves, but only in a flat string.
-	s.flatten()
-	if s.threeByteUnits() {
-		return s.threeByteUnit(i)
+	if int(bl) == 3*int(ul) {
+		b := view[3*i : 3*i+3]
+		return int(b[0]&15)<<12 | int(b[1]&63)<<6 | int(b[2]&63)
 	}
-	if s.aux == nil {
-		if c := s.nearPoint(i); c >= 0 {
+	if r.refs.FlatNoUnits(heap.Ref(s)) || r.heap.CachedUnits16View(heap.Ref(s)) == nil {
+		if c := r.nearPoint(s, view, int(ul), i); c >= 0 {
 			if c > 0xffff {
 				c, _ = utf16.EncodeRune(c)
 			}
 			return int(c)
 		}
 	}
-	return int(s.cachedUnits()[i])
+	return int(r.strUnits(s)[i])
 }
 
-// CodePointAt returns the code point beginning at i, combining a surrogate pair
-// when one starts there.
-func (s *String) CodePointAt(i int) rune {
-	if i < 0 || i >= s.length {
+func (r *Runtime) strCodePointAt(s String, i int) rune {
+	ul, bl, f := r.refs.StringMeta(heap.Ref(s))
+	if i < 0 || i >= int(ul) {
 		return -1
 	}
-	s.flatten()
-	if s.ascii {
-		return rune(s.s[i])
+	view := r.strFlatView(s)
+	if f&heap.StrFlagASCII != 0 {
+		return rune(view[i])
 	}
-	if s.threeByteUnits() {
-		return rune(s.threeByteUnit(i))
+	if int(bl) == 3*int(ul) {
+		b := view[3*i : 3*i+3]
+		return rune(int(b[0]&15)<<12 | int(b[1]&63)<<6 | int(b[2]&63))
 	}
-	if s.aux == nil {
-		if c := s.nearPoint(i); c >= 0 {
+	if r.refs.FlatNoUnits(heap.Ref(s)) || r.heap.CachedUnits16View(heap.Ref(s)) == nil {
+		if c := r.nearPoint(s, view, int(ul), i); c >= 0 {
 			return c
 		}
 	}
-	u := s.units()
+	u := r.strUnits(s)
 	c := rune(u[i])
 	if utf16.IsSurrogate(c) && i+1 < len(u) {
-		if r := utf16.DecodeRune(c, rune(u[i+1])); r != utf8.RuneError {
-			return r
+		if cp := utf16.DecodeRune(c, rune(u[i+1])); cp != utf8.RuneError {
+			return cp
 		}
 	}
 	return c
 }
 
-// Substring returns the code units in [start, end).
-func (s *String) Substring(start, end int) *String {
+func (r *Runtime) strSubstring(s String, start, end int) String {
+	ul, bl, f := r.heap.StringMeta(heap.Ref(s))
+	length := int(ul)
 	if start < 0 {
 		start = 0
 	}
-	if end > s.length {
-		end = s.length
+	if end > length {
+		end = length
 	}
 	if start >= end {
-		return emptyString
+		return r.emptyStr()
 	}
-	if start == 0 && end == s.length {
+	if start == 0 && end == length {
 		return s
 	}
-	if s.ascii {
-		s.flatten()
-		return &String{s: s.s[start:end], length: end - start, ascii: true}
+	if f&heap.StrFlagASCII != 0 {
+		ref, err := r.heap.AllocSliceString(heap.Ref(s), uint32(start), uint32(end-start), uint32(start), uint32(end-start), heap.StrFlagASCII)
+		if err != nil {
+			panic(err)
+		}
+		return String(ref)
 	}
-	if from, to, ascii, ok := s.sharedSubstring(start, end); ok {
-		return s.cut(new(String), from, to, end-start, ascii).withUnitsOf(s, start)
+	if from, to, ascii, ok := r.sharedSubstring(s, start, end); ok {
+		var sf uint16
+		if ascii {
+			sf = heap.StrFlagASCII
+		} else {
+			view := r.strFlatView(s)[from:to]
+			eh, st := wtf8.UnpairedEnds(view)
+			if eh {
+				sf |= heap.StrFlagEndsHigh
+			}
+			if st {
+				sf |= heap.StrFlagStartsLow
+			}
+		}
+		ref, err := r.heap.AllocSliceString(heap.Ref(s), uint32(from), uint32(to-from), uint32(start), uint32(end-start), sf)
+		if err != nil {
+			panic(err)
+		}
+		return String(ref)
 	}
-	if s.threeByteUnits() {
-		// Keep a distant cut independent of the original allocation,
-		// as fromUnits does for a variable-width string.
-		out, b := newFlatBytes(3 * (end - start))
-		copy(b, s.s[3*start:3*end])
-		out.setBytes(b)
-		out.length = end - start
-		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	if int(bl) == 3*length {
+		view := r.strFlatView(s)
+		sub := view[3*start : 3*end]
+		eh, st := wtf8.UnpairedEnds(sub)
+		var sf uint16
+		if eh {
+			sf |= heap.StrFlagEndsHigh
+		}
+		if st {
+			sf |= heap.StrFlagStartsLow
+		}
+		out, buf := r.newFlatUTF8(len(sub), end-start, sf)
+		copy(buf, sub)
 		return out
 	}
-	// Slicing UTF-16 can split a surrogate pair, which is legal in JavaScript
-	// and produces a lone surrogate. utf16.Decode maps those to U+FFFD, so the
-	// pieces are re-encoded unit by unit to preserve them.
-	return fromUnits(s.units()[start:end])
+	return r.fromUnits(r.strUnits(s)[start:end])
 }
 
-// substringInto is Substring written into dst where it would make a String
-// of its own, which is then dst; a caller with room for one in an allocation
-// it makes anyway saves the String one. A cut so, a piece of a match's
-// result, does not take s's code units (withUnitsOf): pieces are short and
-// many to a match, and each pointer would keep all of s's units alive for
-// its few and be one more for the collector to mark -- a split of text not
-// ASCII into its pieces ran 6% slower so, for no copy saved in any suite.
-func (s *String) substringInto(dst *String, start, end int) *String {
-	if start < 0 || end > s.length || start >= end || start == 0 && end == s.length {
-		return s.Substring(start, end)
-	}
-	if s.ascii {
-		s.flatten()
-		*dst = String{s: s.s[start:end], length: end - start, ascii: true}
-		return dst
-	}
-	if from, to, ascii, ok := s.sharedSubstring(start, end); ok {
-		return s.cut(dst, from, to, end-start, ascii)
-	}
-	return s.Substring(start, end)
-}
-
-// withUnitsOf has c, a cut of s not ASCII that begins at s's code unit
-// start, share s's code units, where s has made them: a pointer into them,
-// which every reader of c's units, native code's too, reads as c's own
-// length of them. A lexer's chunk = code.slice(i), matched by a pattern,
-// takes the source's so, rather than make a copy of all of the rest of the
-// source for each token. They keep s's alive, as c's bytes keep s's bytes.
-func (c *String) withUnitsOf(s *String, start int) *String {
-	if u := s.units16(); u != nil && !c.ascii {
-		c.aux = unsafe.Pointer(&unsafe.Slice(u, s.length)[start])
-	}
-	return c
-}
-
-// cut makes dst bytes [from, to) of s, length code units long, as
-// sharedSubstring found them.
-func (s *String) cut(dst *String, from, to, length int, ascii bool) *String {
-	*dst = String{s: s.s[from:to], length: length, ascii: ascii}
-	if !ascii {
-		dst.endsHigh, dst.startsLow = wtf8.UnpairedEnds(dst.s)
-	}
-	return dst
-}
-
-// shareableStart says whether a cut is to share its string's bytes, which
-// keeps them alive: a piece far from the start, and short, is made anew
-// from the code units instead, rather than keep the whole string for it.
 func shareableStart(start, end int) bool { return start <= 4*(end-start)+64 }
 
-// sharedSubstring finds where in the bytes of a string that is not all ASCII
-// code units [start, end) are, so that Substring can cut them from its bytes
-// as it does an ASCII one's rather than encode them again from its code
-// units, and whether they are all ASCII. It cannot where either end falls
-// between the halves of a pair, which WTF-8 spells as one code point, and
-// will not share a short piece far from the start (shareableStart). It is
-// given 0 <= start < end <= s.length, and flattens s. On failure to is zero
-// unless only the end splits a pair, in which case [from, to) includes the
-// whole pair.
-func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) {
+func (r *Runtime) sharedSubstring(s String, start, end int) (from, to int, ascii, ok bool) {
+	ul, _, _ := r.heap.StringMeta(heap.Ref(s))
+	if end > 8 && !shareableStart(start, end) {
+		return 0, 0, false, false
+	}
+	return sharedTextRange(r.strFlatView(s), int(ul), start, end)
+}
+
+// sharedTextRange is sharedSubstring of the text view, length units long.
+func sharedTextRange(view string, length, start, end int) (from, to int, ascii, ok bool) {
 	if end <= 8 {
-		// A cut that ends in the text's first eight units, which is near
-		// enough the start to share (shareableStart), is stepped to from
-		// there.
-		s.flatten()
-		if b := s.s; len(b) != 3*s.length {
-			return substringNear(b, 0, 0, start, end)
+		if len(view) != 3*length {
+			return substringNear(view, 0, 0, start, end)
 		}
 		return 3 * start, 3 * end, false, true
 	}
 	if !shareableStart(start, end) {
 		return 0, 0, false, false
 	}
-	s.flatten()
-	if s.threeByteUnits() {
+	if len(view) == 3*length {
 		return 3 * start, 3 * end, false, true
 	}
-	return s.sharedFar(start, end)
+	return sharedFarText(view, length, start, end)
 }
 
-// sharedFar is sharedSubstring of a cut that ends past the text's first
-// eight units: each end counted to from the nearer known position, the
-// text's start or end, or for the cut's end its start.
-func (s *String) sharedFar(start, end int) (from, to int, ascii, ok bool) {
-	b, n := s.s, s.length
+func sharedFarText(b string, n, start, end int) (from, to int, ascii, ok bool) {
 	i, u := 0, 0
 	if start > n-start {
 		i, u = unitsBack(b, len(b), n, start)
@@ -1094,21 +987,6 @@ func (s *String) sharedFar(start, end int) (from, to int, ascii, ok bool) {
 	return from, to, to-from == end-start, true
 }
 
-// substringBounds locates a cut in flat text, starting at a known
-// character boundary, byte i and code unit u: a sequence at a time from
-// the leads, where its end is near, eight units on at most (substringNear);
-// a word at a time first where it is not (substringFar). Success leaves
-// the next boundary at byte to and code unit end. Text whose bytes are as
-// many as its units is all ASCII: any other unit takes two bytes at least.
-func substringBounds(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
-	if end-u > 8 {
-		return substringFar(b, i, u, start, end)
-	}
-	return substringNear(b, i, u, start, end)
-}
-
-// substringNear is substringBounds of a cut whose end is eight units on
-// at most, which calls nothing.
 func substringNear(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
 	for u < start {
 		switch c := b[i]; {
@@ -1148,9 +1026,6 @@ func substringNear(b string, i, u, start, end int) (from, to int, ascii, ok bool
 	return from, i, i-from == end-start, true
 }
 
-// substringFar is substringBounds of a cut whose end is more than eight
-// units on: words counted to each end while it is far (unitsOn), and the
-// units left stepped over a sequence at a time.
 func substringFar(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
 	if start-u > 8 {
 		i, u = unitsOn(b, i, u, start)
@@ -1196,54 +1071,55 @@ func substringFar(b string, i, u, start, end int) (from, to int, ascii, ok bool)
 	return from, i, i-from == end-start, true
 }
 
-// unitSlice is the WTF-8 text of code units [i, j) of s, whose code units are
-// units. Text that is all ASCII is its own code units, and is cut rather than
-// encoded again.
-func (s *String) unitSlice(units []uint16, i, j int) string {
-	if s.ascii {
-		return s.Go()[i:j]
+func (r *Runtime) fromUnits(u []uint16) String {
+	if len(u) == 0 {
+		return r.emptyStr()
 	}
-	return wtf8.FromUTF16(units[i:j])
-}
-
-// fromUnits builds a String from UTF-16 code units.
-//
-// Slicing between the halves of a surrogate pair is legal in JavaScript and
-// yields a lone surrogate, so the encoder must preserve one rather than
-// substituting U+FFFD.
-func fromUnits(u []uint16) *String {
+	if len(u) == 1 && u[0] < 0x100 {
+		return String(r.heap.ImmortalRefs().Chars[u[0]])
+	}
 	s, ascii := wtf8.FromUTF16ASCII(u)
-	out := &String{s: s, length: len(u), ascii: ascii}
-	if !out.ascii {
-		// Which halves are unpaired is what a concatenation looks at, so a
-		// string built here has to know as much about itself as one built by
-		// NewString does.
-		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(s)
+	if ascii {
+		ref, err := r.heap.AllocFlatASCIIString(s)
+		if err != nil {
+			panic(err)
+		}
+		return String(ref)
 	}
+	eh, st := wtf8.UnpairedEnds(s)
+	var flags uint16
+	if eh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if st {
+		flags |= heap.StrFlagStartsLow
+	}
+	out, buf := r.newFlatUTF8(len(s), len(u), flags)
+	copy(buf, s)
 	return out
 }
 
-// hasAt reports whether code units [i, i+t.Len()) of s are t's, where
-// 0 <= i and i+t.Len() <= s.Len(): Substring(i, i+t.Len()).Equals(t),
-// as startsWith and endsWith ask it, without making the substring. A
-// piece of s whose ends fall between characters is its bytes, which are
-// t's if their code units are: WTF-8 spells code units one way.
-func (s *String) hasAt(t *String, i int) bool {
-	n := t.length
+func (r *Runtime) strHasAt(s, t String, i int) bool {
+	if a, b := r.refs.FlatASCII(heap.Ref(s)), r.refs.FlatASCII(heap.Ref(t)); a != "" && b != "" {
+		return a[i:i+len(b)] == b
+	}
+	tl := r.strLen(t)
+	sl := r.strLen(s)
 	switch {
-	case n == 0:
+	case tl == 0:
 		return true
-	case s.ascii:
-		return t.ascii && s.Go()[i:i+n] == t.Go()
-	case i == 0 && n == s.length:
-		return s.Equals(t)
+	case r.strASCII(s):
+		// The first tl bytes of a t that is not ASCII are not all ASCII.
+		return r.strFlatView(s)[i:i+tl] == r.strFlatView(t)[:tl]
+	case i == 0 && tl == sl:
+		return r.strEquals(s, t)
 	}
-	if from, to, _, ok := s.sharedSubstring(i, i+n); ok {
-		return s.s[from:to] == t.Go()
+	if from, to, _, ok := r.sharedSubstring(s, i, i+tl); ok {
+		return r.strFlatView(s)[from:to] == r.strFlatView(t)
 	}
-	u := s.units()[i : i+n]
-	if t.ascii {
-		g := t.Go()
+	u := r.strUnits(s)[i : i+tl]
+	if r.strASCII(t) {
+		g := r.strFlatView(t)
 		for k, c := range u {
 			if c != uint16(g[k]) {
 				return false
@@ -1251,7 +1127,8 @@ func (s *String) hasAt(t *String, i int) bool {
 		}
 		return true
 	}
-	for k, c := range t.units() {
+	tu := r.strUnits(t)
+	for k, c := range tu {
 		if c != u[k] {
 			return false
 		}
@@ -1259,35 +1136,32 @@ func (s *String) hasAt(t *String, i int) bool {
 	return true
 }
 
-// Equals reports whether two strings have the same code units.
-func (s *String) Equals(t *String) bool {
+func (r *Runtime) strEquals(s, t String) bool {
 	if s == t {
 		return true
 	}
-	if t == nil || s.length != t.length {
+	if s == 0 || t == 0 {
 		return false
 	}
-	// Two flat strings, as a character a parser compares with a literal
-	// mostly is, are compared as they are: Json's tokenizer had spent half
-	// its comparisons calling flatten to find nothing to flatten.
-	if s.left == nil && t.left == nil {
-		if len(s.s) == 1 && len(t.s) == 1 {
-			return s.s[0] == t.s[0]
-		}
-		return s.s == t.s
+	sl, sb, _ := r.heap.StringMeta(heap.Ref(s))
+	tl, tb, _ := r.heap.StringMeta(heap.Ref(t))
+	if sl != tl || sb != tb {
+		return false
 	}
-	// Both are flattened for the comparison, which is what any subsequent use
-	// would force anyway.
-	return s.Go() == t.Go()
+	return r.strFlatView(s) == r.strFlatView(t)
 }
 
-// Compare orders two strings by code unit, as the relational operators require.
-func (s *String) Compare(t *String) int {
-	if s.ascii && t.ascii {
-		// For ASCII, byte order and code-unit order agree.
-		return strings.Compare(s.Go(), t.Go())
+func (r *Runtime) strCompare(s, t String) int {
+	if s == t {
+		return 0
 	}
-	a, b := s.forCompare(), t.forCompare()
+	if a, b := r.refs.FlatASCII(heap.Ref(s)), r.refs.FlatASCII(heap.Ref(t)); a != "" && b != "" {
+		return strings.Compare(a, b)
+	}
+	if r.strASCII(s) && r.strASCII(t) {
+		return strings.Compare(r.strFlatView(s), r.strFlatView(t))
+	}
+	a, b := r.strForCompare(s), r.strForCompare(t)
 	for i := 0; i < len(a) && i < len(b); i++ {
 		if a[i] != b[i] {
 			if a[i] < b[i] {
@@ -1305,29 +1179,18 @@ func (s *String) Compare(t *String) int {
 	return 0
 }
 
-// forCompare returns the code units of a string for ordering purposes.
-func (s *String) forCompare() []uint16 {
-	if !s.ascii {
-		return s.units()
+func (r *Runtime) strForCompare(s String) []uint16 {
+	if !r.strASCII(s) {
+		return r.strUnits(s)
 	}
-	s.flatten()
-	u := make([]uint16, len(s.s))
-	for i := 0; i < len(s.s); i++ {
-		u[i] = uint16(s.s[i])
+	view := r.strFlatView(s)
+	u := make([]uint16, len(view))
+	for i := 0; i < len(view); i++ {
+		u[i] = uint16(view[i])
 	}
 	return u
 }
 
-// A match of canonical WTF-8 is a match of code units. The converse
-// holds unless a low half at the start or a high half at the end of
-// the needle could match inside a supplementary character.
-func (t *String) byteSearchable() bool {
-	return !t.startsLow && !t.endsHigh
-}
-
-// lastByte skips words without the byte and leaves the last word
-// that contains it to the byte loop. Subtracting one from each lane
-// sets a high bit in a zero lane whose high bit was clear.
 func lastByte(text string, c byte) int {
 	const ones = 0x0101010101010101
 	pattern := uint64(c) * ones
@@ -1341,39 +1204,12 @@ func lastByte(text string, c byte) int {
 	return strings.LastIndexByte(text, c)
 }
 
-// A single code unit cannot cross the join. Search the children
-// in order, flattening each child before searching it so a chain of
-// appends never recurses down the spine.
-func (s *String) searchUnit(t *String, back bool) int {
-	l, r := s.left, s.rightSide()
-	if back {
-		r.flatten()
-		if i := r.LastIndexOf(t, r.length); i >= 0 {
-			return l.length + i
-		}
-		l.flatten()
-		return l.LastIndexOf(t, l.length)
-	}
-	l.flatten()
-	if i := l.IndexOf(t, 0); i >= 0 {
-		return i
-	}
-	r.flatten()
-	if i := r.IndexOf(t, 0); i >= 0 {
-		return l.length + i
-	}
-	return -1
-}
-
-// A match must end in the needle's last byte. Leading bytes repeat
-// often in text written in one script. If the last byte is common too,
-// hand the search back to the linear code-unit matcher.
-func (s *String) searchText(t *String, back bool) (int, bool) {
-	text, needle := s.Go(), t.Go()
+func (r *Runtime) strSearchText(s, t String, back bool) (int, bool) {
+	text, needle := r.strFlatView(s), r.strFlatView(t)
 	if len(needle) > len(text) {
 		return -1, true
 	}
-	if !back && t.ascii {
+	if !back && r.strASCII(t) {
 		return strings.Index(text, needle), true
 	}
 	last := len(needle) - 1
@@ -1402,9 +1238,6 @@ func (s *String) searchText(t *String, back bool) (int, bool) {
 	return -1, start >= end
 }
 
-// textUnits counts code units in canonical WTF-8. Each leading byte
-// contributes one, with one more for a four-byte sequence. Count the
-// bytes starting with 10 and 1111 in parallel.
 func textUnits(text string) int {
 	n := len(text)
 	const high = 0x8080808080808080
@@ -1424,99 +1257,82 @@ func textUnits(text string) int {
 	return n
 }
 
-// searchPosition converts a byte match to a code unit position by
-// counting the shorter side. The needle's own length is already known.
-func (s *String) searchPosition(t *String, at int) int {
+func (r *Runtime) strSearchPosition(s, t String, at int) int {
 	if at <= 0 {
 		return at
 	}
-	end := at + len(t.s)
-	if at <= len(s.s)-end {
-		return textUnits(s.s[:at])
+	sv := r.strFlatView(s)
+	tb := r.strByteLen(t)
+	end := at + tb
+	if at <= len(sv)-end {
+		return textUnits(sv[:at])
 	}
-	return s.length - t.length - textUnits(s.s[end:])
+	return r.strLen(s) - r.strLen(t) - textUnits(sv[end:])
 }
 
-// IndexOf returns the code-unit index of the first occurrence of t at or after
-// from, or -1.
-func (s *String) IndexOf(t *String, from int) int {
+func (r *Runtime) strIndexOf(s, t String, from int) int {
 	if from < 0 {
 		from = 0
 	}
-	if t.length == 0 {
-		if from > s.length {
-			return s.length
+	sl, _, sf := r.heap.StringMeta(heap.Ref(s))
+	tl, _, tf := r.heap.StringMeta(heap.Ref(t))
+	if tl == 0 {
+		if from > int(sl) {
+			return int(sl)
 		}
 		return from
 	}
-	if from >= s.length {
+	if from >= int(sl) {
 		return -1
 	}
-	if s.ascii && t.ascii {
-		// Byte and code-unit offsets coincide, so strings.Index applies.
-		i := strings.Index(s.Go()[from:], t.Go())
+	sASCII := sf&heap.StrFlagASCII != 0
+	tASCII := tf&heap.StrFlagASCII != 0
+	if sASCII && tASCII {
+		i := strings.Index(r.strFlatView(s)[from:], r.strFlatView(t))
 		if i < 0 {
 			return -1
 		}
 		return from + i
 	}
-	if s.ascii || t.length > s.length-from {
+	if sASCII || int(tl) > int(sl)-from {
 		return -1
 	}
-	if from == 0 && t.length == 1 && s.left != nil {
-		return s.searchUnit(t, false)
-	}
-	if from == 0 && t.byteSearchable() {
-		if at, ok := s.searchText(t, false); ok {
-			return s.searchPosition(t, at)
+	if from == 0 && tf&(heap.StrFlagStartsLow|heap.StrFlagEndsHigh) == 0 {
+		if at, ok := r.strSearchText(s, t, false); ok {
+			return r.strSearchPosition(s, t, at)
 		}
 	}
-	return indexUnits(s.unitsOrCompare(), t.unitsOrCompare(), from)
+	return indexUnits(r.strForCompare(s), r.strForCompare(t), from)
 }
 
-// LastIndexOf returns the last code-unit index at or before end where t
-// occurs in s, or -1.
-func (s *String) LastIndexOf(t *String, end int) int {
-	end = min(end, s.length-t.length)
+func (r *Runtime) strLastIndexOf(s, t String, end int) int {
+	sl, _, sf := r.heap.StringMeta(heap.Ref(s))
+	tl, _, tf := r.heap.StringMeta(heap.Ref(t))
+	end = min(end, int(sl)-int(tl))
 	if end < 0 {
 		return -1
 	}
-	if s.ascii && t.ascii {
-		return strings.LastIndex(s.Go()[:end+t.length], t.Go())
+	sASCII := sf&heap.StrFlagASCII != 0
+	tASCII := tf&heap.StrFlagASCII != 0
+	if sASCII && tASCII {
+		return strings.LastIndex(r.strFlatView(s)[:end+int(tl)], r.strFlatView(t))
 	}
-	if s.ascii {
+	if sASCII {
 		return -1
 	}
-	if t.length == 0 {
+	if tl == 0 {
 		return end
 	}
-	if end == s.length-1 && t.length == 1 && s.left != nil {
-		return s.searchUnit(t, true)
-	}
-	if end == s.length-t.length && t.byteSearchable() {
-		if at, ok := s.searchText(t, true); ok {
-			return s.searchPosition(t, at)
+	if end == int(sl)-int(tl) && tf&(heap.StrFlagStartsLow|heap.StrFlagEndsHigh) == 0 {
+		if at, ok := r.strSearchText(s, t, true); ok {
+			return r.strSearchPosition(s, t, at)
 		}
 	}
-	return lastIndexUnits(s.unitsOrCompare(), t.unitsOrCompare(), end)
+	return lastIndexUnits(r.strForCompare(s), r.strForCompare(t), end)
 }
 
-// unitsOrCompare is the string's code units, however it holds them.
-func (s *String) unitsOrCompare() []uint16 {
-	if u := s.units(); u != nil {
-		return u
-	}
-	return s.forCompare()
-}
-
-// shortNeedle is the length up to which a search compares at each position:
-// linear in practice for a needle this short, and cheaper than a table.
 const shortNeedle = 8
 
-// indexUnits finds b in a from position from, in time linear in both: a
-// needle past shortNeedle long is searched for by Knuth, Morris and Pratt's
-// method, so that one that almost matches everywhere is not compared again
-// at every position.
 func indexUnits(a, b []uint16, from int) int {
 	if len(b) <= shortNeedle {
 		for i := from; i+len(b) <= len(a); i++ {
@@ -1546,8 +1362,6 @@ func indexUnits(a, b []uint16, from int) int {
 	return -1
 }
 
-// lastIndexUnits is indexUnits searching backwards from end, the last
-// position a match may start at.
 func lastIndexUnits(a, b []uint16, end int) int {
 	if len(b) <= shortNeedle {
 		for i := end; i >= 0; i-- {
@@ -1561,8 +1375,6 @@ func lastIndexUnits(a, b []uint16, end int) int {
 		}
 		return -1
 	}
-	// The needle is matched from its end, against the text read backwards
-	// from where a match starting at end would end.
 	fail := kmpTable(b, true)
 	m, j := len(b), 0
 	for i := end + m - 1; i >= 0; i-- {
@@ -1579,7 +1391,6 @@ func lastIndexUnits(a, b []uint16, end int) int {
 	return -1
 }
 
-// kmpTable is the failure function of b, or of b reversed.
 func kmpTable(b []uint16, reversed bool) []int {
 	at := func(i int) uint16 {
 		if reversed {
@@ -1605,145 +1416,89 @@ func kmpTable(b []uint16, reversed bool) []int {
 // Symbol
 // ---------------------------------------------------------------------------
 
-// Symbol is a JavaScript symbol. Symbols are compared by identity, so the
-// struct carries only what printing one needs, and what being a WeakMap key
-// does.
-type Symbol struct {
-	Description string
-	// weakMapRefs holds the symbol's values in the WeakMaps it is a key of,
-	// made when it first becomes one (see weakmap.go). Only an unregistered
-	// symbol can be.
-	weakMapRefs *weakMapRefs
-	// HasDescription distinguishes Symbol() from Symbol(undefined), which
-	// differ in what String(sym) produces.
-	HasDescription bool
-	// Registered marks a symbol obtained from Symbol.for, which
-	// Symbol.keyFor can look up.
-	Registered bool
-	// atom is the symbol's atom in atoms, the table that interned it
-	// first, which internSymbol gives without its map: a private name is
-	// a symbol, interned at every read and write of the member.
-	atom  Atom
-	atoms *atomTable
+// Symbol is a 32-bit compressed engine-heap reference to a 16-byte KindSymbol
+// object inside Runtime.heap (docs/engine-heap-design.md, "Values and
+// references"). Symbols are compared by identity (uint32 equality).
+type Symbol uint32
+
+// symbolBox is the Go payload of a ClassSymbolWrapper object (Object(Symbol())),
+// storing the wrapped Symbol and tracing it on GC.
+type symbolBox struct {
+	sym Symbol
 }
 
-// NewSymbol returns a fresh symbol.
-func NewSymbol(desc string, has bool) *Symbol {
-	return &Symbol{Description: desc, HasDescription: has}
-}
-
-// String renders the symbol as Symbol.prototype.toString does.
-func (s *Symbol) String() string {
-	return "Symbol(" + s.Description + ")"
+func (b *symbolBox) TracePayload(v *heap.Visitor) {
+	if b != nil && b.sym != 0 {
+		v.VisitRef(heap.Ref(b.sym))
+	}
 }
 
 // ---------------------------------------------------------------------------
 // BigInt
 // ---------------------------------------------------------------------------
 
-// BigInt is an arbitrary-precision integer, on the heap in one allocation
-// that holds no pointer, which the collector never scans: a header word --
-// how many words of digits follow, how many there is room for on a 64-bit
-// machine, and the sign -- then the digits, least significant first,
-// normalized. One in the int64 range is held in its Value instead
-// (shortBig), but for what Value.BigInt and NewBigInt make.
-//
-// A BigInt is never changed once made: an operation writes its result
-// elsewhere, or in a BigInt it has just made (bigint.go's bigInPlace),
-// or one that nothing else has seen, an operand's the interpreter had just
-// made for the operation, which it has given back (regBigRelease,
-// bigRelease).
-type BigInt struct {
-	hdr uint
+// BigInt is a 32-bit compressed engine-heap reference to a KindHeapBigInt
+// object inside Runtime.heap (docs/engine-heap-design.md, "Values and
+// references"). Zero (BigInt(0)) represents nil/zero. BigInts in the 50-bit
+// signed range [-2^49, 2^49-1] are held inline in Value without allocation.
+type BigInt uint32
+
+// bigIntBox is the Go payload of a ClassBigIntWrapper object (Object(1n)),
+// storing the wrapped BigInt Value (short or heap) and tracing it on GC.
+type bigIntBox struct {
+	v Value
 }
 
-const (
-	// bigNegBit is a BigInt's header's sign.
-	bigNegBit = uint(1) << (bits.UintSize - 1)
-	// bigLenMask is its length's bits, and on a 64-bit machine the bits
-	// from bigCapShift up to the sign its room's, in words, which a 32-bit
-	// one has no bits for.
-	bigLenMask  = 1<<31 - 1
-	bigCapShift = 31
-)
+func (b *bigIntBox) TracePayload(v *heap.Visitor) {
+	if b != nil && b.v.isHeapBig() {
+		v.VisitRef(heap.Ref(b.v.heapBigInt()))
+	}
+}
 
-// bigWordSize is a digit word's size in bytes.
-const bigWordSize = unsafe.Sizeof(uint(0))
+// bigIntParts returns the sign and normalized []uint magnitude limbs of b.
+func (r *Runtime) bigIntParts(b BigInt) (bool, []uint) {
+	if b == 0 {
+		return false, nil
+	}
+	return r.heap.HeapBigIntUintParts(heap.Ref(b))
+}
 
-// digits is how many words of digits b has.
-func (b *BigInt) digits() int { return int(b.hdr & bigLenMask) }
+func (r *Runtime) bigIntWords(b BigInt) []uint {
+	_, w := r.bigIntParts(b)
+	return w
+}
 
-// negative reports whether b is below zero.
-func (b *BigInt) negative() bool { return b.hdr&bigNegBit != 0 }
-
-// words is b's digits, its magnitude's, least significant first: what
-// nothing may write to.
-func (b *BigInt) words() []uint {
-	n := b.digits()
+// newBigWords allocates a HeapBigInt in r.heap with n uint limbs and sign neg.
+func (r *Runtime) newBigWords(n int, neg bool) (BigInt, []uint) {
 	if n == 0 {
-		// Zero's: a pointer past its header would be past its allocation.
-		return nil
+		return 0, nil
 	}
-	return unsafe.Slice((*uint)(unsafe.Add(unsafe.Pointer(b), bigWordSize)), n)
+	ref, dst, err := r.heap.AllocHeapBigIntCap(n)
+	if err != nil {
+		panic(err)
+	}
+	r.heap.FinishHeapBigIntUint(ref, neg, n)
+	return BigInt(ref), dst
 }
 
-// newBigWords is a BigInt of n words of digits, all zero, and the sign neg:
-// one allocation of no pointer, the header and the digits.
-func newBigWords(n int, neg bool) *BigInt {
-	// The sizes most results are of as arrays, which new allocates without
-	// make's checks of a slice's length.
-	var ws []uint
-	switch n {
-	case 1:
-		ws = new([2]uint)[:]
-	case 2:
-		ws = new([3]uint)[:]
-	case 3:
-		ws = new([4]uint)[:]
-	case 4:
-		ws = new([5]uint)[:]
-	case 5:
-		ws = new([6]uint)[:]
-	case 6, 7:
-		ws = new([8]uint)[:n+1]
-	default:
-		ws = make([]uint, 1+n)
+// newBigInt allocates a HeapBigInt in r.heap for v (or 0 for v == 0).
+func (r *Runtime) newBigInt(v int64) BigInt {
+	if v == 0 {
+		return 0
 	}
-	b := (*BigInt)(unsafe.Pointer(&ws[0]))
-	b.hdr = uint(n)
-	if bits.UintSize == 64 {
-		b.hdr |= uint(n) << bigCapShift
+	neg := v < 0
+	var mag uint64
+	if neg {
+		mag = uint64(-v)
+	} else {
+		mag = uint64(v)
 	}
-	if neg && n > 0 {
-		b.hdr |= bigNegBit
-	}
-	return b
+	return r.bigWordMade(neg, mag).heapBigInt()
 }
 
-// NewBigInt returns a BigInt with the given value, a BigInt of its own
-// whatever its value.
-func NewBigInt(v int64) *BigInt {
-	var buf bigScratch
-	neg, mag := bigParts(shortBig(v), &buf)
-	b := newBigWords(len(mag), neg)
-	copy(b.words(), mag)
-	return b
-}
-
-// ParseBigInt parses a BigInt literal, which may carry a 0x, 0o or 0b prefix.
-//
-// The grammar is narrower than Go's own: a digit separator is not allowed here
-// -- the lexer removes the ones a literal in source may have -- a sign belongs
-// to a decimal literal only, and a leading zero makes nothing octal. So the
-// text is checked before big.Int sees it, which otherwise accepts all three.
-func ParseBigInt(s string) (*BigInt, bool) {
-	b, ok, _ := parseBigInt(s, nil)
-	return b, ok
-}
-
-// parseBigInt is ParseBigInt, the digits read by bignum's checked
-// conversion with check, nil for none.
-func parseBigInt(s string, check func() error) (*BigInt, bool, error) {
+// parseBigIntVal parses a BigInt literal (optional 0x/0o/0b prefix or decimal
+// sign) and returns a Value (50-bit ShortBigInt when in range, else HeapBigInt).
+func (r *Runtime) parseBigIntVal(s string, check func() error) (Value, bool, error) {
 	digits, base, neg := s, 10, false
 	switch {
 	case len(digits) > 1 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'):
@@ -1758,41 +1513,29 @@ func parseBigInt(s string, check func() error) (*BigInt, bool, error) {
 		digits, neg = digits[1:], true
 	}
 	if digits == "" {
-		return nil, false, nil
+		return Undefined, false, nil
 	}
 	for i := 0; i < len(digits); i++ {
 		if bigDigitValue(digits[i]) >= base {
-			return nil, false, nil
+			return Undefined, false, nil
 		}
 	}
 	if len(digits) > bigStringDigits[16] && bigStringTooLong(digits, base) {
-		return nil, false, nil
+		return Undefined, false, nil
 	}
 	mag, ok, err := bignum.ParseChecked(digits, base, check)
 	if err != nil || !ok {
-		return nil, false, err
+		return Undefined, false, err
 	}
-	b := newBigWords(len(mag), neg)
-	copy(b.words(), mag)
-	return b, true, nil
+	return r.bigOf(neg, mag), true, nil
 }
 
 // bigStringDigits is, for each base, the most digits past its leading zeros
-// a string may have to convert to a BigInt. It is V8's limit: its conversion
-// reads a string in parts of 64 bits, each as many whole digits as fit -- 64
-// binary, 21 octal, 19 decimal, 16 hexadecimal -- and refuses a string of
-// more parts than a BigInt of maxBigIntBits has words, a little below that
-// size for the bases of digits that do not fill a part.
+// a string may have to convert to a BigInt.
 var bigStringDigits = [17]int{2: 64 * bigStringParts, 8: 21 * bigStringParts, 10: 19 * bigStringParts, 16: 16 * bigStringParts}
 
-// bigStringParts is the most 64-bit parts a string converted to a BigInt
-// may have.
 const bigStringParts = maxBigIntBits / 64
 
-// bigStringTooLong reports whether digits, valid in base, are more than a
-// string converted to a BigInt may have, which is no BigInt at all, as a
-// malformed string is not: BigInt throws a SyntaxError, and a comparison is
-// false.
 func bigStringTooLong(digits string, base int) bool {
 	i := 0
 	for i < len(digits) && digits[i] == '0' {
@@ -1801,8 +1544,6 @@ func bigStringTooLong(digits string, base int) bool {
 	return len(digits)-i > bigStringDigits[base]
 }
 
-// bigDigitValue is the value of one digit, or a number above every base for a
-// character that is not one.
 func bigDigitValue(c byte) int {
 	switch {
 	case c >= '0' && c <= '9':
@@ -1815,93 +1556,132 @@ func bigDigitValue(c byte) int {
 	return 99
 }
 
-// StringToBigInt converts a string the way the specification's conversion does:
-// the surrounding whitespace is ignored, and a string of nothing but whitespace
-// is zero rather than a failure.
-func StringToBigInt(s string) (*BigInt, bool) {
-	b, ok, _ := stringToBigIntChecked(s, nil)
-	return b, ok
-}
-
-// stringToBigIntChecked is StringToBigInt, the digits read by bignum's
-// checked conversion with check, nil for none.
-func stringToBigIntChecked(s string, check func() error) (*BigInt, bool, error) {
+// stringToBigIntValChecked converts a string to a BigInt Value according to
+// StringToBigInt (whitespace-only string becomes 0n).
+func (r *Runtime) stringToBigIntValChecked(s string, check func() error) (Value, bool, error) {
 	text := jsnum.TrimSpace(s)
 	if text == "" {
-		return NewBigInt(0), true, nil
+		return shortBigConst(0), true, nil
 	}
-	return parseBigInt(text, check)
+	return r.parseBigIntVal(text, check)
 }
 
-// IsZero reports whether the value is zero.
-func (b *BigInt) IsZero() bool { return b.digits() == 0 }
-
-// Cmp compares two BigInts.
-func (b *BigInt) Cmp(o *BigInt) int {
-	switch an, bn := b.negative(), o.negative(); {
+func (r *Runtime) bigIntCmp(a, b BigInt) int {
+	an, aw := r.bigIntParts(a)
+	bn, bw := r.bigIntParts(b)
+	switch {
 	case an && !bn:
 		return -1
 	case !an && bn:
 		return 1
 	case an:
-		return bignum.Cmp(o.words(), b.words())
+		return bignum.Cmp(bw, aw)
 	}
-	return bignum.Cmp(b.words(), o.words())
+	return bignum.Cmp(aw, bw)
 }
 
-// String renders the value in base 10.
-func (b *BigInt) String() string { return b.Text(10) }
-
-// Text renders the value in base, 2 to 36.
-func (b *BigInt) Text(base int) string {
-	return string(bignum.Append(nil, b.negative(), b.words(), base))
+// bigValCmp compares two BigInt Values (short or heap) without allocating.
+func (r *Runtime) bigValCmp(a, b Value) int {
+	if a.isShortBig() && b.isShortBig() {
+		x, y := a.int64Big(), b.int64Big()
+		if x < y {
+			return -1
+		}
+		if x > y {
+			return 1
+		}
+		return 0
+	}
+	var abuf, bbuf bigScratch
+	an, aw := r.bigParts(a, &abuf)
+	bn, bw := r.bigParts(b, &bbuf)
+	switch {
+	case an && !bn:
+		return -1
+	case !an && bn:
+		return 1
+	case an:
+		return bignum.Cmp(bw, aw)
+	}
+	return bignum.Cmp(aw, bw)
 }
 
-// Float returns the value as a float64, which may lose precision.
-func (b *BigInt) Float() float64 {
-	f := bignum.Float64(b.words())
-	if b.negative() {
+func (r *Runtime) bigIntText(b BigInt, base int) string {
+	neg, w := r.bigIntParts(b)
+	return string(bignum.Append(nil, neg, w, base))
+}
+
+func (r *Runtime) bigValText(v Value, base int) string {
+	var buf bigScratch
+	neg, w := r.bigParts(v, &buf)
+	return string(bignum.Append(nil, neg, w, base))
+}
+
+func (r *Runtime) bigIntFloat(b BigInt) float64 {
+	neg, w := r.bigIntParts(b)
+	f := bignum.Float64(w)
+	if neg {
 		return -f
 	}
 	return f
 }
 
-// bigIntFromFloat converts an integral float64 to a BigInt exactly, reporting
-// false for a value that is not an integer.
-//
-// The conversion goes through big.Float rather than int64 because a float64 can
-// hold integers far beyond the int64 range, and the comparison operators must
-// stay exact across that whole range.
-func bigIntFromFloat(f float64) (*BigInt, bool) {
+func (r *Runtime) bigValFloat(v Value) float64 {
+	if v.isShortBig() {
+		return float64(v.int64Big())
+	}
+	return r.bigIntFloat(v.heapBigInt())
+}
+
+// bigIntValFromFloat converts an integral float64 to a BigInt Value exactly.
+func (r *Runtime) bigIntValFromFloat(f float64) (Value, bool) {
 	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
-		return nil, false
+		return Undefined, false
 	}
 	if f > -(1<<63) && f < 1<<63 {
-		// What an int64 holds converts exactly, and most are this small.
-		return NewBigInt(int64(f)), true
+		return r.shortBig(int64(f)), true
 	}
 	mag, neg, ok := bignum.FromFloat64(f)
 	if !ok {
-		return nil, false
+		return Undefined, false
 	}
-	b := newBigWords(len(mag), neg)
-	copy(b.words(), mag)
-	return b, true
+	return r.bigOf(neg, mag), true
 }
 
 // padPrefix writes a short result with a truncated filler. A prefix
 // always has a byte range, possibly including a final half to drop.
 // Neither end of s can form a pair with the filler. Three bytes per
 // unit bound the result, including a high surrogate at the cut.
-func padPrefix(s, pad *String, need int, start bool) *String {
-	_, to, ascii, whole := pad.sharedSubstring(0, need)
-	f := pad.s[:to]
-	g := s.Go()
+func (r *Runtime) padPrefix(s, pad String, need int, start bool) String {
+	pv := r.strFlatView(pad)
+	_, to, ascii, whole := sharedTextRange(pv, r.strLen(pad), 0, need)
+	f := pv[:to]
+	g := r.strFlatView(s)
 	n := len(f) + len(g)
 	if !whole {
 		n--
 	}
-	out, b := newStringBytes(n)
+	outLen := r.strLen(s) + need
+	var out String
+	var b []byte
+	if ascii && r.strASCII(s) {
+		out, b = r.newFlatASCII(n)
+	} else {
+		// The ends are the parts' own: s's at its side, the filler's at the
+		// other and, where s is empty, at both.
+		flags, sEnd := textEnds(f), uint16(heap.StrFlagEndsHigh)
+		if !whole {
+			flags |= heap.StrFlagEndsHigh
+		}
+		if !start {
+			sEnd = heap.StrFlagStartsLow
+		}
+		if s != 0 && len(g) != 0 {
+			_, _, sf := r.refs.StringMeta(heap.Ref(s))
+			flags = flags&^sEnd | sf&sEnd
+		}
+		out, b = r.newFlatUTF8(n, outLen, flags)
+	}
 	at := 0
 	if !start {
 		at = copy(b, g)
@@ -1917,8 +1697,19 @@ func padPrefix(s, pad *String, need int, start bool) *String {
 	if start {
 		copy(b[at:], g)
 	}
-	out.setBytes(b)
-	out.length, out.ascii = s.length+need, s.ascii && ascii
-	out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
 	return out
+}
+
+// textEnds is the flags of a string of the text b, not all ASCII, that say an
+// end of it is half of a surrogate pair.
+func textEnds(b string) uint16 {
+	eh, sl := wtf8.UnpairedEnds(b)
+	var flags uint16
+	if eh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if sl {
+		flags |= heap.StrFlagStartsLow
+	}
+	return flags
 }

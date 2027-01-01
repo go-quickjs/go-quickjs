@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -288,7 +287,7 @@ func (r *Runtime) JITLoopUnneeded() uint64 {
 // given to closed, and Go's return to the frames below it (jitRegDueBack).
 func (r *Runtime) jitRegRunEnd(f *frame, cl *closure, v Value, err error) (Value, error) {
 	if f.cl != cl && len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.jitRegDueBack(f)
 	if err != nil {
@@ -313,7 +312,7 @@ func (r *Runtime) jitRegRunEnd(f *frame, cl *closure, v Value, err error) (Value
 // calls the callee in context cj, which returns to back in code e, at base.
 func (r *Runtime) jitUnwindBegin(n *nativeCtx, st *jitStretch, idx, cj int, back uintptr, base uint64, rpc int, c *regCode, e *jitRegEntry) {
 	u := r.jitUnwindLevels(n, st, idx, cj, back, base, rpc, c, e, nil)
-	l, f := &u.levels[u.cur], u.frames[u.cur]
+	l, f := &u.levels[u.cur], u.frames[u.cur] // gcroot: a level of an unwinding, which the runtime has
 	ctx := r.jit.ssaCtxs[l.ctx]
 	// Its records first, which the objects its code did not make are
 	// materialized from with its inlined callees' (jitRegInlined), as
@@ -421,11 +420,13 @@ func (r *Runtime) jitUnwindLevels(n *nativeCtx, st *jitStretch, idx, cj int, bac
 			ccl, cc, cwb, cpc = x.cl, x.c, x.wb, x.pc
 		}
 		// The two slots below its window are where its caller's native
-		// call wrote the call's own frame record -- its frame's last two
+		// call wrote the call's own frame record -- its frame's last four
 		// (abi.RecordRoom) -- which this record, its continuation
 		// levelBack, writes over.
-		r.stack[l.wb-bytecode.RFrameRecRegs] = Value{num: math.Float64frombits(uint64(nativeJITLevelBack)), ref: unsafe.Pointer(ccl)}
-		r.stack[l.wb-1] = Value{num: math.Float64frombits(uint64(uintptr(cc.code) + uintptr(cpc)*8)), ref: unsafe.Pointer(&r.stack[cwb])}
+		r.stack[l.wb-bytecode.RFrameRecRegs] = Value(nativeJITLevelBack)
+		r.stack[l.wb-3] = Value(uintptr(unsafe.Pointer(ccl)))
+		r.stack[l.wb-2] = Value(uintptr(cc.code) + uintptr(cpc)*8)
+		r.stack[l.wb-1] = Value(uintptr(unsafe.Pointer(&r.stack[cwb])))
 		if a := f.args; a != nil {
 			// Its arguments on the argument stack, the last there, as
 			// regEnterW keeps a call's, which its frame's end gives back.
@@ -465,7 +466,9 @@ func (r *Runtime) jitUnwindTopBegin(n *nativeCtx, st *jitStretch, idx, k, cj int
 		s.jitUnwindPut(u)
 		return false
 	}
-	l, f := &u.nested.l, u.nested.f
+	l, f := &u.nested.l, u.nested.f // gcroot: a level of an unwinding, which the runtime has
+	u.waits = len(s.waits)
+	r.jitWaitAt(k-1, l.back)
 	cc := s.ssaCtxs[k-1]
 	cpc, _ := jit.CallPC(cc)
 	cwb := int(jitLevelOf(cc).Base())
@@ -483,10 +486,17 @@ func (r *Runtime) jitUnwindTopBegin(n *nativeCtx, st *jitStretch, idx, k, cj int
 	}
 	// Its frame record, which its caller's native call wrote, kept for
 	// the caller to go on from, and the loop's over it.
-	u.rec = [2]Value{r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1]}
+	u.rec = [bytecode.RFrameRecRegs]Value{
+		r.stack[l.wb-bytecode.RFrameRecRegs],
+		r.stack[l.wb-3],
+		r.stack[l.wb-2],
+		r.stack[l.wb-1],
+	}
 	ccl := r.jitCtxClosure(cc)
-	r.stack[l.wb-bytecode.RFrameRecRegs] = Value{num: math.Float64frombits(uint64(nativeJITLevelBack)), ref: unsafe.Pointer(ccl)}
-	r.stack[l.wb-1] = Value{num: math.Float64frombits(uint64(uintptr(ccl.reg.code) + uintptr(cpc)*8)), ref: unsafe.Pointer(&r.stack[cwb])}
+	r.stack[l.wb-bytecode.RFrameRecRegs] = Value(nativeJITLevelBack)
+	r.stack[l.wb-3] = Value(uintptr(unsafe.Pointer(ccl)))
+	r.stack[l.wb-2] = Value(uintptr(ccl.reg.code) + uintptr(cpc)*8)
+	r.stack[l.wb-1] = Value(uintptr(unsafe.Pointer(&r.stack[cwb])))
 	if a := f.args; a != nil {
 		ka := len(r.argStack)
 		r.argStack = append(r.argStack, a...)
@@ -498,7 +508,7 @@ func (r *Runtime) jitUnwindTopBegin(n *nativeCtx, st *jitStretch, idx, k, cj int
 	n.top, n.topOK = nil, 0
 	s.unwinds = append(s.unwinds, u)
 	u.cur = 0
-	u.genObject = r.jitRegTopFree(k)
+	u.genObject = r.jitLevelFree(k)
 	// Its records first, and the callee its code inlined it left in, as
 	// jitUnwindBegin's innermost.
 	t := s.ssaCtxs[k]
@@ -522,9 +532,12 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 	n, jst, idx := u.n, u.jst, u.idx
 	s.unwinds[len(s.unwinds)-1] = nil
 	s.unwinds = s.unwinds[:len(s.unwinds)-1]
-	lVal := u.levels[0]
+	lVal, waits := u.levels[0], u.waits
 	ce, cj, uback, ubase, urpc, ue := u.ce, u.cj, u.back, u.base, u.rpc, u.e
-	r.stack[lVal.wb-bytecode.RFrameRecRegs], r.stack[lVal.wb-1] = u.rec[0], u.rec[1]
+	r.stack[lVal.wb-bytecode.RFrameRecRegs] = u.rec[0]
+	r.stack[lVal.wb-3] = u.rec[1]
+	r.stack[lVal.wb-2] = u.rec[2]
+	r.stack[lVal.wb-1] = u.rec[3]
 	r.jitRegTopEnd(&u.nested, &lVal, u.genObject)
 	s.jitUnwindPut(u)
 	run := &s.regRuns[idx]
@@ -538,6 +551,7 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 	r.stackTop = max(r.stackTop, jst.wb+int(run.c.numRegs))
 	if back := r.jitRegTopBack(&lVal, ce, err); back != 0 {
 		ctx := r.jitRegTopResume(idx, lVal.ctx, &lVal, ce, v)
+		s.jitWaitsTo(waits)
 		if at := ce.code.ResumeAddress(back, ctx); at != 0 {
 			// The loop goes on in the caller's code where the call
 			// returns to, the stretch the run's, as jitUnwindRoot has
@@ -553,7 +567,7 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 		}
 		return r.nativeJITExitEnd(n, idx, jst, ce.code.Resume(back, ctx))
 	}
-	b := r.jitUnwindLevels(n, &jst, idx, cj, uback, ubase, urpc, run.c, ue, &jitTopAnswer{l: lVal, v: v, err: err})
+	b := r.jitUnwindLevels(n, &jst, idx, cj, uback, ubase, urpc, run.c, ue, &jitTopAnswer{l: lVal, v: v, err: err}) // gcroot: an unwinding, which the runtime has
 	if len(b.levels) == 0 {
 		// Unreachable: the top's caller is a level past the run's callee.
 		panic("vm: no level below a native call's top Go finished alone")
@@ -568,7 +582,9 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 // frame -- or ended. It reports what nativeEnd does.
 func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value, bool) {
 	s := r.jit
-	f, l := u.frames[k], &u.levels[k]
+	f, l := u.frames[k], &u.levels[k] // gcroot: a level of an unwinding, which the runtime has
+	// A stretch of its code runs in its own context (jitRegFinishLevel).
+	u.genObject = r.jitLevelFree(l.ctx)
 	if ctx.ExitKind == abi.ExitTable {
 		s.ssaRecords += uint64(s.exitScratch.Apply(ctx, &s.exitNotes))
 	}
@@ -581,29 +597,27 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 	}
 	s.walkLevel = l.ctx + 1
 	due := s.regPending.set && s.regPending.due
+	s.jitLevelOut(l.ctx)
+	// Read before: what Go runs whole may run in the level's context.
+	polled := ctx.ExitKind == abi.ExitPoll
 	next, pc, v, done, err, native := r.jitRegLeft(f, l.c, l.e, l.wb, ctx, Undefined)
 	s.walkLevel = 0
 	if native {
 		s.regGoOnDue = due && !s.regPending.set
-		if ctx.ExitKind == abi.ExitPoll {
+		if polled {
 			s.regGoOnRun = 1
 		}
 		r.jitPauseLevel(f, l.e)
-		// A stretch of its code runs in a context past the levels', or,
-		// the top Go finishes alone, in its own (jitRegTopFree).
-		at := -1
-		if u.top {
-			at = l.ctx
-		}
 		if !l.c.typed {
-			return r.jitUnwindDrive(u, k, next, at, 0, 0)
+			return r.jitUnwindDrive(u, k, next, l.ctx, 0, 0)
 		}
-		pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, next, at, 0)
+		pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, next, l.ctx, 0)
 	}
 	if err == nil && !done {
 		if !l.c.typed {
 			return r.jitUnwindInPlace(u.n, f, l.c, pc)
 		}
+		r.stackTop = l.wb + int(l.c.numRegs)
 		v, err = r.runRegFor(f, l.c, pc)
 	}
 	return r.jitUnwindEnd(u.n, v, err)
@@ -708,7 +722,7 @@ func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) 
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.frameDepth--
 	if a := f.args; a != nil {
@@ -734,8 +748,8 @@ func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) 
 // continuation (levelBack), the frame popped by its return (retPop): its
 // value in the context's scratch, the budget the code counted.
 func (r *Runtime) jitLevelReturned(n *nativeCtx) (Value, bool) {
-	v := Value{num: math.Float64frombits(n.scratch[sV0]), ref: *(*unsafe.Pointer)(unsafe.Pointer(&n.scratch[sV1]))}
-	n.scratch[sV1] = 0
+	v := Value(n.scratch[sV0])
+	n.scratch[sV0], n.scratch[sV1] = 0, 0
 	r.backEdges = int(n.budget)
 	n.topOK = 0
 	return r.jitLevelEnded(n, v, nil)
@@ -762,6 +776,7 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 	if u.pausedSet[k] {
 		s.regPaused = u.paused[k]
 	}
+	s.ssaCtxs[l.ctx].GenObject = u.genObject
 	if l.gen != nil {
 		// A generator's resumption: its suspension or its end saved, and
 		// the step's result, and the frame of next below its own gone.
@@ -784,7 +799,10 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 		r.jitRegReoptimize(l.cl, l.c, l.e, -1)
 	}
 	if err == errTailCall {
+		// Made in the level's context (jitLevelOut), which is left as a
+		// level's end leaves it.
 		v, err = r.jitGoesOn(n, nil, 0, 0, v, err)
+		jitViewEnded(s.ssaCtxs[l.ctx])
 	}
 	switch {
 	case l.construct && l.cl.fn.Kind == bytecode.KindDerivedConstructor:
@@ -809,7 +827,8 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 // jitRegUnwind goes on with it.
 func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Value, bool) {
 	s := r.jit
-	l, f, n := &u.levels[k], u.frames[k], u.n
+	l, f, n := &u.levels[k], u.frames[k], u.n // gcroot: a level of an unwinding, which the runtime has
+	s.jitWaitsTo(u.waits + k + 2)
 	callee := u.calleeOf(k)
 	s.jitUnwindContexts(l, u.ctxTop)
 	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[l.wb])), f, l.cl, l.c)
@@ -818,7 +837,10 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 	// leaves a caller's: its callee's window, where the call's operands
 	// were, may lie among them.
 	r.stackTop = l.wb + int(l.c.numRegs)
+	// The contexts of the levels that ended free again (jitRegUnwindFrom).
+	s.ctxTop = max(u.ctxTop, l.ctx+1)
 	ctx := s.ssaCtxs[l.ctx]
+	u.genObject = ctx.GenObject
 	if err == nil && r.stopped == nil && !l.e.invalid && l.e.code != nil && callee.back != 0 && l.e.code.Contains(callee.back) {
 		cc := s.ssaCtxs[callee.ctx]
 		jitLevelOf(cc).SetBase(callee.base)
@@ -827,11 +849,13 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 		*(*Value)(unsafe.Pointer(&cc.RetValue)) = v
 		r.jitResumed()
 		s.resumedLevels++
+		s.jitLevelOut(l.ctx)
 		if !l.c.typed {
 			return r.jitUnwindDrive(u, k, 0, l.ctx, callee.back, 1)
 		}
 		pc, v, done, err := r.jitRegGoOnAt(f, l.c, l.e, l.wb, 0, l.ctx, callee.back)
 		if err == nil && !done {
+			r.stackTop = l.wb + int(l.c.numRegs)
 			v, err = r.runRegFor(f, l.c, pc)
 		}
 		return r.jitUnwindEnd(n, v, err)
@@ -859,6 +883,7 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) {
 	s := r.jit
 	n, jst, idx := u.n, u.jst, u.idx
+	s.jitWaitsTo(u.waits + 1)
 	ctxTop, e, cj, back, base, rpc := u.ctxTop, u.e, u.cj, u.back, u.base, u.rpc
 	gen := u.levels[0].gen != nil
 	s.unwinds[len(s.unwinds)-1] = nil
@@ -887,6 +912,7 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 		s.regPending = jitGoPending{}
 		jitHeaderBack(ctx, e.code.Frame())
 		r.stackTop = r.jitLevelTop(ctx, e)
+		s.jitWaitOver(idx)
 		if at := e.code.ResumeAddress(back, r.jitResumeIn(ctx, callee)); at != 0 {
 			// The loop goes on in the code where the call returns to,
 			// the stretch the same, not Go's entry of it.
@@ -904,6 +930,7 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 	// exit at it, which the stretch's end finishes with what the callee
 	// answered (jitRegLeft).
 	jit.ExpandCall(ctx)
+	s.jitWaitOver(idx)
 	s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, step: !gen}
 	return r.nativeJITExitEnd(n, idx, jst, nil)
 }

@@ -7,35 +7,27 @@ import (
 	"slices"
 )
 
-// Native code holds a slot's number word and never its pointer word, so a
-// tagged value it moves to another slot, or returns, is either a primitive
-// it can write itself or the reference some slot held when native code was
-// entered, which only Go can copy. Native code writes the frame only when
-// it exits, so at every exit each slot still holds what it held at entry:
-// an exit that finds the reference there has Go copy it. A value's origin
-// says which slot to look in.
+// Native code holds a tagged value whole, its word. It writes the frame
+// only when it exits, so at every exit each slot still holds what it held
+// at entry, and a slot whose value is its own from entry needs no write. A
+// value's origin says which slot held it then.
 //
 // Most values have one origin a compiler can name. A phi can merge two
 // slots' values -- a loop that does x=o, entered at its header with x
-// already holding a reference -- and two references can share a number
-// word, as two objects do, so no test of the word tells them apart. Such a
-// phi has a shadow: a Source phi holding, at run time, where its value came
-// from -- the address of the slot's value, which is in the frame, in the
-// context for the receiver, or in a captured binding's cell -- or 0 for a
-// primitive. An exit passes the shadow to Go, and native code reads the
-// pointer word there, the same way wherever it is.
+// already holding a reference. Such a phi has a shadow: a Source phi
+// holding, at run time, where its value came from -- the address of the
+// slot's value, which is in the frame, in the context for the receiver, or
+// in a captured binding's cell -- or 0 for a primitive.
 //
 // A reference loaded from an object (OpLoadCell) came from a heap cell, not
-// a slot: its shadow is the cell's address. The cell holds the reference
-// until native code exits, when Go copies it from there: the one store
-// native code makes to a heap cell, a property's (OpPropWrite), first
-// compares the cell with those of the references live after it
-// (storeChecks), and leaves the write to Go on a match. A phi merging such a value has a shadow too, whose
-// argument for it is the cell. This holds only while Go's heap does not
-// move and nothing changes the object graph while native code runs, which
-// is outside what unsafe.Pointer's rules promise: a deliberate choice
-// (internal/jit/README.md, "Native code on the register frame", its
-// "Reading the heap in place"), checked with each new Go.
+// a slot: its shadow is the cell's address. A value used past a store or a
+// call that may write its cell is kept in a cell nothing else writes, which
+// a collection visits (keep.go). An exit reads no value from its shadow: it
+// has the value's word (abi.Record), which is the value whatever its cell
+// holds by then. A phi merging such a value has a shadow too, whose argument
+// for it is the cell. The heap's objects never move, and nothing else
+// changes the object graph while native code runs (internal/jit/README.md,
+// "Native code on the register frame", its "Reading the heap in place").
 
 // Origins of a tagged value, besides a slot's index.
 const (
@@ -303,21 +295,17 @@ func clearShadows(f *Func) {
 
 // storeChecks gives every property store the cells it must not write: the
 // shadows of the tagged values live after it that have one -- references
-// loaded from cells, and phis that may hold one. Native code holds such a
-// value's number word and reads its pointer word where its shadow says
-// when Go needs it; a store to that cell would change the pointer word
-// under it. The store compares each with the property's address, and
-// leaves the write to Go on a match while the cell holds a pointer word:
-// one it does not hold, a primitive's, is not lost -- and a cell a live
-// reference was read from cannot have changed since, every store to it
-// having left. They are its operands after the object and the value.
+// loaded from cells, and phis that may hold one. Such a cell may be all
+// that keeps the value's object. They are its operands after the object and the value, live
+// at the store; what a store may write is kept before (keepAcrossStores),
+// and mir compares none.
 //
 // A write that adds its property along a transition (Value's RoomAdd)
 // calls Go where the object has no room for it (RoomCall, GoAddProp),
 // which gives the object room and adds the property, moving the object's
 // values -- out of the room its allocation carries, which it clears, or
 // out of a table of its own, which nothing then holds. It does so only
-// where no reference live after it may have its pointer word in any
+// where no reference live after it may have been read from any
 // property table's cell (roomChecks): elsewhere its addition leaves the
 // code where the object has no room, as before.
 func storeChecks(f *Func) {
@@ -479,7 +467,7 @@ func roomWrite(s *Value) bool {
 
 // roomChecks says whether s, the i'th store, a write roomWrite says may be
 // given room, makes the call of Go that gives it (Epoch 1) or not (0): only
-// where no reference live after it may have its pointer word in a property
+// where no reference live after it may have been read from a property
 // table's cell (mayTable), nor any cell of an object that holds one
 // (Holder), which the call would move. That is asked of all that live has
 // after the store, whatever their keys: a storeFilter's answer is of what
@@ -528,10 +516,9 @@ func roomChecks(a *aliases, s *Value, n int, live *liveStores, i int, tables []u
 
 // aliases says which sources a property store may write: a property's cell
 // read through the store's key, a global binding's of that name; through a
-// phi, any of its arguments' -- and a keep's, while the collector marks,
-// its value's own (OpKeep). Elements, frame slots and the context's cells
-// are no property's, and a cell read through another key is another
-// property's.
+// phi, any of its arguments' -- and a keep's, its value's own (aliasEdges).
+// Elements, frame slots and the context's cells are no property's, and a
+// cell read through another key is another property's.
 //
 // What a phi or a keep may be is the cells it reaches through phis and
 // keeps, which every query asks of the same way: so each has a summary of
@@ -895,9 +882,9 @@ func (a *aliases) mayElemCell(call, s *Value) bool {
 // mayClosedCell reports whether the cell at s may be one call, a scope's
 // end, leaves (closesCells): a captured local's of the code's own, which it
 // closes, or its result cell. The value stays in the cell, but the code
-// holds the cell no longer: a value read from it, used past the scope, had
-// its pointer word read from memory the collector had taken where no
-// closure was left that captured it.
+// holds the cell no longer: where no closure that captured it is left, a
+// collection takes it, and a value read from it, used past the scope, must
+// not be read there again.
 func (a *aliases) mayClosedCell(call, s *Value) bool {
 	switch s.Op {
 	case OpPropCell, OpHolderCell, OpElemCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp, OpStringMethod, OpStringChar, OpCodeChar, OpCodeCharOr, OpTypeofCell, OpSubstringChar, OpStringAtOr, OpConstSource, OpConstCell, OpCursorCell,
@@ -921,16 +908,15 @@ func (a *aliases) mayClosedCell(call, s *Value) bool {
 // called -- or nil where no value of the function
 // holds it: a frame's slot, the context's cells, a binding's, a constant.
 //
-// A value read from a heap cell keeps its pointer word there, so its
-// object must stay reachable while the value is used: the holder is, while
-// its own pointer word stays where the collector sees it -- a frame's slot,
-// while nothing is written over it: a native call's frame record, whose
-// second word is a pointer word, lies past every value's slot (mir's
-// recordBase); a keep cell,
+// A value read from a heap cell may be read there again, at an exit, so the
+// cell's object must stay reachable while the value is used: the holder is,
+// while its own value stays where a collection visits it -- a frame's slot,
+// while nothing is written over it: a native call's frame record lies past
+// every value's slot (mir's recordBase); a keep cell,
 // while it is live (mir's colorKeeps); another object's cell, while no
 // store writes it (keep.go).
-// A holder lost, its object is collected and the value's word read from
-// memory the heap has freed: an exec's array read for its [0] while the
+// A holder lost, its object is collected and the value read from memory
+// the heap has freed: an exec's array read for its [0] while the
 // next call's result took the array's keep cell, an o.p[0] read before
 // o.p was written.
 func (cell *Value) Holder() *Value {
@@ -959,8 +945,8 @@ func (cell *Value) Holder() *Value {
 	return nil
 }
 
-// A HolderRef is a holder's shadow (Holder): the cell its pointer word
-// is in, found through a phi of cells if ViaPhi, a value of a block
+// A HolderRef is a holder's shadow (Holder): the cell it was read
+// from, found through a phi of cells if ViaPhi, a value of a block
 // before the phi's, which need not dominate a use past it.
 type HolderRef struct {
 	Shadow *Value
@@ -969,7 +955,7 @@ type HolderRef struct {
 
 // HolderSets are, by value ID, the shadows of the objects that hold the
 // cell a value is -- its Holder's, and each that holds that one, and so
-// on, as far as their pointer words are in cells; a phi of cells', its
+// on, as far as they were read from cells; a phi of cells', its
 // arguments' -- found once for the cells a pass asks about and what they
 // reach, as a dataflow until none grows. A holder kept is not looked past
 // (newHolderSets' stopKept): one kept, whose keep cell holds it, or one
@@ -1023,7 +1009,7 @@ func resetHolderAt(sc *scratch, n int) []int32 {
 // reports whether an edge goes to a value numbered no later than the one
 // it leaves, which holderPropagate's dataflow then needs rounds for. Where
 // collectWant, it marks in wantOwn each holder met that is not kept and
-// whose pointer word is in a cell, and counts them: the holders a store
+// that was read from a cell, and counts them: the holders a store
 // may need to keep where they are made (keepAcrossStores).
 func holderBFS(f *Func, roots []*Value, stopKept bool, own []bool, collectWant bool) (hasBackEdge bool, wantOwn []bool, wantCount int) {
 	sc := f.scr()
@@ -1177,8 +1163,8 @@ func addHolderRef(dst *[]HolderRef, r HolderRef) bool {
 	return true
 }
 
-// mayBeHeld reports whether the cell at shadow is in an object whose
-// pointer word is in a cell (Holder), or may be, a phi of cells: whether
+// mayBeHeld reports whether the cell at shadow is in an object that was
+// read from a cell (Holder), or may be, a phi of cells: whether
 // its holder sets may have something.
 func mayBeHeld(shadow *Value) bool {
 	if shadow == nil {
@@ -1199,8 +1185,7 @@ func mayBeHeld(shadow *Value) bool {
 	return heldCell(shadow)
 }
 
-// heldCell reports whether x is a cell whose holder's pointer word is in
-// a cell.
+// heldCell reports whether x is a cell whose holder was read from a cell.
 func heldCell(x *Value) bool {
 	h := x.Holder()
 	return h != nil && h.Shadow != nil
@@ -1220,10 +1205,9 @@ func (s HolderSets) Of(shadow *Value) []HolderRef {
 // in place of a native one -- past the deepest context, of a function with
 // no code -- which leaves the code at the call with the answer where it
 // threw or where the code is invalid or due to be compiled again. What the
-// state names is then live across the call, not only at it: for a value
-// whose pointer word is read from a cell the callee wrote, the exit would
-// put in the frame the whole value written there, where that is a
-// reference, or else the number word alone, with no pointer. Every other
+// state names is then live across the call, not only at it: a value read
+// from a cell the callee wrote the exit would put in the frame as what is
+// written there, where that is a reference. Every other
 // operation's exit is taken before it has written anything: a guard's, a
 // store's, a built-in's push or pop, a pool's object's, a call of Go that
 // runs no script, which refuses what it does not do. So is that of a call
@@ -1317,8 +1301,7 @@ func liveAcrossSets(f *Func, how int) *liveStores {
 			case v.Op == OpPropWrite, v.Op == OpElemStore, v.Op == OpElemWrite, v.Op == OpCall && v.Calls() != nil, v.Op == OpBigBox:
 				l.stores = append(l.stores, v)
 			case v.Type == Tagged && v.Shadow != nil:
-				// A kept value's too: while the collector marks, it is still
-				// read from its cell (OpKeep).
+				// A kept value's too, whose shadow is its keep.
 				l.cands = append(l.cands, v)
 			}
 		}

@@ -54,7 +54,7 @@ func TestBigOperatorsMakeTheirOwn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		return v
+		return keepValue(t, r, v)
 	}
 	apart := func(what string, v Value, err error, x, y Value) {
 		t.Helper()
@@ -62,7 +62,7 @@ func TestBigOperatorsMakeTheirOwn(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 			return
 		}
-		if !v.isHeapBig() || v.ref == x.ref || v.ref == y.ref {
+		if !v.isHeapBig() || v == x || v == y {
 			t.Errorf("%s: its result is an operand, or none on the heap", what)
 		}
 	}
@@ -162,7 +162,7 @@ func TestBigOperandsKeepTheirDigits(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if got := v.String().Go(); got != "" {
+				if got := r.strGo(v.String()); got != "" {
 					t.Errorf("%s: its operand changed, or its answer is wrong", got)
 				}
 			}

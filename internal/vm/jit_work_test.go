@@ -137,7 +137,7 @@ func TestJITCompileWork(t *testing.T) {
 	for _, k := range order {
 		w, ok := want[k]
 		if !ok {
-			t.Errorf("%s: %d, not in %s: write it with %s=update", k, got[k], jitWorkRecord, jitWorkUpdate)
+			countErrorf(t, "%s: %d, not in %s: write it with %s=update", k, got[k], jitWorkRecord, jitWorkUpdate)
 			continue
 		}
 		if !plain && strings.HasSuffix(k, " ssa feedback steps") {
@@ -148,17 +148,17 @@ func TestJITCompileWork(t *testing.T) {
 		g := got[k]
 		if strings.HasSuffix(k, " bytes") {
 			if plain && more(g, w) {
-				t.Errorf("%s: %d, %.2f times the %d recorded: a change that means it records it anew (%s=update)", k, g, float64(g)/float64(max(w, 1)), w, jitWorkUpdate)
+				countErrorf(t, "%s: %d, %.2f times the %d recorded: a change that means it records it anew (%s=update)", k, g, float64(g)/float64(max(w, 1)), w, jitWorkUpdate)
 			}
 			continue
 		}
 		if math.Abs(float64(g-w)) > 0.10*float64(w)+16 {
-			t.Errorf("%s: %d, %.2f times the %d recorded: a change that means it records it anew (%s=update)", k, g, float64(g)/float64(max(w, 1)), w, jitWorkUpdate)
+			countErrorf(t, "%s: %d, %.2f times the %d recorded: a change that means it records it anew (%s=update)", k, g, float64(g)/float64(max(w, 1)), w, jitWorkUpdate)
 		}
 	}
 	for k := range want {
 		if _, ok := got[k]; !ok {
-			t.Errorf("%s: recorded, not measured: write the record anew (%s=update)", k, jitWorkUpdate)
+			countErrorf(t, "%s: recorded, not measured: write the record anew (%s=update)", k, jitWorkUpdate)
 		}
 	}
 }
@@ -251,7 +251,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"blocks", linearBlocksSource, plain, false},
 		{"guards", linearGuardsSource, plain, false},
 		{"spill", func(name string, n int) string { return spillMoreHelpers + spillMoreSource(name, n, 150) }, func(r *Runtime) []Value {
-			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}
+			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(r.newString("pp")), Float(2)}
 		}, false},
 		{"loops", linearLoopsSource, plain, false},
 		{"groups", linearGroupsSource, plain, false},
@@ -297,7 +297,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		spillMoreCollect(r)
 		linearFirstCall(r, name, sh.args(r), sh.feed)
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		key := r.jitRegKeyOf(cl)
 		e := r.jit.regCache[key]
 		if e == nil || e.p == nil {
@@ -330,8 +330,8 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		if sh.name == "subclasses" {
 			base, _ := r.GetProp(Obj(r.Global()), r.Intern("Base"))
 			met := 0
-			for i := range base.Object().fn().closure.ic {
-				if jitCacheMegamorphic(&base.Object().fn().closure.ic[i]) {
+			for i := range r.objFn(base.Object()).closure.ic {
+				if jitCacheMegamorphic(&r.objFn(base.Object()).closure.ic[i]) {
 					met++
 				}
 			}
@@ -372,10 +372,10 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	m, _ := r.GetProp(Obj(r.Global()), r.Intern("asmMicro"))
 	for _, name := range []string{"adler", "crc", "copy", "fnv", "fnv8", "dot", "fib", "callLeaf", "table"} {
 		f, _ := r.GetProp(m, r.Intern(name))
-		if !f.IsObject() || f.Object().fn() == nil {
+		if !f.IsObject() || r.objFn(f.Object()) == nil {
 			t.Fatalf("asm %s: no function", name)
 		}
-		cl := f.Object().fn().closure
+		cl := r.objFn(f.Object()).closure
 		tc := cl.regTyped
 		if tc == nil || tc.typedExt().twin == nil {
 			t.Fatalf("asm %s: no typed code", name)
@@ -485,7 +485,7 @@ func jitWorkHoldersSource(name string, n int) string {
 func jitWorkHoldersArgs(r *Runtime) []Value {
 	inner := func(q string) Value {
 		o := Obj(r.NewObject())
-		if err := r.SetProp(o, r.Intern("q"), Str(NewString(q))); err != nil {
+		if err := r.SetProp(o, r.Intern("q"), Str(r.newString(q))); err != nil {
 			panic(err)
 		}
 		return o
@@ -499,7 +499,7 @@ func jitWorkHoldersArgs(r *Runtime) []Value {
 			panic(err)
 		}
 	}
-	return []Value{o, inner("ef"), Str(NewString("gh,ij")), Float(2)}
+	return []Value{o, inner("ef"), Str(r.newString("gh,ij")), Float(2)}
 }
 
 // jitWorkPeelSource is a function named name whose loop calls n callees,
@@ -587,11 +587,12 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 	t.Helper()
 	var ms runtime.MemStats
 	alloc := func() int64 {
+		// Go's alone: a compile makes nothing of the engine's.
 		runtime.ReadMemStats(&ms)
 		return int64(ms.TotalAlloc)
 	}
 	opts := mir.Settings()
-	opts.CheckAllocations, opts.CheckBudgets = false, false
+	opts.CheckAllocations, opts.CheckBudgets, opts.PoisonSpills = false, false, false
 	put(it.name, "lowering hint steps", int64(it.lower))
 	put(it.name, "recording hint steps", int64(it.record))
 	for i, v := range jitCPUVariants {

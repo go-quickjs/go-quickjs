@@ -2,20 +2,20 @@ package stringgen
 
 // Macro-assembler shared by the native string routine emitters across amd64
 // and arm64. One portable emitter drives both architectures with identical
-// semantics, guards, and write barriers.
+// semantics, guards, and the engine heap's barriers.
 
 type vreg uint8
 
 const (
 	// rS is DI (amd64) / X0 (arm64): abi.Context on entry/exit, and
-	// *jitStringScratch throughout the body (preserved across storeRef and
+	// *jitStringScratch throughout the body (preserved across
 	// jitStrRefillStub calls).
 	rS vreg = iota
-	// r0 is AX (amd64) / X15 (arm64): back address on entry/exit, storeRef
-	// slot address, refill return address.
+	// r0 is AX (amd64) / X15 (arm64): back address on entry/exit, refill
+	// return address.
 	r0
 	// r1 is CX (amd64) / X17 (arm64): st (*abi.GoCallState) on entry,
-	// storeRef value, refill action code, shift count on amd64.
+	// refill action code, shift count on amd64.
 	r1
 	r2
 	r3
@@ -23,7 +23,7 @@ const (
 	r5
 	r6
 	r7
-	// r8 is R11 (amd64) / X16 (arm64): storeRef return address.
+	// r8 is R11 (amd64) / X16 (arm64).
 	r8
 	r9
 	r10

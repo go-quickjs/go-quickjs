@@ -2,107 +2,87 @@ package vm
 
 import (
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// Generators' allocation, and the cursor of a loop over one: genAlloc
-// makes a generator and its frame's values in one allocation where they
-// are few, and a generator of a function whose generators loops step with
-// room for the loop's cursor too (genCursor), one allocation where there
-// had been two.
+// Generators' allocation, and the cursor of a loop over one.
 //
 // Its functions are variables, each assigned a closure in init, laid
 // out after every other closure of the package, so that no hot code
 // moves for them (see AGENTS.md).
 
-var (
+// genLoopBlock packs a generator, inline register storage, and the iterObject
+// for the first for-of loop over it into one Go allocation when kind == genLoopKind.
+type genLoopBlock struct {
+	g    generator
+	vals [8]Value
+	cur  iterObject
+}
 
+// genPlainBlock packs a generator and inline register storage into one Go
+// allocation while keeping unsafe.Sizeof(generator{}) <= 128 bytes.
+type genPlainBlock struct {
+	g    generator
+	vals [8]Value
+}
+
+var (
 	// genAlloc makes a generator's object and its generator with room for
-	// n arguments and locals, in the one allocation where there are few,
-	// as kind says: an async function's with its promise, and, for
-	// genLoopKind, with room for the cursor of the first loop over it
-	// (genCursor) -- a generator of a function whose generators loops
-	// step is made with its loop's cursor, in one allocation where there
-	// had been two. The generator's room is set where it has it.
-	genAlloc func(n int, kind int) (*generatorObject, []Value)
+	// n arguments and locals.
+	genAlloc func(r *Runtime, n int, kind int) (Object, *generator, []Value)
 
 	// genCursor is the cursor of a loop over o, a generator whose next,
-	// the realm's, is next: the one in its allocation, where it has room
-	// for one no loop has taken, and otherwise one of its own -- which
-	// teaches its function to make its generators with the room, unless
-	// it is an async function's, which no loop steps.
-	genCursor func(r *Runtime, o *Object, next *Object) Value
+	// the realm's, is next.
+	genCursor func(r *Runtime, o Object, next Object) Value
 )
 
 func init() {
-	genAlloc = func(n int, kind int) (*generatorObject, []Value) {
-		switch kind {
-		case genLoopKind:
-			var gl *generatorLoop
-			var vals []Value
-			switch {
-			case n <= 2:
-				o := &generatorLoopVals[[2]Value]{}
-				gl, vals = &o.generatorLoop, o.vals[:n]
-			case n <= 4:
-				o := &generatorLoopVals[[4]Value]{}
-				gl, vals = &o.generatorLoop, o.vals[:n]
-			case n <= 6:
-				o := &generatorLoopVals[[6]Value]{}
-				gl, vals = &o.generatorLoop, o.vals[:n]
-			case n <= 8:
-				o := &generatorLoopVals[[8]Value]{}
-				gl, vals = &o.generatorLoop, o.vals[:n]
-			default:
-				gl, vals = &generatorLoop{}, make([]Value, n)
+	genAlloc = func(r *Runtime, n int, kind int) (Object, *generator, []Value) {
+		var g *generator
+		var vals []Value
+		var curObj Object
+		if kind == genLoopKind {
+			blk := &genLoopBlock{}
+			g = &blk.g
+			g.room = true
+			if n <= len(blk.vals) {
+				vals = blk.vals[:n]
+			} else {
+				vals = make([]Value, n)
 			}
-			gl.g.room = true
-			return &gl.generatorObject, vals
-		case genAsyncKind:
-			switch {
-			case n <= 2:
-				o := &asyncVals[[2]Value]{}
-				return &o.generatorObject, o.vals[:n]
-			case n <= 4:
-				o := &asyncVals[[4]Value]{}
-				return &o.generatorObject, o.vals[:n]
-			case n <= 6:
-				o := &asyncVals[[6]Value]{}
-				return &o.generatorObject, o.vals[:n]
-			case n <= 8:
-				o := &asyncVals[[8]Value]{}
-				return &o.generatorObject, o.vals[:n]
-			}
-			return &(&asyncObject{}).generatorObject, make([]Value, n)
+			curObj = r.newStateWith(ClassCursor, 0, &blk.cur, unsafe.Sizeof(blk.cur))
+			blk.cur.obj = curObj
+		} else if n <= 8 {
+			blk := &genPlainBlock{}
+			g = &blk.g
+			vals = blk.vals[:n]
+		} else {
+			g = &generator{}
+			vals = make([]Value, n)
 		}
-		switch {
-		case n <= 2:
-			o := &generatorVals[[2]Value]{}
-			return &o.generatorObject, o.vals[:n]
-		case n <= 4:
-			o := &generatorVals[[4]Value]{}
-			return &o.generatorObject, o.vals[:n]
-		case n <= 6:
-			o := &generatorVals[[6]Value]{}
-			return &o.generatorObject, o.vals[:n]
-		case n <= 8:
-			o := &generatorVals[[8]Value]{}
-			return &o.generatorObject, o.vals[:n]
-		}
-		return &generatorObject{}, make([]Value, n)
+		g.self = r.newStateWith(ClassGenerator, objExtensible, g, unsafe.Sizeof(*g))
+		return g.self, g, vals
 	}
 
-	genCursor = func(r *Runtime, o *Object, next *Object) Value {
-		g := genOf(o)
-		if g.room {
-			g.room = false
-			io := &(*generatorLoop)(unsafe.Pointer(o)).cur
-			*io = iterObject{Object: Object{class: ClassCursor}, st: iterState{iter: Obj(o), next: Obj(next)}}
-			return Obj(&io.Object)
-		}
-		if !g.async {
+	genCursor = func(r *Runtime, o Object, next Object) Value {
+		g := r.genOf(o)
+		if g != nil && !g.async {
 			g.cl.genLoops = true
+			if g.room {
+				g.room = false
+				blk := (*genLoopBlock)(unsafe.Pointer(g))
+				curObj := blk.cur.obj
+				if curObj == 0 {
+					curObj = r.newObjExt(0, ClassCursor, 0)
+					blk.cur.obj = curObj
+					r.objSetData(curObj, &blk.cur)
+				}
+				blk.cur.st = iterState{iter: Obj(o), next: Obj(next)}
+				r.heap.ObjectBarrier(heap.Ref(curObj))
+				return Obj(curObj)
+			}
 		}
 		return r.newIterObject(iterState{iter: Obj(o), next: Obj(next)})
 	}
-
 }

@@ -261,7 +261,7 @@ func (r *Runtime) regWhole(f *frame, c *regCode, wb, rpc int) (next int, ok bool
 // regLowerEnter is regEnterW, the frame of a call of o made, but run by
 // run rather than runReg: the window at base holds the function, this and
 // the argc arguments.
-func (r *Runtime) regLowerEnter(o *Object, cl *closure, rc *regCode, base, argc int, args []Value, run func(f *frame) (Value, error)) (Value, error) {
+func (r *Runtime) regLowerEnter(o Object, cl *closure, rc *regCode, base, argc int, args []Value, run func(f *frame) (Value, error)) (Value, error) {
 	top := base + int(rc.numRegs)
 	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
@@ -299,7 +299,7 @@ func (r *Runtime) regLowerEnter(o *Object, cl *closure, rc *regCode, base, argc 
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
 	f.newTarget = Undefined
@@ -315,7 +315,7 @@ func (r *Runtime) regLowerEnter(o *Object, cl *closure, rc *regCode, base, argc 
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.frameDepth--
 	r.stackTop = saved
@@ -348,11 +348,11 @@ type RegLowerResult struct {
 // (TestRegLowerEvaluate) compares it with an ordinary call.
 func (r *Runtime) RegLowerCall(fnv Value, args []Value, budget uint64) RegLowerResult {
 	defer r.hostLeave(r.frameDepth)
-	var o *Object
+	var o Object
 	var fd *funcData
 	if fnv.IsObject() {
 		o = fnv.Object()
-		fd = o.fn()
+		fd = r.objFn(o)
 	}
 	var c *regCode
 	if fd != nil && fd.closure != nil && !fd.bound && fd.extra == nil && fd.closure.realm == r.Realm {

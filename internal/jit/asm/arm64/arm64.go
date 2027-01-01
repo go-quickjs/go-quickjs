@@ -1178,6 +1178,10 @@ func (a *Asm) mem(scaled, unscaled uint32, sz size, r, base Reg, disp int32) {
 	if base == tmp {
 		panic("arm64: a large offset from the temporary")
 	}
+	if r == tmp && scaled&0x04C00000 == 0 {
+		// An integer store (neither SIMD's bit nor a load's).
+		panic("arm64: the temporary stored at a large offset")
+	}
 	a.MovImm(tmp, uint64(int64(disp)))
 	a.emit(0x8B000000 | uint32(tmp)<<16 | uint32(base)<<5 | uint32(tmp)) // ADD tmp, base, tmp
 	a.emit(scaled | uint32(tmp)<<5 | uint32(r))
@@ -1322,6 +1326,13 @@ func (a *Asm) Op(op ALU, dst, n, m Reg, wide bool) {
 // scaled and added in one.
 func (a *Asm) AddLsl(dst, n, m Reg, s uint8) {
 	a.emit(uint32(Add) | sf(true) | uint32(m)<<16 | uint32(s&63)<<10 | uint32(n)<<5 | uint32(dst))
+}
+
+// AddUxtw is dst = n + uint64(uint32(m))<<s, 64 bits (ADD, extended register,
+// UXTW, 0 <= s <= 4): zero-extends a 32-bit compressed heap Ref and scales it
+// onto the cage base in one instruction.
+func (a *Asm) AddUxtw(dst, n, m Reg, s uint8) {
+	a.emit(0x8B204000 | uint32(m)<<16 | uint32(s&7)<<10 | uint32(n)<<5 | uint32(dst))
 }
 
 // EorLsl is dst = n ^ m<<s, 64 bits (EOR, shifted register).

@@ -1,0 +1,228 @@
+package vm
+
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
+// EntryGuard tracks an entry into the VM from outside (root package, Wasm
+// bridge, or inspector) as specified in docs/engine-heap-design.md ("Go code
+// and the collector" and "When a call ends abnormally").
+//
+// Usage:
+//
+//	g := rt.EnterEntry(audited, onAbnormal)
+//	defer g.Exit()
+//	...
+//	g.Complete()
+//	return result
+//
+// Exit detects both Go panics and runtime.Goexit: the runtime runs no more
+// script then (Unwound), whether frames of its were left or an engine's
+// function alone was, which may have been in the middle of anything. It
+// restores what the entry raised -- the collections held off, the handles
+// and the values held -- invokes onAbnormal, and the panic goes on with its
+// own value, but for one: that of an allocation the engine's heap had no
+// memory for (heap.Heap.Exhausted) is the script's error and not the
+// program's end. The frames stay as they were left, for ReleaseClosed, which
+// waits for the outermost entry to end.
+type EntryGuard struct {
+	r                  *Runtime
+	active             bool
+	audited            bool
+	prevNoGC           int
+	prevFrameDepth     int
+	prevHandleValMark  int
+	prevHandleAtomMark int
+	prevHeld           int
+	prevG              uintptr
+	prevEntered        string
+	foreign            bool
+	onAbnormal         func()
+}
+
+// EnterEntry begins a guarded host entry. Unaudited entries raise noGC by 1;
+// audited entries leave noGC unchanged.
+func (r *Runtime) EnterEntry(audited bool, onAbnormal func()) EntryGuard {
+	if r == nil {
+		return EntryGuard{}
+	}
+	var valMark, atomMark int
+	if r.heap != nil && !r.heapClosed {
+		valMark, atomMark = r.heap.HandleMarks()
+		if r.entryDepth == 0 {
+			r.heap.Entered()
+		}
+	}
+	g := EntryGuard{
+		r:                  r,
+		active:             true,
+		audited:            audited,
+		prevNoGC:           r.noGC,
+		prevFrameDepth:     r.frameDepth,
+		prevHandleValMark:  valMark,
+		prevHandleAtomMark: atomMark,
+		prevHeld:           len(r.held),
+		onAbnormal:         onAbnormal,
+	}
+	r.entryDepth++
+	r.enterGoroutine(&g)
+	if !audited {
+		r.EnterNoGC()
+	}
+	return g
+}
+
+// enterGoroutine is for an entry while frames wait: a collection reads the
+// stack of the goroutine it runs on, so that none is made on another than the
+// frames' until the entry has ended. Go code holds references in those frames'
+// calls. Where no stack is read, none is made either in an entry made under a
+// function of the engine that may hold one (nothingHeld), frames or not.
+func (r *Runtime) enterGoroutine(g *EntryGuard) {
+	g.prevG, g.prevEntered = r.scanG, r.entered
+	if r.heap == nil {
+		return
+	}
+	now := heap.Goroutine()
+	if !r.heap.ScansStack() {
+		entry := enteredBy()
+		if r.entryDepth > 1 && (r.scanG != now || !r.nothingHeld(entry)) {
+			g.foreign = true
+			r.EnterNoGC()
+			return
+		}
+		r.scanG, r.entered = now, entry
+		return
+	}
+	if r.frameDepth > 0 && r.scanG != now {
+		g.foreign = true
+		r.EnterNoGC()
+		return
+	}
+	r.scanG = now
+}
+
+// Complete marks the guarded entry as returning normally. Must be called right
+// before a normal return so Exit does not treat it as an abnormal unwind.
+func (g *EntryGuard) Complete() {
+	g.active = false
+}
+
+// checkEntryExit, which the tests set, is asked at every normal end of an
+// entry: what it was entered with is what it leaves.
+var checkEntryExit func(g *EntryGuard)
+
+// Exit must be deferred immediately after EnterEntry. An entry the engine's
+// heap ended for want of memory returns the zeros of its results, as one of a
+// closed runtime does.
+func (g *EntryGuard) Exit() {
+	if g.active && g.r != nil {
+		if p := recover(); !g.ended(p) {
+			defer panic(p)
+		}
+	}
+	g.exit()
+}
+
+// ExitTo is Exit for an entry whose error is err, which is ErrMemoryLimit
+// where the engine's heap ended it.
+func (g *EntryGuard) ExitTo(err *error) {
+	if g.active && g.r != nil {
+		if p := recover(); !g.ended(p) {
+			defer panic(p)
+		} else if p != nil {
+			*err = ErrMemoryLimit
+		}
+	}
+	g.exit()
+}
+
+// ended records that the entry ended abnormally, by panic p or, where p is
+// nil, by its goroutine's exit, and reports whether it ends here: no panic
+// goes on, there being none, or that of the engine's heap, exhausted
+// (initHeap's OnExhausted).
+func (g *EntryGuard) ended(p any) bool {
+	if p == nil {
+		g.r.unwoundBy("the goroutine exited under a call into the runtime")
+		return true
+	}
+	g.r.unwoundBy(p)
+	return p == any(ErrMemoryLimit) && g.r.heap != nil && g.r.heap.Exhausted()
+}
+
+func (g *EntryGuard) exit() {
+	r := g.r
+	if r == nil {
+		return
+	}
+	r.entryDepth--
+	r.scanG = g.prevG
+	if !g.active {
+		if g.foreign {
+			r.LeaveNoGC()
+		}
+		if checkEntryExit != nil && !r.heapClosed {
+			checkEntryExit(g)
+		}
+		if !g.audited {
+			r.LeaveNoGC()
+		}
+	} else {
+		for r.noGC > g.prevNoGC {
+			r.LeaveNoGC()
+		}
+		if r.heap != nil && !r.heapClosed {
+			r.heap.RestoreHandleMarks(g.prevHandleValMark, g.prevHandleAtomMark)
+		}
+		if g.prevHeld < len(r.held) {
+			r.dropHeld(g.prevHeld)
+		}
+		if g.prevFrameDepth == 0 && r.hostCalls == 0 {
+			r.left = true
+		}
+		if g.onAbnormal != nil {
+			g.onAbnormal()
+		}
+	}
+	if r.entryDepth != 0 {
+		r.entered = g.prevEntered
+		return
+	}
+	// The safepoint finds the entry's function under way still (nothingHeld), so
+	// that r.entered stays until the next entry.
+	if r.releaseDue {
+		r.ReleaseClosed()
+	} else if !g.active && r.frameDepth == 0 && r.hostCalls == 0 {
+		r.entrySafepoint()
+	}
+	if r.heap != nil {
+		r.heap.Left()
+	}
+}
+
+// entrySafepoint makes the collection that is due as the outermost entry ends
+// normally with nothing of the runtime's running. A host that calls no script
+// -- it sets properties, reads them, makes values -- comes to no other
+// safepoint: a loop of them had grown the heap past any limit. It is the end
+// and not the beginning, for what the entry returns is in roots by then,
+// while a method that begins may hold its receiver's value without the root.
+func (r *Runtime) entrySafepoint() {
+	if r.heap != nil && !r.heapClosed && r.noGC == 0 && r.stopped == nil && r.heap.NoGC() == 0 && r.heap.Due() {
+		r.safepointGC()
+	}
+}
+
+// EnterNoGC increments the runtime's collection-deferral depth.
+func (r *Runtime) EnterNoGC() {
+	r.noGC++
+	if r.heap != nil {
+		r.heap.EnterNoGC()
+	}
+}
+
+// LeaveNoGC decrements the runtime's collection-deferral depth.
+func (r *Runtime) LeaveNoGC() {
+	if r.noGC > 0 {
+		r.noGC--
+		if r.heap != nil {
+			r.heap.LeaveNoGC()
+		}
+	}
+}

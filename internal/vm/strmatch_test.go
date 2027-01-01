@@ -37,7 +37,7 @@ func TestStringMatchIntrinsic(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `["12","345","6"] ["12","1","2"] null 2 12 5 0 own:x=12 y=345 z=6 valueOf 12 true sub:14 proto:\d+ 3 exec 6 flags 3`
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

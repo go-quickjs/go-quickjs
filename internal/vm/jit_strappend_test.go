@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Appends that grow a string in place answer as Node does natively, under
@@ -40,11 +42,11 @@ func TestJITStrAppend(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("%s", firstDifference(got, want))
 				}
 				if r.JITStats().SSAEntries == 0 {
-					t.Errorf("no native entry")
+					countErrorf(t, "no native entry")
 				}
 			})
 		}
@@ -66,7 +68,7 @@ func TestJITStrAppendDeclaration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "abcdY" {
+			if got := r.strGo(v.String()); got != "abcdY" {
 				t.Errorf("got %q, want abcdY", got)
 			}
 			if r.JITStats().SSAEntries == 0 {
@@ -101,7 +103,7 @@ func TestJITStrAppendTailGrowth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !v.IsString() || v.String().Go() != want {
+			if !v.IsString() || r.strGo(v.String()) != want {
 				t.Fatal("growing the tail changed its text")
 			}
 			if r.JITStats().SSAEntries == 0 {
@@ -129,16 +131,15 @@ func TestJITStrAppendAllocations(t *testing.T) {
 	if r.JITStats().SSAEntries == 0 {
 		t.Fatal("no native entry")
 	}
-	var a, b runtime.MemStats
 	runtime.GC()
-	runtime.ReadMemStats(&a)
+	a := figuresOf(r)
 	v, err := r.Run(compileForTest(t, `appends(10000)`))
-	runtime.ReadMemStats(&b)
+	b := a.since(t, r, 10_000*heap.ConsStringSize+4*few)
 	if err != nil || v.Number() != 30000 {
 		t.Fatalf("= %v, %v", v, err)
 	}
-	if n := b.Mallocs - a.Mallocs; n > 1000 && allocsOrdinary() {
-		t.Errorf("10,000 appends made %d allocations", n)
+	if n := b.mallocs; n > 1000 && allocsOrdinary() {
+		countErrorf(t, "10,000 appends made %d allocations", n)
 	}
 	// A number is made a string where it is added, with no exit to Go.
 	if _, err := r.Run(compileForTest(t, `

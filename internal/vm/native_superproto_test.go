@@ -63,7 +63,7 @@ func TestSuperPrototypeNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "xadtrue,xametrue,xadtrue"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	// The constructors' code and the room of their objects are settled.
@@ -71,12 +71,12 @@ func TestSuperPrototypeNative(t *testing.T) {
 	if v, err = r.Run(compileForTest(t, "all(100)")); err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	// The arrays of the bodies, and of run and all themselves. A call whose
 	// site's cache does not hold Reflect.construct is Go's, which fills it.
 	if bodies < 300 || inGo > 3 {
-		t.Errorf("%d of %d bodies run by a construction of Go's, want at most the 3 runs' first", inGo, bodies)
+		countErrorf(t, "%d of %d bodies run by a construction of Go's, want at most the 3 runs' first", inGo, bodies)
 	}
 }

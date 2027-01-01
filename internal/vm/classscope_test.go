@@ -23,7 +23,7 @@ func TestClassScopeAfterThrow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", tt.src, err)
 			}
-			if got := v.String().Go(); got != tt.want {
+			if got := r.strGo(v.String()); got != tt.want {
 				t.Errorf("%s: got %s, want %s", tt.src, got, tt.want)
 			}
 			r.Close()
@@ -78,7 +78,7 @@ func TestClassScopeOnce(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", src, err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("%s: got %s, want %s", src, got, want)
 			}
 			r.Close()

@@ -61,7 +61,7 @@ func TestForInKeyRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != forInKeyReadWant {
+	if got := r.strGo(v.String()); got != forInKeyReadWant {
 		t.Errorf("got %q, want %q", got, forInKeyReadWant)
 	}
 }

@@ -182,7 +182,7 @@ func jitAnswerUnderAView(t *testing.T, src, how string, stress bool, level strin
 				saved, kept, cell, made := *run, run.Ins().Kept, jitGoKept(run), r.jit.viewsMade
 				if v := r.jitTopView(run); v != run {
 					if got := jitGoKept(run); got != cell || jitGoKept(v) != cell {
-						t.Errorf("with a view made the call's answer goes %d slots off its cell", (int(uintptr(unsafe.Pointer(got)))-int(uintptr(unsafe.Pointer(cell))))/int(unsafe.Sizeof(Value{})))
+						t.Errorf("with a view made the call's answer goes %d slots off its cell", (int(uintptr(unsafe.Pointer(got)))-int(uintptr(unsafe.Pointer(cell))))/int(unsafe.Sizeof(Value(0))))
 					}
 					views++
 					far = max(far, int(run.GoKeep))

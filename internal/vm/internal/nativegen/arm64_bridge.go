@@ -3,6 +3,7 @@ package nativegen
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 
@@ -92,7 +93,7 @@ func (g *armGen) bridgeCheck() {
 	a.Load(rW, rCtx, scr(sWin))
 	a.Load(rT, rS, offRtStack)
 	a.Op(Sub, rW, rW, rT, true)
-	a.ShiftImm(Lsr, rW, rW, 4, true)
+	a.ShiftImm(Lsr, rW, rW, 3, true)
 	a.Load(rT, rCtx, scr(sE))
 	a.Load(rT, rT, offERC)
 	a.LoadS32(rT, rT, offRCNumRegs)
@@ -109,21 +110,21 @@ func (g *armGen) bridgeCheck() {
 	a.Cmp(rW, rT, true)
 	a.BCond(NE, fail)
 	// The callee's scope, as amd64's: by its realm where it has no
-	// environment of its own.
+	// environment of its own (closureCode.env / jitShared.global are uint32 Refs).
 	shared := a.NewLabel()
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(rC, rC, offECl)
 	a.Load(rW, rC, offClCode)
-	a.Load(rW, rW, off("closureCode.env"))
-	a.Cbnz(rW, scope, true)
+	a.LoadU32(rW, rW, off("closureCode.env"))
+	a.Cbnz(rW, scope, false)
 	a.Load(rW, rC, off("closure.realm"))
 	a.Load(rT, r9, off("jitState.ssaShared")+off("jitShared.realm"))
 	a.Cmp(rW, rT, true)
 	a.BCond(NE, fail)
 	a.B(shared)
 	a.Bind(scope)
-	a.Load(rT, r9, off("jitState.ssaShared")+off("jitShared.global"))
-	a.Cmp(rW, rT, true)
+	a.LoadU32(rT, r9, off("jitState.ssaShared")+off("jitShared.global"))
+	a.Cmp(rW, rT, false)
 	a.BCond(NE, fail)
 	a.Bind(shared)
 	a.Load(rC, rCtx, scr(sE))
@@ -269,7 +270,7 @@ func (g *armGen) bridgeIn() {
 	a.AddImm(rC, r8, 1, true)
 	a.Store(r9, off("jitState.ctxTop"), rC)
 	a.Load(rC, rCtx, scr(sBase))
-	a.Store(rS, offRtStackTop, rC)
+	g.storeStackTop(rS, rC, rT)
 	// The bounds, as amd64's, at the depth the level's own frame makes:
 	// rC LevelLimit, rW TailLevel, made only where the level or that depth
 	// is not the bridge's last (boundsKey).
@@ -325,7 +326,7 @@ func (g *armGen) bridgeIn() {
 	a.MovImm(rC, abi.MaxGoArgs)
 	a.Bind(fits)
 	a.Load(r8, rCtx, scr(sKa))
-	a.ShiftImm(Lsl, r8, r8, 4, true)
+	a.ShiftImm(Lsl, r8, r8, 3, true)
 	a.Load(rT, rS, offRtArgStack)
 	a.Op(Add, r8, r8, rT, true)
 	a.AddImm(rW, rD, int64(abi.OffArgs), true)
@@ -333,9 +334,8 @@ func (g *armGen) bridgeIn() {
 	a.Cbz(rC, noArgs, true)
 	a.Load(rT, r8, 0)
 	a.Store(rW, 0, rT)
-	a.Load(rT, r8, 8)
-	a.Store(rW, 8, rT)
-	a.AddImm(r8, r8, 16, true)
+	a.Store(rW, 8, ZR)
+	a.AddImm(r8, r8, 8, true)
 	a.AddImm(rW, rW, 16, true)
 	a.AddImm(rC, rC, -1, true)
 	a.B(copyArg)
@@ -447,12 +447,12 @@ func (g *armGen) levelEnd() {
 	a.Load(rT, rTag, off("jitBridgeEntry.ctor"))
 	a.Cbz(rT, notCtor, true)
 	a.Load(rC, rCtx, scr(sV0))
-	g.cmpMem(rC, rCtx, ncObjBits)
-	a.BCond(EQ, isObj)
-	a.Load(rC, r8, 16)
+	a.Load(rT, rCtx, ncObjBits)
+	a.Op(Eor, rT, rC, rT, true)
+	a.ShiftImm(Lsr, rT, rT, 32, true)
+	a.Cbz(rT, isObj, true)
+	a.Load(rC, r8, 8)
 	a.Store(rCtx, scr(sV0), rC)
-	a.Load(rC, r8, 24)
-	a.Store(rCtx, scr(sV1), rC)
 	a.Bind(isObj)
 	a.Bind(notCtor)
 	// A level a call of which by the handlers made a frame of theirs: that
@@ -483,7 +483,7 @@ func (g *armGen) levelEnd() {
 	a.Cbz(rT, base, true)
 	a.Load(rW, rS, offRtStack)
 	a.Op(Sub, rW, rRegs, rW, true)
-	a.ShiftImm(Lsr, rW, rW, 4, true)
+	a.ShiftImm(Lsr, rW, rW, 3, true)
 	a.Load(rC, rCtx, ncRC)
 	a.LoadS32(rT, rC, offRCNumRegs)
 	a.Op(Add, rW, rW, rT, true)
@@ -491,7 +491,7 @@ func (g *armGen) levelEnd() {
 	a.Bind(base)
 	a.Load(rW, rCtx, ncBaseTop)
 	a.Bind(top)
-	a.Store(rS, offRtStackTop, rW)
+	g.storeStackTop(rS, rW, rT)
 	a.Load(rIC, rCtx, ncIC)
 	g.levelRegs()
 	a.Br(r9)
@@ -504,6 +504,8 @@ func (g *armGen) levelRegs() {
 	a := g.a
 	a.Load(rTab, rCtx, ncTable)
 	a.Load(rTag, rCtx, ncTagBase)
+	a.Load(rCage, rCtx, ncCageBase)
+	a.Load(rObjBits, rCtx, ncObjBits)
 	a.Load(rWB, rCtx, ncWB)
 	a.LoadU8(rWB, rWB, 0)
 }
@@ -650,7 +652,7 @@ func (g *armGen) ownWindow(r, t Reg) {
 	a := g.a
 	a.Load(r, rK, abi.OffBase)
 	a.Load(t, rK, abi.OffStackBase)
-	a.AddLsl(r, t, r, 4)
+	a.AddLsl(r, t, r, 3)
 	a.Load(t, rK, abi.OffLocals)
 	a.Cmp(r, t, true)
 }
@@ -677,10 +679,12 @@ func (g *armGen) levelFrame(failEarly Label) {
 	g.addMem(rS, r8, offRtCur)
 	// What the frame's last user left set (enter's test).
 	a.Load(rJ, rS, offFThisRef)
-	for _, off := range []int32{offFEvalVars, offFWith, offFNative} {
-		a.Load(rC, rS, off)
-		a.Op(Orr, rJ, rJ, rC, true)
-	}
+	a.Load(rC, rS, offFWith)
+	a.Op(Orr, rJ, rJ, rC, true)
+	a.LoadU32(rC, rS, offFEvalVars)
+	a.Op(Orr, rJ, rJ, rC, true)
+	a.Load(rC, rS, offFNative+8)
+	a.Op(Orr, rJ, rJ, rC, true)
 	a.Cbnz(rJ, failEarly, true)
 	g.bridgeTop(rT, rJ, r8)
 	a.Load(rJ, rT, off("jitBridgeEntry.kept"))
@@ -690,11 +694,10 @@ func (g *armGen) levelFrame(failEarly Label) {
 	// Given natively to code that keeps its arguments or reads
 	// new.target: Go's to make, as amd64's.
 	a.Load(rC, rK, abi.OffBase)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
+	a.ShiftImm(Lsl, rC, rC, 3, true)
 	g.addMem(rC, r8, offRtStack)
-	a.Load(rC, rC, 8)
-	a.Load(rC, rC, sizeObj+offExtData+8)
-	a.Load(rC, rC, off("funcData.closure"))
+	a.Load(rC, rC, 0)
+	g.valToClosure(rC, rC, rJ)
 	g.pastRecord(rC, failEarly)
 	a.Store(rS, offFOpenUp+8, ZR)
 	a.Store(rS, offFArgs+8, ZR)
@@ -712,7 +715,7 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Store(rCtx, scr(sNF), rS)
 	a.Load(rW, rK, abi.OffBase)
 	a.Store(rS, offFBase, rW)
-	a.ShiftImm(Lsl, rW, rW, 4, true)
+	a.ShiftImm(Lsl, rW, rW, 3, true)
 	g.addMem(rW, r8, offRtStack)
 	a.Store(rCtx, scr(sWin), rW)
 	a.Store32(rS, offFPC, ZR)
@@ -721,19 +724,18 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
 	a.Load(rWB, rCtx, ncWB)
+	a.LoadU8(rWB, rWB, 0)
 	// The frame's closure, the level's: its callee's, as amd64's.
 	a.Load(rD, rCtx, scr(sWin))
-	a.Load(rC, rD, 8)
-	a.Load(rC, rC, sizeObj+offExtData+8)
-	a.Load(rC, rC, off("funcData.closure"))
+	a.Load(rC, rD, 0)
+	g.valToClosure(rC, rC, rJ)
 	a.AddImm(rW, rS, int64(offFCl), true)
 	g.ptrTo()
-	// Its callee, the window's register 0.
+	// Its callee, the window's register 0 (uint32 Object Ref).
 	a.Load(rD, rCtx, scr(sWin))
-	a.Load(rC, rD, 8)
+	a.LoadU32(rC, rD, 0)
 	a.Load(rS, rCtx, scr(sNF))
-	a.AddImm(rW, rS, int64(offFCallee), true)
-	g.ptrTo()
+	a.Store32(rS, offFCallee, rC)
 	// A level that keeps its arguments: the frame's args and its locals,
 	// as amd64's.
 	noKeptF := a.NewLabel()
@@ -749,16 +751,15 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rC, r8, offRtArgStack+8)
 	a.Op(Sub, rC, rC, rD, true)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
+	a.ShiftImm(Lsl, rC, rC, 3, true)
 	g.addMem(rC, r8, offRtArgStack)
 	a.AddImm(rW, rS, int64(offFArgs), true)
 	g.ptrTo()
 	a.Load(rK, rCtx, scr(sI))
 	// Its parameters' count, its callee's code's, as amd64's.
 	a.Load(rD, rCtx, scr(sWin))
-	a.Load(rD, rD, 8)
-	a.Load(rD, rD, sizeObj+offExtData+8)
-	a.Load(rD, rD, off("funcData.closure"))
+	a.Load(rD, rD, 0)
+	g.valToClosure(rD, rD, rC)
 	a.Load(rD, rD, offClCode)
 	g.addMem(rD, rCtx, ncCCBase)
 	a.Load(rD, rD, offCCReg)
@@ -767,11 +768,11 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Store(rS, offFLocals+8, rD)
 	a.Store(rS, offFLocals+16, rD)
 	a.Load(rC, rCtx, scr(sWin))
-	a.AddImm(rC, rC, 32, true)
+	a.AddImm(rC, rC, 16, true)
 	a.AddImm(rW, rS, int64(offFLocals), true)
 	g.ptrTo()
 	a.Bind(noKeptF)
-	// A construction's: its kind and new.target, as amd64's.
+	// A construction's: its kind and new.target (8-byte Value), as amd64's.
 	notCtorF, ctorDoneF := a.NewLabel(), a.NewLabel()
 	a.Load(rK, rCtx, scr(sI))
 	a.Load(r8, rCtx, ncRT)
@@ -781,20 +782,14 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Load(rS, rCtx, scr(sNF))
 	a.MovImm(rC, uint64(regFrameConstruct))
 	a.Store8(rS, offFRegKind, rC)
-	a.Load(r8, rCtx, ncObjBits)
-	a.Store(rS, offFNewTgt, r8)
 	a.Load(rD, rCtx, scr(sWin))
-	a.Load(rC, rD, 8)
-	a.AddImm(rW, rS, int64(offFNewTgt+8), true)
-	g.ptrTo()
+	a.Load(rC, rD, 0)
+	a.Store(rS, offFNewTgt, rC)
 	a.B(ctorDoneF)
 	a.Bind(notCtorF)
 	a.Load(rS, rCtx, scr(sNF))
 	a.Load(r8, rCtx, ncUndef)
 	a.Store(rS, offFNewTgt, r8)
-	a.MovRR(rC, ZR)
-	a.AddImm(rW, rS, int64(offFNewTgt+8), true)
-	g.ptrTo()
 	a.Bind(ctorDoneF)
 	// rK, rS (the frame) and r8 (the runtime) again; the frame counted made.
 	a.Load(rK, rCtx, scr(sI))
@@ -813,7 +808,7 @@ func (g *armGen) levelFrame(failEarly Label) {
 	g.storeImm(rCtx, ncTopOK, 0)
 	a.Store(rCtx, ncNF, rS)
 	a.Load(rC, rK, abi.OffBase)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
+	a.ShiftImm(Lsl, rC, rC, 3, true)
 	g.addMem(rC, r8, offRtStack)
 	a.Store(rCtx, ncRegs, rC)
 	g.levelFrameState()
@@ -834,11 +829,10 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Cbnz(rJ, done, true)
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rC, rK, abi.OffBase)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
+	a.ShiftImm(Lsl, rC, rC, 3, true)
 	g.addMem(rC, r8, offRtStack)
-	a.Load(rJ, rC, 8)
-	a.Load(rJ, rJ, sizeObj+offExtData+8)
-	a.Load(rJ, rJ, off("funcData.closure"))
+	a.Load(rJ, rC, 0)
+	g.valToClosure(rJ, rJ, rT)
 	g.pastRecord(rJ, failEarly)
 	g.storeImm(rCtx, ncTopOK, 0)
 	g.levelFrameState()
@@ -863,14 +857,18 @@ func (g *armGen) pastRecord(cl Reg, yes Label) {
 // context. It uses rC and rJ.
 func (g *armGen) levelFrameState() {
 	a := g.a
-	a.Load(rC, rC, 8)
-	a.Load(rC, rC, sizeObj+offExtData+8)
-	a.Load(rC, rC, off("funcData.closure"))
+	a.Load(rC, rC, 0)
+	g.valToClosure(rC, rC, rJ)
 	a.Store(rCtx, ncCl, rC)
 	a.Load(rC, rC, offClCode)
 	g.addMem(rC, rCtx, ncCCBase)
 	a.Store(rCtx, ncCC, rC)
+	a.MovImm(rJ, 0)
+	a.Load(rT, rC, offCCIC+8)
+	noIC := a.NewLabel()
+	a.Cbz(rT, noIC, true)
 	a.Load(rJ, rC, offCCIC)
+	a.Bind(noIC)
 	a.Store(rCtx, ncIC, rJ)
 	a.Load(rJ, rC, offCCReg)
 	a.Store(rCtx, ncRC, rJ)
@@ -900,11 +898,11 @@ func (g *armGen) levelEndAt(r, t, rt Reg) {
 	a.Load(t, rK, abi.OffIn)
 	a.Load(t, t, abi.OffInSnap)
 	a.Cbz(t, have, true)
-	a.ShiftImm(Lsl, r, r, 4, true)
+	a.ShiftImm(Lsl, r, r, 3, true)
 	g.addMem(r, rt, offRtStack)
-	a.Load(r, r, -16)
+	a.Load(r, r, -8)
 	a.Bind(have)
-	a.ShiftImm(Lsl, r, r, 4, true)
+	a.ShiftImm(Lsl, r, r, 3, true)
 	g.addMem(r, rt, offRtStack)
 }
 
@@ -1026,21 +1024,12 @@ func (g *armGen) jitIn() {
 	a.AddImm(rC, rC, int64(abi.OffGoArgs), true)
 	a.Store(rCtx, scr(sV1), rC)
 	a.Load(r9, rC, 0)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, failC)
-	a.Load(rS, rC, 8)
-	a.LoadU16(rD, rS, offObjFlags)
-	a.TstImm(rD, uint64(objHasData), false)
-	a.BCond(EQ, failC)
-	a.Load(rD, rS, sizeObj+offExtData)
-	g.cmpMem(rD, rCtx, ncFuncT)
-	a.BCond(NE, failC)
-	a.Load(rD, rS, sizeObj+offExtData+8)
+	g.valToFuncData(rD, r9, r8, failC)
 	a.LoadU8(r8, rD, offFDBound)
 	a.Cbnz(r8, failC, false)
-	a.Load(rT, rD, off("funcData.extra"))
+	a.Load(rT, rD, offFDExtra)
 	a.Cbnz(rT, failC, true)
-	a.Load(rC, rD, offFdClosure)
+	a.Load(rC, rD, offFDClosure)
 	a.Cbz(rC, failC, true)
 	a.Store(rCtx, scr(sV0), rC)
 	a.Load(rS, rCtx, ncRT)
@@ -1087,8 +1076,10 @@ func (g *armGen) jitIn() {
 	a.LoadU8(rD, r9, off("regCode.coerceThis"))
 	a.Cbz(rD, thisOK, false)
 	a.Load(rD, rK, abi.OffGoArgs)
-	g.cmpMem(rD, rCtx, ncObjBits)
-	a.BCond(NE, failC)
+	a.Load(rT, rCtx, ncObjBits)
+	a.Op(Eor, rT, rD, rT, true)
+	a.ShiftImm(Lsr, rT, rT, 32, true)
+	a.Cbnz(rT, failC, true)
 	a.Bind(thisOK)
 	a.MovRR(Reg(0), rK)
 	g.jitLevel(failEarly)
@@ -1097,7 +1088,7 @@ func (g *armGen) jitIn() {
 	a.Load(r9, rCtx, scr(sRC))
 	// Room, a frame, no interrupt due, as amd64's.
 	a.Load(rD, rS, offRtStackTop)
-	a.AddImm(rD, rD, 2, true)
+	a.AddImm(rD, rD, bytecode.RFrameRecRegs, true)
 	a.Store(rCtx, scr(sBase), rD)
 	a.LoadS32(r8, r9, offRCNumRegs)
 	a.Op(Add, r8, r8, rD, true)
@@ -1115,10 +1106,27 @@ func (g *armGen) jitIn() {
 	g.cmpMem(rD, rS, offRtFrames+8)
 	a.BCond(HS, fail)
 	g.jitSetUp()
-	// The callee's window, as amd64's.
+	// The callee's window, as amd64's. Raise stackHigh past the slots
+	// written before enter can bail to failN.
+	a.Load(r8, rCtx, scr(sRC))
+	a.LoadS32(rC, r8, offRCParams)
+	a.Load(rW, rCtx, scr(sArgc))
+	a.Cmp(rW, rC, true)
+	minOK := a.NewLabel()
+	a.BCond(LE, minOK)
+	a.MovRR(rW, rC)
+	a.Bind(minOK)
+	a.Store(rCtx, scr(sEnd), rW)
 	a.Load(rD, rCtx, scr(sBase))
+	a.AddImm(rW, rW, 2, true)
+	a.Op(Add, rW, rW, rD, true)
+	hiOK := a.NewLabel()
+	g.cmpMem(rW, r9, offRtStackHigh)
+	a.BCond(LE, hiOK)
+	a.Store(r9, offRtStackHigh, rW)
+	a.Bind(hiOK)
 	a.Load(rT, r9, offRtStack)
-	a.AddLsl(rD, rT, rD, 4)
+	a.AddLsl(rD, rT, rD, 3)
 	a.Store(rCtx, scr(sWin), rD)
 	g.jitCopy(0, func() { a.Load(rC, rCtx, scr(sV1)) })
 	ownThis, thisDone, undef := a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -1136,10 +1144,7 @@ func (g *armGen) jitIn() {
 	a.Bind(undef)
 	a.Load(rW, rCtx, scr(sWin))
 	a.Load(r8, rCtx, ncUndef)
-	a.Store(rW, 16, r8)
-	a.AddImm(rW, rW, 24, true)
-	a.MovImm(rC, 0)
-	g.ptrTo()
+	a.Store(rW, 8, r8)
 	a.B(thisDone)
 	a.Bind(ownThis)
 	g.jitCopy(1, func() {
@@ -1147,15 +1152,7 @@ func (g *armGen) jitIn() {
 		a.AddImm(rC, rC, int64(abi.OffGoArgs), true)
 	})
 	a.Bind(thisDone)
-	loop, done, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(r8, rCtx, scr(sRC))
-	a.LoadS32(rC, r8, offRCParams)
-	a.Load(rD, rCtx, scr(sArgc))
-	a.Cmp(rD, rC, true)
-	a.BCond(LE, loop)
-	a.MovRR(rD, rC)
-	a.Bind(loop)
-	a.Store(rCtx, scr(sEnd), rD)
+	done, next := a.NewLabel(), a.NewLabel()
 	a.Store(rCtx, scr(sI), ZR)
 	a.Bind(next)
 	a.Load(rD, rCtx, scr(sI))
@@ -1169,8 +1166,8 @@ func (g *armGen) jitIn() {
 	}, func() {
 		a.Load(rD, rCtx, scr(sI))
 		a.Load(rW, rCtx, scr(sWin))
-		a.AddLsl(rW, rW, rD, 4)
-		a.AddImm(rW, rW, 32, true)
+		a.AddLsl(rW, rW, rD, 3)
+		a.AddImm(rW, rW, 16, true)
 	})
 	g.incMem(rCtx, scr(sI), 1)
 	a.B(next)
@@ -1182,6 +1179,9 @@ func (g *armGen) jitIn() {
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offERC), true)
 	a.Load(rC, rCtx, scr(sRC))
 	g.ptrTo()
+	a.Load(rC, rCtx, scr(sV1))
+	a.LoadU32(rC, rC, 0)
+	a.Store32(rCtx, off("nativeCtx.jitE")+offECallee, rC)
 	// enter's inputs: rC the entry, rS the window, r9 the kind, rW an
 	// instruction word with the argument count.
 	a.AddImm(rC, rCtx, int64(off("nativeCtx.jitE")), true)
@@ -1189,12 +1189,12 @@ func (g *armGen) jitIn() {
 	a.MovImm(r9, uint64(regCallEnter))
 	a.Load(rW, rCtx, scr(sArgc))
 	a.ShiftImm(Lsl, rW, rW, 8, true)
-	g.jitting, g.entFast = true, true
+	g.jitting = true
 	g.enter(enterCall, failN)
-	g.jitting, g.entFast = false, false
-	for len(g.calls) != 0 || len(g.near) != 0 {
-		fs := append(g.near, g.calls...)
-		g.near, g.calls = nil, nil
+	g.jitting = false
+	for len(g.late) != 0 || len(g.calls) != 0 || len(g.near) != 0 {
+		fs := append(append(g.late, g.near...), g.calls...)
+		g.late, g.near, g.calls = nil, nil, nil
 		for _, f := range fs {
 			f()
 		}
@@ -1277,7 +1277,7 @@ func (g *armGen) jitSetUp() {
 	a.Store(rD, abi.OffInJitCtx, rT)
 	a.Store(rCtx, ncRetDone, ZR)
 	a.Load(rT, rCtx, scr(sBase))
-	a.SubsImm(rT, rT, 2, true)
+	a.SubsImm(rT, rT, bytecode.RFrameRecRegs, true)
 	a.Store(rD, abi.OffInBaseTop, rT)
 	// The handlers' state the loop's top frame's; rIP its code's start, as
 	// amd64's RBX, the pinned registers the context's.
@@ -1289,6 +1289,8 @@ func (g *armGen) jitSetUp() {
 	a.Store(rCtx, ncBudget, rBud)
 	a.Load(rTab, rCtx, ncTable)
 	a.Load(rTag, rCtx, ncTagBase)
+	a.Load(rCage, rCtx, ncCageBase)
+	a.Load(rObjBits, rCtx, ncObjBits)
 	a.Load(rWB, rCtx, ncWB)
 	a.LoadU8(rWB, rWB, 0)
 }
@@ -1338,13 +1340,13 @@ func (g *armGen) windowLeft() {
 	a.Bind(kept)
 }
 
-// jitCopy and jitCopyAt are amd64's: the operand whose address src puts in
-// rC to the register whose address dst puts in rW.
+// jitCopy and jitCopyAt are amd64's: the 8-byte operand whose address src
+// puts in rC to the register whose address dst puts in rW.
 func (g *armGen) jitCopy(r int32, src func()) {
 	a := g.a
 	g.jitCopyAt(src, func() {
 		a.Load(rW, rCtx, scr(sWin))
-		a.AddImm(rW, rW, int64(16*r), true)
+		a.AddImm(rW, rW, int64(8*r), true)
 	})
 }
 
@@ -1355,9 +1357,6 @@ func (g *armGen) jitCopyAt(src, dst func()) {
 	src()
 	a.Load(r9, rC, 0)
 	a.Store(r8, 0, r9)
-	a.Load(rC, rC, 8)
-	a.AddImm(rW, r8, 8, true)
-	g.ptrTo()
 }
 
 // jitEnter is amd64's.
@@ -1404,7 +1403,7 @@ func (g *armGen) jitBack() {
 	// as amd64's.
 	var after Label
 	g.contIn(&after)
-	g.callerState(1)
+	g.callerState()
 	a.Bind(after)
 	a.Load(r9, rCtx, ncRT)
 	a.Store(r9, offRtBackEdges, rBud)
@@ -1412,7 +1411,7 @@ func (g *armGen) jitBack() {
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rC, rD, abi.OffIn)
 	a.Load(rC, rC, abi.OffInBaseTop)
-	a.Store(r9, offRtStackTop, rC)
+	g.storeStackTop(r9, rC, rT)
 	g.jitRestore()
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rS, rD, abi.OffIn)
@@ -1424,14 +1423,11 @@ func (g *armGen) jitBack() {
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(r8, rD, abi.OffGoState)
 	a.Load(r8, r8, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
-	// As amd64's: the frame's slot Keep past the operands' first.
+	// As amd64's: the frame's slot Keep past the operands' first (8-byte Value).
 	a.Load(rW, rD, abi.OffStack)
-	a.AddLsl(rW, rW, r8, 4)
+	a.AddLsl(rW, rW, r8, 3)
 	a.Load(rC, rCtx, scr(sV0))
 	a.Store(rW, 0, rC)
-	a.AddImm(rW, rW, 8, true)
-	a.Load(rC, rCtx, scr(sV1))
-	g.ptrTo()
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rC, rD, abi.OffIn)
 	a.Load(rC, rC, abi.OffInPrevNL)
@@ -1514,6 +1510,7 @@ func bridgeARM64(a *Asm, v *variant) (late func(), set func(b *block)) {
 		g.linkIn()
 		g.linkTail()
 		g.linkBack()
+		g.linkLaid()
 	}
 	return late, func(b *block) {
 		b.bridgeCheck, b.bridgeIn, b.levelEnd = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL), a.Offset(g.levelEndL)

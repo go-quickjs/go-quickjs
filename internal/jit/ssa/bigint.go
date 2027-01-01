@@ -699,7 +699,7 @@ func (b *builder) regBigFresh(pc, slot int) bool {
 		return false
 	}
 	touches := func(c ir.Instruction) bool {
-		return c.Left.Slot == slot || c.Right.Slot == slot || c.Third.Slot == slot || c.Dest == slot || c.Check && c.CheckSlot == slot
+		return c.Left.Slot == slot || c.Right.Slot == slot || c.Third.Slot == slot || c.Dest == slot || c.ChecksSlot() && c.CheckSlot == slot
 	}
 	for k := pc - 1; k >= 0; k-- {
 		if b.blockAt[k+1] != nil || !reachable(p, k) {

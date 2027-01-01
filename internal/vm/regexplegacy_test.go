@@ -26,7 +26,7 @@ func TestRegExpStaticsWhenLastIndexThrows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "TypeError,x,x,TypeError,x,x"; got != want {
+	if got, want := r.strGo(v.String()), "TypeError,x,x,TypeError,x,x"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -70,7 +70,7 @@ func TestTreeUpvalueAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := atStringLimit(upvalueAddTestWant, "|RangeError|268435456|", "|RangeError|"+strconv.Itoa(longestPowerOfTwo)+"|")
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

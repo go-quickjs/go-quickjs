@@ -164,7 +164,7 @@ func TestJITConstructorReturns(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", src, err)
 					}
-					if got := v.String().Go(); got != x.want {
+					if got := r.strGo(v.String()); got != x.want {
 						t.Fatalf("%+v: %s = %q, want %q", c, src, got, x.want)
 					}
 				}
@@ -184,7 +184,7 @@ func TestJITConstructorReturns(t *testing.T) {
 			run := func() {
 				t.Helper()
 				src := fmt.Sprintf("'' + hot(%s, 200, %s)", x.fn, x.args)
-				if v, err := r.Run(compileForTest(t, src)); err != nil || v.String().Go() != x.want {
+				if v, err := r.Run(compileForTest(t, src)); err != nil || r.strGo(v.String()) != x.want {
 					t.Fatalf("%s = %v, %v; want %q", src, v, err, x.want)
 				}
 			}
@@ -227,11 +227,11 @@ func viaNotCalled(t *testing.T, r *Runtime, fn string, names []string, run func(
 	before, entries := calls(), r.RegNativeStats().Entries
 	run()
 	if r.RegNativeStats().Entries == entries {
-		t.Errorf("%s: its caller ran no native code", fn)
+		countErrorf(t, "%s: its caller ran no native code", fn)
 	}
 	for what, k := range calls() {
 		if k != before[what] {
-			t.Errorf("%s: %d %s, its calls through call not inlined", fn, k-before[what], what)
+			countErrorf(t, "%s: %d %s, its calls through call not inlined", fn, k-before[what], what)
 		}
 	}
 }

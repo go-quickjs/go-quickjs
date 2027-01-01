@@ -13,7 +13,7 @@ import (
 // past a page.
 
 // jitLearn is the learning of a call at pc of o, cl's function object.
-func jitLearn(pc int32, cl *closure, o *Object) jitInline {
+func jitLearn(pc int32, cl *closure, o Object) jitInline {
 	return jitInline{pc: pc, cl: jitWeakClosureOf(cl), obj: jitWeakObjOf(o), tmpl: jitTemplateOf(cl)}
 }
 
@@ -43,9 +43,9 @@ func jitTemplateOf(cl *closure) *jitTemplate {
 // super().
 // object is x's function object: none of one learned by its code, whose
 // closure is its template's (closure), any closure of it.
-func (x *jitInline) object() *Object {
+func (x *jitInline) object() Object {
 	if x.byCode && !x.forEach && x.tmpl != nil {
-		return nil
+		return 0
 	}
 	return x.obj.get()
 }
@@ -93,7 +93,7 @@ func (x *jitInline) callback() *closure {
 // copy of it (jitLearnedCopy), holds x to its end. It holds the function's
 // code, environment and realm, which x held as long before, and no closure
 // the program made.
-func (x *jitInline) target() (cl *closure, o *Object, byCode bool) {
+func (x *jitInline) target() (cl *closure, o Object, byCode bool) {
 	c, w := x.cl, x.obj
 	if x.forEach {
 		c, w = x.cb, x.cbObj
@@ -103,17 +103,17 @@ func (x *jitInline) target() (cl *closure, o *Object, byCode bool) {
 		if cl == nil {
 			cl = (*closure)(x.tmpl)
 		}
-		return cl, nil, true
+		return cl, 0, true
 	}
 	o = w.get()
-	if (cl == nil && c.set() || o == nil && w.set()) && x.retirable() {
-		return (*closure)(x.tmpl), nil, true
+	if (cl == nil && c.set() || o == 0 && w.set()) && x.retirable() {
+		return (*closure)(x.tmpl), 0, true
 	}
 	return cl, o, x.byCode
 }
-func (x *jitInline) typedProto() *Object  { return x.proto.get() }
-func (x *jitInline) parentClass() *Object { return x.parent.get() }
-func (x *jitInline) activeClass() *Object { return x.active.get() }
+func (x *jitInline) typedProto() Object  { return x.proto.get() }
+func (x *jitInline) parentClass() Object { return x.parent.get() }
+func (x *jitInline) activeClass() Object { return x.active.get() }
 
 // sameCode reports whether x's function is a closure of cl's code,
 // environment and realm (jitRegSameClosureCode), alive or not.
@@ -157,38 +157,76 @@ func (x *jitInline) retirable() bool {
 // target alive, or one learned by its code (retirable).
 func (x *jitInline) learned() bool { return !x.dead() || x.retirable() }
 
-// jitWeakObj is an object the JIT's learning holds weakly (jitInline): a
-// weak pointer, and the object's address, which an identity's question
-// (is) compares first, so that a learning not of the object asks nothing
-// of the collector. An address is no reference, and an object is never
-// moved: one at the address that is not the object -- made there after
-// the object died -- fails the weak pointer's check.
+// jitWeakObj is an engine-heap object held weakly by the JIT's learning
+// (jitInline, jitTarget, jitCallTarget). When an engine-heap collection sweeps
+// the owning template record, dead refs are cleared to 0 while used stays true,
+// so dead() reports true and a newly allocated object reusing the same Ref slot
+// cannot falsely match is().
 type jitWeakObj struct {
-	p  weak.Pointer[Object]
-	at uintptr
+	obj  Object
+	used bool
 }
 
-// jitWeakObjOf is o held weakly; nil, none.
-func jitWeakObjOf(o *Object) jitWeakObj {
-	if o == nil {
+// jitWeakObjOf is o held weakly; 0, none.
+func jitWeakObjOf(o Object) jitWeakObj {
+	if o == 0 {
 		return jitWeakObj{}
 	}
-	return jitWeakObj{p: weak.Make(o), at: uintptr(unsafe.Pointer(o))}
+	return jitWeakObj{obj: o, used: true}
 }
 
-// get is the object, nil if it has died or there is none.
-func (w jitWeakObj) get() *Object { return w.p.Value() }
+// get is the object, 0 if it has died or there is none.
+func (w jitWeakObj) get() Object { return w.obj }
 
-// is reports whether w is o, alive: none, of nil.
-func (w jitWeakObj) is(o *Object) bool {
-	return w.at == uintptr(unsafe.Pointer(o)) && (o == nil || w.p.Value() == o)
+// is reports whether w is o, alive: none, of 0.
+func (w jitWeakObj) is(o Object) bool {
+	if o == 0 {
+		return !w.used
+	}
+	return w.used && w.obj == o
 }
 
 // set reports whether w was made of an object, dead or alive.
-func (w jitWeakObj) set() bool { return w.at != 0 }
+func (w jitWeakObj) set() bool { return w.used }
 
 // dead reports whether w was made of an object that has died.
-func (w jitWeakObj) dead() bool { return w.at != 0 && w.p.Value() == nil }
+func (w jitWeakObj) dead() bool { return w.used && w.obj == 0 }
+
+// sweep clears w.obj if it is no longer live in the engine heap and reports
+// whether a previously set object died.
+func (w *jitWeakObj) sweep(isLive func(uint32) bool) bool {
+	if w.obj != 0 && !isLive(uint32(w.obj)) {
+		w.obj = 0
+		return true
+	}
+	return false
+}
+
+// kill clears w's weak closure pointer while preserving its identity metadata
+// (at, fn, env, realm) so dead() and sameCode() remain accurate when the
+// engine heap reclaims a closure's owning function object before Go's GC.
+func (w *jitWeakClosure) kill() {
+	w.p = weak.Pointer[closure]{}
+}
+
+// sweep clears w's weak closure pointer if its template or any captured
+// upvalue cell has died in the engine heap.
+func (w *jitWeakClosure) sweep(isLive func(uint32) bool) {
+	cl := w.p.Value()
+	if cl == nil {
+		return
+	}
+	if cl.closureCode != nil && cl.closureCode.recordDead {
+		w.p = weak.Pointer[closure]{}
+		return
+	}
+	for _, u := range cl.upvalues {
+		if u != 0 && !isLive(uint32(u)) {
+			w.p = weak.Pointer[closure]{}
+			return
+		}
+	}
+}
 
 // jitWeakClosure is jitWeakObj's of a closure, with what a closure of the
 // same code is known by whether this one lives or not: its function, its
@@ -209,7 +247,7 @@ func jitWeakClosureOf(cl *closure) jitWeakClosure {
 	}
 	w := jitWeakClosure{p: weak.Make(cl), at: uintptr(unsafe.Pointer(cl)), fn: uintptr(unsafe.Pointer(cl.fn)), realm: uintptr(unsafe.Pointer(cl.realm))}
 	if cl.closureCode != nil {
-		w.env = uintptr(unsafe.Pointer(cl.env))
+		w.env = uintptr(cl.env)
 	}
 	return w
 }
@@ -217,7 +255,7 @@ func jitWeakClosureOf(cl *closure) jitWeakClosure {
 // sameCode reports whether w was made of a closure of cl's code,
 // environment and realm, alive or not.
 func (w jitWeakClosure) sameCode(cl *closure) bool {
-	return w.at != 0 && cl != nil && cl.closureCode != nil && w.fn == uintptr(unsafe.Pointer(cl.fn)) && w.env == uintptr(unsafe.Pointer(cl.env)) && w.realm == uintptr(unsafe.Pointer(cl.realm))
+	return w.at != 0 && cl != nil && cl.closureCode != nil && w.fn == uintptr(unsafe.Pointer(cl.fn)) && w.env == uintptr(cl.env) && w.realm == uintptr(unsafe.Pointer(cl.realm))
 }
 
 // get is the closure, nil if it has died or there is none.

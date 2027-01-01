@@ -63,13 +63,13 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 			// instrumentation moves to the heap: no count of the call's own.
 			skipUnlessAllocsOrdinary(t)
 			before := r.jit.viewlessCalls
-			small := testing.AllocsPerRun(20, func() { call(100, want100) })
-			large := testing.AllocsPerRun(20, func() { call(300, want300) })
+			small := allocsPerRun(t, r, 20, 64, func() { call(100, want100) })
+			large := allocsPerRun(t, r, 20, 64, func() { call(300, want300) })
 			if n := r.jit.viewlessCalls - before; n < 21*(100+300) {
-				t.Fatalf("%d calls of Go from the callee's level with no view, want %d", n, 21*(100+300))
+				countFatalf(t, "%d calls of Go from the callee's level with no view, want %d", n, 21*(100+300))
 			}
 			if large != small {
-				t.Errorf("a run of 100 calls of Go from a native callee allocates %.1f, of 300 %.1f: want the same", small, large)
+				countErrorf(t, "a run of 100 calls of Go from a native callee allocates %.1f, of 300 %.1f: want the same", small, large)
 			}
 		})
 	}

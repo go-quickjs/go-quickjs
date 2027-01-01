@@ -97,7 +97,7 @@ func TestJITInEntersBaselineCode(t *testing.T) {
 				if err != nil || !v.IsObject() {
 					t.Fatalf("T's run: %v, %v", v, err)
 				}
-				tcc = v.Object().fn().closure.closureCode
+				tcc = r.objFn(v.Object()).closure.closureCode
 			}
 			ins, _, _, _ := r.JITInCounts()
 			if steps[i] == "drop" {

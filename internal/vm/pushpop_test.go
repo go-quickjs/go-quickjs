@@ -49,7 +49,7 @@ JSON.stringify(out);
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\n got %s\nwant %s", got, want)
 	}
 	r.Close()
@@ -67,11 +67,11 @@ func TestTruncateClearsSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := v.Object()
-	if len(o.elemsOf()) != 1 || !o.elemsOf()[0].IsObject() {
-		t.Fatalf("length %d", len(o.elemsOf()))
+	if len(r.objElems(o)) != 1 || !r.objElems(o)[0].IsObject() {
+		t.Fatalf("length %d", len(r.objElems(o)))
 	}
-	for i, e := range o.elemsOf()[:6][1:] {
-		if e.ref != nil || e.num != 0 {
+	for i, e := range r.objElemsRoom(o)[:6][1:] {
+		if e != Undefined && e != 0 {
 			t.Errorf("slot %d still holds %v", i+1, e)
 		}
 	}

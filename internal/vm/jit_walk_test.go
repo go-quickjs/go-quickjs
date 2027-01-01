@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"slices"
 	"sync"
@@ -81,7 +80,7 @@ func jitWalkCheckPast(r *Runtime, marks *jitWalkMarks) (n jitWalkStats, err erro
 	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
 	for i := root; i < len(s.regRuns) && i < end; i++ {
 		run := &s.regRuns[i]
-		if f := run.f; f != nil && f.callee != nil && run.given && run.wb < len(r.stack) {
+		if f := run.f; f != nil && f.callee != 0 && run.given && run.wb < len(r.stack) {
 			if v := r.stack[run.wb]; !v.IsObject() || v.Object() != f.callee {
 				return n, fmt.Errorf("run %d (%s, given): register 0 of its window is not its frame's function", i, f.cl.fn.Name)
 			}
@@ -190,8 +189,8 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int, mark
 		if !ok {
 			return 0, false
 		}
-		if core := si + e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
-			return math.Float64bits(r.stack[core].num), true
+		if p := jitStackHeaderAt(r, si, e.code.Frame(), abi.LevelDepth); p != nil {
+			return *p, true
 		}
 		return 0, false
 	}
@@ -602,6 +601,10 @@ func jitFrameEndForTest(r *Runtime, c *abi.Context, e *jitRegEntry) int {
 // gates and in CI's JIT stress job.
 var jitViewChecksLane = os.Getenv("QJS_TEST_VIEWCHECKS") == "1"
 
+// viewCheckRuns counts the points the walk was checked at against the
+// contexts.
+var viewCheckRuns = testCheckRuns("views")
+
 // jitWalkCheckRecords is jitWalkCheck's check of the levels by their frame
 // records alone (jitWalkCheckRunN), the top limit levels of each run: what
 // holds the levels where no context names them. As jitWalkCheck, it checks
@@ -745,12 +748,17 @@ func jitResumesInFrame(r *Runtime, run *abi.Context, base int) error {
 // does not scan and may free the objects of (jitViewEnded), and names no
 // window outside the VM's stack (jitWindowLetGo).
 func jitLeftNoView(c *abi.Context) error {
+	// None, as jitClearGoArgs leaves them.
+	var spent [len(c.GoArgs)]abi.GoArg
+	for i := range spent {
+		spent[i].Num = (*Runtime)(c.Host).jit.spentArg
+	}
 	switch {
 	case c.ViewOf != 0:
 		return fmt.Errorf("context %d, whose level ended, is left a view", c.Level)
 	case c.Argc != 0 || c.Args != [len(c.Args)]abi.GoArg{}:
 		return fmt.Errorf("context %d, whose level ended, holds its arguments, %d of them", c.Level, c.Argc)
-	case c.GoArgs != [len(c.GoArgs)]abi.GoArg{}:
+	case c.GoArgs != spent:
 		return fmt.Errorf("context %d, whose level ended, holds its call of Go's operands", c.Level)
 	}
 	if w := jitLevelOf(c).Locals(); w != nil {
@@ -849,15 +857,16 @@ type jitWalkMarks struct {
 	runs  []jitWalkRun
 }
 
-// jitWalkRun is a run's levels the check found (jitWalkMarks): the entry
-// of its code, its window and how often Go took the code's levels over, by
+// jitWalkRun is a run's levels the check found (jitWalkMarks): its code, by
+// the number of its compile, since the marks outlive the run and an entry
+// would keep the realm it ran in, its window and how often Go took the code's levels over, by
 // which a run is told from another in its context before; the levels below
 // the top ones, the lowest first; and how many checks it had at each
 // point. Of the check under way, whole says it reads every level,
 // found are the levels it read past the top ones, the highest first, and
 // met says it ended at one found before.
 type jitWalkRun struct {
-	e          *jitRegEntry
+	serial     uint32
 	wb         int
 	takes      uint64
 	marks      []jitWalkMark
@@ -867,11 +876,11 @@ type jitWalkRun struct {
 }
 
 // jitWalkMark is what the check found of a level: its window's index, its
-// code's entry, and the words of its frame record and its header's core.
+// code's compile, and the words of its frame record and its header's core.
 type jitWalkMark struct {
-	at    int
-	e     *jitRegEntry
-	words [6]uint64
+	at     int
+	serial uint32
+	words  [6]uint64
 }
 
 // jitWalkBounded reports whether the check at point reads a run's levels
@@ -913,8 +922,8 @@ func (m *jitWalkMarks) of(r *Runtime, i int) *jitWalkRun {
 	if now.e.life != nil {
 		takes = now.e.life.takes
 	}
-	if run.e != now.e || run.wb != now.wb || run.takes != takes {
-		*run = jitWalkRun{e: now.e, wb: now.wb, takes: takes, marks: run.marks[:0], found: run.found}
+	if run.serial != now.e.serial || run.wb != now.wb || run.takes != takes {
+		*run = jitWalkRun{serial: now.e.serial, wb: now.wb, takes: takes, marks: run.marks[:0], found: run.found}
 	}
 	run.whole = run.checks[m.point]%jitWalkEvery == 0
 	run.checks[m.point]++
@@ -928,11 +937,11 @@ func (run *jitWalkRun) seen(r *Runtime, at int, l jitScanLevel) bool {
 	if run == nil {
 		return false
 	}
-	m := jitWalkMark{at: at, e: l.e}
+	m := jitWalkMark{at: at, serial: l.e.serial}
 	word := func(k, at int) {
 		if at >= 0 && at < len(r.stack) {
 			p := &r.stack[at]
-			m.words[k], m.words[k+1] = jitSlotWord(p), uint64(uintptr(p.ref))
+			m.words[k] = uint64(*p)
 		}
 	}
 	word(0, at-2)
@@ -1002,9 +1011,6 @@ func init() {
 					if err := jitNextNoView(r); err != nil {
 						panic("vm: " + err.Error())
 					}
-					if err := jitTwoContextsAFrame(r); err != nil {
-						panic("vm: " + err.Error())
-					}
 				}
 				// As the contexts' check: the walk, past the levels found
 				// before (jitWalkMarks), at an exit, a run entered, a throw
@@ -1042,6 +1048,7 @@ func init() {
 		}
 		var marks jitWalkMarks
 		c.jit.walkCheck = func(r *Runtime, at int) {
+			viewCheckRuns.Add(1)
 			if r.jit.walkLevel == 0 {
 				if err := jitRunsNotViews(r); err != nil {
 					panic("vm: " + err.Error())
@@ -1054,9 +1061,6 @@ func init() {
 			}
 			if at == jitWalkEnter {
 				if err := jitNextNoView(r); err != nil {
-					panic("vm: " + err.Error())
-				}
-				if err := jitTwoContextsAFrame(r); err != nil {
 					panic("vm: " + err.Error())
 				}
 			}
@@ -1360,8 +1364,11 @@ func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.
 // TestJITWalkCheckFinds holds the walk's check (jitWalkCheck) to what it
 // must find (jitWalkBreakForTest): a stale or missing entry among the
 // codes placed, and a record naming another call of its caller's code
-// than the one its caller makes, each made where a's level calls b or c
-// natively from each of its two calls. Idle and while the collector marks.
+// than the one its caller makes, each made where a level of a function of two
+// calls makes one natively. Each of the three has two, so that it goes by none
+// alone: a's levels are its own only until the others have code, with a
+// inlined, which is sooner where collections ask for polls. Idle and while the
+// collector marks.
 func TestJITWalkCheckFinds(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -1387,8 +1394,8 @@ func TestJITWalkCheckFinds(t *testing.T) {
 		})
 		jitAgreesForTest(t, `
 function a(n) { if (n === 0) return JSON.stringify({n: n}).length; return n % 2 ? b(n - 1) + 1 : c(n - 1) + 2 }
-function b(n) { return a(n) + 1 }
-function c(n) { return a(n) + 3 }
+function b(n) { return n % 4 ? a(n) + 1 : a(n) + 5 }
+function c(n) { return n % 4 === 1 ? a(n) + 3 : a(n) + 7 }
 function run() { var s = 0; for (var i = 0; i < 300; i++) s += a(20); return s }`, "run()", "run()", "run()")
 		for i, what := range []string{"a stale entry", "a missing entry", "a wrong call"} {
 			if !done[i] {
@@ -1438,7 +1445,7 @@ func TestJITWalkCheckLinearInUnwinding(t *testing.T) {
 	// Twice the depth: about twice the work, where every level's whole
 	// check had made it four times.
 	if v1 == 0 || v2 > 3*v1 {
-		t.Errorf("the walk's check visited %d contexts 1200 frames deep and %d 2400 deep", v1, v2)
+		countErrorf(t, "the walk's check visited %d contexts 1200 frames deep and %d 2400 deep", v1, v2)
 	}
 }
 

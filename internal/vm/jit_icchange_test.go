@@ -31,9 +31,9 @@ func TestJITICChangesNoted(t *testing.T) {
 			`)); err != nil {
 				t.Fatal(err)
 			}
-			obj := func(i int) Value { return r.global.getOwn(r.atoms.intern([]string{"o0", "o1", "o2"}[i])).value() }
+			obj := func(i int) Value { return r.objGetOwn(r.global, r.atoms.intern([]string{"o0", "o1", "o2"}[i])).value() }
 			reaskCallForTest(t, r, "f", 3, obj(0))
-			cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 			fills := func() (n int) {
 				for i := range cl.ic {
 					n += int(cl.ic[i].fills)
@@ -80,8 +80,8 @@ func TestJITICChangeCountedFromIt(t *testing.T) {
 			}
 		`)
 		r.SetJITWarmUp(60, 20)
-		a := r.global.getOwn(r.atoms.intern("a")).value()
-		b := r.global.getOwn(r.atoms.intern("b")).value()
+		a := r.objGetOwn(r.global, r.atoms.intern("a")).value()
+		b := r.objGetOwn(r.global, r.atoms.intern("b")).value()
 		for n := 1; n <= 400; n++ {
 			o := a
 			if change && n >= 3 && n%2 == 1 {
@@ -118,9 +118,9 @@ func TestJITICChangeUnnotedCountsFromCheck(t *testing.T) {
 			}
 		`)
 		r.SetJITWarmUp(60, 20)
-		a := r.global.getOwn(r.atoms.intern("a")).value()
-		b := r.global.getOwn(r.atoms.intern("b")).value()
-		cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+		a := r.objGetOwn(r.global, r.atoms.intern("a")).value()
+		b := r.objGetOwn(r.global, r.atoms.intern("b")).value()
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 		for n := 1; n <= 400; n++ {
 			o := a
 			if n >= 3 && n%2 == 1 {

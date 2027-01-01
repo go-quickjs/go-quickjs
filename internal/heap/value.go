@@ -1,7 +1,5 @@
 package heap
 
-import "math"
-
 // Ref is a 32-bit compressed engine-heap reference.
 // On 64-bit targets it is (addr - heapBase) >> 3 (32 GiB span).
 // On 32-bit targets it is the raw 32-bit address (heapBase == 0).
@@ -75,30 +73,6 @@ const (
 	RecordCode
 )
 
-// FloatValue boxes a float64, canonicalizing any NaN to CanonicalNaNBits.
-func FloatValue(f float64) Value {
-	if f != f {
-		return Value(CanonicalNaNBits)
-	}
-	return Value(math.Float64bits(f))
-}
-
-// BoolValue boxes a boolean.
-func BoolValue(b bool) Value {
-	if b {
-		return True
-	}
-	return False
-}
-
-// ShortBigIntValue boxes an int64 in [-2^49, 2^49-1] without allocation.
-func ShortBigIntValue(i int64) (Value, bool) {
-	if i < shortBigMin || i > shortBigMax {
-		return 0, false
-	}
-	return Value(ShortBigIntBase | (uint64(i) & shortBigMask)), true
-}
-
 // RecordValue boxes a (table, id) record number (3 bits table, 29 bits id).
 func RecordValue(table RecordTable, id uint32) Value {
 	return Value(TagRecordNumber | uint64(table&7)<<29 | uint64(id&((1<<29)-1)))
@@ -110,11 +84,9 @@ func RefValue(tag uint64, ref Ref) Value {
 }
 
 func ObjectValue(ref Ref) Value      { return RefValue(TagObject, ref) }
-func StringValue(ref Ref) Value      { return RefValue(TagString, ref) }
 func SymbolValue(ref Ref) Value      { return RefValue(TagSymbol, ref) }
 func HeapBigIntValue(ref Ref) Value  { return RefValue(TagHeapBigInt, ref) }
 func AccessorValue(ref Ref) Value    { return RefValue(TagAccessor, ref) }
-func CellValue(ref Ref) Value        { return RefValue(TagCell, ref) }
 func ElemsRecordValue(ref Ref) Value { return RefValue(TagElemsRecordSlot, ref) }
 
 func (v Value) IsNumber() bool { return uint64(v) < TagBase }
@@ -124,21 +96,14 @@ func (v Value) IsNumber() bool { return uint64(v) < TagBase }
 // comparison of a uint64 shifted right with a constant of 2^31 to 2^32 as if
 // the constant were negative.
 
-func (v Value) IsUndefined() bool { return v == Undefined }
-func (v Value) IsNull() bool      { return v == Null }
-func (v Value) IsBool() bool      { return uint32(uint64(v)>>32) == uint32(TagBool>>32) }
-func (v Value) Bool() bool        { return uint64(v)&1 != 0 }
-
 func (v Value) IsHeapRef() bool      { return uint64(v)>>48 == HeapRefPrefix }
 func (v Value) IsObject() bool       { return uint32(uint64(v)>>32) == uint32(TagObject>>32) }
 func (v Value) IsString() bool       { return uint32(uint64(v)>>32) == uint32(TagString>>32) }
 func (v Value) IsSymbol() bool       { return uint32(uint64(v)>>32) == uint32(TagSymbol>>32) }
 func (v Value) IsHeapBigInt() bool   { return uint32(uint64(v)>>32) == uint32(TagHeapBigInt>>32) }
-func (v Value) IsCell() bool         { return uint32(uint64(v)>>32) == uint32(TagCell>>32) }
 func (v Value) IsRecordNumber() bool { return uint32(uint64(v)>>32) == uint32(TagRecordNumber>>32) }
 func (v Value) IsShortBigInt() bool  { return uint64(v) >= ShortBigIntBase }
 func (v Value) IsVirtualWord() bool  { return uint64(v)>>48 == VirtualWordPrefix }
-func (v Value) IsReservedNaN() bool  { return uint64(v) == TagBase }
 
 // isMade reports whether v is of a kind that is made, one of those
 // docs/engine-heap-design.md lists. Nothing asks but the heap's check of
@@ -156,10 +121,6 @@ func (v Value) isMade() bool {
 }
 
 func (v Value) Ref() Ref { return Ref(uint32(v)) }
-
-func (v Value) Float64() float64 {
-	return math.Float64frombits(uint64(v))
-}
 
 func (v Value) ShortBigInt() int64 {
 	// Sign-extend bit 49.

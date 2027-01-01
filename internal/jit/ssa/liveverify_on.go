@@ -22,8 +22,7 @@ func liveAcrossRef(f *Func) ([]*Value, [][]*Value) {
 			case v.Op == OpPropWrite, v.Op == OpElemStore, v.Op == OpElemWrite, v.Op == OpCall && v.Calls() != nil, v.Op == OpBigBox:
 				stores = append(stores, v)
 			case v.Type == Tagged && v.Shadow != nil:
-				// A kept value's too: while the collector marks, it is still
-				// read from its cell (OpKeep).
+				// A kept value's too, whose shadow is its keep.
 				cands = append(cands, v)
 			}
 		}
@@ -262,14 +261,14 @@ func windowDeadRef(v *Value, k int) bool {
 }
 
 // checkCallStates panics where a call that may leave with its own state
-// once it has run script (exitReadsRef) has a value there whose pointer
-// word its exit would read from a cell the call may write: one neither
+// once it has run script (exitReadsRef) has a value there that its
+// exit would read from a cell the call may write: one neither
 // kept nor in a cell nothing writes. It holds of the function whatever
 // found its keeps.
 //
 // Nor may the call write the cell that holds the object such a cell is in
-// (Holder), found as the keeps are, which would let the collector take the
-// object, and the word with it.
+// (Holder), found as the keeps are, which would let a collection take the
+// object, and the value with it.
 func checkCallStates(f *Func) {
 	// The compile's count of its work is not the check's.
 	defer func(steps int) { f.HolderSteps = steps }(f.HolderSteps)
@@ -325,10 +324,10 @@ func checkCallStates(f *Func) {
 }
 
 // checkKeeps panics where a keep writes a keep cell that a value used
-// after it may hold its pointer word in, through its shadow: a phi of a
-// kept value, carried round a loop to the value's keep, not kept itself
-// (keepPhis). A keep's own value, read by its ref before, and a copy's,
-// whose number word alone it takes, are no reads of the pointer word.
+// after it may be read from, through its shadow: a phi of a kept value,
+// carried round a loop to the value's keep, not kept itself (keepPhis). A
+// keep's own value, read by its ref before, and a copy's, whose word it
+// takes, are no reads of the cell.
 func checkKeeps(f *Func) {
 	var keeps, cands []*Value
 	for _, b := range f.Blocks {
@@ -429,11 +428,11 @@ func checkUnmade(f *Func) {
 	}
 }
 
-// checkSlotStores panics where a value's pointer word lies in a slot of the
-// frame that the code writes -- a parameter's (storeHome), a captured
-// local's without a cell of its own (storeCaptured): a slot's own load, or
-// a phi of nothing else, reads it there whenever it is used, after the
-// write too. Such a slot is read as a cell (OpLocalCell), whose stores the
+// checkSlotStores panics where a value's origin is a slot of the frame
+// that the code writes -- a parameter's (storeHome), a captured local's
+// without a cell of its own (storeCaptured): an exit takes a slot's own
+// load, or a phi of nothing else, to be there still, after the write
+// too. Such a slot is read as a cell (OpLocalCell), whose stores the
 // keeps know. A header's state alone may name the load: an entry's, whose
 // exits leave the slot as it is.
 func checkSlotStores(f *Func) {

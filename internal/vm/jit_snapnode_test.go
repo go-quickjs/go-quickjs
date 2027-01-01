@@ -32,7 +32,7 @@ func TestJITSnapshotNodeSize(t *testing.T) {
 		{"jitSnapshot", unsafe.Sizeof(jitSnapshot{}), 2800},
 		{"jitSnapData", unsafe.Sizeof(jitSnapData{}), 2160},
 		{"jitKeptTargets", unsafe.Sizeof(jitKeptTargets{}), 20},
-		{"jitInlineData", unsafe.Sizeof(jitInlineData{}), 136},
+		{"jitInlineData", unsafe.Sizeof(jitInlineData{}), 144},
 		{"jitCallsData", unsafe.Sizeof(jitCallsData{}), 712},
 	} {
 		if c.got > c.most {

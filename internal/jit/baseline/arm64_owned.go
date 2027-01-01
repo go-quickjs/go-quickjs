@@ -64,19 +64,17 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 	a.Br(x16)
 	B := k.w.B()
 	if slotForm(B) {
-		marking, done := a.NewLabel(), a.NewLabel()
 		ops := [1]int64{int64(B)}
-		labels := [3]Label{back, marking, done}
+		labels := [1]Label{back}
 		if s := c.stampOf(&ownedContBodyStamp, (*Compiler).segOwnedContBody, len(ops), labels[:]); s != nil {
 			a.Stamp(s, ops[:], labels[:])
 		} else {
 			c.segOwnedContBody(ops[:], labels[:])
 		}
-		c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(B) + 8)})
 	} else {
 		a.Bind(back)
 		a.Load(x5, ctx, l.CtxV0)
-		c.storeValue(B, l.CtxV1, ctx)
+		a.Store(rgs, slotOff(B), x5)
 	}
 	c.lit(tab, l.BLTable)
 	a.Store(ctx, l.CtxTable, tab)

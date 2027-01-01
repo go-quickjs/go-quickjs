@@ -26,7 +26,7 @@ package vm
 // carries one listing `keys`, `values` and the rest, so that adding a method to
 // it does not change what an unqualified `values` means inside
 // `with (someArray)`.
-func (r *Runtime) withFound(scopes []*Object, name Atom, limit int) (*Object, bool, error) {
+func (r *Runtime) withFound(scopes []Object, name Atom, limit int) (Object, bool, error) {
 	// Only the innermost limit objects are consulted: a binding declared
 	// between two `with` statements is shadowed by the inner one and not by
 	// the outer, and the compiler works out how many that leaves.
@@ -35,35 +35,33 @@ func (r *Runtime) withFound(scopes []*Object, name Atom, limit int) (*Object, bo
 	}
 	for i := len(scopes) - 1; i >= 0; i-- {
 		o := scopes[i]
-		if withAbsent(o, name) {
+		if r.withAbsent(o, name) {
 			continue
 		}
 		has, err := r.hasPropErr(o, name)
 		if err != nil {
-			return nil, false, err
+			return 0, false, err
 		}
 		if !has {
 			continue
 		}
 		blocked, err := r.unscopable(o, name)
 		if err != nil {
-			return nil, false, err
+			return 0, false, err
 		}
 		if blocked {
 			continue
 		}
 		return o, true, nil
 	}
-	return nil, false, nil
+	return 0, false, nil
 }
 
 // chainHasProxy reports whether a proxy is on an object's prototype chain,
 // which can observe what is asked of it and in what order.
-func chainHasProxy(o *Object) bool {
-	for ; o != nil; o = o.proto() {
-		// Every object of the class is a proxy, which proxyOf would ask of
-		// its data too: so small, the walk stays inlinable.
-		if o.class == ClassProxy {
+func (r *Runtime) chainHasProxy(o Object) bool {
+	for ; o != 0; o = r.objProto(o) {
+		if r.objClass(o) == ClassProxy {
 			return true
 		}
 	}
@@ -77,16 +75,16 @@ func chainHasProxy(o *Object) bool {
 // traps -- and the property may be gone by the time the read happens. A binding
 // that vanished reads as undefined in sloppy code and is a ReferenceError in
 // strict code, which is what an environment record does with one.
-func (r *Runtime) withRead(o *Object, name Atom, strict bool) (Value, error) {
+func (r *Runtime) withRead(o Object, name Atom, strict bool) (Value, error) {
 	// On an ordinary chain Get itself gives undefined for a missing
 	// binding in sloppy code. Check the chain after unscopables: a
 	// getter may have installed a proxy, whose has trap must run.
 	if !strict {
 		p := o
-		for p != nil && p.class == ClassObject {
-			p = p.proto()
+		for p != 0 && r.objClass(p) == ClassObject {
+			p = r.objProto(p)
 		}
-		if p == nil {
+		if p == 0 {
 			return r.getProp(o, name, Obj(o))
 		}
 	}
@@ -105,7 +103,7 @@ func (r *Runtime) withRead(o *Object, name Atom, strict bool) (Value, error) {
 
 // withWrite assigns to a binding through a `with` object, asking the same
 // question first for the same reason.
-func (r *Runtime) withWrite(o *Object, name Atom, v Value, strict bool) error {
+func (r *Runtime) withWrite(o Object, name Atom, v Value, strict bool) error {
 	has, err := r.hasPropErr(o, name)
 	if err != nil {
 		return err
@@ -118,7 +116,7 @@ func (r *Runtime) withWrite(o *Object, name Atom, v Value, strict bool) error {
 }
 
 // unscopable reports whether an object's Symbol.unscopables hides a name.
-func (r *Runtime) unscopable(o *Object, name Atom) (bool, error) {
+func (r *Runtime) unscopable(o Object, name Atom) (bool, error) {
 	key := r.atoms.internSymbol(r.wellKnown.unscopables)
 	v, err := r.getProp(o, key, Obj(o))
 	if err != nil {
@@ -131,22 +129,22 @@ func (r *Runtime) unscopable(o *Object, name Atom) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return blocked.Truthy(), nil
+	return r.Truthy(blocked), nil
 }
 
 // withAbsent recognizes a name missing all the way up an ordinary
 // object's chain. An empty table needs no lookup and a larger one's
 // index remembers misses until the next insertion of that name.
-func withAbsent(o *Object, name Atom) bool {
+func (r *Runtime) withAbsent(o Object, name Atom) bool {
 	if name.IsIndex() {
 		return false
 	}
-	for ; o != nil; o = o.proto() {
-		if o.class != ClassObject {
+	for ; o != 0; o = r.objProto(o) {
+		if r.objClass(o) != ClassObject {
 			return false
 		}
-		if o.valn != 0 {
-			x := o.shapeIndex()
+		if r.objValn(o) != 0 {
+			x := r.objShapeIndex(o)
 			if x == nil {
 				return false
 			}
@@ -162,24 +160,24 @@ func withAbsent(o *Object, name Atom) bool {
 // binding nor the check of Symbol.unscopables can run script. Otherwise
 // start the ordinary probe at the scope object, with no observable work
 // done yet.
-func (r *Runtime) withData(o *Object, name Atom) (ownProp, bool) {
+func (r *Runtime) withData(o Object, name Atom) (ownProp, bool) {
 	if name.IsIndex() {
 		return ownProp{}, false
 	}
-	prop, ok := withPlainProperty(o, name)
+	prop, ok := r.withPlainProperty(o, name)
 	if !ok || !prop.ok() {
 		return prop, ok
 	}
-	u, ok := withPlainProperty(o, r.atoms.internSymbol(r.wellKnown.unscopables))
+	u, ok := r.withPlainProperty(o, r.atoms.internSymbol(r.wellKnown.unscopables))
 	if !ok {
 		return ownProp{}, false
 	}
 	if u.ok() && u.value().IsObject() {
-		blocked, ok := withPlainProperty(u.value().Object(), name)
+		blocked, ok := r.withPlainProperty(u.value().Object(), name)
 		if !ok {
 			return ownProp{}, false
 		}
-		if blocked.ok() && blocked.value().Truthy() {
+		if blocked.ok() && r.Truthy(blocked.value()) {
 			return ownProp{i: -1}, true
 		}
 	}
@@ -188,13 +186,13 @@ func (r *Runtime) withData(o *Object, name Atom) (ownProp, bool) {
 
 // withPlainProperty finds a named data property or its absence on an
 // ordinary chain. An accessor or exotic object needs the full lookup.
-func withPlainProperty(o *Object, key Atom) (ownProp, bool) {
-	for ; o != nil; o = o.proto() {
-		if o.class != ClassObject {
+func (r *Runtime) withPlainProperty(o Object, key Atom) (ownProp, bool) {
+	for ; o != 0; o = r.objProto(o) {
+		if r.objClass(o) != ClassObject {
 			return ownProp{}, false
 		}
-		if o.valn != 0 {
-			if p := o.getOwn(key); p.ok() && p.flags()&propPrivate == 0 {
+		if r.objValn(o) != 0 {
+			if p := r.objGetOwn(o, key); p.ok() && p.flags()&propPrivate == 0 {
 				return p, !p.isAccessor()
 			}
 		}

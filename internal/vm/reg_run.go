@@ -82,6 +82,12 @@ type regCode struct {
 	// the call's, or the global object for a plain call where it coerces
 	// its this. In the padding after typed.
 	jitIn bool
+	// applyFast says the native handler of f.apply may enter this code at
+	// once, without nativeApply: not suspending, not a class's constructor,
+	// with no direct eval, of a function that has no typed code to link.
+	// Settled as the code is made, as all here that native code reads: the
+	// code is every runtime's that runs the program.
+	applyFast bool
 	// leafArg is the parameter a regLeafArg body returns, and leafVal the
 	// value a regLeafConst body does.
 	leafArg int32

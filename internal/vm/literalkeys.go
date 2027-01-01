@@ -6,6 +6,7 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Literals with the same keys, in any code of a realm, have one root.
@@ -189,6 +190,7 @@ func keyObjectSite[_ any](r *Runtime, cl *closure, pc int, ic *propCache) {
 func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 	if root := rootOfKeys[struct{}](r, keys); root != nil {
 		ic.shape = root
+		ic.shapeID = root.recordID
 		if keys == noKeysHash && ic.idx == 0 {
 			siteStart[struct{}](ic)
 		}
@@ -228,13 +230,12 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 // its child's {} before its own is filled -- can only teach too little,
 // never too much.
 //
-// A site learns its objects' index keys alike: the room for a record of
-// one word (ordelems_word.go), in the same allocation as the object
-// (newShapedRecord), is the most indices a sample's record held, and none
-// once a sample has no record of one word -- most sites' objects have no
-// index, and a record's room is no object's to carry unless every sample
-// had one. It is kept in idx past the names' room, which is at most
-// maxRoom (emptySiteNames, siteRecord).
+// A site learns its objects' index keys alike: the room their records of one
+// word (ordelems_word.go) are made with at their first index
+// (newShapedRecord) is the most indices a sample's record held, and a first
+// store's room once a sample has no record of one word. It is kept in idx
+// past the names' room, which is at most maxRoom (emptySiteNames,
+// siteRecord).
 //
 // Every new_object site learns its record so, not {} alone: a literal of
 // names alone, of a spread or of a computed key, whose entry no literal's
@@ -314,9 +315,9 @@ func siteLearns(ic *propCache) bool { return ic.fills != 0 || ic.idx == 0 }
 // it read, the object made with the room, and kept as the next.
 //
 //go:noinline
-func siteMake[_ any](r *Runtime, ic *propCache, root *shape, m int) *Object {
+func siteMake[_ any](r *Runtime, ic *propCache, root *shape, m int) Object {
 	sample := siteLearn[struct{}](r, ic)
-	o := newShapedRecord(root, ClassObject, siteNames(ic, root, m), siteRecord(ic))
+	o := r.newShapedRecord(root, ClassObject, siteNames(ic, root, m), siteRecord(ic))
 	if sample {
 		siteSample[struct{}](r, ic, o)
 	}
@@ -329,11 +330,11 @@ func siteMake[_ any](r *Runtime, ic *propCache, root *shape, m int) *Object {
 // record it learned.
 //
 //go:noinline
-func siteObject[_ any](r *Runtime, ic *propCache, root *shape, m int) *Object {
+func siteObject[_ any](r *Runtime, ic *propCache, root *shape, m int) Object {
 	if siteLearns(ic) {
 		return siteMake[struct{}](r, ic, root, m)
 	}
-	return newShapedRecord(root, ClassObject, m, siteRecord(ic))
+	return r.newShapedRecord(root, ClassObject, m, siteRecord(ic))
 }
 
 // siteLearn has the new_object site ic, about to make an object while it
@@ -349,7 +350,7 @@ func siteLearn[_ any](r *Runtime, ic *propCache) bool {
 		return false
 	}
 	if s, ok := r.siteSamples[ic]; ok {
-		siteRead[struct{}](ic, s.given())
+		siteRead[struct{}](r, ic, s.given())
 		if ic.fills == 0 {
 			delete(r.siteSamples, ic)
 		}
@@ -362,17 +363,17 @@ func siteLearn[_ any](r *Runtime, ic *propCache) bool {
 // pool's of the first, in the order of their indices, which the pool gives
 // out from the highest, and held the pool's count of those it holds.
 type siteSampleOf struct {
-	o    *Object
-	pool []*Object
+	o    Object
+	pool []Object
 	lo   int
 	held *uint64
 }
 
 // given is the objects of s given out: the interpreter's, or those of a
 // pool's at or past the count it holds.
-func (s siteSampleOf) given() []*Object {
+func (s siteSampleOf) given() []Object {
 	if s.pool == nil {
-		return []*Object{s.o}
+		return []Object{s.o}
 	}
 	return s.pool[s.unused():]
 }
@@ -387,9 +388,9 @@ func (s siteSampleOf) unused() int {
 
 // siteRead counts each of objs as a sample of the new_object site ic, till
 // it has taken all it takes.
-func siteRead[_ any](ic *propCache, objs []*Object) {
+func siteRead[_ any](r *Runtime, ic *propCache, objs []Object) {
 	for _, o := range objs {
-		siteObserve[struct{}](ic, o)
+		siteObserve[struct{}](r, ic, o)
 		if ic.fills == 0 {
 			return
 		}
@@ -397,7 +398,7 @@ func siteRead[_ any](ic *propCache, objs []*Object) {
 }
 
 // siteSample keeps o as the new_object site ic's sample.
-func siteSample[_ any](r *Runtime, ic *propCache, o *Object) {
+func siteSample[_ any](r *Runtime, ic *propCache, o Object) {
 	if r.siteSamples == nil {
 		r.siteSamples = map[*propCache]siteSampleOf{}
 	}
@@ -406,7 +407,7 @@ func siteSample[_ any](r *Runtime, ic *propCache, o *Object) {
 
 // sitePoolSample keeps objs, the objects of a pool from index lo, held the
 // pool's count of those it holds, as the new_object site ic's sample.
-func sitePoolSample[_ any](r *Runtime, ic *propCache, objs []*Object, lo int, held *uint64) {
+func sitePoolSample[_ any](r *Runtime, ic *propCache, objs []Object, lo int, held *uint64) {
 	if r.siteSamples == nil {
 		r.siteSamples = map[*propCache]siteSampleOf{}
 	}
@@ -416,17 +417,15 @@ func sitePoolSample[_ any](r *Runtime, ic *propCache, objs []*Object, lo int, he
 // siteObserve counts o as a sample of the new_object site ic: the names'
 // room is the most a sample of a layout of the tree's held, up to maxRoom,
 // and the record's the most indices a sample's record of one word held.
-func siteObserve[_ any](ic *propCache, o *Object) {
-	if s := o.shape; s != nil && !s.unique && !s.loose {
-		ic.idx = ic.idx&^(1<<siteRecShift-1) | int32(max(emptySiteNames(ic), min(int(o.valn), maxRoom)))
+func siteObserve[_ any](r *Runtime, ic *propCache, o Object) {
+	if s := r.objShape(o); s != nil && !s.unique && !s.loose {
+		ic.idx = ic.idx&^(1<<siteRecShift-1) | int32(max(emptySiteNames(ic), min(int(r.objValn(o)), maxRoom)))
 	}
-	if b, ok := o.recordWordIf(); ok {
+	if b, _, ok := r.objRecWord(o); ok {
 		ic.idx = ic.idx&^((1<<7-1)<<siteRecShift) | int32(max(siteRecord(ic), bits.OnesCount64(b)))<<siteRecShift
 	} else {
 		ic.idx |= siteRecNone
 		if s := ic.shape; s != nil && s.rootClass != emptyRootClass {
-			// Of a site other than a {}, which reads no names' room: all
-			// it learns.
 			ic.fills = 0
 		}
 	}
@@ -442,10 +441,7 @@ func siteObserve[_ any](ic *propCache, o *Object) {
 func siteSamplesLetGo[_ any](r *Runtime) {
 	for ic, s := range r.siteSamples {
 		if n := s.unused(); n != 0 {
-			// Objects of a pool's that it holds still: those it gave out
-			// read, the rest kept for when it has, till the site has
-			// taken all it takes.
-			siteRead[struct{}](ic, s.pool[n:])
+			siteRead[struct{}](r, ic, s.pool[n:])
 			if ic.fills != 0 {
 				s.pool = s.pool[:n]
 				r.siteSamples[ic] = s
@@ -454,7 +450,7 @@ func siteSamplesLetGo[_ any](r *Runtime) {
 			delete(r.siteSamples, ic)
 			continue
 		}
-		siteRead[struct{}](ic, s.given())
+		siteRead[struct{}](r, ic, s.given())
 		delete(r.siteSamples, ic)
 	}
 	if len(r.siteSamples) == 0 {
@@ -469,7 +465,7 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 	if t.building {
 		return nil
 	}
-	side := sideOf[struct{}](p.ownLayout())
+	side := sideOf[struct{}](r.ownLayout(p))
 	ps := side.programs
 	if ps == nil {
 		ps = &programTable{}
@@ -477,19 +473,22 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 	}
 	l := ps.roots
 	if l == nil {
-		p.flags |= objProtoMet
+		r.objAddFlags(p, objProtoMet)
 		l = &literalRoots{byKeys: map[uint64]weak.Pointer[shape]{}, at: literalRootsAt}
 		ps.roots = l
 	}
 	if w, ok := l.byKeys[keys]; ok {
-		if root := w.Value(); root != nil {
+		if root := w.Value(); root != nil && !root.recordDead {
 			return root
 		}
 	} else if len(l.byKeys) >= l.at {
-		maps.DeleteFunc(l.byKeys, func(_ uint64, w weak.Pointer[shape]) bool { return w.Value() == nil })
+		maps.DeleteFunc(l.byKeys, func(_ uint64, w weak.Pointer[shape]) bool {
+			s := w.Value()
+			return s == nil || s.recordDead
+		})
 		l.at = max(literalRootsAt, 2*len(l.byKeys))
 	}
-	if !takeShape[struct{}](t, nil) {
+	if !takeShape[struct{}](t, 0) {
 		return nil
 	}
 	root := &shape{tree: t, num: t.nextNum(), proto: p}
@@ -517,7 +516,7 @@ const literalMapCacheSize = 128
 // makes it a root the tree's sweeps walk from (noteRoot), as any root.
 //
 //go:noinline
-func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, keys []uint32, vals []Value) *Object {
+func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, keys []uint32, vals []Value) Object {
 	t, proto := r.shapes, r.proto.object
 	n := len(keys)
 	ks := make([]propKey, n)
@@ -526,10 +525,12 @@ func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, k
 	}
 	s := &shape{tree: t, num: t.nextNum(), proto: proto, n: int32(n), keys: ks, key: ks[n-1].key, flags: propDefault}
 	chargeShape[struct{}](t, proto)
-	o := newShapedLiteral(s, ClassObject, n)
-	copy(o.vals()[:n], vals)
-	o.valn = uint32(n)
-	o.buildIndex()
+	o := r.newShapedLiteral(s, ClassObject, n)
+	r.heap.ObjSetValn(heap.Ref(o), uint32(n))
+	for i, v := range vals {
+		r.storeProp(o, int32(i), v)
+	}
+	r.objBuildIndex(o)
 	ic.next, ic.s1 = s, root
 	return o
 }
@@ -543,6 +544,6 @@ func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, k
 // module's tables, made once.
 //
 //go:noinline
-func literalOwnTable[_ any](r *Runtime, n int) *Object {
-	return newShapedLiteral(newUniqueShape(r.shapes, r.proto.object, nil, nil), ClassObject, n)
+func literalOwnTable[_ any](r *Runtime, n int) Object {
+	return r.newShapedLiteral(newUniqueShape(r.shapes, r.proto.object, nil, nil), ClassObject, n)
 }

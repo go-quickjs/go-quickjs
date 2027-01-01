@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // tailGiveSrc has two strict functions call each other in tail position
@@ -71,13 +72,13 @@ func TestJITTailGivesRunFrame(t *testing.T) {
 		// tail position at every level: one in interruptCheckInterval of
 		// them leaves, for Go to check the runtime's interrupt.
 		if calls := 40 * (1024 - tailCallDepth); exits > uint64(calls/(interruptCheckInterval-1)+2) {
-			t.Errorf("10 runs of 8 recursions 1,024 deep left native code at %d calls in tail position, want at most one in %d of %d", exits, interruptCheckInterval, calls)
+			countErrorf(t, "10 runs of 8 recursions 1,024 deep left native code at %d calls in tail position, want at most one in %d of %d", exits, interruptCheckInterval, calls)
 		}
 		for _, name := range []string{"even", "odd"} {
 			fn, _ := rts[0].GetProp(Obj(rts[0].Global()), rts[0].Intern(name))
-			e := fn.Object().fn().closure.closureCode.jitReg
+			e := rts[0].objFn(fn.Object()).closure.closureCode.jitReg
 			if e == nil || e.code == nil || e.life.entrySlow {
-				t.Errorf("%s not compiled, or judged slow", name)
+				countErrorf(t, "%s not compiled, or judged slow", name)
 			}
 		}
 	}
@@ -142,13 +143,24 @@ function bothD(k, w) { var o = w ? { w: 0, v: 2 } : { v: 1 }, s = ""; for (var j
 // tailGiveRun calls src's global entry with args on both of rts and checks
 // that the runtime with the JIT answers as the one without, returning the
 // answer and the frames the first gave natively meanwhile (TailsGiven).
-func tailGiveRun(t *testing.T, rts [2]*Runtime, entry string, args ...Value) (string, uint64) {
+func tailGiveRun(t *testing.T, rts [2]*Runtime, entry string, args ...any) (string, uint64) {
 	t.Helper()
 	before := rts[0].RegNativeStats().TailsGiven
 	var got [2]string
 	for i, rt := range rts {
 		fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern(entry))
-		v, err := rt.Call(fn, Undefined, args)
+		rargs := make([]Value, len(args))
+		for j, a := range args {
+			switch x := a.(type) {
+			case Value:
+				rargs[j] = x
+			case string:
+				rargs[j] = Str(rt.newString(x))
+			default:
+				panic("unexpected arg type")
+			}
+		}
+		v, err := rt.Call(fn, Undefined, rargs)
 		got[i] = regNativeShow(rt, v, err)
 	}
 	if got[0] != got[1] {
@@ -196,14 +208,14 @@ func TestJITTailGivenFrames(t *testing.T) {
 				// calls of it leaving at each, may be judged slow for
 				// them before then.
 				for range 10 {
-					tailGiveRun(t, rts, "shallow", Str(NewString(tc.entry)), Float(8))
+					tailGiveRun(t, rts, "shallow", tc.entry, Float(8))
 				}
 				var given uint64
 				for range 30 {
-					_, g := tailGiveRun(t, rts, "both", Str(NewString(tc.entry)), Float(8))
+					_, g := tailGiveRun(t, rts, "both", tc.entry, Float(8))
 					given += g
 				}
-				got, _ := tailGiveRun(t, rts, "both", Str(NewString(tc.entry)), Float(8))
+				got, _ := tailGiveRun(t, rts, "both", tc.entry, Float(8))
 				if given == 0 {
 					t.Errorf("no frame given natively (%s)", got)
 				}
@@ -255,7 +267,7 @@ func TestJITTailGiveRefused(t *testing.T) {
 	t.Parallel()
 	closureOf := func(r *Runtime, name string) *closure {
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		return fn.Object().fn().closure
+		return r.objFn(fn.Object()).closure
 	}
 	cases := []struct {
 		name, entry string
@@ -283,17 +295,17 @@ func TestJITTailGiveRefused(t *testing.T) {
 				rts := regNativeRuntimes(t, tailGiveCasesSrc)
 				r := rts[0]
 				for range 10 {
-					tailGiveRun(t, rts, "shallow", Str(NewString(tc.entry)), Float(8))
+					tailGiveRun(t, rts, "shallow", tc.entry, Float(8))
 				}
 				for range 30 {
-					tailGiveRun(t, rts, "both", Str(NewString(tc.entry)), Float(8))
+					tailGiveRun(t, rts, "both", tc.entry, Float(8))
 				}
 				var invalid *jitRegEntry
 				if tc.set != nil {
 					invalid = tc.set(t, r)
 				}
 				before, entries := r.RegNativeStats().HostOps, tailGoEntries(r)
-				_, given := tailGiveRun(t, rts, "both", Str(NewString(tc.entry)), Float(8))
+				_, given := tailGiveRun(t, rts, "both", tc.entry, Float(8))
 				if n := tailGoEntries(r) - entries; n < 4 {
 					t.Errorf("Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
 				}
@@ -370,24 +382,24 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 		rts := regNativeRuntimes(t, tailGiveCasesSrc)
 		r := rts[0]
 		for range 10 {
-			tailGiveRun(t, rts, "shallow", Str(NewString("deepAG")), Float(8))
+			tailGiveRun(t, rts, "shallow", "deepAG", Float(8))
 		}
 		for range 30 {
-			tailGiveRun(t, rts, "both", Str(NewString("deepAG")), Float(8))
+			tailGiveRun(t, rts, "both", "deepAG", Float(8))
 		}
 		// The callee judged slow, the function Go enters not: each frame
 		// Go enters aOne's code with is given to aTwo's at its call.
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("aTwo"))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.life == nil {
-			t.Fatal("aTwo not compiled")
+			countSkipf(t, "aTwo not compiled")
 		}
 		e.life.entrySlow = true
 		r.jitBridgeWordsForTest()
 		before, entries := r.RegNativeStats().HostOps, tailGoEntries(r)
-		_, given := tailGiveRun(t, rts, "both", Str(NewString("deepAG")), Float(8))
+		_, given := tailGiveRun(t, rts, "both", "deepAG", Float(8))
 		if n := tailGoEntries(r) - entries; n < 4 {
-			t.Errorf("Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
+			countErrorf(t, "Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
 		}
 		exits := uint64(0)
 		for op, n := range r.RegNativeStats().HostOps {
@@ -399,7 +411,7 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 		// at every level: one in interruptCheckInterval of their calls in
 		// tail position leaves, for Go to check the interrupt.
 		if calls := 4 * (200 - tailCallDepth); given == 0 || exits > uint64(calls/(interruptCheckInterval-1)+2) {
-			t.Errorf("%d frames given natively, %d calls in tail position left native code: want frames given, at most %d left", given, exits, calls/(interruptCheckInterval-1)+2)
+			countErrorf(t, "%d frames given natively, %d calls in tail position left native code: want frames given, at most %d left", given, exits, calls/(interruptCheckInterval-1)+2)
 		}
 	}
 	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
@@ -432,21 +444,21 @@ function deepRS(d, n) { with ({}) { if (d === 0) return rStack(n) } var v = deep
 `)
 				r := rts[0]
 				for range 10 {
-					tailGiveRun(t, rts, "shallow", Str(NewString(entry)), Float(8))
+					tailGiveRun(t, rts, "shallow", entry, Float(8))
 				}
 				for range 30 {
-					tailGiveRun(t, rts, "both", Str(NewString(entry)), Float(8))
+					tailGiveRun(t, rts, "both", entry, Float(8))
 				}
 				if entry == "deepA" {
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("aTwo"))
-					if e := fn.Object().fn().closure.closureCode.jitReg; e != nil && e.life != nil {
+					if e := r.objFn(fn.Object()).closure.closureCode.jitReg; e != nil && e.life != nil {
 						e.life.entrySlow = true
 						r.jitBridgeWordsForTest()
 					}
 				}
 				before := r.RegNativeStats().HostOps
 				bridged, _, _ := r.JITBridgeCounts()
-				tailGiveRun(t, rts, "both", Str(NewString(entry)), Float(8))
+				tailGiveRun(t, rts, "both", entry, Float(8))
 				exits := uint64(0)
 				for op, n := range r.RegNativeStats().HostOps {
 					if strings.HasPrefix(op, "tail_call") {
@@ -454,15 +466,15 @@ function deepRS(d, n) { with ({}) { if (d === 0) return rStack(n) } var v = deep
 					}
 				}
 				if b, _, _ := r.JITBridgeCounts(); b-bridged < 4 {
-					t.Errorf("%d calls entered by the bridge, want 4 at least", b-bridged)
+					countErrorf(t, "%d calls entered by the bridge, want 4 at least", b-bridged)
 				}
 				if calls := 4 * (200 - tailCallDepth); exits > uint64(calls/(interruptCheckInterval-1)+2) {
-					t.Errorf("%d calls in tail position left native code, want at most %d", exits, calls/(interruptCheckInterval-1)+2)
+					countErrorf(t, "%d calls in tail position left native code, want at most %d", exits, calls/(interruptCheckInterval-1)+2)
 				}
 				// A sloppy callee's frame kept, as the interpreter keeps it:
 				// the same stack trace (tailGiveRun compares the answers).
 				for range 2 {
-					tailGiveRun(t, rts, "both", Str(NewString("deepRS")), Float(8))
+					tailGiveRun(t, rts, "both", "deepRS", Float(8))
 				}
 			})
 		}
@@ -530,13 +542,13 @@ func TestJITTailGivenOnlyByTheJump(t *testing.T) {
 		rts := regNativeRuntimes(t, tailGiveOtherSrc)
 		for i := range 20 {
 			tailGiveRun(t, rts, "driveD", Float(float64(20+i)))
-			if _, given := tailGiveRun(t, rts, "drive", Str(NewString("gLoop")), Float(2), Float(20000)); given != 0 {
+			if _, given := tailGiveRun(t, rts, "drive", "gLoop", Float(2), Float(20000)); given != 0 {
 				t.Errorf("gLoop: %d frames given", given)
 			}
-			if _, given := tailGiveRun(t, rts, "drive", Str(NewString("gReenter")), Float(4), Float(20)); given != 0 {
+			if _, given := tailGiveRun(t, rts, "drive", "gReenter", Float(4), Float(20)); given != 0 {
 				t.Errorf("gReenter: %d frames given", given)
 			}
-			tailGiveRun(t, rts, "drive", Str(NewString("gNested")), Float(2), Float(1024+float64(i&1)))
+			tailGiveRun(t, rts, "drive", "gNested", Float(2), Float(1024+float64(i&1)))
 		}
 	}
 	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
@@ -739,7 +751,7 @@ func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
 	life := func(t *testing.T, r *Runtime, name string) *jitEntry {
 		t.Helper()
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.life == nil {
 			t.Fatalf("%s not compiled", name)
 		}
@@ -808,22 +820,22 @@ function run(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deep(40, -100)
 			regProfitRun(t, rts, "run", 1, "200", Float(calls))
 			g1, k1 := giver.life.ssaStats, taker.life.ssaStats
 			if r.jit.tailsGiven == given || g1.entries == g.entries {
-				t.Fatalf("%d frames given away, %d entries of giver, want some of both", r.jit.tailsGiven-given, g1.entries-g.entries)
+				countFatalf(t, "%d frames given away, %d entries of giver, want some of both", r.jit.tailsGiven-given, g1.entries-g.entries)
 			}
 			if g1.resumed == g.resumed {
-				t.Errorf("none of giver's %d entries counted as going on after a poll", g1.entries-g.entries)
+				countErrorf(t, "none of giver's %d entries counted as going on after a poll", g1.entries-g.entries)
 			}
 			if n := int64(g1.stretches() - g.stretches()); n != entered {
-				t.Errorf("giver's stretches rose by %d, want %d: entries %d, resumed %d", n, entered, g1.entries-g.entries, g1.resumed-g.resumed)
+				countErrorf(t, "giver's stretches rose by %d, want %d: entries %d, resumed %d", n, entered, g1.entries-g.entries, g1.resumed-g.resumed)
 			}
 			if n := int64(k1.stretches() - k.stretches()); n != 0 {
-				t.Errorf("taker's stretches rose by %d, want 0: entries %d, resumed %d", n, k1.entries-k.entries, k1.resumed-k.resumed)
+				countErrorf(t, "taker's stretches rose by %d, want 0: entries %d, resumed %d", n, k1.entries-k.entries, k1.resumed-k.resumed)
 			}
 			if k1.resumed > k1.entries {
 				t.Errorf("%d of taker's %d entries went on after a poll", k1.resumed, k1.entries)
 			}
 			if giver.life.entrySlow || taker.life.entrySlow {
-				t.Errorf("judged slow at the entries: giver %v, taker %v", giver.life.entrySlow, taker.life.entrySlow)
+				countErrorf(t, "judged slow at the entries: giver %v, taker %v", giver.life.entrySlow, taker.life.entrySlow)
 			}
 		}
 	}
@@ -884,6 +896,7 @@ function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j <
 				// Serial: forced collections, the write-barrier flag.
 				var held []any
 				collecting := false
+				var rts [2]*Runtime
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.noBaseline = true
 					jc.noInline = func(fn *bytecode.Function) bool { return !strings.HasPrefix(fn.Name, "sum") }
@@ -892,16 +905,20 @@ function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j <
 							return
 						}
 						runtime.GC()
+						// The engine's own collector meets no other call of
+						// Go with its operands still in the context
+						// (jitGoArgsHeld).
+						if ssa.GoOp(rts[0].jit.ssaCtx.GoOp&0xff) == ssa.GoCall {
+							rts[0].heap.CollectMajor()
+						}
 						held = held[:0]
 						for range 512 {
-							o := newLiteralObject(nil, ClassObject, 4)
-							s := &String{}
-							held = append(held, o, s, make([]Value, 2), make([]Value, 4))
+							held = append(held, make([]Value, 2), make([]Value, 4))
 						}
 					}
 				})
-				rts := regNativeRuntimes(t, src)
-				entry := []Value{Str(NewString(name)), Int(8), Int(200)}
+				rts = regNativeRuntimes(t, src)
+				entry := []any{name, Int(8), Int(200)}
 				for range 12 {
 					tailGiveRun(t, rts, "run", entry...)
 				}

@@ -44,18 +44,18 @@ func TestJITDigitStringsConvertNatively(t *testing.T) {
 			r := jitAgreesForTest(t, digitsSetup, rounds...)
 			jitNativeForTest(t, r, "toInts")
 			v, calls := jitCountGoCalls(t, r, "''+plain(6000)")
-			if got, want := v.String().Go(), "-715020968:1000012359000"; got != want {
+			if got, want := r.strGo(v.String()), "-715020968:1000012359000"; got != want {
 				t.Fatalf("plain(6000) = %s, want %s", got, want)
 			}
 			if calls > 6000/100 {
-				t.Errorf("6000 turns of two conversions made %d calls of Go", calls)
+				countErrorf(t, "6000 turns of two conversions made %d calls of Go", calls)
 			}
 			// fractions' strings, natively too.
 			if _, calls := jitCountGoCalls(t, r, "''+fractions(8000)"); calls > 8000/100 {
-				t.Errorf("8000 turns of fractions made %d calls of Go", calls)
+				countErrorf(t, "8000 turns of fractions made %d calls of Go", calls)
 			}
 			if _, calls := jitCountGoCalls(t, r, "''+wide(8000)"); calls > 8000/100 {
-				t.Errorf("8000 turns of long decimals made %d calls of Go", calls)
+				countErrorf(t, "8000 turns of long decimals made %d calls of Go", calls)
 			}
 		})
 	}

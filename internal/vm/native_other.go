@@ -2,6 +2,9 @@
 
 package vm
 
+// ctorDirect is native_run_new.go's: no handler makes an object itself here.
+func (r *Runtime) ctorDirect(*regCode) uint8 { return 0 }
+
 // nativeCounters are a test's counts of the native code's work
 // (native_run.go's): here there is none to count, and no runtime counts.
 type nativeCounters struct{}

@@ -4,7 +4,6 @@ package vm
 
 import (
 	"encoding/binary"
-	"math"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -31,11 +30,11 @@ const (
 
 // jitBigTyped is o's BigInt type, if o is a BigInt64Array (jitBigRead) or
 // a BigUint64Array (jitBigRead|jitBigReadUnsigned) -- 0 for any other.
-func jitBigTyped(o Value) int32 {
-	if !o.IsObject() || o.Object().class != ClassTypedArray {
+func (r *Runtime) jitBigTyped(o Value) int32 {
+	if !o.IsObject() || r.objClass(o.Object()) != ClassTypedArray {
 		return 0
 	}
-	t, ok := o.Object().dataOf().(*typedArrayData)
+	t, ok := r.objData(o.Object()).(*typedArrayData)
 	switch {
 	case !ok:
 	case t.kind == elemBigInt64:
@@ -66,16 +65,16 @@ func jitBigReadAt(reads []int32, pc int, steps *int) int32 {
 // index, which Go stores after an exit. Each such store had left native
 // code: a BigInt64Array filled in a loop took 65 times as long with the
 // JIT as without.
-func jitStoreBigElem(o *Object, i uint32, v Value) bool {
-	t, ok := o.dataOf().(*typedArrayData)
+func (r *Runtime) jitStoreBigElem(o Object, i uint32, v Value) bool {
+	t, ok := r.objData(o).(*typedArrayData)
 	if !ok || t.kind != elemBigInt64 && t.kind != elemBigUint64 || t.tracking || uint(i) >= uint(t.fixedLength) {
 		return false
 	}
-	st, _ := t.buffer.dataOf().(*arrayBufferData)
+	st, _ := r.objData(t.buffer).(*arrayBufferData)
 	if st == nil || st.immutable || t.byteOffset+t.fixedLength<<3 > len(st.bytes) {
 		return false
 	}
-	binary.LittleEndian.PutUint64(st.bytes[t.byteOffset+int(i)<<3:], bigLow64(v))
+	binary.LittleEndian.PutUint64(st.bytes[t.byteOffset+int(i)<<3:], r.bigLow64(v))
 	return true
 }
 
@@ -86,8 +85,8 @@ func jitStoreBigElem(o *Object, i uint32, v Value) bool {
 // (ssa.OpBigElemWrite) where the cell had no bit of it, as jitTypedSeen
 // learns a number's. Native code's store of any value finds no case of
 // those types: it stored each such element by a call of Go.
-func (r *Runtime) jitBigStoreSeen(ctx *abi.Context, o *Object, cell *Value) {
-	if cell == nil || jitBigTyped(Obj(o)) == 0 || !jitTypedCellSet(cell, o) {
+func (r *Runtime) jitBigStoreSeen(ctx *abi.Context, o Object, cell *Value) {
+	if cell == nil || r.jitBigTyped(Obj(o)) == 0 || !r.jitTypedCellSet(cell, o) {
 		return
 	}
 	if e := r.jitRegCtxEntry(ctx); e != nil {
@@ -104,7 +103,7 @@ func (r *Runtime) jitBigStoreSeen(ctx *abi.Context, o *Object, cell *Value) {
 // (ssa.GoTypedSeen): its store of another type's element leaves for Go,
 // which learns the type here, rather than at every such store.
 func (r *Runtime) jitTypedWriteSeen(c *regCode, rpc int, o Value) bool {
-	if !o.IsObject() || o.Object().class != ClassTypedArray {
+	if !o.IsObject() || r.objClass(o.Object()) != ClassTypedArray {
 		return false
 	}
 	l := r.jit.lowered[weak.Make(c.fn)]
@@ -112,21 +111,21 @@ func (r *Runtime) jitTypedWriteSeen(c *regCode, rpc int, o Value) bool {
 		return false
 	}
 	cell := l.typedCells[-1-int32(rpc)]
-	return cell != nil && jitTypedCellSet(cell, o.Object())
+	return cell != nil && r.jitTypedCellSet(cell, o.Object())
 }
 
 // jitTypedCellSet sets the bit of o's element type in cell, a site's
 // (jitRegFeedback's TypedKind), and reports whether it had none.
-func jitTypedCellSet(cell *Value, o *Object) bool {
-	t, ok := o.dataOf().(*typedArrayData)
+func (r *Runtime) jitTypedCellSet(cell *Value, o Object) bool {
+	t, ok := r.objData(o).(*typedArrayData)
 	if !ok || t.kind > abi.ElemBigUint64 {
 		return false
 	}
-	bits := math.Float64bits(cell.num)
+	bits := uint64(*cell)
 	bit := uint64(1) << t.kind
 	if bits&bit != 0 {
 		return false
 	}
-	cell.num = math.Float64frombits(bits | bit)
+	*cell = Value(bits | bit)
 	return true
 }

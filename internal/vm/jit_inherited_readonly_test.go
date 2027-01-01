@@ -33,7 +33,7 @@ func jitScriptCases(t *testing.T, setup string, cases []struct{ src, want string
 		if err != nil {
 			t.Fatalf("%s: %v", c.src, err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Fatalf("%s:\n got %q\nwant %q", c.src, got, c.want)
 		}
 	}

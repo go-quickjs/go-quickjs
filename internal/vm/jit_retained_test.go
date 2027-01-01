@@ -43,12 +43,22 @@ function mk(n) { let a = []; for (let i = 0; i < n; i++) a.push({ i: i }); retur
 function g(h) { h.big = null; return probe(); }
 function f(h) { let b = h.big; let r = g(h); return b.length + r; }
 function tree(d) { return f({ big: mk(2000 * d) }); }`,
+		// An array the code knows for one, which it holds without a tag
+		// across the calls of a loop that reads it.
+		"untagged": `
+function g(n) { return probe() + n; }
+function tree(d) {
+	let a = [], n = 0;
+	for (let i = 0; i < 1000 * d; i++) a.push({ i: i });
+	for (let i = 0; i < 3; i++) { n += g(1); n += a[i].i; }
+	return n + a.length;
+}`,
 	}
 	measure := func(t *testing.T, src string, jit bool) (int64, RegNativeStats) {
 		r := newTestRuntime(t, Config{JIT: jit, MemoryLimit: 1 << 30})
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		var most int64
-		r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if err := r.measureMemory(0); err != nil {
 				return Undefined, err
 			}
@@ -79,7 +89,7 @@ function tree(d) { return f({ big: mk(2000 * d) }); }`,
 		}
 		return most, st
 	}
-	for _, name := range []string{"registers", "captured", "cell"} {
+	for _, name := range []string{"registers", "captured", "cell", "untagged"} {
 		want, _ := measure(t, srcs[name], false)
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", name, marking), func(t *testing.T) {
@@ -143,10 +153,10 @@ function drive(n) { return f({ big: mk(n) }, n); }
 					before = r.RegNativeStats()
 				}
 				// Each array is some 10 MB of the limit's 16.
-				_, err := r.Call(fn, Undefined, []Value{Float(150000)})
+				_, err := r.Call(fn, Undefined, []Value{Float(300000)})
 				r.ClearStop()
 				if !errors.Is(err, ErrMemoryLimit) {
-					t.Errorf("drive(150000): %v, want the memory limit's error", err)
+					t.Errorf("drive(300000): %v, want the memory limit's error", err)
 				}
 				if jit {
 					if st := r.RegNativeStats(); st.Polls == before.Polls {

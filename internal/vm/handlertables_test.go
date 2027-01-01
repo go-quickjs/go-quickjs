@@ -28,6 +28,12 @@ var updateHandlerTables = flag.Bool("update-handler-tables", false, "rewrite tes
 // the same whatever the files are called. A deliberate change to a table
 // rewrites the lists with -update-handler-tables.
 func TestHandlerTables(t *testing.T) {
+	if runtime.GOARCH == "wasm" {
+		// The compiler gives a function's first instruction there the line
+		// of its body's first statement, where the body is short: funcID
+		// finds another line for a closure.
+		t.Skip("closures are named by another line there")
+	}
 	regexpLeafOnce.Do(regexpLeafChecks[struct{}])
 	checkHandlerTables(t, "testdata/handlertables.txt", portableHandlerTables())
 	if native := nativeHandlerTablesForTest(); native != nil {

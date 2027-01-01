@@ -105,6 +105,6 @@ func TestNativeThrowUnwindsOnce(t *testing.T) {
 		t.Fatalf("caught %s, want 50", got)
 	}
 	if n := atomic.LoadInt64(&c.throws) - before; n < 40 || n > 50 {
-		t.Errorf("%d entries at a second address for 50 throws, want one a throw (the first calls Go's)", n)
+		countErrorf(t, "%d entries at a second address for 50 throws, want one a throw (the first calls Go's)", n)
 	}
 }

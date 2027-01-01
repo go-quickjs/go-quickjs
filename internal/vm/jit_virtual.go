@@ -3,17 +3,17 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // The words naming objects native code does not make (abi.VirtualBase) are
-// NaNs no value has: past every tag's, below every BigInt's.
+// NaNs no value has: past every tag's and heap ref's, below every ShortBigInt's.
 const (
-	_ = uint64(abi.VirtualBase - (tagBase | 1<<16))
-	_ = uint64(heapBigBits - (abi.VirtualBase | 1<<(2*abi.VirtualHomeShift)))
+	_ = uint64(abi.VirtualBase - (heap.TagObject | 0xFFFF_FFFF))
+	_ = uint64(heap.ShortBigIntBase - (abi.VirtualBase | 1<<(2*abi.VirtualHomeShift)))
 )
 
 // VirtualRoot is ssa.VirtualFeedback's: the shape and the prototype Go
@@ -36,35 +36,35 @@ func (fb *jitFeedback) VirtualRoot(pool uintptr) (uintptr, uintptr, bool) {
 		return 0, 0, false
 	}
 	var root *shape
-	var proto *Object
+	var proto Object
 	switch {
-	case src.ctor != nil:
+	case src.ctor != 0:
 		if src.ctor == fb.r.proto.arrayCtor {
 			proto = fb.r.proto.array
-			root = rootIn(fb.r.shapes, ClassArray, proto)
+			root = fb.r.rootIn(fb.r.shapes, ClassArray, proto)
 			break
 		}
 		var ok bool
 		if proto, root, _, ok = fb.r.jitConstructLayout(src.ctor); !ok {
 			return 0, 0, false
 		}
-	case src.array && src.lit == nil && src.tmpl.template() == nil:
+	case src.array && src.lit == nil && fb.r.templateOf(src.tmpl) == nil:
 		proto = fb.r.proto.array
-		root = rootIn(fb.r.shapes, ClassArray, proto)
-	case src.root != nil && !src.array && src.lit == nil && src.tmpl.template() == nil:
-		root, proto = src.root, (*Object)(p.Proto)
+		root = fb.r.rootIn(fb.r.shapes, ClassArray, proto)
+	case src.root != nil && !src.array && src.lit == nil && fb.r.templateOf(src.tmpl) == nil:
+		root, proto = src.root, Object(p.ProtoRef)
 	}
-	if root == nil || proto == nil {
+	if root == nil || proto == 0 {
 		return 0, 0, false
 	}
 	for i := range fb.virtualRoots {
 		if fb.virtualRoots[i].pool == pool {
 			fb.virtualRoots[i] = jitVirtualRoot{pool: pool, root: remember(root), proto: proto}
-			return uintptr(unsafe.Pointer(root)), uintptr(unsafe.Pointer(proto)), true
+			return uintptr(unsafe.Pointer(root)), uintptr(proto), true
 		}
 	}
 	fb.virtualRoots = append(fb.virtualRoots, jitVirtualRoot{pool: pool, root: remember(root), proto: proto})
-	return uintptr(unsafe.Pointer(root)), uintptr(unsafe.Pointer(proto)), true
+	return uintptr(unsafe.Pointer(root)), uintptr(proto), true
 }
 
 // VirtualRoot is ssa.VirtualFeedback's for register code: as the stack
@@ -80,7 +80,7 @@ func (f *jitRegFeedback) VirtualRoot(pool uintptr) (uintptr, uintptr, bool) {
 type jitVirtualRoot struct {
 	pool  uintptr
 	root  *shape
-	proto *Object
+	proto Object
 }
 
 // keepVirtuals keeps alive with fb's code the roots and prototypes of the
@@ -108,7 +108,7 @@ func (fb *jitFeedback) keepVirtuals(pools []uintptr) {
 // isVirtualWord reports whether v is a word naming an object the code did
 // not make (abi.VirtualWord).
 func isVirtualWord(v *Value) bool {
-	return v.ref == nil && math.Float64bits(v.num)&^(1<<(2*abi.VirtualHomeShift)-1) == abi.VirtualBase
+	return v.HeapValue().IsVirtualWord()
 }
 
 // jitStackSlot is the index in the VM's stack of the slot at, and whether
@@ -117,7 +117,7 @@ func (r *Runtime) jitStackSlot(at unsafe.Pointer) (int, bool) {
 	if len(r.stack) == 0 {
 		return 0, false
 	}
-	base, vs := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))), unsafe.Sizeof(Value{})
+	base, vs := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))), unsafe.Sizeof(Value(0))
 	if p := uintptr(at); p >= base && p < base+uintptr(len(r.stack))*vs && (p-base)%vs == 0 {
 		return int((p - base) / vs), true
 	}

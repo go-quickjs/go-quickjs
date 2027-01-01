@@ -67,7 +67,7 @@ func TestJITCompareLeafAtFrameLimit(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				made := func() any {
 					n, _, _ := r.JITCompareCounts()
@@ -88,7 +88,7 @@ func TestJITCompareLeafAtFrameLimit(t *testing.T) {
 					native = native || made() != before
 				}
 				if jit && !native && c.f != "skips" {
-					t.Error("the native routine made no operation past the recursion")
+					countErrorf(t, "the native routine made no operation past the recursion")
 				}
 				return got.String()
 			}

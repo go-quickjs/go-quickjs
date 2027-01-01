@@ -32,7 +32,7 @@ func TestTypedArrayFromEndlessIterable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		if got, want := v.String().Go(), tooLarge+", closed 1"; got != want {
+		if got, want := r.strGo(v.String()), tooLarge+", closed 1"; got != want {
 			t.Errorf("%s = %s, want %s", src, got, want)
 		}
 	}
@@ -56,7 +56,7 @@ func TestTypedArraySourceAcrossChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "196613,196613,0,98302.5,98304,196608,294918,1,98303.5,98305,196609,294919"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
@@ -114,7 +114,7 @@ func TestTypedArraySourceShrunkView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "0,100,1,2,3,4,true" {
+	if got := r.strGo(v.String()); got != "0,100,1,2,3,4,true" {
 		t.Fatalf("typed array after resize: %s", got)
 	}
 }

@@ -58,7 +58,7 @@ func TestJITAskedObjectsOwnLayout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
 		})

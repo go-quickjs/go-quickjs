@@ -56,7 +56,7 @@ true
 		t.Fatal(err)
 	}
 	got, err := r.ToString(v)
-	if err != nil || got.Go() != want {
+	if err != nil || r.strGo(got) != want {
 		t.Errorf("got %v, %v; want %s", got, err, want)
 	}
 	r.Close()
@@ -92,7 +92,7 @@ f()`
 		t.Fatal(err)
 	}
 	got, err := r.ToString(v)
-	if err != nil || got.Go() != want {
+	if err != nil || r.strGo(got) != want {
 		t.Errorf("got %v, %v; want %s", got, err, want)
 	}
 	r.Close()

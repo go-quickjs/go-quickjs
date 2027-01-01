@@ -143,7 +143,7 @@ func jitAgreesStressForTest(t *testing.T, stress jitStressConfig, setup string, 
 				}
 				continue
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 			}
 		}

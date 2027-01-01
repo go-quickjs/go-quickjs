@@ -109,7 +109,7 @@ func TestJITDepsBreakLazy(t *testing.T) {
 					}
 				}
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(tc.entry))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				e := cl.closureCode.jitReg
 				s := r.jit
 				if tc.early {

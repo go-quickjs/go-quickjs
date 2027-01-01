@@ -29,7 +29,7 @@ func TestJITStringGuessFilledLater(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// Compiled before any read: the cache knows no receiver.
 	r.jitCallThreshold = 1
 	if _, err := r.Run(compileForTest(t, "f([1, 2], 0)")); err != nil {
@@ -81,7 +81,7 @@ func TestJITStringGuessFilledLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), wv.String().Go(); got != want {
+	if got, want := r.strGo(v.String()), want.strGo(wv.String()); got != want {
 		t.Fatalf("f = %s, interpreter %s", got, want)
 	}
 	// Run natively, not given up on as slow for its exits.

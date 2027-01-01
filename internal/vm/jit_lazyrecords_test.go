@@ -68,7 +68,7 @@ func TestJITLazyFramesFromRecords(t *testing.T) {
 						}
 						mu.Lock()
 						levels++
-						if found && l.called != nil {
+						if found && l.called != 0 {
 							fromRecords++
 						}
 						mu.Unlock()

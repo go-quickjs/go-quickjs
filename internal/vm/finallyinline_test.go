@@ -44,7 +44,7 @@ func TestFinallyInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
@@ -73,7 +73,7 @@ func TestFinallyInlineCompletion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := str.Go(); got != tc.want {
+		if got := r.strGo(str); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.src, got, tc.want)
 		}
 	}

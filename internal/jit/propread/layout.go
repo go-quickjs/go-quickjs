@@ -33,6 +33,11 @@ type Layout struct {
 	// site's entry for dictionary objects (vm's dictShape) and of the
 	// scratch an index's probe keeps the key in.
 	RealmGlobal, CtxDictShape, CtxScratchKey int32
+	// Engine-heap fields: the context's cage base and runtime pointer, the
+	// runtime's shape table (past rtBase), a shape's record ID, and an
+	// out-of-line PropStore's ValueArrayHeader size and InitLen offset.
+	CtxCageBase, CtxRT, RtShapeTable, ShapeRecordID int32
+	VAHdrSize, VAInitLen                            int32
 	// An ordinary object's class, the flag of an object whose prototype is
 	// in its table (objPolyProto), and a key's flags of an odd property --
 	// an accessor, a private name, deleted, uninitialized -- of a deleted

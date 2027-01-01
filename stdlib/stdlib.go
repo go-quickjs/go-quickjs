@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Config says which capabilities a runtime is given and on what terms.
@@ -109,6 +110,9 @@ type Config struct {
 //	    Process: &stdlib.Process{Args: os.Args},
 //	})
 func Install(rt *quickjs.Runtime, cfg Config) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	if cfg.Workers != nil {
 		if cfg.Loop == nil {
 			return errNoLoop

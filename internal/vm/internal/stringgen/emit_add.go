@@ -1,5 +1,7 @@
 package stringgen
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // emitMemoGateMiss emits memoGate.miss() on [baseReg + gateOff].
 // baseReg must not be r2 or r3. Preserves rS and baseReg; clobbers r2, r3.
 func (e *emitter) emitMemoGateMiss(baseReg vreg, gateOff int32) {
@@ -28,8 +30,9 @@ func (e *emitter) emitMemoGateMiss(baseReg vreg, gateOff int32) {
 	m.Bind(done)
 }
 
-// emitTryInt32 checks whether Val.Num in numReg is an exact int32 (excluding -0).
-// On success, leaves signed int64 value in r4; on failure, jumps to fail.
+// emitTryInt32 checks whether the 8-byte Value in numReg is an exact int32
+// (excluding -0). On success, leaves signed int64 value in r4; on failure,
+// jumps to fail.
 // Preserves rS, r7, r9, r10, r11; clobbers r2, r4, r5, r6, f0, f1.
 func (e *emitter) emitTryInt32(numReg vreg, fail label) {
 	m := e.m
@@ -51,16 +54,18 @@ func (e *emitter) emitTryInt32(numReg vreg, fail label) {
 	m.Jcc(condNE, fail)
 }
 
-// emitAddOperandOK jumps to fail unless the operand whose number word is
-// at off in the context is a string or an exact int32 (emitTryInt32's):
-// what RoutineAdd's plain path takes. Preserves rS, r0, r1, r2 and r3;
-// writes r8 to r11, f0 and f1.
+// emitAddOperandOK jumps to fail unless the 8-byte Value at off in the context
+// is a string or an exact int32 (emitTryInt32's): what RoutineAdd's plain path
+// takes. Preserves rS, r0, r1, r2 and r3; writes r8 to r11, f0 and f1.
 func (e *emitter) emitAddOperandOK(off int32, fail label) {
 	m := e.m
 	ok := m.NewLabel()
 	m.Load(r8, rS, off)
-	m.MovImm(r9, e.stringBits)
-	m.Op(aluCmp, r8, r9, true)
+	m.MovRR(r9, r8)
+	m.MovImm(r10, e.stringBits)
+	m.Op(aluXor, r9, r10, true)
+	m.ShiftImm(shiftRight, r9, 32, true)
+	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condE, ok)
 	m.MovImm(r9, e.numberLimit)
 	m.Op(aluCmp, r8, r9, true)
@@ -81,9 +86,9 @@ func (e *emitter) emitAddOperandOK(off int32, fail label) {
 }
 
 // emitRoutineAdd emits RoutineAdd for abi.GoStubAdd.
-// Handles GoOpPrefix (prependString), GoOpOwned (strAppend: strTail fast append,
-// pairMemo, pooled flat, pooled rope), and non-owned String+String / String+int32 /
-// int32+String (pooled flat and pooled rope).
+// Handles GoOpPrefix (prependString), GoOpOwned (strAppend: pairMemo, pooled
+// flat, pooled ConsString rope), and non-owned String+String / String+int32 /
+// int32+String (pooled flat and pooled ConsString rope).
 // Entry: rS=ctx, r1=st (*abi.GoCallState), r0=back.
 func (e *emitter) emitRoutineAdd() {
 	m := e.m
@@ -101,8 +106,8 @@ func (e *emitter) emitRoutineAdd() {
 	m.ShiftImm(shiftRight, r8, 32, true)
 	m.OpImm(aluTest, r8, int32((e.goOpPrefix|e.goOpOwned)>>32), false)
 	m.Jcc(condNE, plainChecked)
-	e.emitAddOperandOK(e.offCtxGoArgs+e.offValNum, e.bailAddEarly)
-	e.emitAddOperandOK(e.offCtxGoArgs+16+e.offValNum, e.bailAddEarly)
+	e.emitAddOperandOK(e.offCtxGoArgs+e.offGoArgNum, e.bailAddEarly)
+	e.emitAddOperandOK(e.offCtxGoArgs+16+e.offGoArgNum, e.bailAddEarly)
 	m.Bind(plainChecked)
 
 	m.Load(r2, rS, e.offCtxHost) // r2 = *Runtime
@@ -133,7 +138,13 @@ func (e *emitter) emitRoutineAdd() {
 	m.MovRR(r7, rS) // r7 = ctx
 	m.MovRR(rS, r3) // rS = *jitStringScratch
 
-	// Dispatch on st.Op flags (in high 32 bits): GoOpPrefix, then GoOpOwned, else plain add.
+	// Shared labels used by Prefix, Owned, and Plain paths.
+	strPairCheck := m.NewLabel()
+	flatPairAlloc := m.NewLabel()
+	ropePairAlloc := m.NewLabel()
+	strIntCommon := m.NewLabel()
+
+	// Dispatch on st.Op flags (in high 32 bits): GoOpPrefix, GoOpOwned, else plain.
 	m.Load(r6, r1, e.offStOp)
 	m.ShiftImm(shiftRight, r6, 32, true)
 	prefixPath := m.NewLabel()
@@ -146,311 +157,224 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jmp(plainPath)
 
 	// =========================================================================
-	// Path 1: GoOpPrefix — prepend flat string a onto writable strPrefix head b
+	// Path 1: GoOpPrefix — prependString(p, s) == r.concat(p, s)
 	// =========================================================================
 	m.Bind(prefixPath)
-	m.MovImm(r2, e.stringBits)
-	m.Load(r3, r7, e.offCtxGoArgs+e.offValNum)
-	m.Op(aluCmp, r3, r2, true)
-	m.Jcc(condNE, e.bailAdd)
-	m.Load(r3, r7, e.offCtxGoArgs+16+e.offValNum)
-	m.Op(aluCmp, r3, r2, true)
-	m.Jcc(condNE, e.bailAdd)
-	m.Load(r9, r7, e.offCtxGoArgs+e.offValRef)     // r9 = p (prefix)
-	m.Load(r10, r7, e.offCtxGoArgs+16+e.offValRef) // r10 = s (target rope)
-
-	// Length check: p.length + s.length <= maxStringLength.
-	m.Load(r2, r9, e.offStrLength)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, e.bailAdd)
-	m.Load(r3, r10, e.offStrLength)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condE, e.bailAdd)
-	m.Op(aluAdd, r2, r3, true)
-	m.MovImm(r3, e.maxStringLength)
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condA, e.bailAdd)
-
-	// Verify p is flat and <= strTailLongest, no surrogate join.
-	m.Load(r2, r9, e.offStrLeft)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, e.bailAdd)
-	m.Load(r6, r9, e.offStrS+8) // r6 = len(p.s)
-	m.OpImm(aluCmp, r6, int32(e.strTailLongest), true)
-	m.Jcc(condA, e.bailAdd)
-	prefNoSurr := m.NewLabel()
-	m.LoadU8(r2, r9, e.offStrEndsHigh)
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condE, prefNoSurr)
-	m.LoadU8(r2, r10, e.offStrStartsLow)
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condNE, e.bailAdd)
-	m.Bind(prefNoSurr)
-
-	// Verify s.building && !s.tailed && isPrefixRope(s).
-	m.LoadU8(r2, r10, e.offStrBuilding)
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condE, e.bailAdd)
-	m.LoadU8(r2, r10, e.offStrTailed)
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condNE, e.bailAdd)
-	m.Load(r11, r10, e.offStrLeft) // r11 = head (*strPrefix)
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condE, e.bailAdd)
-	m.LoadU8(r2, r11, e.offStrRopes)
-	m.OpImm(aluCmp, r2, int32(e.strPrefixMark), false)
-	m.Jcc(condNE, e.bailAdd)
-	m.Lea(r2, r10, int32(e.sizeString))
-	m.Op(aluCmp, r11, r2, true)
-	m.Jcc(condNE, e.bailAdd)
-
-	// Check room: newLen = len(head.s) + len(p.s) <= len(head.buf).
-	m.Load(r2, r11, e.offStrS+8)
-	m.Op(aluAdd, r2, r6, true) // r2 = newLen
-	m.Load(r3, r11, e.offPrefixBuf+8)
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condA, e.bailAdd)
-	m.Store(rS, e.offSsSaveTotal, r2)
-
-	// Compute dst = head.buf.data + (len(head.buf) - newLen).
-	m.Op(aluSub, r3, r2, true) // r3 = start
-	m.Load(r4, r11, e.offPrefixBuf)
-	m.Op(aluAdd, r4, r3, true) // r4 = dst
-	m.MovRR(r7, r4)            // save dst in r7 across copy
-	m.Load(r5, r9, e.offStrS)  // r5 = p.s.data
-	prefMulti := m.NewLabel()
-	prefCopied := m.NewLabel()
-	m.OpImm(aluCmp, r6, 1, true)
-	m.Jcc(condNE, prefMulti)
-	m.LoadU8(r2, r5, 0)
-	m.Store8(r4, 0, r2)
-	m.Jmp(prefCopied)
-	m.Bind(prefMulti)
-	prefCpBack := m.NewLabel()
-	m.LeaLabel(r8, prefCpBack)
-	m.Jmp(e.copyBytesSub)
-	m.Bind(prefCpBack)
-	m.Bind(prefCopied)
-
-	// Update head.s.data = dst via storeRef (pointer field changes!).
-	m.Lea(r0, r11, e.offStrS)
-	e.emitStorePtr(r0, r7)
-
-	// Reload p, s, head and update lengths & flags.
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.Load(r10, r2, e.offCtxGoArgs+16+e.offValRef)
-	m.Load(r11, r10, e.offStrLeft)
-	m.Load(r3, rS, e.offSsSaveTotal)
-	m.Store(r11, e.offStrS+8, r3)
-	m.Load(r3, r9, e.offStrLength)
-	m.Load(r4, r11, e.offStrLength)
-	m.Op(aluAdd, r4, r3, true)
-	m.Store(r11, e.offStrLength, r4)
-	m.Load(r4, r10, e.offStrLength)
-	m.Op(aluAdd, r4, r3, true)
-	m.Store(r10, e.offStrLength, r4)
-
-	// If !p.ascii || !head.ascii: head.ascii = s.ascii = false; startsLow = p.startsLow.
-	m.LoadU8(r2, r9, e.offStrASCII)
-	m.LoadU8(r3, r11, e.offStrASCII)
-	m.Op(aluAnd, r2, r3, false)
-	prefASCII := m.NewLabel()
-	m.Jcc(condNE, prefASCII)
-	m.MovImm(r3, 0)
-	m.Store8(r11, e.offStrASCII, r3)
-	m.Store8(r10, e.offStrASCII, r3)
-	m.LoadU8(r3, r9, e.offStrStartsLow)
-	m.Store8(r11, e.offStrStartsLow, r3)
-	m.Store8(r10, e.offStrStartsLow, r3)
-	m.Bind(prefASCII)
-
-	e.emitStoreKeepResult(r10)
-	m.Jmp(e.finishReturn)
+	m.Load(r3, r7, e.offCtxGoArgs+e.offGoArgNum)
+	e.emitUnboxString(r3, r9, r2, e.bailAdd) // r9 = pRef
+	m.Load(r3, r7, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitUnboxString(r3, r10, r2, e.bailAdd) // r10 = sRef
+	m.MovImm(r11, 1)                          // usePairMemo = 1
+	m.Jmp(strPairCheck)
 
 	// =========================================================================
-	// Shared labels used by Owned and Plain paths:
-	//   flatPairAlloc: allocate flat string for GoArgs[0](str) + GoArgs[1](str)
-	//   ropePairAlloc: allocate rope string for GoArgs[0](str) + GoArgs[1](str)
-	//                  (saveFlags bit0 = owned, bit1 = incrRopes)
-	// =========================================================================
-	flatPairAlloc := m.NewLabel()
-	ropePairAlloc := m.NewLabel()
-	strIntCommon := m.NewLabel()
-
-	// =========================================================================
-	// Path 2: GoOpOwned (strAppend)
+	// Path 2: GoOpOwned — strAppend(a, b) == r.concat(a, b)
 	// =========================================================================
 	m.Bind(ownedPath)
 	// Require a is String.
-	m.MovImm(r2, e.stringBits)
-	m.Load(r3, r7, e.offCtxGoArgs+e.offValNum)
-	m.Op(aluCmp, r3, r2, true)
-	m.Jcc(condNE, e.bailAdd)
-	m.Load(r9, r7, e.offCtxGoArgs+e.offValRef) // r9 = a (*String)
+	m.Load(r3, r7, e.offCtxGoArgs+e.offGoArgNum)
+	e.emitUnboxString(r3, r9, r2, e.bailAdd) // r9 = aRef
 
 	// Check b: String or exact int32.
-	m.Load(r3, r7, e.offCtxGoArgs+16+e.offValNum)
+	m.Load(r3, r7, e.offCtxGoArgs+16+e.offGoArgNum)
 	ownedNum := m.NewLabel()
-	m.Op(aluCmp, r3, r2, true)
+	m.MovRR(r10, r3)
+	m.MovImm(r2, e.stringBits)
+	m.Op(aluXor, r10, r2, true)
+	m.MovRR(r2, r10)
+	m.ShiftImm(shiftRight, r2, 32, true)
+	m.Op(aluTest, r2, r2, true)
 	m.Jcc(condNE, ownedNum)
-	m.Load(r10, r7, e.offCtxGoArgs+16+e.offValRef) // r10 = b (*String)
+	m.MovImm(r11, 1) // usePairMemo = 1
+	m.Jmp(strPairCheck)
+
+	// --- Owned String + exact int32 ---
+	m.Bind(ownedNum)
+	e.emitTryInt32(r3, e.bailAdd)
+	// Max length check: a.length <= maxStringLength - 64.
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r9, r2)
+	m.LoadU32(r2, r3, e.offStrLength)
+	m.MovImm(r3, e.maxStringLength-64)
+	m.Op(aluCmp, r2, r3, true)
+	m.Jcc(condA, e.bailAdd)
+	// Format int32 into ss.numBuf[0][16].
+	m.Lea(r5, rS, e.offSsNumBuf+16)
+	ownNumFmt := m.NewLabel()
+	m.LeaLabel(r8, ownNumFmt)
+	m.Jmp(e.formatInt32Sub)
+	m.Bind(ownNumFmt)
+	// r4 = dptr, r5 = dlen (1..11). Save dlen in saveTotal.
+	m.Store(rS, e.offSsSaveTotal, r5)
+	m.StoreImm(rS, e.offSsSaveFlags, 0) // numFirst = 0
+	m.Jmp(strIntCommon)
+
+	// =========================================================================
+	// Path 3: Plain non-owned GoStubAdd
+	// =========================================================================
+	m.Bind(plainPath)
+	m.Load(r3, r7, e.offCtxGoArgs+e.offGoArgNum)
+	m.Load(r4, r7, e.offCtxGoArgs+16+e.offGoArgNum)
+	plainANotStr := m.NewLabel()
+	plainBNotStr := m.NewLabel()
+	m.MovRR(r9, r3)
+	m.MovImm(r2, e.stringBits)
+	m.Op(aluXor, r9, r2, true)
+	m.MovRR(r5, r9)
+	m.ShiftImm(shiftRight, r5, 32, true)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condNE, plainANotStr)
+
+	m.MovRR(r10, r4)
+	m.Op(aluXor, r10, r2, true)
+	m.MovRR(r5, r10)
+	m.ShiftImm(shiftRight, r5, 32, true)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condNE, plainBNotStr)
+
+	m.MovImm(r11, 0) // usePairMemo = 0
+	m.Jmp(strPairCheck)
+
+	// --- Plain String + exact int32 ---
+	m.Bind(plainBNotStr)
+	e.emitTryInt32(r4, e.bailAdd)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r9, r2)
+	m.LoadU32(r2, r3, e.offStrLength)
+	m.MovImm(r3, e.maxStringLength-64)
+	m.Op(aluCmp, r2, r3, true)
+	m.Jcc(condA, e.bailAdd)
+	m.Lea(r5, rS, e.offSsNumBuf+16)
+	plNumFmtR := m.NewLabel()
+	m.LeaLabel(r8, plNumFmtR)
+	m.Jmp(e.formatInt32Sub)
+	m.Bind(plNumFmtR)
+	m.Store(rS, e.offSsSaveTotal, r5)
+	m.StoreImm(rS, e.offSsSaveFlags, 0) // numFirst = 0
+	m.Jmp(strIntCommon)
+
+	// --- Plain exact int32 + String ---
+	m.Bind(plainANotStr)
+	e.emitUnboxString(r4, r9, r2, e.bailAdd) // r9 = sRef (GoArgs[1])
+	e.emitTryInt32(r3, e.bailAdd)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r9, r2)
+	m.LoadU32(r2, r3, e.offStrLength)
+	m.MovImm(r3, e.maxStringLength-64)
+	m.Op(aluCmp, r2, r3, true)
+	m.Jcc(condA, e.bailAdd)
+	m.Lea(r5, rS, e.offSsNumBuf+16)
+	plNumFmtL := m.NewLabel()
+	m.LeaLabel(r8, plNumFmtL)
+	m.Jmp(e.formatInt32Sub)
+	m.Bind(plNumFmtL)
+	m.Store(rS, e.offSsSaveTotal, r5)
+	m.StoreImm(rS, e.offSsSaveFlags, 1<<4) // numFirst = 1
+	m.Jmp(strIntCommon)
+
+	// =========================================================================
+	// Shared String + String dispatch (r9 = aRef, r10 = bRef, r11 = usePairMemo)
+	// =========================================================================
+	m.Bind(strPairCheck)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r4, r9, r2)  // r4 = aPtr
+	e.emitDerefRef(r5, r10, r2) // r5 = bPtr
 
 	// Empty operand checks.
-	m.Load(r2, r9, e.offStrLength)
-	ownedANonEmpty := m.NewLabel()
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, ownedANonEmpty)
+	m.LoadU32(r0, r4, e.offStrLength)
+	pairANonEmpty := m.NewLabel()
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, pairANonEmpty)
 	e.emitStoreKeepResult(r10)
 	m.Jmp(e.finishReturn)
-	m.Bind(ownedANonEmpty)
+	m.Bind(pairANonEmpty)
 
-	m.Load(r3, r10, e.offStrLength)
-	ownedBNonEmpty := m.NewLabel()
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condNE, ownedBNonEmpty)
-	// b is empty: strFreeze(a) if a.building != 0, then return a.
-	m.LoadU8(r4, r9, e.offStrBuilding)
-	ownedNoFreeze := m.NewLabel()
-	m.Op(aluTest, r4, r4, false)
-	m.Jcc(condE, ownedNoFreeze)
-	m.MovImm(r4, 0)
-	m.Store8(r9, e.offStrBuilding, r4)
-	m.Bind(ownedNoFreeze)
+	m.LoadU32(r1, r5, e.offStrLength)
+	pairBNonEmpty := m.NewLabel()
+	m.Op(aluTest, r1, r1, false)
+	m.Jcc(condNE, pairBNonEmpty)
 	e.emitStoreKeepResult(r9)
 	m.Jmp(e.finishReturn)
-	m.Bind(ownedBNonEmpty)
+	m.Bind(pairBNonEmpty)
 
 	// Max length & surrogate join checks.
-	m.Op(aluAdd, r2, r3, true) // r2 = a.length + b.length
-	m.MovImm(r4, e.maxStringLength)
-	m.Op(aluCmp, r2, r4, true)
+	m.Op(aluAdd, r0, r1, true)
+	m.MovImm(r3, e.maxStringLength-64)
+	m.Op(aluCmp, r0, r3, true)
 	m.Jcc(condA, e.bailAdd)
-	ownedNoSurr := m.NewLabel()
-	m.LoadU8(r4, r9, e.offStrEndsHigh)
-	m.Op(aluTest, r4, r4, false)
-	m.Jcc(condE, ownedNoSurr)
-	m.LoadU8(r4, r10, e.offStrStartsLow)
-	m.Op(aluTest, r4, r4, false)
+	pairNoSurr := m.NewLabel()
+	m.LoadU16(r0, r4, e.offStrAux16)
+	m.OpImm(aluTest, r0, int32(heap.StrFlagEndsHigh), false)
+	m.Jcc(condE, pairNoSurr)
+	m.LoadU16(r1, r5, e.offStrAux16)
+	m.OpImm(aluTest, r1, int32(heap.StrFlagStartsLow), false)
 	m.Jcc(condNE, e.bailAdd)
-	m.Bind(ownedNoSurr)
+	m.Bind(pairNoSurr)
 
-	// Check long := b.left != nil || len(b.s) > strTailLongest -> r11 (0=short, 1=long).
-	m.MovImm(r11, 1)
-	ownedLongChecked := m.NewLabel()
-	m.Load(r4, r10, e.offStrLeft)
-	m.Op(aluTest, r4, r4, true)
-	m.Jcc(condNE, ownedLongChecked)
-	m.Load(r6, r10, e.offStrS+8) // r6 = len(b.s)
-	m.OpImm(aluCmp, r6, int32(e.strTailLongest), true)
-	m.Jcc(condA, ownedLongChecked)
-	m.MovImm(r11, 0)
-	m.Bind(ownedLongChecked)
+	// Total bytes >= ropeThreshold -> ropePairAlloc.
+	m.LoadU32(r0, r4, e.offStrByteLen)
+	m.LoadU32(r1, r5, e.offStrByteLen)
+	m.Op(aluAdd, r0, r1, true) // r0 = totalBytes
+	m.OpImm(aluCmp, r0, int32(e.ropeThreshold), true)
+	m.Jcc(condAE, ropePairAlloc)
+	m.Store(rS, e.offSsSaveTotal, r0)
 
-	// If !long && a.building && a.left != nil:
-	ownedNotTail := m.NewLabel()
+	// Short flat (< 64 bytes): both operands must be flat (non-ConsString).
+	// Resolve a's and b's byte pointers into ss.partPtr[0..1] (inline fast path
+	// for KindFlatASCIIString, strDataSub for UTF-8/Slice/Extern/Thin).
+	m.MovRR(r7, r5) // save bPtr in r7 across strDataSub
+	pAGotData := m.NewLabel()
+	pASlowData := m.NewLabel()
+	m.LoadU8(r0, r4, e.offStrKind)
+	m.OpImm(aluCmp, r0, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, pASlowData)
+	m.Lea(r5, r4, heap.StringHdrSize)
+	m.Jmp(pAGotData)
+	m.Bind(pASlowData)
+	m.MovRR(r3, r4) // r3 = aPtr; r2 = cageBase
+	pADataBack := m.NewLabel()
+	m.LeaLabel(r8, pADataBack)
+	m.Jmp(e.strDataSub)
+	m.Bind(pADataBack)
+	m.Op(aluTest, r2, r2, false)
+	m.Jcc(condNE, e.bailAdd)
+	e.emitLoadCageBase(r2)
+	m.Bind(pAGotData)
+	m.Store(rS, e.offSsPartPtr, r5) // partPtr[0] = aData
+
+	pBGotData := m.NewLabel()
+	pBSlowData := m.NewLabel()
+	m.LoadU8(r0, r7, e.offStrKind)
+	m.OpImm(aluCmp, r0, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, pBSlowData)
+	m.Lea(r5, r7, heap.StringHdrSize)
+	m.Jmp(pBGotData)
+	m.Bind(pBSlowData)
+	m.MovRR(r3, r7) // r3 = bPtr; r2 = cageBase
+	pBDataBack := m.NewLabel()
+	m.LeaLabel(r8, pBDataBack)
+	m.Jmp(e.strDataSub)
+	m.Bind(pBDataBack)
+	m.Op(aluTest, r2, r2, false)
+	m.Jcc(condNE, e.bailAdd)
+	m.Bind(pBGotData)
+	m.Store(rS, e.offSsPartPtr+8, r5) // partPtr[1] = bData
+
+	// Check pairMemo eligibility: usePairMemo != 0 && a.ascii && b.ascii &&
+	// !a.building && !b.building.
 	m.Op(aluTest, r11, r11, false)
-	m.Jcc(condNE, ownedNotTail)
-	m.LoadU8(r4, r9, e.offStrBuilding)
-	m.Op(aluTest, r4, r4, false)
-	m.Jcc(condE, ownedNotTail)
-	m.Load(r4, r9, e.offStrLeft)
-	m.Op(aluTest, r4, r4, true)
-	m.Jcc(condE, ownedNotTail)
-
-	// Check a.tailed:
-	m.LoadU8(r4, r9, e.offStrTailed)
-	ownedDoTail := m.NewLabel()
-	m.Op(aluTest, r4, r4, false)
-	m.Jcc(condNE, ownedDoTail)
-	// Not yet tailed: if a.ropes >= strAppendRopes-1, bail once so Go calls strTailed(a).
-	m.LoadU8(r4, r9, e.offStrRopes)
-	m.OpImm(aluCmp, r4, int32(e.strAppendRopes-1), false)
-	m.Jcc(condAE, e.bailAdd)
-	m.Jmp(ownedNotTail)
-
-	// --- Fast Path 2a: Direct append into existing strTail.buf ---
-	m.Bind(ownedDoTail)
-	m.Load(r7, r9, e.offStrAux)    // r7 = *strTail
-	m.Load(r4, r7, e.offTailBuf+8) // r4 = len(t.buf)
-	m.MovRR(r3, r4)
-	m.Op(aluAdd, r3, r6, true)      // r3 = end = len(t.buf) + len(b.s)
-	m.Load(r5, r7, e.offTailBuf+16) // r5 = cap(t.buf)
-	m.Op(aluCmp, r3, r5, true)
-	m.Jcc(condA, e.bailAdd) // needs strTailGrow
-
-	// Copy b.s into t.buf[start:end].
-	m.Load(r2, r7, e.offTailBuf)
-	m.Op(aluAdd, r4, r2, true) // r4 = dst = t.buf.data + start
-	m.Load(r5, r10, e.offStrS) // r5 = b.s.data
-	tailMulti := m.NewLabel()
-	tailCopied := m.NewLabel()
-	m.OpImm(aluCmp, r6, 1, true)
-	m.Jcc(condNE, tailMulti)
-	m.LoadU8(r2, r5, 0)
-	m.Store8(r4, 0, r2)
-	m.Jmp(tailCopied)
-	m.Bind(tailMulti)
-	tailCpBack := m.NewLabel()
-	m.LeaLabel(r8, tailCpBack)
-	m.Jmp(e.copyBytesSub)
-	m.Bind(tailCpBack)
-	m.Bind(tailCopied)
-
-	// Update t.buf.len, t.s.len, t.length, t.ascii, t.endsHigh, a.length, a.ascii, a.endsHigh.
-	// Zero pointer writes on t or a!
-	m.Store(r7, e.offTailBuf+8, r3)
-	m.Store(r7, e.offStrS+8, r3)
-	m.Load(r2, r10, e.offStrLength)
-	m.Load(r4, r7, e.offStrLength)
-	m.Op(aluAdd, r4, r2, true)
-	m.Store(r7, e.offStrLength, r4)
-	m.Load(r4, r9, e.offStrLength)
-	m.Op(aluAdd, r4, r2, true)
-	m.Store(r9, e.offStrLength, r4)
-	m.LoadU8(r2, r10, e.offStrASCII)
-	m.LoadU8(r4, r7, e.offStrASCII)
-	m.Op(aluAnd, r4, r2, false)
-	m.Store8(r7, e.offStrASCII, r4)
-	m.LoadU8(r4, r9, e.offStrASCII)
-	m.Op(aluAnd, r4, r2, false)
-	m.Store8(r9, e.offStrASCII, r4)
-	m.LoadU8(r2, r10, e.offStrEndsHigh)
-	m.Store8(r7, e.offStrEndsHigh, r2)
-	m.Store8(r9, e.offStrEndsHigh, r2)
-
-	e.emitStoreKeepResult(r9)
-	m.Jmp(e.finishReturn)
-
-	// --- Fast Path 2b/2c: owned short flat (with pairMemo) or owned rope ---
-	m.Bind(ownedNotTail)
-	ownedCheckRope := m.NewLabel()
-	m.Load(r2, r9, e.offStrLeft)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, ownedCheckRope)
-	m.Load(r2, r10, e.offStrLeft)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, ownedCheckRope)
-	m.Load(r2, r9, e.offStrS+8)
-	m.Load(r3, r10, e.offStrS+8)
-	m.Op(aluAdd, r2, r3, true) // totalBytes
-	m.OpImm(aluCmp, r2, int32(e.ropeThreshold), true)
-	m.Jcc(condAE, ownedCheckRope)
-
-	// Short flat (< 64 bytes). Check pairMemo eligibility:
-	// a.ascii && b.ascii && !a.building && !b.building.
-	m.LoadU8(r3, r9, e.offStrASCII)
-	m.LoadU8(r4, r10, e.offStrASCII)
-	m.Op(aluAnd, r3, r4, false)
 	m.Jcc(condE, flatPairAlloc)
-	m.LoadU8(r3, r9, e.offStrBuilding)
-	m.LoadU8(r4, r10, e.offStrBuilding)
-	m.Op(aluOr, r3, r4, false)
-	m.Op(aluTest, r3, r3, false)
+	m.LoadU16(r0, r4, e.offStrAux16)
+	m.LoadU16(r1, r7, e.offStrAux16)
+	m.MovRR(r2, r0)
+	m.Op(aluAnd, r2, r1, false)
+	m.OpImm(aluTest, r2, int32(heap.StrFlagASCII), false)
+	m.Jcc(condE, flatPairAlloc)
+	m.Op(aluOr, r0, r1, false)
+	m.OpImm(aluTest, r0, int32(heap.StrFlagBuilding), false)
 	m.Jcc(condNE, flatPairAlloc)
 
 	// Check r.concats (*pairMemo) / r.concatCount.
-	m.Store(rS, e.offSsSaveTotal, r2)
 	m.Load(r3, rS, e.offSsRt)
 	m.Load(r7, r3, e.offRtConcats) // r7 = *pairMemo
 	pairMemoPresent := m.NewLabel()
@@ -466,10 +390,10 @@ func (e *emitter) emitRoutineAdd() {
 
 	m.Bind(pairMemoAlloc)
 	e.emitCallRefillImm(e.jitStrRefillPair)
-	// Reload r9=a, r10=b after refill.
+	// Reload r9=aRef, r10=bRef after refill.
 	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.Load(r10, r2, e.offCtxGoArgs+16+e.offValRef)
+	m.LoadU32(r9, r2, e.offCtxGoArgs+e.offGoArgNum)
+	m.LoadU32(r10, r2, e.offCtxGoArgs+16+e.offGoArgNum)
 	m.Load(r3, rS, e.offSsRt)
 	m.Load(r7, r3, e.offRtConcats)
 	m.Op(aluTest, r7, r7, true)
@@ -497,8 +421,8 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jmp(pairRecDone)
 
 	m.Bind(pairRecCheck)
-	// Loop idx = 0..1 over m.recent[idx].
-	// r7 = *pairMemo, r9 = a, r10 = b, r11 = &m.recent[idx], r1 = idx.
+	// Loop idx = 0..1 over m.recent[idx] ({a, b, s String}).
+	// r7 = *pairMemo, r9 = aRef, r10 = bRef, r11 = &m.recent[idx], r1 = idx.
 	m.MovImm(r1, 0)
 	m.Lea(r11, r7, e.offPairRecent)
 	pairRecLoop := m.NewLabel()
@@ -506,59 +430,15 @@ func (e *emitter) emitRoutineAdd() {
 	pairRecMiss := m.NewLabel()
 	pairRecNext := m.NewLabel()
 	m.Bind(pairRecLoop)
-	// Fast check: c.a == a && c.b == b (a is non-nil).
-	m.Load(r2, r11, e.offPRecentA)
-	pairRecCheckAddr := m.NewLabel()
-	m.Op(aluCmp, r2, r9, true)
-	m.Jcc(condNE, pairRecCheckAddr)
-	m.Load(r3, r11, e.offPRecentB)
-	m.Op(aluCmp, r3, r10, true)
-	m.Jcc(condE, pairRecHit)
-	m.Jmp(pairRecNext)
-
-	// Address + byte check: c.a == nil && c.pa == a.s.data && c.pb == b.s.data &&
-	// len(c.s.s) == n && bytes match.
-	m.Bind(pairRecCheckAddr)
-	m.Op(aluTest, r2, r2, true)
+	m.LoadU32(r2, r11, e.offPRecentA)
+	m.Op(aluCmp, r2, r9, false)
 	m.Jcc(condNE, pairRecNext)
-	m.Load(r2, r11, e.offPRecentPA)
-	m.Load(r3, r9, e.offStrS)
-	m.Op(aluCmp, r2, r3, true)
+	m.LoadU32(r3, r11, e.offPRecentB)
+	m.Op(aluCmp, r3, r10, false)
 	m.Jcc(condNE, pairRecNext)
-	m.Load(r2, r11, e.offPRecentPB)
-	m.Load(r3, r10, e.offStrS)
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condNE, pairRecNext)
-	m.Load(r3, r11, e.offPRecentS)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condE, pairRecNext)
-	m.Load(r2, r3, e.offStrS+8)
-	m.Load(r4, rS, e.offSsSaveTotal)
-	m.Op(aluCmp, r2, r4, true)
-	m.Jcc(condNE, pairRecNext)
-	// Compare first len(a.s) bytes.
-	m.Load(r4, r3, e.offStrS)
-	m.Load(r5, r9, e.offStrS)
-	m.Load(r6, r9, e.offStrS+8)
-	prEqA := m.NewLabel()
-	m.LeaLabel(r8, prEqA)
-	m.Jmp(e.eqBytesSub)
-	m.Bind(prEqA)
-	m.Op(aluTest, r0, r0, false)
-	m.Jcc(condNE, pairRecNext)
-	// Compare next len(b.s) bytes.
-	m.Load(r4, r11, e.offPRecentS)
-	m.Load(r4, r4, e.offStrS)
-	m.Load(r2, r9, e.offStrS+8)
-	m.Op(aluAdd, r4, r2, true)
-	m.Load(r5, r10, e.offStrS)
-	m.Load(r6, r10, e.offStrS+8)
-	prEqB := m.NewLabel()
-	m.LeaLabel(r8, prEqB)
-	m.Jmp(e.eqBytesSub)
-	m.Bind(prEqB)
-	m.Op(aluTest, r0, r0, false)
-	m.Jcc(condE, pairRecHit)
+	m.LoadU32(r3, r11, e.offPRecentS)
+	m.Op(aluTest, r3, r3, false)
+	m.Jcc(condNE, pairRecHit)
 
 	m.Bind(pairRecNext)
 	m.OpImm(aluAdd, r1, 1, true)
@@ -574,24 +454,27 @@ func (e *emitter) emitRoutineAdd() {
 	m.LoadU32(r2, r7, e.offPairGate+e.offGateHits)
 	m.OpImm(aluAdd, r2, 1, false)
 	m.Store32(r7, e.offPairGate+e.offGateHits, r2)
-	m.Load(r3, r11, e.offPRecentS)
 	e.emitStoreKeepResult(r3)
 	m.Jmp(e.finishReturn)
 
 	m.Bind(pairRecMiss)
 	e.emitMemoGateMiss(r7, e.offPairRecentGate)
 
-	// Assemble a.s + b.s into ss.tmp[0..n) and hash with memoHashSub.
+	// Assemble a + b into ss.tmp[0..n) and hash with memoHashSub.
 	m.Bind(pairRecDone)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r9, r2)
+	m.LoadU32(r6, r3, e.offStrByteLen)
+	m.Load(r5, rS, e.offSsPartPtr)
 	m.Lea(r4, rS, e.offSsTmp)
-	m.Load(r5, r9, e.offStrS)
-	m.Load(r6, r9, e.offStrS+8)
 	pmCpA := m.NewLabel()
 	m.LeaLabel(r8, pmCpA)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(pmCpA)
-	m.Load(r5, r10, e.offStrS)
-	m.Load(r6, r10, e.offStrS+8)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r10, r2)
+	m.LoadU32(r6, r3, e.offStrByteLen)
+	m.Load(r5, rS, e.offSsPartPtr+8)
 	pmCpB := m.NewLabel()
 	m.LeaLabel(r8, pmCpB)
 	m.Jmp(e.copyBytesSub)
@@ -606,8 +489,8 @@ func (e *emitter) emitRoutineAdd() {
 	// r0 = hash; save hash in ss.saveSlot (set = h >> 57, tag = uint16(h >> 16)).
 	m.Store(rS, e.offSsSaveSlot, r0)
 
-	// Probe m.tags[set][0..3] and m.strs[set][0..3].
-	// r7 = *pairMemo (reload from rt.concats), r9 = set, r10 = tag, r11 = way (0..3).
+	// Probe m.tags[set][0..3] and m.strs[set][0..3] ([128][4]String, 4B each).
+	// r7 = *pairMemo, r9 = set, r10 = tag, r11 = way (0..3).
 	m.Load(r2, rS, e.offSsRt)
 	m.Load(r7, r2, e.offRtConcats)
 	m.MovRR(r9, r0)
@@ -633,22 +516,40 @@ func (e *emitter) emitRoutineAdd() {
 	m.LoadU16(r2, r2, e.offPairTags)
 	m.Op(aluCmp, r2, r10, false)
 	m.Jcc(condNE, pmWayNext)
-	// strAddr = m + offPairStrs + set*32 + way*8.
+	// strAddr = m + offPairStrs + set*16 + way*4.
 	m.MovRR(r2, r9)
-	m.ShiftImm(shiftLeft, r2, 5, true)
+	m.ShiftImm(shiftLeft, r2, 4, true)
 	m.Op(aluAdd, r2, r7, true)
 	m.MovRR(r3, r11)
-	m.ShiftImm(shiftLeft, r3, 3, true)
+	m.ShiftImm(shiftLeft, r3, 2, true)
 	m.Op(aluAdd, r2, r3, true)
-	m.Load(r1, r2, e.offPairStrs) // r1 = cand (*String)
-	m.Op(aluTest, r1, r1, true)
+	m.LoadU32(r1, r2, e.offPairStrs) // r1 = candRef (uint32)
+	m.Op(aluTest, r1, r1, false)
 	m.Jcc(condE, pmWayNext)
-	m.Load(r2, r1, e.offStrS+8)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r1, r2) // r3 = candPtr
+	m.LoadU32(r0, r3, e.offStrByteLen)
 	m.Load(r6, rS, e.offSsSaveTotal)
-	m.Op(aluCmp, r2, r6, true)
+	m.Op(aluCmp, r0, r6, true)
 	m.Jcc(condNE, pmWayNext)
-	m.Load(r4, r1, e.offStrS)
-	m.Lea(r5, rS, e.offSsTmp)
+	// Resolve cand bytes into r5 (fast path for KindFlatASCIIString).
+	pmGotData := m.NewLabel()
+	pmSlowData := m.NewLabel()
+	m.LoadU8(r0, r3, e.offStrKind)
+	m.OpImm(aluCmp, r0, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, pmSlowData)
+	m.Lea(r5, r3, heap.StringHdrSize)
+	m.Jmp(pmGotData)
+	m.Bind(pmSlowData)
+	pmDataBack := m.NewLabel()
+	m.LeaLabel(r8, pmDataBack)
+	m.Jmp(e.strDataSub)
+	m.Bind(pmDataBack)
+	m.Op(aluTest, r2, r2, false)
+	m.Jcc(condNE, pmWayNext)
+	m.Bind(pmGotData)
+	m.Lea(r4, rS, e.offSsTmp)
+	m.Load(r6, rS, e.offSsSaveTotal)
 	pmEqBack := m.NewLabel()
 	m.LeaLabel(r8, pmEqBack)
 	m.Jmp(e.eqBytesSub)
@@ -656,7 +557,7 @@ func (e *emitter) emitRoutineAdd() {
 	m.Op(aluTest, r0, r0, false)
 	m.Jcc(condNE, pmWayNext)
 
-	// pairMemo HIT! Increment m.gate.hits, root cand in ctx.Keep, update m.recent, return.
+	// pairMemo HIT! Increment m.gate.hits, store candRef in ctx.Keep, update m.recent, return.
 	m.LoadU32(r2, r7, e.offPairGate+e.offGateHits)
 	m.OpImm(aluAdd, r2, 1, false)
 	m.Store32(r7, e.offPairGate+e.offGateHits, r2)
@@ -698,10 +599,10 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jcc(condE, e.bailAdd)
 
 	m.Bind(pmPoolHave)
-	m.OpImm(aluSub, r10, 1, true)
-	m.Lea(r2, r9, e.offPoolObjects)
-	m.LoadIdx64(r10, r2, r10) // r10 = out (*String)
-	m.Load(r4, r10, e.offStrS)
+	e.emitPeekPoolRef(r3, r9) // r3 = outRef
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r10, r3, r2) // r10 = outPtr
+	m.Lea(r4, r10, heap.StringHdrSize)
 	m.Lea(r5, rS, e.offSsTmp)
 	m.Load(r6, rS, e.offSsSaveTotal)
 	pmAllocCp := m.NewLabel()
@@ -709,29 +610,18 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jmp(e.copyBytesSub)
 	m.Bind(pmAllocCp)
 	m.Load(r2, rS, e.offSsSaveTotal)
-	m.Store(r10, e.offStrS+8, r2)
-	m.Store(r10, e.offStrLength, r2)
-	m.MovImm(r3, 1)
-	m.Store8(r10, e.offStrASCII, r3)
-	m.MovImm(r3, 0)
-	m.Store8(r10, e.offStrStartsLow, r3)
-	m.Store8(r10, e.offStrEndsHigh, r3)
+	m.Store32(r10, e.offStrLength, r2)
+	m.Store32(r10, e.offStrByteLen, r2)
+	m.MovImm(r2, uint64(heap.StrFlagASCII))
+	m.Store16(r10, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r10, e.offStrAux32, r2)
 
-	// Root out in ctx.Keep, then pop pool.
-	e.emitStoreKeepResult(r10)
-	m.Load(r7, rS, e.offSsSaveFlags)
-	m.Lea(r2, rS, e.offSsStrPools)
-	m.LoadIdx64(r9, r2, r7)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	// Store outRef in ctx.Keep, then pop pool.
+	e.emitStoreKeepResult(r3)
+	e.emitPopPoolRef(r9)
 
-	// Store m.tags[set][way] = tag, m.strs[set][way] = out (way = m.gate.misses & 3),
+	// Store m.tags[set][way] = tag, m.strs[set][way] = outRef (way = m.gate.misses & 3),
 	// then call m.gate.miss().
 	m.Load(r2, rS, e.offSsRt)
 	m.Load(r7, r2, e.offRtConcats)
@@ -753,19 +643,17 @@ func (e *emitter) emitRoutineAdd() {
 	m.Op(aluAdd, r2, r3, true)
 	m.Store16(r2, e.offPairTags, r10)
 
-	// Advance m.gate.miss() before storeRef (which clobbers r7).
-	e.emitMemoGateMiss(r7, e.offPairGate)
-
-	// Store m.strs[set][way] = out via storeRef.
+	// Store m.strs[set][way] = outRef (uint32, no Go write barrier).
+	e.emitLoadKeepResultRef(r1)
 	m.MovRR(r2, r9)
-	m.ShiftImm(shiftLeft, r2, 5, true)
+	m.ShiftImm(shiftLeft, r2, 4, true)
 	m.Op(aluAdd, r2, r7, true)
 	m.MovRR(r3, r11)
-	m.ShiftImm(shiftLeft, r3, 3, true)
+	m.ShiftImm(shiftLeft, r3, 2, true)
 	m.Op(aluAdd, r2, r3, true)
-	m.Lea(r0, r2, e.offPairStrs)
-	e.emitLoadKeepResult(r1)
-	e.emitStorePtr(r0, r1)
+	m.Store32(r2, e.offPairStrs, r1)
+
+	e.emitMemoGateMiss(r7, e.offPairGate)
 
 	// --- pairMemo.keepRecent(a, b, out) ---
 	m.Bind(pmKeepRecent)
@@ -775,309 +663,71 @@ func (e *emitter) emitRoutineAdd() {
 	m.Op(aluTest, r2, r2, false)
 	m.Jcc(condNE, e.finishReturn)
 
-	// idx = m.recentNext & 1; m.recentNext++; save idx*sizePairRecent in saveSlot.
+	// idx = m.recentNext & 1; m.recentNext++; c = &m.recent[idx].
 	m.LoadU32(r3, r7, e.offPairRecentNext)
 	m.MovRR(r4, r3)
 	m.OpImm(aluAdd, r3, 1, false)
 	m.Store32(r7, e.offPairRecentNext, r3)
 	m.OpImm(aluAnd, r4, 1, true)
 	m.ImulImm(r4, r4, int32(e.sizePairRecent))
-	m.Store(rS, e.offSsSaveSlot, r4)
+	m.Op(aluAdd, r4, r7, true)
 
-	// Check ownBytes(a) && ownBytes(b): bytesAddr(x) == x + sizeString.
 	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.Load(r10, r2, e.offCtxGoArgs+16+e.offValRef)
-	pmNotOwn := m.NewLabel()
-	m.Load(r2, r9, e.offStrS)
-	m.Lea(r3, r9, int32(e.sizeString))
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condNE, pmNotOwn)
-	m.Load(r2, r10, e.offStrS)
-	m.Lea(r3, r10, int32(e.sizeString))
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condNE, pmNotOwn)
-
-	// Both own their bytes: c = {a: a, b: b, s: out, pa: 0, pb: 0}.
-	m.Op(aluAdd, r4, r7, true)
-	m.StoreImm(r4, e.offPairRecent+e.offPRecentPA, 0)
-	m.StoreImm(r4, e.offPairRecent+e.offPRecentPB, 0)
-	m.Lea(r0, r4, e.offPairRecent+e.offPRecentA)
-	e.emitStorePtr(r0, r9)
-
-	m.Load(r2, rS, e.offSsRt)
-	m.Load(r7, r2, e.offRtConcats)
-	m.Load(r4, rS, e.offSsSaveSlot)
-	m.Op(aluAdd, r4, r7, true)
-	m.Lea(r0, r4, e.offPairRecent+e.offPRecentB)
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r1, r2, e.offCtxGoArgs+16+e.offValRef)
-	e.emitStorePtr(r0, r1)
-
-	m.Load(r2, rS, e.offSsRt)
-	m.Load(r7, r2, e.offRtConcats)
-	m.Load(r4, rS, e.offSsSaveSlot)
-	m.Op(aluAdd, r4, r7, true)
-	m.Lea(r0, r4, e.offPairRecent+e.offPRecentS)
-	e.emitLoadKeepResult(r1)
-	e.emitStorePtr(r0, r1)
+	m.LoadU32(r9, r2, e.offCtxGoArgs+e.offGoArgNum)
+	m.LoadU32(r10, r2, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitLoadKeepResultRef(r1)
+	m.Store32(r4, e.offPairRecent+e.offPRecentA, r9)
+	m.Store32(r4, e.offPairRecent+e.offPRecentB, r10)
+	m.Store32(r4, e.offPairRecent+e.offPRecentS, r1)
 	m.Jmp(e.finishReturn)
-
-	// Non-owned bytes: c = {a: nil, b: nil, s: out, pa: a.s.data, pb: b.s.data}.
-	m.Bind(pmNotOwn)
-	m.Op(aluAdd, r4, r7, true)
-	m.Load(r2, r9, e.offStrS)
-	m.Store(r4, e.offPairRecent+e.offPRecentPA, r2)
-	m.Load(r2, r10, e.offStrS)
-	m.Store(r4, e.offPairRecent+e.offPRecentPB, r2)
-	m.Lea(r0, r4, e.offPairRecent+e.offPRecentA)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-
-	m.Load(r2, rS, e.offSsRt)
-	m.Load(r7, r2, e.offRtConcats)
-	m.Load(r4, rS, e.offSsSaveSlot)
-	m.Op(aluAdd, r4, r7, true)
-	m.Lea(r0, r4, e.offPairRecent+e.offPRecentB)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-
-	m.Load(r2, rS, e.offSsRt)
-	m.Load(r7, r2, e.offRtConcats)
-	m.Load(r4, rS, e.offSsSaveSlot)
-	m.Op(aluAdd, r4, r7, true)
-	m.Lea(r0, r4, e.offPairRecent+e.offPRecentS)
-	e.emitLoadKeepResult(r1)
-	e.emitStorePtr(r0, r1)
-	m.Jmp(e.finishReturn)
-
-	// Owned rope check: if either is a rope and total length < ropeThreshold, bail
-	// (rare tiny rope). Otherwise save owned rope flags and jump to ropePairAlloc.
-	m.Bind(ownedCheckRope)
-	ownedRopeLenOK := m.NewLabel()
-	m.Load(r2, r9, e.offStrLeft)
-	m.Load(r3, r10, e.offStrLeft)
-	m.Op(aluOr, r2, r3, true)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, ownedRopeLenOK)
-	m.Load(r2, r9, e.offStrLength)
-	m.Load(r3, r10, e.offStrLength)
-	m.Op(aluAdd, r2, r3, true)
-	m.OpImm(aluCmp, r2, int32(e.ropeThreshold), true)
-	m.Jcc(condB, e.bailAdd)
-	m.Bind(ownedRopeLenOK)
-	// saveFlags: bit0 = owned(1), bit1 = (a.building && !long) ? 1 : 0.
-	m.MovImm(r2, 1)
-	ownedNoIncr := m.NewLabel()
-	m.Op(aluTest, r11, r11, false)
-	m.Jcc(condNE, ownedNoIncr)
-	m.LoadU8(r3, r9, e.offStrBuilding)
-	m.Op(aluTest, r3, r3, false)
-	m.Jcc(condE, ownedNoIncr)
-	m.OpImm(aluOr, r2, 2, true)
-	m.Bind(ownedNoIncr)
-	m.Store(rS, e.offSsSaveFlags, r2)
-	m.Jmp(ropePairAlloc)
-
-	// --- Owned String + exact int32 ---
-	m.Bind(ownedNum)
-	e.emitTryInt32(r3, e.bailAdd)
-	// Max length check: a.length <= maxStringLength - 64.
-	m.Load(r2, r9, e.offStrLength)
-	m.MovImm(r3, e.maxStringLength-64)
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condA, e.bailAdd)
-	// Format int32 into ss.numBuf[0][16].
-	m.Lea(r5, rS, e.offSsNumBuf+16)
-	ownNumFmt := m.NewLabel()
-	m.LeaLabel(r8, ownNumFmt)
-	m.Jmp(e.formatInt32Sub)
-	m.Bind(ownNumFmt)
-	// r4 = dptr, r5 = dlen (1..11). Save dlen in saveTotal.
-	m.Store(rS, e.offSsSaveTotal, r5)
-
-	// If a.building && a.left != nil:
-	ownNumNotTail := m.NewLabel()
-	m.LoadU8(r2, r9, e.offStrBuilding)
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condE, ownNumNotTail)
-	m.Load(r2, r9, e.offStrLeft)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, ownNumNotTail)
-	m.LoadU8(r2, r9, e.offStrTailed)
-	ownNumDoTail := m.NewLabel()
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condNE, ownNumDoTail)
-	m.LoadU8(r2, r9, e.offStrRopes)
-	m.OpImm(aluCmp, r2, int32(e.strAppendRopes-1), false)
-	m.Jcc(condAE, e.bailAdd)
-	m.Jmp(ownNumNotTail)
-
-	// Direct append digits into existing strTail.buf!
-	m.Bind(ownNumDoTail)
-	m.Load(r7, r9, e.offStrAux)    // *strTail
-	m.Load(r2, r7, e.offTailBuf+8) // len(t.buf)
-	m.MovRR(r3, r2)
-	m.Op(aluAdd, r3, r5, true) // end = len(t.buf) + dlen
-	m.Load(r6, r7, e.offTailBuf+16)
-	m.Op(aluCmp, r3, r6, true)
-	m.Jcc(condA, e.bailAdd)
-	// Copy dlen bytes from r4 (dptr) into t.buf.data + start.
-	m.MovRR(r6, r5)              // r6 = dlen
-	m.MovRR(r5, r4)              // r5 = dptr
-	m.Load(r4, r7, e.offTailBuf) // t.buf.data
-	m.Op(aluAdd, r4, r2, true)   // dst
-	ownNumCp := m.NewLabel()
-	m.LeaLabel(r8, ownNumCp)
-	m.Jmp(e.copyBytesSub)
-	m.Bind(ownNumCp)
-	m.Store(r7, e.offTailBuf+8, r3)
-	m.Store(r7, e.offStrS+8, r3)
-	m.Load(r2, rS, e.offSsSaveTotal) // dlen
-	m.Load(r4, r7, e.offStrLength)
-	m.Op(aluAdd, r4, r2, true)
-	m.Store(r7, e.offStrLength, r4)
-	m.Load(r4, r9, e.offStrLength)
-	m.Op(aluAdd, r4, r2, true)
-	m.Store(r9, e.offStrLength, r4)
-	m.MovImm(r2, 0)
-	m.Store8(r7, e.offStrEndsHigh, r2)
-	m.Store8(r9, e.offStrEndsHigh, r2)
-	e.emitStoreKeepResult(r9)
-	m.Jmp(e.finishReturn)
-
-	m.Bind(ownNumNotTail)
-	// saveFlags: bit0 = owned(1), bit1 = numFirst(0).
-	m.MovImm(r2, 1)
-	m.Store(rS, e.offSsSaveFlags, r2)
-	m.Jmp(strIntCommon)
-
-	// =========================================================================
-	// Path 3: Plain non-owned GoStubAdd
-	// =========================================================================
-	m.Bind(plainPath)
-	m.MovImm(r2, e.stringBits)
-	m.Load(r3, r7, e.offCtxGoArgs+e.offValNum)
-	m.Load(r4, r7, e.offCtxGoArgs+16+e.offValNum)
-	plainANotStr := m.NewLabel()
-	plainBNotStr := m.NewLabel()
-	m.Op(aluCmp, r3, r2, true)
-	m.Jcc(condNE, plainANotStr)
-	m.Op(aluCmp, r4, r2, true)
-	m.Jcc(condNE, plainBNotStr)
-
-	// --- Plain String + String ---
-	m.Load(r9, r7, e.offCtxGoArgs+e.offValRef)
-	m.Load(r10, r7, e.offCtxGoArgs+16+e.offValRef)
-	m.Load(r2, r9, e.offStrLength)
-	plainANonEmpty := m.NewLabel()
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, plainANonEmpty)
-	e.emitStoreKeepResult(r10)
-	m.Jmp(e.finishReturn)
-	m.Bind(plainANonEmpty)
-
-	m.Load(r3, r10, e.offStrLength)
-	plainBNonEmpty := m.NewLabel()
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condNE, plainBNonEmpty)
-	e.emitStoreKeepResult(r9)
-	m.Jmp(e.finishReturn)
-	m.Bind(plainBNonEmpty)
-
-	// Max length & surrogate join checks.
-	m.Op(aluAdd, r2, r3, true)
-	m.MovImm(r4, e.maxStringLength-64)
-	m.Op(aluCmp, r2, r4, true)
-	m.Jcc(condA, e.bailAdd)
-	plainNoSurr := m.NewLabel()
-	m.LoadU8(r4, r9, e.offStrEndsHigh)
-	m.Op(aluTest, r4, r4, false)
-	m.Jcc(condE, plainNoSurr)
-	m.LoadU8(r4, r10, e.offStrStartsLow)
-	m.Op(aluTest, r4, r4, false)
-	m.Jcc(condNE, e.bailAdd)
-	m.Bind(plainNoSurr)
-
-	// Flat if both flat and total bytes < ropeThreshold; else rope.
-	plainMakeRope := m.NewLabel()
-	m.Load(r2, r9, e.offStrLeft)
-	m.Load(r3, r10, e.offStrLeft)
-	m.Op(aluOr, r2, r3, true)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, plainMakeRope)
-	m.Load(r2, r9, e.offStrS+8)
-	m.Load(r3, r10, e.offStrS+8)
-	m.Op(aluAdd, r2, r3, true)
-	m.OpImm(aluCmp, r2, int32(e.ropeThreshold), true)
-	m.Jcc(condB, flatPairAlloc)
-
-	m.Bind(plainMakeRope)
-	// If either is a rope, require total units >= ropeThreshold.
-	plainRopeOK := m.NewLabel()
-	m.Load(r2, r9, e.offStrLeft)
-	m.Load(r3, r10, e.offStrLeft)
-	m.Op(aluOr, r2, r3, true)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, plainRopeOK)
-	m.Load(r2, r9, e.offStrLength)
-	m.Load(r3, r10, e.offStrLength)
-	m.Op(aluAdd, r2, r3, true)
-	m.OpImm(aluCmp, r2, int32(e.ropeThreshold), true)
-	m.Jcc(condB, e.bailAdd)
-	m.Bind(plainRopeOK)
-	m.StoreImm(rS, e.offSsSaveFlags, 0) // non-owned rope
-	m.Jmp(ropePairAlloc)
-
-	// --- Plain String + exact int32 ---
-	m.Bind(plainBNotStr)
-	e.emitTryInt32(r4, e.bailAdd)
-	m.Load(r9, r7, e.offCtxGoArgs+e.offValRef)
-	m.Load(r2, r9, e.offStrLength)
-	m.MovImm(r3, e.maxStringLength-64)
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condA, e.bailAdd)
-	m.Lea(r5, rS, e.offSsNumBuf+16)
-	plNumFmtR := m.NewLabel()
-	m.LeaLabel(r8, plNumFmtR)
-	m.Jmp(e.formatInt32Sub)
-	m.Bind(plNumFmtR)
-	m.Store(rS, e.offSsSaveTotal, r5)
-	m.StoreImm(rS, e.offSsSaveFlags, 0) // owned=0, numFirst=0
-	m.Jmp(strIntCommon)
-
-	// --- Plain exact int32 + String ---
-	m.Bind(plainANotStr)
-	m.Op(aluCmp, r4, r2, true)
-	m.Jcc(condNE, e.bailAdd)
-	e.emitTryInt32(r3, e.bailAdd)
-	m.Load(r9, r7, e.offCtxGoArgs+16+e.offValRef)
-	m.Load(r2, r9, e.offStrLength)
-	m.MovImm(r3, e.maxStringLength-64)
-	m.Op(aluCmp, r2, r3, true)
-	m.Jcc(condA, e.bailAdd)
-	m.Lea(r5, rS, e.offSsNumBuf+16)
-	plNumFmtL := m.NewLabel()
-	m.LeaLabel(r8, plNumFmtL)
-	m.Jmp(e.formatInt32Sub)
-	m.Bind(plNumFmtL)
-	m.Store(rS, e.offSsSaveTotal, r5)
-	m.StoreImm(rS, e.offSsSaveFlags, 2) // owned=0, numFirst=1
-	m.Jmp(strIntCommon)
 
 	// =========================================================================
 	// Shared Helper A: flatPairAlloc
 	// Allocates flat pooled String (< 64 bytes) for GoArgs[0](str) + GoArgs[1](str).
-	// Entry: r9=a, r10=b, both flat and non-empty, len(a.s)+len(b.s) < 64.
+	// Entry: GoArgs[0..1] are verified flat non-empty strings with
+	// a.ByteLen + b.ByteLen < 64 and data ptrs in ss.partPtr[0..1].
 	// =========================================================================
 	m.Bind(flatPairAlloc)
-	m.Load(r2, r9, e.offStrS+8)
-	m.Load(r3, r10, e.offStrS+8)
+	m.Load(r2, rS, e.offSsSaveCtx)
+	m.LoadU32(r9, r2, e.offCtxGoArgs+e.offGoArgNum)
+	m.LoadU32(r10, r2, e.offCtxGoArgs+16+e.offGoArgNum)
+	m.Load(r2, r2, e.offCtxCageBase)
+	e.emitDerefRef(r4, r9, r2)  // aPtr
+	e.emitDerefRef(r5, r10, r2) // bPtr
+
+	// Compute output flags (bits 0..2), totalBytes, totalUnits, and pool class.
+	m.LoadU16(r0, r4, e.offStrAux16)
+	m.LoadU16(r1, r5, e.offStrAux16)
+	m.MovRR(r7, r0)
+	m.Op(aluAnd, r7, r1, false)
+	m.OpImm(aluAnd, r7, flagASCII, false)
+	m.OpImm(aluAnd, r0, flagStartsLow, false)
+	m.Op(aluOr, r7, r0, false)
+	m.OpImm(aluAnd, r1, flagEndsHigh, false)
+	m.Op(aluOr, r7, r1, false)
+
+	m.LoadU32(r2, r4, e.offStrLength)
+	m.LoadU32(r3, r5, e.offStrLength)
+	m.Op(aluAdd, r2, r3, true)
+	m.Store(rS, e.offSsSaveUnits, r2)
+
+	m.LoadU32(r2, r4, e.offStrByteLen)
+	m.LoadU32(r3, r5, e.offStrByteLen)
 	m.Op(aluAdd, r2, r3, true)
 	m.Store(rS, e.offSsSaveTotal, r2)
+	// UTF-8 needs +8 bytes for FlatUTF8DataOffset (max 63+8=71 -> cls 0..4).
+	fpNeedOK := m.NewLabel()
+	m.OpImm(aluTest, r7, flagASCII, false)
+	m.Jcc(condNE, fpNeedOK)
+	m.OpImm(aluAdd, r2, heap.FlatUTF8DataOffset-heap.StringHdrSize, true)
+	m.Bind(fpNeedOK)
 	m.OpImm(aluSub, r2, 1, true)
-	m.ShiftImm(shiftRight, r2, 4, true) // cls (0..3)
-	m.Store(rS, e.offSsSaveFlags, r2)
+	m.ShiftImm(shiftRight, r2, 4, true) // cls (0..4)
+	m.MovRR(r3, r2)
+	m.ShiftImm(shiftLeft, r3, flagClassShift, true)
+	m.Op(aluOr, r7, r3, true)
+	m.Store(rS, e.offSsSaveFlags, r7)
+
 	m.Lea(r3, rS, e.offSsStrPools)
 	m.LoadIdx64(r7, r3, r2)
 	fpNeedRefill := m.NewLabel()
@@ -1092,6 +742,8 @@ func (e *emitter) emitRoutineAdd() {
 	m.OpImm(aluAdd, r2, int32(e.jitStrRefill0), true)
 	e.emitCallRefill(r2)
 	m.Load(r2, rS, e.offSsSaveFlags)
+	m.ShiftImm(shiftRight, r2, flagClassShift, true)
+	m.OpImm(aluAnd, r2, 7, true)
 	m.Lea(r3, rS, e.offSsStrPools)
 	m.LoadIdx64(r7, r3, r2)
 	m.Op(aluTest, r7, r7, true)
@@ -1099,179 +751,184 @@ func (e *emitter) emitRoutineAdd() {
 	m.Load(r11, r7, e.offPoolCount)
 	m.Op(aluTest, r11, r11, true)
 	m.Jcc(condE, e.bailAdd)
-	// Reload a, b after refill.
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.Load(r10, r2, e.offCtxGoArgs+16+e.offValRef)
 
 	m.Bind(fpHavePool)
-	m.OpImm(aluSub, r11, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r11) // r7 = out (*String)
+	e.emitPeekPoolRef(r11, r7) // r11 = outRef
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r7, r11, r2) // r7 = outPtr
 
-	// Copy a.s then b.s into out's inline buffer.
-	m.Load(r4, r7, e.offStrS)
-	m.Load(r5, r9, e.offStrS)
-	m.Load(r6, r9, e.offStrS+8)
+	// Reload aPtr (r9), bPtr (r10) for lengths.
+	m.Load(r3, rS, e.offSsSaveCtx)
+	m.LoadU32(r9, r3, e.offCtxGoArgs+e.offGoArgNum)
+	m.LoadU32(r10, r3, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitDerefRef(r9, r9, r2)
+	e.emitDerefRef(r10, r10, r2)
+
+	// Copy a then b into out's inline bytes (+16 for ASCII, +24 for UTF-8).
+	m.Load(r3, rS, e.offSsSaveFlags)
+	m.Lea(r4, r7, heap.StringHdrSize)
+	fpDstOK := m.NewLabel()
+	m.OpImm(aluTest, r3, flagASCII, false)
+	m.Jcc(condNE, fpDstOK)
+	m.Lea(r4, r7, heap.FlatUTF8DataOffset)
+	m.Bind(fpDstOK)
+	m.Load(r5, rS, e.offSsPartPtr)
+	m.LoadU32(r6, r9, e.offStrByteLen)
 	fpCpA := m.NewLabel()
 	m.LeaLabel(r8, fpCpA)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(fpCpA)
-	m.Load(r5, r10, e.offStrS)
-	m.Load(r6, r10, e.offStrS+8)
+	m.Load(r5, rS, e.offSsPartPtr+8)
+	m.LoadU32(r6, r10, e.offStrByteLen)
 	fpCpB := m.NewLabel()
 	m.LeaLabel(r8, fpCpB)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(fpCpB)
 
-	// Write scalar metadata on out.
+	// Write StringHeader metadata on outPtr (r7).
+	m.Load(r3, rS, e.offSsSaveFlags)
+	m.MovRR(r2, r3)
+	m.OpImm(aluAnd, r2, flagASCII|flagEndsHigh|flagStartsLow, false)
+	m.Store16(r7, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r7, e.offStrAux32, r2)
+	m.Load(r2, rS, e.offSsSaveUnits)
+	m.Store32(r7, e.offStrLength, r2)
 	m.Load(r2, rS, e.offSsSaveTotal)
-	m.Store(r7, e.offStrS+8, r2)
-	m.Load(r2, r9, e.offStrLength)
-	m.Load(r3, r10, e.offStrLength)
-	m.Op(aluAdd, r2, r3, true)
-	m.Store(r7, e.offStrLength, r2)
-	m.LoadU8(r2, r9, e.offStrASCII)
-	m.LoadU8(r3, r10, e.offStrASCII)
-	m.Op(aluAnd, r2, r3, false)
-	m.Store8(r7, e.offStrASCII, r2)
-	m.LoadU8(r2, r9, e.offStrStartsLow)
-	m.Store8(r7, e.offStrStartsLow, r2)
-	m.LoadU8(r2, r10, e.offStrEndsHigh)
-	m.Store8(r7, e.offStrEndsHigh, r2)
+	m.Store32(r7, e.offStrByteLen, r2)
+	fpIsASCII := m.NewLabel()
+	m.OpImm(aluTest, r3, flagASCII, false)
+	m.Jcc(condNE, fpIsASCII)
+	m.MovImm(r2, uint64(heap.KindFlatUTF8String))
+	m.Store8(r7, e.offStrKind, r2)
+	m.StoreImm(r7, heap.StringHdrSize, 0) // Units16 = RefNull
+	m.Bind(fpIsASCII)
 
-	// Root out in ctx.Keep, then pop pool.
-	e.emitStoreKeepResult(r7)
+	// Store outRef in ctx.Keep, then pop strPools[cls].
+	e.emitStoreKeepResult(r11)
 	m.Load(r7, rS, e.offSsSaveFlags)
+	m.ShiftImm(shiftRight, r7, flagClassShift, true)
+	m.OpImm(aluAnd, r7, 7, true)
 	m.Lea(r2, rS, e.offSsStrPools)
 	m.LoadIdx64(r9, r2, r7)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	e.emitPopPoolRef(r9)
 	m.Jmp(e.finishReturn)
 
 	// =========================================================================
 	// Shared Helper B: ropePairAlloc
-	// Allocates 48B rope *String from ss.ropePool for GoArgs[0](str)+GoArgs[1](str).
-	// ss.saveFlags: bit0 = owned (set building=1), bit1 = incrRopes (ropes = a.ropes+1).
+	// Allocates 24B ConsStringObj from ss.ropePool for GoArgs[0](str)+GoArgs[1](str).
 	// =========================================================================
 	m.Bind(ropePairAlloc)
-	m.Load(r7, rS, e.offSsRopePool)
-	rpNeedRefill := m.NewLabel()
-	rpHavePool := m.NewLabel()
-	m.Op(aluTest, r7, r7, true)
-	m.Jcc(condE, rpNeedRefill)
-	m.Load(r11, r7, e.offPoolCount)
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condNE, rpHavePool)
+	e.emitAcquireRope(e.bailAdd) // r3 = ropeRef, r1 = ropePtr
 
-	m.Bind(rpNeedRefill)
-	e.emitCallRefillImm(e.jitStrRefillRope)
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Op(aluTest, r7, r7, true)
-	m.Jcc(condE, e.bailAdd)
-	m.Load(r11, r7, e.offPoolCount)
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condE, e.bailAdd)
-
-	m.Bind(rpHavePool)
-	// Peek rope = ropePool.Objects[count-1] (kept rooted while populating).
-	m.OpImm(aluSub, r11, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r11) // r7 = rope (*String)
-
-	// Store rope.left = a via storeRef.
 	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r1, r2, e.offCtxGoArgs+e.offValRef)
-	m.Lea(r0, r7, e.offStrLeft)
-	e.emitStorePtr(r0, r1)
+	m.LoadU32(r9, r2, e.offCtxGoArgs+e.offGoArgNum)
+	m.LoadU32(r10, r2, e.offCtxGoArgs+16+e.offGoArgNum)
+	m.Load(r2, r2, e.offCtxCageBase)
+	e.emitDerefRef(r4, r9, r2)  // aPtr
+	e.emitDerefRef(r5, r10, r2) // bPtr
 
-	// Reload rope from ropePool top and store rope.aux = b via storeRef.
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r11, r7, e.offPoolCount)
-	m.OpImm(aluSub, r11, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r11)
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r1, r2, e.offCtxGoArgs+16+e.offValRef)
-	m.Lea(r0, r7, e.offStrAux)
-	e.emitStorePtr(r0, r1)
+	// Populate ConsStringObj header & Left/Right Refs (rope is young or logged).
+	m.LoadU32(r0, r4, e.offStrLength)
+	m.LoadU32(r6, r5, e.offStrLength)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store32(r1, e.offStrLength, r0)
 
-	// Reload rope, a, b and write scalar metadata on rope.
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r11, r7, e.offPoolCount)
-	m.OpImm(aluSub, r11, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r11) // r7 = rope
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.Load(r10, r2, e.offCtxGoArgs+16+e.offValRef)
+	m.LoadU32(r0, r4, e.offStrByteLen)
+	m.LoadU32(r6, r5, e.offStrByteLen)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store32(r1, e.offStrByteLen, r0)
 
-	m.Load(r2, r9, e.offStrLength)
-	m.Load(r3, r10, e.offStrLength)
-	m.Op(aluAdd, r2, r3, true)
-	m.Store(r7, e.offStrLength, r2)
-	m.LoadU8(r2, r9, e.offStrASCII)
-	m.LoadU8(r3, r10, e.offStrASCII)
-	m.Op(aluAnd, r2, r3, false)
-	m.Store8(r7, e.offStrASCII, r2)
-	m.LoadU8(r2, r9, e.offStrStartsLow)
-	m.Store8(r7, e.offStrStartsLow, r2)
-	m.LoadU8(r2, r10, e.offStrEndsHigh)
-	m.Store8(r7, e.offStrEndsHigh, r2)
+	m.LoadU16(r0, r4, e.offStrAux16)
+	m.LoadU16(r6, r5, e.offStrAux16)
+	m.MovRR(r2, r0)
+	m.Op(aluAnd, r2, r6, false)
+	m.OpImm(aluAnd, r2, flagASCII, false)
+	m.OpImm(aluAnd, r0, flagStartsLow, false)
+	m.Op(aluOr, r2, r0, false)
+	m.OpImm(aluAnd, r6, flagEndsHigh, false)
+	m.Op(aluOr, r2, r6, false)
+	m.Store16(r1, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r1, e.offStrAux32, r2)
+	m.Store32(r1, e.offConsLeft, r9)
+	m.Store32(r1, e.offConsRight, r10)
 
-	m.Load(r4, rS, e.offSsSaveFlags)
-	m.MovRR(r2, r4)
-	m.OpImm(aluAnd, r2, 1, false)
-	m.Store8(r7, e.offStrBuilding, r2)
-	m.OpImm(aluTest, r4, 2, false)
-	rpNoRopes := m.NewLabel()
-	m.Jcc(condE, rpNoRopes)
-	m.LoadU8(r2, r9, e.offStrRopes)
-	m.OpImm(aluAdd, r2, 1, false)
-	m.Store8(r7, e.offStrRopes, r2)
-	m.Bind(rpNoRopes)
-
-	// Root rope in ctx.Keep, then decrement ropePool.Count & clear slot.
-	e.emitStoreKeepResult(r7)
+	// Store ropeRef in ctx.Keep, then pop ropePool.
+	e.emitStoreKeepResult(r3)
 	m.Load(r9, rS, e.offSsRopePool)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	e.emitPopPoolRef(r9)
 	m.Jmp(e.finishReturn)
 
 	// =========================================================================
 	// Shared Helper C: strIntCommon
 	// String + formatted int32 (in numBuf[0][16-dlen..16)).
-	// Entry: r9=s (*String), ss.saveTotal=dlen (1..11),
-	//        ss.saveFlags: bit0=owned, bit1=numFirst.
+	// Entry: r9=sRef, ss.saveTotal=dlen (1..11),
+	//        ss.saveFlags: bit4 = numFirst.
 	// =========================================================================
 	m.Bind(strIntCommon)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r9, r2) // r3 = sPtr
+	m.LoadU32(r0, r3, e.offStrByteLen)
+	m.Load(r1, rS, e.offSsSaveTotal)
+	m.Op(aluAdd, r0, r1, true) // totalBytes = s.ByteLen + dlen
 	siRope := m.NewLabel()
-	m.Load(r2, r9, e.offStrLeft)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condNE, siRope)
-	m.Load(r2, r9, e.offStrS+8)
-	m.Load(r3, rS, e.offSsSaveTotal)
-	m.Op(aluAdd, r2, r3, true) // totalBytes = len(s.s) + dlen
-	m.OpImm(aluCmp, r2, int32(e.ropeThreshold), true)
+	m.OpImm(aluCmp, r0, int32(e.ropeThreshold), true)
 	m.Jcc(condAE, siRope)
 
 	// --- Flat String + int32 (< 64 bytes) ---
-	m.Store(rS, e.offSsSaveUnits, r2) // save totalBytes in saveUnits
+	// Resolve s's data ptr (inline fast path for KindFlatASCIIString,
+	// strDataSub for UTF-8/Slice/Extern/Thin; bails on short ConsString).
+	siGotData := m.NewLabel()
+	siSlowData := m.NewLabel()
+	m.LoadU8(r1, r3, e.offStrKind)
+	m.OpImm(aluCmp, r1, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, siSlowData)
+	m.Lea(r5, r3, heap.StringHdrSize)
+	m.Jmp(siGotData)
+	m.Bind(siSlowData)
+	siDataBack := m.NewLabel()
+	m.LeaLabel(r8, siDataBack)
+	m.Jmp(e.strDataSub)
+	m.Bind(siDataBack)
+	m.Op(aluTest, r2, r2, false)
+	m.Jcc(condNE, e.bailAdd)
+	m.Bind(siGotData)
+	m.Store(rS, e.offSsPartPtr, r5) // partPtr[0] = sData
+
+	m.Store(rS, e.offSsSaveUnits, r0) // save totalBytes in saveUnits
+	// Compute output flags in bits 0..2 while keeping numFirst in bit 4:
+	// ASCII = s.ASCII; if numFirst: startsLow=0, endsHigh=s.endsHigh;
+	// else: startsLow=s.startsLow, endsHigh=0.
+	m.Load(r7, rS, e.offSsSaveFlags) // bit4 = numFirst
+	m.LoadU16(r1, r3, e.offStrAux16)
+	m.MovRR(r2, r1)
+	m.OpImm(aluAnd, r2, flagASCII, false)
+	m.Op(aluOr, r7, r2, false)
+	siFlagsNumFirst := m.NewLabel()
+	siFlagsDone := m.NewLabel()
+	m.OpImm(aluTest, r7, 1<<4, false)
+	m.Jcc(condNE, siFlagsNumFirst)
+	m.OpImm(aluAnd, r1, flagStartsLow, false)
+	m.Op(aluOr, r7, r1, false)
+	m.Jmp(siFlagsDone)
+	m.Bind(siFlagsNumFirst)
+	m.OpImm(aluAnd, r1, flagEndsHigh, false)
+	m.Op(aluOr, r7, r1, false)
+	m.Bind(siFlagsDone)
+
+	// Compute pool class (0..4): UTF-8 needs +8 bytes.
+	m.MovRR(r2, r0)
+	siNeedOK := m.NewLabel()
+	m.OpImm(aluTest, r7, flagASCII, false)
+	m.Jcc(condNE, siNeedOK)
+	m.OpImm(aluAdd, r2, heap.FlatUTF8DataOffset-heap.StringHdrSize, true)
+	m.Bind(siNeedOK)
 	m.OpImm(aluSub, r2, 1, true)
-	m.ShiftImm(shiftRight, r2, 4, true) // cls (0..3)
+	m.ShiftImm(shiftRight, r2, 4, true) // cls (0..4)
 	m.Store(rS, e.offSsSaveSlot, r2)    // save cls in saveSlot
+	m.Store(rS, e.offSsSaveFlags, r7)
+
 	m.Lea(r3, rS, e.offSsStrPools)
 	m.LoadIdx64(r7, r3, r2)
 	siNeedRefill := m.NewLabel()
@@ -1295,23 +952,31 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jcc(condE, e.bailAdd)
 
 	m.Bind(siHavePool)
-	m.OpImm(aluSub, r11, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r11) // r7 = out (*String)
+	e.emitPeekPoolRef(r11, r7) // r11 = outRef
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r7, r11, r2) // r7 = outPtr
 
-	// Reload s from GoArgs[0] or GoArgs[1] depending on numFirst (bit1 of saveFlags).
+	// Compute dst = outPtr + 16 (ASCII) or +24 (UTF-8).
 	m.Load(r10, rS, e.offSsSaveFlags)
-	m.Load(r2, rS, e.offSsSaveCtx)
+	m.Lea(r4, r7, heap.StringHdrSize)
+	siDstOK := m.NewLabel()
+	m.OpImm(aluTest, r10, flagASCII, false)
+	m.Jcc(condNE, siDstOK)
+	m.Lea(r4, r7, heap.FlatUTF8DataOffset)
+	m.Bind(siDstOK)
+
+	// Reload sPtr depending on numFirst (bit4 of saveFlags).
+	m.Load(r3, rS, e.offSsSaveCtx)
 	siNumFirst := m.NewLabel()
 	siCopyDone := m.NewLabel()
-	m.OpImm(aluTest, r10, 2, false)
+	m.OpImm(aluTest, r10, 1<<4, false)
 	m.Jcc(condNE, siNumFirst)
 
 	// Order: s + digits.
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.Load(r4, r7, e.offStrS)
-	m.Load(r5, r9, e.offStrS)
-	m.Load(r6, r9, e.offStrS+8)
+	m.LoadU32(r9, r3, e.offCtxGoArgs+e.offGoArgNum)
+	e.emitDerefRef(r9, r9, r2) // sPtr
+	m.Load(r5, rS, e.offSsPartPtr)
+	m.LoadU32(r6, r9, e.offStrByteLen)
 	siCpSL := m.NewLabel()
 	m.LeaLabel(r8, siCpSL)
 	m.Jmp(e.copyBytesSub)
@@ -1323,76 +988,58 @@ func (e *emitter) emitRoutineAdd() {
 	m.LeaLabel(r8, siCpDR)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(siCpDR)
-	// Metadata: startsLow = s.startsLow (if len(s)>0 else 0, which is s.startsLow already), endsHigh = 0.
-	m.LoadU8(r2, r9, e.offStrStartsLow)
-	m.Store8(r7, e.offStrStartsLow, r2)
-	m.MovImm(r2, 0)
-	m.Store8(r7, e.offStrEndsHigh, r2)
 	m.Jmp(siCopyDone)
 
 	// Order: digits + s.
 	m.Bind(siNumFirst)
-	m.Load(r9, r2, e.offCtxGoArgs+16+e.offValRef)
-	m.Load(r4, r7, e.offStrS)
-	m.Load(r6, rS, e.offSsSaveTotal) // dlen
+	m.LoadU32(r9, r3, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitDerefRef(r9, r9, r2) // sPtr
+	m.Load(r6, rS, e.offSsSaveTotal)
 	m.Lea(r5, rS, e.offSsNumBuf+16)
 	m.Op(aluSub, r5, r6, true) // dptr
 	siCpDL := m.NewLabel()
 	m.LeaLabel(r8, siCpDL)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(siCpDL)
-	m.Load(r5, r9, e.offStrS)
-	m.Load(r6, r9, e.offStrS+8)
+	m.Load(r5, rS, e.offSsPartPtr)
+	m.LoadU32(r6, r9, e.offStrByteLen)
 	siCpSR := m.NewLabel()
 	m.LeaLabel(r8, siCpSR)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(siCpSR)
-	// Metadata: startsLow = 0, endsHigh = s.endsHigh.
-	m.MovImm(r2, 0)
-	m.Store8(r7, e.offStrStartsLow, r2)
-	m.LoadU8(r2, r9, e.offStrEndsHigh)
-	m.Store8(r7, e.offStrEndsHigh, r2)
 
 	m.Bind(siCopyDone)
 	m.Load(r2, rS, e.offSsSaveUnits) // totalBytes
-	m.Store(r7, e.offStrS+8, r2)
-	m.Load(r2, r9, e.offStrLength)
+	m.Store32(r7, e.offStrByteLen, r2)
+	m.LoadU32(r2, r9, e.offStrLength)
 	m.Load(r3, rS, e.offSsSaveTotal) // dlen
 	m.Op(aluAdd, r2, r3, true)
-	m.Store(r7, e.offStrLength, r2)
-	m.LoadU8(r2, r9, e.offStrASCII)
-	m.Store8(r7, e.offStrASCII, r2)
+	m.Store32(r7, e.offStrLength, r2)
+	m.Load(r3, rS, e.offSsSaveFlags)
+	m.MovRR(r2, r3)
+	m.OpImm(aluAnd, r2, flagASCII|flagEndsHigh|flagStartsLow, false)
+	m.Store16(r7, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r7, e.offStrAux32, r2)
+	siOutASCII := m.NewLabel()
+	m.OpImm(aluTest, r3, flagASCII, false)
+	m.Jcc(condNE, siOutASCII)
+	m.MovImm(r2, uint64(heap.KindFlatUTF8String))
+	m.Store8(r7, e.offStrKind, r2)
+	m.StoreImm(r7, heap.StringHdrSize, 0) // Units16 = RefNull
+	m.Bind(siOutASCII)
 
-	// Root out in ctx.Keep, then pop strPools[cls].
-	e.emitStoreKeepResult(r7)
+	// Store outRef in ctx.Keep, then pop strPools[cls].
+	e.emitStoreKeepResult(r11)
 	m.Load(r7, rS, e.offSsSaveSlot)
 	m.Lea(r2, rS, e.offSsStrPools)
 	m.LoadIdx64(r9, r2, r7)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	e.emitPopPoolRef(r9)
 	m.Jmp(e.finishReturn)
 
 	// --- Rope String + int32 (>= 64 bytes) ---
 	// Ensure both strPools[0] (for dStr, <= 11B) and ropePool are non-empty first.
 	m.Bind(siRope)
-	siRopeLenOK := m.NewLabel()
-	m.Load(r2, r9, e.offStrLeft)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, siRopeLenOK)
-	m.Load(r2, r9, e.offStrLength)
-	m.Load(r3, rS, e.offSsSaveTotal)
-	m.Op(aluAdd, r2, r3, true)
-	m.OpImm(aluCmp, r2, int32(e.ropeThreshold), true)
-	m.Jcc(condB, e.bailAdd)
-	m.Bind(siRopeLenOK)
-
-	// Ensure strPools[0] has at least 1 entry.
 	m.Load(r2, rS, e.offSsStrPools)
 	siRefill0 := m.NewLabel()
 	siHave0 := m.NewLabel()
@@ -1411,32 +1058,20 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jcc(condE, e.bailAdd)
 	m.Bind(siHave0)
 
-	// Ensure ropePool has at least 1 entry.
-	m.Load(r2, rS, e.offSsRopePool)
-	siRefillR := m.NewLabel()
-	siHaveR := m.NewLabel()
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, siRefillR)
-	m.Load(r3, r2, e.offPoolCount)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condNE, siHaveR)
-	m.Bind(siRefillR)
-	e.emitCallRefillImm(e.jitStrRefillRope)
-	m.Load(r2, rS, e.offSsRopePool)
-	m.Op(aluTest, r2, r2, true)
-	m.Jcc(condE, e.bailAdd)
-	m.Load(r3, r2, e.offPoolCount)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condE, e.bailAdd)
-	m.Bind(siHaveR)
+	// Acquire a young (or logged) ConsStringObj from ropePool.
+	e.emitAcquireRope(e.bailAdd) // r3 = ropeRef, r1 = ropePtr
 
-	// Populate dStr = strPools[0].Objects[count-1] (kept rooted in pool until popped).
+	// Populate dStr = strPools[0].Refs[count-1] (ASCII flat string).
+	// Re-check strPools[0].Count because a GC during emitAcquireRope's refill
+	// drains idle pools other than ropePool.
 	m.Load(r7, rS, e.offSsStrPools)
-	m.Load(r3, r7, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r10, r2, r3) // r10 = dStr
-	m.Load(r4, r10, e.offStrS)
+	m.Load(r2, r7, e.offPoolCount)
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condE, e.bailAdd)
+	e.emitPeekPoolRef(r10, r7) // r10 = dStrRef
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r7, r10, r2) // r7 = dStrPtr
+	m.Lea(r4, r7, heap.StringHdrSize)
 	m.Load(r6, rS, e.offSsSaveTotal) // dlen
 	m.Lea(r5, rS, e.offSsNumBuf+16)
 	m.Op(aluSub, r5, r6, true) // dptr
@@ -1445,132 +1080,58 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jmp(e.copyBytesSub)
 	m.Bind(siDCp)
 	m.Load(r2, rS, e.offSsSaveTotal)
-	m.Store(r10, e.offStrS+8, r2)
-	m.Store(r10, e.offStrLength, r2)
-	m.MovImm(r3, 1)
-	m.Store8(r10, e.offStrASCII, r3)
-	m.MovImm(r3, 0)
-	m.Store8(r10, e.offStrStartsLow, r3)
-	m.Store8(r10, e.offStrEndsHigh, r3)
+	m.Store32(r7, e.offStrLength, r2)
+	m.Store32(r7, e.offStrByteLen, r2)
+	m.MovImm(r2, uint64(heap.StrFlagASCII))
+	m.Store16(r7, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r7, e.offStrAux32, r2)
 
-	// Populate rope = ropePool.Objects[count-1] (kept rooted in pool until popped).
-	// Determine left & aux from numFirst (bit1 of saveFlags).
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r3, r7, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r3) // r7 = rope
-
+	// Wire ropePtr (r1) with sRef and dStrRef (r10) according to numFirst (bit4).
 	m.Load(r11, rS, e.offSsSaveFlags)
+	m.Load(r2, rS, e.offSsSaveCtx)
 	siRopeNumFirst := m.NewLabel()
 	siRopeWired := m.NewLabel()
-	m.OpImm(aluTest, r11, 2, false)
+	m.OpImm(aluTest, r11, 1<<4, false)
 	m.Jcc(condNE, siRopeNumFirst)
 
-	// Order: rope.left = s (GoArgs[0]), rope.aux = dStr.
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r1, r2, e.offCtxGoArgs+e.offValRef)
-	m.Lea(r0, r7, e.offStrLeft)
-	e.emitStorePtr(r0, r1)
-
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r3, r7, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r3)
-	m.Load(r9, rS, e.offSsStrPools)
-	m.Load(r3, r9, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r9, e.offPoolObjects)
-	m.LoadIdx64(r1, r2, r3) // dStr
-	m.Lea(r0, r7, e.offStrAux)
-	e.emitStorePtr(r0, r1)
-
-	// Reload rope & s, set metadata.
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r3, r7, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r3)
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+e.offValRef)
-	m.LoadU8(r2, r9, e.offStrStartsLow)
-	m.Store8(r7, e.offStrStartsLow, r2)
-	m.MovImm(r2, 0)
-	m.Store8(r7, e.offStrEndsHigh, r2)
+	// Order: rope.Left = s (GoArgs[0]), rope.Right = dStr.
+	m.LoadU32(r9, r2, e.offCtxGoArgs+e.offGoArgNum) // sRef
+	m.Load(r2, r2, e.offCtxCageBase)
+	e.emitDerefRef(r4, r9, r2) // sPtr
+	m.Store32(r1, e.offConsLeft, r9)
+	m.Store32(r1, e.offConsRight, r10)
+	m.LoadU16(r2, r4, e.offStrAux16)
+	m.OpImm(aluAnd, r2, flagASCII|flagStartsLow, false)
 	m.Jmp(siRopeWired)
 
-	// Order: rope.left = dStr, rope.aux = s (GoArgs[1]).
+	// Order: rope.Left = dStr, rope.Right = s (GoArgs[1]).
 	m.Bind(siRopeNumFirst)
-	m.Lea(r0, r7, e.offStrLeft)
-	e.emitStorePtr(r0, r10) // dStr
-
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r3, r7, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r3)
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r1, r2, e.offCtxGoArgs+16+e.offValRef)
-	m.Lea(r0, r7, e.offStrAux)
-	e.emitStorePtr(r0, r1)
-
-	// Reload rope & s, set metadata.
-	m.Load(r7, rS, e.offSsRopePool)
-	m.Load(r3, r7, e.offPoolCount)
-	m.OpImm(aluSub, r3, 1, true)
-	m.Lea(r2, r7, e.offPoolObjects)
-	m.LoadIdx64(r7, r2, r3)
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r9, r2, e.offCtxGoArgs+16+e.offValRef)
-	m.MovImm(r2, 0)
-	m.Store8(r7, e.offStrStartsLow, r2)
-	m.LoadU8(r2, r9, e.offStrEndsHigh)
-	m.Store8(r7, e.offStrEndsHigh, r2)
+	m.LoadU32(r9, r2, e.offCtxGoArgs+16+e.offGoArgNum) // sRef
+	m.Load(r2, r2, e.offCtxCageBase)
+	e.emitDerefRef(r4, r9, r2) // sPtr
+	m.Store32(r1, e.offConsLeft, r10)
+	m.Store32(r1, e.offConsRight, r9)
+	m.LoadU16(r2, r4, e.offStrAux16)
+	m.OpImm(aluAnd, r2, flagASCII|flagEndsHigh, false)
 
 	m.Bind(siRopeWired)
-	m.Load(r2, r9, e.offStrLength)
-	m.Load(r3, rS, e.offSsSaveTotal)
-	m.Op(aluAdd, r2, r3, true)
-	m.Store(r7, e.offStrLength, r2)
-	m.LoadU8(r2, r9, e.offStrASCII)
-	m.Store8(r7, e.offStrASCII, r2)
+	m.Store16(r1, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r1, e.offStrAux32, r2)
+	m.LoadU32(r2, r4, e.offStrLength)
+	m.Load(r5, rS, e.offSsSaveTotal)
+	m.Op(aluAdd, r2, r5, true)
+	m.Store32(r1, e.offStrLength, r2)
+	m.LoadU32(r2, r4, e.offStrByteLen)
+	m.Op(aluAdd, r2, r5, true)
+	m.Store32(r1, e.offStrByteLen, r2)
 
-	// Owned flag (only possible when numFirst == 0): building=1, ropes = s.building ? s.ropes+1 : 0.
-	m.Load(r4, rS, e.offSsSaveFlags)
-	siRopeNotOwned := m.NewLabel()
-	m.OpImm(aluTest, r4, 1, false)
-	m.Jcc(condE, siRopeNotOwned)
-	m.MovImm(r2, 1)
-	m.Store8(r7, e.offStrBuilding, r2)
-	m.LoadU8(r2, r9, e.offStrBuilding)
-	m.Op(aluTest, r2, r2, false)
-	m.Jcc(condE, siRopeNotOwned)
-	m.LoadU8(r2, r9, e.offStrRopes)
-	m.OpImm(aluAdd, r2, 1, false)
-	m.Store8(r7, e.offStrRopes, r2)
-	m.Bind(siRopeNotOwned)
-
-	// Root rope in ctx.Keep, then pop ropePool and strPools[0].
-	e.emitStoreKeepResult(r7)
+	// Store ropeRef (r3) in ctx.Keep, then pop ropePool and strPools[0].
+	e.emitStoreKeepResult(r3)
 	m.Load(r9, rS, e.offSsRopePool)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-
+	e.emitPopPoolRef(r9)
 	m.Load(r9, rS, e.offSsStrPools)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	e.emitPopPoolRef(r9)
 	m.Jmp(e.finishReturn)
 }

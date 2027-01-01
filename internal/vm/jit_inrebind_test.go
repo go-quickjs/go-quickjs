@@ -74,7 +74,7 @@ func TestJITInLevelsOfOtherCode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", s, err)
 			}
-			out = append(out, v.String().Go())
+			out = append(out, r.strGo(v.String()))
 		}
 		return out
 	}

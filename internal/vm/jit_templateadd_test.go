@@ -26,7 +26,7 @@ for (var i = 0; i < 3000; i++) last = f(1, i);
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "string,3000,string,1" {
+		if got := r.strGo(v.String()); got != "string,3000,string,1" {
 			t.Errorf("%+v: %s", c, got)
 		}
 		r.Close()

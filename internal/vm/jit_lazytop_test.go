@@ -62,7 +62,7 @@ func TestJITPutOffAfterJitInMadeFrames(t *testing.T) {
 							r.jitStress = jitStressConfig{threshold: true, budget: 3, deopt: 7}
 						}
 					}
-					r.global.setOwnRaw(r.atoms.intern("hostLeaf"), Obj(r.newNativeFunc("hostLeaf", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern("hostLeaf"), Obj(r.newNativeFunc("hostLeaf", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 						return args[0], nil
 					})), propDefault)
 					if _, err := r.Run(compileForTest(t, setup)); err != nil {
@@ -79,7 +79,7 @@ func TestJITPutOffAfterJitInMadeFrames(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						out += v.String().Go() + ";"
+						out += r.strGo(v.String()) + ";"
 					}
 					return out
 				}

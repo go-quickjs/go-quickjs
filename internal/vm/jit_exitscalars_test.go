@@ -41,9 +41,8 @@ function run(k) {
 // TestJITExitScalars runs exits that go on natively -- a generator's yield
 // a loop resumes natively, a catch continuation -- whose slots get
 // primitives once the exit's records are applied (mir's exitScalars),
-// some over slots that held references, whose pointer words are cleared,
-// through the barrier while the collector marks: the results the
-// interpreter's, idle and marking, plain and under the stress line.
+// some over slots that held references: the results the interpreter's,
+// idle and marking, plain and under the stress line.
 func TestJITExitScalars(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {

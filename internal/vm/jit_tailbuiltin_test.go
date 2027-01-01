@@ -246,7 +246,7 @@ function drive(m) { let s = 0; for (let i = 0; i < m; i++) s += deep(100, i); re
 			r := both.jit
 			closureOf := func(name string) *closure {
 				f, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-				return f.Object().fn().closure
+				return r.objFn(f.Object()).closure
 			}
 			fresh := closureOf("fresh")
 			if fresh.closureCode.jitReg != nil {

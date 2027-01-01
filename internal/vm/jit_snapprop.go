@@ -36,7 +36,7 @@ type jitPropSrc interface {
 	// symbol is the symbol a private member's key atom denotes; keyName
 	// a string key's text, "" for an index's or a symbol's (KeyedStoreSite's
 	// Names).
-	symbol(a Atom) *Symbol
+	symbol(a Atom) Symbol
 	keyName(a Atom) string
 	// unindexed reports whether next, the shape an addition makes, wants
 	// its table's index built, which native code leaves to Go; cellAdd is
@@ -51,8 +51,8 @@ type jitPropSrc interface {
 	// (chainCell), valid, or nil where none is kept; protoNow is p's
 	// layout once it was taken -- the heap's, or what the gather found --
 	// nil for a p the source does not know (jitChainCells).
-	protoCell(p *Object) *protoCell
-	protoNow(p *Object) *shape
+	protoCell(p Object) *protoCell
+	protoNow(p Object) *shape
 	// inside reports whether every object of s has its values in its own
 	// allocation (valuesInside), as the heap was as it was asked.
 	inside(s *shape) bool
@@ -89,7 +89,7 @@ func (l jitPropLive) knownRead(rpc int, key Atom) (*propCache, bool) {
 }
 
 func (l jitPropLive) forward(rpc int, key Atom) (ssa.PropertySite, bool) {
-	if f := l.f; f.fwd != nil && f.fwd.ctor != nil {
+	if f := l.f; f.fwd != nil && f.fwd.ctor != 0 {
 		return f.forwardProperty(rpc, key)
 	}
 	return ssa.PropertySite{}, false
@@ -102,10 +102,10 @@ func (l jitPropLive) polyAt(rpc int) *jitPolySite {
 	return nil
 }
 
-func (l jitPropLive) symbol(a Atom) *Symbol { return l.r.atoms.symbol(a) }
+func (l jitPropLive) symbol(a Atom) Symbol { return l.r.atoms.symbol(a) }
 
 func (l jitPropLive) keyName(a Atom) string {
-	if a.IsIndex() || l.r.atoms.symbol(a) != nil {
+	if a.IsIndex() || l.r.atoms.symbol(a) != 0 {
 		return ""
 	}
 	return l.r.atoms.name(a)
@@ -124,7 +124,7 @@ func (l jitPropLive) cellAdd(c *propCache) (jitDeepAdd, bool) {
 
 func (l jitPropLive) keep(s *shape) *shape { return remember(s) }
 
-func (l jitPropLive) protoCell(p *Object) *protoCell { return l.r.jitStableCell(p) }
+func (l jitPropLive) protoCell(p Object) *protoCell { return l.r.jitStableCell(p) }
 
 // jitStableCell is the validity cell of the prototype chain from p up, or
 // nil: only where every object on it has a layout of its own already, not
@@ -136,9 +136,9 @@ func (l jitPropLive) protoCell(p *Object) *protoCell { return l.r.jitStableCell(
 // at once, and it was compiled again, and the caches that had met the old
 // layout met a new one (TestJITRegPolymorphicCallSeeded,
 // TestJITDeoptsBoundedBySites). A chain of any other is compared.
-func (r *Runtime) jitStableCell(p *Object) *protoCell {
-	for q := p; q != nil; q = q.proto() {
-		if s := q.shape; s == nil || !s.unique || s.loose || q.flags&objPolyProto != 0 {
+func (r *Runtime) jitStableCell(p Object) *protoCell {
+	for q := p; q != 0; q = r.objProto(q) {
+		if s := r.objShape(q); s == nil || !s.unique || s.loose || r.objFlags(q)&objPolyProto != 0 {
 			return nil
 		}
 	}
@@ -148,7 +148,7 @@ func (r *Runtime) jitStableCell(p *Object) *protoCell {
 	return nil
 }
 
-func (l jitPropLive) protoNow(p *Object) *shape { return p.shape }
+func (l jitPropLive) protoNow(p Object) *shape { return l.r.objShape(p) }
 
 func (l jitPropLive) inside(s *shape) bool { return s.valuesInside() }
 
@@ -209,7 +209,7 @@ type jitPropData struct {
 	// copied: the runtime's goroutine makes its list anew before it
 	// writes a site again (jitPolyTake).
 	poly    []jitPolySite
-	syms    map[Atom]*Symbol
+	syms    map[Atom]Symbol
 	unindex map[*shape]bool
 	cells   []jitPropCellAdd
 	x       jitPropCtx
@@ -234,7 +234,7 @@ type jitPropCopied struct {
 // by the entry's from, next and receiver's prototype.
 type jitPropCellAdd struct {
 	from, next *shape
-	p1         *Object
+	p1         Object
 	add        jitDeepAdd
 	ok         bool
 }
@@ -262,7 +262,7 @@ func (d *jitPropData) forward(rpc int, key Atom) (ssa.PropertySite, bool) {
 
 func (d *jitPropData) polyAt(rpc int) *jitPolySite { return jitPolyAt(d.poly, rpc) }
 
-func (d *jitPropData) symbol(a Atom) *Symbol { return d.syms[a] }
+func (d *jitPropData) symbol(a Atom) Symbol { return d.syms[a] }
 
 func (d *jitPropData) keyName(Atom) string { return "" }
 
@@ -282,9 +282,9 @@ func (d *jitPropData) keep(s *shape) *shape { return s }
 
 // protoCell and protoNow know no chain of the data's own: the worker's
 // derive asks them of the snapshot's root (jitPropDataSrc).
-func (d *jitPropData) protoCell(*Object) *protoCell { return nil }
+func (d *jitPropData) protoCell(Object) *protoCell { return nil }
 
-func (d *jitPropData) protoNow(*Object) *shape { return nil }
+func (d *jitPropData) protoNow(Object) *shape { return nil }
 
 func (d *jitPropData) inside(*shape) bool { return false }
 
@@ -297,9 +297,9 @@ type jitPropDataSrc struct {
 	root *jitSnapRoot
 }
 
-func (d jitPropDataSrc) protoCell(p *Object) *protoCell { return d.root.chains[p] }
+func (d jitPropDataSrc) protoCell(p Object) *protoCell { return d.root.chains[p] }
 
-func (d jitPropDataSrc) protoNow(p *Object) *shape { return d.root.protoNow[p] }
+func (d jitPropDataSrc) protoNow(p Object) *shape { return d.root.protoNow[p] }
 
 func (d jitPropDataSrc) inside(s *shape) bool { return d.root.inside[s] }
 
@@ -322,7 +322,7 @@ func init() {
 // members' keys -- and of the additions the caches name.
 func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.prop
-	if fb.fwd != nil && fb.fwd.ctor != nil {
+	if fb.fwd != nil && fb.fwd.ctor != 0 {
 		// A forwarded callee's: asked at its PCs, as before.
 		d.eager = true
 		for pc, op := range s.ops {
@@ -380,7 +380,7 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 			for _, op := range [2]ir.Op{ir.PropertyRead, ir.PropertyWrite} {
 				if _, atom, ok := jitPrivateCases(c, op); ok {
 					if d.syms == nil {
-						d.syms = map[Atom]*Symbol{}
+						d.syms = map[Atom]Symbol{}
 					}
 					d.syms[atom] = r.atoms.symbol(atom)
 				}
@@ -392,7 +392,7 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 			if c := d.cache(int(rc.Aux[rpc])); c != nil {
 				if _, atom, ok := jitPrivateCases(c, ir.HasProperty); ok {
 					if d.syms == nil {
-						d.syms = map[Atom]*Symbol{}
+						d.syms = map[Atom]Symbol{}
 					}
 					d.syms[atom] = r.atoms.symbol(atom)
 				}
@@ -473,10 +473,10 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 // holds them for every node of the snapshot. A prototype it does not note
 // has no cell, and its chain's layouts are compared.
 func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
-	var firsts, all []*Object
-	note := func(up ...*Object) {
+	var firsts, all []Object
+	note := func(up ...Object) {
 		for i, p := range up {
-			if p == nil || p == absentHolder {
+			if p == 0 || p == absentHolder {
 				return
 			}
 			if i == 0 {
@@ -520,7 +520,7 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 		return
 	}
 	if root.chains == nil {
-		root.chains, root.protoNow = map[*Object]*protoCell{}, map[*Object]*shape{}
+		root.chains, root.protoNow = map[Object]*protoCell{}, map[Object]*shape{}
 	}
 	for _, p := range firsts {
 		if _, ok := root.chains[p]; !ok {
@@ -528,7 +528,7 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 		}
 	}
 	for _, p := range all {
-		root.protoNow[p] = p.shape
+		root.protoNow[p] = r.objShape(p)
 	}
 }
 
@@ -551,7 +551,7 @@ func (d *jitPropData) gatherInside(root *jitSnapRoot) {
 		root.inside[s] = s.valuesInside()
 	}
 	cache := func(c *propCache) {
-		if c != nil && c.shape != noShape && (c.p1 == nil || c.next != nil) {
+		if c != nil && c.shape != noShape && (c.p1 == 0 || c.next != nil) {
 			note(c.shape)
 		}
 	}
@@ -832,7 +832,7 @@ func jitAccessorMaybe(x *jitPropCtx, c *propCache, p *jitPolySite) bool {
 		return false
 	}
 	maybe := func(c *propCache) bool {
-		return c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 && c.p1 != nil && (c.next == nil || c.next == setterNext)
+		return c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 && c.p1 != 0 && (c.next == nil || c.next == setterNext)
 	}
 	if maybe(c) {
 		return true

@@ -73,7 +73,7 @@ func TestRegExpExecDirect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, want)
 		}
 	}
@@ -103,7 +103,7 @@ func TestRegExpExecDirectFrameless(t *testing.T) {
 	}
 	for _, src := range []string{call, `E(rg, '1a2b', 0)`, `E(rg, '1a2b', 2)`} {
 		v, err := r.Run(compileForTest(t, src))
-		if err != nil || v.String().Go() == "" {
+		if err != nil || r.strGo(v.String()) == "" {
 			t.Errorf("%s with room for %d frames: %v, %v", src, k, v, err)
 		}
 	}
@@ -124,7 +124,7 @@ out.join('|')`
 		t.Fatal(err)
 	}
 	const one = "SyntaxError,regular expression is too complex,,0"
-	if got, want := v.String().Go(), one+"|"+one+"|"+one; got != want {
+	if got, want := r.strGo(v.String()), one+"|"+one+"|"+one; got != want {
 		t.Errorf("a match past the budget:\ngot  %s\nwant %s", got, want)
 	}
 }

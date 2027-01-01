@@ -61,6 +61,13 @@ func main() {
 	}
 }
 
+// jitHeldHeap is what the engine's heap allocates between two collections at
+// -jitheld. Its collections let go of layouts, callees and prototypes the
+// feedback names, as Go's do of what it names weakly: with Go's collector
+// off and its own left on, the code compiled differed from a build's whose
+// objects are Go's.
+const jitHeldHeap = 1 << 30
+
 type engine struct{}
 
 var (
@@ -126,6 +133,9 @@ func compileReg(fn *bytecode.Function) {
 func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 	if *jitFlag && !jit.Supported() {
 		return nil, errors.New("JIT benchmarking requires a supported build with -tags quickjs_jit")
+	}
+	if *jitHeldFlag {
+		vm.HoldCollections(jitHeldHeap)
 	}
 	var opts []quickjs.Option
 	if *jitFlag && os.Getenv("V8BENCH_NOJIT") == "" {
@@ -250,6 +260,9 @@ func (r runtimeOf) RunShared(other v8bench.Runtime, name, src string) error {
 	}
 	return nil
 }
+
+// HeapReport is what the last runtime's engine heap did.
+func (r runtimeOf) HeapReport() string { return hostaccess.VM(r.rt).HeapReport() }
 
 // ShapeReport is what the runtime's tree of object layouts did over the
 // run (vm.ShapeStats).

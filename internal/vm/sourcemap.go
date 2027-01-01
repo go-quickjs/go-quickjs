@@ -46,16 +46,49 @@ func (r *Runtime) SetSourceMapLoader(load SourceMapLoader) {
 	r.sourceMaps = &sourceMaps{load: load, maps: map[weak.Pointer[bytecode.Script]]*sourcemap.Map{}, at: 32}
 }
 
-// sourceMapOf is the map of the script a frame's code is in, or nil.
-func (r *Runtime) sourceMapOf(fr *stackFrame) *sourcemap.Map {
-	if fr.fn == nil || fr.fn.Script == nil || fr.isEval() {
-		return nil
+// mapped is what a trace asks a source map of a frame, and what it says of
+// the frame beside what the map gives. It names nothing of the heap, so that
+// a stack read after the runtime has closed is placed too (closedStack).
+type mapped struct {
+	script             *bytecode.Script
+	at, starts, caller scriptPos // the frame, its function, and what called it
+	calledHere         bool      // caller is in the same script
+	construct          bool
+	typeName, fnName   string
+}
+
+// scriptPos is a line and a column of a script, from 1.
+type scriptPos struct{ line, col int32 }
+
+// find is the place m gives p.
+func (p scriptPos) find(m *sourcemap.Map) (sourcemap.Entry, bool) {
+	return m.Find(int(p.line)-1, int(p.col)-1)
+}
+
+// mappedOf is what the map of fr's script would be asked of fr, and false
+// where the script names none. next is the frame that called it, or nil.
+func (r *Runtime) mappedOf(fr, next *stackFrame) (mapped, bool) {
+	if fr.fn == nil || fr.fn.Script == nil || fr.isEval() || fr.fn.Script.SourceMapURL() == "" {
+		return mapped{}, false
 	}
-	s := fr.fn.Script
-	if s.SourceMapURL() == "" {
-		return nil
+	p := mapped{script: fr.fn.Script, construct: fr.construct(), fnName: fr.functionName(r)}
+	p.at.line, p.at.col = fr.position()
+	p.starts.line, p.starts.col = fr.enclosing()
+	if next != nil && next.fn != nil && next.fileName() == fr.fileName() {
+		p.calledHere = true
+		p.caller.line, p.caller.col = next.position()
 	}
-	sm := r.sourceMaps
+	if !p.construct && !r.isToplevel(fr) {
+		p.typeName = r.typeName(fr)
+		if p.fnName == "" {
+			p.fnName = r.methodName(fr)
+		}
+	}
+	return p, true
+}
+
+// mapOf is the map of script s, read the first time it is asked for, or nil.
+func (sm *sourceMaps) mapOf(s *bytecode.Script) *sourcemap.Map {
 	if m, seen := sourceMapSeen[struct{}](sm, s); seen {
 		return m
 	}
@@ -63,48 +96,34 @@ func (r *Runtime) sourceMapOf(fr *stackFrame) *sourcemap.Map {
 	if data, base, ok := sm.load(s.Name, s.SourceMapURL()); ok {
 		m, _ = sourcemap.Parse(data, base)
 	}
-	if r.sourceMaps == sm {
-		// A loader may set another.
-		keepSourceMap[struct{}](sm, s, m)
-	}
+	keepSourceMap[struct{}](sm, s, m)
 	return m
 }
 
-// writeMappedCallSite writes a frame placed through its script's source
-// map, as Node's serializeJSStackFrame does, and reports false where it has
-// none or the map places it nowhere. next is the frame that called it, or
-// nil.
-func (r *Runtime) writeMappedCallSite(b *strings.Builder, fr, next *stackFrame) bool {
-	m := r.sourceMapOf(fr)
+// write writes a frame placed through its script's source map, as Node's
+// serializeJSStackFrame does, and reports false where the script has none or
+// the map places the frame nowhere.
+func (p *mapped) write(b *strings.Builder, sm *sourceMaps) bool {
+	m := sm.mapOf(p.script)
 	if m == nil {
 		return false
 	}
-	line, col := fr.position()
-	e, ok := m.Find(int(line)-1, int(col)-1)
+	e, ok := p.at.find(m)
 	if !ok {
 		return false
 	}
-	name := r.originalName(m, fr, next)
-	fnName := fr.functionName()
-	typeName := ""
-	if !fr.construct() && !r.isToplevel(fr) {
-		typeName = r.typeName(fr)
-		if fnName == "" {
-			fnName = r.methodName(fr)
-		}
-	}
-	if fr.construct() {
+	if p.construct {
 		b.WriteString("new ")
 	}
-	if typeName != "" && typeName != "global" {
-		b.WriteString(typeName)
+	if p.typeName != "" && p.typeName != "global" {
+		b.WriteString(p.typeName)
 		b.WriteByte('.')
 	}
-	switch {
+	switch name := p.originalName(m); {
 	case name != "":
 		b.WriteString(name)
-	case fnName != "":
-		b.WriteString(fnName)
+	case p.fnName != "":
+		b.WriteString(p.fnName)
 	default:
 		b.WriteString("<anonymous>")
 	}
@@ -121,14 +140,12 @@ func (r *Runtime) writeMappedCallSite(b *strings.Builder, fr, next *stackFrame) 
 // originalName is the name a frame's function had in the source, as Node's
 // getOriginalSymbolName finds it: the name the map gives the function's
 // start, or else the one it gives the call of it in the same script.
-func (r *Runtime) originalName(m *sourcemap.Map, fr, next *stackFrame) string {
-	line, col := fr.enclosing()
-	if e, ok := m.Find(int(line)-1, int(col)-1); ok && e.Name != "" {
+func (p *mapped) originalName(m *sourcemap.Map) string {
+	if e, ok := p.starts.find(m); ok && e.Name != "" {
 		return e.Name
 	}
-	if next != nil && next.fn != nil && next.fileName() == fr.fileName() {
-		line, col := next.position()
-		if e, ok := m.Find(int(line)-1, int(col)-1); ok {
+	if p.calledHere {
+		if e, ok := p.caller.find(m); ok {
 			return e.Name
 		}
 	}

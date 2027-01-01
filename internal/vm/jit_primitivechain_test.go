@@ -24,32 +24,32 @@ func TestJITVerifyPrimitiveChain(t *testing.T) {
 	r := newTestRuntime(t, Config{JIT: true})
 	defer r.Close()
 	num, obj, arr := r.proto.number, r.proto.object, r.proto.array
-	for _, p := range []*Object{num, obj, arr} {
+	for _, p := range []Object{num, obj, arr} {
 		r.ensureProtoShape(p)
 	}
 	at := func(p unsafe.Pointer) uintptr { return uintptr(p) }
-	holder := func(o *Object) ssa.Holder {
-		return ssa.Holder{Object: at(unsafe.Pointer(o)), Shape: at(unsafe.Pointer(o.shape))}
+	holder := func(o Object) ssa.Holder {
+		return ssa.Holder{Object: uintptr(o), Shape: at(unsafe.Pointer(r.objShape(o)))}
 	}
 	good := func() ssa.PropertySite {
-		s := ssa.PropertySite{Key: uint32(r.atoms.intern("hasOwnProperty")), Shape: at(unsafe.Pointer(obj.shape)), Primitive: ssa.PrimitiveNumber}
+		s := ssa.PropertySite{Key: uint32(r.atoms.intern("hasOwnProperty")), Shape: at(unsafe.Pointer(r.objShape(obj))), Primitive: ssa.PrimitiveNumber}
 		s.Holders[0], s.Holders[1] = holder(num), holder(obj)
 		return s
 	}
 	panics := func(s ssa.PropertySite) (msg any) {
 		defer func() { msg = recover() }()
-		jitVerifyPrimitiveChain(&s)
+		r.jitVerifyPrimitiveChain(&s)
 		return nil
 	}
 	if msg := panics(good()); msg != nil {
 		t.Fatalf("the chain primitiveSiteOf makes: %v", msg)
 	}
 	wrongShape := good()
-	wrongShape.Holders[0].Shape = at(unsafe.Pointer(arr.shape))
+	wrongShape.Holders[0].Shape = at(unsafe.Pointer(r.objShape(arr)))
 	wrongLink := good()
-	wrongLink.Holders[1], wrongLink.Shape = holder(arr), at(unsafe.Pointer(arr.shape))
+	wrongLink.Holders[1], wrongLink.Shape = holder(arr), at(unsafe.Pointer(r.objShape(arr)))
 	wrongRead := good()
-	wrongRead.Shape = at(unsafe.Pointer(num.shape))
+	wrongRead.Shape = at(unsafe.Pointer(r.objShape(num)))
 	for name, s := range map[string]ssa.PropertySite{"a holder's shape": wrongShape, "a link": wrongLink, "the read's shape": wrongRead} {
 		if panics(s) == nil {
 			t.Errorf("%s named wrongly: no panic", name)

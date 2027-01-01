@@ -9,6 +9,7 @@ import (
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/temporal"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
 
@@ -40,66 +41,94 @@ func (r *Runtime) initIntlBuiltins() {
 // frozen, and reading it only builds what it returns. And assigning to it
 // through something that inherits from the global object defines the name on
 // that, as it would were the property the data property it stands for.
-func (r *Runtime) defineLazyGlobal(name string, build func(*Runtime) *Object) {
+// lazyGlobalEntry holds the state of a global built on first read without
+// capturing VM references in Go closures.
+type lazyGlobalEntry struct {
+	key    Atom
+	build  func(*Runtime) Object
+	getter Object
+}
+
+func (e *lazyGlobalEntry) pending(rt *Runtime) bool {
+	p := rt.objGetOwn(rt.global, e.key)
+	if !p.ok() || !p.isAccessor() || p.flags()&propConfigurable == 0 {
+		return false
+	}
+	acc := p.getterSetter()
+	return acc != 0 && rt.accessorGetter(acc) == e.getter
+}
+
+func (e *lazyGlobalEntry) settle(rt *Runtime, v Value) {
+	if e.pending(rt) {
+		rt.objSetOwnRaw(rt.global, e.key, v, propWritable|propConfigurable)
+	}
+}
+
+func (e *lazyGlobalEntry) settleNow(rt *Runtime) {
+	if e.pending(rt) {
+		rt.EnterNoGC()
+		ns := Obj(e.build(rt))
+		e.settle(rt, ns)
+		rt.LeaveNoGC()
+	}
+}
+
+func lazyGlobalGetFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	e := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*lazyGlobalEntry)
+	rt.EnterNoGC()
+	ns := Obj(e.build(rt))
+	e.settle(rt, ns)
+	rt.LeaveNoGC()
+	return ns, nil
+}
+
+func lazyGlobalSetFn(rt *Runtime, this Value, args []Value) (Value, error) {
+	e := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*lazyGlobalEntry)
+	if this.IsObject() && this.Object() != rt.global {
+		return Undefined, rt.createDataProperty(this.Object(), e.key, arg(args, 0), propDefault)
+	}
+	e.settle(rt, arg(args, 0))
+	return Undefined, nil
+}
+
+func (r *Runtime) defineLazyGlobal(name string, build func(*Runtime) Object) {
 	key := r.atoms.intern(name)
-	var getter *Object
-	// pending reports whether the property is still the accessor made here.
-	pending := func(rt *Runtime) bool {
-		p := rt.global.getOwn(key)
-		if !p.ok() || !p.isAccessor() || p.flags()&propConfigurable == 0 {
-			return false
-		}
-		acc := p.getterSetter()
-		return acc != nil && acc.getter == getter
-	}
-	settle := func(rt *Runtime, v Value) {
-		if pending(rt) {
-			rt.global.setOwnRaw(key, v, propWritable|propConfigurable)
-		}
-	}
+	entry := &lazyGlobalEntry{key: key, build: build}
+	entryObj := r.newObjExt(0, ClassObject, 0)
+	r.objSetData(entryObj, entry)
+
 	if r.lazyGlobals == nil {
-		r.lazyGlobals = map[Atom]func(*Runtime){}
+		r.lazyGlobals = map[Atom]*lazyGlobalEntry{}
 	}
 	// A script that redefines the property, or freezes or seals the global
 	// object, is given the data property it stands for, as it would find in
 	// any other engine: frozen, it is read-only, not an accessor to call.
-	r.lazyGlobals[key] = func(rt *Runtime) {
-		if pending(rt) {
-			settle(rt, Obj(build(rt)))
-		}
-	}
-	getter = r.newNativeFunc("get "+name, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		ns := Obj(build(rt))
-		settle(rt, ns)
-		return ns, nil
-	})
+	r.lazyGlobals[key] = entry
+	getter := r.newNativeFuncWith("get "+name, 0, lazyGlobalGetFn, Obj(entryObj))
+	entry.getter = getter
 	// A setter, so that a host that wants its own namespace can simply
 	// assign one.
-	set := r.newNativeFunc("set "+name, 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if this.IsObject() && this.Object() != rt.global {
-			return Undefined, rt.createDataProperty(this.Object(), key, arg(args, 0), propDefault)
-		}
-		settle(rt, arg(args, 0))
-		return Undefined, nil
-	})
+	set := r.newNativeFuncWith("set "+name, 1, lazyGlobalSetFn, Obj(entryObj))
 	r.defineAccessor(r.global, key, getter, set, propConfigurable)
 }
 
 // buildIntl makes the namespace the first time anything asks for it, and
 // answers with the same one every time after.
-func (r *Runtime) buildIntl() *Object {
-	if r.intlNamespace != nil {
+func (r *Runtime) buildIntl() Object {
+	if r.intlNamespace != 0 {
 		return r.intlNamespace
 	}
-	r.intlProtos = map[string]*Object{}
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
+	r.intlProtos = map[string]Object{}
 	// The symbol a formatter made without new is hidden under. Calling
 	// Intl.NumberFormat as a function on an object that is already one of them
 	// hangs the new formatter off the old one rather than replacing it, which
 	// is how the first version of this API worked and how some code still
 	// uses it.
-	r.intlFallback = NewSymbol("IntlLegacyConstructedSymbol", true)
-	intlObj := newObject(r.proto.object, ClassObject)
-	keyOrder[struct{}](r, intlObj, nil, "Intl")
+	r.intlFallback = r.newSymbol("IntlLegacyConstructedSymbol", true)
+	intlObj := r.newObj(r.proto.object, ClassObject)
+	keyOrder[struct{}](r, intlObj, 0, "Intl")
 	r.intlNamespace = intlObj
 	r.defToStringTag(intlObj, "Intl")
 
@@ -121,7 +150,7 @@ func (r *Runtime) buildIntl() *Object {
 		}
 		out := make([]Value, len(tags))
 		for i, tag := range tags {
-			out[i] = Str(NewString(tag))
+			out[i] = Str(rt.newString(tag))
 		}
 		return Obj(rt.newArrayFrom(out)), nil
 	})
@@ -135,7 +164,7 @@ func (r *Runtime) buildIntl() *Object {
 		// go-intl, where it comes from.
 		var values []string
 		err = nil
-		switch key.Go() {
+		switch rt.strGo(key) {
 		case "calendar":
 			values = intl.Calendars(rt.intlCompat())
 		case "collation":
@@ -149,14 +178,14 @@ func (r *Runtime) buildIntl() *Object {
 		case "unit":
 			values = intl.SanctionedUnits()
 		default:
-			return Undefined, rt.intlInvalidRange("key", key.Go())
+			return Undefined, rt.intlInvalidRange("key", rt.strGo(key))
 		}
 		if err != nil {
 			return Undefined, rt.intlInternal()
 		}
 		out := make([]Value, len(values))
 		for i, v := range values {
-			out[i] = Str(NewString(v))
+			out[i] = Str(rt.newString(v))
 		}
 		return Obj(rt.newArrayFrom(out)), nil
 	})
@@ -173,7 +202,7 @@ func (r *Runtime) requestedLocales(v Value) ([]string, error) {
 	if v.IsUndefined() {
 		return nil, nil
 	}
-	var o *Object
+	var o Object
 	if v.IsString() {
 		o = r.newArrayFrom([]Value{v})
 	} else {
@@ -231,9 +260,9 @@ func (r *Runtime) requestedLocales(v Value) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		loc, err := canon.Canonicalize(s.Go())
+		loc, err := canon.Canonicalize(r.strGo(s))
 		if err != nil {
-			return nil, r.intlInvalidLanguageTag(s.Go())
+			return nil, r.intlInvalidLanguageTag(r.strGo(s))
 		}
 		canonical := loc.String()
 		if !contains(out, canonical) {
@@ -288,7 +317,7 @@ func (r *Runtime) numberArgument(v Value) (intl.Decimal, error) {
 		if err != nil {
 			return intl.Decimal{}, err
 		}
-		return intl.ParseExactDecimal(s.Go()), nil
+		return intl.ParseExactDecimal(r.strGo(s)), nil
 	}
 	prim, err := r.toPrimitive(v, hintNumber)
 	if err != nil {
@@ -298,7 +327,7 @@ func (r *Runtime) numberArgument(v Value) (intl.Decimal, error) {
 		// go-intl reads it as ToIntlMathematicalValue does: JavaScript's
 		// numeric string grammar, hexadecimal, octal and binary digits
 		// included, exactly.
-		text := prim.String().Go()
+		text := r.strGo(prim.String())
 		// JavaScript's whitespace, which is not Go's: U+0085 is not trimmed.
 		trimmed := jsnum.TrimSpace(text)
 		if r.nodeQuirks {
@@ -334,15 +363,15 @@ func (r *Runtime) numberArgument(v Value) (intl.Decimal, error) {
 // off the old under a symbol of its own rather than replacing it, and answers
 // with the object it was called on -- which is how the first version of this
 // API worked, and how some code still uses it.
-func (r *Runtime) legacyFormatter(this Value, made *Object) Value {
+func (r *Runtime) legacyFormatter(this Value, made Object) Value {
 	if r.Constructing() || !this.IsObject() {
 		return Obj(made)
 	}
 	target := this.Object()
-	if !r.inheritsFrom(this, made.proto()) {
+	if !r.inheritsFrom(this, r.objProto(made)) {
 		return Obj(made)
 	}
-	target.setOwnRaw(r.atoms.internSymbol(r.intlFallback), Obj(made), 0)
+	r.objSetOwnRaw(target, r.atoms.internSymbol(r.intlFallback), Obj(made), 0)
 	return this
 }
 
@@ -353,7 +382,7 @@ func (r *Runtime) legacyFormatter(this Value, made *Object) Value {
 // inherits from the formatter's prototype, as OrdinaryHasInstance asks --
 // through [[GetPrototypeOf]], which a proxy's trap answers -- and anything a
 // getter or a trap throws is thrown.
-func (r *Runtime) unwrapFormatter(this Value, proto *Object, is func(*Object) bool) (Value, error) {
+func (r *Runtime) unwrapFormatter(this Value, proto Object, is func(Object) bool) (Value, error) {
 	if !this.IsObject() || is(this.Object()) {
 		return this, nil
 	}
@@ -373,20 +402,46 @@ func (r *Runtime) unwrapFormatter(this Value, proto *Object, is func(*Object) bo
 	return r.getProp(this.Object(), r.atoms.internSymbol(r.intlFallback), this)
 }
 
-// bound hands out the function a format getter answers with. It is made once
-// and kept, since a script may compare the one it got with the one it gets
-// next, and it carries no name, which is what the standard says of a function
-// that was never written down anywhere.
-func (r *Runtime) bound(cache **Object, length int, fn NativeFunc) Value {
-	if *cache == nil {
-		*cache = r.newNativeFunc("", length, fn)
+// boundWith hands out the function a format getter of o answers with, whose
+// place in o's data is cache. It is made once and kept, since a script may
+// compare the one it got with the one it gets next, and it carries no name,
+// which is what the standard says of a function that was never written down
+// anywhere.
+func (r *Runtime) boundWith(o Object, cache *Object, length int, fn NativeFunc) Value {
+	if *cache == 0 {
+		*cache = r.newNativeFuncWith("", length, fn, Obj(o))
+		r.heap.ObjectBarrier(heap.Ref(o))
 	}
 	return Obj(*cache)
 }
 
+func intlNumberFormatBoundFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	o, err := rt.numberFormatOf(rt.objFn(rt.currentCallee()).capture(0), "Intl.NumberFormat.prototype.format")
+	if err != nil {
+		return Undefined, err
+	}
+	d, err := rt.numberArgument(arg(args, 0))
+	if err != nil {
+		return Undefined, err
+	}
+	return Str(rt.newString(o.nf.FormatDecimal(d))), nil
+}
+
+func intlDateTimeFormatBoundFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	d, err := rt.dateTimeFormatOf(rt.objFn(rt.currentCallee()).capture(0), "Intl.DateTimeFormat.prototype.format")
+	if err != nil {
+		return Undefined, err
+	}
+	text, err := rt.formatDateTime(d, arg(args, 0))
+	if err != nil {
+		return Undefined, err
+	}
+	return Str(rt.newString(text)), nil
+}
+
 // typeOption reads an option whose value is a setting a tag could have asked
 // for, which has a shape of its own: words of three to eight characters.
-func (r *Runtime) typeOption(o *Object, name string) (string, error) {
+func (r *Runtime) typeOption(o Object, name string) (string, error) {
 	v, err := r.getProp(o, r.atoms.intern(name), Obj(o))
 	if err != nil {
 		return "", err
@@ -398,7 +453,7 @@ func (r *Runtime) typeOption(o *Object, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	got := s.Go()
+	got := r.strGo(s)
 	for _, part := range strings.Split(got, "-") {
 		if len(part) < 3 || len(part) > 8 || !allAlphanumeric(part) {
 			if r.intlService == "Intl.Locale" {
@@ -427,30 +482,30 @@ func boolWord(b bool) string {
 // object: undefined means no options, and anything else must be one. The older
 // formatters take whatever they are given and make an object of it; the newer
 // ones refuse.
-func (r *Runtime) strictOptions(v Value) (*Object, error) {
+func (r *Runtime) strictOptions(v Value) (Object, error) {
 	if v.IsUndefined() {
-		return newObject(nil, ClassObject), nil
+		return r.newObj(0, ClassObject), nil
 	}
 	o := v.Object()
-	if o == nil {
-		return nil, r.intlInvalidArgumentType()
+	if o == 0 {
+		return 0, r.intlInvalidArgumentType()
 	}
 	return o, nil
 }
 
 // optionsObject turns the options argument into something to read from.
-func (r *Runtime) optionsObject(v Value) (*Object, error) {
+func (r *Runtime) optionsObject(v Value) (Object, error) {
 	if v.IsUndefined() {
-		return newObject(nil, ClassObject), nil
+		return r.newObj(0, ClassObject), nil
 	}
 	if v.IsNull() && r.intlService != "" {
-		return nil, r.intlNullOptions()
+		return 0, r.intlNullOptions()
 	}
 	return r.toObject(v)
 }
 
 // stringOption reads one option, checking it against the values it may take.
-func (r *Runtime) stringOption(o *Object, name, fallback string, allowed ...string) (string, error) {
+func (r *Runtime) stringOption(o Object, name, fallback string, allowed ...string) (string, error) {
 	v, err := r.getProp(o, r.atoms.intern(name), Obj(o))
 	if err != nil {
 		return "", err
@@ -462,7 +517,7 @@ func (r *Runtime) stringOption(o *Object, name, fallback string, allowed ...stri
 	if err != nil {
 		return "", err
 	}
-	got := s.Go()
+	got := r.strGo(s)
 	if len(allowed) == 0 {
 		return got, nil
 	}
@@ -478,7 +533,7 @@ func (r *Runtime) stringOption(o *Object, name, fallback string, allowed ...stri
 }
 
 // boolOption reads an option that is a flag, with undefined meaning unset.
-func (r *Runtime) boolOption(o *Object, name string) (bool, bool, error) {
+func (r *Runtime) boolOption(o Object, name string) (bool, bool, error) {
 	v, err := r.getProp(o, r.atoms.intern(name), Obj(o))
 	if err != nil {
 		return false, false, err
@@ -486,13 +541,13 @@ func (r *Runtime) boolOption(o *Object, name string) (bool, bool, error) {
 	if v.IsUndefined() {
 		return false, false, nil
 	}
-	return v.Truthy(), true, nil
+	return r.Truthy(v), true, nil
 }
 
 // intOption reads a number option and checks its bounds.
 // rawNumberOption reads a number option without judging it, for the digit
 // counts, which cannot be judged until it is known which of them are in force.
-func (r *Runtime) rawNumberOption(o *Object, name string) (float64, bool, error) {
+func (r *Runtime) rawNumberOption(o Object, name string) (float64, bool, error) {
 	v, err := r.getProp(o, r.atoms.intern(name), Obj(o))
 	if err != nil {
 		return 0, false, err
@@ -522,7 +577,7 @@ func (r *Runtime) boundedOption(n float64, set bool, name string, min, max, fall
 	return int(math.Floor(n)), nil
 }
 
-func (r *Runtime) intOption(o *Object, name string, min, max, fallback int) (int, bool, error) {
+func (r *Runtime) intOption(o Object, name string, min, max, fallback int) (int, bool, error) {
 	v, err := r.getProp(o, r.atoms.intern(name), Obj(o))
 	if err != nil {
 		return 0, false, err
@@ -545,8 +600,8 @@ func (r *Runtime) intOption(o *Object, name string, min, max, fallback int) (int
 
 // --- NumberFormat -----------------------------------------------------------
 
-func (r *Runtime) initNumberFormat(intlObj *Object) {
-	proto := newObject(r.proto.object, ClassObject)
+func (r *Runtime) initNumberFormat(intlObj Object) {
+	proto := r.newObj(r.proto.object, ClassObject)
 	ctor := r.newMemberCtor("NumberFormat", 0, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		made, err := rt.protoFromNewTargetErr(rt.intlProtoOf("NumberFormat"))
 		if err != nil {
@@ -556,8 +611,9 @@ func (r *Runtime) initNumberFormat(intlObj *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		out := newObjectExt(made, ClassObject, objExtensible)
-		out.setData(o)
+		out := rt.newObjExt(made, ClassObject, objExtensible)
+		o.self = out
+		rt.objSetData(out, o)
 		return rt.legacyFormatter(this, out), nil
 	})
 	r.defValue(intlObj, "NumberFormat", Obj(ctor))
@@ -572,20 +628,14 @@ func (r *Runtime) initNumberFormat(intlObj *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return rt.bound(&o.formatFn, 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
-			d, err := rt.numberArgument(arg(args, 0))
-			if err != nil {
-				return Undefined, err
-			}
-			return Str(NewString(o.nf.FormatDecimal(d))), nil
-		}), nil
+		return rt.boundWith(o.self, &o.formatFn, 1, intlNumberFormatBoundFn), nil
 	})
 	r.defMethod(proto, "formatRange", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		pieces, err := rt.numberRange(this, args, "Intl.NumberFormat.prototype.formatRange")
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(pieces.text())), nil
+		return Str(rt.newString(pieces.text())), nil
 	})
 	r.defMethod(proto, "formatRangeToParts", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		pieces, err := rt.numberRange(this, args, "Intl.NumberFormat.prototype.formatRangeToParts")
@@ -617,7 +667,7 @@ func (r *Runtime) initNumberFormat(intlObj *Object) {
 		}
 		// What go-intl settled on, in the order ECMA-402's table gives.
 		resolved := o.nf.ResolvedOptions()
-		out := newObject(rt.proto.object, ClassObject)
+		out := rt.newObj(rt.proto.object, ClassObject)
 		rt.putString(out, "locale", resolved.Locale)
 		rt.putString(out, "numberingSystem", resolved.NumberingSystem)
 		rt.putString(out, "style", resolved.Style.String())
@@ -695,7 +745,7 @@ func (r *Runtime) numberOptionsFrom(service string, args []Value) (*numberOption
 		if err != nil {
 			return nil, err
 		}
-		currency := text.Go()
+		currency := r.strGo(text)
 		if len(currency) != 3 || !allLetters(currency) {
 			return nil, r.intlInvalidRange("currency code", currency)
 		}
@@ -778,7 +828,7 @@ var roundingIncrements = []int{1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500,
 // the options that cannot be read one at a time: what a minimum means depends
 // on whether a maximum was given, and whether either is in force at all
 // depends on whether significant digits were asked for.
-func (r *Runtime) readDigitOptions(o *numberOptions, options *Object, minFracDefault, maxFracDefault int) error {
+func (r *Runtime) readDigitOptions(o *numberOptions, options Object, minFracDefault, maxFracDefault int) error {
 	var err error
 	if o.minInt, _, err = r.intOption(options, "minimumIntegerDigits", 1, 21, 1); err != nil {
 		return err
@@ -892,7 +942,7 @@ func (r *Runtime) readDigitOptions(o *numberOptions, options *Object, minFracDef
 // groupingOption reads useGrouping, which takes a word as well as a flag: an
 // empty string and false mean no grouping, true means always, and a number may
 // ask for grouping only once there are two digits in front of the first group.
-func (r *Runtime) groupingOption(o *Object, notation string) (string, error) {
+func (r *Runtime) groupingOption(o Object, notation string) (string, error) {
 	fallback := "auto"
 	if notation == "compact" {
 		fallback = "min2"
@@ -904,9 +954,9 @@ func (r *Runtime) groupingOption(o *Object, notation string) (string, error) {
 	switch {
 	case v.IsUndefined():
 		return fallback, nil
-	case v.IsBool() && v.Truthy():
+	case v.IsBool() && r.Truthy(v):
 		return "always", nil
-	case !v.Truthy():
+	case !r.Truthy(v):
 		// Anything that reads as false -- the flag, an empty string, nothing
 		// at all -- asks for no grouping.
 		return "", nil
@@ -915,7 +965,7 @@ func (r *Runtime) groupingOption(o *Object, notation string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch got := s.Go(); got {
+	switch got := r.strGo(s); got {
 	case "min2", "auto", "always":
 		return got, nil
 	case "true", "false":
@@ -950,22 +1000,22 @@ func wellFormedUnit(unit string) bool {
 
 func (r *Runtime) numberFormatOf(this Value, method string) (*numberOptions, error) {
 	if this.IsObject() {
-		if opts, ok := this.Object().dataOf().(*numberOptions); ok {
+		if opts, ok := r.objData(this.Object()).(*numberOptions); ok {
 			return opts, nil
 		}
 	}
 	// Only the format getter and resolvedOptions unwrap a formatter made
 	// without new; the rest require one.
 	if method == "UnwrapNumberFormat" || method == "get Intl.NumberFormat.prototype.format" {
-		v, err := r.unwrapFormatter(this, r.intlProtoOf("NumberFormat"), func(o *Object) bool {
-			_, ok := o.dataOf().(*numberOptions)
+		v, err := r.unwrapFormatter(this, r.intlProtoOf("NumberFormat"), func(o Object) bool {
+			_, ok := r.objData(o).(*numberOptions)
 			return ok
 		})
 		if err != nil {
 			return nil, err
 		}
 		if v.IsObject() {
-			if opts, ok := v.Object().dataOf().(*numberOptions); ok {
+			if opts, ok := r.objData(v.Object()).(*numberOptions); ok {
 				return opts, nil
 			}
 		}
@@ -980,8 +1030,8 @@ func (r *Runtime) numberFormatOf(this Value, method string) (*numberOptions, err
 
 // --- DateTimeFormat ---------------------------------------------------------
 
-func (r *Runtime) initDateTimeFormat(namespace *Object) {
-	proto := newObject(r.proto.object, ClassObject)
+func (r *Runtime) initDateTimeFormat(namespace Object) {
+	proto := r.newObj(r.proto.object, ClassObject)
 	ctor := r.newMemberCtor("DateTimeFormat", 0, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		made, err := rt.protoFromNewTargetErr(rt.intlProtoOf("DateTimeFormat"))
 		if err != nil {
@@ -991,8 +1041,9 @@ func (r *Runtime) initDateTimeFormat(namespace *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		out := newObjectExt(made, ClassObject, objExtensible)
-		out.setData(d)
+		out := rt.newObjExt(made, ClassObject, objExtensible)
+		d.self = out
+		rt.objSetData(out, d)
 		return rt.legacyFormatter(this, out), nil
 	})
 	r.defValue(namespace, "DateTimeFormat", Obj(ctor))
@@ -1007,20 +1058,14 @@ func (r *Runtime) initDateTimeFormat(namespace *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return rt.bound(&d.formatFn, 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
-			text, err := rt.formatDateTime(d, arg(args, 0))
-			if err != nil {
-				return Undefined, err
-			}
-			return Str(NewString(text)), nil
-		}), nil
+		return rt.boundWith(d.self, &d.formatFn, 1, intlDateTimeFormatBoundFn), nil
 	})
 	r.defMethod(proto, "formatRange", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		pieces, err := rt.dateTimeRange(this, args, "Intl.DateTimeFormat.prototype.formatRange")
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(pieces.text())), nil
+		return Str(rt.newString(pieces.text())), nil
 	})
 	r.defMethod(proto, "formatRangeToParts", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		pieces, err := rt.dateTimeRange(this, args, "Intl.DateTimeFormat.prototype.formatRangeToParts")
@@ -1058,7 +1103,7 @@ func (r *Runtime) initDateTimeFormat(namespace *Object) {
 // formatting compares argument kinds. Temporal values keep their internal
 // slots; every other value is converted to a number first.
 func (r *Runtime) toDateTimeFormattable(v Value) (Value, error) {
-	if temporalDateTimeKind(v) != "" {
+	if r.temporalDateTimeKind(v) != "" {
 		return v, nil
 	}
 	n, err := r.toNumber(v)
@@ -1068,11 +1113,11 @@ func (r *Runtime) toDateTimeFormattable(v Value) (Value, error) {
 	return Float(n), nil
 }
 
-func temporalDateTimeKind(v Value) string {
+func (r *Runtime) temporalDateTimeKind(v Value) string {
 	if !v.IsObject() {
 		return ""
 	}
-	switch v.Object().dataOf().(type) {
+	switch r.objData(v.Object()).(type) {
 	case temporal.Instant:
 		return "instant"
 	case temporal.PlainDateTime:
@@ -1175,7 +1220,7 @@ func (r *Runtime) numberRange(this Value, args []Value, method string) (*rangePi
 
 // rangeParts is a range in the shape formatRangeToParts hands back, where each
 // piece says which end it came from.
-func (r *Runtime) rangeParts(pieces *rangePieces) *Object {
+func (r *Runtime) rangeParts(pieces *rangePieces) Object {
 	out := make([]Value, len(pieces.kinds))
 	for i := range pieces.kinds {
 		o := r.partObject(pieces.kinds[i], pieces.values[i])
@@ -1186,20 +1231,20 @@ func (r *Runtime) rangeParts(pieces *rangePieces) *Object {
 }
 
 // partObject is one entry of a formatToParts result.
-func (r *Runtime) partObject(kind, value string) *Object {
-	o := newObject(r.proto.object, ClassObject)
+func (r *Runtime) partObject(kind, value string) Object {
+	o := r.newObj(r.proto.object, ClassObject)
 	r.putString(o, "type", kind)
 	r.putString(o, "value", value)
 	return o
 }
 
-func (r *Runtime) putString(o *Object, name, value string) {
-	o.setOwnRaw(r.atoms.intern(name), Str(NewString(value)), propDefault)
+func (r *Runtime) putString(o Object, name, value string) {
+	r.objSetOwnRaw(o, r.atoms.intern(name), Str(r.newString(value)), propDefault)
 }
 
 // putDigits writes the digit counts a NumberFormat or PluralRules settled
 // on, those resolvedOptions reports, in its order.
-func (r *Runtime) putDigits(o *Object, d intl.ResolvedDigits) {
+func (r *Runtime) putDigits(o Object, d intl.ResolvedDigits) {
 	r.putInt(o, "minimumIntegerDigits", d.MinimumIntegerDigits)
 	if d.MinimumFractionDigits != nil {
 		r.putInt(o, "minimumFractionDigits", *d.MinimumFractionDigits)
@@ -1213,24 +1258,24 @@ func (r *Runtime) putDigits(o *Object, d intl.ResolvedDigits) {
 
 // putRounding writes the rounding options a NumberFormat or PluralRules
 // settled on, in resolvedOptions' order.
-func (r *Runtime) putRounding(o *Object, d intl.ResolvedDigits) {
+func (r *Runtime) putRounding(o Object, d intl.ResolvedDigits) {
 	r.putInt(o, "roundingIncrement", d.RoundingIncrement)
 	r.putString(o, "roundingMode", d.RoundingMode.String())
 	r.putString(o, "roundingPriority", d.RoundingPriority.String())
 	r.putString(o, "trailingZeroDisplay", d.TrailingZeroDisplay.String())
 }
 
-func (r *Runtime) putInt(o *Object, name string, value int) {
-	o.setOwnRaw(r.atoms.intern(name), Int(value), propDefault)
+func (r *Runtime) putInt(o Object, name string, value int) {
+	r.objSetOwnRaw(o, r.atoms.intern(name), Int(value), propDefault)
 }
 
-func (r *Runtime) putBool(o *Object, name string, value bool) {
-	o.setOwnRaw(r.atoms.intern(name), Bool(value), propDefault)
+func (r *Runtime) putBool(o Object, name string, value bool) {
+	r.objSetOwnRaw(o, r.atoms.intern(name), Bool(value), propDefault)
 }
 
 // intlProtoOf is the prototype a constructor's instances are given, kept aside
 // so that finding it does not mean walking the global object.
-func (r *Runtime) intlProtoOf(name string) *Object {
+func (r *Runtime) intlProtoOf(name string) Object {
 	if p, ok := r.intlProtos[name]; ok {
 		return p
 	}

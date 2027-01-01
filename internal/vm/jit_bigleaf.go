@@ -3,16 +3,18 @@
 package vm
 
 import (
-	"math"
 	"math/bits"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
+
+const bigWordSize = unsafe.Sizeof(uint(0))
 
 // A BigInt's sum, difference, product, quotient or remainder that native
 // code has Go make (ssa.CallSite's Big) is made first by jitBigLeaf, in
@@ -89,31 +91,82 @@ const (
 	jitLeafGiveUp = 64
 )
 
-// jitLeafOwn is the block of the value the call's result is stored over
-// (abi.Context's GoArgs[2]), where the call gives it back (ssa.ReleaseOld),
-// nothing else has seen it (bigSoleBit) and it is no operand of the call:
-// where no block of the result's room was given back, the result is made
-// in it, the leaf sure by then to make the call, as if it had been given
-// back first -- what bigRelease gives back only once the result is made.
-// A modular power's b = b * b % m, whose blocks are taken by r = r * b % m
-// as well, r a global's too, had found none every other time.
-func jitLeafOwn(ctx *abi.Context, op uint64, a, b Value) *BigInt {
-	if uint8(op>>abi.GoOpKindShift)&ssa.ReleaseOld == 0 {
-		return nil
+// jitLeafOwn returns the recycled engine-heap Ref of the value the call's
+// result is stored over (abi.Context's GoArgs[2]), where the call gives it
+// back (ssa.ReleaseOld), nothing else has seen it (HeapBigIntSole) and it is
+// no operand of the call.
+func jitLeafOwn(r *Runtime, ctx *abi.Context, op uint64, a, b Value) heap.Ref {
+	if bits.UintSize != 64 || uint8(op>>abi.GoOpKindShift)&ssa.ReleaseOld == 0 {
+		return heap.RefNull
 	}
-	old := *(*Value)(unsafe.Pointer(&ctx.GoArgs[2]))
-	if !old.isHeapBig() || old.ref == a.ref || old.ref == b.ref || (*BigInt)(old.ref).hdr&bigSoleBit == 0 {
-		return nil
+	old := jitGoArg(ctx, 2)
+	if !old.isHeapBig() || old == a || old == b {
+		return heap.RefNull
 	}
-	return (*BigInt)(old.ref)
+	ref := heap.Ref(old.heapBigInt())
+	if r.bigObj(ref).Aux16&heap.BigSole == 0 {
+		return heap.RefNull
+	}
+	return ref
 }
 
-// jitLeafOwnRoom is own, jitLeafOwn's, if its room is n words.
-func jitLeafOwnRoom(own *BigInt, n uintptr) *BigInt {
-	if own == nil || uintptr(uint32(own.hdr>>bigCapShift)&bigLenMask) != n {
-		return nil
+// jitLeafAlloc returns a block of capacity n and its words: one given back
+// (bigFreeList), own, if its capacity is n, or a new one (jitLeafNew). An
+// operator takes some hundred instructions with it, so it reads the lists
+// and the headers itself.
+func jitLeafAlloc(r *Runtime, n uintptr, own heap.Ref) (heap.Ref, unsafe.Pointer) {
+	if f := r.bigFree; f != nil && n-1 < bigFreeClasses {
+		if c := f.count[n-1] - 1; c < bigFreeDepth {
+			ref := f.refs[n-1][c]
+			f.count[n-1] = c
+			return ref, r.bigObj(ref).Words()
+		}
 	}
-	return own
+	if own != heap.RefNull {
+		if b := r.bigObj(own); b.Pad == uint64(n) {
+			return own, b.Words()
+		}
+	}
+	return jitLeafNew(r, n)
+}
+
+// jitLeafRelease is jitBigRelease of a call the leaf made, whose operation
+// op asks some release: v of a and b is made, blk its block, or none.
+func jitLeafRelease(r *Runtime, ctx *abi.Context, op uint64, blk heap.Ref, a, b Value) {
+	f := r.bigFree
+	if f == nil {
+		f = new(bigFreeList)
+		r.bigFree = f
+	}
+	rel := uint8(op >> abi.GoOpKindShift)
+	freshA, freshB := rel&ssa.ReleaseLeft != 0, rel&ssa.ReleaseRight != 0
+	if ref := heap.Ref(a.heapBigInt()); freshA && a.isHeapBig() && ref != blk {
+		jitLeafGive(r, f, ref)
+	}
+	if ref := heap.Ref(b.heapBigInt()); freshB && b.isHeapBig() && ref != blk && b != a {
+		jitLeafGive(r, f, ref)
+	}
+	if rel&ssa.ReleaseOld != 0 {
+		old := jitGoArg(ctx, 2)
+		if ref := heap.Ref(old.heapBigInt()); old.isHeapBig() && ref != blk && (!freshA || old != a) && (!freshB || old != b) &&
+			r.bigObj(ref).Aux16&heap.BigSole != 0 {
+			jitLeafGive(r, f, ref)
+		}
+		if blk != heap.RefNull {
+			r.bigObj(blk).Aux16 |= heap.BigSole
+		}
+	}
+}
+
+// jitLeafGive is bigGive to f, r's list, small enough to be inlined.
+func jitLeafGive(r *Runtime, f *bigFreeList, ref heap.Ref) {
+	b := r.bigObj(ref)
+	if k := b.Pad - 1; bits.UintSize == 64 && k < bigFreeClasses {
+		if c := f.count[k]; c < bigFreeDepth {
+			b.Aux16 &^= heap.BigSole
+			f.refs[k][c], f.count[k] = ref, c+1
+		}
+	}
 }
 
 // jitBigLeafMake is jitBigLeaf's operator, of the call st describes. Division
@@ -148,8 +201,8 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	default:
 		return 0
 	}
-	a := *(*Value)(unsafe.Pointer(&ctx.GoArgs[0]))
-	b := *(*Value)(unsafe.Pointer(&ctx.GoArgs[1]))
+	a := jitGoArg(ctx, 0)
+	b := jitGoArg(ctx, 1)
 	// At least one operand must have a block. Decode its header here,
 	// leaving only a short operand to unpack into a scratch word.
 	var an, bn bool
@@ -157,7 +210,7 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	var lx, ly uintptr
 	var scratch uint
 	if a.isHeapBig() {
-		an, x, lx = jitLeafHeapParts(a)
+		an, x, lx = jitLeafHeapParts(r, a)
 	} else if !a.isShortBig() {
 		return 0
 	} else if b.isHeapBig() {
@@ -168,7 +221,7 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 		return 0
 	}
 	if b.isHeapBig() {
-		bn, y, ly = jitLeafHeapParts(b)
+		bn, y, ly = jitLeafHeapParts(r, b)
 	} else if b.isShortBig() {
 		bn, y, ly = jitLeafShortParts(b, &scratch)
 	} else {
@@ -178,12 +231,8 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 		// A result that may pass maxBigIntBits: Go's call, which throws.
 		return 0
 	}
-	f := r.bigFree
-	if f == nil {
-		f = new(bigFreeList)
-		r.bigFree = f
-	}
-	var blk *BigInt
+	var blk heap.Ref
+	var z unsafe.Pointer
 	var v Value
 	var n, length uintptr
 	var neg bool
@@ -193,7 +242,7 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 			// stop, which throws too: Go's call, bigOp's.
 			return 0
 		}
-		v, blk = jitLeafDivide(ctx, op, r, x, lx, y, ly, an, an != bn, div)
+		v = jitLeafDivide(ctx, op, r, x, lx, y, ly, an, an != bn, div)
 		goto made
 	}
 	if mul {
@@ -202,7 +251,7 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 		}
 		if ly == 0 {
 			// A product by zero.
-			v = shortBig(0)
+			v = shortBigConst(0)
 			goto made
 		}
 		n = lx + ly
@@ -215,15 +264,10 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 			// call, bigOp's.
 			return 0
 		}
-		if blk = jitLeafTake(f, n); blk == nil {
-			if blk = jitLeafOwnRoom(jitLeafOwn(ctx, op, a, b), n); blk == nil {
-				blk = jitLeafNew(r, n)
-			}
-		}
-		z := unsafe.Add(unsafe.Pointer(blk), bigWordSize)
+		blk, z = jitLeafAlloc(r, n, jitLeafOwn(r, ctx, op, a, b))
 		length, neg = n, an != bn
 		if ly > 2 && lx > jitBigLeafMul {
-			length = jitLeafMulLong(z, x, lx, y, ly, a.sameBits(b))
+			length = jitLeafMulLong(z, x, lx, y, ly, a == b)
 		} else {
 			if lx == 2 && ly == 2 {
 				bigMulPair((*[4]uint)(z), (*[2]uint)(x), (*[2]uint)(y))
@@ -249,12 +293,7 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 		}
 		n = lx + 1
 		if an == bn {
-			if blk = jitLeafTake(f, n); blk == nil {
-				if blk = jitLeafOwnRoom(jitLeafOwn(ctx, op, a, b), n); blk == nil {
-					blk = jitLeafNew(r, n)
-				}
-			}
-			z := unsafe.Add(unsafe.Pointer(blk), bigWordSize)
+			blk, z = jitLeafAlloc(r, n, jitLeafOwn(r, ctx, op, a, b))
 			c := jitLeafAdd(z, x, lx, y, ly)
 			*(*uint)(unsafe.Add(z, lx*bigWordSize)) = c
 			length, neg = lx+uintptr(c), an
@@ -270,58 +309,47 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 					x, an, y = y, bn, x
 				}
 			}
-			if blk = jitLeafTake(f, n); blk == nil {
-				// Not the value before's: a difference may shrink, and give
-				// its block back.
-				blk = jitLeafNew(r, n)
-			}
-			z := unsafe.Add(unsafe.Pointer(blk), bigWordSize)
+			// Not the value before's: a difference may shrink, and give
+			// its block back.
+			blk, z = jitLeafAlloc(r, n, heap.RefNull)
 			jitLeafSub(z, x, lx, y, ly)
 			length, neg = lx, an
 			for length > 0 && jitLeafWord(z, length-1) == 0 {
 				length--
 			}
 			if length <= 64/bits.UintSize {
-				// Held in its value: the block given back.
+				// Held in its value when it fits in a 50-bit ShortBigInt.
 				w := uint64(0)
 				if length == 1 {
 					w = uint64(jitLeafWord(z, 0))
 				}
-				jitLeafGive(f, blk)
-				blk, v = nil, shortBigMag(neg, w)
-				goto made
+				if sv, ok := tryShortBigMag(neg, w); ok {
+					r.heap.FinishHeapBigIntUint(blk, false, 0)
+					r.bigGive(blk)
+					blk, v = heap.RefNull, sv
+					goto made
+				}
 			}
 		}
 	}
-	blk.hdr = uint(length) | uint(n)<<bigCapShift
-	if neg {
-		blk.hdr |= bigNegBit
+	{
+		o := r.bigObj(blk)
+		o.Aux16, o.Aux32 = 0, uint32(length)
+		if neg && length != 0 {
+			o.Aux16 = heap.BigNeg
+		}
 	}
-	v = Value{num: math.Float64frombits(heapBigBits), ref: unsafe.Pointer(blk)}
+	v = heapBig(BigInt(blk))
 made:
-	// What bigRelease gives back, as the call's release says (ssa.CallSite's
-	// Release, jitBigRelease).
-	if rel := uint8(op >> abi.GoOpKindShift); rel != 0 {
-		freshA, freshB := rel&ssa.ReleaseLeft != 0, rel&ssa.ReleaseRight != 0
-		if freshA && a.isHeapBig() && a.ref != v.ref {
-			jitLeafGive(f, (*BigInt)(a.ref))
-		}
-		if freshB && b.isHeapBig() && b.ref != v.ref && b.ref != a.ref {
-			jitLeafGive(f, (*BigInt)(b.ref))
-		}
-		if rel&ssa.ReleaseOld != 0 {
-			old := *(*Value)(unsafe.Pointer(&ctx.GoArgs[2]))
-			if old.isHeapBig() && old.ref != v.ref && (*BigInt)(old.ref).hdr&bigSoleBit != 0 &&
-				(!freshA || old.ref != a.ref) && (!freshB || old.ref != b.ref) {
-				jitLeafGive(f, (*BigInt)(old.ref))
-			}
-			if blk != nil {
-				blk.hdr |= bigSoleBit
-			}
-		}
-	}
-	*(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep)))) = v
 	ctx.GoOp, ctx.GoKeep, ctx.GoState, ctx.GoStatus = op, st.Keep, 0, 0
+	if uint8(op>>abi.GoOpKindShift) != 0 {
+		blk = heap.RefNull
+		if v.isHeapBig() {
+			blk = heap.Ref(v.heapBigInt())
+		}
+		jitLeafRelease(r, ctx, op, blk, a, b)
+	}
+	*jitKeepWord(ctx, st.Keep) = v
 	r.jit.bigLeafs++
 	return ctx.GoResume
 }
@@ -329,7 +357,7 @@ made:
 // jitLeafPair makes, for jitBigLeafMake, the call st describes of two
 // BigInts of at most two words each, in registers: their sum, their
 // difference (sub), or the product (mul) of two of one word. A result below
-// 2^64 is held in its value, another in a new BigInt of just its words. A
+// 2^49 is held in its value, another in a new BigInt of just its words. A
 // loop's sum past the int64 range, the common such operator, is of a value
 // and a BigInt of two words or of two values: made here it takes no block
 // of three words, for a carry it does not have. 0 where the result has
@@ -340,8 +368,9 @@ made:
 //
 //go:noinline
 func jitLeafPair(ctx *abi.Context, st *abi.GoCallState, sub, mul bool) uintptr {
-	an, a0, a1 := jitLeafPairOf(*(*Value)(unsafe.Pointer(&ctx.GoArgs[0])))
-	bn, b0, b1 := jitLeafPairOf(*(*Value)(unsafe.Pointer(&ctx.GoArgs[1])))
+	r := (*Runtime)(ctx.Host)
+	an, a0, a1 := jitLeafPairOf(r, jitGoArg(ctx, 0))
+	bn, b0, b1 := jitLeafPairOf(r, jitGoArg(ctx, 1))
 	bn = bn != sub
 	var lo, hi, c uint64
 	switch {
@@ -365,35 +394,44 @@ func jitLeafPair(ctx *abi.Context, st *abi.GoCallState, sub, mul bool) uintptr {
 			hi, _ = bits.Sub64(0, hi, c)
 		}
 	}
-	r := (*Runtime)(ctx.Host)
+	an = an && lo|hi != 0
 	var v Value
+	short := false
 	if hi == 0 {
-		v = shortBigMag(an && lo != 0, lo)
-	} else {
-		blk := newBigWords(2, an)
-		*(*[2]uint64)(unsafe.Add(unsafe.Pointer(blk), bigWordSize)) = [2]uint64{lo, hi}
-		if uint8(st.Op>>abi.GoOpKindShift)&ssa.ReleaseOld != 0 {
-			blk.hdr |= bigSoleBit
-		}
-		r.jit.bigLeafNew++
-		v = Value{num: math.Float64frombits(heapBigBits), ref: unsafe.Pointer(blk)}
+		v, short = tryShortBigMag(an, lo)
 	}
-	*(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep)))) = v
+	if !short {
+		n := uintptr(1)
+		if hi != 0 {
+			n = 2
+		}
+		blk, z := jitLeafNew(r, n)
+		*(*uint64)(z) = lo
+		if n == 2 {
+			*(*uint64)(unsafe.Add(z, bigWordSize)) = hi
+		}
+		r.heap.FinishHeapBigIntUint(blk, an, int(n))
+		if uint8(st.Op>>abi.GoOpKindShift)&ssa.ReleaseOld != 0 {
+			r.heap.SetHeapBigIntSole(blk, true)
+		}
+		v = heapBig(BigInt(blk))
+	}
+	*jitKeepWord(ctx, st.Keep) = v
 	ctx.GoOp, ctx.GoKeep, ctx.GoState, ctx.GoStatus = st.Op, st.Keep, 0, 0
 	r.jit.bigLeafs++
 	return ctx.GoResume
 }
 
 // jitLeafDivide is, for jitBigLeafMake, the quotient (div) or the remainder of
-// two BigInts of x's lx words and y's ly, at least one, and the block it is in,
-// nil where its value holds it. It divides by bignum.DivMod, as bigOp does: the
+// two BigInts of x's lx words and y's ly, at least one. It divides by
+// bignum.DivMod, as bigOp does: the
 // quotient, truncated, has the sign neg, the remainder the dividend's, xneg, in
 // a block of its own length (bigOfKept) given back, the value before's, or a
 // new one. A function of its own, as jitLeafMulLong is, for the size of
 // jitBigLeafMake (there).
 //
 //go:noinline
-func jitLeafDivide(ctx *abi.Context, op uint64, r *Runtime, x unsafe.Pointer, lx uintptr, y unsafe.Pointer, ly uintptr, xneg, neg, div bool) (Value, *BigInt) {
+func jitLeafDivide(ctx *abi.Context, op uint64, r *Runtime, x unsafe.Pointer, lx uintptr, y unsafe.Pointer, ly uintptr, xneg, neg, div bool) Value {
 	xs, ys := unsafe.Slice((*uint)(x), lx), unsafe.Slice((*uint)(y), ly)
 	var mag []uint
 	if div {
@@ -402,8 +440,7 @@ func jitLeafDivide(ctx *abi.Context, op uint64, r *Runtime, x unsafe.Pointer, lx
 		_, mag = bignum.DivMod(nil, r.bigRoom(len(ys)), xs, ys)
 		neg = xneg
 	}
-	a, b := *(*Value)(unsafe.Pointer(&ctx.GoArgs[0])), *(*Value)(unsafe.Pointer(&ctx.GoArgs[1]))
-	return jitLeafPlace(ctx, op, a, b, r, r.bigFree, neg, mag)
+	return jitLeafPlace(ctx, op, jitGoArg(ctx, 0), jitGoArg(ctx, 1), r, neg, mag)
 }
 
 // jitLeafMulLong writes, for jitBigLeafMake, x*y to z's lx+ly words, of
@@ -438,22 +475,21 @@ func jitLeafMulLong(z, x unsafe.Pointer, lx uintptr, y unsafe.Pointer, ly uintpt
 }
 
 // jitLeafPairOf is the sign and the words of v, a BigInt of two at most.
-func jitLeafPairOf(v Value) (neg bool, lo, hi uint64) {
+func jitLeafPairOf(r *Runtime, v Value) (neg bool, lo, hi uint64) {
 	if v.isHeapBig() {
-		h := (*BigInt)(v.ref).hdr
-		w := (*[2]uint64)(unsafe.Add(v.ref, bigWordSize))
-		if h&bigLenMask == 2 {
-			hi = w[1]
+		neg, words := r.heap.HeapBigIntUintParts(heap.Ref(v.heapBigInt()))
+		if len(words) > 1 {
+			hi = uint64(words[1])
 		}
-		return h&bigNegBit != 0, w[0], hi
+		return neg, uint64(words[0]), hi
 	}
 	neg, lo = v.shortBigParts()
 	return neg, lo, 0
 }
 
-func jitLeafHeapParts(v Value) (bool, unsafe.Pointer, uintptr) {
-	h := (*BigInt)(v.ref).hdr
-	return h&bigNegBit != 0, unsafe.Add(v.ref, bigWordSize), uintptr(h & bigLenMask)
+func jitLeafHeapParts(r *Runtime, v Value) (bool, unsafe.Pointer, uintptr) {
+	b := r.bigObj(heap.Ref(v.heapBigInt()))
+	return b.Aux16&heap.BigNeg != 0, b.Words(), uintptr(b.Aux32)
 }
 
 func jitLeafShortParts(v Value, w *uint) (bool, unsafe.Pointer, uintptr) {
@@ -468,68 +504,37 @@ func jitLeafWord(p unsafe.Pointer, i uintptr) uint {
 }
 
 // jitLeafPlace is a quotient's or a remainder's value, of sign neg and
-// magnitude mag, in scratch: held in its value where it fits; of two words,
-// a new BigInt, as bigOf makes it; past them, in a block of its length
-// given back, the value before's (jitLeafOwn), or a new one.
-func jitLeafPlace(ctx *abi.Context, op uint64, a, b Value, r *Runtime, f *bigFreeList, neg bool, mag []uint) (Value, *BigInt) {
+// magnitude mag, in scratch: held in its value where it fits; otherwise
+// placed in a recycled or newly allocated engine-heap HeapBigInt.
+func jitLeafPlace(ctx *abi.Context, op uint64, a, b Value, r *Runtime, neg bool, mag []uint) Value {
+	if len(mag) <= 64/bits.UintSize {
+		var u uint64
+		for i, w := range mag {
+			u |= uint64(w) << (i * bits.UintSize)
+		}
+		if v, ok := tryShortBigMag(neg, u); ok {
+			return v
+		}
+	}
 	n := uintptr(len(mag))
-	if n < bigBlockFrom {
-		v := bigOf(neg, mag)
-		if v.isHeapBig() {
-			return v, (*BigInt)(v.ref)
-		}
-		return v, nil
-	}
-	blk := jitLeafTake(f, n)
-	if blk == nil {
-		if blk = jitLeafOwnRoom(jitLeafOwn(ctx, op, a, b), n); blk == nil {
-			blk = jitLeafNew(r, n)
-		}
-	}
-	copy(unsafe.Slice((*uint)(unsafe.Add(unsafe.Pointer(blk), bigWordSize)), n), mag)
-	blk.hdr = uint(n) | uint(n)<<bigCapShift
-	if neg {
-		blk.hdr |= bigNegBit
-	}
-	return Value{num: math.Float64frombits(heapBigBits), ref: unsafe.Pointer(blk)}, blk
+	blk, z := jitLeafAlloc(r, n, jitLeafOwn(r, ctx, op, a, b))
+	copy(unsafe.Slice((*uint)(z), n), mag)
+	r.heap.FinishHeapBigIntUint(blk, neg, int(n))
+	return heapBig(BigInt(blk))
 }
 
 // jitLeafNew is a new block of room for n words, where none was given
 // back: what bigInPlace would allocate, counted (jitState's bigLeafNew).
-func jitLeafNew(r *Runtime, n uintptr) *BigInt {
+func jitLeafNew(r *Runtime, n uintptr) (heap.Ref, unsafe.Pointer) {
 	r.jit.bigLeafNew++
-	return newBigWords(int(n), false)
-}
-
-// jitLeafTake is bigTake: a block given back of room for n words, nil
-// where there is none.
-func jitLeafTake(f *bigFreeList, n uintptr) *BigInt {
-	if n < bigBlockFrom || n > bigFreeTop {
-		return nil
+	ref, dst, err := r.heap.AllocHeapBigIntCap(int(n))
+	if err != nil {
+		panic(err)
 	}
-	i := n - bigBlockFrom
-	k := f.n[i]
-	if k == 0 {
-		return nil
+	if len(dst) == 0 {
+		return ref, nil
 	}
-	k--
-	f.n[i] = k
-	b := f.b[i][k]
-	f.b[i][k] = nil
-	return b
-}
-
-// jitLeafGive is bigGive.
-func jitLeafGive(f *bigFreeList, b *BigInt) {
-	c := uintptr(uint32(b.hdr>>bigCapShift) & bigLenMask)
-	if c < bigBlockFrom || c > bigFreeTop {
-		return
-	}
-	i := c - bigBlockFrom
-	if k := f.n[i]; k < bigFreeDepth {
-		f.b[i][k] = b
-		f.n[i] = k + 1
-	}
+	return ref, unsafe.Pointer(&dst[0])
 }
 
 // jitLeafAdd writes the low lx words of x+y and returns the carry.

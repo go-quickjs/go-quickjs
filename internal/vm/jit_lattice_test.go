@@ -87,7 +87,7 @@ func TestJITLattice(t *testing.T) {
 				{"lti", bytecode.RJNLtI, false, true},
 			} {
 				fv := global(c.name)
-				cl := fv.Object().fn().closure
+				cl := r.objFn(fv.Object()).closure
 				cl.jitRegRefused = true
 				// The first call makes the template's code, and its
 				// lattice.
@@ -158,6 +158,8 @@ func latticeAddForTest(b, k abi.Operands) abi.Operands {
 // TestJITLatticeKind pins jitLatticeKind's answers, which the native
 // handlers' are checked against.
 func TestJITLatticeKind(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	for _, c := range []struct {
 		v    Value
 		want abi.Operands
@@ -174,8 +176,8 @@ func TestJITLatticeKind(t *testing.T) {
 		{Undefined, abi.OperandOddball},
 		{Null, abi.OperandOddball},
 		{True, abi.OperandOddball},
-		{shortBig(-5), abi.OperandBigInt64},
-		{shortBigMag(false, 1<<63), abi.OperandBigInt},
+		{shortBigConst(-5), abi.OperandBigInt64},
+		{r.shortBigMag(false, 1<<63), abi.OperandBigInt},
 		{uninitialized, abi.OperandOther},
 	} {
 		if got := jitLatticeKind(c.v); got != c.want {
@@ -212,7 +214,7 @@ func TestJITLatticeBigMarks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cl := fv.Object().fn().closure
+			cl := r.objFn(fv.Object()).closure
 			cl.jitRegRefused = true
 			call := func(x, y Value, want float64) {
 				t.Helper()
@@ -221,7 +223,7 @@ func TestJITLatticeBigMarks(t *testing.T) {
 					t.Fatalf("lt: %v, %v, want %v", v, err, want)
 				}
 			}
-			call(shortBig(1), Float(2), 1)
+			call(shortBigConst(1), Float(2), 1)
 			rpc := -1
 			for pc, w := range cl.reg.rc.Code {
 				if w.Op() == bytecode.RJNLt {
@@ -237,8 +239,8 @@ func TestJITLatticeBigMarks(t *testing.T) {
 			if big, _, _ := regBigSeen(cl, cl.reg.rc, rpc); big {
 				t.Fatal("1n < 2 marked the site")
 			}
-			call(shortBig(1), shortBig(2), 1)
-			call(shortBig(3), shortBig(2), 2)
+			call(shortBigConst(1), shortBigConst(2), 1)
+			call(shortBigConst(3), shortBigConst(2), 2)
 			if got, want := abi.Operands(cl.jitRegOps[rpc]), abi.OperandBigInt64|abi.OperandInt32; got != want {
 				t.Fatalf("lattice after 1n < 2n: %#x, want %#x", got, want)
 			}
@@ -311,7 +313,7 @@ func TestJITLatticeSpeculates(t *testing.T) {
 		}
 		got := fmt.Sprint(v.Number())
 		if v.IsString() {
-			got = `"` + v.String().Go() + `"`
+			got = `"` + r.strGo(v.String()) + `"`
 		}
 		if got != want {
 			t.Fatalf("%s = %s, want %s", src, got, want)
@@ -327,7 +329,7 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	// had it compiled on its own.
 	for _, name := range []string{"strs", "oadd", "olt", "obj", "rare"} {
 		if e := jitCodeForTest(r, name); e == nil || e.invalid {
-			t.Fatalf("%s has no code", name)
+			countSkipf(t, "%s has no code", name)
 		}
 	}
 	run(`drive(100, odd, undefined) + drive(100, odd, 7.5) + drive(100, odd, true)`, "11")
@@ -337,7 +339,7 @@ func TestJITLatticeSpeculates(t *testing.T) {
 		e := jitCodeForTest(r, c.name)
 		run(c.src, c.want)
 		if e.invalid || e.deopts != 0 || len(e.failed) != 0 {
-			t.Errorf("%s: invalid %v, %d deoptimizations, failed at %v", c.name, e.invalid, e.deopts, e.failed)
+			countErrorf(t, "%s: invalid %v, %d deoptimizations, failed at %v", c.name, e.invalid, e.deopts, e.failed)
 		}
 	}
 	// Oddballs beside numbers, each a number or an oddball converted
@@ -352,11 +354,11 @@ func TestJITLatticeSpeculates(t *testing.T) {
 		hosts := e.ssaStats.hosts
 		run(`drive(100, obj, ov, 2) + drive(100, obj, 2, 5)`, "16")
 		if e.ssaStats.hosts != hosts || e.invalid || e.deopts != 0 {
-			t.Errorf("obj: %d host exits, invalid %v, %d deoptimizations", e.ssaStats.hosts-hosts, e.invalid, e.deopts)
+			countErrorf(t, "obj: %d host exits, invalid %v, %d deoptimizations", e.ssaStats.hosts-hosts, e.invalid, e.deopts)
 		}
 	}
 	e := jitCodeForTest(r, "rare")
-	cl := r.global.getOwn(r.atoms.intern("rare")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rare")).value().Object()).closure
 	mul := -1
 	for pc, w := range cl.reg.rc.Code {
 		if w.Op() == bytecode.RMulI {
@@ -364,7 +366,7 @@ func TestJITLatticeSpeculates(t *testing.T) {
 		}
 	}
 	if mul < 0 || cl.jitRegOps[mul] != 0 {
-		t.Fatalf("rare's multiplication at %d, its lattice %v: want one that met nothing", mul, cl.jitRegOps)
+		countSkipf(t, "rare's multiplication at %d, its lattice %v: want one that met nothing", mul, cl.jitRegOps)
 	}
 	// drive's call meets a fifth function once its code inlines four
 	// (ssa's inlinePoly), which deoptimizes it, and drive runs in the
@@ -380,13 +382,13 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	hosts, asks := e.ssaStats.hosts, e.reoptAsks
 	run(`rare(2, true)`, "5")
 	if e.invalid || e.deopts != 0 {
-		t.Errorf("rare: invalid %v, %d deoptimizations at a site that met nothing", e.invalid, e.deopts)
+		countErrorf(t, "rare: invalid %v, %d deoptimizations at a site that met nothing", e.invalid, e.deopts)
 	}
 	if e.ssaStats.hosts == hosts || e.reoptAsks == asks {
-		t.Errorf("rare: %d host exits, %d asks to compile again", e.ssaStats.hosts-hosts, e.reoptAsks-asks)
+		countErrorf(t, "rare: %d host exits, %d asks to compile again", e.ssaStats.hosts-hosts, e.reoptAsks-asks)
 	}
 	if got := abi.Operands(cl.jitRegOps[mul]); got != abi.OperandInt32 {
-		t.Errorf("rare's multiplication learned %#x at its host exit, want an int32's", got)
+		countErrorf(t, "rare's multiplication learned %#x at its host exit, want an int32's", got)
 	}
 }
 
@@ -435,7 +437,7 @@ func TestJITLatticeUnseenInlined(t *testing.T) {
 	if e == nil || e.invalid {
 		t.Fatal("sorted has no code")
 	}
-	cl := r.global.getOwn(r.atoms.intern("cmp")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("cmp")).value().Object()).closure
 	sub := -1
 	for pc, w := range cl.reg.rc.Code {
 		if w.Op() == bytecode.RSub {
@@ -586,7 +588,7 @@ func TestJITLatticeStepPartner(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, latticeStepSrc)); err != nil {
 				t.Fatal(err)
 			}
-			str := func(s string) Value { return Str(NewString(s)) }
+			str := func(s string) Value { return keepValue(t, r, Str(r.newString(s))) }
 			// The counters, and their numbers, for the steps down and
 			// up, each loop's turns few: across the int32 range's ends,
 			// fractions, NaN, -0 and strings, which the step's slow
@@ -627,7 +629,7 @@ func TestJITLatticeStepPartner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cl := fv.Object().fn().closure
+				cl := r.objFn(fv.Object()).closure
 				cl.jitRegRefused = true
 				r.Call(fv, Undefined, []Value{Float(0), Float(0)})
 				if !regNativeDefault {

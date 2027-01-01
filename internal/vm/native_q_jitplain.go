@@ -25,7 +25,7 @@ import (
 // array to the call's keep cell and reports whether it made it; anything
 // else it leaves to the call with its frame (jitRegIterMade).
 func (r *Runtime) jitRestPlain(ctx *abi.Context) bool {
-	st := cursorOf(jitGoArg(ctx, 0))
+	st := r.cursorOf(jitGoArg(ctx, 0))
 	if st == nil || r.meter != nil {
 		return false
 	}
@@ -44,12 +44,12 @@ func (r *Runtime) jitRestPlain(ctx *abi.Context) bool {
 // leaves to iterRest, which may run script and throw. Native code's rest
 // (jitRestPlain) makes it so, as iter_rest's handler makes it in place.
 func (r *Runtime) iterRestDense(st *iterState) (Value, bool) {
-	if st.done || st.arr == nil || st.arr.flags&objHasSparseElements != 0 {
+	if st.done || st.arr == 0 || r.objFlags(st.arr)&objHasSparseElements != 0 {
 		return Undefined, false
 	}
-	el := st.arr.elemsOf()
+	el := r.objElems(st.arr)
 	n := len(el)
-	if int64(n) != int64(st.arr.arrayLength()) || st.idx > n || slices.ContainsFunc(el[st.idx:], isHole) {
+	if int64(n) != int64(r.objArrayLen(st.arr)) || st.idx > n || slices.ContainsFunc(el[st.idx:], isHole) {
 		return Undefined, false
 	}
 	v := Obj(r.newArrayFrom(el[st.idx:]))

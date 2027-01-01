@@ -33,7 +33,7 @@ type HostModule struct {
 	// Evaluate gives the exports their values, in the order of Exports,
 	// from the namespaces of Requests, in theirs. An error is the module's
 	// evaluation's.
-	Evaluate func(namespaces []*Object) ([]Value, error)
+	Evaluate func(namespaces []Object) ([]Value, error)
 }
 
 var (
@@ -64,15 +64,15 @@ type HostOpaque struct{}
 var (
 	// hostNoJSON reports whether o, a proxy, stands for an object with no
 	// JSON form (HostOpaque).
-	hostNoJSON func(o *Object) bool
+	hostNoJSON func(r *Runtime, o Object) bool
 	// hostDescribeTarget names the object t, which a proxy that cannot be
 	// cloned stands for, where it may run no code: an error by its name and
 	// message, anything else as describeReceiver names it.
-	hostDescribeTarget func(r *Runtime, t *Object) string
+	hostDescribeTarget func(r *Runtime, t Object) string
 	// hostModuleSourceTag is what %AbstractModuleSource%.prototype's
 	// Symbol.toStringTag getter answers for this: the class of a module
 	// source, or undefined for anything else.
-	hostModuleSourceTag func(this Value) Value
+	hostModuleSourceTag func(r *Runtime, this Value) Value
 	// hostCompileModule makes the module of the source a loader gave for
 	// name: the host's, if the module compiler HostSetModuleCompiler
 	// installed takes it, or the runtime's compile of it as JavaScript.
@@ -88,14 +88,14 @@ const moduleSourceBinding = "*source*"
 
 func init() {
 	HostSetModuleCompiler = func(r *Runtime, compile func(name, source string) (*Module, bool, error)) {
-		holder := newObjectExt(nil, ClassObject, 0)
-		holder.setData(compile)
-		r.global.setOwnRaw(atomHostModuleCompiler, Obj(holder), propPrivate)
+		holder := r.newObjExt(0, ClassObject, 0)
+		r.objSetData(holder, compile)
+		r.objSetOwnRaw(r.global, atomHostModuleCompiler, Obj(holder), propPrivate)
 	}
 	hostCompileModule = func(r *Runtime, name, source string) (*Module, error) {
-		p := r.global.getOwn(atomHostModuleCompiler)
+		p := r.objGetOwn(r.global, atomHostModuleCompiler)
 		if p.ok() && p.flags()&propPrivate != 0 && p.value().IsObject() {
-			if compile, ok := p.value().Object().dataOf().(func(string, string) (*Module, bool, error)); ok {
+			if compile, ok := r.objData(p.value().Object()).(func(string, string) (*Module, bool, error)); ok {
 				var m *Module
 				var taken bool
 				var err error
@@ -126,63 +126,39 @@ func init() {
 			local := "*export " + strconv.Itoa(i) + "*"
 			m.exports[name] = local
 			locals[i] = r.atoms.intern(local)
-			m.env.setOwnRaw(locals[i], uninitialized, 0)
+			r.objSetOwnRaw(m.env, locals[i], uninitialized, 0)
 		}
 		if !h.Source.IsUndefined() {
-			m.env.setOwnRaw(r.atoms.intern(moduleSourceBinding), h.Source, 0)
+			r.objSetOwnRaw(m.env, r.atoms.intern(moduleSourceBinding), h.Source, 0)
 		}
-		evaluate := h.Evaluate
-		m.synthetic = func() ([]NativeExport, error) {
-			for _, k := range locals {
-				m.env.setOwnRaw(k, Undefined, 0)
-			}
-			namespaces := make([]*Object, len(m.requests))
-			for i, request := range m.requests {
-				dep, err := r.loadDependency(request, m.Specifier)
-				if err != nil {
-					return nil, err
-				}
-				if namespaces[i], err = r.namespaceObject(dep); err != nil {
-					return nil, err
-				}
-			}
-			values, err := evaluate(namespaces)
-			if err != nil {
-				return nil, err
-			}
-			for i, v := range values {
-				if i < len(locals) {
-					m.env.setOwnRaw(locals[i], v, 0)
-				}
-			}
-			return nil, nil
-		}
+		m.hostLocals = locals
+		m.hostEval = h.Evaluate
 		if r.modules == nil {
 			r.modules = make(map[string]*Module)
 		}
 		r.modules[h.Name] = m
 		return m
 	}
-	hostNoJSON = func(o *Object) bool {
-		p := proxyOf(o)
-		if p == nil || p.handler == nil {
+	hostNoJSON = func(r *Runtime, o Object) bool {
+		p := r.proxyOf(o)
+		if p == nil || p.handler == 0 {
 			return false
 		}
-		_, ok := p.handler.dataOf().(HostOpaque)
+		_, ok := r.objData(p.handler).(HostOpaque)
 		return ok
 	}
-	hostDescribeTarget = func(r *Runtime, t *Object) string {
-		if t.class != ClassError {
+	hostDescribeTarget = func(r *Runtime, t Object) string {
+		if r.objClass(t) != ClassError {
 			return r.describeReceiver(t)
 		}
 		// A data property's string, through the prototypes, or "".
 		data := func(key Atom) (string, bool) {
-			for p := t; p != nil && proxyOf(p) == nil; p = p.proto() {
-				if d := p.getOwnVisible(key); d.ok() {
+			for p := t; p != 0 && r.proxyOf(p) == nil; p = r.objProto(p) {
+				if d := r.objGetOwnVisible(p, key); d.ok() {
 					if d.isAccessor() || !d.value().IsString() {
 						return "", false
 					}
-					return d.value().String().Go(), true
+					return r.strGo(d.value().String()), true
 				}
 			}
 			return "", false
@@ -200,17 +176,17 @@ func init() {
 		}
 		return name + ": " + msg
 	}
-	hostModuleSourceTag = func(this Value) Value {
+	hostModuleSourceTag = func(r *Runtime, this Value) Value {
 		if !this.IsObject() {
 			return Undefined
 		}
-		if c, ok := this.Object().dataOf().(HostModuleSourceClass); ok {
-			return Str(NewString(c.ModuleSourceClassName()))
+		if c, ok := r.objData(this.Object()).(HostModuleSourceClass); ok {
+			return Str(r.newString(c.ModuleSourceClassName()))
 		}
 		return Undefined
 	}
 	hostModuleSource = func(r *Runtime, m *Module) (Value, error) {
-		if p := m.env.getOwn(r.atoms.intern(moduleSourceBinding)); p.ok() {
+		if p := r.objGetOwn(m.env, r.atoms.intern(moduleSourceBinding)); p.ok() {
 			return p.value(), nil
 		}
 		return Undefined, r.moduleSourceError(m)

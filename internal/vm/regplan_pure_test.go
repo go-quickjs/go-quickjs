@@ -22,11 +22,11 @@ func TestRegPureClosuresPlanned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "2,4,6;2;2,4,6;2;2,4,6;2;9"; got != want {
+	if got, want := r.strGo(v.String()), "2,4,6;2;2,4,6;2;2,4,6;2;9"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	for _, n := range []string{"f", "g", "h"} {
-		fd := r.global.getOwn(r.atoms.intern(n)).value().Object().fn()
+		fd := r.objFn(r.objGetOwn(r.global, r.atoms.intern(n)).value().Object())
 		// Bound, or taken back since as the turn ended (idleLook).
 		if fd.closure.reg == nil && !fd.closure.regTaken || fd.regCall == nil {
 			t.Errorf("%s: register code bound %v, entered at once %v", n, fd.closure.reg != nil, fd.regCall != nil)

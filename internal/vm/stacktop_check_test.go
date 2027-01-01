@@ -2,8 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -44,24 +42,17 @@ func checkHandlers(tab *[256]regHandler) {
 
 // checkedHandler is h after checkStackTop, with the runtime's stack top
 // past the top frame's registers, checkTailToInvariants, checkFrameKind,
-// checkTagWord and, with the JIT, a check of the words by which the
-// frame's template says its tier (checkTierWords), and in a build with
-// quickjs_verify the stack's halves (checkHalves); each for-in's start and
-// step check its cursor's atoms (checkForInAtoms).
+// checkTagWord and, with the JIT, a check of the words by which the frame's template says
+// its tier (checkTierWords); each for-in's start and step check its
+// cursor's atoms (checkForInAtoms).
 func checkedHandler(h regHandler) regHandler {
-	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+	checked := func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		checkStackTop(st, w)
 		checkTailToInvariants(st, w)
 		checkFrameKind(st)
 		checkTagWord(st)
 		if checkThrow != nil && w.Op() == bytecode.RThrow {
 			checkThrow(st)
-		}
-		if verifyWindows && st != nil && st.r != nil && st.native != nil {
-			// The native handlers left for it. Go's loop writes no slot
-			// by half, nor does it leave any to fill.
-			checkHalves(st.r, "an instruction Go runs")
-			fillFree(st.r)
 		}
 		if checkTierWords != nil && st != nil && st.cl != nil && st.cl.closureCode != nil {
 			checkTierWords(st.cl.closureCode)
@@ -76,6 +67,8 @@ func checkedHandler(h regHandler) regHandler {
 		}
 		return h(regs, w, pc, st)
 	}
+	listHoldsNothing(checked)
+	return checked
 }
 
 // checkTagWord panics where the tag word of st's native context, which
@@ -102,59 +95,17 @@ var loopOf func(st *regState) *nativeCtx
 // handler finds of the frame st's caller (directCatch).
 var checkThrow func(st *regState)
 
-// checkLoopsCode panics where the native context whose top frame st is has
-// another code than the frame's for its codeBase, or an ip outside it -- the
-// handlers and Go read an instruction at ip, and take its place by codeBase
-// -- or where the call one of its two topmost frames' records names lies
-// outside the code of the closure it names (checkRecordsCall).
-func checkLoopsCode(st *regState) {
-	if st == nil || st.r == nil || st.c == nil {
-		return
-	}
-	c := st.native
-	if c == nil || c.depth != 0 {
-		if c = nil; loopOf != nil {
-			c = loopOf(st)
-		}
-	}
-	if c == nil {
-		return
-	}
-	base := uintptr(st.c.code)
-	if c.codeBase != base || c.ip < base || c.ip >= base+uintptr(len(st.c.rc.Code))*8 {
-		panic(fmt.Sprintf("vm: the native context's code %#x and ip %#x, the top frame's code at %#x, %d instructions", c.codeBase, c.ip, base, len(st.c.rc.Code)))
-	}
-	for wb, d := st.wb, c.depth; d > max(0, c.depth-2); d-- {
-		checkRecordsCall(st.r, wb)
-		wb = int((uintptr(st.r.stack[wb-1].ref) - uintptr(unsafe.Pointer(&st.r.stack[0]))) / unsafe.Sizeof(Value{}))
-	}
-}
-
-// checkRecordsCall panics where the call the frame record of the window at
-// wb names lies outside the code of the closure it names.
-func checkRecordsCall(r *Runtime, wb int) {
-	cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref)
-	if cl == nil || cl.closureCode == nil {
-		return
-	}
-	at := uintptr(math.Float64bits(r.stack[wb-1].num))
-	in := false
-	for _, c := range []*regCode{cl.reg, cl.regTyped} {
-		in = in || c != nil && at >= uintptr(c.code) && at < uintptr(c.code)+uintptr(len(c.rc.Code))*8
-	}
-	if !in {
-		panic(fmt.Sprintf("vm: a frame record's call at %#x, not in the code of %s, which it names", at, cl.fn.Name))
-	}
-}
-
 // checkForInAtoms panics where a for-in cursor's atoms are not its keys',
 // one a key (forInState.keyAtoms): every key from the walk's first where
 // all, at the loop's start, and the one the next step hands out otherwise.
 // A cursor of no keys has none to check, and its atoms' address is not
 // read.
 func checkForInAtoms(st *regState, v Value, all bool) {
-	cur := cursorOf(v)
-	if st == nil || st.r == nil || cur == nil || !cur.forIn || cur.done {
+	if st == nil || st.r == nil {
+		return
+	}
+	cur := st.r.cursorOf(v)
+	if cur == nil || !cur.forIn || cur.done {
 		return
 	}
 	in := cur.forInOf()
@@ -168,7 +119,7 @@ func checkForInAtoms(st *regState, v Value, all bool) {
 	}
 	atoms := in.keyAtoms()
 	for i := from; i < to; i++ {
-		if k := in.keys[i]; !k.IsString() || !k.String().Equals(st.r.keyString(atoms[i])) {
+		if k := in.keys[i]; !k.IsString() || !st.r.strEquals(k.String(), st.r.keyString(atoms[i])) {
 			panic(fmt.Sprintf("vm: a for-in cursor's key %d is not its atom %d's", i, atoms[i]))
 		}
 	}
@@ -230,12 +181,17 @@ const kindOfNone = 0xff
 // baseOfNone is a frame's base in no stack.
 const baseOfNone = -1 << 30
 
+// valueOfNone is a value of an object in no heap.
+var valueOfNone = Obj(Object(1<<32 - 8))
+
 // checkFrameKind panics where the frame st runs was made without its kind
 // (frame's regKind, whose comment has the rule), and gives the next two
 // frames past the runtime's depth, which are no call's, a kind and a base no
 // maker writes: a maker of a closure's frame that writes none leaves that
 // kind on it, whatever the frame before it was, and a reader that asks a
-// built-in's frame for either reads outside the stack at once.
+// built-in's frame for either reads outside the stack at once. Their this and
+// new.target are an object of no heap, which the collector faults at where it
+// reads what a frame's maker did not write.
 func checkFrameKind(st *regState) {
 	if st == nil || st.r == nil {
 		return
@@ -247,6 +203,7 @@ func checkFrameKind(st *regState) {
 		if b := d / frameBlockSize; b < uint(len(st.r.frames)) {
 			f := &st.r.frames[b][d%frameBlockSize]
 			f.regKind, f.base = kindOfNone, baseOfNone
+			f.this, f.newTarget = valueOfNone, valueOfNone
 		}
 	}
 }

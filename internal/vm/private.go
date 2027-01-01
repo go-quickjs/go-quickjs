@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // Private class members.
 //
@@ -27,16 +30,16 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // anything: no two calls return the same one, and nothing a script can write
 // produces one at all.
 func (r *Runtime) newPrivateName(name Atom) Value {
-	return Sym(NewSymbol(r.atoms.name(name), true))
+	return Sym(r.newSymbol(r.atoms.name(name), true))
 }
 
 // definePrivateAccessor adds a private getter or setter, joining it to the
 // other half if that is already there.
-func (r *Runtime) definePrivateAccessor(target *Object, key Atom, fn *Object, getter bool) {
-	var get, set *Object
-	if p := target.getOwn(key); p.ok() && p.isAccessor() {
-		if a := p.getterSetter(); a != nil {
-			get, set = a.getter, a.setter
+func (r *Runtime) definePrivateAccessor(target Object, key Atom, fn Object, getter bool) {
+	var get, set Object
+	if p := r.objGetOwn(target, key); p.ok() && p.isAccessor() {
+		if a := p.getterSetter(); a != 0 {
+			get, set = r.accessorGetter(a), r.accessorSetter(a)
 		}
 	}
 	if getter {
@@ -44,9 +47,7 @@ func (r *Runtime) definePrivateAccessor(target *Object, key Atom, fn *Object, ge
 	} else {
 		set = fn
 	}
-	a := &accessor{getter: get, setter: set}
-	target.setOwnRaw(key, accessorValue(a),
-		propAccessor|propPrivate)
+	r.objSetOwnRaw(target, key, r.newAccessor(get, set), propAccessor|propPrivate)
 }
 
 // privateMethods is the list of private methods and accessors an instance of a
@@ -60,35 +61,50 @@ type privateMethods struct {
 	entries []privateMethod
 }
 
+func (m *privateMethods) TracePayload(v *heap.Visitor) {
+	if m == nil {
+		return
+	}
+	for _, e := range m.entries {
+		v.VisitAtom(uint32(e.key))
+		if e.fn != 0 {
+			v.VisitRef(heap.Ref(e.fn))
+		}
+	}
+}
+
 type privateMethod struct {
 	key Atom
-	fn  *Object
+	fn  Object
 	op  bytecode.Op
 }
 
 // newPrivateMethods returns an empty list, wrapped so that it can live in a
 // binding like any other value. Nothing a script can write reaches it.
 func (r *Runtime) newPrivateMethods() Value {
-	o := newObjectExt(nil, ClassObject, objExtensible)
-	o.setData(&privateMethods{})
+	o := r.newObjExt(0, ClassObject, objExtensible)
+	r.objSetData(o, &privateMethods{})
 	return Obj(o)
 }
 
-func privateMethodsOf(v Value) *privateMethods {
+func (r *Runtime) privateMethodsOf(v Value) *privateMethods {
 	if !v.IsObject() {
 		return nil
 	}
-	m, _ := v.Object().dataOf().(*privateMethods)
+	m, _ := r.objData(v.Object()).(*privateMethods)
 	return m
 }
 
 // addPrivateMethod records one member of a class as the class body evaluates it.
 func (r *Runtime) addPrivateMethod(list Value, key Atom, fn Value, op bytecode.Op) {
-	m := privateMethodsOf(list)
+	m := r.privateMethodsOf(list)
 	if m == nil || !fn.IsObject() {
 		return
 	}
 	m.entries = append(m.entries, privateMethod{key: key, fn: fn.Object(), op: op})
+	// The class's body may have run anything since it made the list: a
+	// computed key's call, an await.
+	r.heap.ObjectBarrier(heap.Ref(list.Object()))
 }
 
 // installPrivateMethods gives one instance the private members of its class.
@@ -98,7 +114,7 @@ func (r *Runtime) addPrivateMethod(list Value, key Atom, fn Value, op bytecode.O
 // initializer. A method is not writable, so assigning to one fails the way
 // assigning to any method of a frozen shape would.
 func (r *Runtime) installPrivateMethods(this Value, list Value) error {
-	m := privateMethodsOf(list)
+	m := r.privateMethodsOf(list)
 	if m == nil || !this.IsObject() {
 		return nil
 	}
@@ -108,11 +124,11 @@ func (r *Runtime) installPrivateMethods(this Value, list Value) error {
 		// constructor that returns an object it has already built would
 		// otherwise do. The two halves of an accessor are one member, so only
 		// a key this installation has not already reached counts.
-		if o.getOwn(e.key).ok() && !hasPrivateKey(m.entries[:i], e.key) {
+		if r.objGetOwn(o, e.key).ok() && !hasPrivateKey(m.entries[:i], e.key) {
 			return r.throwTypeError("%s is already present on this object",
 				r.atoms.name(e.key))
 		}
-		if !o.IsExtensible() {
+		if !r.objIsExtensible(o) {
 			// A private member is a member like any other: an object closed to
 			// new ones takes none, which a base constructor that sealed `this`
 			// is what usually causes.
@@ -125,7 +141,7 @@ func (r *Runtime) installPrivateMethods(this Value, list Value) error {
 		case bytecode.OpAddPrivateSetter:
 			r.definePrivateAccessor(o, e.key, e.fn, false)
 		default:
-			o.setOwnRaw(e.key, Obj(e.fn), propPrivate)
+			r.objSetOwnRaw(o, e.key, Obj(e.fn), propPrivate)
 		}
 	}
 	return nil

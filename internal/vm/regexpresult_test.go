@@ -102,7 +102,7 @@ func TestRegExpMatchResults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != matchResultTestWant {
+		if got := r.strGo(v.String()); got != matchResultTestWant {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, matchResultTestWant)
 		}
 	}

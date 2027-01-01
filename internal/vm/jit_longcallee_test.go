@@ -52,7 +52,9 @@ func TestJITLongCalleeCalledThroughLink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fnOf := func(name string) *closure { return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure }
+	fnOf := func(name string) *closure {
+		return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
+	}
 	// run inlines caller, whose call of long it makes from the inlined
 	// frame (ssa's frameCall): run's code is the caller's.
 	caller, long := fnOf("run"), fnOf("long")

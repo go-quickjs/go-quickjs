@@ -28,7 +28,7 @@ func (r *Runtime) temporalPlainDateOf(d temporal.PlainDate) (temporal.PlainDate,
 }
 
 func (r *Runtime) toTemporalPlainTime(v, opts Value, method string) (temporal.PlainTime, error) {
-	switch x := temporalValueOf(v).(type) {
+	switch x := r.temporalValueOf(v).(type) {
 	case temporal.PlainTime:
 		return x, r.temporalDiscardOverflow(opts, method)
 	case temporal.PlainDateTime:
@@ -76,7 +76,7 @@ func (r *Runtime) toTemporalPlainTime(v, opts Value, method string) (temporal.Pl
 }
 
 func (r *Runtime) toTemporalPlainDate(v, opts Value, method string) (temporal.PlainDate, error) {
-	switch x := temporalValueOf(v).(type) {
+	switch x := r.temporalValueOf(v).(type) {
 	case temporal.PlainDate:
 		return x, r.temporalDiscardOverflow(opts, method)
 	case temporal.ZonedDateTime:
@@ -135,7 +135,7 @@ func (r *Runtime) toTemporalPlainDate(v, opts Value, method string) (temporal.Pl
 func (r *Runtime) toTemporalPlainDateTime(v, opts Value, method string) (temporal.PlainDateTime, error) {
 	var d temporal.PlainDate
 	var t temporal.PartialTime
-	switch x := temporalValueOf(v).(type) {
+	switch x := r.temporalValueOf(v).(type) {
 	case temporal.PlainDateTime:
 		return x, r.temporalDiscardOverflow(opts, method)
 	case temporal.ZonedDateTime:
@@ -202,7 +202,7 @@ func (r *Runtime) toTemporalPlainDateTime(v, opts Value, method string) (tempora
 }
 
 func (r *Runtime) toTemporalPlainYearMonth(v, opts Value, method string) (temporal.PlainYearMonth, error) {
-	if x, ok := temporalValueOf(v).(temporal.PlainYearMonth); ok {
+	if x, ok := r.temporalValueOf(v).(temporal.PlainYearMonth); ok {
 		return x, r.temporalDiscardOverflow(opts, method)
 	}
 	if v.IsString() {
@@ -248,7 +248,7 @@ func (r *Runtime) toTemporalPlainYearMonth(v, opts Value, method string) (tempor
 }
 
 func (r *Runtime) toTemporalPlainMonthDay(v, opts Value, method string) (temporal.PlainMonthDay, error) {
-	if x, ok := temporalValueOf(v).(temporal.PlainMonthDay); ok {
+	if x, ok := r.temporalValueOf(v).(temporal.PlainMonthDay); ok {
 		return x, r.temporalDiscardOverflow(opts, method)
 	}
 	if v.IsString() {
@@ -297,7 +297,7 @@ func (r *Runtime) toTemporalPlainMonthDay(v, opts Value, method string) (tempora
 // toTemporalInstant is ToTemporalInstant: an object other than an Instant
 // or a ZonedDateTime is read as a string.
 func (r *Runtime) toTemporalInstant(v Value) (temporal.Instant, error) {
-	switch x := temporalValueOf(v).(type) {
+	switch x := r.temporalValueOf(v).(type) {
 	case temporal.Instant:
 		return x, nil
 	case temporal.ZonedDateTime:
@@ -324,7 +324,7 @@ func (r *Runtime) toTemporalInstant(v Value) (temporal.Instant, error) {
 // toTemporalZonedDateTime is ToTemporalZonedDateTime; present says whether
 // its options are read at all.
 func (r *Runtime) toTemporalZonedDateTime(v, opts Value, method string, present bool) (temporal.ZonedDateTime, error) {
-	if x, ok := temporalValueOf(v).(temporal.ZonedDateTime); ok {
+	if x, ok := r.temporalValueOf(v).(temporal.ZonedDateTime); ok {
 		if _, _, _, err := r.temporalZonedOptions(opts, method, present); err != nil {
 			return temporal.ZonedDateTime{}, err
 		}
@@ -393,7 +393,7 @@ func (r *Runtime) temporalTimeOrMidnight(v Value, method string) (*temporal.Plai
 // ==== Durations ====
 
 func (r *Runtime) toTemporalDuration(v Value) (temporal.Duration, error) {
-	if x, ok := temporalValueOf(v).(temporal.Duration); ok {
+	if x, ok := r.temporalValueOf(v).(temporal.Duration); ok {
 		return x, nil
 	}
 	if v.IsString() {
@@ -474,12 +474,12 @@ func (r *Runtime) temporalPartialDuration(v Value) (temporal.PartialDuration, er
 }
 
 // temporalRelativeTo is GetTemporalRelativeToOption over an options object.
-func (r *Runtime) temporalRelativeTo(o *Object) (temporal.RelativeTo, error) {
+func (r *Runtime) temporalRelativeTo(o Object) (temporal.RelativeTo, error) {
 	v, err := r.temporalGet(o, "relativeTo")
 	if err != nil || v.IsUndefined() {
 		return temporal.RelativeTo{}, err
 	}
-	switch x := temporalValueOf(v).(type) {
+	switch x := r.temporalValueOf(v).(type) {
 	case temporal.ZonedDateTime:
 		return temporal.RelativeTo{Zoned: &x}, nil
 	case temporal.PlainDate:
@@ -536,11 +536,11 @@ func (r *Runtime) temporalRelativeTo(o *Object) (temporal.RelativeTo, error) {
 
 // temporalBigIntNanoseconds is GetI128FromBigInt, and its range check, as
 // an Instant.
-func (r *Runtime) temporalBigIntNanoseconds(b *BigInt) (temporal.Instant, error) {
-	if bignum.BitLen(b.words()) > 127 {
+func (r *Runtime) temporalBigIntNanoseconds(b BigInt) (temporal.Instant, error) {
+	if bignum.BitLen(r.bigIntWords(b)) > 127 {
 		return temporal.Instant{}, r.temporalRange("Nanoseconds out of range.")
 	}
-	hi, lo := temporalWords(b)
+	hi, lo := r.temporalWords(b)
 	i, err := temporal.NewInstant(hi, lo)
 	if err != nil {
 		return temporal.Instant{}, r.temporalRange("Nanoseconds out of range.")
@@ -564,16 +564,17 @@ func (r *Runtime) temporalEpochMilliseconds(v Value) (temporal.Instant, error) {
 
 // temporalWords are a value's two's complement words, the high one
 // signed, for a value within 127 bits.
-func temporalWords(b *BigInt) (int64, uint64) {
+func (r *Runtime) temporalWords(b BigInt) (int64, uint64) {
 	var hi, lo uint64
-	for i, w := range b.words() {
+	neg, words := r.bigIntParts(b)
+	for i, w := range words {
 		if at := i * bits.UintSize; at < 64 {
 			lo |= uint64(w) << at
 		} else {
 			hi |= uint64(w) << (at - 64)
 		}
 	}
-	if b.negative() {
+	if neg {
 		// Negated in 128 bits.
 		lo, hi = -lo, ^hi
 		if lo == 0 {
@@ -584,7 +585,7 @@ func temporalWords(b *BigInt) (int64, uint64) {
 }
 
 // temporalNanosecondsBigInt is an Instant's nanoseconds as a BigInt.
-func temporalNanosecondsBigInt(i temporal.Instant) Value {
+func (r *Runtime) temporalNanosecondsBigInt(i temporal.Instant) Value {
 	hi, lo := i.EpochNanoseconds()
 	// The magnitude of the 128-bit two's complement, in words.
 	neg := hi < 0
@@ -603,5 +604,5 @@ func temporalNanosecondsBigInt(i temporal.Instant) Value {
 			w[i] = uint(uhi >> (at - 64))
 		}
 	}
-	return bigOf(neg, bignum.Norm(w[:]))
+	return r.bigOf(neg, bignum.Norm(w[:]))
 }

@@ -27,13 +27,13 @@ func TestRecordSlotPastItsField(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := fmt.Sprintf("x,y,z,,true,false,0,%d,%d,3,5,70,k0,k%d", n-1, n+3, n-1)
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 			o := globalObject(r, "o")
-			s := o.shape
-			if at := int(o.findOwn(atomElemsSlot)); at != n {
-				t.Fatalf("the record's key at %d, want %d", o.findOwn(atomElemsSlot), n)
+			s := r.objShape(o)
+			if at := int(r.objFindOwn(o, atomElemsSlot)); at != n {
+				t.Fatalf("the record's key at %d, want %d", r.objFindOwn(o, atomElemsSlot), n)
 			}
 			if fits := n < math.MaxInt16; fits != (s.recSlot != 0) || fits && int(s.recSlot) != n+1 {
 				t.Errorf("the record's key at %d: its place noted as %d", n, s.recSlot)

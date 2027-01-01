@@ -79,7 +79,7 @@ func TestJITDestructures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want(src, v.String().Go())
+		want(src, interp.strGo(v.String()))
 	}
 	want(`sum(plain, 300)`, "4350")
 }

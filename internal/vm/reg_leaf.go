@@ -70,12 +70,12 @@ var leafChecks [elemLeafEnd]func(r *Runtime, this Value, args []Value) bool
 // (elemOp), and notes it among the runtime's leaves (leafFns), which native
 // code's calls of Go are asked to be of before anything else of them is
 // looked at (jitPlainSet).
-var setElemOp func(r *Runtime, o *Object, op uint8)
+var setElemOp func(r *Runtime, o Object, op uint8)
 
 func init() {
 	initDataViewLeaves()
-	setElemOp = func(r *Runtime, o *Object, op uint8) {
-		fd := o.fn()
+	setElemOp = func(r *Runtime, o Object, op uint8) {
+		fd := r.objFn(o)
 		fd.elemOp = op
 		switch op {
 		case elemStrAt, elemStrCharAt, elemStrCharCodeAt, elemStrCodePointAt:
@@ -99,10 +99,10 @@ func init() {
 			}
 			// What the arguments' strings may come to: a string's length, or
 			// at most a number's, true's or null's.
-			n := int64(this.String().length)
+			n := int64(r.strLen(this.String()))
 			for _, a := range args {
 				if a.IsString() {
-					n += int64(a.String().length)
+					n += int64(r.strLen(a.String()))
 				} else {
 					n += 32
 				}
@@ -121,12 +121,12 @@ func init() {
 				if !f.IsString() {
 					return false
 				}
-				if _, ok := normalizationForms[f.String().Go()]; !ok {
+				if _, ok := normalizationForms[r.strFlatView(f.String())]; !ok {
 					return false
 				}
 			}
 			// A form's expansion of a code unit is at most 18 of them.
-			return int64(this.String().length)*18 <= maxStringLength
+			return int64(r.strLen(this.String()))*18 <= maxStringLength
 		}
 		leafChecks[elemStrLocaleCompare] = func(r *Runtime, this Value, args []Value) bool {
 			// Without locales and options, which the collator's choice may
@@ -138,7 +138,11 @@ func init() {
 		}
 		leafChecks[elemStrFromCodePoint] = func(_ *Runtime, _ Value, args []Value) bool {
 			for _, a := range args {
-				if !a.IsNumber() || a.num != math.Trunc(a.num) || a.num < 0 || a.num > 0x10FFFF {
+				if !a.IsNumber() {
+					return false
+				}
+				an := a.Number()
+				if an != math.Trunc(an) || an < 0 || an > 0x10FFFF {
 					return false
 				}
 			}
@@ -177,7 +181,7 @@ func init() {
 			// Truncated, as ToIntegerOrInfinity has it: NaN, whose 0 may be
 			// out of range, is refused.
 			if n := args[0]; n.IsNumber() {
-				t := math.Trunc(n.num)
+				t := math.Trunc(n.Number())
 				return t >= lo && t <= hi
 			}
 			return false
@@ -195,7 +199,7 @@ func init() {
 	// a call: anything else, a hole a prototype may fill, a start's
 	// valueOf, is the built-in's to make with a frame.
 	search := func(r *Runtime, this Value, args []Value) bool {
-		if o := r.plainArray(this); o == nil || !r.noInheritedIndices(o) {
+		if o := r.plainArray(this); o == 0 || !r.noInheritedIndices(o) {
 			return false
 		}
 		return len(args) < 2 || args[1].IsNumber() || args[1].IsUndefined()
@@ -213,7 +217,7 @@ func init() {
 		case x.IsNumber():
 			return x, true
 		case x.IsBigInt():
-			return Float(bigIntToFloat(x.BigInt())), true
+			return Float(r.bigValFloat(x)), true
 		case x.IsObject() || x.IsSymbol():
 			return Undefined, false
 		}
@@ -247,7 +251,7 @@ func init() {
 			return Undefined, false
 		}
 		if x.IsSymbol() {
-			return Str(NewString(x.Symbol().String())), true
+			return Str(r.newString(r.symbolString(x.Symbol()))), true
 		}
 		s, err := r.toString(x)
 		if err != nil {
@@ -273,8 +277,8 @@ func init() {
 			return Undefined, false
 		}
 		o := this.Object()
-		m, ok := o.dataOf().(*jsMap)
-		if !ok || o.class != class {
+		m, ok := r.objData(o).(*jsMap)
+		if !ok || r.objClass(o) != class {
 			return Undefined, false
 		}
 		if !mayStore {
@@ -332,14 +336,14 @@ func leafStrArgs(_ *Runtime, this Value, args []Value) bool {
 // more than the frame they save.
 func leafStrRepeat(r *Runtime, this Value, args []Value) bool {
 	if len(args) == 1 && this.IsString() && args[0].IsNumber() {
-		n := args[0].num
-		return n >= 0 && n <= maxStringLength && float64(this.String().length)*math.Trunc(n) <= maxStringLength
+		n := args[0].Number()
+		return n >= 0 && n <= maxStringLength && float64(r.strLen(this.String()))*math.Trunc(n) <= maxStringLength
 	}
 	if !leafStrArgs(r, this, args) {
 		return false
 	}
 	n, err := r.toInteger(arg(args, 0))
-	return err == nil && n >= 0 && !math.IsInf(n, 0) && float64(this.String().length)*n <= maxStringLength
+	return err == nil && n >= 0 && !math.IsInf(n, 0) && float64(r.strLen(this.String()))*n <= maxStringLength
 }
 
 // leafStrPad is padStart's and padEnd's leaf's check, a count asked first
@@ -348,10 +352,10 @@ func leafStrPad(r *Runtime, this Value, args []Value) bool {
 	if len(args) >= 1 && len(args) <= 2 && this.IsString() && args[0].IsNumber() {
 		if len(args) == 2 {
 			if f := args[1]; !f.IsString() && !f.IsUndefined() {
-				return leafStrArgs(r, this, args) && args[0].num <= maxStringLength
+				return leafStrArgs(r, this, args) && args[0].Number() <= maxStringLength
 			}
 		}
-		return args[0].num <= maxStringLength
+		return args[0].Number() <= maxStringLength
 	}
 	if !leafStrArgs(r, this, args) {
 		return false

@@ -11,9 +11,7 @@ import (
 
 // The register cache: the frame slots a block holds in registers, each a
 // number's word in a float register. A slot held is known to be a number;
-// a dirty one's register holds a value the frame does not have yet;
-// refZero says the slot's pointer word is known to be zero, so that its
-// write-back need not clear it.
+// a dirty one's register holds a value the frame does not have yet.
 
 // cacheRegs are the float registers the cache holds slots in, XMM4 to
 // XMM15 on amd64 and D4 to D15 on arm64: the native handlers' scratch is
@@ -22,9 +20,9 @@ import (
 var cacheRegs = [...]XReg{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 
 type centry struct {
-	slot           uint16
-	x              XReg
-	dirty, refZero bool
+	slot  uint16
+	x     XReg
+	dirty bool
 	// canon says the register's NaN, if it holds one, is the canonical
 	// one: a value loaded, an integer made a number, a sum with an
 	// immediate. Its write-back makes no NaN canonical then.
@@ -226,7 +224,7 @@ func (c *Compiler) num(r uint16, miss Label) XReg {
 	}
 	c.loadNum(x, r, miss)
 	c.maxX = max(c.maxX, x)
-	c.cache.e[c.cache.n] = centry{slot: r, x: x, refZero: true, canon: true}
+	c.cache.e[c.cache.n] = centry{slot: r, x: x, canon: true}
 	c.cache.used |= 1 << (x - cacheRegs[0])
 	c.cache.n++
 	c.cache.ver++
@@ -282,17 +280,36 @@ func (c *Compiler) room(k int) {
 	}
 }
 
-// barrierRoutine is the compile's one call of the barrier's store of
-// RCX at [RAX], shared by every store of a pointer while the collector
-// marks: on at R14 after it, the pinned registers put back, which the
-// store keeps none of, and the XMM registers the cache holds numbers in,
-// kept in the context meanwhile. It is laid last (layBarrier), once the
-// compile knows which those are.
-func (c *Compiler) barrierRoutine() Label {
-	if c.barrier < 0 && !c.sharedRoutine(&c.barrier, rBarrier) {
-		c.barrier = c.a.NewLabel()
+// objBarrierRoutine is the compile's shared StickyImmix object/cell write
+// barrier (owner ptr in RSI/x3, return in R14/lnk), called after storing a
+// heap-ref Value. Laid last (layBarrier) once maxX is known.
+func (c *Compiler) objBarrierRoutine() Label {
+	if c.objBarrier < 0 && !c.sharedRoutine(&c.objBarrier, rObjBarrier) {
+		c.objBarrier = c.a.NewLabel()
 	}
-	return c.barrier
+	return c.objBarrier
+}
+
+// propBarrierRoutine is the compile's shared StickyImmix property write
+// barrier (owner ptr in RSI/x3, slot ptr in RAX/x0, return in R14/lnk),
+// handling both inline and carded out-of-line PropStores. Laid last
+// (layBarrier) once maxX is known.
+func (c *Compiler) propBarrierRoutine() Label {
+	if c.propBarrier < 0 && !c.sharedRoutine(&c.propBarrier, rPropBarrier) {
+		c.propBarrier = c.a.NewLabel()
+	}
+	return c.propBarrier
+}
+
+// elemBarrierRoutine is the compile's shared StickyImmix dense-array
+// element write barrier (array ptr in RSI/x3, slot ptr in RAX/x0, return in
+// R14/lnk), handling both uncarded and carded ValueArrays. Laid last
+// (layBarrier) once maxX is known.
+func (c *Compiler) elemBarrierRoutine() Label {
+	if c.elemBarrier < 0 && !c.sharedRoutine(&c.elemBarrier, rElemBarrier) {
+		c.elemBarrier = c.a.NewLabel()
+	}
+	return c.elemBarrier
 }
 
 // cacheLoader is the loader of the cache's entries (loaderStep's): the last

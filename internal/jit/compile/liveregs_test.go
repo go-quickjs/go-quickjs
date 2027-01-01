@@ -86,8 +86,15 @@ func denseLiveRegs(p *ir.Program, rc *bytecode.RegCode) (live []uint64, words in
 					kill(in, int(w.A())+1)
 				}
 				if all {
+					next := in[0]
 					for k := range in {
 						in[k] = ^uint64(0)
+					}
+					if !p.FrameCallee && next&1 == 0 {
+						kill(in, 0)
+					}
+					if !p.ReadsThis && next&2 == 0 {
+						kill(in, 1)
 					}
 				}
 				for _, r := range reads {
@@ -157,6 +164,37 @@ func liveRegsMatch(t *testing.T, fn *bytecode.Function, p *ir.Program) bool {
 	return true
 }
 
+// liveRegsCovered checks that what the code alone says a frame may read yet
+// (bytecode.RegCode.LiveRegs) holds, at each instruction, what p, lowered from
+// all of it, has live there.
+func liveRegsCovered(t *testing.T, fn *bytecode.Function, p *ir.Program) bool {
+	t.Helper()
+	rc := fn.RegCode()
+	var at, pcs []int
+	for i := range p.Code {
+		if pc := int(p.Origin[i]); p.Maps[i].Depth >= 0 && pc < len(rc.Code) && (len(pcs) == 0 || pcs[len(pcs)-1] != pc) {
+			at, pcs = append(at, i), append(pcs, pc)
+		}
+	}
+	for n := 0; n < len(pcs); n += 256 {
+		part := pcs[n:min(n+256, len(pcs))]
+		sets := rc.LiveRegs(part)
+		if sets == nil {
+			t.Errorf("%s: no liveness of the code", fn.Name)
+			return false
+		}
+		for k, pc := range part {
+			for r := range p.Live.Slots(at[n+k]) {
+				if r < rc.NumRegs && sets[k][r/64]&(1<<(r%64)) == 0 {
+					t.Errorf("%s: pc %d, %s: register %d is live, and dead by the code:\n%s", fn.Name, pc, rc.Format(pc), r, rc)
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // boolsMatch checks that markBools marks of p's instructions what walking
 // back from each operand did.
 func boolsMatch(t *testing.T, fn *bytecode.Function, p *ir.Program) bool {
@@ -178,7 +216,8 @@ func boolsMatch(t *testing.T, fn *bytecode.Function, p *ir.Program) bool {
 }
 
 // The register lowering's liveness, found block by block over shared sets,
-// is the dense dataflow's at every instruction of every function of the
+// is the dense dataflow's, and what bytecode's LiveRegs finds of the code holds
+// it (liveRegsCovered), at every instruction of every function of the
 // sources here, and of the files under QUICKJS_JIT_LIVE_CORPUS's
 // directories: loops, branches, handlers, closures' captures, Go's own
 // branches, and the lowerings of a register instruction in several. And
@@ -206,6 +245,12 @@ func TestLiveRegsMatchesDense(t *testing.T) {
 		var walk func(fn *bytecode.Function)
 		walk = func(fn *bytecode.Function) {
 			if fn.RegCode() != nil {
+				if fn.RegCode().LiveRegs(nil) == nil {
+					t.Errorf("%s: %s: an instruction whose registers LiveRegs does not know", source, fn.Name)
+				}
+				if p, err := LowerReg(fn.RegCode(), fn); err == nil && p.Live != nil && !liveRegsCovered(t, fn, p) {
+					return
+				}
 				for _, l := range []func(*bytecode.RegCode, *bytecode.Function) (*ir.Program, error){LowerReg, LowerRegHot, LowerRegInline} {
 					if p, err := l(fn.RegCode(), fn); err == nil && p.Live != nil {
 						if !liveRegsMatch(t, fn, p) || !boolsMatch(t, fn, p) {
@@ -431,5 +476,104 @@ func TestLiveRegsCatchBindingDeadInTry(t *testing.T) {
 	}
 	if !liveRegsMatch(t, fn, p) {
 		t.Error("liveness is not the dense dataflow's")
+	}
+}
+
+// A captured binding's read and write that check its dead zone check the
+// binding's cell (ir.Instruction's ChecksSlot), and read no register for
+// it: the slot of a check that names none is 0, the function's register,
+// which had made the function live in every function that reads an outer
+// let. A native call leaves the function out of its callee's window where
+// the callee does not read it (ssa.CallSite's ReadsFunction), so that the
+// callee's states held the word the window had there, and an exit wrote it
+// over the function Go had put in the frame it made. Nor does an operation
+// whose registers are not known read the function's register, or its this's,
+// where the code reads neither.
+func TestLiveRegsCheckedBindings(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		`function f(n) { let s = 0; for (let i = 0; i < n; i++) s += outer; return s } let outer = 1`,
+		`function f(n) { for (let i = 0; i < n; i++) outer = i; return n } let outer = 1`,
+		`function f(n) { try { return outer + n } catch (e) { return outer = n } } let outer = 1`,
+		`function f(n) { for (let i = 0; i < n; i++) import(outer + i); return n } let outer = 1`,
+	} {
+		prog, err := parser.Parse(`(function () { `+src+`; return f })`, parser.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		top, err := compiler.Compile(prog, compiler.Options{Source: "test", Text: src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f *bytecode.Function
+		var find func(fn *bytecode.Function)
+		find = func(fn *bytecode.Function) {
+			if fn.Name == "f" {
+				f = fn
+			}
+			for _, c := range fn.Pool() {
+				if c.Kind == bytecode.ConstFunction && c.Fn != nil {
+					find(c.Fn)
+				}
+			}
+		}
+		find(top)
+		if f == nil || f.FrameCallee {
+			t.Fatalf("%s: no f that does not read its function", src)
+		}
+		p, err := LowerReg(f.RegCode(), f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := false
+		for pc := range p.Code {
+			in := &p.Code[pc]
+			checked = checked || in.Check && !in.ChecksSlot()
+			for r := range 2 {
+				if p.Maps[pc].Depth >= 0 && p.LiveAt(pc, r) {
+					t.Errorf("%s: register %d is live at pc %d, op %d", src, r, pc, in.Op)
+				}
+			}
+		}
+		if !checked {
+			t.Errorf("%s: no captured binding's check", src)
+		}
+	}
+}
+
+// A program's this is live before an operation whose registers are not
+// known where the code reads it after, though no program's code says it
+// reads its this (bytecode.Function's UsesThis): an exit there gives the
+// frame the one the code goes on with.
+func TestLiveRegsProgramsThis(t *testing.T) {
+	t.Parallel()
+	const src = `for (let i = 0; i < 9; i++) import(String(i)); this.done = 1`
+	prog, err := parser.Parse(src, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := compiler.Compile(prog, compiler.Options{Source: "test", Text: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := top.RegCode()
+	p, err := LowerReg(rc, top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for pc := range p.Code {
+		if p.Maps[pc].Depth < 0 || p.Code[pc].Op != ir.Host {
+			continue
+		}
+		if _, _, all := RegAccess(rc, int(p.Origin[pc])); all {
+			seen = true
+			if !p.LiveAt(pc, 1) {
+				t.Errorf("this is dead at pc %d, %s", pc, rc.Format(int(p.Origin[pc])))
+			}
+		}
+	}
+	if !seen {
+		t.Errorf("no operation of unknown registers:\n%s", rc)
 	}
 }

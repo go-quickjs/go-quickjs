@@ -52,8 +52,8 @@ func TestHostModules(t *testing.T) {
 			Name:     name,
 			Requests: []string{rest},
 			Exports:  []string{"sum", "unset", "default"},
-			Source:   vm.Obj(vm.HostObject(sourceProto, fakeSource{})),
-			Evaluate: func(namespaces []*vm.Object) ([]vm.Value, error) {
+			Source:   vm.Obj(vm.HostObject(r, sourceProto, fakeSource{})),
+			Evaluate: func(namespaces []vm.Object) ([]vm.Value, error) {
 				evaluations++
 				base, err := r.GetProp(vm.Obj(namespaces[0]), r.Intern("base"))
 				if err != nil {
@@ -62,7 +62,7 @@ func TestHostModules(t *testing.T) {
 				if _, err := rt.Eval(`globalThis.order += "kind"`); err != nil {
 					return nil, err
 				}
-				return []vm.Value{vm.Float(base.Number() + 2), vm.Undefined, vm.Str(vm.NewString(name))}, nil
+				return []vm.Value{vm.Float(base.Number() + 2), vm.Undefined, vm.Str(r.NewString(name))}, nil
 			},
 		}), true, nil
 	})
@@ -89,7 +89,7 @@ func TestHostModules(t *testing.T) {
 		t.Errorf("evaluated %d times", evaluations)
 	}
 	src, _ := ns.Get("source")
-	if d, ok := vm.HostData(hostaccess.Unwrap(src)).(fakeSource); !ok {
+	if d, ok := vm.HostData(r, hostaccess.Unwrap(src)).(fakeSource); !ok {
 		t.Errorf("source import gave %v", d)
 	}
 	ams := rt.AbstractModuleSource()
@@ -124,8 +124,8 @@ func TestHostOpaqueJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, data := range map[string]any{"opaque": vm.HostOpaque{}, "plain": nil} {
-		target := vm.HostObject(nil, nil)
-		p, err := r.Construct(proxy, []vm.Value{vm.Obj(target), vm.Obj(vm.HostObject(nil, data))})
+		target := vm.HostObject(r, 0, nil)
+		p, err := r.Construct(proxy, []vm.Value{vm.Obj(target), vm.Obj(vm.HostObject(r, 0, data))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,8 +166,8 @@ func TestHostSourceReexport(t *testing.T) {
 		}
 		return vm.HostDefineModule(r, vm.HostModule{
 			Name:     name,
-			Source:   vm.Obj(vm.HostObject(sourceProto, fakeSource{})),
-			Evaluate: func([]*vm.Object) ([]vm.Value, error) { return nil, nil },
+			Source:   vm.Obj(vm.HostObject(r, sourceProto, fakeSource{})),
+			Evaluate: func([]vm.Object) ([]vm.Value, error) { return nil, nil },
 		}), true, nil
 	})
 	ns, err := rt.EvalModule("/main.mjs", `

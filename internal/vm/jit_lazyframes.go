@@ -78,7 +78,7 @@ func (r *Runtime) jitMakeNativeFrame(ln *jitLazyNative) {
 	f := &r.frames[u/frameBlockSize][u%frameBlockSize]
 	o := r.stack[ln.top].Object()
 	f.cl = nil
-	f.native = o.fn().name
+	f.native = r.objFn(o).name.text()
 	f.this = r.stack[ln.top+1]
 	f.newTarget = Undefined
 	f.callee = o
@@ -121,10 +121,10 @@ func (r *Runtime) jitLevelsLazyTop() int {
 // what a built-in asks of its own frame -- whether it was called with
 // new, which such a call never is, or which built-in it is -- answered
 // without making it, as the call had made none.
-func (r *Runtime) jitTopPutOff() *Object {
+func (r *Runtime) jitTopPutOff() Object {
 	d := r.frameDepth - 1
 	if d < 0 || d >= r.jitLazyTop {
-		return nil
+		return 0
 	}
 	s := r.jit
 	if n := len(s.lazyNative); n != 0 {
@@ -132,7 +132,7 @@ func (r *Runtime) jitTopPutOff() *Object {
 			return r.stack[ln.top].Object()
 		}
 	}
-	return nil
+	return 0
 }
 
 // frameAt is the frame at a depth, counting from the bottom, made first
@@ -214,18 +214,36 @@ func (r *Runtime) jitMakeLazyFrames(i int) {
 // returns. The record holds no pointer, so the list is only shortened.
 func (r *Runtime) jitLazyDone() {
 	s := r.jit
+	depth := s.lazy[len(s.lazy)-1].depth
 	s.lazy = s.lazy[:len(s.lazy)-1]
 	// Past the frames of the native callees' levels jitIn calls callees of
 	// (jitInLazyTop), which the call's end leaves as they were, and of the
 	// built-ins' frames put off below.
 	r.jitLazyTop = r.jitLazyTopNow()
+	if jitCheckLazyTop {
+		r.jitCheckMade(depth)
+	}
 }
 
 // jitCheckLazyTop has jitRegBuiltinPutOff check, at the end of a call
 // whose levels no frame was made of, that what made the depth below which
-// Go makes frames as the call began is as it was: set by internal/vm's
-// tests.
+// Go makes frames as the call began is as it was, and jitLazyDone that no
+// frame past the depth it finds is one nothing made (jitCheckMade): set by
+// internal/vm's tests.
 var jitCheckLazyTop bool
+
+// jitCheckMade panics where a frame below depth that Go reads as made,
+// past jitLazyTop, is one nothing made: a stack trace and the collector
+// read what the calls before left there. The package's tests give a frame
+// past the runtime's depth a base no maker writes (checkFrameKind).
+func (r *Runtime) jitCheckMade(depth int) {
+	for i := r.jitLazyTop; i < depth; i++ {
+		f := &r.frames[uint(i)/frameBlockSize][uint(i)%frameBlockSize]
+		if f.cl != nil && f.base < 0 || f.cl == nil && f.native == "" && f.callee == 0 {
+			panic(fmt.Sprintf("vm: the frame at depth %d of %d, past the %d Go makes when it reads one, was never made", i, depth, r.jitLazyTop))
+		}
+	}
+}
 
 // jitLazyAt is what the depth below which Go makes frames (jitLazyTop)
 // follows from as a call of Go's levels are put off (jitPushLazy): the

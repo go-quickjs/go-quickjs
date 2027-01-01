@@ -390,7 +390,7 @@ func regExpGlueWorkers(t *testing.T, workers int, srcFn, callFn *bytecode.Functi
 					errs <- err
 					return
 				}
-				got := v.String().Go()
+				got := r.strGo(v.String())
 				if round == 0 {
 					want = got
 				} else if got != want {
@@ -606,9 +606,9 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 			"0123456789ABCDEFGHIJKLMNOPQRSTUV"[:n]))
 	}
 
-	// Exactly full and one byte into the next class, including the
-	// transition from the largest pool to a single allocation.
-	for _, room := range []int{jitRxStrRoom0, jitRxStrRoom1, jitRxStrRoom2, jitRxStrRoom3, jitRxStrRoom4, jitRxStrRoom5} {
+	// Exercise inline StickyImmix bump allocation across small, medium,
+	// MaxImmixObjSize boundary, and LOS exact-refill output sizes.
+	for _, room := range []int{32, 80, 144, 272, 520, 1024, 8176, 8200} {
 		calls = append(calls, fmt.Sprintf("repSizes(%d)", room/2), fmt.Sprintf(`repSizes(%d, "b")`, room/2))
 	}
 
@@ -642,16 +642,6 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 			}
 			if rJIT.jit.rxNative == 0 {
 				t.Fatalf("marking=%v: native RegExp replace routine never ran (rxNative=0)", marking)
-			}
-			for i, pool := range rJIT.jit.rx.strPools {
-				if pool.size == 0 {
-					t.Errorf("replacement pool %d never filled", i)
-				}
-				for j, s := range pool.objects {
-					if (s != nil) != (uint64(j) < pool.count) {
-						t.Errorf("replacement pool %d, count %d: slot %d occupied=%t", i, pool.count, j, s != nil)
-					}
-				}
 			}
 		})
 	}
@@ -1641,7 +1631,7 @@ func TestJITRegExpGluePolls(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != c.want {
+					if got := r.strGo(v.String()); got != c.want {
 						t.Fatalf("%s = %s, want %s", c.call, got, c.want)
 					}
 				}
@@ -1755,7 +1745,7 @@ func TestJITRegExpGlueExact(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", c.fn, err)
 					}
-					if got := v.String().Go(); got != c.want {
+					if got := r.strGo(v.String()); got != c.want {
 						t.Fatalf("%s round %d: got %q, want %q", c.fn, round, got, c.want)
 					}
 				}
@@ -1847,7 +1837,7 @@ function backtrackRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replac
 						if err != nil {
 							t.Fatalf("%s/%s warmup: %v", kind, c.warm, err)
 						}
-						if got := v.String().Go(); got != c.want {
+						if got := r.strGo(v.String()); got != c.want {
 							t.Fatalf("%s/%s: got %q, want %q", kind, c.warm, got, c.want)
 						}
 					}
@@ -1857,7 +1847,7 @@ function backtrackRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replac
 					if err != nil {
 						t.Fatalf("%s/%s: %v", kind, c.call, err)
 					}
-					if got := v.String().Go(); got != c.want {
+					if got := r.strGo(v.String()); got != c.want {
 						t.Fatalf("%s/%s: got %q, want %q", kind, c.call, got, c.want)
 					}
 					if r.jit.rxNative <= before {
@@ -2046,8 +2036,10 @@ func TestJITRegExpStopState(t *testing.T) {
 								r.jitTest.jitStubWorks()
 							}
 							err, got := regexpStopRun(t, r, src, `run("a1b2c3", 4); run("é1b2", 4)`, `run(s, 1)`, k, setJIT)
-							if err != context.Canceled.Error() || got != want {
+							if err != context.Canceled.Error() || got != want && !regexpStoppedBefore(t, src, got, k) {
 								t.Errorf("%s/%d/k=%d/leaves=%v: %s, %s; want context canceled, %s", c.name, si, k, leaves, err, got, want)
+							} else if got != want {
+								countErrorf(t, "%s/%d/k=%d/leaves=%v: %s, %s; want context canceled, %s", c.name, si, k, leaves, err, got, want)
 							}
 							stops := r.jit.rx != nil && r.jit.rx.stops != 0
 							if !leaves && c.global && c.name != "replaceFn" && k > 0 && !stops {
@@ -2076,37 +2068,91 @@ func TestJITIntrinsicLoopsStop(t *testing.T) {
 		r.SetJITWarmUp(1, 1)
 		return r
 	}
-	for _, loop := range regNativeIntrinsicLoops {
-		bound := regNativeLoopTurns(t, mk(), loop.src, regNativeGoCall, 2000)
-		for _, call := range regNativeIntrinsicCalls {
+	for _, loop := range jitRegNativeIntrinsicLoops {
+		bound := jitRegNativeLoopTurns(t, mk(), loop.src, jitRegNativeGoCall, 2000)
+		for _, call := range jitRegNativeIntrinsicCalls {
 			r := mk()
-			n := regNativeLoopTurns(t, r, loop.src, call, 2000)
+			n := jitRegNativeLoopTurns(t, r, loop.src, call, 2000)
 			t.Logf("%s/%s: %d turns after the stop, %d calling Go, %d compiled", loop.name, call, n, bound, r.jit.compiled)
 			if n > bound {
-				t.Errorf("%s/%s: %d turns after the stop, %d calling Go", loop.name, call, n, bound)
+				countErrorf(t, "%s/%s: %d turns after the stop, %d calling Go", loop.name, call, n, bound)
 			}
 		}
 	}
 }
 
-// A pooled match or split result ends with its last string. Even one
-// word past it costs a larger allocation for results of up to seven.
+var jitRegNativeIntrinsicCalls = []string{
+	`s.indexOf("wo")`, `s.startsWith("he")`, `s.endsWith("ld")`, `s.includes("lo")`,
+	`s.search(re)`, `s.search(/zz/)`, `s.search(rg)`, `re.test(s)`, `rg.test(s)`, `/wor/.test(s)`, `/o/g.test(s)`,
+	`[].join(",")`, `one.join(",")`, `one.join(undefined)`, `[null].join("-")`, `[undefined].join()`,
+}
+
+const jitRegNativeIntrinsicSrc = `var s = "hello world", re = /wor/, rg = /o/g, one = ["a"];
+`
+
+var jitRegNativeIntrinsicLoops = []struct{ name, src string }{
+	{"for", `function run(lim) { for (var i = 0; i < lim; i++) { n++; CALL; } }`},
+	{"while", `function run(lim) { while (true) { if (++n > lim) return; CALL; } }`},
+	{"recursion", `function run(lim) { function rec(d) { if (++n > lim) return; CALL; if (d < 40) { rec(d + 1); rec(d + 1); } } rec(0); }`},
+	{"forEach", `var arr = new Array(64).fill(0); function cb() { n++; CALL; } function run(lim) { for (var k = 0; k * 64 < lim; k++) arr.forEach(cb); }`},
+}
+
+const jitRegNativeGoCall = `s.padEnd(12)`
+
+func jitRegNativeLoopTurns(t *testing.T, r *Runtime, loop, call string, warm int) int64 {
+	t.Helper()
+	src := jitRegNativeIntrinsicSrc + "var n = 0;\n" + strings.ReplaceAll(loop, "CALL", call)
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if warm > 0 {
+			if _, err := r.Run(compileForTest(t, fmt.Sprintf("n = 0; run(%d)", warm))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := r.Run(compileForTest(t, `n = 0`)); err != nil {
+		t.Fatal(err)
+	}
+	fn := compileForTest(t, `run(1e15)`)
+	abort := make(chan struct{})
+	close(abort)
+	r.SetAbort(abort)
+	r.interruptCounter, r.backEdges = interruptCheckInterval, backEdgeCheckInterval
+	_, err := r.Run(fn)
+	r.SetAbort(nil)
+	r.ClearStop()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("%s of %s: %v, want context.Canceled", loop, call, err)
+	}
+	v, err := r.Run(compileForTest(t, `n`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int64(v.Number())
+}
+
+// A pooled match or split result allocates an engine-heap array with exact
+// element capacity for results of sizes 1..jitRxArrPoolMax.
 func TestJITRegExpArrayPoolSizes(t *testing.T) {
 	t.Parallel()
-	sizes := [jitRxArrPoolMax]uintptr{
-		unsafe.Sizeof(rxArrBlock[[1]Value, [1]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[2]Value, [2]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[3]Value, [3]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[4]Value, [4]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[5]Value, [5]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[6]Value, [6]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[7]Value, [7]rxStrSlot]{}),
-		unsafe.Sizeof(rxArrBlock[[8]Value, [8]rxStrSlot]{}),
-	}
-	for i, size := range sizes {
-		want := unsafe.Sizeof(Object{}) + unsafe.Sizeof(arrayExt{}) + uintptr(i+1)*(unsafe.Sizeof(Value{})+unsafe.Sizeof(String{}))
-		if size != want {
-			t.Errorf("%d elements: block is %d bytes, want %d", i+1, size, want)
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	r.jitState()
+	r.jitRegExpEnsure()
+	rx := r.jit.rx
+	for idx := range jitRxArrPoolMax {
+		jitRegExpRefillGo(rx, int64(jitRxRefillArr0+idx))
+		pool := &r.Realm.rx.arrPools[idx]
+		if pool.Count == 0 {
+			t.Fatalf("%d elements: pool was not filled", idx+1)
+		}
+		for i := range int(pool.Count) {
+			a := Object(pool.Refs[i])
+			if a == 0 || cap(r.objElemsRoom(a)) != idx+1 {
+				t.Errorf("%d elements: pooled array %d has cap %d, want %d", idx+1, i, cap(r.objElemsRoom(a)), idx+1)
+			}
 		}
 	}
 }

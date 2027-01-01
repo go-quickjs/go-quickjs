@@ -1,6 +1,8 @@
 package quickjs
 
 import (
+	"fmt"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -170,4 +172,87 @@ func TestRealmKeptByAValue(t *testing.T) {
 	if n := realmsLeft(t, rt, w); n != 0 {
 		t.Error("the realm stayed once nothing held what it made")
 	}
+}
+
+// TestDroppedRealmsAreCollected drops realms and has Go collect. They are gone
+// at the next call where the heap is small without them, however many they
+// are, and are left to the heap's own next collection where it is not, which
+// would mark all the rest for them.
+func TestDroppedRealmsAreCollected(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, c := range []struct {
+		name string
+		kept int // arrays the script keeps, of some 80 bytes each
+		gone bool
+	}{
+		{"small", 0, true},
+		{"large", 300000, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			rt := New()
+			defer rt.Close()
+			if _, err := rt.Eval(fmt.Sprintf(`var keep = []; for (var i = 0; i < %d; i++) keep.push([i, i]);`, c.kept)); err != nil {
+				t.Fatal(err)
+			}
+			rt.GC()
+			majors := rt.rt.Heap().MemoryStats().MajorGCs
+			func() {
+				for range 24 {
+					re, err := rt.NewRealm()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := re.Eval(`var a = {b: 1}`); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}()
+			for range 3 {
+				runtime.GC()
+				if _, err := rt.Eval(`0`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n := rt.rt.Heap().MemoryStats().MajorGCs - majors; (n != 0) != c.gone {
+				if os.Getenv("QJS_GC_STRESS") != "" {
+					// Every safepoint collects: a count, not judged.
+					return
+				}
+				t.Errorf("%d major collections with 24 realms dropped, want some: %v", n, c.gone)
+			}
+		})
+	}
+}
+
+// TestRealmsMakeNoMinorCollection makes 30 realms, 7 MB of them, that the host
+// holds. Nothing of them is dead before it drops them, and no minor collection
+// is made for what they take, nor a major one for more than Go's cycles.
+func TestRealmsMakeNoMinorCollection(t *testing.T) {
+	// Serial: counts collections, which Go's cycles bring on.
+	rt := New()
+	defer rt.Close()
+	rt.GC()
+	before := rt.rt.Heap().MemoryStats()
+	var held []*Realm
+	for range 30 {
+		re, err := rt.NewRealm()
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, re)
+	}
+	after := rt.rt.Heap().MemoryStats()
+	if n := after.MinorGCs - before.MinorGCs; n != 0 && os.Getenv("QJS_GC_STRESS") == "" {
+		// Under stress every safepoint collects.
+		t.Errorf("%d minor collections", n)
+	}
+	// What a script allocates is collected as ever.
+	if _, err := held[29].Eval(`for (var i = 0; i < 400000; i++) ({ i: i })`); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.rt.Heap().MemoryStats(); got.MinorGCs+got.MajorGCs == after.MinorGCs+after.MajorGCs {
+		t.Error("no collection for 400,000 objects")
+	}
+	runtime.KeepAlive(held)
 }

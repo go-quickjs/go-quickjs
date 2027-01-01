@@ -292,7 +292,7 @@ func TestInOperator(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", c.src, err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Fatalf("%s, round %d:\n got %q\nwant %q", c.src, round, got, c.want)
 			}
 		}
@@ -310,7 +310,7 @@ func TestInOperator(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != rows[o] {
+		if got := r.strGo(v.String()); got != rows[o] {
 			t.Fatalf("interpreter, object %d:\n got %s\nwant %s", o, got, rows[o])
 		}
 	}
@@ -329,29 +329,29 @@ func TestInOperatorKeysSharingASet(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Two strings of the names aa and zz whose sets are one.
-	var keys [2]*String
-	seen := map[uint64]*String{}
-	for keys[1] == nil {
-		a, z := NewString("a"+"a"), NewString("z"+"z")
-		if b := seen[keySet(z)]; b != nil && b.Go() == "aa" {
-			keys = [2]*String{b, z}
+	var keys [2]String
+	seen := map[uint64]String{}
+	for keys[1] == 0 {
+		a, z := r.newString("a"+"a"), r.newString("z"+"z")
+		if b := seen[keySet(z)]; b != 0 && r.strGo(b) == "aa" {
+			keys = [2]String{b, z}
 		}
 		seen[keySet(a)] = a
 	}
-	r.global.setOwnRaw(r.atoms.intern("ks"), Obj(r.newArrayFrom([]Value{Str(keys[0]), Str(keys[1])})), propDefault)
+	r.objSetOwnRaw(r.global, r.atoms.intern("ks"), Obj(r.newArrayFrom([]Value{Str(keys[0]), Str(keys[1])})), propDefault)
 	r.filledCaches(func() {
 		v, err := r.Run(compileForTest(t, `ask(ks, 100)`))
 		if err != nil || v.Number() != 50 {
 			t.Fatalf("ask(ks, 100) = %v (%v), want 50", v, err)
 		}
 	})
-	o := r.global.getOwn(r.atoms.intern("o")).value().Object()
+	o := r.objGetOwn(r.global, r.atoms.intern("o")).value().Object()
 	for i, want := range []bool{true, false} {
 		if has, ok := hasCached(r, Str(keys[i]), o); !ok || has != want {
-			t.Errorf("%q in o: the cache answers %v (%v), want %v", keys[i].Go(), has, ok, want)
+			t.Errorf("%q in o: the cache answers %v (%v), want %v", r.strGo(keys[i]), has, ok, want)
 		}
 		if r.keyFind(keys[i]) == nil {
-			t.Errorf("%q has no entry in keyAtoms", keys[i].Go())
+			t.Errorf("%q has no entry in keyAtoms", r.strGo(keys[i]))
 		}
 	}
 }
@@ -370,7 +370,7 @@ func TestReflectHasTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), inOperatorCases[0].want; got != want {
+	if got, want := r.strGo(v.String()), inOperatorCases[0].want; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

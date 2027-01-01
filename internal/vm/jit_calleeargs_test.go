@@ -54,7 +54,7 @@ func TestJITCalleeArguments(t *testing.T) {
 	}
 	gcs := 0
 	gc := func(r *Runtime) {
-		r.global.setOwnRaw(r.atoms.intern("gc"), r.NewFunction("gc", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("gc"), r.NewFunction("gc", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if gcs++; gcs%8 == 0 {
 				runtime.GC()
 			}
@@ -85,7 +85,7 @@ func TestJITCalleeArguments(t *testing.T) {
 		if werr != nil || gerr != nil {
 			t.Fatalf("round %d (%s): %v, interpreter's %v", i, src, gerr, werr)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
 	}
@@ -118,10 +118,10 @@ func TestJITCalleeArguments(t *testing.T) {
 			t.Fatal(err)
 		}
 		if d := l.in - in; d != calls {
-			t.Errorf("%s: %s was called natively %d times, want %d (inlined %v): loop %+v, before %+v", c.loop, c.callee, d, calls, inlines, m.ssaStats, before)
+			countErrorf(t, "%s: %s was called natively %d times, want %d (inlined %v): loop %+v, before %+v", c.loop, c.callee, d, calls, inlines, m.ssaStats, before)
 		}
 		if d := m.ssaStats.goCalls - goCalls; d != 0 {
-			t.Errorf("%s made %d calls of Go, want none", c.loop, d)
+			countErrorf(t, "%s made %d calls of Go, want none", c.loop, d)
 		}
 	}
 	for _, loop := range []string{"runSuper"} {
@@ -131,7 +131,7 @@ func TestJITCalleeArguments(t *testing.T) {
 			t.Fatal(err)
 		}
 		if d, h := m.ssaStats.goCalls-goCalls, m.ssaStats.hosts-hosts; d != 0 || h != 0 {
-			t.Errorf("%s made %d calls of Go and left native code %d times, want none", loop, d, h)
+			countErrorf(t, "%s made %d calls of Go and left native code %d times, want none", loop, d, h)
 		}
 	}
 	if l := jitDerivedLinkForTest(t, r, "D"); l == nil || l.in == 0 {

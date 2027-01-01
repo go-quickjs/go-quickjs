@@ -53,7 +53,7 @@ func TestHeapImmortalAcrossRuntimes(t *testing.T) {
 			if got := h.CopyGo(imm.Chars[0xE9]); got != "é" {
 				t.Errorf("goroutine %d: Chars[0xE9] = %q, want é", g, got)
 			}
-			if got := h.CopyGo(imm.Typeof[TypeofObject]); got != "object" {
+			if got := h.CopyGo(imm.Typeof[1]); got != "object" {
 				t.Errorf("goroutine %d: Typeof[Object] = %q, want object", g, got)
 			}
 			units, err := h.Units16View(imm.Chars[0xE9])

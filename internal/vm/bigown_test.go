@@ -43,7 +43,7 @@ func TestRegBigIntGivenBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := ref.strGo(v.String())
 	for _, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
@@ -53,18 +53,17 @@ func TestRegBigIntGivenBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("native %v: %s, want %s", native, got, want)
 		}
-		var a, b runtime.MemStats
 		runtime.GC()
-		runtime.ReadMemStats(&a)
+		a := figuresOf(r)
 		if _, err := r.Run(compileForTest(t, `arith(10000, 256)`)); err != nil {
 			t.Fatal(err)
 		}
-		runtime.ReadMemStats(&b)
-		if n := b.Mallocs - a.Mallocs; n > 2000 && allocsOrdinary() {
-			t.Errorf("native %v: 10,000 turns of sum += a * a; a += incr made %d allocations", native, n)
+		b := a.since(t, r, few)
+		if n := b.mallocs; n > 2000 && allocsOrdinary() {
+			countErrorf(t, "native %v: 10,000 turns of sum += a * a; a += incr made %d allocations", native, n)
 		}
 		r.Close()
 	}
@@ -116,8 +115,9 @@ func TestRegOwnedLocalsInitialized(t *testing.T) {
 			if err != nil || !big.IsBigInt() {
 				t.Fatalf("big: %v, %v", big, err)
 			}
-			raw := big
-			raw.ref = nil
+			// A raw NaN-boxed HeapBigInt tag with RefNull payload: tests that stale
+			// stack slots past stackTop are never dereferenced.
+			raw := Value(heapBigBits)
 			// filled calls fn with n, n&1, its frame past the stack's top,
 			// over the filled stack.
 			filled := r.NewFunction("filled", 2, func(r *Runtime, this Value, args []Value) (Value, error) {
@@ -135,12 +135,13 @@ func TestRegOwnedLocalsInitialized(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			keepValue(t, r, want)
 			got, err := r.Run(compileForTest(t, "run(filled)"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.String().Go() != want.String().Go() {
-				t.Errorf("over a filled stack %q, else %q", got.String().Go(), want.String().Go())
+			if r.strGo(got.String()) != r.strGo(want.String()) {
+				t.Errorf("over a filled stack %q, else %q", r.strGo(got.String()), r.strGo(want.String()))
 			}
 		})
 	}

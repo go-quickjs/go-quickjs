@@ -140,7 +140,7 @@ func genDepthCompiled(t *testing.T, src string, stress jitStressConfig, native b
 		if n := steps() - before; (n >= 1000) != native {
 			// Of what runs where, not of an answer: the depths are
 			// compared all the same.
-			t.Errorf("%d generators resumed natively 1,000 deep, native %v", n, native)
+			countErrorf(t, "%d generators resumed natively 1,000 deep, native %v", n, native)
 		}
 	}
 	for _, c := range []struct {
@@ -157,7 +157,7 @@ func genDepthCompiled(t *testing.T, src string, stress jitStressConfig, native b
 		case v.IsNumber():
 			got = fmt.Sprintf("answers %v", v.Number())
 		default:
-			got = v.String().Go()
+			got = r.StrCopyGo(v.String())
 		}
 		if got != c.want {
 			t.Errorf("%d deep: %s with the JIT, %s interpreted", c.n, got, c.want)

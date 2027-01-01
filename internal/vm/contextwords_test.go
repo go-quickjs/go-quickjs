@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// contextWordFields are abi.Context's arrays of words the collector does
-// not scan (abi.GoArg's Ref is a uintptr, the registers raw words), which
-// may name objects freed since they were written.
+// contextWordFields are abi.Context's arrays of words neither collector
+// visits as they lie (abi.GoArg's Ref is a uintptr, the registers raw
+// words), which may name objects freed since they were written.
 var contextWordFields = []string{".GoArgs", ".Args", ".RootArgs", ".Regs", ".XRegs", ".Record"}
 
 // contextWordViews are the functions that may view those words as values,
@@ -24,11 +24,11 @@ var contextWordViews = map[string]bool{"jitGoArgsView": true, "jitArgsView": tru
 // pointers -- a Value, a *Object -- that is not a read of one of them: a
 // store through such a pointer, a slice over them, or any such conversion
 // outside the views that read them as values (contextWordViews). A store
-// of a pointer-holding type there runs the write barrier over the old
-// words as pointers, and shading one that names a freed object corrupts
-// the heap: a view's arguments copied as values over a context's stale
-// ones had marked objects the collector had freed. Pointer-free types
-// (abi.GoArg, the integers) write them plainly.
+// of a type that holds pointers of Go's there runs Go's write barrier over
+// the old words as pointers, and shading one that names freed memory
+// corrupts Go's heap. A Value is a word with no pointer of Go's, whose
+// store runs no barrier; read through anything but a view, a stale one
+// names an object a collection has freed.
 func contextWordStores(t *testing.T, fset *token.FileSet, file *ast.File, src []byte) []string {
 	t.Helper()
 	var bad []string

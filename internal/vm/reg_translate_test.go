@@ -66,7 +66,7 @@ func TestRegBackendRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	if built := RegsBuilt() - before; built < 15 {
@@ -105,7 +105,7 @@ func TestRegSkipInitStaleFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
@@ -128,7 +128,7 @@ func TestRegFrameErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "true,true,true,true"; got != want {
+	if got, want := r.strGo(v.String()), "true,true,true,true"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	r.Close()

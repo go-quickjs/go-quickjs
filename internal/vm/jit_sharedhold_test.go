@@ -25,7 +25,7 @@ func TestJITSharedContextsHeld(t *testing.T) {
 	`)); err != nil {
 		t.Fatal(err)
 	}
-	fn := r.global.getOwn(r.atoms.intern("sum")).value()
+	fn := r.objGetOwn(r.global, r.atoms.intern("sum")).value()
 	call := func() {
 		t.Helper()
 		v, err := r.Call(fn, Undefined, []Value{Int32(16)})
@@ -41,21 +41,21 @@ func TestJITSharedContextsHeld(t *testing.T) {
 	s := r.jit
 	// entered calls fn once and reports what the contexts hold of
 	// charCodeAt after the entry it made.
-	entered := func(step string) *Object {
+	entered := func(step string) Object {
 		t.Helper()
 		entries := life.ssaStats.entries
 		call()
 		if life.ssaStats.entries == entries {
 			t.Fatalf("%s: the call was not entered natively", step)
 		}
-		if sh := s.ssaShared; sh.charCodeAt != nil && sh.strShape != r.proto.str.shape {
-			t.Fatalf("%s: the contexts hold String.prototype's layout %p, not its own %p", step, sh.strShape, r.proto.str.shape)
+		if sh := s.ssaShared; sh.charCodeAt != 0 && sh.strShape != r.objShape(r.proto.str) {
+			t.Fatalf("%s: the contexts hold String.prototype's layout %p, not its own %p", step, sh.strShape, r.objShape(r.proto.str))
 		}
 		return s.ssaShared.charCodeAt
 	}
 	intrinsic := r.jitCharCodeAt.Object()
 	if got := entered("first"); got != intrinsic {
-		t.Fatalf("the contexts hold charCodeAt %p, want the intrinsic %p", got, intrinsic)
+		t.Fatalf("the contexts hold charCodeAt %#x, want the intrinsic %#x", got, intrinsic)
 	}
 	looks, entries := s.sharedLooks, life.ssaStats.entries
 	for range 50 {
@@ -69,21 +69,21 @@ func TestJITSharedContextsHeld(t *testing.T) {
 	}
 	for _, step := range []struct {
 		name, src string
-		want      *Object
+		want      Object
 	}{
-		{"replaced", `var orig = String.prototype.charCodeAt; String.prototype.charCodeAt = function (i) { return 7 }`, nil},
+		{"replaced", `var orig = String.prototype.charCodeAt; String.prototype.charCodeAt = function (i) { return 7 }`, 0},
 		{"put back", `String.prototype.charCodeAt = orig`, intrinsic},
 		{"a property added", `String.prototype.added = 1`, intrinsic},
 		{"non-writable", `Object.defineProperty(String.prototype, "charCodeAt", {writable: false})`, intrinsic},
-		{"deleted", `delete String.prototype.charCodeAt`, nil},
+		{"deleted", `delete String.prototype.charCodeAt`, 0},
 		{"added again", `String.prototype.charCodeAt = orig`, intrinsic},
-		{"another key", `delete String.prototype.charCodeAt; String.prototype.other = orig`, nil},
+		{"another key", `delete String.prototype.charCodeAt; String.prototype.other = orig`, 0},
 	} {
 		if _, err := r.Run(compileForTest(t, step.src)); err != nil {
 			t.Fatal(err)
 		}
 		if got := entered(step.name); got != step.want {
-			t.Fatalf("%s: the contexts hold charCodeAt %p, want %p", step.name, got, step.want)
+			t.Fatalf("%s: the contexts hold charCodeAt %#x, want %#x", step.name, got, step.want)
 		}
 	}
 }

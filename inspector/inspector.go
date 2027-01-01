@@ -36,6 +36,7 @@ import (
 	"sync"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/internal/wsproto"
@@ -371,6 +372,7 @@ func (t *Target) serve(conn *wsproto.Conn) {
 	}
 	t.sessions = append(t.sessions, c)
 	t.mu.Unlock()
+	t.vm.DebugPost(func() { c.release = t.vm.HoldUntil(c) })
 	go func() {
 		defer t.drop(c)
 		for {
@@ -409,6 +411,7 @@ func (t *Target) drop(c *session) {
 			}
 		}
 		c.gone = true
+		c.release()
 	})
 }
 
@@ -429,6 +432,19 @@ type session struct {
 	debuggerEnabled bool
 	objects         map[string]*remote
 	nextObject      int
+	// release ends the hold on the objects, which are the client's until it
+	// lets go of them or goes.
+	release func()
+}
+
+// TracePayload visits the values the client has been given.
+func (c *session) TracePayload(v *heap.Visitor) {
+	for _, r := range c.objects {
+		v.VisitValue(r.value.HeapValue())
+		for _, b := range r.scope {
+			v.VisitValue(b.Value.HeapValue())
+		}
+	}
 }
 
 // send writes a message to the client.
@@ -462,6 +478,10 @@ func (c *session) handle(m message) {
 	if c.gone {
 		return
 	}
+	// What a request holds on its way -- a function to call and its
+	// arguments, an object's properties -- it holds until it is answered.
+	held := c.t.vm.OpenHeld()
+	defer c.t.vm.CloseHeld(held)
 	result, err := c.dispatch(m.Method, m.Params)
 	if err != nil {
 		code := -32000

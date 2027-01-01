@@ -27,7 +27,7 @@ func blCallExits(t *testing.T, both bool, src string) (int64, bool) {
 	}
 	c := nativeCountsOf(t)
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	return c.exits[bytecode.RCallW] + c.exits[bytecode.RCallMW], fv.Object().fn().closure.closureCode.jitBL != nil
+	return c.exits[bytecode.RCallW] + c.exits[bytecode.RCallMW], r.objFn(fv.Object()).closure.closureCode.jitBL != nil
 }
 
 // TestBaselineDueLeavesNoCall warms a function through the baseline
@@ -56,10 +56,10 @@ var s = 0; for (var i = 0; i < 30; i++) s += f(40); s`,
 			t.Run("alone", func(t *testing.T) { alone, _ = blCallExits(t, false, src) })
 			t.Run("both", func(t *testing.T) { both, code = blCallExits(t, true, src) })
 			if !code {
-				t.Fatal("f was given no baseline code")
+				countFatalf(t, "f was given no baseline code")
 			}
 			if both > alone {
-				t.Errorf("the calls left for Go %d times with both tiers, %d with the optimizing tier alone", both, alone)
+				countErrorf(t, "the calls left for Go %d times with both tiers, %d with the optimizing tier alone", both, alone)
 			}
 		})
 	}
@@ -114,7 +114,7 @@ func TestBaselineDueRingFull(t *testing.T) {
 		missing := 0
 		for i := range n {
 			fv, _ := r.GetProp(Obj(r.Global()), r.Intern(fmt.Sprintf("f%d", i)))
-			if fv.Object().fn().closure.closureCode.jitBL == nil {
+			if r.objFn(fv.Object()).closure.closureCode.jitBL == nil {
 				missing++
 			}
 		}
@@ -167,7 +167,7 @@ func TestBaselineTailEndedRunsSpend(t *testing.T) {
 			if _, err := r.Call(fv, Undefined, []Value{Float(0)}); err != nil {
 				t.Fatal(err)
 			}
-			cc := fv.Object().fn().closure.closureCode
+			cc := r.objFn(fv.Object()).closure.closureCode
 			if cc == nil || cc.reg == nil {
 				t.Fatal("f has no register code")
 			}

@@ -89,8 +89,8 @@ func TestJITMegamorphicMethodMissByGo(t *testing.T) {
 				// method read finds.
 				site, name := jitMethodSiteForTest(t, r, cl)
 				run(`(globalThis.objs = batch(8, true), run(objs))`)
-				objs := r.global.getOwn(r.atoms.intern("objs")).value().Object()
-				for i, o := range objs.elemsOf() {
+				objs := r.objGetOwn(r.global, r.atoms.intern("objs")).value().Object()
+				for i, o := range r.objElems(objs) {
 					got, ok := r.cachedProp(&cl.ic[site], o.Object(), name)
 					want, err := r.getValueProp(o, name)
 					if err != nil {
@@ -184,10 +184,10 @@ func TestJITGenericConstruction(t *testing.T) {
 					run(src)
 					after := r.RegNativeStats()
 					if hosts, ended := after.Hosts-st.Hosts, after.Interpreted-st.Interpreted; (hosts != 0 || ended != 0) && gcs == jitCollectionsForTest(r) {
-						t.Errorf("call %d of %s: %d exits to Go (%v), %d invocations finished in the interpreter", i, src, hosts, after.HostOps, ended)
+						countErrorf(t, "call %d of %s: %d exits to Go (%v), %d invocations finished in the interpreter", i, src, hosts, after.HostOps, ended)
 					}
 					if jitNativeOfForTest(r, fn) == native {
-						t.Errorf("call %d of %s did not run natively", i, src)
+						countErrorf(t, "call %d of %s did not run natively", i, src)
 					}
 				}
 			})

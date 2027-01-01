@@ -3,7 +3,9 @@ package quickjs
 import (
 	"context"
 	"errors"
+	"runtime"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -18,29 +20,44 @@ import (
 // what it throws and the global object it falls back to are its realm's. An
 // array from another realm is not an instance of this realm's Array, as in a
 // browser an array from another frame is not.
+//
+// The engine's realm lives as long as root is reachable, so every method that
+// uses it keeps its Realm alive until it is done (TestRealmMethodsKeepRealm).
 type Realm struct {
 	rt    *Runtime
 	realm *vm.Realm
+	root  *heap.RootCell
 }
 
 // NewRealm makes a realm with its own global object and built-ins. The host's
 // globals -- whatever Set added to the runtime's own realm -- are not in it
 // until they are set on it too.
-func (r *Runtime) NewRealm(opts ...RealmOption) (*Realm, error) {
-	if r.closed {
-		return nil, ErrClosed
+func (r *Runtime) NewRealm(opts ...RealmOption) (_ *Realm, err error) {
+	g, ok := r.enterHost(false)
+	if !ok {
+		return nil, r.closedOrInitErr()
 	}
+	defer g.ExitTo(&err)
 	var c realmConfig
 	for _, o := range opts {
 		o(&c)
 	}
-	if c.sandbox != nil && (c.sandbox.rt != r.rt || !c.sandbox.v.IsObject()) {
-		return nil, errors.New("quickjs: a realm's sandbox must be an object of its runtime")
+	if c.sandbox != nil {
+		if c.sandbox.closed() {
+			g.Complete()
+			return nil, ErrClosed
+		}
+		if c.sandbox.rt != r.rt || !c.sandbox.v.IsObject() {
+			g.Complete()
+			return nil, errors.New("quickjs: a realm's sandbox must be an object of its runtime")
+		}
 	}
-	re := &Realm{rt: r, realm: r.rt.NewRealm()}
+	vmRealm, root := r.rt.NewHostRealm()
+	re := &Realm{rt: r, realm: vmRealm, root: root}
 	if c.sandbox != nil {
 		r.rt.Contextify(re.realm, c.sandbox.v.Object())
 	}
+	g.Complete()
 	return re, nil
 }
 
@@ -70,9 +87,10 @@ func (re *Realm) RunProgram(p *Program) (Value, error) {
 // queue to that script, and a ctx of its own that ends stops this run alone:
 // it returns an error wrapping ctx's, and the script runs on.
 func (re *Realm) RunProgramContext(ctx context.Context, p *Program) (Value, error) {
+	defer runtime.KeepAlive(re)
 	r := re.rt
-	if r.closed {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	if p == nil {
 		return Value{}, errors.New("quickjs: RunProgram of a nil *Program")
@@ -88,10 +106,11 @@ func (re *Realm) RunProgramContext(ctx context.Context, p *Program) (Value, erro
 
 // Global returns the realm's global object.
 func (re *Realm) Global() Value {
+	defer runtime.KeepAlive(re)
 	if re.rt.closed {
 		return Value{}
 	}
-	return Value{v: vmObj(re.realm.Global()), rt: re.rt.rt}
+	return wrapValue(re.rt.rt, vmObj(re.realm.Global()))
 }
 
 // Eval runs src as a script of the realm, returning its completion value, as
@@ -104,23 +123,27 @@ func (re *Realm) Eval(src string) (Value, error) {
 // traces, stopping when ctx is done, as Runtime.EvalFileContext does for the
 // runtime's own realm.
 func (re *Realm) EvalFileContext(ctx context.Context, name, src string) (Value, error) {
+	defer runtime.KeepAlive(re)
 	return re.rt.evalIn(ctx, re.realm, name, src)
 }
 
 // Set defines a global of the realm, converting v as Runtime.Set does. A Go
 // function becomes a function of this realm, so what it throws is this realm's
 // errors.
-func (re *Realm) Set(name string, v any) error {
+func (re *Realm) Set(name string, v any) (err error) {
+	defer runtime.KeepAlive(re)
 	r := re.rt
-	if r.closed {
-		return ErrClosed
+	g, ok := r.enterHost(false)
+	if !ok {
+		return r.closedOrInitErr()
 	}
-	var err error
+	defer g.ExitTo(&err)
 	r.rt.InRealm(re.realm, func() {
 		var val vm.Value
 		if val, err = r.encode(v); err == nil {
 			err = r.wrapError(r.rt.DefineProp(re.realm.Global(), r.rt.Intern(name), val))
 		}
 	})
+	g.Complete()
 	return err
 }

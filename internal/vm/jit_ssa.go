@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/fdlibm"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
@@ -34,65 +35,92 @@ const jitSSABackend = true
 // on a runtime's goroutine then and no other goroutine may use the runtime.
 // TestJITObjectLayout holds the fields' widths to what native code loads.
 var jitEncoding = abi.Encoding{
-	ValueSize:     int32(unsafe.Sizeof(Value{})),
-	NumOffset:     int32(unsafe.Offsetof(Value{}.num)),
-	RefOffset:     int32(unsafe.Offsetof(Value{}.ref)),
-	Undefined:     math.Float64bits(Undefined.num),
-	Null:          math.Float64bits(Null.num),
-	True:          math.Float64bits(True.num),
-	False:         math.Float64bits(False.num),
-	Uninitialized: math.Float64bits(uninitialized.num),
-	CanonicalNaN:  canonicalNaN,
-	UndefinedCell: uint64(uintptr(unsafe.Pointer(&jitUndefinedCell))),
-	Object:        objectBits,
-	// A short BigInt (shortBig).
-	ShortBigTag:     shortIntBase,
-	ShortBigLowBits: shortBigLowBits,
-	ShortBigHigh:    uint64(uintptr(unsafe.Pointer(&shortBigHigh))),
-	// One past the int64 range (shortBigMag), and one on the heap.
-	ShortBigWideTag:  shortBigBase,
-	ShortBigWideHigh: uint64(uintptr(unsafe.Pointer(&shortBigHighX))),
-	HeapBigTag:       heapBigBits,
-	BigLenMask:       bigLenMask,
-	BigDigits:        int32(bigWordSize),
-	UpvalueSlot:      int32(unsafe.Offsetof(upvalue{}.slot)),
-	UpvalueClosed:    int32(unsafe.Offsetof(upvalue{}.closed)),
-	UpvalueSize:      int32(unsafe.Sizeof(upvalue{})),
-	RandomCount:      int32(unsafe.Offsetof(mathRandom{}.count)),
-	RandomNumbers:    int32(unsafe.Offsetof(mathRandom{}.numbers)),
-	ObjectShape:      int32(unsafe.Offsetof(Object{}.shape)),
-	ObjectProps:      int32(unsafe.Offsetof(Object{}.valp)),
-	ObjectRoom:       int32(objectRoom),
-	ObjectPropsLen:   int32(unsafe.Offsetof(Object{}.valn)),
-	ObjectPropsCap:   int32(unsafe.Offsetof(Object{}.valc)),
-	ShapeProto:       int32(unsafe.Offsetof(shape{}.proto)),
-	ShapeNum:         int32(unsafe.Offsetof(shape{}.num)),
-	WriteBarrier:     jit.WriteBarrier(),
-	CallGo:           jit.CallGo(),
-	BigFast:          uint64(jitBigFastAddr()),
-	LeafFast:         uint64(jitLeafFastAddr()),
-	GoFast:           uint64(jitGoFastAddr()),
-	JITIn:            jitInAddr(),
-	JITInFast:        jitInFastAddr(),
-	LinkInRoutine:    jitLinkInAddr(),
-	LinkTailRoutine:  jitLinkTailAddr(),
-	GoStubs:          jitGoStubs(),
-	StoreRef:         jit.StoreRef(),
-	CPU:              abi.HostCPU(),
-	ShapeKeys:        int32(unsafe.Offsetof(shape{}.keys)),
-	ShapeNext:        int32(unsafe.Offsetof(shape{}.next)),
-	ShapeNextKey:     int32(unsafe.Offsetof(shape{}.nextKey)),
-	ShapeNextFlags:   int32(unsafe.Offsetof(shape{}.nextFlags)),
-	ShapeIndex:       int32(unsafe.Offsetof(shape{}.index)),
-	LinearScan:       linearScanLimit,
-	PropDefault:      uint8(propDefault),
-	KeySize:          int32(unsafe.Sizeof(propKey{})),
-	PropertyKey:      int32(unsafe.Offsetof(propKey{}.key)),
-	PropertyFlags:    int32(unsafe.Offsetof(propKey{}.flags)),
+	ValueSize:         int32(unsafe.Sizeof(Value(0))),
+	NumOffset:         0,
+	HeapRefPrefix:     heap.HeapRefPrefix,
+	TagBase:           heap.TagBase,
+	TagObject:         heap.TagObject,
+	TagString:         heap.TagString,
+	TagSymbol:         heap.TagSymbol,
+	TagHeapBigInt:     heap.TagHeapBigInt,
+	TagAccessor:       heap.TagAccessor,
+	TagCell:           heap.TagCell,
+	ShortBigBase:      heap.ShortBigIntBase,
+	HeaderKind:        int32(unsafe.Offsetof(heap.Header{}.Kind)),
+	HeaderFlags:       int32(unsafe.Offsetof(heap.Header{}.Flags)),
+	HeaderAux16:       int32(unsafe.Offsetof(heap.Header{}.Aux16)),
+	HeapBigHead:       uint64(heap.KindHeapBigInt) | uint64(heap.ColorYoung|heap.FlagLogged)<<8 | 1<<32,
+	HeapBigSize:       heap.HeapBigIntHdrSize + 8,
+	HeaderAux32:       int32(unsafe.Offsetof(heap.Header{}.Aux32)),
+	ObjVals:           int32(unsafe.Offsetof(heap.ObjectHeader{}.Vals)),
+	ObjValn:           int32(unsafe.Offsetof(heap.ObjectHeader{}.Valn)),
+	ObjInlineCap:      int32(unsafe.Offsetof(heap.ObjectHeader{}.InlineCap)),
+	ArrElems:          int32(unsafe.Offsetof(heap.ArrayHeader{}.Elems)),
+	ArrLen:            int32(unsafe.Offsetof(heap.ArrayHeader{}.Length)),
+	ArrArrayLen:       int32(unsafe.Offsetof(heap.ArrayHeader{}.ArrayLen)),
+	VAAllocCap:        int32(unsafe.Offsetof(heap.ValueArrayHeader{}.AllocCap)),
+	VAInitLen:         int32(unsafe.Offsetof(heap.ValueArrayHeader{}.InitLen)),
+	ValueArrayHdrSize: heap.ValueArrayHdrSize,
+	CellValue:         int32(unsafe.Offsetof(heap.CellHeader{}.Value)),
+	StrLength:         int32(unsafe.Offsetof(heap.StringHeader{}.Length)),
+	StrByteLen:        int32(unsafe.Offsetof(heap.StringHeader{}.ByteLen)),
+	StringHdrSize:     heap.StringHdrSize,
+	KindFlatASCII:     uint8(heap.KindFlatASCIIString),
+	KindRecordWord:    uint8(heap.KindRecordWord),
+	RecordWordMask:    int32(unsafe.Offsetof(heap.RecordWordObj{}.Mask)),
+	RecordWordHdrSize: heap.RecordWordHdrSize,
+	FuncExtern:        int32(unsafe.Offsetof(heap.FunctionHeader{}.Extern)),
+	ExternSlotData:    int32(unsafe.Offsetof(heap.ExternSlot{}.Data)),
+	ShapeRecordID:     int32(unsafe.Offsetof(shape{}.recordID)),
+	FlagLogged:        heap.FlagLogged,
+	FlagCarded:        heap.FlagCarded,
+	FlagHasExtern:     heap.FlagHasExtern,
+	CardShift:         heap.CardShift,
+	MaxImmixObjSize:   heap.MaxImmixObjSize,
+	Undefined:         uint64(Undefined),
+	Null:              uint64(Null),
+	True:              uint64(True),
+	False:             uint64(False),
+	Uninitialized:     uint64(uninitialized),
+	Hole:              uint64(elemHole),
+	CanonicalNaN:      canonicalNaN,
+	UndefinedCell:     uint64(uintptr(unsafe.Pointer(&jitUndefinedCell))),
+	BigDigits:         heap.HeapBigIntHdrSize,
+	RandomCount:       int32(unsafe.Offsetof(mathRandom{}.count)),
+	RandomNumbers:     int32(unsafe.Offsetof(mathRandom{}.numbers)),
+	ObjectShape:       int32(unsafe.Offsetof(heap.ObjectHeader{}.Aux32)),
+	ObjectProps:       int32(unsafe.Offsetof(heap.ObjectHeader{}.Vals)),
+	ObjectRoom:        int32(objectRoom),
+	ObjectPropsLen:    int32(unsafe.Offsetof(heap.ObjectHeader{}.Valn)),
+	ShapeProto:        int32(unsafe.Offsetof(shape{}.proto)),
+	ShapeNum:          int32(unsafe.Offsetof(shape{}.num)),
+	WriteBarrier:      jit.WriteBarrier(),
+	CallGo:            jit.CallGo(),
+	BigFast:           uint64(jitBigFastAddr()),
+	LeafFast:          uint64(jitLeafFastAddr()),
+	GoFast:            uint64(jitGoFastAddr()),
+	JITIn:             jitInAddr(),
+	JITInFast:         jitInFastAddr(),
+	LinkInRoutine:     jitLinkInAddr(),
+	LinkTailRoutine:   jitLinkTailAddr(),
+	GoStubs:           jitGoStubs(),
+	StoreRef:          jit.StoreRef(),
+	CPU:               abi.HostCPU(),
+	ShapeKeys:         int32(unsafe.Offsetof(shape{}.keys)),
+	ShapeLen:          int32(unsafe.Offsetof(shape{}.n)),
+	ShapeNext:         int32(unsafe.Offsetof(shape{}.next)),
+	ShapeNextKey:      int32(unsafe.Offsetof(shape{}.nextKey)),
+	ShapeNextFlags:    int32(unsafe.Offsetof(shape{}.nextFlags)),
+	ShapeIndex:        int32(unsafe.Offsetof(shape{}.index)),
+	LinearScan:        linearScanLimit,
+	PropDefault:       uint8(propDefault),
+	KeySize:           int32(unsafe.Sizeof(propKey{})),
+	PropertyKey:       int32(unsafe.Offsetof(propKey{}.key)),
+	PropertyFlags:     int32(unsafe.Offsetof(propKey{}.flags)),
 
-	Accessor:       accessorBits,
-	AccessorGetter: int32(unsafe.Offsetof(accessor{}.getter)),
-	AccessorSetter: int32(unsafe.Offsetof(accessor{}.setter)),
+	Accessor:       heap.TagAccessor,
+	AccessorGetter: int32(unsafe.Offsetof(heap.AccessorObj{}.Getter)),
+	AccessorSetter: int32(unsafe.Offsetof(heap.AccessorObj{}.Setter)),
 
 	ClassObject:     uint8(ClassObject),
 	ClassProxy:      uint8(ClassProxy),
@@ -102,28 +130,9 @@ var jitEncoding = abi.Encoding{
 	PropWritable:    uint8(propWritable),
 	PropUninit:      uint8(propUninit),
 
-	String:          math.Float64bits(mkTag(KindString, 0)),
-	Symbol:          math.Float64bits(mkTag(KindSymbol, 0)),
-	StringData:      int32(unsafe.Offsetof(String{}.s)),
-	StringLeft:      int32(unsafe.Offsetof(String{}.left)),
-	StringLength:    int32(unsafe.Offsetof(String{}.length)),
-	StringASCII:     int32(unsafe.Offsetof(String{}.ascii)),
-	StringU16:       int32(unsafe.Offsetof(String{}.aux)),
-	StringBuilding:  int32(unsafe.Offsetof(String{}.building)),
-	StringStartsLow: int32(unsafe.Offsetof(String{}.startsLow)),
-	StringEndsHigh:  int32(unsafe.Offsetof(String{}.endsHigh)),
-
-	ObjectClass:        int32(unsafe.Offsetof(Object{}.class)),
-	ObjectFlags:        int32(unsafe.Offsetof(Object{}.flags)),
-	ObjectRecRoom:      int32(unsafe.Offsetof(Object{}.recRoom)),
-	ObjectRecAt:        int32(unsafe.Offsetof(Object{}.recAt)),
-	ObjectRecBlock:     int32(unsafe.Offsetof(Object{}.recBlock)),
-	ObjectRecordBlock:  int32(unsafe.Sizeof(Object{})),
-	ObjectExt:          int32(unsafe.Sizeof(Object{})),
-	ObjectArrayLen:     int32(unsafe.Sizeof(Object{}) + unsafe.Offsetof(arrayExt{}.arrayLen)),
-	ObjectElems:        int32(unsafe.Sizeof(Object{}) + unsafe.Offsetof(objectExt{}.elems)),
-	ExtElems:           int32(unsafe.Offsetof(objectExt{}.elems)),
-	ObjectData:         int32(unsafe.Offsetof(objectExt{}.data)),
+	ObjectClass:        int32(unsafe.Offsetof(heap.ObjectHeader{}.Kind)),
+	ObjectFlags:        int32(unsafe.Offsetof(heap.ObjectHeader{}.Aux16)),
+	ObjectData:         int32(unsafe.Offsetof(heap.ExoticHeader{}.Extern)),
 	IterState:          int32(unsafe.Offsetof(iterObject{}.st)),
 	ClassCursor:        uint8(ClassCursor),
 	IterDone:           int32(unsafe.Offsetof(iterState{}.done)),
@@ -133,18 +142,16 @@ var jitEncoding = abi.Encoding{
 	ForInState:         int32(unsafe.Offsetof(forInObject{}.in) - unsafe.Offsetof(iterObject{}.st)),
 	ForInKeys:          int32(unsafe.Offsetof(forInState{}.keys)),
 	ForInObj:           int32(unsafe.Offsetof(forInState{}.obj)),
-	ForInShape:         int32(unsafe.Offsetof(forInState{}.shape)),
+	ForInShapeID:       int32(unsafe.Offsetof(forInState{}.shapeID)),
 	ForInIndexKeys:     int32(unsafe.Offsetof(forInState{}.indexKeys)),
 	ForInRec:           int32(unsafe.Offsetof(forInState{}.rec)),
 	ForInRecKeys:       int32(unsafe.Offsetof(forInState{}.recKeys)),
-	ForInRecAt:         int32(unsafe.Offsetof(forInState{}.recAt)),
+	ForInRecRef:        int32(unsafe.Offsetof(forInState{}.recRef)),
 	ForInRecWord:       int32(unsafe.Offsetof(forInState{}.recWord)),
 	ForInLayoutEnd:     int32(unsafe.Offsetof(forInState{}.layoutEnd)),
 	RecordDense:        int32(unsafe.Offsetof(ordElems{}.dense)),
-	RecordDict:         int32(unsafe.Offsetof(ordElems{}.dict)),
-	RecordN:            int32(unsafe.Offsetof(ordElems{}.n)),
 	RecordRoom:         int32(unsafe.Sizeof(ordElems{})),
-	RecordTag:          math.Float64bits(mkTag(KindUninitialized, elemsRecordSlot)),
+	RecordTag:          heap.TagElemsRecordSlot,
 	FlagRecord:         uint8(objElemRecord >> 8),
 	FlagWatched:        uint8(objElemsWatched >> 8),
 	ShapeUnique:        int32(unsafe.Offsetof(shape{}.unique)),
@@ -164,7 +171,7 @@ var jitEncoding = abi.Encoding{
 	HostIntStrings:     int32(unsafe.Offsetof(Runtime{}.intStrings)),
 	HostNumberStrings:  int32(unsafe.Offsetof(Runtime{}.numberStrings)),
 	HostNumberPool:     int32(unsafe.Offsetof(Runtime{}.jitNumbers)),
-	NumberBlockBytes:   int32(unsafe.Offsetof(jitNumberBlock{}.b)),
+	NumberBlockBytes:   heap.StringHdrSize,
 	HostRealm:          int32(unsafe.Offsetof(Runtime{}.Realm)),
 	ForInChains:        int32(unsafe.Offsetof(Realm{}.forInChains)),
 	ChainSize:          int32(unsafe.Sizeof(forInChain{})),
@@ -183,17 +190,16 @@ var jitEncoding = abi.Encoding{
 	MapIterAt:          int32(unsafe.Offsetof(mapIterData{}.at) + unsafe.Offsetof(mapCursor{}.i)),
 	MapIterGen:         int32(unsafe.Offsetof(mapIterData{}.at) + unsafe.Offsetof(mapCursor{}.gen)),
 	MapIterLast:        int32(unsafe.Offsetof(mapIterData{}.at) + unsafe.Offsetof(mapCursor{}.last)),
-	MapEntries:         int32(unsafe.Offsetof(jsMap{}.entries)),
+	MapEntries:         int32(unsafe.Offsetof(jsMap{}.entriesRef)),
+	MapEntriesLen:      int32(unsafe.Offsetof(jsMap{}.entriesLen)),
+	MapSeqs:            int32(unsafe.Offsetof(jsMap{}.seqs)),
 	MapGen:             int32(unsafe.Offsetof(jsMap{}.gen)),
-	MapEntrySize:       int32(unsafe.Sizeof(mapEntry{})),
-	MapEntryValue:      int32(unsafe.Offsetof(mapEntry{}.value)),
-	MapEntrySeq:        int32(unsafe.Offsetof(mapEntry{}.seq)),
 	MapKeys:            uint8(mapIterKeys),
 	MapValues:          uint8(mapIterValues),
-	MapDeleted:         math.Float64bits(deletedKey.num),
-	GenObject:          int32(unsafe.Offsetof(generatorObject{}.g)),
+	MapDeleted:         uint64(deletedKey),
 	ClassGenerator:     uint8(ClassGenerator),
 	GenClosure:         int32(unsafe.Offsetof(generator{}.cl)),
+	GenCallee:          int32(unsafe.Offsetof(generator{}.callee)),
 	GenThis:            int32(unsafe.Offsetof(generator{}.this)),
 	GenVals:            int32(unsafe.Offsetof(generator{}.vals)),
 	GenPC:              int32(unsafe.Offsetof(generator{}.pc)),
@@ -202,12 +208,11 @@ var jitEncoding = abi.Encoding{
 	GenState:           int32(unsafe.Offsetof(generator{}.state)),
 	GenStarted:         int32(unsafe.Offsetof(generator{}.started)),
 	GenDelegating:      int32(unsafe.Offsetof(generator{}.delegating)),
-	GenSuspendedStart:  uint8(genSuspendedStart),
 	GenSuspendedYield:  uint8(genSuspendedYield),
 	GenExecuting:       uint8(genExecuting),
 	GenCompleted:       uint8(genCompleted),
 	GenRoom:            int32(unsafe.Offsetof(generator{}.room)),
-	GenRoomCursor:      int32(unsafe.Offsetof(generatorLoop{}.cur)),
+	GenRoomCursor:      int32(unsafe.Offsetof(genLoopBlock{}.cur)),
 	GenIterFrom:        int32(unsafe.Offsetof(genIterationCache{}.from)),
 	GenIterCell:        int32(unsafe.Offsetof(genIterationCache{}.cell)),
 	GenIterNextObj:     int32(unsafe.Offsetof(genIterationCache{}.next) + unsafe.Offsetof(ownProp{}.o)),
@@ -218,10 +223,10 @@ var jitEncoding = abi.Encoding{
 	FuncClosure:        int32(unsafe.Offsetof(funcData{}.closure)),
 	FuncOwnProps:       int32(unsafe.Offsetof(funcData{}.propsMaterialized)),
 	FuncLength:         int32(unsafe.Offsetof(funcData{}.length)),
-	FuncName:           int32(unsafe.Offsetof(funcData{}.name)),
+	FuncName:           int32(unsafe.Offsetof(funcData{}.name) + unsafe.Offsetof(funcName{}.v)),
 	FuncBound:          uint16(unsafe.Offsetof(funcData{}.bound)),
 	ClosureFn:          int32(unsafe.Offsetof(closure{}.fn)),
-	ClosureUpvalues:    int32(unsafe.Offsetof(closure{}.upvalues)),
+	FuncCaptures:       heap.FunctionHdrSize,
 	CodeEnv:            int32(unsafe.Offsetof(closureCode{}.env)),
 	CodeReg:            int32(unsafe.Offsetof(closureCode{}.reg)),
 	ClosureRealm:       int32(unsafe.Offsetof(closure{}.realm)),
@@ -229,7 +234,7 @@ var jitEncoding = abi.Encoding{
 	ClosureHint:        int32(unsafe.Offsetof(closureCode{}.jitHint)),
 	Mega:               true,
 	FuncExtra:          int32(unsafe.Offsetof(funcData{}.extra)),
-	ExtraLexThis:       int32(unsafe.Offsetof(funcExtra{}.lexThis)),
+	ExtraThisAt:        int32(unsafe.Offsetof(funcExtra{}.thisAt)),
 	ExtraLexThisRef:    int32(unsafe.Offsetof(funcExtra{}.lexThisRef)),
 	ExtraRare:          int32(unsafe.Offsetof(funcExtra{}.rare)),
 	ThisBindingValue:   int32(unsafe.Offsetof(thisBinding{}.value)),
@@ -241,7 +246,6 @@ var jitEncoding = abi.Encoding{
 	LinkBody:           int32(unsafe.Offsetof(jitLink{}.body)),
 	LinkIn:             int32(unsafe.Offsetof(jitLink{}.in)),
 	LinkParams:         int32(unsafe.Offsetof(jitLink{}.params)),
-	LinkLocals:         int32(unsafe.Offsetof(jitLink{}.locals)),
 	LinkFrame:          int32(unsafe.Offsetof(jitLink{}.frame)),
 	LinkFlags:          int32(unsafe.Offsetof(jitLink{}.flags)),
 	LinkGen:            int32(unsafe.Offsetof(jitLink{}.gen)),
@@ -328,7 +332,7 @@ type jitDeepAdd struct {
 	_      [0]func()
 	from   *shape
 	next   *shape
-	up     [jitAddDepth]*Object
+	up     [jitAddDepth]Object
 	shapes [jitAddDepth]*shape
 	n      uint8
 }
@@ -341,8 +345,8 @@ const jitAddDepth = 6
 // prototypes up to jitAddDepth that none intercepts, as fillStoreCache
 // requires of a cache's -- or false, as for before a layout that does not
 // say o's prototype (jitChainLayout).
-func (r *Runtime) jitDeepAddOf(o *Object, before *shape, key Atom) (jitDeepAdd, bool) {
-	a, ok := r.jitDeepAddFrom(before, o.shape, o.proto(), key)
+func (r *Runtime) jitDeepAddOf(o Object, before *shape, key Atom) (jitDeepAdd, bool) {
+	a, ok := r.jitDeepAddFrom(before, r.objShape(o), r.objProto(o), key)
 	if !ok {
 		return jitDeepAdd{}, false
 	}
@@ -354,18 +358,18 @@ func (r *Runtime) jitDeepAddOf(o *Object, before *shape, key Atom) (jitDeepAdd, 
 
 // jitDeepAddFrom is jitDeepAddOf's addition of key, from shape before to
 // next, to an object whose prototype is proto, with the chain as it is now.
-func (r *Runtime) jitDeepAddFrom(before, next *shape, proto *Object, key Atom) (jitDeepAdd, bool) {
+func (r *Runtime) jitDeepAddFrom(before, next *shape, proto Object, key Atom) (jitDeepAdd, bool) {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
 	if before == nil || before == noShape || before.unique || next == nil || next.unique || next.parent != before || next.key != key ||
 		next.flags&(plain|propWritable) != propWritable {
 		return jitDeepAdd{}, false
 	}
 	a := jitDeepAdd{from: before, next: next}
-	for p := proto; p != nil; p = p.proto() {
-		if int(a.n) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) || !passesWrite(p, key) {
+	for p := proto; p != 0; p = r.objProto(p) {
+		if int(a.n) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(r.objClass(p)) || r.objSynthesizes(p, key) || !r.passesWrite(p, key) {
 			return jitDeepAdd{}, false
 		}
-		a.up[a.n], a.shapes[a.n] = p, p.shape
+		a.up[a.n], a.shapes[a.n] = p, r.objShape(p)
 		a.n++
 	}
 	return a, true
@@ -374,14 +378,14 @@ func (r *Runtime) jitDeepAddFrom(before, next *shape, proto *Object, key Atom) (
 // jitPolyWriteSeenOp is what jitRegWriteSeen learns in e: the write at
 // pc, its site's cache cache, of key where named, to o, of shape
 // before then.
-func (r *Runtime) jitPolyWriteSeenOp(e *jitEntry, pc int, cache *propCache, key Atom, named bool, o *Object, before *shape) {
-	if o != nil && named && !globalVaries(o, key) {
+func (r *Runtime) jitPolyWriteSeenOp(e *jitEntry, pc int, cache *propCache, key Atom, named bool, o Object, before *shape) {
+	if o != 0 && named && !r.globalVaries(o, key) {
 		// Written once: a constant binding, whose next write is Go's too,
 		// and learned then (globalCells).
 		return
 	}
 	p := jitPolySiteAt(e, pc)
-	if o != nil && named {
+	if o != 0 && named {
 		// A setter on the object's prototypes, as for a read's getter: of
 		// the shape the object had, which the setter may have changed.
 		if a, ok := r.jitAccessorCaseOf(o, before, key, true); ok {
@@ -395,10 +399,10 @@ func (r *Runtime) jitPolyWriteSeenOp(e *jitEntry, pc int, cache *propCache, key 
 		return
 	}
 	c := *cache
-	if c.shape == nil || c.shape == noShape || c.getter || c.next == setterNext || c.idx < 0 || c.next == nil && c.p1 != nil {
+	if c.shape == nil || c.shape == noShape || c.getter || c.next == setterNext || c.idx < 0 || c.next == nil && c.p1 != 0 {
 		// No cache: an addition along a chain deeper than one holds, as
 		// the object took it.
-		if o == nil || !named {
+		if o == 0 || !named {
 			return
 		}
 		a, ok := r.jitDeepAddOf(o, before, key)
@@ -495,7 +499,7 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 	}
 	// At a read that learned a primitive's method (jitFeedback's
 	// StringProperty), or one the code may have taken for a string's.
-	if took := jitPrimitiveLearned(e, pc) || r.proto.str != nil && r.proto.str.findOwn(op.key) >= 0; op.method && op.c != nil && took {
+	if took := jitPrimitiveLearned(e, pc) || r.proto.str != 0 && r.objFindOwn(r.proto.str, op.key) >= 0; op.method && op.c != nil && took {
 		if c := op.c; (c.shape == nil || c.shape == noShape) && c.fills == 0 {
 			// An object's method, at a read the code took for a
 			// primitive's, its cache knowing nothing: a function run once
@@ -509,7 +513,7 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 				e.polyReopt = true
 				return
 			}
-		} else if c.shape != nil && c.shape != noShape && c.shape == recv.Object().shape {
+		} else if c.shape != nil && c.shape != noShape && c.shape == r.objShape(recv.Object()) {
 			// So too where the interpreter filled the cache between the
 			// compile and this exit, with the receiver's shape: the code
 			// still takes the read for a string's, and had left at every
@@ -519,14 +523,14 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 			return
 		}
 	}
-	if p := jitPolyAt(e.poly, pc); (op.plain() || op.method) && (p == nil || !p.mega || recv.Object().flags&objPolyProto == 0) {
+	if p := jitPolyAt(e.poly, pc); (op.plain() || op.method) && (p == nil || !p.mega || r.objFlags(recv.Object())&objPolyProto == 0) {
 		// A getter on the receiver or its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (jitFeedback's
 		// Accessor). Not on those of a receiver that keeps its prototype in
 		// its table at a megamorphic site, which takes no case
 		// (jitAddAccessorCase): looking had given each such receiver a
 		// layout of its own (jitChainLayout), a factory's objects each one.
-		if a, ok := r.jitAccessorCaseOf(recv.Object(), recv.Object().shape, op.key, false); ok {
+		if a, ok := r.jitAccessorCaseOf(recv.Object(), r.objShape(recv.Object()), op.key, false); ok {
 			if jitAddAccessorCase(jitPolySiteAt(e, pc), a) {
 				e.polyReopt = true
 			}
@@ -535,8 +539,8 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 	}
 	r.jit.megaFill(recv.Object(), op.key)
 	absent := r.jitMegaFillProto(recv.Object(), op.key)
-	var c propCache
-	r.fillScratch(&c, recv.Object(), op.key, false)
+	c := r.scratchOf(propCache{})
+	r.fillScratch(c, recv.Object(), op.key, false)
 	if c.shape == nil {
 		// One a cache cannot hold, found past its two prototypes.
 		if r.jitAddDeepReadOf(jitPolySiteAt(e, pc), recv.Object(), op.key) {
@@ -555,12 +559,12 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 		return
 	}
 	holder := recv.Object()
-	if c.p2 != nil {
+	if c.p2 != 0 {
 		holder = c.p2
-	} else if c.p1 != nil {
+	} else if c.p1 != 0 {
 		holder = c.p1
 	}
-	if c.idx < int32(holder.valn) && !holder.vals()[c.idx].IsNumber() {
+	if c.idx < int32(r.objValn(holder)) && !r.objVals(holder)[c.idx].IsNumber() {
 		jitNumberMissed(e, pc)
 	}
 	// A shape it was not compiled for: at a megamorphic site, the
@@ -575,7 +579,7 @@ func (r *Runtime) jitOwnNameSeen(op *jitPropOp) (own, learned bool) {
 	if op.write || op.c == nil || op.key != atomName || !op.recv.IsObject() {
 		return false, false
 	}
-	if o := op.recv.Object(); o.class != ClassFunction || !o.synthesizes(atomName) {
+	if o := op.recv.Object(); r.objClass(o) != ClassFunction || !r.objSynthesizes(o, atomName) {
 		return false, false
 	}
 	if op.c.instanceProto == siteOwnNames {
@@ -596,7 +600,7 @@ func (r *Runtime) jitOwnNameSeen(op *jitPropOp) (own, learned bool) {
 // the site has met; a method none of them has, Go reads (jitPolySeenOp).
 func (r *Runtime) jitPrimitiveSeen(e *jitEntry, pc int, op *jitPropOp) bool {
 	var sites *[]uint32
-	var proto *Object
+	var proto Object
 	switch recv := op.recv; {
 	case recv.IsNumber():
 		sites, proto = &e.numSites, r.proto.number
@@ -605,7 +609,7 @@ func (r *Runtime) jitPrimitiveSeen(e *jitEntry, pc int, op *jitPropOp) bool {
 	default:
 		return false
 	}
-	if !op.method || proto == nil {
+	if !op.method || proto == 0 {
 		return false
 	}
 	at := uint32(pc)
@@ -672,10 +676,11 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		return
 	}
 	o := recv.Object()
+	osh := r.objShape(o)
 	dataSeen := op.c != nil && op.c.shape != nil && op.c.shape != noShape && !op.c.getter && op.c.idx >= 0 ||
 		len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0
 	if !dataSeen && !p.mega && (op.plain() || op.method || write) {
-		if a, ok := r.jitAccessorCaseOf(o, o.shape, key, write); ok {
+		if a, ok := r.jitAccessorCaseOf(o, osh, key, write); ok {
 			// A getter or setter on the receiver or its prototypes: learn it
 			// (or mark mega if a second distinct function or >jitPropertyCases
 			// shapes appear). Handled before p.missed so an ExitHost from an
@@ -685,8 +690,8 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 			return
 		}
 	}
-	i := slices.IndexFunc(p.missed, func(m jitMissed) bool { return m.shape == o.shape })
-	if o.shape == nil || i >= 0 && p.missed[i].serial < serial || i < 0 && len(p.missed) >= jitMissedShapes {
+	i := slices.IndexFunc(p.missed, func(m jitMissed) bool { return m.shape == osh })
+	if osh == nil || i >= 0 && p.missed[i].serial < serial || i < 0 && len(p.missed) >= jitMissedShapes {
 		// An object with no shape, which the VM gives one only once a
 		// cache asks -- an empty one, made anew each time; one of a shape
 		// the site deoptimized for before, in code compiled since: what
@@ -706,16 +711,17 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	}
 	// A loose layout of o's own, which nothing remembers, only says here that
 	// the site met it.
-	o.undrop()
-	remember(o.cacheShape())
-	p.missed = append(p.missed, jitMissed{o.shape, max(serial, r.jit.regSerial)})
-	if a, ok := r.jitAccessorCaseOf(o, o.shape, key, write); ok {
+	r.objUndrop(o)
+	remember(r.objCacheShape(o))
+	osh = r.objShape(o)
+	p.missed = append(p.missed, jitMissed{osh, max(serial, r.jit.regSerial)})
+	if a, ok := r.jitAccessorCaseOf(o, osh, key, write); ok {
 		// A getter, or a setter, on its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (Accessor).
 		jitAddAccessorCase(p, a)
 		return
 	}
-	if i := o.findOwn(key); i >= 0 && o.shape != nil && int(i) < int(o.shape.n) && o.shape.keys[i].flags&propAccessor != 0 {
+	if i := r.objFindOwn(o, key); i >= 0 && osh != nil && int(i) < int(osh.n) && osh.keys[i].flags&propAccessor != 0 {
 		// An accessor the receiver has itself -- an object literal's get
 		// x() -- which no cache holds: read or written by Go from native
 		// code once compiled again, its getter or setter called there on
@@ -737,9 +743,9 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	// would teach it (ownScan, cachedGet): the interpreter,
 	// which makes the read after, reads an object's small table without
 	// it (plainOwn).
-	if c.holder(o) == nil && !op.update {
+	if r.cacheHolder(c, o) == 0 && !op.update {
 		r.fillPropCache(c, o, key, op.plain())
-	} else if c.holder(o) == nil {
+	} else if r.cacheHolder(c, o) == 0 {
 		// add_prop's read, whose site is its store's: the store, at its
 		// shape, writes the entry's index in o's own table
 		// (storeCached), so the site takes only an entry that is the
@@ -748,10 +754,10 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		// had written o.n++'s NaN over o's first property, Box2D's
 		// broadphase's m_tree at its first proxy -- the store fills as
 		// it adds the property.
-		n := *c
+		n := r.scratchOf(*c)
 		n.poly = nil
-		r.fillScratch(&n, o, key, op.plain())
-		if n.shape == o.shape && n.fills > c.fills && ownOf(&n) == n.shape && n.idx < n.shape.n &&
+		r.fillScratch(n, o, key, op.plain())
+		if n.shape == r.objShape(o) && n.fills > c.fills && ownOf(n) == n.shape && n.idx < n.shape.n &&
 			n.shape.keys[n.idx].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
 			r.fillCache(c, propCache{shape: n.shape, idx: n.idx, fills: n.fills}, jitBuilt && r.jitOn())
 		}
@@ -759,7 +765,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	if c.fills >= maxCacheFills {
 		return
 	}
-	if c.holder(o) == nil {
+	if r.cacheHolder(c, o) == 0 {
 		// One a cache cannot hold: past its two prototypes, or none of
 		// them has it, or not of a shape the cache may hold.
 		if r.jitAddDeepReadOf(p, o, key) {
@@ -774,12 +780,12 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		return
 	}
 	holder := o
-	if c.p2 != nil {
+	if c.p2 != 0 {
 		holder = c.p2
-	} else if c.p1 != nil {
+	} else if c.p1 != 0 {
 		holder = c.p1
 	}
-	if c.idx < int32(holder.valn) && !holder.vals()[c.idx].IsNumber() && !op.operator {
+	if c.idx < int32(r.objValn(holder)) && !r.objVals(holder)[c.idx].IsNumber() && !op.operator {
 		jitNumberMissed(e, pc)
 	}
 }
@@ -790,13 +796,16 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 // too large to search, finds it there natively. AST nodes of a dozen
 // fields and twenty kinds, Octane's Typescript's, had their every read
 // and write at such sites left to Go.
-func (s *jitState) megaFill(o *Object, key Atom) {
-	sh := o.shape
-	if sh == nil || sh.loose || o.class != ClassObject && o.class != ClassFunction || int(o.valn) <= abi.MaxScan {
+func (s *jitState) megaFill(o Object, key Atom) {
+	r := s.rt
+	sh := r.objShape(o)
+	cls := r.objClass(o)
+	valn := r.objValn(o)
+	if sh == nil || sh.loose || cls != ClassObject && cls != ClassFunction || int(valn) <= abi.MaxScan {
 		return
 	}
-	i := o.findOwn(key)
-	if i < 0 || int(i) >= len(sh.keys) || int(i) >= int(o.valn) {
+	i := r.objFindOwn(o, key)
+	if i < 0 || int(i) >= len(sh.keys) || int(i) >= int(valn) {
 		return
 	}
 	flags := sh.keys[i].flags
@@ -804,7 +813,7 @@ func (s *jitState) megaFill(o *Object, key Atom) {
 		return
 	}
 	idx := uint32(i)
-	if flags&propWritable != 0 && !sh.pristine && globalVaries(o, key) {
+	if flags&propWritable != 0 && !sh.pristine && r.globalVaries(o, key) {
 		// Not a pristine object's, whose writes are left to Go, which
 		// tells it it is no longer (shape's pristine); nor of a constant
 		// global, which Go ends (globalCells).
@@ -812,20 +821,24 @@ func (s *jitState) megaFill(o *Object, key Atom) {
 	}
 	// Remembered, so that it never changes, as any cache's shape.
 	remember(sh)
-	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: idx}, nil)
+	s.megaPut(sh, abi.MegaEntry{Key: uint32(key), Index: idx}, nil)
 }
 
-// megaPut puts n into its set of the megamorphic cache, first, the others
-// moved down: an entry of its shape and key replaced, or, with none, the
+// megaPut puts n, an entry of the shape sh, into its set of the megamorphic
+// cache, first, the others moved down: an entry of its shape and key replaced,
+// or, with none, the
 // set's last let go. chain, if not nil, is n's chain, copied into a chain
 // of the set's own (megaTables) that no entry left in it points to, which
 // n then points to; the others' chains stay where they are. A fill so
 // allocates nothing but the chains' table, once: a megamorphic site that
 // meets a new prototype at each turn fills an entry at each, which had
 // allocated a chain at each, and the collector marked them.
-func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
+func (s *jitState) megaPut(sh *shape, n abi.MegaEntry, chain *abi.MegaChain) {
+	if n.Shape = s.rt.ensureShapeRecord(sh); n.Shape == 0 {
+		return
+	}
 	s.megaBack()
-	base := abi.MegaSet((*shape)(n.Shape).number(), n.Key)
+	base := abi.MegaSet(n.Shape, n.Key)
 	set := s.mega[base:][:abi.MegaWays]
 	at := len(set) - 1
 	for w := range set {
@@ -939,38 +952,54 @@ func (s *jitState) megaClear() {
 	}
 }
 
+// megaAwayClear empties the megamorphic cache that a turn's end let go of, if
+// it is still there, as shapes die: its entries name them by numbers that
+// others are given (sweepJITWeak).
+func (s *jitState) megaAwayClear() {
+	if m := s.rt.weakMaps; m != nil {
+		if t := m.turn.away.Value(); t != nil && t.mega != nil {
+			clear(t.mega.cache[:])
+		}
+	}
+}
+
 // megaAnswers reports whether the megamorphic cache answers a read of key
 // from o as native code reads it (mir's mega): an entry of o's shape and
 // key, o's own property, or along a chain whose prototypes still
 // have the shapes it names -- the last's prototype none, for a
 // property none of them has.
-func (s *jitState) megaAnswers(o *Object, key Atom) bool {
-	sh := o.shape
-	if s.mega == nil || sh == nil {
+func (s *jitState) megaAnswers(o Object, key Atom) bool {
+	r := s.rt
+	sh := r.objShape(o)
+	if s.mega == nil || sh == nil || sh.recordID == 0 {
 		return false
 	}
-	for _, e := range s.mega[abi.MegaSet(sh.number(), uint32(key)):][:abi.MegaWays] {
-		if e.Shape != unsafe.Pointer(sh) || e.Key != uint32(key) {
+	for _, e := range s.mega[abi.MegaSet(sh.recordID, uint32(key)):][:abi.MegaWays] {
+		if e.Shape != sh.recordID || e.Key != uint32(key) {
 			continue
 		}
-		if e.Chain == nil {
+		if e.Index&(abi.MegaFar|abi.MegaAbsent) == 0 {
 			return true
+		}
+		if e.Index&abi.MegaNear != 0 {
+			proto := r.objProto(o)
+			return proto != 0 && uint32(proto) == uint32(e.Next) && r.head(proto).Aux32 == uint32(e.Next>>32)
 		}
 		if e.Index&abi.MegaCell != 0 {
 			return (*protoCell)(e.Chain).valid
 		}
 		p := o
 		for _, l := range (*abi.MegaChain)(e.Chain) {
-			if l.Shape == nil {
+			if l == 0 {
 				break
 			}
-			next := p.proto()
-			if next == nil || unsafe.Pointer(next.shape) != l.Shape {
+			next := r.objProto(p)
+			if next == 0 || r.head(next).Aux32 != l {
 				return false
 			}
 			p = next
 		}
-		return e.Index&abi.MegaAbsent == 0 || p.proto() == nil
+		return e.Index&abi.MegaAbsent == 0 || r.objProto(p) == 0
 	}
 	return false
 }
@@ -980,7 +1009,7 @@ func (s *jitState) megaAnswers(o *Object, key Atom) bool {
 // cache remembers the read by the chain's cell (fillChainCache): native
 // code reads such a site megamorphically (jitFeedback.megamorphic), and
 // finds it there from its first run, rather than after its first exit.
-func (r *Runtime) jitNoteChainRead(o *Object, key Atom) {
+func (r *Runtime) jitNoteChainRead(o Object, key Atom) {
 	if r.jit == nil {
 		return
 	}
@@ -997,48 +1026,53 @@ func (r *Runtime) jitNoteChainRead(o *Object, key Atom) {
 // whose site met more shapes than it was compiled for -- a method of a
 // base class, read of objects of many subclasses -- then finds it
 // natively, as V8's megamorphic loads do, where it had left native code.
-func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
+func (r *Runtime) jitMegaFillProto(o Object, key Atom) (absent bool) {
 	_, absent = r.jitMegaProtoSlot(o, key)
 	return absent
 }
 
 // jitMegaProtoSlot returns the data slot the fill found, or reports that
 // nothing on the chain has key. Neither on a chain it cannot cache.
-func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent bool) {
+func (r *Runtime) jitMegaProtoSlot(o Object, key Atom) (slot *Value, absent bool) {
 	s := r.jit
-	sh := o.shape
-	if sh == nil || sh == noShape || sh.loose || o.class != ClassObject && o.class != ClassFunction ||
-		key.IsIndex() || o.synthesizes(key) || o.findOwn(key) >= 0 {
+	h := r.head(o)
+	sh := r.headShape(h)
+	cls := headClass(h)
+	if sh == nil || sh == noShape || sh.loose || cls != ClassObject && (cls != ClassFunction || r.objSynthesizes(o, key)) ||
+		key.IsIndex() || sh.find(int(r.refs.PropsLen(h)), key) >= 0 {
 		return nil, false
 	}
-	var chain abi.MegaChain
+	var chain [abi.MegaDepth]*shape
 	n := 0
-	var holder *Object
+	var holder Object
 	foundIdx := int32(-1)
-	for p := o.proto(); p != nil; p = p.proto() {
+	for p := r.headProto(h, sh); p != 0; {
 		r.settleOwnNames(p, key)
 		// A MegaChain checks each link's shape and loads
 		// its prototype from the object. Keep a prototype in its slot
 		// until a longer chain needs a cell (chainCell).
-		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
-			p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) {
+		ph := r.head(p)
+		psh := r.headShape(ph)
+		if headFlags(ph)&objPolyProto == 0 {
+			psh = r.ensureProtoShape(p)
+		}
+		if pcls := headClass(ph); psh == nil || psh.loose || !shapeClass(pcls) || pcls != ClassObject && r.objSynthesizes(p, key) {
 			return nil, false
 		}
 		if n < abi.MegaDepth {
-			chain[n] = abi.MegaLink{Shape: unsafe.Pointer(p.shape)}
+			chain[n] = psh
 		}
 		n++
-		i := p.findOwn(key)
+		i := psh.find(int(r.refs.PropsLen(ph)), key)
 		if i < 0 {
+			p = r.headProto(ph, psh)
 			continue
 		}
-		if i >= p.shape.n || int(i) >= int(p.valn) || p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if psh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 			return nil, false
 		}
 		holder, foundIdx = p, i
-		// i is below valn. Take the slot directly as valAt does:
-		// checkptr moves vals' temporary slice header to the heap.
-		slot = (*Value)(unsafe.Add(unsafe.Pointer(p.valp), uintptr(i)*unsafe.Sizeof(Value{})))
+		slot = r.headSlot(ph, i)
 		break
 	}
 	if n > abi.MegaDepth {
@@ -1046,50 +1080,74 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 		// (abi.MegaCell). Only sound when o is not objPolyProto (so o.shape
 		// fixes o.proto()); depoly o once if it still holds its prototype in
 		// its table.
-		if o.flags&objPolyProto != 0 {
-			depoly[struct{}](o)
-			sh = o.shape
-			if sh == nil || sh.loose || o.flags&objPolyProto != 0 {
+		if headFlags(h)&objPolyProto != 0 {
+			r.depoly(o)
+			sh = r.headShape(h)
+			if sh == nil || sh.loose || headFlags(h)&objPolyProto != 0 {
 				return nil, false
 			}
 		}
-		cell := r.chainCell(o.proto())
+		cell := r.chainCell(r.headProto(h, sh))
 		if cell == nil {
 			return nil, false
 		}
 		remember(sh)
-		if holder != nil {
-			s.megaPut(abi.MegaEntry{
-				Shape: unsafe.Pointer(sh),
-				Chain: unsafe.Pointer(cell),
-				Key:   uint32(key),
-				Index: uint32(foundIdx) | abi.MegaCell,
-				Next:  unsafe.Pointer(holder),
-			}, nil)
+		if holder != 0 {
+			s.megaPut(sh, megaCellEntry(key, cell, holder, foundIdx), nil)
 			return slot, false
 		}
-		s.megaPut(abi.MegaEntry{
-			Shape: unsafe.Pointer(sh),
-			Chain: unsafe.Pointer(cell),
-			Key:   uint32(key),
-			Index: abi.MegaAbsent | abi.MegaCell,
-		}, nil)
+		s.megaPut(sh, megaCellEntry(key, cell, 0, 0), nil)
 		return nil, true
 	}
 	remember(sh)
 	for _, l := range chain[:n] {
-		remember((*shape)(l.Shape))
+		remember(l)
 	}
-	if holder != nil {
-		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(foundIdx)}, &chain)
+	if n == 1 && holder != 0 && headFlags(h)&objPolyProto == 0 {
+		// The receiver's shape settles its prototype, which the entry names
+		// with its shape: a method of a class, mostly.
+		if id := r.ensureShapeRecord(chain[0]); id != 0 {
+			s.megaPut(sh, abi.MegaEntry{Key: uint32(key), Index: uint32(foundIdx) | abi.MegaFar | abi.MegaNear,
+				Next: abi.MegaNearNext(uint32(holder), id)}, nil)
+		}
+		return slot, false
+	}
+	links, ok := r.megaLinks(chain[:n])
+	if !ok {
+		return slot, holder == 0
+	}
+	if holder != 0 {
+		s.megaPut(sh, abi.MegaEntry{Key: uint32(key), Index: uint32(foundIdx) | abi.MegaFar}, &links)
 		return slot, false
 	}
 	// On none of them: the read's value is undefined, the chain all of
 	// them (abi.MegaAbsent), as V8's loads of a nonexistent property find
 	// it. Box2D's tree nodes, given a child only once they have one, read
 	// a leaf's child1 so at every IsLeaf, which had left native code.
-	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: abi.MegaAbsent}, &chain)
+	s.megaPut(sh, abi.MegaEntry{Key: uint32(key), Index: abi.MegaAbsent | abi.MegaFar}, &links)
 	return nil, true
+}
+
+// megaLinks is the chain of prototypes of the shapes in chain as an entry of
+// the megamorphic cache names them, or not ok where one has no number.
+func (r *Runtime) megaLinks(chain []*shape) (links abi.MegaChain, ok bool) {
+	for i, sh := range chain {
+		if links[i] = r.ensureShapeRecord(sh); links[i] == 0 {
+			return links, false
+		}
+	}
+	return links, true
+}
+
+// megaCellEntry is the megamorphic cache's entry of key by the validity cell
+// of the receiver's prototype chain: holder's property at i, or, holder being
+// none, absent.
+func megaCellEntry(key Atom, cell *protoCell, holder Object, i int32) abi.MegaEntry {
+	e := abi.MegaEntry{Key: uint32(key), Chain: unsafe.Pointer(cell), Index: abi.MegaFar | abi.MegaCell | abi.MegaAbsent}
+	if holder != 0 {
+		e.Index, e.Next = abi.MegaFar|abi.MegaCell|uint32(i), uint64(holder)
+	}
+	return e
 }
 
 // jitPrimProto is the realm's prototype a read of key on recv, a string, a
@@ -1097,14 +1155,14 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 // probed by in its place; nil where the primitive answers itself (a
 // string's length, an index) or is of another type (null, undefined, a
 // symbol, a BigInt).
-func (r *Runtime) jitPrimProto(recv Value, key Atom) *Object {
+func (r *Runtime) jitPrimProto(recv Value, key Atom) Object {
 	if key.IsIndex() {
-		return nil
+		return 0
 	}
 	switch {
 	case recv.IsString():
 		if key == atomLength {
-			return nil
+			return 0
 		}
 		return r.proto.str
 	case recv.IsNumber():
@@ -1112,7 +1170,7 @@ func (r *Runtime) jitPrimProto(recv Value, key Atom) *Object {
 	case recv.IsBool():
 		return r.proto.boolean
 	}
-	return nil
+	return 0
 }
 
 // jitMegaFillPrim fills abi.MegaCache for a read of key on a string, a
@@ -1123,60 +1181,53 @@ func (r *Runtime) jitPrimProto(recv Value, key Atom) *Object {
 // prototype's chain (abi.MegaCell), its holder's or absent. It reports
 // whether it filled one.
 func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
+	const plain = propAccessor | propPrivate | propDeleted | propUninit
 	s := r.jit
 	if s == nil {
 		return false
 	}
 	proto := r.jitPrimProto(recv, key)
-	if proto == nil || r.ensureProtoShape(proto) == nil || proto.cacheShape() == nil || proto.flags&objPolyProto != 0 || proto.synthesizes(key) {
+	if proto == 0 {
 		return false
 	}
-	sh := proto.shape
-	if i := proto.findOwn(key); i >= 0 {
-		if i >= sh.n || int(i) >= int(proto.valn) || sh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+	h := r.head(proto)
+	sh := r.ensureProtoShape(proto)
+	if sh == nil || sh.loose || headFlags(h)&objPolyProto != 0 || r.objSynthesizes(proto, key) {
+		return false
+	}
+	if i := sh.find(int(r.refs.PropsLen(h)), key); i >= 0 {
+		if sh.keys[i].flags&plain != 0 {
 			return false
 		}
 		remember(sh)
-		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(i)}, nil)
+		s.megaPut(sh, abi.MegaEntry{Key: uint32(key), Index: uint32(i)}, nil)
 		return true
 	}
-	var holder *Object
+	var holder Object
 	foundIdx := int32(-1)
-	for p := proto.proto(); p != nil; p = p.proto() {
-		if r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) {
+	for p := r.headProto(h, sh); p != 0; {
+		ph := r.head(p)
+		psh := r.ensureProtoShape(p)
+		if psh == nil || psh.loose || !shapeClass(headClass(ph)) || r.objSynthesizes(p, key) {
 			return false
 		}
-		i := p.findOwn(key)
+		i := psh.find(int(r.refs.PropsLen(ph)), key)
 		if i < 0 {
+			p = r.headProto(ph, psh)
 			continue
 		}
-		if i >= p.shape.n || int(i) >= int(p.valn) || p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if psh.keys[i].flags&plain != 0 {
 			return false
 		}
 		holder, foundIdx = p, i
 		break
 	}
-	cell := r.chainCell(proto.proto())
+	cell := r.chainCell(r.headProto(h, sh))
 	if cell == nil {
 		return false
 	}
 	remember(sh)
-	if holder != nil {
-		s.megaPut(abi.MegaEntry{
-			Shape: unsafe.Pointer(sh),
-			Chain: unsafe.Pointer(cell),
-			Key:   uint32(key),
-			Index: uint32(foundIdx) | abi.MegaCell,
-			Next:  unsafe.Pointer(holder),
-		}, nil)
-		return true
-	}
-	s.megaPut(abi.MegaEntry{
-		Shape: unsafe.Pointer(sh),
-		Chain: unsafe.Pointer(cell),
-		Key:   uint32(key),
-		Index: abi.MegaAbsent | abi.MegaCell,
-	}, nil)
+	s.megaPut(sh, megaCellEntry(key, cell, holder, foundIdx), nil)
 	return true
 }
 
@@ -1191,35 +1242,39 @@ func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
 // write whose site met more shapes than it was compiled for -- o.y = j on
 // objects Object.create made of a prototype each call of a function makes
 // anew -- had had each addition made by Go.
-func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
+func (r *Runtime) jitMegaFillAdd(o Object, from *shape, key Atom) {
 	s := r.jit
-	next := o.shape
+	next := r.objShape(o)
 	if s == nil || from == nil || from.loose || from.unique || from.tree == nil || next == nil || next.loose || next.unique ||
-		next.parent != from || next.n != from.n+1 || int(o.valn) != int(next.n) || o.class != ClassObject || o == r.global ||
+		next.parent != from || next.n != from.n+1 || int(r.objValn(o)) != int(next.n) || r.objClass(o) != ClassObject || o == r.global ||
 		key.IsIndex() || next.keys[from.n] != (propKey{key: key, flags: propDefault}) {
 		return
 	}
-	var chain abi.MegaChain
+	var chain [abi.MegaDepth]*shape
 	n := 0
-	for p := o.proto(); p != nil; p = p.proto() {
+	for p := r.objProto(o); p != 0; p = r.objProto(p) {
 		if n == abi.MegaDepth {
 			return
 		}
 		// As in jitMegaFillProto, a slot needs no layout of its own.
-		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
-			p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) ||
-			p.findOwn(key) >= 0 {
+		if r.objFlags(p)&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
+			r.cacheShape(p) == nil || !shapeClass(r.objClass(p)) || r.objSynthesizes(p, key) ||
+			r.objFindOwn(p, key) >= 0 {
 			return
 		}
-		chain[n] = abi.MegaLink{Shape: unsafe.Pointer(p.shape)}
+		chain[n] = r.objShape(p)
 		n++
 	}
 	remember(from)
 	remember(next)
 	for _, l := range chain[:n] {
-		remember((*shape)(l.Shape))
+		remember(l)
 	}
-	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(from), Key: uint32(key), Index: abi.MegaWritable | abi.MegaAbsent, Next: unsafe.Pointer(next)}, &chain)
+	links, ok := r.megaLinks(chain[:n])
+	if !ok {
+		return
+	}
+	s.megaPut(from, abi.MegaEntry{Key: uint32(key), Index: abi.MegaWritable | abi.MegaAbsent | abi.MegaFar, Next: uint64(uintptr(unsafe.Pointer(next)))}, &links)
 }
 
 // jitNumberMissed notes that the read at pc met a value that is not a
@@ -1251,6 +1306,7 @@ func jitNumberMissed(e *jitEntry, pc int) {
 // shifting those after it, so that a pointer returned before may then
 // point at another pc's site; no caller holds one across another call.
 func jitPolySiteAt(e *jitEntry, pc int) *jitPolySite {
+	e.took()
 	if e.polyTaken {
 		e.poly, e.polyTaken = slices.Clone(e.poly), false
 	}
@@ -1341,6 +1397,10 @@ func jitSuperseded(s, t *shape) bool {
 // the site has met objects of a second shape.
 type jitCacheSeen = *propSeen
 
+// hasSeen reports whether p carries any jitCacheSeen entries (so GC sweeping
+// all poly entries must not discard p while p.seen is still present).
+func (p *propPoly) hasSeen() bool { return p.seen != nil }
+
 // seenOf is c's earlier entries (propPoly.seen), or nil.
 func (c *propCache) seenOf() *propSeen {
 	if c.poly == nil {
@@ -1413,7 +1473,7 @@ func (c *propCache) jitPrimWriteSeen() bool {
 type jitDeepRead struct {
 	_      [0]func()
 	shape  *shape
-	up     [jitAddDepth]*Object
+	up     [jitAddDepth]Object
 	shapes [jitAddDepth]*shape
 	idx    int32
 	n      uint8
@@ -1426,7 +1486,7 @@ func (d *jitDeepRead) whole() bool {
 		return false
 	}
 	for i := range d.up[:d.n] {
-		if d.up[i] == nil || d.shapes[i] == nil {
+		if d.up[i] == 0 || d.shapes[i] == nil {
 			return false
 		}
 	}
@@ -1441,28 +1501,31 @@ func (d *jitDeepRead) whole() bool {
 // numeric one, which names its elements, is read so at any depth: its
 // methods, on its type's prototype and %TypedArray%.prototype. It is
 // noted for the layout jitChainLayout gives o.
-func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
-	typed := o.class == ClassTypedArray && r.jitTypedNamed(o, key)
-	if key.IsIndex() || o.shape == nil || o.shape == noShape || !shapeClass(o.class) && !typed || o.synthesizes(key) || o.findOwn(key) >= 0 {
+func (r *Runtime) jitDeepReadOf(o Object, key Atom) (jitDeepRead, bool) {
+	cls := r.objClass(o)
+	osh := r.objShape(o)
+	typed := cls == ClassTypedArray && r.jitTypedNamed(o, key)
+	if key.IsIndex() || osh == nil || osh == noShape || !shapeClass(cls) && !typed || r.objSynthesizes(o, key) || r.objFindOwn(o, key) >= 0 {
 		return jitDeepRead{}, false
 	}
-	var up [jitAddDepth]*Object
+	var up [jitAddDepth]Object
 	var shapes [jitAddDepth]*shape
 	n := 0
-	for p := o.proto(); p != nil; p = p.proto() {
-		if n == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) {
+	for p := r.objProto(o); p != 0; p = r.objProto(p) {
+		if n == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(r.objClass(p)) || r.objSynthesizes(p, key) {
 			return jitDeepRead{}, false
 		}
-		up[n], shapes[n] = p, p.shape
+		psh := r.objShape(p)
+		up[n], shapes[n] = p, psh
 		n++
-		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || n <= 2 && !typed {
+		if i := r.objFindOwn(p, key); i >= 0 {
+			if psh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || n <= 2 && !typed {
 				return jitDeepRead{}, false
 			}
-			if _, ok := r.jitChainLayout(o, o.shape); !ok {
+			if _, ok := r.jitChainLayout(o, osh); !ok {
 				return jitDeepRead{}, false
 			}
-			d := jitDeepRead{shape: rememberObj(o), up: up, shapes: shapes, idx: int32(i), n: uint8(n)}
+			d := jitDeepRead{shape: r.rememberObj(o), up: up, shapes: shapes, idx: int32(i), n: uint8(n)}
 			for _, s := range shapes[:n] {
 				remember(s)
 			}
@@ -1475,11 +1538,11 @@ func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 // jitTypedNamed reports whether key names, on o, a typed array, a
 // property its prototypes answer: no canonical numeric string, which
 // names an element or nothing (typedArrayIndex), nor a symbol of its own.
-func (r *Runtime) jitTypedNamed(o *Object, key Atom) bool {
+func (r *Runtime) jitTypedNamed(o Object, key Atom) bool {
 	if key.IsIndex() || r.typedArrayIndex(o, key).numeric {
 		return false
 	}
-	_, ok := o.dataOf().(*typedArrayData)
+	_, ok := r.objData(o).(*typedArrayData)
 	return ok
 }
 
@@ -1491,11 +1554,12 @@ func (r *Runtime) jitTypedNamed(o *Object, key Atom) bool {
 // from the first (jitFeedback.Property); before, it left native code at
 // every such read, learning nothing, until its callers stopped calling it
 // natively.
-func (r *Runtime) jitNoteDeepRead(c *propCache, o *Object, key Atom) {
+func (r *Runtime) jitNoteDeepRead(c *propCache, o Object, key Atom) {
 	s := c.seenOf()
+	osh := r.objShape(o)
 	if s != nil {
 		for i := range s.reads {
-			if s.reads[i].shape == o.shape {
+			if s.reads[i].shape == osh {
 				return
 			}
 		}
@@ -1512,6 +1576,7 @@ func (r *Runtime) jitNoteDeepRead(c *propCache, o *Object, key Atom) {
 		c.setSeen(s)
 	}
 	s.reads = append(s.reads, d)
+	r.cacheListed(c)
 	r.jitCacheLearned()
 }
 
@@ -1519,7 +1584,7 @@ func (r *Runtime) jitNoteDeepRead(c *propCache, o *Object, key Atom) {
 // the prototypes a cache holds (jitDeepReadOf), where p has room for it,
 // and reports whether it did: one p cannot take is not looked for, which
 // would give o a layout of its own for nothing (jitChainLayout).
-func (r *Runtime) jitAddDeepReadOf(p *jitPolySite, o *Object, key Atom) bool {
+func (r *Runtime) jitAddDeepReadOf(p *jitPolySite, o Object, key Atom) bool {
 	if len(p.cases)+len(p.reads) >= jitPropertyCases {
 		return false
 	}
@@ -1543,7 +1608,7 @@ func jitAddDeepRead(p *jitPolySite, d jitDeepRead) bool {
 // chain as it is when the code is compiled (jitDeepAddFrom).
 type jitDeepSeen struct {
 	from, next *shape
-	proto      *Object
+	proto      Object
 }
 
 // jitNoteDeepAdd notes, in c's entries seen, an addition a write made to an
@@ -1554,7 +1619,7 @@ type jitDeepSeen struct {
 // native code learned such additions one exit and one compile at a time:
 // a constructor's at each of its sites in turn, for each of its receivers'
 // shapes.
-func (r *Runtime) jitNoteDeepAdd(c *propCache, from, next *shape, proto *Object) {
+func (r *Runtime) jitNoteDeepAdd(c *propCache, from, next *shape, proto Object) {
 	s := c.seenOf()
 	if s != nil {
 		for _, d := range s.deep {
@@ -1570,6 +1635,7 @@ func (r *Runtime) jitNoteDeepAdd(c *propCache, from, next *shape, proto *Object)
 		c.setSeen(s)
 	}
 	s.deep = append(s.deep, jitDeepSeen{from: remember(from), next: remember(next), proto: proto})
+	r.cacheListed(c)
 	r.jitCacheLearned()
 }
 
@@ -1608,7 +1674,7 @@ func jitNoteSeen(p *propPoly, old, n propCache) *propPoly {
 // jitSeenSite is what jitRegSeenFeedback learns in e: the site at pc, its
 // cache, a write's or a read's, of key where named, the additions along
 // chains deeper than a cache holds made by deep (jitDeepAddFrom's).
-func jitSeenSite(e *jitEntry, pc int, cache *propCache, write bool, key Atom, named bool, deep func(from, next *shape, proto *Object, key Atom) (jitDeepAdd, bool)) {
+func jitSeenSite(e *jitEntry, pc int, cache *propCache, write bool, key Atom, named bool, deep func(from, next *shape, proto Object, key Atom) (jitDeepAdd, bool)) {
 	if cache.poly == nil {
 		return
 	}
@@ -1660,7 +1726,7 @@ func jitSeenSite(e *jitEntry, pc int, cache *propCache, write bool, key Atom, na
 // jitSeenCase is jitSeenSite's of c, a case the site at pc met, a write's
 // or a read's, whose cache holds now.
 func jitSeenCase(e *jitEntry, pc int, c propCache, write bool, now *shape) {
-	if c.shape == nil || c.shape == noShape || c.getter || c.idx < 0 || write && (c.next == setterNext || c.next == nil && c.p1 != nil) {
+	if c.shape == nil || c.shape == noShape || c.getter || c.idx < 0 || write && (c.next == setterNext || c.next == nil && c.p1 != 0) {
 		return
 	}
 	p := jitPolySiteAt(e, pc)
@@ -1704,7 +1770,7 @@ type jitLiteral struct {
 	// captured bindings' cells unwritten (jitFillClosures); env is fn's
 	// closures' environment.
 	tmpl Value
-	env  *Object
+	env  Object
 }
 
 // jitLiteralRoom bounds the room learned from one array result. Larger
@@ -1724,6 +1790,7 @@ func (r *Runtime) jitObjectLiteral(e *jitEntry, cl *closure, pc int, site uint32
 	if root == nil {
 		return nil
 	}
+	e.took()
 	e.literals = append(e.literals, jitLiteral{pc: int32(pc), root: root, pool: new(abi.ObjectPool), n: n, fn: cl.fn})
 	l := &e.literals[len(e.literals)-1]
 	// Its pool learns into its site's record (literalkeys.go).
@@ -1737,6 +1804,7 @@ func (r *Runtime) jitObjectLiteral(e *jitEntry, cl *closure, pc int, site uint32
 // of n elements, made in e: native code makes its arrays from a pool of
 // arrays with room for them, none yet.
 func (r *Runtime) jitArrayLiteral(e *jitEntry, cl *closure, pc, n int) *jitLiteral {
+	e.took()
 	e.literals = append(e.literals, jitLiteral{pc: int32(pc), pool: new(abi.ObjectPool), array: true, n: n, fn: cl.fn})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(jitLiteralArraySource(r, cl, l.pool, pc, n))
@@ -1753,6 +1821,7 @@ func (r *Runtime) jitRegExpLiteral(e *jitEntry, cl *closure, pc int, lit *byteco
 	if _, err := r.newRegExpLiteral(lit); err != nil {
 		return nil
 	}
+	e.took()
 	e.literals = append(e.literals, jitLiteral{pc: int32(pc), pool: new(abi.ObjectPool), lit: lit, fn: cl.fn})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(&jitPoolSource{lit: lit})
@@ -1771,7 +1840,12 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		pool.Size = abi.PoolSize
 	}
 	clear(pool.Objects[:])
-	if l.tmpl.template() != nil {
+	clear(pool.Refs[:])
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
+	}
+	if r.templateOf(l.tmpl) != nil {
 		r.jitFillClosures(pool, l.tmpl, l.fn, l.env)
 		return
 	}
@@ -1782,9 +1856,10 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 				pool.Count = 0
 				return
 			}
-			pool.Objects[i] = unsafe.Pointer(v.Object())
+			pool.Refs[i] = uint32(v.Object())
+			pool.Count = uint64(i + 1)
 		}
-		pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.regexp)
+		pool.ProtoRef = uint32(r.proto.regexp)
 		return
 	}
 	if !l.array {
@@ -1794,7 +1869,7 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		}
 		src := (*jitPoolSource)(pool.Source)
 		if src == nil || src.site == nil {
-			jitFillObjectPool(pool, r.proto.object, l.root, n)
+			r.jitFillObjectPool(pool, r.proto.object, l.root, n)
 			return
 		}
 		// A literal's, of the room its site learned, the sample before
@@ -1806,14 +1881,15 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		sample := siteLearns(src.site) && (siteLearn[struct{}](r, src.site) || first)
 		n = siteNames(src.site, l.root, n)
 		if rec := siteRecord(src.site); rec != 0 {
-			// With the room for a record its site learned, in each
-			// object's allocation (newShapedRecord).
+			// Each told the room its site learned for a record
+			// (newShapedRecord).
 			for i := range int(pool.Size) {
-				pool.Objects[i] = unsafe.Pointer(newRoomyRecord(jitPoolRoot(l.root, r.proto.object, i), ClassObject, n, rec))
+				pool.Refs[i] = uint32(r.newRoomyRecord(r.jitPoolRoot(l.root, r.proto.object, i), ClassObject, n, rec))
+				pool.Count = uint64(i + 1)
 			}
-			pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.object)
+			pool.ProtoRef = uint32(r.proto.object)
 		} else {
-			jitFillObjectPool(pool, r.proto.object, l.root, n)
+			r.jitFillObjectPool(pool, r.proto.object, l.root, n)
 		}
 		if k := min(int(src.site.fills), int(pool.Size)-1); sample && k > 0 {
 			// The pool gives out from its highest index; the first, past
@@ -1823,9 +1899,9 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 				hi--
 			}
 			lo := max(hi-k, 0)
-			objs := make([]*Object, hi-lo)
+			objs := make([]Object, hi-lo)
 			for i := range objs {
-				objs[i] = (*Object)(pool.Objects[lo+i])
+				objs[i] = Object(pool.Refs[lo+i])
 			}
 			sitePoolSample[struct{}](r, src.site, objs, lo, &pool.Count)
 		}
@@ -1836,24 +1912,36 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 	if src != nil && src.sharedOf != nil {
 		// A literal of constants: its arrays as the interpreter makes them,
 		// each whole (sharedShare).
-		for i := range int(pool.Size) {
-			ic := &src.sharedOf.ic[src.sharedPC]
-			a := sharedShare(r, ic, ic.p1)
-			r.ensureShape(a)
-			pool.Objects[i] = unsafe.Pointer(a)
+		ic := &src.sharedOf.ic[src.sharedPC]
+		t := ic.p1
+		store := r.heap.ObjElemsStore(heap.Ref(t))
+		if ic.idx >= 0 && store != heap.RefNull && r.heap.StoreLiteralSiteID(store) < sharedGiveUp {
+			s := r.rootFor(ClassArray, r.proto.array)
+			sid := r.layoutNumber(s)
+			ah := r.heap.ArrayHeader(heap.Ref(t))
+			if err := r.heap.AllocSharedArrayBatch(sid, ah.Elems, ah.Length, uint16(objExtensible|objArrayLengthWritable|objHasExt|objSharedElems), pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
+				pool.Count = 0
+			}
+		} else {
+			for i := range int(pool.Size) {
+				a := sharedShare(r, ic, ic.p1)
+				r.ensureShape(a)
+				pool.Refs[i] = uint32(a)
+				pool.Count = uint64(i + 1)
+			}
 		}
-		pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.array)
+		pool.ProtoRef = uint32(r.proto.array)
 		return
 	}
 	if src != nil {
-		if s := src.sample; s != nil {
+		if s := src.sample; s != 0 {
 			// What the last array the pool gave came to: two in a row past
 			// arrayRoomLeast, the smaller is the room, as the interpreter's
 			// site learns it (arrayObserve) -- a literal native code makes
 			// from its first turn on, the interpreter had never run, and
 			// each of its arrays grew from nothing through Go, where the
 			// interpreter's were made with the room at once.
-			length := len(s.elemsOf())
+			length := len(r.objElems(s))
 			if length > arrayRoomLimit {
 				length = 0
 			}
@@ -1866,27 +1954,26 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 			}
 			src.previous = length
 		}
-		if s := src.sample; s != nil && len(s.elemsOf()) > n {
+		if s := src.sample; s != 0 && len(r.objElems(s)) > n {
 			// The last array the pool gave grew past the literal's
 			// elements -- a spread's, an append's -- as the next will:
 			// they are made with room for as many, as V8's allocation
 			// sites size what their literals come to hold, so that native
 			// code spreads into them.
-			src.room = max(src.room, min(len(s.elemsOf()), jitLiteralRoom))
+			src.room = max(src.room, min(len(r.objElems(s)), jitLiteralRoom))
 		}
-		n = jitLiteralArrayRoom[struct{}](pool, n)
+		n = jitLiteralArrayRoomFor[struct{}](r, pool, n)
 	}
-	for i := range int(pool.Size) {
-		a := newArrayObject(r.proto.array, n)
-		a.extOf().elems = a.elemsOf()[:0]
-		r.ensureShape(a)
-		pool.Objects[i] = unsafe.Pointer(a)
+	s := r.rootFor(ClassArray, r.proto.array)
+	sid := r.layoutNumber(s)
+	if err := r.heap.AllocArrayBatch(sid, uint32(n), uint16(objExtensible|objArrayLengthWritable|objHasExt), pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
+		pool.Count = 0
 	}
 	if src != nil {
 		// The pool gives its first last.
-		src.sample = (*Object)(pool.Objects[0])
+		src.sample = Object(pool.Refs[0])
 	}
-	pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.array)
+	pool.ProtoRef = uint32(r.proto.array)
 }
 
 // TypeofCells is ssa.TypeofFeedback's: the table of the runtime's strings
@@ -1918,18 +2005,29 @@ func (fb *jitFeedback) TypeofCells() (uintptr, bool) {
 // captures, of its maker's cells or its maker's own captured bindings, is
 // nil until native code writes it, so they are not looked for -- the
 // object, its data, its closure and its bindings' room made in one
-// (newScriptFuncObject), and the rest as any closure's (finishClosure).
+// (newFunction), and the rest as any closure's (finishClosure).
 // Looking each binding up among the frame's locals (cellOfLocal) had been
 // a sixth of EarleyBoyer's filling of its closures.
-func (r *Runtime) jitFillClosures(pool *abi.ObjectPool, tmpl Value, fn *bytecode.Function, env *Object) {
-	f := &frame{cl: &closure{fn: fn, closureCode: &closureCode{env: env}, upvalues: make([]*upvalue, len(fn.Upvalues))}, this: Undefined, newTarget: Undefined}
-	t := tmpl.template()
-	proto, arrow := r.funcProtoFor(t.fn), t.fn.Kind == bytecode.KindArrow
-	for i := range int(pool.Size) {
-		o, fd, child, upvalues, extra := newScriptFuncObject(proto, ClassFunction, len(t.fn.Upvalues), arrow)
-		pool.Objects[i] = unsafe.Pointer(r.finishClosure(f, t, o, fd, child, upvalues, extra))
+func (r *Runtime) jitFillClosures(pool *abi.ObjectPool, tmpl Value, fn *bytecode.Function, env Object) {
+	f := &frame{cl: &closure{fn: fn, closureCode: &closureCode{env: env}}, this: Undefined, newTarget: Undefined}
+	t := r.templateOf(tmpl)
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
-	pool.Count, pool.Proto = pool.Size, nil
+	pool.ProtoRef = 0
+	if r.sharedFunctions(t, pool.Refs[:pool.Size]) {
+		pool.Count = pool.Size
+		return
+	}
+	// Not the functions the JIT asks of: they capture nothing yet.
+	some := t.closureCode.someFn
+	defer func() { t.closureCode.someFn = some }()
+	for i := range int(pool.Size) {
+		o, fd, _ := r.newFunction(f, t)
+		pool.Refs[i] = uint32(r.finishClosure(f, t, o, fd))
+		pool.Count = uint64(i + 1)
+	}
 }
 
 // reoptPending reports whether e's code is to be compiled again, for any
@@ -1992,7 +2090,7 @@ type jitHeld struct {
 type jitHeldEntry struct {
 	_                   [0]func()
 	shape, s1, s2, next *shape
-	p1, p2              *Object
+	p1, p2              Object
 	idx                 int32
 	getter              bool
 }
@@ -2205,7 +2303,7 @@ type jitFeedback struct {
 	// holders are the prototypes the code compares receivers' with
 	// (ssa.Holder), held by address, which the entry keeps alive.
 	cellSlab []Value
-	holders  []*Object
+	holders  []Object
 	cells    []*Value
 	// chainCells are the validity cells of the prototype chains the code
 	// takes as they were (ssa.Holder's Cell), held by address.
@@ -2269,22 +2367,6 @@ type jitFeedback struct {
 	fns []*bytecode.Function
 }
 
-// mathIntrinsic is the intrinsic a call of o, of n arguments, a plain
-// call's where plain says, makes, of either form's code: the realm's Math
-// functions of numbers, each made natively, as V8's code makes them:
-// Math.pow where exact, and by Go called from there otherwise; Math.max
-// and Math.min of any number of them; a rounding, the sign, fround, sqrt,
-// abs, imul and clz32 by instructions of their own; every other by Go
-// called from there, the VM's very function.
-func (fb *jitFeedback) mathIntrinsic(o *Object, n int, plain bool) (ssa.Intrinsic, bool) {
-	c := fb.r.realmCallees()
-	random := fb.r.rnd
-	if n == 0 && o == c.randomFn {
-		random = fb.r.mathRandom()
-	}
-	return c.mathIntrinsic(o, n, plain, random, fb.keep())
-}
-
 // jitMathArgs is the most arguments a call of Math.max or Math.min is made
 // natively with, as ssa takes them.
 const jitMathArgs = 8
@@ -2319,10 +2401,10 @@ func jitUnaryMath(name string) ssa.Op {
 
 // instanceOfSite is InstanceOf's site of an instanceof of the constructor
 // ctor, the value the code reads before it, as either form's code finds it.
-func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
+func (fb *jitFeedback) instanceOfSite(ctor Object) (ssa.InstanceOfSite, bool) {
 	r := fb.r
-	fd := ctor.fn()
-	if fd == nil || fd.bound || proxyOf(ctor) != nil {
+	fd := r.objFn(ctor)
+	if fd == nil || fd.bound || r.proxyOf(ctor) != nil {
 		// A built-in is one too: sc_Vector is Array.
 		return ssa.InstanceOfSite{}, false
 	}
@@ -2341,9 +2423,10 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	}
 	r.fillScratch(hc, ctor, r.hasInstanceAtom, false)
 	has, _ := fb.siteOf(r.hasInstanceAtom, false, hc)
-	i := ctor.findOwn(atomPrototype)
-	if has.Shape == 0 || has.Holders[0].Object == 0 || i < 0 || ctor.shape == nil || uintptr(unsafe.Pointer(ctor.shape)) != has.Shape ||
-		ctor.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+	i := r.objFindOwn(ctor, atomPrototype)
+	csh := r.objShape(ctor)
+	if has.Shape == 0 || has.Holders[0].Object == 0 || i < 0 || csh == nil || uintptr(unsafe.Pointer(csh)) != has.Shape ||
+		csh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 		if sc != nil {
 			sc.fwdCache = propCache{}
 		}
@@ -2351,10 +2434,10 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	}
 	proto := ssa.PropertySite{Key: uint32(atomPrototype), Shape: has.Shape, Index: int32(i)}
 	h := hc.p1
-	if hc.p2 != nil {
+	if hc.p2 != 0 {
 		h = hc.p2
 	}
-	hv := h.vals()[hc.idx]
+	hv := r.objVals(h)[hc.idx]
 	if sc != nil {
 		sc.fwdCache = propCache{}
 	}
@@ -2363,8 +2446,8 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	}
 	k := fb.keep()
 	k.holders = append(k.holders, ctor, r.hasInstanceFn)
-	return ssa.InstanceOfSite{Ctor: uintptr(unsafe.Pointer(ctor)), HasInstance: has,
-		HasInstanceFn: uintptr(unsafe.Pointer(r.hasInstanceFn)), Prototype: proto}, true
+	return ssa.InstanceOfSite{Ctor: uintptr(ctor), HasInstance: has,
+		HasInstanceFn: uintptr(r.hasInstanceFn), Prototype: proto}, true
 }
 
 // instanceOfLayouts is InstanceOf's site of an instanceof whose
@@ -2387,15 +2470,15 @@ func (fb *jitFeedback) instanceOfLayouts(c *propCache, p *jitPolySite) (ssa.Inst
 	shapes, holders := len(k.shapes), len(k.holders)
 	var cases []ssa.PropertyCase
 	bad := false
-	add := func(x ssa.PropertyCase, last *Object, idx int32) {
+	add := func(x ssa.PropertyCase, last Object, idx int32) {
 		if bad || slices.ContainsFunc(cases, func(y ssa.PropertyCase) bool { return y.Shape == x.Shape }) {
 			return
 		}
-		if len(cases) == jitPropertyCases || last == nil || int(idx) >= int(last.valn) {
+		if len(cases) == jitPropertyCases || last == 0 || int(idx) >= int(r.objValn(last)) {
 			bad = true
 			return
 		}
-		if v := last.vals()[idx]; !v.IsObject() || v.Object() != r.hasInstanceFn {
+		if v := r.objVals(last)[idx]; !v.IsObject() || v.Object() != r.hasInstanceFn {
 			bad = true
 			return
 		}
@@ -2403,19 +2486,19 @@ func (fb *jitFeedback) instanceOfLayouts(c *propCache, p *jitPolySite) (ssa.Inst
 	}
 	entry := func(e *propCache) {
 		if e.shape == nil || e.shape == noShape || e.cell != nil ||
-			e.p1 != nil && e.p1.shape != e.s1 || e.p2 != nil && e.p2.shape != e.s2 {
+			e.p1 != 0 && r.objShape(e.p1) != e.s1 || e.p2 != 0 && r.objShape(e.p2) != e.s2 {
 			// None; one past the two prototypes an entry holds, which the
 			// reads the site noted have (jitDeepRead); or one of prototypes
 			// that have changed since, which the site meets anew.
 			return
 		}
 		site, _ := fb.siteOf(r.hasInstanceAtom, false, e)
-		if site.Shape == 0 || e.p1 == nil {
+		if site.Shape == 0 || e.p1 == 0 {
 			bad = true
 			return
 		}
 		last := e.p1
-		if e.p2 != nil {
+		if e.p2 != 0 {
 			last = e.p2
 		}
 		add(ssa.PropertyCase{Shape: site.Shape, Index: site.Index, Holders: site.Holders}, last, e.idx)
@@ -2426,7 +2509,7 @@ func (fb *jitFeedback) instanceOfLayouts(c *propCache, p *jitPolySite) (ssa.Inst
 			return
 		}
 		for i, up := range d.up[:d.n] {
-			if up.shape != d.shapes[i] {
+			if r.objShape(up) != d.shapes[i] {
 				return
 			}
 		}
@@ -2474,7 +2557,7 @@ func (fb *jitFeedback) instanceOfLayouts(c *propCache, p *jitPolySite) (ssa.Inst
 	return ssa.InstanceOfSite{
 		HasInstance: ssa.PropertySite{Key: uint32(r.hasInstanceAtom), Shape: first.Shape, Index: first.Index,
 			Holders: first.Holders, More: first.More, Cases: cases[1:]},
-		HasInstanceFn: uintptr(unsafe.Pointer(r.hasInstanceFn)),
+		HasInstanceFn: uintptr(r.hasInstanceFn),
 		Prototype:     ssa.PropertySite{Key: uint32(atomPrototype), Shape: first.Shape, Index: protos[0].Index, Cases: protos[1:]},
 	}, true
 }
@@ -2501,7 +2584,7 @@ func (r *Runtime) jitInstanceOfLearned(f *frame, e *jitRegEntry, ic *propCache, 
 // apply, the realm's; and the call, of k, inlined with the construction's
 // arguments.
 type jitForwardFrame struct {
-	ctor *Object
+	ctor Object
 	argc int
 }
 
@@ -2650,20 +2733,13 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
-	if verifyWindows {
-		checkHalves(r, "a call of Go")
-		if ctx.GoOp&abi.GoOpWindow == 0 {
-			// Else its operands are past the top.
-			fillFree(r)
-		}
-	}
 	if ctx.GoOp&abi.GoOpWindow != 0 {
 		// Operands native code wrote to the callee's window, read back to
 		// the context where they fit (jitGoWindowArgs).
 		r.jitGoWindowArgs(ctx)
 	}
 	op := ssa.GoOp(ctx.GoOp & 0xff)
-	if r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil && (r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
+	if r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil && (r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
 		switch op {
 		case ssa.GoRandom:
 			if verifyShapes && r.hostRandom() {
@@ -2677,7 +2753,7 @@ func jitHostCall(ctx *abi.Context) bool {
 			if r.gcYield.on && r.gcMarking() {
 				r.gcYieldNow()
 			}
-			jitCharCode(ctx)
+			r.jitCharCode(ctx)
 			return true
 		}
 		if ctx.ViewOf == 0 && r.jit.bridged == 0 {
@@ -2767,9 +2843,19 @@ func jitHostCall(ctx *abi.Context) bool {
 	if h := r.jitTest.topCheck; h != nil {
 		h(r, v)
 	}
+	var st *abi.GoCallState
+	if op == ssa.GoCall {
+		st = jitGoCallState(v)
+	}
 	ok := r.jitHostCallOf(v)
 	if ok {
 		r.stackTop = top
+		if op == ssa.GoCall {
+			jitClearGoArgs(ctx, st)
+			if v != ctx {
+				jitClearGoArgs(v, st)
+			}
+		}
 	}
 	if v == ctx && r.jit.viewRunsUp != 0 {
 		// A view what the call ran left, ended (jitViewBackRun): none where
@@ -2797,9 +2883,11 @@ func (r *Runtime) jitHostCallDirect(ctx *abi.Context) bool {
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
+	st := jitGoCallState(ctx)
 	ok := r.jitMaybePlain(ctx) && r.jitGoCallPlain(ctx) || r.jitGoCall(ctx)
 	if ok {
 		r.stackTop = top
+		jitClearGoArgs(ctx, st)
 	}
 	if r.jit.viewRunsUp != 0 {
 		r.jitViewBackRun(ctx)
@@ -2861,7 +2949,7 @@ const jitGoOperandsOnly = 1<<ssa.GoAdd | 1<<ssa.GoRefill | 1<<ssa.GoPow | 1<<ssa
 	1<<ssa.GoTypedRead | 1<<ssa.GoElemStore | 1<<ssa.GoIndex | 1<<ssa.GoAppend | 1<<ssa.GoRandom |
 	1<<ssa.GoHas | 1<<ssa.GoDelete | 1<<ssa.GoDeleteStrict | 1<<ssa.GoNewArray | 1<<ssa.GoIndexOf |
 	1<<ssa.GoArith | 1<<ssa.GoKeyedWrite | 1<<ssa.GoBigString | 1<<ssa.GoStringAbsent | 1<<ssa.GoCharCode |
-	1<<ssa.GoKeyFill | 1<<ssa.GoTypedSeen | 1<<ssa.GoTypedView | 1<<ssa.GoAddProp
+	1<<ssa.GoKeyFill | 1<<ssa.GoTypedSeen | 1<<ssa.GoTypedView | 1<<ssa.GoAddProp | 1<<ssa.GoBigBox
 
 // jitGoTakes reports whether a call of Go of the operation op (a
 // context's GoOp, abi.GoCallState's Op) takes over the levels the handlers'
@@ -2995,7 +3083,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		// without calling anything (jitPlainOperand) -- a BigInt too, which
 		// compares with anything that is no symbol: its boolean.
 		a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
-		if !jitComparable(a) || !jitComparable(b) {
+		if !r.jitComparable(a) || !r.jitComparable(b) {
 			return false
 		}
 		c, err := r.compare(a, b)
@@ -3027,7 +3115,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			r.jitRefillPool(pool)
 		}
 		// A boolean's word, which a NaN's comparison would not tell.
-		done := ctx.GoArgs[1].Num == math.Float64bits(True.num)
+		done := ctx.GoArgs[1].Num == uint64(True)
 		*jitGoKept(ctx) = Obj(r.iterResult(jitGoArg(ctx, 0), done))
 		return true
 	case ssa.GoCall:
@@ -3036,7 +3124,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoClosurePool {
 			// Cells native code takes from their pool where it can: run
 			// out, filled again, with more.
-			jitRefillCells(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+			r.jitRefillCells(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
 		}
 		return r.jitMakeCells(ctx)
 	case ssa.GoClosure, ssa.GoClose:
@@ -3053,7 +3141,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			// cells a scope's end takes (mir's cellsClose): run out, filled
 			// again, with more.
 			if pool := *(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)); pool.Cells != 0 {
-				jitRefillCells(pool)
+				r.jitRefillCells(pool)
 			} else {
 				r.jitRefillPool(pool)
 			}
@@ -3064,7 +3152,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		}
 		v := Undefined
 		if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClosure {
-			if i >= len(f.cl.consts) || !jitCalleeMakes(f, f.cl.consts[i]) {
+			if i >= len(f.cl.consts) || !r.jitCalleeMakes(f, f.cl.consts[i]) {
 				return false
 			}
 			v = Obj(r.makeClosure(f, f.cl.consts[i]))
@@ -3100,7 +3188,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		// their ArraySpeciesCreate would make it.
 		o := r.plainArray(jitGoArg(ctx, 0))
 		n := jitGoArg(ctx, 1)
-		if o == nil || !n.IsNumber() || !r.plainSpecies(o) {
+		if o == 0 || !n.IsNumber() || !r.plainSpecies(o) {
 			return false
 		}
 		room := int64(0)
@@ -3110,15 +3198,15 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		*jitGoKept(ctx) = Obj(r.newArrayOfLength(room))
 		return true
 	case ssa.GoElemCell:
-		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-		if o == nil {
+		o := r.jitGoHeldObj(ctx, 0)
+		if o == 0 {
 			return false
 		}
 		n := math.Float64frombits(ctx.GoArgs[1].Num)
-		return jitElemAbsent(o, n) || r.jitNegAbsent(o, n)
+		return r.jitElemAbsent(o, n) || r.jitNegAbsent(o, n)
 	case ssa.GoStringAbsent:
-		s := *(**String)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-		return s != nil && r.jitStringAbsent(s, math.Float64frombits(ctx.GoArgs[1].Num))
+		s := jitGoStrArg(ctx, 0)
+		return s != 0 && r.jitStringAbsent(s, math.Float64frombits(ctx.GoArgs[1].Num))
 	case ssa.GoIndexOf:
 		return r.jitGoIndexOf(ctx)
 	case ssa.GoKeyedWrite:
@@ -3132,7 +3220,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if ctx.GoOp>>abi.GoOpIndexShift != 0 {
 			args, argv[0] = argv[:1], jitGoArg(ctx, 1)
 		}
-		v, ok := jitBigString(jitGoArg(ctx, 0), args)
+		v, ok := r.jitBigString(jitGoArg(ctx, 0), args)
 		if ok {
 			*jitGoKept(ctx) = v
 		}
@@ -3152,13 +3240,13 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoDelete, ssa.GoDeleteStrict:
 		return r.jitGoDelete(ctx)
 	case ssa.GoElemWrite:
-		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
+		o := r.jitGoHeldObj(ctx, 0)
 		k, v := math.Float64frombits(ctx.GoArgs[1].Num), Float(math.Float64frombits(ctx.GoArgs[2].Num))
 		if ctx.GoOp>>abi.GoOpIndexShift&ssa.StoreFresh != 0 {
-			return o != nil && jitAppendFresh(o, k, v)
+			return o != 0 && r.jitAppendFresh(o, k, v)
 		}
-		over := jitElemOver(o, k)
-		if o == nil || !jitStoreElem(o, k, v) {
+		over := r.jitElemOver(o, k)
+		if o == 0 || !r.jitStoreElem(o, k, v) {
 			return false
 		}
 		if over {
@@ -3167,12 +3255,12 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		return true
 	case ssa.GoElemStore:
 		// Any value, by its words, which its source keeps alive.
-		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
+		o := r.jitGoHeldObj(ctx, 0)
 		if ctx.GoOp>>abi.GoOpIndexShift&ssa.StoreFresh != 0 {
-			return o != nil && jitAppendFresh(o, math.Float64frombits(ctx.GoArgs[1].Num), jitGoArg(ctx, 2))
+			return o != 0 && r.jitAppendFresh(o, math.Float64frombits(ctx.GoArgs[1].Num), jitGoArg(ctx, 2))
 		}
 		v := jitGoArg(ctx, 2)
-		if o == nil || !jitStoreElem(o, math.Float64frombits(ctx.GoArgs[1].Num), v) {
+		if o == 0 || !r.jitStoreElem(o, math.Float64frombits(ctx.GoArgs[1].Num), v) {
 			return false
 		}
 		if v.IsBigInt() {
@@ -3186,7 +3274,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
 		var eq bool
 		if ctx.GoOp>>abi.GoOpIndexShift&1 != 0 {
-			eq = a.StrictEquals(b)
+			eq = r.StrictEquals(a, b)
 		} else {
 			if a.IsObject() != b.IsObject() && !a.IsNullish() && !b.IsNullish() {
 				return false
@@ -3207,7 +3295,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		// parsed. An object's, a symbol's or a BigInt's, Go makes the
 		// operation of after the code leaves.
 		v := jitGoArg(ctx, 0)
-		if !jitPlainOperand(v) {
+		if !r.jitPlainOperand(v) {
 			return false
 		}
 		n, err := r.toNumber(v)
@@ -3223,21 +3311,29 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoKeyFill:
 		return r.jitKeyFill(ctx)
 	case ssa.GoCharCode:
-		jitCharCode(ctx)
+		r.jitCharCode(ctx)
 		return true
 	case ssa.GoTypedSeen:
 		return r.jitTypedSeen(ctx)
 	case ssa.GoTypedView:
 		return r.jitTypedView(ctx)
 	case ssa.GoTypedRead:
-		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-		v, ok := jitTypedRead(o, math.Float64frombits(ctx.GoArgs[1].Num))
+		o := r.jitGoHeldObj(ctx, 0)
+		v, ok := r.jitTypedRead(o, math.Float64frombits(ctx.GoArgs[1].Num))
 		if ok {
 			ctx.GoArgs[0].Num = math.Float64bits(v)
 		}
 		return ok
 	case ssa.GoTailTo:
 		return r.jitRegTailTo(ctx)
+	case ssa.GoBigBox:
+		bits := ctx.GoArgs[0].Num
+		if ctx.GoOp>>abi.GoOpIndexShift&1 != 0 {
+			*jitGoKept(ctx) = r.bigFromUint64(bits)
+		} else {
+			*jitGoKept(ctx) = r.shortBig(int64(bits))
+		}
+		return true
 	case ssa.GoPoll:
 		// A debugger's interrupt may stop and show the frames, which the
 		// exit makes; stress (QJS_JIT_STRESS's budget) wants the exits.
@@ -3274,6 +3370,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if r.checkInterruptPoll() != nil {
 			return false
 		}
+		r.safepointGC()
 		r.jitRegRehome(ctx)
 		r.jitPollSweep(ctx)
 		// The loop goes on without asking whether its code still holds, as
@@ -3532,7 +3629,7 @@ func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	}
 	idx := int(jitLevelOf(ctx).Index())
 	if len(s.calleeOpen) < len(s.ssaCtxs) {
-		s.calleeOpen = append(s.calleeOpen, make([][]*upvalue, len(s.ssaCtxs)-len(s.calleeOpen))...)
+		s.calleeOpen = append(s.calleeOpen, make([][]upvalue, len(s.ssaCtxs)-len(s.calleeOpen))...)
 	}
 	if r.jitHeaderWord(ctx, abi.LevelOpen) == 0 {
 		clear(s.calleeOpen[idx])
@@ -3567,9 +3664,9 @@ func jitCaptured(fn *bytecode.Function) int {
 
 // jitCellsOf is the context's cells (abi.Context's Cells), fn's code's,
 // which Go then holds (jitCellsHeld).
-func jitCellsOf(ctx *abi.Context, fn *bytecode.Function) []*upvalue {
+func jitCellsOf(ctx *abi.Context, fn *bytecode.Function) []upvalue {
 	jitCellsHeld(ctx)
-	return unsafe.Slice((**upvalue)((*Runtime)(ctx.Host).jitHeaderRef(ctx, abi.LevelCells)), jitCaptured(fn))
+	return unsafe.Slice((*upvalue)((*Runtime)(ctx.Host).jitHeaderRef(ctx, abi.LevelCells)), jitCaptured(fn))
 }
 
 // jitCellsHeld marks ctx's cells (abi.Context's Cells) as held past the
@@ -3606,143 +3703,27 @@ func (r *Runtime) jitMakeCells(ctx *abi.Context) bool {
 		return false
 	}
 	locals := unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), fn.LocalCount)
-	cells, room := jitNewCells(n)
+	cells := make([]upvalue, n)
+	r.jitPinCellsSlab(cells, nil)
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	k := 0
 	for slot, l := range fn.Locals {
 		if !l.Captured {
 			continue
 		}
-		u := &room[k]
-		u.closed = Undefined
+		v := Undefined
 		if slot < fn.ParamCount {
-			u.closed = locals[slot]
+			v = locals[slot]
 		}
-		u.slot = &u.closed
+		u := r.newClosedUpval(v)
+		r.heap.PinRef(heap.Ref(u))
 		cells[k] = u
 		k++
 	}
 	r.jitSetHeaderRef(ctx, abi.LevelCells, unsafe.Pointer(unsafe.SliceData(cells)))
 	jitCellsHeld(ctx)
 	return true
-}
-
-// jitNewCells is n cells and the array of pointers to them that code whose
-// captured locals are in cells of their own reads them through
-// (abi.Context's Cells): for up to jitCellsMax, one allocation, the array
-// first and the cells after it, as a closure's object holds its captured
-// bindings' (newScriptFuncObject) and as native code takes a pool's block
-// (mir's cellsTake) -- the cells had been two in five of AWFY DeltaBlue's
-// allocations with the JIT. A block past four holds its cells as
-// jitCellRooms, which no comparison needs an equality function for.
-func jitNewCells(n int) ([]*upvalue, []upvalue) {
-	switch n {
-	case 1:
-		x := &struct {
-			p [1]*upvalue
-			u [1]upvalue
-		}{}
-		return x.p[:], x.u[:]
-	case 2:
-		x := &struct {
-			p [2]*upvalue
-			u [2]upvalue
-		}{}
-		return x.p[:], x.u[:]
-	case 3:
-		x := &struct {
-			p [3]*upvalue
-			u [3]upvalue
-		}{}
-		return x.p[:], x.u[:]
-	case 4:
-		x := &struct {
-			p [4]*upvalue
-			u [4]upvalue
-		}{}
-		return x.p[:], x.u[:]
-	case 5:
-		x := &struct {
-			p [5]*upvalue
-			u [5]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 5)
-	case 6:
-		x := &struct {
-			p [6]*upvalue
-			u [6]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 6)
-	case 7:
-		x := &struct {
-			p [7]*upvalue
-			u [7]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 7)
-	case 8:
-		x := &struct {
-			p [8]*upvalue
-			u [8]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 8)
-	case 9:
-		x := &struct {
-			p [9]*upvalue
-			u [9]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 9)
-	case 10:
-		x := &struct {
-			p [10]*upvalue
-			u [10]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 10)
-	case 11:
-		x := &struct {
-			p [11]*upvalue
-			u [11]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 11)
-	case 12:
-		x := &struct {
-			p [12]*upvalue
-			u [12]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 12)
-	case 13:
-		x := &struct {
-			p [13]*upvalue
-			u [13]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 13)
-	case 14:
-		x := &struct {
-			p [14]*upvalue
-			u [14]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 14)
-	case 15:
-		x := &struct {
-			p [15]*upvalue
-			u [15]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 15)
-	case 16:
-		x := &struct {
-			p [16]*upvalue
-			u [16]jitCellRoom
-		}{}
-		return x.p[:], unsafe.Slice(&x.u[0].u, 16)
-	}
-	return make([]*upvalue, n), make([]upvalue, n)
-}
-
-// jitCellRoom is an upvalue laid out as one, of no comparable type: an
-// array of upvalues is one, whose type the compiler makes an equality
-// function for, which nothing calls and which moves the code after it
-// (docs/optimizing.md, "Equality functions").
-type jitCellRoom struct {
-	_ [0]func()
-	u upvalue
 }
 
 // jitCellsMax is how many cells code whose captured locals are in cells of
@@ -3752,10 +3733,10 @@ const jitCellsMax = 16
 
 // jitRefillCells fills pool, a pool of cells (abi.ObjectPool's Cells),
 // again, with more, if native code ran it out.
-func jitRefillCells(pool *abi.ObjectPool) {
+func (r *Runtime) jitRefillCells(pool *abi.ObjectPool) {
 	if pool.Count == 0 {
-		pool.Size = min(2*max(pool.Size, abi.PoolSize), abi.PoolCapacity)
-		jitFillCells(pool)
+		pool.Size = poolGrown(pool)
+		r.jitFillCells(pool)
 	}
 }
 
@@ -3764,17 +3745,22 @@ func jitRefillCells(pool *abi.ObjectPool) {
 // (upvalue's closed) and the block's pointers to its cells written, which
 // native code takes at its function's entries and writes the values of
 // (mir's cellsTake).
-func jitFillCells(pool *abi.ObjectPool) {
+func (r *Runtime) jitFillCells(pool *abi.ObjectPool) {
 	n := int(pool.Cells)
-	for i := range int(pool.Size) {
-		cells, room := jitNewCells(n)
-		for k := range room {
-			room[k].slot = &room[k].closed
-			cells[k] = &room[k]
-		}
-		pool.Objects[i] = unsafe.Pointer(unsafe.SliceData(cells))
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
-	pool.Count = pool.Size
+	slab := make([]upvalue, int(pool.Size)*n)
+	r.jitPinCellsSlab(slab, pool)
+	for i := range int(pool.Size) {
+		cells := slab[i*n : (i+1)*n]
+		pool.Objects[i] = unsafe.Pointer(unsafe.SliceData(cells))
+		pool.Count = uint64(i + 1)
+		for k := range cells {
+			cells[k] = r.newClosedUpval(Undefined)
+		}
+	}
 }
 
 // jitCellsClosure is GoClosure and GoClose for code whose captured locals
@@ -3789,11 +3775,11 @@ func (r *Runtime) jitCellsClosure(ctx *abi.Context, f *frame, i int) bool {
 	cells := jitCellsOf(ctx, fn)
 	v := Undefined
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClosure {
-		if i >= len(f.cl.consts) || !jitCalleeMakes(f, f.cl.consts[i]) {
+		if i >= len(f.cl.consts) || !r.jitCalleeMakes(f, f.cl.consts[i]) {
 			return false
 		}
 		o := r.newClosureIn(f, f.cl.consts[i], cells)
-		if fd := o.fn(); fd != nil && atomic.LoadPointer(&fd.closure.fn.VMCode) != nil {
+		if fd := r.objFn(o); fd != nil && atomic.LoadPointer(&fd.closure.fn.VMCode) != nil {
 			planCall(fd)
 		}
 		v = Obj(o)
@@ -3804,9 +3790,7 @@ func (r *Runtime) jitCellsClosure(ctx *abi.Context, f *frame, i int) bool {
 				continue
 			}
 			if slot >= i {
-				u := &upvalue{closed: *cells[k].slot}
-				u.slot = &u.closed
-				cells[k] = u
+				cells[k] = r.newClosedUpval(r.getUpval(cells[k]))
 			}
 			k++
 		}
@@ -3822,8 +3806,8 @@ func (r *Runtime) jitCellsClosure(ctx *abi.Context, f *frame, i int) bool {
 // has a direct eval, which may read either (bytecode.Function's
 // ReadsMaker), which a native callee's context does not have
 // (jitCalleeFrame).
-func jitNeedsMaker(c Value) bool {
-	t := c.template()
+func (r *Runtime) jitNeedsMaker(c Value) bool {
+	t := r.templateOf(c)
 	return t != nil && t.fn.ReadsMaker
 }
 
@@ -3837,11 +3821,11 @@ func jitNeedsMaker(c Value) bool {
 // its value, as one made after super() in a frame of the VM's reads it
 // from the binding it shares. Refused, the operation leaves native code,
 // and the frame Go makes of the callee, its this unbound, makes it.
-func jitCalleeMakes(f *frame, c Value) bool {
-	if jitNeedsMaker(c) {
+func (r *Runtime) jitCalleeMakes(f *frame, c Value) bool {
+	if r.jitNeedsMaker(c) {
 		return false
 	}
-	t := c.template()
+	t := r.templateOf(c)
 	return t == nil || t.fn.Kind != bytecode.KindArrow || f.cl.fn.Kind != bytecode.KindDerivedConstructor || !f.this.IsUninitialized()
 }
 
@@ -3853,31 +3837,32 @@ func jitCalleeMakes(f *frame, c Value) bool {
 // read-only element. Crypto's BigInteger fills its arrays from their ends
 // down, and extends them at their lengths: native code had left for Go at
 // each such store.
-func jitStoreElem(o *Object, n float64, v Value) bool {
+func (r *Runtime) jitStoreElem(o Object, n float64, v Value) bool {
 	i := uint32(n)
-	if float64(i) != n || o.flags&objMappedArguments != 0 {
+	h := r.head(o)
+	if float64(i) != n || headFlags(h)&objMappedArguments != 0 {
 		return false
 	}
-	if o.class == ClassTypedArray {
+	cls := headClass(h)
+	if cls == ClassTypedArray {
 		// What native code does not store: before the view's storage is
 		// looked at, which typedWrite does, for native code's next store;
 		// a Float16 element. A view out of its buffer, or past its length,
 		// leaves for Go. A BigInt typed array's BigInt, its low 64 bits.
 		if v.IsBigInt() {
-			return jitStoreBigElem(o, i, v)
+			return r.jitStoreBigElem(o, i, v)
 		}
-		return typedWrite(o, i, v)
+		return r.typedWrite(o, i, v)
 	}
-	if uint(i) < uint(len(o.elemsOf())) && !isHole(o.elemsOf()[i]) {
-		o.ownElems()
-		o.extOf().elems[i] = v
+	el := r.headElems(h)
+	if uint(i) < uint(len(el)) && !isHole(el[i]) {
+		r.objOwnElems(o)
+		r.storeElem(o, i, v)
 		return true
 	}
-	if uint(i) == uint(len(o.elemsOf())) && appendElem(o, n, v) {
+	if uint(i) == uint(len(el)) && r.appendElem(o, n, v) {
 		// At the length, grown as the interpreter's assignment grows it
-		// (growElems): Go's append, which setElem takes, grows a large
-		// array by a quarter, and each tier had grown the same array
-		// through different capacities.
+		// (heap.ObjEnsureElemsCap).
 		return true
 	}
 	// Not a prototype the no-elements protector watches (objElemsWatched):
@@ -3886,28 +3871,23 @@ func jitStoreElem(o *Object, n float64, v Value) bool {
 	// on from. Refused, the store is the interpreter's, at the exit the
 	// code takes, in a frame of its own.
 	const want = objExtensible | objArrayLengthWritable
-	if o.class != ClassArray || o.flags&(want|objHasSparseElements|objElemsWatched) != want || !o.noIndexKeys() {
+	if cls != ClassArray || headFlags(h)&(want|objHasSparseElements|objElemsWatched) != want || !r.arrayUnindexed(h) {
 		return false
-	}
-	for p := o.proto(); p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || len(p.elemsOf()) != 0 || !p.noIndexKeys() {
-			return false
-		}
 	}
 	// What setValueProp would do: setElem, unless the store is so far past
 	// the end that the element is to be a property of its own.
-	return o.setElem(i, v)
+	return r.objSetElem(o, i, v)
 }
 
 // jitAppendFresh appends v to o, an array a loop of map's or filter's made
 // (ssa.StoreFresh), at n, its length, as CreateDataProperty defines it --
 // as Go's arrayOut pushes it -- whatever its prototypes hold: the array is
 // an Array no code but the loop's has. It refuses any other store.
-func jitAppendFresh(o *Object, n float64, v Value) bool {
-	if o.class != ClassArray || o.flags&objHasSparseElements != 0 || n != float64(len(o.elemsOf())) {
+func (r *Runtime) jitAppendFresh(o Object, n float64, v Value) bool {
+	if r.objClass(o) != ClassArray || r.objFlags(o)&objHasSparseElements != 0 || n != float64(len(r.objElems(o))) {
 		return false
 	}
-	o.extOf().elems = append(o.elemsOf(), v)
+	r.objAppendElem(o, v)
 	return true
 }
 
@@ -3916,16 +3896,17 @@ func jitAppendFresh(o *Object, n float64, v Value) bool {
 // copy of its length has where another agent has grown its shared
 // buffer. An element that is not a number -- a BigInt, an index the view
 // does not have -- it leaves for an exit.
-func jitTypedRead(o *Object, n float64) (float64, bool) {
-	t, i, ok := typedElemIndex(o, n)
-	if !ok {
+func (r *Runtime) jitTypedRead(o Object, n float64) (float64, bool) {
+	t := r.headTyped(r.head(o))
+	i, ok := typedElemIndex(n)
+	if t == nil || !ok {
 		return 0, false
 	}
 	v := t.getElem(i)
 	if !v.IsNumber() {
 		return 0, false
 	}
-	return v.num, true
+	return v.Number(), true
 }
 
 // jitUndefinedCell is the cell native code reads an absent element from
@@ -3938,21 +3919,32 @@ var jitUndefinedCell = Undefined
 // or array, has an element or an index of its own, which could hold a
 // value or a getter. A lookup table read past what it holds,
 // BI_RC[s.charCodeAt(i)], had left native code at each such read.
-func jitElemAbsent(o *Object, n float64) bool {
+func (r *Runtime) jitElemAbsent(o Object, n float64) bool {
 	i := uint32(n)
 	if float64(i) != n || i == math.MaxUint32 {
 		return false
 	}
-	if uint(i) < uint(len(o.elemsOf())) && !isHole(o.elemsOf()[i]) {
-		return false
-	}
-	for p := o; p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || p.flags&(objHasSparseElements|objMappedArguments) != 0 || !p.noIndexKeys() {
+	for p := o; p != 0; {
+		h := r.head(p)
+		if headFlags(h)&objElemsWatched != 0 {
+			// Array.prototype, mostly, or Object.prototype: neither has an
+			// element or an index while they are watched (elemsWatch).
+			return true
+		}
+		cls, f := headClass(h), headFlags(h)
+		if cls != ClassObject && cls != ClassArray || f&(objHasSparseElements|objMappedArguments) != 0 {
 			return false
 		}
-		if p != o && len(p.elemsOf()) != 0 {
+		if f&objHasExt != 0 {
+			if n := r.refs.ElemsLen(h); p != o && n != 0 || i < n && !isHole(Value(r.refs.Elem(h, i))) {
+				return false
+			}
+		}
+		s := r.headShape(h)
+		if !r.unindexedTable(h, s) {
 			return false
 		}
+		p = r.headProto(h, s)
 	}
 	return true
 }
@@ -3965,7 +3957,7 @@ func jitElemAbsent(o *Object, n float64) bool {
 // Object.prototype, the last of the chain, none of the three with a key a
 // number that is no index can be the name of. A stack's top read as
 // s[s.length-1] once it is empty had left native code at each such read.
-func (r *Runtime) jitNegAbsent(o *Object, n float64) bool {
+func (r *Runtime) jitNegAbsent(o Object, n float64) bool {
 	if i := uint32(n); float64(i) == n && i != math.MaxUint32 {
 		return false
 	}
@@ -3974,15 +3966,16 @@ func (r *Runtime) jitNegAbsent(o *Object, n float64) bool {
 	// array, or an unmapped arguments object, whose callee it cannot lose
 	// is a key of its own and whose layout is loose, which jitNegOwn
 	// refuses. No test reaches a receiver this refuses for it alone.
-	if o.class != ClassArray || o.flags&(objHasSparseElements|objMappedArguments) != 0 ||
-		ap == nil || op == nil || o.proto() != ap || ap.proto() != op || op.proto() != nil {
+	if r.objClass(o) != ClassArray || r.objFlags(o)&(objHasSparseElements|objMappedArguments) != 0 ||
+		ap == 0 || op == 0 || r.objProto(o) != ap || r.objProto(ap) != op || r.objProto(op) != 0 {
 		return false
 	}
-	if o.valn != 0 && !r.jitNegOwn(o) {
+	if r.objValn(o) != 0 && !r.jitNegOwn(o) {
 		return false
 	}
 	s := &r.jit.negShapes
-	if ap.shape != nil && op.shape != nil && s[0].Value() == ap.shape && s[1].Value() == op.shape {
+	aps, ops := r.objShape(ap), r.objShape(op)
+	if aps != nil && ops != nil && s[0].Value() == aps && s[1].Value() == ops {
 		return true
 	}
 	return r.jitNegHolders(ap, op)
@@ -3998,16 +3991,16 @@ const negOwnKeys = 8
 // but its length: none may be a number's name. A shared layout found so is
 // kept, whose keys never change; a unique one, which its array may change
 // in place, is looked at each time, and a loose one, a dictionary's, not.
-func (r *Runtime) jitNegOwn(o *Object) bool {
-	l := o.shape
-	if l == nil || l.loose || o.valn > negOwnKeys {
+func (r *Runtime) jitNegOwn(o Object) bool {
+	l := r.objShape(o)
+	if l == nil || l.loose || r.objValn(o) > negOwnKeys {
 		return false
 	}
 	c := &r.jit.negOwn
 	if !l.unique && c.Value() == l {
 		return true
 	}
-	if !r.noNumberNames(o.keys()) {
+	if !r.noNumberNames(l.keys[:l.n]) {
 		return false
 	}
 	if !l.unique {
@@ -4020,13 +4013,14 @@ func (r *Runtime) jitNegOwn(o *Object) bool {
 // and Object.prototype, op, whose layouts it remembers -- a remembered
 // layout changes to another, not in place -- before it finds neither has
 // a key that is a number's name, and then keeps as found.
-func (r *Runtime) jitNegHolders(ap, op *Object) bool {
+func (r *Runtime) jitNegHolders(ap, op Object) bool {
 	s := &r.jit.negShapes
 	*s = [2]weak.Pointer[shape]{}
-	if ap.shape == nil || op.shape == nil || ap.shape.loose || op.shape.loose {
+	aps, ops := r.objShape(ap), r.objShape(op)
+	if aps == nil || ops == nil || aps.loose || ops.loose {
 		return false
 	}
-	as, os := rememberObj(ap), rememberObj(op)
+	as, os := r.rememberObj(ap), r.rememberObj(op)
 	if !r.noNumberNames(as.keys[:as.n]) || !r.noNumberNames(os.keys[:os.n]) {
 		return false
 	}
@@ -4043,7 +4037,7 @@ func (r *Runtime) noNumberNames(keys []propKey) bool {
 			continue
 		}
 		e := r.atoms.entry(k.key)
-		if e.sym != nil {
+		if e.sym != 0 {
 			continue
 		}
 		if name := e.name; name == "NaN" || name == "Infinity" || name != "" && (name[0] == '-' || name[0] >= '0' && name[0] <= '9') {
@@ -4056,14 +4050,14 @@ func (r *Runtime) noNumberNames(keys []propKey) bool {
 // jitCharCode is ssa.GoCharCode: the code unit at an index, below its
 // length, of a string native code does not read a unit of in place -- a
 // rope, or a flat string whose code units are not made -- the string in
-// ctx's first operand and the index, an integer, in the second's number
-// word; the unit to the first's number word. The string is flattened or
+// ctx's first operand and the index, an integer, in the second; the unit
+// written over the first. The string is flattened or
 // its units made, as the interpreter's charCodeAt does, so that the reads
 // after this one are native code's own: how a string is held is no reason
 // to leave native code, nor anything to learn from.
-func jitCharCode(ctx *abi.Context) {
-	s := *(**String)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-	ctx.GoArgs[0].Num = uint64(s.CharCodeAt(int(ctx.GoArgs[1].Num)))
+func (r *Runtime) jitCharCode(ctx *abi.Context) {
+	s := jitGoStrArg(ctx, 0)
+	ctx.GoArgs[0].Num = uint64(r.strCharCodeAt(s, int(ctx.GoArgs[1].Num)))
 }
 
 // jitStringAbsent reports whether s[n] is undefined with nothing to ask
@@ -4075,16 +4069,16 @@ func jitCharCode(ctx *abi.Context) {
 // string's end in its code once its feedback has met one, under its
 // NoElementsProtector: a tokenizer's read one past its text's end,
 // PDF.js's Type1 header's, had left native code at each.
-func (r *Runtime) jitStringAbsent(s *String, n float64) bool {
+func (r *Runtime) jitStringAbsent(s String, n float64) bool {
 	i := uint32(n)
-	if float64(i) != n || i == math.MaxUint32 || int64(i) < int64(s.length) {
+	if float64(i) != n || i == math.MaxUint32 || int64(i) < int64(r.strLen(s)) {
 		return false
 	}
 	p := r.proto.str
-	if p == nil || p.flags&(objHasSparseElements|objMappedArguments) != 0 || len(p.elemsOf()) != 0 || !p.noIndexKeys() {
+	if p == 0 || r.objFlags(p)&(objHasSparseElements|objMappedArguments) != 0 || len(r.objElems(p)) != 0 || !r.objNoIndexKeys(p) {
 		return false
 	}
-	return p.proto() == nil || jitElemAbsent(p.proto(), n)
+	return r.objProto(p) == 0 || r.jitElemAbsent(r.objProto(p), n)
 }
 
 // jitConcatAdd is native code's + (ssa.GoAdd) of two strings, or of a
@@ -4096,17 +4090,17 @@ func (r *Runtime) jitConcatAdd(a, b Value) (Value, bool) {
 	switch {
 	case a.IsString() && b.IsString():
 		sa, sb := a.String(), b.String()
-		if sa.length+sb.length > maxStringLength-64 {
+		if r.strLen(sa)+r.strLen(sb) > maxStringLength-64 {
 			return Undefined, false
 		}
 		// What concat does where no meter counts.
-		return Str(sa.Concat(sb)), true
+		return Str(r.strConcat(sa, sb)), true
 	case a.IsString() && b.IsNumber():
-		if s, ok := r.concatInt(a.String(), b.num, false); ok {
+		if s, ok := r.concatInt(a.String(), b.Number(), false); ok {
 			return Str(s), true
 		}
 	case b.IsString() && a.IsNumber():
-		if s, ok := r.concatInt(b.String(), a.num, true); ok {
+		if s, ok := r.concatInt(b.String(), a.Number(), true); ok {
 			return Str(s), true
 		}
 	}
@@ -4117,8 +4111,8 @@ func (r *Runtime) jitConcatAdd(a, b Value) (Value, bool) {
 // conversion that may throw or call anything: not an object, a symbol or a
 // BigInt. A string and a number's, at most 25 code units, are below
 // maxStringLength's margin unless the string is near it.
-func jitPlainOperand(v Value) bool {
-	return !v.IsObject() && !v.IsSymbol() && !v.IsBigInt() && (!v.IsString() || v.String().length <= maxStringLength-64)
+func (r *Runtime) jitPlainOperand(v Value) bool {
+	return !v.IsObject() && !v.IsSymbol() && !v.IsBigInt() && (!v.IsString() || r.strLen(v.String()) <= maxStringLength-64)
 }
 
 // jitGoBigAdd is GoAdd's sum of two BigInts, a and b, to the call's keep
@@ -4147,7 +4141,7 @@ func (r *Runtime) jitGoBig(ctx *abi.Context, op bytecode.Op, a, b Value) bool {
 			return false
 		}
 		v, err = r.jitBigOp(op, a, b)
-	case op == bytecode.OpMul && jitBigWords(a)+jitBigWords(b) <= limit, op != bytecode.OpMul && max(jitBigWords(a), jitBigWords(b)) < limit:
+	case op == bytecode.OpMul && r.jitBigWords(a)+r.jitBigWords(b) <= limit, op != bytecode.OpMul && max(r.jitBigWords(a), r.jitBigWords(b)) < limit:
 		v, err = r.bigOp(op, a, b)
 	default:
 		return false
@@ -4166,7 +4160,7 @@ func (r *Runtime) jitGoBig(ctx *abi.Context, op bytecode.Op, a, b Value) bool {
 // without its conversions, which a BigInt needs none of.
 func (r *Runtime) jitBigOp(op bytecode.Op, a, b Value) (Value, error) {
 	if a.isShortBig() && b.isShortBig() {
-		if v, ok := shortArith(op, a, b); ok {
+		if v, ok := r.shortArith(op, a, b); ok {
 			return v, nil
 		}
 	}
@@ -4181,8 +4175,8 @@ func (r *Runtime) jitBigOp(op bytecode.Op, a, b Value) (Value, error) {
 // jitConcatOperand reports whether v, joined to a string, is converted
 // without running anything or throwing: a primitive jitPlainOperand takes,
 // or a BigInt whose digits are far fewer than a string may have.
-func jitConcatOperand(v Value) bool {
-	return jitPlainOperand(v) || v.IsBigInt() && jitBigWords(v) <= jitConcatBigWords
+func (r *Runtime) jitConcatOperand(v Value) bool {
+	return r.jitPlainOperand(v) || v.IsBigInt() && r.jitBigWords(v) <= jitConcatBigWords
 }
 
 // jitConcatBigWords bounds the words of a BigInt joined to a string from
@@ -4193,18 +4187,18 @@ const jitConcatBigWords = 1 << 14
 // running anything or throwing (jitPlainOperand): a BigInt too, added to a
 // string -- with a number it throws -- its digits and the string's well
 // within a string's length.
-func jitAddOperand(v, other Value) bool {
-	if jitPlainOperand(v) {
+func (r *Runtime) jitAddOperand(v, other Value) bool {
+	if r.jitPlainOperand(v) {
 		return true
 	}
-	return other.IsString() && jitConcatOperand(v) && other.String().length < maxStringLength-64-jitConcatBigWords*20
+	return other.IsString() && r.jitConcatOperand(v) && r.strLen(other.String()) < maxStringLength-64-jitConcatBigWords*20
 }
 
 // jitComparable reports whether a relational comparison converts v
 // without a conversion that may throw or call anything: a primitive, a
 // BigInt too, that is no symbol.
-func jitComparable(v Value) bool {
-	return jitPlainOperand(v) || v.IsBigInt()
+func (r *Runtime) jitComparable(v Value) bool {
+	return r.jitPlainOperand(v) || v.IsBigInt()
 }
 
 // jitArithOp is the bytecode operator of ir's arithmetic, bitwise or shift
@@ -4249,9 +4243,9 @@ func (r *Runtime) jitBigArithSafe(op bytecode.Op, a, b Value) bool {
 	const limit = maxBigIntBits / bits.UintSize
 	switch op {
 	case bytecode.OpAdd, bytecode.OpSub:
-		return max(jitBigWords(a), jitBigWords(b)) < limit
+		return max(r.jitBigWords(a), r.jitBigWords(b)) < limit
 	case bytecode.OpMul:
-		return jitBigWords(a)+jitBigWords(b) <= limit
+		return r.jitBigWords(a)+r.jitBigWords(b) <= limit
 	case bytecode.OpDiv, bytecode.OpMod:
 		// A BigInt on the heap is never zero.
 		return !b.isInt64Big() || b.int64Big() != 0
@@ -4262,7 +4256,7 @@ func (r *Runtime) jitBigArithSafe(op bytecode.Op, a, b Value) bool {
 			return false
 		}
 		y := b.int64Big()
-		return y >= 0 && y < maxBigIntBits && int64(jitBigWords(a)*bits.UintSize)*y <= maxBigIntBits
+		return y >= 0 && y < maxBigIntBits && int64(r.jitBigWords(a)*bits.UintSize)*y <= maxBigIntBits
 	case bytecode.OpBitAnd, bytecode.OpBitOr, bytecode.OpBitXor:
 		return true
 	case bytecode.OpShl, bytecode.OpShr:
@@ -4272,20 +4266,19 @@ func (r *Runtime) jitBigArithSafe(op bytecode.Op, a, b Value) bool {
 			return false
 		}
 		y := b.int64Big()
-		return y > -maxBigIntBits && y < maxBigIntBits && jitBigWords(a)*bits.UintSize+int(max(y, -y)) <= maxBigIntBits
+		return y > -maxBigIntBits && y < maxBigIntBits && r.jitBigWords(a)*bits.UintSize+int(max(y, -y)) <= maxBigIntBits
 	}
 	return false
 }
 
 // jitBigWords bounds how many words a BigInt's magnitude has: two for one
-// held in its value, of at most 64 bits, which are two words on a 32-bit
-// machine. The limit is far enough, maxBigIntBits, that bounding it
-// refuses little.
-func jitBigWords(v Value) int {
+// held in its value, of 50 bits, which are two words on a 32-bit machine.
+// The limit is far enough, maxBigIntBits, that bounding it refuses little.
+func (r *Runtime) jitBigWords(v Value) int {
 	if v.isShortBig() {
 		return 2
 	}
-	return (*BigInt)(v.ref).digits()
+	return int((*heap.HeapBigIntObj)(r.heap.Ptr(heap.Ref(v.heapBigInt()))).Aux32)
 }
 
 // ArrayProtos is ssa.AppendFeedback's: the realm's Array.prototype and
@@ -4293,19 +4286,21 @@ func jitBigWords(v Value) int {
 // neither has an index in its table (jitStoreElem's walk up the chain,
 // which native code's checks of their shapes stand for).
 func (fb *jitFeedback) ArrayProtos() ([2]ssa.Holder, bool) {
-	ap, op := fb.r.proto.array, fb.r.proto.object
+	r := fb.r
+	ap, op := r.proto.array, r.proto.object
+	aps, ops := r.objShape(ap), r.objShape(op)
 	// Only while the realm's no-elements protector holds, which the code
 	// that takes them depends on (jit.SSACode's NoElements), as for a
 	// push's (jitArrayProtos).
-	if ap.shape == nil || op.shape == nil || ap.shape.loose || op.shape.loose || ap.proto() != op || op.proto() != nil ||
-		(ap.flags&op.flags)&objElemsWatched == 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
+	if aps == nil || ops == nil || aps.loose || ops.loose || r.objProto(ap) != op || r.objProto(op) != 0 ||
+		(r.objFlags(ap)&r.objFlags(op))&objElemsWatched == 0 || !r.objNoIndexKeys(ap) || !r.objNoIndexKeys(op) {
 		return [2]ssa.Holder{}, false
 	}
 	k := fb.keep()
-	k.shapes = append(k.shapes, rememberObj(ap), rememberObj(op))
+	k.shapes = append(k.shapes, r.rememberObj(ap), r.rememberObj(op))
 	k.holders = append(k.holders, ap, op)
-	return [2]ssa.Holder{{Object: uintptr(unsafe.Pointer(ap)), Shape: uintptr(unsafe.Pointer(ap.shape))},
-		{Object: uintptr(unsafe.Pointer(op)), Shape: uintptr(unsafe.Pointer(op.shape))}}, true
+	return [2]ssa.Holder{{Object: uintptr(ap), Shape: uintptr(unsafe.Pointer(aps))},
+		{Object: uintptr(op), Shape: uintptr(unsafe.Pointer(ops))}}, true
 }
 
 // HasCache is ssa.HasCacheFeedback's: where the realm has its hasCache,
@@ -4319,7 +4314,7 @@ func (fb *jitFeedback) HasCache() uintptr { return uintptr(unsafe.Pointer(&fb.r.
 func (fb *jitFeedback) KeyAtoms() (uintptr, uintptr) {
 	r := fb.r
 	if r.intStrings == nil {
-		r.intStrings = new([1024]*String)
+		r.intStrings = new([1024]String)
 	}
 	return uintptr(unsafe.Pointer(&r.keyAtoms)), uintptr(unsafe.Pointer(r.intStrings))
 }
@@ -4327,58 +4322,103 @@ func (fb *jitFeedback) KeyAtoms() (uintptr, uintptr) {
 // keyAtoms' and intStrings' layouts are what native code reads and writes
 // (abi.KeyAtomSize).
 var _ [0]struct{} = [unsafe.Sizeof(keyAtom{}) - abi.KeyAtomSize]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomSize - unsafe.Sizeof(keyAtom{})]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(keyAtom{}.s) - abi.KeyAtomString]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(keyAtom{}.atom) - abi.KeyAtomAtom]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomAtom - unsafe.Offsetof(keyAtom{}.atom)]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(keyAtom{}.none) - abi.KeyAtomNone]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomNone - unsafe.Offsetof(keyAtom{}.none)]struct{}{}
+
 var _ [0]struct{} = [len(Runtime{}.keyAtoms) - 1<<abi.KeyAtomsBits]struct{}{}
+
 var _ [0]struct{} = [1<<abi.KeyAtomsBits - len(Runtime{}.keyAtoms)]struct{}{}
+
 var _ [0]struct{} = [keySlotMul - abi.KeyAtomsMul]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomsMul - keySlotMul]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(keyAtom{}.next) - abi.KeyAtomNext]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomNext - unsafe.Offsetof(keyAtom{}.next)]struct{}{}
+
 var _ [0]struct{} = [keyAddrShift - abi.KeyAtomsAddrShift]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomsAddrShift - keyAddrShift]struct{}{}
+
 var _ [0]struct{} = [keyWaysLog - abi.KeyAtomsWaysLog]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomsWaysLog - keyWaysLog]struct{}{}
+
 var _ [0]struct{} = [keyAtomsBits - abi.KeyAtomsBits]struct{}{}
+
 var _ [0]struct{} = [abi.KeyAtomsBits - keyAtomsBits]struct{}{}
+
 var _ [0]struct{} = [atomIndexTag - abi.AtomIndexTag]struct{}{}
+
 var _ [0]struct{} = [abi.AtomIndexTag - atomIndexTag]struct{}{}
+
 var _ [0]struct{} = [len(*Runtime{}.intStrings) - abi.IntStrings]struct{}{}
+
 var _ [0]struct{} = [abi.IntStrings - len(*Runtime{}.intStrings)]struct{}{}
 
 // The number string cache's layout is what native code reads and writes
 // (abi.NumberStrings), and a blank string's room what it makes a string in
 // (abi.NumberStringRoom).
 var _ [0]struct{} = [numberStringsSize - abi.NumberStrings]struct{}{}
+
 var _ [0]struct{} = [abi.NumberStrings - numberStringsSize]struct{}{}
+
 var _ [0]struct{} = [unsafe.Sizeof(numberStringEntry{}) - abi.NumberStringSize]struct{}{}
+
 var _ [0]struct{} = [abi.NumberStringSize - unsafe.Sizeof(numberStringEntry{})]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(numberStringEntry{}.candidate) - abi.NumberStringCandidate]struct{}{}
+
 var _ [0]struct{} = [abi.NumberStringCandidate - unsafe.Offsetof(numberStringEntry{}.candidate)]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(numberStringEntry{}.key) - abi.NumberStringKey]struct{}{}
+
 var _ [0]struct{} = [abi.NumberStringKey - unsafe.Offsetof(numberStringEntry{}.key)]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(numberStringEntry{}.text) - abi.NumberStringText]struct{}{}
+
 var _ [0]struct{} = [abi.NumberStringText - unsafe.Offsetof(numberStringEntry{}.text)]struct{}{}
+
 var _ [0]struct{} = [len(jitNumberBlock{}.b) - abi.NumberStringRoom]struct{}{}
+
 var _ [0]struct{} = [abi.NumberStringRoom - len(jitNumberBlock{}.b)]struct{}{}
 
 // hasCache's layout is what native code reads (abi.HasEntrySize).
 var _ [0]struct{} = [unsafe.Sizeof(hasEntry{}) - abi.HasEntrySize]struct{}{}
+
 var _ [0]struct{} = [abi.HasEntrySize - unsafe.Sizeof(hasEntry{})]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(hasEntry{}.key) - abi.HasEntryKey]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(hasEntry{}.shape) - abi.HasEntryShape]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(hasEntry{}.proto) - abi.HasEntryProto]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(hasEntry{}.cell) - abi.HasEntryCell]struct{}{}
+
 var _ [0]struct{} = [unsafe.Offsetof(hasEntry{}.has) - abi.HasEntryHas]struct{}{}
+
 var _ [0]struct{} = [hasCacheBits - abi.HasCacheBits]struct{}{}
+
 var _ [0]struct{} = [abi.HasCacheBits - hasCacheBits]struct{}{}
+
 var _ [0]struct{} = [hasCacheMul - abi.HasCacheMul]struct{}{}
+
 var _ [0]struct{} = [abi.HasCacheMul - hasCacheMul]struct{}{}
+
 var _ [0]struct{} = [hasCacheWaysLog - abi.HasCacheWaysLog]struct{}{}
+
 var _ [0]struct{} = [abi.HasCacheWaysLog - hasCacheWaysLog]struct{}{}
 
 // WalkedCloseCell is where native code finds the validity cell that says
@@ -4453,48 +4493,162 @@ func jitGoCallInstr(op uint64) (jitInstr, int) {
 		// An operation's opcode and its A, of its operands: the
 		// instruction at the call's PC.
 		return jitInstr{Op: bytecode.Op(op >> abi.GoOpIndexShift), A: uint32(op >> (abi.GoOpIndexShift + 8))}, int(argc)
+	case abi.GoCallWhole, abi.GoCallCompare, abi.GoCallOperate:
+		// Register code's instruction at the call's PC, of the operands
+		// alone: there is no function before them.
+		return in, int(argc)
+	case abi.GoCallStepResult:
+		// A loop's step's answer, of the cursor and the next's result.
+		return in, 2
 	}
 	return in, n
 }
 
 // jitClearArgs clears the operands a call of Go put past the VM stack's
-// top, from top to sp, so that they keep nothing: a few, each store's
-// write barrier tested in line, which clear's call of the runtime costs
-// more than.
+// top, from top to sp, so that they keep nothing: a few, each a plain
+// store, which clear's call of the runtime costs more than.
 func jitClearArgs(stack []Value, top, sp int) {
 	for i := top; i < sp; i++ {
-		stack[i] = Value{}
+		stack[i] = 0
 	}
 }
 
 // jitGoArg is a call of Go's operand i (abi.Context's GoArgs).
 func jitGoArg(ctx *abi.Context, i int) Value {
-	return *(*Value)(unsafe.Pointer(&ctx.GoArgs[i]))
+	return Value(ctx.GoArgs[i].Num)
 }
 
-// jitGoArgsView is n of the operands of the call of Go ctx describes, from
-// the i-th on, as values in place, to be read and never written. A
-// context's GoArgs and Args are words the collector does not scan (GoArg's
-// Ref is a uintptr), which may name objects freed since they were written;
-// a store through a []Value over them runs the write barrier over the old
-// words as pointers, and shading a freed object's corrupts the heap. They
-// are written only as GoArgs (jitForwardEntry, jitViewArgs), and read as
-// values only through this and jitArgsView
-// (TestNoValueStoresIntoContextWords).
-func jitGoArgsView(ctx *abi.Context, i, n int) []Value {
-	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[i])), n)
+// jitGoObjArg is jitGoArg's object, or 0 where it is none.
+func jitGoObjArg(ctx *abi.Context, i int) Object {
+	if v := Value(ctx.GoArgs[i].Num); v.IsObject() {
+		return v.Object()
+	}
+	return 0
 }
 
-// jitArgsView is the first n of ctx's Args, a native call's arguments, as
-// values in place, to be read and never written (jitGoArgsView).
-func jitArgsView(ctx *abi.Context, n int) []Value {
-	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Args[0])), n)
+// jitGoHeldObj is the object in operand i of a call of Go whose operand is
+// always one, which native code writes as it holds it: untagged, or tagged
+// where it holds the value (mir's storeGoArgAddr).
+func (r *Runtime) jitGoHeldObj(ctx *abi.Context, i int) Object {
+	if o := jitGoObjArg(ctx, i); o != 0 {
+		return o
+	}
+	return Object(abi.UntagRef(ctx.GoArgs[i].Num, uint64(r.heap.Base())))
 }
 
-// jitRootArgsView is the first n of ctx.In's RootArgs, the run's Go-entered
-// root level's arguments, as values in place, to be read and never written.
-func jitRootArgsView(ctx *abi.Context, n int) []Value {
-	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Ins().RootArgs[0])), n)
+// jitGoStrArg is jitGoArg's string, or 0 where it is none.
+func jitGoStrArg(ctx *abi.Context, i int) String {
+	if v := Value(ctx.GoArgs[i].Num); v.IsString() {
+		return v.String()
+	}
+	return 0
+}
+
+// jitClearGoArgs clears the ctx.GoArgs slots used by st (or all of ctx.GoArgs
+// when st is nil) so a completed ssa.GoCall leaves no stale engine-heap
+// references behind for subsequent GC root scans: a word that names nothing,
+// or in a checked heap one that a scan panics at (jitSpentArg).
+func jitClearGoArgs(ctx *abi.Context, st *abi.GoCallState) {
+	n := len(ctx.GoArgs)
+	if st != nil {
+		n = len(st.Args)
+		if st.Op&abi.GoOpWindow != 0 {
+			wn := int(st.Op>>abi.GoOpArgcShift&0xff) + 1
+			if st.Op>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
+				wn++
+			}
+			if wn > n {
+				n = wn
+			}
+		}
+		if n > len(ctx.GoArgs) {
+			n = len(ctx.GoArgs)
+		}
+	}
+	spent := abi.GoArg{Num: (*Runtime)(ctx.Host).jit.spentArg}
+	for i := range n {
+		ctx.GoArgs[i] = spent
+	}
+}
+
+// jitGoArgsInto copies n operands from ctx.GoArgs[i:] into buf and returns
+// buf[:n] (or nil when n <= 0). Falls back to make only when n > len(buf).
+func jitGoArgsInto(ctx *abi.Context, buf []Value, i, n int) []Value {
+	if n <= 0 {
+		return nil
+	}
+	out := buf
+	if n > len(out) {
+		out = make([]Value, n)
+	} else {
+		out = out[:n]
+	}
+	for k := range n {
+		out[k] = Value(ctx.GoArgs[i+k].Num)
+	}
+	return out
+}
+
+// jitLeafArgs is the arguments of a leaf's call from native code: the n
+// operands from the ith of ctx's GoArgs, which lie there two words apart, one
+// alone where it lies and more put together in the JIT's own words. A leaf
+// calls no script, so that nothing collects and no other leaf's call is made
+// before it returns, and none keeps its arguments.
+func (r *Runtime) jitLeafArgs(ctx *abi.Context, i, n int) []Value {
+	if n <= 1 {
+		if n <= 0 {
+			return nil
+		}
+		return jitGoArgsView(ctx, i)
+	}
+	if n == 2 {
+		// Most, with no loop.
+		out, from := &r.jit.leafArgs, (*[2]abi.GoArg)(ctx.GoArgs[i:])
+		out[0], out[1] = from[0].Num, from[1].Num
+		return (*[2]Value)(unsafe.Pointer(out))[:]
+	}
+	out := r.jit.leafArgs[:n]
+	for k, from := 0, ctx.GoArgs[i:i+n]; k < len(from) && k < len(out); k++ {
+		out[k] = from[k].Num
+	}
+	return unsafe.Slice((*Value)(unsafe.Pointer(&out[0])), n)
+}
+
+// jitArgsInto copies the first n of ctx.Args into buf and returns buf[:n]
+// (or nil when n <= 0). Falls back to make only when n > len(buf).
+func jitArgsInto(ctx *abi.Context, buf []Value, n int) []Value {
+	if n <= 0 {
+		return nil
+	}
+	out := buf
+	if n > len(out) {
+		out = make([]Value, n)
+	} else {
+		out = out[:n]
+	}
+	for k := range n {
+		out[k] = Value(ctx.Args[k].Num)
+	}
+	return out
+}
+
+// jitRootArgsInto copies the first n of ctx.Ins().RootArgs into buf and
+// returns buf[:n] (or nil when n <= 0). Falls back to make only when n > len(buf).
+func jitRootArgsInto(ctx *abi.Context, buf []Value, n int) []Value {
+	if n <= 0 {
+		return nil
+	}
+	ra := &ctx.Ins().RootArgs
+	out := buf
+	if n > len(out) {
+		out = make([]Value, n)
+	} else {
+		out = out[:n]
+	}
+	for k := range n {
+		out[k] = Value(ra[k].Num)
+	}
+	return out
 }
 
 // jitInlineLeft counts an exit from the callee inlined at pc, or from its
@@ -4533,13 +4687,14 @@ func (r *Runtime) jitInlineLeft(e *jitEntry, pc int) {
 				jitHintInsert(&e.notInline, x.pc, &e.hintSteps)
 				if e.callSites != nil {
 					e.callSites[pc] = jitCallDone
-					if cl := x.closure(); (x.object() != nil || x.byCode) && cl != nil && cl.reg != nil {
+					if cl := x.closure(); (x.object() != 0 || x.byCode) && cl != nil && cl.reg != nil {
 						// A construction's with its pool. A callee inlined
 						// by its closure alone, as register code's inlined
 						// levels are learned, has no object to be called
 						// natively by: its call is the generic one, which
 						// regCallTargets had met as a native call of no
 						// object and crashed on.
+						e.took()
 						e.nativeCalls = append(e.nativeCalls, jitInline{pc: x.pc, cl: x.cl, obj: x.obj, pool: x.pool, tmpl: x.tmpl, byCode: x.byCode})
 						e.callSites[pc] = jitCallNative
 					}
@@ -4556,7 +4711,7 @@ const jitInlineDepth = 3
 
 // jitCallee is a function object a call calls, and its closure.
 type jitCallee struct {
-	o  *Object
+	o  Object
 	cl *closure
 }
 
@@ -4574,17 +4729,18 @@ func jitCountAt(calls []jitInline, pc int) int {
 
 // jitCallableClosure is o and its closure, if a call in cl's code may make
 // it natively or inline it, as jitRegCalled has a callee; or nil.
-func (r *Runtime) jitCallableClosure(cl *closure, o *Object) (*Object, *closure) {
+func (r *Runtime) jitCallableClosure(cl *closure, o Object) (Object, *closure) {
 	return r.jitClosureFor(cl, o, false)
 }
 
 // jitClosureFor is jitCallableClosure for a call, or for a construction
 // (jitNativeTargetOf).
-func (r *Runtime) jitClosureFor(cl *closure, o *Object, construct bool) (*Object, *closure) {
-	if !r.jitNativeTargetOf(o.fn(), cl, construct) {
-		return nil, nil
+func (r *Runtime) jitClosureFor(cl *closure, o Object, construct bool) (Object, *closure) {
+	fd := r.objFn(o)
+	if !r.jitNativeTargetOf(fd, cl, construct) {
+		return 0, nil
 	}
-	return o, o.fn().closure
+	return o, fd.closure
 }
 
 // jitNativeTargetOf reports whether native code of cl's may call fd's
@@ -4610,16 +4766,16 @@ const jitChainReads = 6
 // that reads it never fills.
 func (r *Runtime) jitGlobalValue(cl *closure, name Atom) (Value, bool) {
 	h := cl.scope()
-	if h != nil && r.globalLex.valn != 0 && r.lexShadows(name) {
+	if h != 0 && r.objValn(r.globalLex) != 0 && r.lexShadows(name) {
 		if !r.isGlobalScope(h) {
 			return Undefined, false
 		}
 		h = r.globalLex
 	}
-	if h == nil {
+	if h == 0 {
 		return Undefined, false
 	}
-	prop := h.getOwnVisible(name)
+	prop := r.objGetOwnVisible(h, name)
 	if !prop.ok() || prop.flags()&propAccessor != 0 || prop.value().IsUninitialized() {
 		return Undefined, false
 	}
@@ -4632,8 +4788,9 @@ func (r *Runtime) jitGlobalValue(cl *closure, name Atom) (Value, bool) {
 // reads by an index it has are native code's own once learned
 // (jitArgsRead), and a mapped one's, whose elements are its function's
 // parameters.
-func jitKeyedClass(o *Object) bool {
-	return o.class == ClassObject || o.class == ClassArguments
+func (r *Runtime) jitKeyedClass(o Object) bool {
+	cls := r.objClass(o)
+	return cls == ClassObject || cls == ClassArguments
 }
 
 // jitKeyedRead is o[k] where reading it runs nothing (ssa.GoIndex): an
@@ -4650,22 +4807,28 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	}
 	obj := o.Object()
 	if k.IsNumber() {
-		i := uint32(k.Number())
-		if float64(i) == k.Number() && uint(i) < uint(len(obj.elemsOf())) {
-			if v := obj.elemsOf()[i]; !isHole(v) {
-				if obj.flags&objMappedArguments != 0 {
-					if u := obj.argumentBinding(i); u != nil {
+		kf := k.Number()
+		i := uint32(kf)
+		h := r.head(obj)
+		if el := r.headElems(h); float64(i) == kf && uint(i) < uint(len(el)) {
+			if v := el[i]; !isHole(v) {
+				if headFlags(h)&objMappedArguments != 0 {
+					if u := r.objArgumentBinding(obj, i); u != 0 {
 						// The parameter's, as getElem reads it.
-						return u.get(), true
+						return r.getUpval(u), true
 					}
 				}
 				return v, true
 			}
 		}
-		if t, i, ok := typedElemIndex(obj, k.num); ok {
-			return t.getElem(i), true
+		if headClass(h) == ClassTypedArray {
+			t := r.headTyped(h)
+			if i, ok := typedElemIndex(kf); ok && t != nil {
+				return t.getElem(i), true
+			}
+			return Undefined, false
 		}
-		if float64(i) != k.Number() || i >= atomIndexTag || obj.class == ClassTypedArray {
+		if float64(i) != kf || i >= atomIndexTag {
 			return Undefined, false
 		}
 		return r.indexData(obj, i)
@@ -4679,7 +4842,7 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	if !ok {
 		// A name no atom has, which no property has: undefined, if
 		// nothing up the chain could answer it itself.
-		if jitAbsentKey(obj, 0, false) {
+		if r.jitAbsentKey(obj, 0, false) {
 			return Undefined, true
 		}
 		return Undefined, false
@@ -4694,7 +4857,7 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	if v, ok := r.sharedProp(obj, a, false); ok {
 		return v, true
 	}
-	if jitAbsentKey(obj, a, true) {
+	if r.jitAbsentKey(obj, a, true) {
 		return Undefined, true
 	}
 	// One the shared cache does not keep: a dictionary's own.
@@ -4705,18 +4868,18 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 // has one, made for neither; named is false for any other key.
 func (r *Runtime) jitKeyName(k Value) (a Atom, ok, named bool) {
 	if k.IsSymbol() {
-		a, ok = r.atoms.bySymbol[k.Symbol()]
+		a, ok = r.atoms.ofSymbol(k.Symbol())
 		return a, ok, true
 	}
 	if !k.IsString() {
 		return 0, false, false
 	}
-	n, err := r.toPropertyName(k)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(k, &n); err != nil {
 		return 0, false, false
 	}
 	if !n.hasAtom {
-		a, ok = r.atoms.lookup(n.name)
+		a, ok = n.lookup(r)
 		return a, ok, true
 	}
 	return n.atom, true, true
@@ -4740,37 +4903,37 @@ func (r *Runtime) jitPrimitiveKeyedRead(o, k Value) (Value, bool) {
 	}
 	proto := r.protoOfPrimitive(o)
 	switch {
-	case proto == nil:
+	case proto == 0:
 		return Undefined, false
 	case !ok:
 		// A name no atom has, which no property has, nor is an index
 		// (atomTable's lookup): String.prototype's own keys past its
 		// table are its indices and length.
-		if p := proto; p.class == ClassStringWrapper {
-			proto = p.proto()
+		if p := proto; r.objClass(p) == ClassStringWrapper {
+			proto = r.objProto(p)
 		}
-		if proto == nil || jitAbsentKey(proto, 0, false) {
+		if proto == 0 || r.jitAbsentKey(proto, 0, false) {
 			return Undefined, true
 		}
 		return Undefined, false
 	case a.IsIndex():
 		return Undefined, false
 	case a == atomLength && o.IsString():
-		return Int(o.String().Len()), true
+		return Int(r.strLen(o.String())), true
 	}
-	if proto.class == ClassStringWrapper {
+	if r.objClass(proto) == ClassStringWrapper {
 		// String.prototype, a String object of "", whose keys of its own
 		// past its table are its indices and length, which a is not.
-		if r.ensureShape(proto); proto.shape == nil || a == atomLength {
+		if r.ensureShape(proto); r.objShape(proto) == nil || a == atomLength {
 			return Undefined, false
 		}
-		if j := proto.findOwn(a); j >= 0 {
-			if proto.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if j := r.objFindOwn(proto, a); j >= 0 {
+			if r.objShape(proto).keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return Undefined, false
 			}
-			return proto.vals()[j], true
+			return r.objVals(proto)[j], true
 		}
-		if proto = proto.proto(); proto == nil {
+		if proto = r.objProto(proto); proto == 0 {
 			return Undefined, true
 		}
 	}
@@ -4780,9 +4943,10 @@ func (r *Runtime) jitPrimitiveKeyedRead(o, k Value) (Value, bool) {
 // jitTableRead reads a named data property along a chain whose tables
 // answer it without running script. indexData handles numeric keys.
 // The global object keeps bindings beside its table.
-func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
-	for h, depth := o, 0; h != nil; h, depth = h.proto(), depth+1 {
-		if depth > maxChainDepth || !shapeClass(h.class) || h == r.global {
+func (r *Runtime) jitTableRead(o Object, a Atom) (Value, bool) {
+	for h, depth := o, 0; h != 0; h, depth = r.objProto(h), depth+1 {
+		hcls := r.objClass(h)
+		if depth > maxChainDepth || !shapeClass(hcls) || h == r.global {
 			return Undefined, false
 		}
 		// A dictionary's table -- its loose layout, which no cache
@@ -4790,17 +4954,17 @@ func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 		// refused for it, a null-prototype object used as a map, read by
 		// keys it has, had left native code at every read (Web Tooling's
 		// chai, its flags; lebab, a table of fields).
-		if r.ensureShape(h); h.shape == nil {
+		if r.ensureShape(h); r.objShape(h) == nil {
 			return Undefined, false
 		}
-		if h.synthesizes(a) {
+		if r.objSynthesizes(h, a) {
 			return Undefined, false
 		}
-		if j := h.findOwn(a); j >= 0 {
-			if h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if j := r.objFindOwn(h, a); j >= 0 {
+			if r.objShape(h).keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return Undefined, false
 			}
-			return h.vals()[j], true
+			return r.objVals(h)[j], true
 		}
 	}
 	return Undefined, true
@@ -4818,7 +4982,7 @@ func (r *Runtime) jitHas(key, obj Value) (has, ok bool) {
 		return false, false
 	}
 	o := obj.Object()
-	if o.flags&objPolyProto != 0 {
+	if r.objFlags(o)&objPolyProto != 0 {
 		// An object that keeps its prototype in its table, whose layout
 		// says none, matches no entry native code's probe of hasCache
 		// reads (mir's keyedHas reads the layout's prototype): asked again
@@ -4834,24 +4998,25 @@ func (r *Runtime) jitHas(key, obj Value) (has, ok bool) {
 		// Plain objects and arrays, which hold what they have.
 		return has, true
 	}
-	for p, depth := o, 0; p != nil; p, depth = p.proto(), depth+1 {
-		if depth > maxChainDepth || p.class == ClassProxy || p.class == ClassModuleNamespace {
+	for p, depth := o, 0; p != 0; p, depth = r.objProto(p), depth+1 {
+		pcls := r.objClass(p)
+		if depth > maxChainDepth || pcls == ClassProxy || pcls == ClassModuleNamespace {
 			return false, false
 		}
 	}
 	// A primitive's name, converted with nothing called: a number's, a
 	// string's or a symbol's as it is, and a boolean's, null's,
 	// undefined's or a BigInt's string.
-	n, err := r.toPropertyName(key)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(key, &n); err != nil {
 		return false, false
 	}
-	k, known := r.keyFor(o, n)
+	k, known := r.keyFor(o, &n)
 	if !known {
 		// A name no atom has, which no property has.
 		return false, true
 	}
-	has, err = r.hasPropErr(o, k)
+	has, err := r.hasPropErr(o, k)
 	return has, err == nil
 }
 
@@ -4878,45 +5043,51 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 		return false, false
 	}
 	o := obj.Object()
-	switch o.class {
+	h := r.head(o)
+	ocls := headClass(h)
+	switch ocls {
 	case ClassProxy, ClassModuleNamespace, ClassTypedArray, ClassStringWrapper:
 		return false, false
 	}
-	if o.flags&(objMappedArguments|objGlobalBindings) != 0 {
+	if headFlags(h)&(objMappedArguments|objGlobalBindings) != 0 {
 		return false, false
 	}
 	// A primitive's name, converted with nothing called, as jitHas's.
-	n, err := r.toPropertyName(key)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(key, &n); err != nil {
 		return false, false
 	}
-	k, known := r.keyFor(o, n)
-	if !known {
-		// A name no atom has, which no property has: deleting it succeeds.
-		return true, true
+	k := n.atom
+	if !n.hasAtom {
+		var known bool
+		if k, known = r.keyFor(o, &n); !known {
+			// A name no atom has, which no property has: deleting it succeeds.
+			return true, true
+		}
 	}
-	if s := o.shape; s != nil && !s.unique && !s.loose && s.parent != nil && s.key == k {
+	s := r.headShape(h)
+	if s != nil && !s.unique && !s.loose && s.parent != nil && s.key == k {
 		// The key last added to a shared layout, which the object goes back
 		// from (dropLast).
-		if o.flags&objInlineProps == 0 && jitApartBreaks(s.parent) {
+		if headFlags(h)&objInlineProps == 0 && jitApartBreaks(s.parent) {
 			// With its values apart, to a layout code relies on
 			// (jitAddApart).
 			return false, false
 		}
-		if o.class == ClassObject && !k.IsIndex() && s.flags&propConfigurable != 0 {
+		if ocls == ClassObject && !k.IsIndex() && s.flags&propConfigurable != 0 {
 			// An ordinary object's, whose delete asks nothing else.
-			o.dropLast()
+			r.objDropLast(o, h, s)
 			return true, true
 		}
 	}
-	if s := o.shape; s != nil && s.side != nil && s.side.info != nil && jitDeleteBreaks(o, k) {
+	if s != nil && s.side != nil && s.side.info != nil && r.jitDeleteBreaks(o, k) {
 		// A prototype's, whose layout code depends on, which may be the
 		// code that asks (jitWriteBreaks): the interpreter's, at the code's
 		// exit. Such a layout has a cell, which few others have: told here,
 		// where a call at each delete was a twentieth of it.
 		return false, false
 	}
-	gone, err = r.deleteProp(o, k, false)
+	gone, err := r.deleteProp(o, k, false)
 	if err != nil || !gone && strict {
 		return false, false
 	}
@@ -4932,23 +5103,26 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 // each such read; V8's keyed loads answer a name nothing has through its
 // chain's validity cell. Dictionary objects, as such tables become, are
 // searched as any are (findOwn).
-func jitAbsentKey(o *Object, a Atom, named bool) bool {
-	for h, depth := o, 0; h != nil; h, depth = h.proto(), depth+1 {
-		if depth > maxChainDepth || !shapeClass(h.class) || named && (h.synthesizes(a) || h.findOwn(a) >= 0) {
+func (r *Runtime) jitAbsentKey(o Object, a Atom, named bool) bool {
+	for depth := 0; o != 0; depth++ {
+		h := r.head(o)
+		s, cls := r.headShape(h), headClass(h)
+		if depth > maxChainDepth || !shapeClass(cls) || named && (cls != ClassObject && r.objSynthesizes(o, a) || s.find(int(r.refs.PropsLen(h)), a) >= 0) {
 			return false
 		}
+		o = r.headProto(h, s)
 	}
 	return true
 }
 
-// jitUpvalueCells is the address of cl's captured bindings' cells, which
-// an inlined frame of its reads them from (ssa.InlineSite's Upvalues), or
-// 0 for none.
-func jitUpvalueCells(cl *closure) uintptr {
-	if len(cl.upvalues) == 0 {
+// jitUpvalueCells is the function o, a closure of cl's code, whose captured
+// bindings' cells an inlined frame of it reads (ssa.InlineSite's Upvalues), or
+// 0 where it has none.
+func jitUpvalueCells(o Object, cl *closure) uintptr {
+	if len(cl.fn.Upvalues) == 0 {
 		return 0
 	}
-	return uintptr(unsafe.Pointer(unsafe.SliceData(cl.upvalues)))
+	return uintptr(o)
 }
 
 // jitGlobalEpochs is the most changes of the global object's bindings
@@ -4980,6 +5154,17 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		// A throw ends it, as Go's forEach ends at its callback's.
 		return v, err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(heap.Value(arr))
+	r.heap.PinValue(heap.Value(cb))
+	thisH := r.heap.PinValue(heap.Value(this))
+	r.heap.PinValue(heap.Value(out))
+	r.heap.PinValue(heap.Value(elem))
+	r.heap.PinValue(heap.Value(res))
+	r.heap.PinValue(heap.Value(v))
+	elH := r.heap.PinValue(heap.Value(Undefined))
+	resH := r.heap.PinValue(heap.Value(Undefined))
 	fe := r.jitLoopFn(int(loop >> 32))
 	typed := int(loop>>32)&abi.LoopTyped != 0
 	kind := int(loop>>32) & abi.LoopKindMask
@@ -4990,25 +5175,26 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		// (jitRegSortComparator), and the array is as it was until the copy
 		// the code sorted is written back, which it is in one call of Go
 		// after the last comparison (ssa's sortCall).
-		if fe == nil || !arr.IsObject() {
+		if fe == 0 || !arr.IsObject() {
 			panic("jit: a sort's slots are not a built-in's")
 		}
 		clear(r.stack[at+jitLoopLocals : at+jitSortLocals])
 		r.jit.loopsFinished++
 		r.jit.sortsRestarted++
 		f.pc = fpc
-		if err := r.nativeFrame(fe, fe.fn(), arr, []Value{cb}, Undefined); err != nil {
+		fd := r.objFn(fe)
+		if err := r.nativeFrame(fe, fd, arr, []Value{cb}, Undefined); err != nil {
 			return Undefined, err
 		}
 		defer func() { r.frameDepth-- }()
-		return fe.fn().native(r, arr, []Value{cb})
+		return r.callNative(fd, arr, []Value{cb})
 	}
 	makes := kind == abi.LoopMap || kind == abi.LoopFilter
 	var t *typedArrayData
 	if typed {
-		t, _ = arr.Object().dataOf().(*typedArrayData)
+		t, _ = r.objData(arr.Object()).(*typedArrayData)
 	}
-	if fe == nil || !arr.IsObject() || !k.IsNumber() || !n.IsNumber() || makes && !out.IsObject() || typed && t == nil {
+	if fe == 0 || !arr.IsObject() || !k.IsNumber() || !n.IsNumber() || makes && !out.IsObject() || typed && t == nil {
 		panic("jit: a loop's slots are not a built-in's")
 	}
 	if !after && !res.IsUninitialized() {
@@ -5020,11 +5206,11 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 	f.pc = fpc
 	// The built-in's frame, as Go's has one (nativeFrame), which a stack
 	// trace of what the callback throws shows.
-	if err := r.nativeFrame(fe, fe.fn(), arr, []Value{cb, this}, Undefined); err != nil {
+	if err := r.nativeFrame(fe, r.objFn(fe), arr, []Value{cb, this}, Undefined); err != nil {
 		return Undefined, err
 	}
 	defer func() { r.frameDepth-- }()
-	a := &arrayLike{o: arr.Object(), n: int64(n.Number())}
+	a := &arrayLike{r: r, o: arr.Object(), n: int64(n.Number())}
 	var o *arrayOut
 	var mapped *typedArrayData
 	switch {
@@ -5032,14 +5218,14 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		// The typed array of the length GoNewArray made, its elements
 		// stored at their indices, as %TypedArray%.prototype.map stores
 		// them.
-		mapped, _ = out.Object().dataOf().(*typedArrayData)
+		mapped, _ = r.objData(out.Object()).(*typedArrayData)
 		if mapped == nil {
 			panic("jit: a typed array's map has no typed array")
 		}
 	case makes:
 		// The loop's array, of the realm's species, as GoNewArray made it:
 		// a typed array's filter's, the elements it kept.
-		o = &arrayOut{o: out.Object(), plain: true, n: int64(len(out.Object().elemsOf()))}
+		o = &arrayOut{r: r, o: out.Object(), plain: true, n: int64(len(r.objElems(out.Object())))}
 	}
 	// use is what the built-in does with the callback's result res at index
 	// i, of element el: whether it is done, and its result then.
@@ -5047,6 +5233,7 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		switch kind {
 		case abi.LoopReduce:
 			this = res
+			thisH.Set(r.heap, heap.Value(this))
 		case abi.LoopMap:
 			if mapped != nil {
 				// A write past the end of a result that has since shrunk is
@@ -5118,6 +5305,7 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 				continue
 			}
 		}
+		elH.Set(r.heap, heap.Value(el))
 		args, recv := argv[:3], this
 		argv[0], argv[1], argv[2] = el, Float(float64(i)), arr
 		if kind == abi.LoopReduce {
@@ -5128,6 +5316,7 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		if err != nil {
 			return Undefined, err
 		}
+		resH.Set(r.heap, heap.Value(res))
 		if done, x, err := use(i, el, res); done {
 			return x, err
 		}
@@ -5142,7 +5331,7 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		case typed:
 			// The typed array of the elements kept, of the species, as
 			// the method makes it after its loop.
-			kept := o.o.elemsOf()
+			kept := r.objElems(o.o) // gcroot: an array that is pinned has them
 			return r.fillTypedArrayLike(arr, t, kept[:min(int(o.n), len(kept))])
 		}
 		return o.value(), nil
@@ -5175,18 +5364,17 @@ func (r *Runtime) jitNewTypedResult(form int, recv, n Value) (Value, bool) {
 	// buffer of its own, as one of the type is made here: with no frame,
 	// which would be written over a native callee's level's, still to be
 	// made (jitRegGoCallNested).
-	made := func(length int) (*Object, *typedArrayData, bool) {
-		o := newObject(r.typedArrayProtoFor(t.kind), ClassTypedArray)
-		nt, err := r.allocTypedArrayChecked(o, t.kind, int64(length))
+	made := func(length int) (Object, *typedArrayData, bool) {
+		o, nt, err := r.newTypedArrayChecked(r.typedArrayProtoFor(t.kind), t.kind, int64(length))
 		return o, nt, err == nil
 	}
 	switch {
 	case form&ssa.NewArrayFill != 0:
 		kept := r.plainArray(n)
-		if kept == nil {
+		if kept == 0 {
 			return Undefined, false
 		}
-		els := kept.elemsOf()
+		els := r.objElems(kept)
 		if !t.kind.acceptsPrimitives(els) {
 			return Undefined, false
 		}
@@ -5215,24 +5403,25 @@ func (r *Runtime) jitNewTypedResult(form int, recv, n Value) (Value, bool) {
 // the type's constructor, a data property, and that constructor's
 // Symbol.species is %TypedArray%'s accessor as it was made -- as
 // plainSpecies asks of an array.
-func (r *Runtime) jitPlainTypedSpecies(o *Object, t *typedArrayData) bool {
-	if o.findOwn(atomConstructor) >= 0 || o.proto() == nil {
+func (r *Runtime) jitPlainTypedSpecies(o Object, t *typedArrayData) bool {
+	proto := r.objProto(o)
+	if proto == 0 || r.objFindOwn(o, atomConstructor) >= 0 {
 		return false
 	}
 	ctor := r.typedArrayCtorFor(t.kind)
-	if c := o.proto().getOwn(atomConstructor); !c.ok() || c.flags()&propAccessor != 0 || !c.value().IsObject() || c.value().Object() != ctor {
+	if c := r.objGetOwn(proto, atomConstructor); !c.ok() || c.flags()&propAccessor != 0 || !c.value().IsObject() || c.value().Object() != ctor {
 		return false
 	}
 	species := r.atoms.internSymbol(r.wellKnown.species)
-	if ctor.findOwn(species) >= 0 || ctor.proto() != r.typedArrayCtor || r.jitTypedSpecies == nil {
+	if r.objFindOwn(ctor, species) >= 0 || r.objProto(ctor) != r.typedArrayCtor || r.jitTypedSpecies == 0 {
 		return false
 	}
-	sp := r.typedArrayCtor.getOwn(species)
+	sp := r.objGetOwn(r.typedArrayCtor, species)
 	if !sp.ok() || sp.flags()&propAccessor == 0 {
 		return false
 	}
-	a := sp.value().accessorPair()
-	return a != nil && a.getter == r.jitTypedSpecies
+	g, _, ok := r.accessorOf(sp.value())
+	return ok && g == r.jitTypedSpecies
 }
 
 // jitSortCopy is GoNewArray's for a sort native code makes (ssa's
@@ -5246,6 +5435,7 @@ func (r *Runtime) jitPlainTypedSpecies(o *Object, t *typedArrayData) bool {
 // else is refused, before anything has run, for Go to make the call.
 func (r *Runtime) jitSortCopy(form int, recv, x Value) (Value, bool) {
 	var t *typedArrayData
+	var arrObj Object
 	// An array's elements are read once, here, not through the array in the
 	// loops below: Go 1.27 hoists a.extAt(), an addition to a, out of the
 	// loops and their branches, and with a nil -- a typed array's -- that
@@ -5260,16 +5450,16 @@ func (r *Runtime) jitSortCopy(form int, recv, x Value) (Value, bool) {
 		n = t.count()
 	} else {
 		a := r.jitSortArray(recv)
-		if a == nil {
+		if a == 0 {
 			return Undefined, false
 		}
-		a.ownElems()
-		elems = a.elemsOf()
+		r.objOwnElems(a)
+		arrObj = a
+		elems = r.objElems(a)
 		n = len(elems)
 	}
 	if form&ssa.NewArrayFill == 0 {
-		o := newObject(r.typedArrayProtoFor(elemFloat64), ClassTypedArray)
-		s, err := r.allocTypedArrayChecked(o, elemFloat64, 2*int64(n))
+		o, s, err := r.newTypedArrayChecked(r.typedArrayProtoFor(elemFloat64), elemFloat64, 2*int64(n))
 		if err != nil {
 			return Undefined, false
 		}
@@ -5281,14 +5471,14 @@ func (r *Runtime) jitSortCopy(form int, recv, x Value) (Value, bool) {
 			} else {
 				v = elems[i]
 			}
-			binary.LittleEndian.PutUint64(b[i<<3:], math.Float64bits(v.num))
+			binary.LittleEndian.PutUint64(b[i<<3:], math.Float64bits(v.Number()))
 		}
 		return Obj(o), true
 	}
 	if !x.IsObject() {
 		return Undefined, false
 	}
-	s, ok := x.Object().dataOf().(*typedArrayData)
+	s, ok := r.objData(x.Object()).(*typedArrayData)
 	if !ok || s.kind != elemFloat64 || s.count() != 2*n || s.st == nil {
 		// Refused before anything is written: the exit has Go sort the
 		// array as it was.
@@ -5304,7 +5494,7 @@ func (r *Runtime) jitSortCopy(form int, recv, x Value) (Value, bool) {
 				panic("jit: a sorted element not stored back")
 			}
 		} else {
-			elems[i] = v
+			r.storeElem(arrObj, uint32(i), v)
 		}
 	}
 	return recv, true
@@ -5316,22 +5506,22 @@ func (r *Runtime) jitSortCopy(form int, recv, x Value) (Value, bool) {
 // (noInheritedIndices), its every element a number -- no hole, nothing
 // undefined -- so that reading and writing them back is
 // what the property protocol would make of them, calling nothing; or nil.
-func (r *Runtime) jitSortArray(recv Value) *Object {
+func (r *Runtime) jitSortArray(recv Value) Object {
 	o := r.plainArray(recv)
-	if o == nil || o.flags&objExtensible == 0 || !r.noInheritedIndices(o) {
-		return nil
+	if o == 0 || r.objFlags(o)&objExtensible == 0 || !r.noInheritedIndices(o) {
+		return 0
 	}
-	for _, v := range o.elemsOf() {
+	for _, v := range r.objElems(o) {
 		if !v.IsNumber() {
-			return nil
+			return 0
 		}
 	}
 	return o
 }
 
 // jitSearchKind is the kind of o among jitSearches, or -1.
-func (r *Runtime) jitSearchKind(o *Object) int {
-	if o == nil {
+func (r *Runtime) jitSearchKind(o Object) int {
+	if o == 0 {
 		return -1
 	}
 	return slices.Index(r.jitSearches[:], o)
@@ -5344,7 +5534,7 @@ func (r *Runtime) jitSearchKind(o *Object) int {
 // isInteger and isSafeInteger, String and Number.prototype.toString; and
 // what the leaf's call writes (jitLeafWrites).
 func (fb *jitFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.Writes) {
-	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&fn)))
+	o := Object(fn)
 	switch o {
 	// A string and a RegExp, whose lastIndex alone they may write, a number
 	// over a number (their leaves' checks); join reads its array.
@@ -5361,7 +5551,7 @@ func (fb *jitFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.Writes) {
 	case fb.r.arrJoinFn:
 		return ssa.LeafArrayJoin, ssa.WritesNothing
 	}
-	fd := o.fn()
+	fd := fb.r.objFn(o)
 	if fd == nil {
 		return ssa.LeafOther, ssa.WritesUnsaid
 	}
@@ -5408,8 +5598,8 @@ func jitLeafWrites(op uint8) ssa.Writes {
 		// table with no room for it (newWeakMapRefs).
 		return ssa.WritesAny
 	case elemPush, elemPop:
-		// A push moves the elements where it has no room (growElems) or
-		// shares them with a literal (ownElems), and a pop writes the cell
+		// A push moves the elements where it has no room or shares them
+		// with a literal (objOwnElems), and a pop writes the cell
 		// of the element it takes.
 		return ssa.WritesElements
 	case elemMapGet, elemMapHas, elemMapSet, elemMapDelete, elemSetHas, elemSetAdd, elemSetDelete,
@@ -5465,7 +5655,7 @@ func jitLeafWrites(op uint8) ssa.Writes {
 // whose prototypes hold no index, which it reads with nothing asked, and
 // its position such a primitive. It refuses the rest.
 func (r *Runtime) jitSearch(kind int, recv Value, args []Value) (Value, bool) {
-	if kind < 0 || kind >= jitSearchKinds || r.jitSearches[kind] == nil {
+	if kind < 0 || kind >= jitSearchKinds || r.jitSearches[kind] == 0 {
 		return Undefined, false
 	}
 	if kind < jitSearchArrays {
@@ -5473,20 +5663,20 @@ func (r *Runtime) jitSearch(kind int, recv Value, args []Value) (Value, bool) {
 			return Undefined, false
 		}
 		for _, a := range args {
-			if !jitPlainOperand(a) {
+			if !r.jitPlainOperand(a) {
 				return Undefined, false
 			}
 		}
 	} else {
-		if o := r.plainArray(recv); o == nil || !r.noInheritedIndices(o) || len(args) > 1 && !jitPlainOperand(args[1]) {
+		if o := r.plainArray(recv); o == 0 || !r.noInheritedIndices(o) || len(args) > 1 && !r.jitPlainOperand(args[1]) {
 			return Undefined, false
 		}
 	}
-	fd := r.jitSearches[kind].fn()
+	fd := r.objFn(r.jitSearches[kind])
 	if fd == nil || fd.native == nil {
 		return Undefined, false
 	}
-	v, err := fd.native(r, recv, args)
+	v, err := r.callNative(fd, recv, args)
 	if err != nil {
 		return Undefined, false
 	}
@@ -5497,8 +5687,8 @@ func (r *Runtime) jitSearch(kind int, recv Value, args []Value) (Value, bool) {
 // call gives, if it gives one: BigInt.prototype.toString's, where it
 // converts with nothing run and nothing thrown -- no radix, undefined, or
 // a number that is an integer from 2 to 36. It refuses the rest.
-func jitBigString(recv Value, args []Value) (Value, bool) {
-	if !recv.IsBigInt() || bigLong(recv) {
+func (r *Runtime) jitBigString(recv Value, args []Value) (Value, bool) {
+	if !recv.IsBigInt() || r.bigLong(recv) {
 		// A long one's digits are written by a conversion the host can
 		// stop, which throws: the call's.
 		return Undefined, false
@@ -5514,7 +5704,7 @@ func jitBigString(recv Value, args []Value) (Value, bool) {
 		}
 		radix = int(n)
 	}
-	return Str(bigString(recv, radix)), true
+	return Str(r.bigString(recv, radix)), true
 }
 
 // jitArrayRoom is the room a pooled array of `new Array(n)` is given for a
@@ -5543,7 +5733,7 @@ var jitArrayFillBytes = abi.PoolCapacity * 32 * int(valueSize)
 
 // jitNewArrayPool is jitNewPool's for new Array(n): its arrays with room
 // for room elements (abi.ObjectPool's Room), each a hole.
-func (r *Runtime) jitNewArrayPool(o *Object, room int) *abi.ObjectPool {
+func (r *Runtime) jitNewArrayPool(o Object, room int) *abi.ObjectPool {
 	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{ctor: o}), Room: uint64(room)}
 	r.jitFillPool(pool, o)
 	return pool
@@ -5554,15 +5744,19 @@ func (r *Runtime) jitNewArrayPool(o *Object, room int) *abi.ObjectPool {
 // shape, room for what its body adds -- while o's prototype is its own
 // data property holding an object; the pool is left empty otherwise, and
 // native code leaves every construction to Go.
-func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o *Object) {
+func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o Object) {
 	src := (*jitPoolSource)(pool.Source)
 	if o == r.proto.arrayCtor && pool.Room == 0 && src != nil {
 		// `new Array()`'s: the room its arrays are made with learned from
 		// the arrays of its last filling, which the pool still holds.
-		jitLearnArrayRoom(pool, src)
+		r.jitLearnArrayRoom(src)
 	}
 	clear(pool.Objects[:])
-	pool.Count, pool.Proto = 0, nil
+	clear(pool.Refs[:])
+	pool.Count, pool.Proto, pool.ProtoRef = 0, nil, 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
+	}
 	if pool.Size == 0 {
 		pool.Size = abi.PoolSize
 	}
@@ -5583,31 +5777,26 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o *Object) {
 			pool.Size = uint64(n)
 		}
 		for i := range n {
-			var a *Object
+			has := room
 			if room == 0 {
-				a = r.jitNewArray(jitArrayRoomOf(src))
-			} else {
-				a = newArrayObject(r.proto.array, room)
-				e := a.elemsOf()
-				for j := range e {
-					e[j] = elemHole
-				}
-				a.extOf().elems = e[:0]
+				has = jitArrayRoomOf(src)
 			}
+			a := r.jitNewArray(r.proto.array, has)
 			r.ensureShape(a)
-			pool.Objects[i] = unsafe.Pointer(a)
+			pool.Refs[i] = uint32(a)
+			pool.Count = uint64(i + 1)
 		}
 		if room == 0 && src != nil {
 			r.jitSampleArrays(pool, src, n)
 		}
-		pool.Count, pool.Proto = uint64(n), unsafe.Pointer(r.proto.array)
+		pool.ProtoRef = uint32(r.proto.array)
 		return
 	}
 	if proto, root, props, ok := r.jitConstructLayout(o); ok {
 		// Native code gives out the objects without a word: a filling
 		// counts as one built, for a root whose room is not settled yet.
-		root.noteBuilt(o.fn(), 0)
-		jitFillObjectPool(pool, proto, root, props)
+		root.noteBuilt(r.objFn(o), 0)
+		r.jitFillObjectPool(pool, proto, root, props)
 	}
 }
 
@@ -5625,7 +5814,7 @@ const jitArraySamples = 8
 // one is.
 func jitArrayRoomOf(src *jitPoolSource) int {
 	if src == nil || src.newRoom == 0 {
-		return len(arrayObject{}.inline)
+		return 4
 	}
 	return src.newRoom - 1
 }
@@ -5643,7 +5832,7 @@ func (r *Runtime) jitSampleArrays(pool *abi.ObjectPool, src *jitPoolSource, n in
 		return
 	}
 	for j := range jitArraySamples {
-		src.samples[j] = (*Object)(pool.Objects[n-1-(j*k+(j*11)%k)])
+		src.samples[j] = Object(pool.Refs[n-1-(j*k+(j*11)%k)])
 	}
 	if !src.sampled {
 		src.sampled = true
@@ -5652,10 +5841,10 @@ func (r *Runtime) jitSampleArrays(pool *abi.ObjectPool, src *jitPoolSource, n in
 }
 
 // jitLearnArrayRoom learns the room of the arrays the next filling of
-// pool, `new Array()`'s, makes, from the samples of its last (its
-// source's samples), let go of then: the least of jitArrayRooms that
+// src's pool, `new Array()`'s, makes, from the samples of its last (src's),
+// let go of then: the least of jitArrayRooms that
 // holds the largest length any of them came to -- its elements' room
-// where they outgrew the array's own (growElems), else the last of its
+// where they outgrew the array's own, else the last of its
 // own room's slots written, the rest left holes (jitNewArray) -- but for
 // those past the largest room, which grow as any array does whatever
 // room it had, and size nothing; as an array literal's pool learns its
@@ -5668,16 +5857,16 @@ func (r *Runtime) jitSampleArrays(pool *abi.ObjectPool, src *jitPoolSource, n in
 // short -- fewer than jitArraySamples arrays, or its samples let go of at
 // a collection (jitArraySamplesLetGo) -- or most of whose samples grew
 // past the largest room, learns nothing.
-func jitLearnArrayRoom(pool *abi.ObjectPool, src *jitPoolSource) {
+func (r *Runtime) jitLearnArrayRoom(src *jitPoolSource) {
 	made, largest := jitArrayRoomOf(src), jitArrayRooms[len(jitArrayRooms)-1]
 	most, n, far := 0, 0, 0
 	for i, a := range src.samples {
-		src.samples[i] = nil
-		if a == nil || a.class != ClassArray || a.flags&objHasExt == 0 {
+		src.samples[i] = 0
+		if a == 0 || r.objClass(a) != ClassArray || r.objFlags(a)&objHasExt == 0 {
 			continue
 		}
 		n++
-		e := a.extAt().elems
+		e := r.objElemsRoom(a)
 		need := cap(e)
 		if need <= made {
 			e = e[:cap(e)]
@@ -5711,46 +5900,18 @@ func jitLearnArrayRoom(pool *abi.ObjectPool, src *jitPoolSource) {
 	src.newRoom, src.newPrevious = room+1, learned+1
 }
 
-// jitNewArray is an array of `new Array()`'s pool, empty, of the realm's
-// prototype, with room for room elements in its own allocation, each a
-// hole, which says to the pool's next filling that it was never written
-// (jitLearnArrayRoom).
-func (r *Runtime) jitNewArray(room int) *Object {
-	var o *Object
-	var e []Value
-	switch room {
-	case 0:
-		x := new(struct {
-			Object
-			side arrayExt
-		})
-		x.embedArrayExt(&x.side)
-		o = &x.Object
-	case 1:
-		x := new(struct {
-			Object
-			side   arrayExt
-			inline [1]Value
-		})
-		x.embedArrayExt(&x.side)
-		o, e = &x.Object, x.inline[:]
-	case 2:
-		x := new(struct {
-			Object
-			side   arrayExt
-			inline [2]Value
-		})
-		x.embedArrayExt(&x.side)
-		o, e = &x.Object, x.inline[:]
-	default:
-		o, e = newArrayStorage(room)
-	}
-	o.shape, o.class, o.flags = rootFor(ClassArray, r.proto.array), ClassArray, objExtensible|objArrayLengthWritable|objHasExt
+// jitNewArray is an array of a pool's, empty, of the prototype proto, with
+// room for room elements, each a hole: what native code makes new Array(n)'s
+// elements of by a length alone, and what says to the next filling of `new
+// Array()`'s pool that it was never written (jitLearnArrayRoom).
+func (r *Runtime) jitNewArray(proto Object, room int) Object {
+	a := r.newArrRoom(proto, room)
+	e := r.objElemsRoom(a)
+	e = e[:cap(e)]
 	for i := range e {
 		e[i] = elemHole
 	}
-	o.extAt().elems = e[:0]
-	return o
+	return a
 }
 
 // jitConstructLayout is what an object a construction with o makes starts
@@ -5758,21 +5919,21 @@ func (r *Runtime) jitNewArray(room int) *Object {
 // property, which must hold an object (ok); its constructor's root shape;
 // and room for the properties its body adds. A pool's refill looks it up
 // once, not for each of its objects.
-func (r *Runtime) jitConstructLayout(o *Object) (proto *Object, root *shape, props int, ok bool) {
-	p := o.getOwnVisible(atomPrototype)
-	fd := o.fn()
+func (r *Runtime) jitConstructLayout(o Object) (proto Object, root *shape, props int, ok bool) {
+	p := r.objGetOwnVisible(o, atomPrototype)
+	fd := r.objFn(o)
 	if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() || fd == nil || fd.closure == nil {
-		return nil, nil, 0, false
+		return 0, nil, 0, false
 	}
 	proto = p.value().Object()
-	root = r.shapes.ctorRoot(fd, proto)
-	if root == nil && polyable[struct{}](proto) {
+	root = r.shapes.ctorRoot(o, fd, proto)
+	if root == nil && r.polyable(proto) {
 		// Its object is made with proto in its table (newOrdinary), which
 		// no pool's is.
-		return nil, nil, 0, false
+		return 0, nil, 0, false
 	}
-	if proto != nil && (proto.flags&objPolyProto != 0 || proto.shape != nil && !proto.shape.unique) {
-		optimizeAsPrototype(proto)
+	if proto != 0 && (r.objFlags(proto)&objPolyProto != 0 || r.objShape(proto) != nil && !r.objShape(proto).unique) {
+		r.optimizeAsPrototype(proto)
 	}
 	props = root.roomFor(fd)
 	return proto, root, props, true
@@ -5783,7 +5944,7 @@ func (r *Runtime) jitConstructLayout(o *Object) (proto *Object, root *shape, pro
 // chosen once for the refill, not for each object, unless it is unique.
 // Each is an allocation of its own, so that keeping one keeps none of the
 // others.
-func jitFillObjectPool(pool *abi.ObjectPool, proto *Object, root *shape, n int) {
+func (r *Runtime) jitFillObjectPool(pool *abi.ObjectPool, proto Object, root *shape, n int) {
 	// The layout says the prototype: a constructor's or a literal's root,
 	// or, where there is none, the class's for proto. Where the class's is
 	// a layout of its own -- the tree full, or the realm being made -- it is
@@ -5791,81 +5952,49 @@ func jitFillObjectPool(pool *abi.ObjectPool, proto *Object, root *shape, n int) 
 	// (shapeAdded), and each object is given one, as newOrdinary gives each
 	// it makes (jitPoolRoot): shared, each object's properties had been
 	// added to the others' table, its own count of them left behind.
-	root = root.orRoot(ClassObject, proto)
-	switch n {
-	case 1:
-		jitFillSmallObjects[literalObject1](pool, proto, root)
-	case 2:
-		jitFillSmallObjects[literalObject2](pool, proto, root)
-	case 0, 3:
+	root = r.orRoot(root, ClassObject, proto)
+	if n == 0 {
 		// None said, as for a constructor whose body adds nothing: the
 		// room newLiteralObject gives it.
-		jitFillSmallObjects[literalObject](pool, proto, root)
-	case 4:
-		jitFillSmallObjects[largeLiteralObject[[4]Value]](pool, proto, root)
-	case 5:
-		jitFillSmallObjects[largeLiteralObject[[5]Value]](pool, proto, root)
-	case 6:
-		jitFillSmallObjects[largeLiteralObject[[6]Value]](pool, proto, root)
-	case 7:
-		jitFillSmallObjects[largeLiteralObject[[7]Value]](pool, proto, root)
-	case 8:
-		jitFillSmallObjects[largeLiteralObject[[8]Value]](pool, proto, root)
-	default:
-		for i := range int(pool.Size) {
-			pool.Objects[i] = unsafe.Pointer(newRoomyObject(jitPoolRoot(root, proto, i), ClassObject, n))
+		n = 3
+	}
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
+	}
+	if root != nil && !root.unique {
+		room := n
+		if room > maxBlockRoom && jitApartBreaks(root) {
+			room = maxBlockRoom
+		}
+		if room <= maxBlockRoom {
+			sid := r.layoutNumber(root)
+			if err := r.heap.AllocObjectBatch(sid, uint8(room), uint16(objExtensible|objInlineProps), pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
+				pool.Count = 0
+			}
+			pool.ProtoRef = uint32(proto)
+			return
 		}
 	}
-	pool.Count, pool.Proto = pool.Size, unsafe.Pointer(proto)
+	for i := range int(pool.Size) {
+		pool.Refs[i] = uint32(r.newRoomyObject(r.jitPoolRoot(root, proto, i), ClassObject, n))
+		pool.Count = uint64(i + 1)
+	}
+	pool.ProtoRef = uint32(proto)
 }
 
 // jitPoolRoot is the layout of the i-th object of a pool of proto's whose
 // first is of root: root, or, where root is unique, a root of the object's
 // own, the class's for proto as newOrdinary asks for it.
-func jitPoolRoot(root *shape, proto *Object, i int) *shape {
+func (r *Runtime) jitPoolRoot(root *shape, proto Object, i int) *shape {
 	if i == 0 || root == nil || !root.unique {
 		return root
 	}
-	return rootFor(ClassObject, proto)
-}
-
-// jitInlineObject is a pointer to one of the layouts newLiteralObject
-// makes, an object with room for its properties in its own allocation:
-// jitObject gives the object, its properties' room the room.
-type jitInlineObject[L any] interface {
-	*L
-	jitObject() *Object
-}
-
-func (lo *literalObject1) jitObject() *Object {
-	lo.setRoom(&lo.inline[0], len(lo.inline))
-	return &lo.Object
-}
-func (lo *literalObject2) jitObject() *Object {
-	lo.setRoom(&lo.inline[0], len(lo.inline))
-	return &lo.Object
-}
-func (lo *literalObject) jitObject() *Object {
-	lo.setRoom(&lo.inline[0], len(lo.inline))
-	return &lo.Object
-}
-func (lo *largeLiteralObject[A]) jitObject() *Object {
-	lo.setRoom(&lo.inline[0], len(lo.inline))
-	return &lo.Object
-}
-
-// jitFillSmallObjects is jitFillObjectPool's for the layout L.
-func jitFillSmallObjects[L any, P jitInlineObject[L]](pool *abi.ObjectPool, proto *Object, root *shape) {
-	for i := range int(pool.Size) {
-		o := P(new(L)).jitObject()
-		o.shape = jitPoolRoot(root, proto, i)
-		o.class, o.flags = ClassObject, objExtensible|objInlineProps
-		pool.Objects[i] = unsafe.Pointer(o)
-	}
+	return r.rootFor(ClassObject, proto)
 }
 
 // jitNewPool is a pool of objects for constructions with o, filled.
-func (r *Runtime) jitNewPool(o *Object) *abi.ObjectPool {
+func (r *Runtime) jitNewPool(o Object) *abi.ObjectPool {
 	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{ctor: o})}
 	r.jitFillPool(pool, o)
 	return pool
@@ -5878,7 +6007,7 @@ func (r *Runtime) jitNewPool(o *Object) *abi.ObjectPool {
 // compiler would make an equality function for.
 type jitPoolSource struct {
 	_    [0]func()
-	ctor *Object
+	ctor Object
 	root *shape
 	n    int
 	// array marks an array literal's pool; results, a call of next's pool
@@ -5900,27 +6029,27 @@ type jitPoolSource struct {
 	// in and that function's closures' environment.
 	tmpl Value
 	fn   *bytecode.Function
-	env  *Object
+	env  Object
 	// room is how many elements an array literal's arrays are made with
 	// room for, past its own, learned of sample, the last array of the
 	// pool's last filling (jitFillLiteral); previous is the length the
 	// sample before it came to, which a large room needs it to agree with,
 	// as an interpreter's site's two samples do (arrayObserve).
 	room, previous int
-	sample         *Object
+	sample         Object
 	// newRoom is one more than the room `new Array()`'s arrays are made
 	// with, learned of its last filling (jitLearnArrayRoom), 0 for none
 	// learned yet; samples are arrays of that filling, spread over the
 	// order the pool gives them in, held until the next filling learns
 	// from them, as sample is.
 	newRoom, newPrevious int
-	samples              [jitArraySamples]*Object
+	samples              [jitArraySamples]Object
 	// sampled says the pool is in the JIT's arraySampled, which lets go of
 	// its samples at the turn's end (jitArraySamplesLetGo).
 	sampled bool
 	// gen is the generator function a call's pool of generators is of
 	// (jitFillGens).
-	gen *Object
+	gen Object
 	// sharedOf is the state of sharedPC's literal's template that every
 	// closure of it shares (closureCode), whose caches the site's entry
 	// is in: not a closure, which with the bindings it captured -- a run's
@@ -5947,7 +6076,7 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 	if pool.Cells != 0 {
 		// A function's cells (abi.ObjectPool's Cells), which native code
 		// takes again once they are made (mir's poolRefill).
-		jitRefillCells(pool)
+		r.jitRefillCells(pool)
 		return pool.Count != 0
 	}
 	if s := r.jit; s != nil && len(s.parkedPools) != 0 && s.parkedPools[pool] != nil {
@@ -5967,7 +6096,7 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 		// frameMade), of room for want less one where native code asked.
 		return r.jitRefillMade(pool, src)
 	}
-	if want := pool.Want; want != 0 && src != nil && src.ctor != nil {
+	if want := pool.Want; want != 0 && src != nil && src.ctor != 0 {
 		// A new Array(n) of an n past its arrays' room, or one less than
 		// half of a room past abi.PoolSmallRoom: filled again, whatever it
 		// holds, with arrays of n's room. One of a room past
@@ -5990,12 +6119,12 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 	if src == nil || pool.Count != 0 {
 		return pool.Count != 0
 	}
-	pool.Size = min(2*max(pool.Size, abi.PoolSize), abi.PoolCapacity)
-	if src.ctor != nil {
+	pool.Size = poolGrown(pool)
+	if src.ctor != 0 {
 		r.jitFillPool(pool, src.ctor)
 	} else if src.results {
 		r.jitFillResults(pool)
-	} else if src.gen != nil {
+	} else if src.gen != 0 {
 		r.jitFillGens(pool)
 	} else {
 		r.jitFillLiteral(&jitLiteral{root: src.root, pool: pool, n: src.n, array: src.array, lit: src.lit, tmpl: src.tmpl, fn: src.fn, env: src.env})
@@ -6008,7 +6137,6 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 // in newStringBytes's room: its bytes after it, in one allocation of Go's
 // size class of 64 bytes.
 type jitNumberBlock struct {
-	String
 	b [abi.NumberStringRoom]byte
 }
 
@@ -6023,33 +6151,33 @@ func (r *Runtime) jitFillNumbers(pool *abi.ObjectPool) bool {
 	if r.meter != nil || pool.Count != 0 {
 		return pool.Count != 0
 	}
-	pool.Size = min(2*max(pool.Size, abi.PoolSize), abi.PoolCapacity)
-	for i := range int(pool.Size) {
-		x := new(jitNumberBlock)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
+	pool.Size = poolGrown(pool)
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
-	pool.Count = pool.Size
+	if err := r.heap.AllocFlatASCIIBatch(abi.NumberStringRoom, pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
+		return pool.Count != 0
+	}
 	return true
 }
 
 // jitPoolObject is an object for a construction with o, of the layout
 // jitFillPool gives a pool's (jitConstructLayout), or nil if o's prototype is not its own data property holding
 // an object.
-func (r *Runtime) jitPoolObject(o *Object) *Object {
+func (r *Runtime) jitPoolObject(o Object) Object {
 	proto, root, props, ok := r.jitConstructLayout(o)
 	if !ok {
-		return nil
+		return 0
 	}
-	root.noteBuilt(o.fn(), 0)
-	return newRoomyObject(root.orRoot(ClassObject, proto), ClassObject, props)
+	root.noteBuilt(r.objFn(o), 0)
+	return r.newRoomyObject(r.orRoot(root, ClassObject, proto), ClassObject, props)
 }
 
 // jitRefillPoolsOf refills the pools of the construction at register pc pc
 // of e's code that constructs with o: one run out, made larger, and one
 // made for another prototype than o's. It reports whether one had run out.
-func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o *Object) (refilled bool) {
+func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o Object) (refilled bool) {
 	// Both lists, without making one of them: this runs at every exit at
 	// a construction.
 	for _, x := range jitTargets(e) {
@@ -6058,12 +6186,12 @@ func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o *Object) (refilled boo
 		}
 		if x.pool.Count == 0 {
 			// Run out: more next time.
-			x.pool.Size = min(2*max(x.pool.Size, abi.PoolSize), abi.PoolCapacity)
+			x.pool.Size = poolGrown(x.pool)
 			r.jitFillPool(x.pool, o)
 			refilled = true
 		} else if !x.cl.set() {
 			// A built-in's, whose prototype the realm fixed.
-		} else if p := o.getOwnVisible(atomPrototype); !p.ok() || !p.value().IsObject() || unsafe.Pointer(p.value().Object()) != x.pool.Proto {
+		} else if p := r.objGetOwnVisible(o, atomPrototype); !p.ok() || !p.value().IsObject() || uint32(p.value().Object()) != x.pool.ProtoRef {
 			r.jitFillPool(x.pool, o)
 		}
 	}
@@ -6175,7 +6303,7 @@ func (l *jitLowering) footprint() int {
 // guard failed or which is generic, at key, its register pc, in e, its
 // operands read by operand, treeBig and treeWide what the interpreter saw
 // of it (bigSeenMarks).
-func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Operand) Value, treeBig, treeWide bool) bool {
+func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Operand) Value, treeBig, treeWide bool) bool {
 	generic := jitHintHas(e.failed, key, &e.hintSteps)
 	native := false
 	switch {
@@ -6210,7 +6338,7 @@ func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Op
 	if learned || treeBig {
 		// Its speculation, learned or the interpreter's, failed: made as one
 		// of BigInts from 0 to 2^64-1 where they are, once.
-		if !native || jitHintHas(e.bigwide, key, &e.hintSteps) || treeWide || !jitBigUnsigned(a) || !jitBigUnsigned(b) {
+		if !native || jitHintHas(e.bigwide, key, &e.hintSteps) || treeWide || !r.jitBigUnsigned(a) || !r.jitBigUnsigned(b) {
 			return false
 		}
 		jitHintInsert(&e.bigwide, key, &e.hintSteps)
@@ -6224,14 +6352,15 @@ func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Op
 	if !native {
 		return false
 	}
-	if !a.isInt64Big() || !b.isInt64Big() {
-		if jitBigUnsigned(a) && jitBigUnsigned(b) {
+	x, ax := r.bigInt64Val(a)
+	y, by := r.bigInt64Val(b)
+	if !ax || !by {
+		if r.jitBigUnsigned(a) && r.jitBigUnsigned(b) {
 			jitHintInsert(&e.bigwide, key, &e.hintSteps)
 			return true
 		}
 		return false
 	}
-	x, y := a.int64Big(), b.int64Big()
 	switch in.Operator {
 	case ir.Neg:
 		return x != math.MinInt64
@@ -6265,8 +6394,23 @@ func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Op
 			return false
 		}
 	case ir.Pow:
-		_, ok := shortArith(bytecode.OpPow, a, b)
-		return ok
+		if y < 0 {
+			return false
+		}
+		p, base := int64(1), x
+		for ok := true; ; {
+			if y&1 != 0 {
+				if p, ok = mulInt64(p, base); !ok {
+					return false
+				}
+			}
+			if y >>= 1; y == 0 {
+				return true
+			}
+			if base, ok = mulInt64(base, base); !ok {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -6294,36 +6438,49 @@ func (r *Runtime) jitBigRelease(ctx *abi.Context, v, a, b Value) {
 	r.bigRelease(v, a, b, old, flags)
 }
 
-// jitBigUnsigned reports whether v is a BigInt from 0 to 2^64-1, which is
-// held in its value.
-func jitBigUnsigned(v Value) bool {
-	if !v.isShortBig() {
-		return false
+// jitBigUnsigned reports whether v is a BigInt from 0 to 2^64-1, inline or
+// a single-limb HeapBigInt.
+func (r *Runtime) jitBigUnsigned(v Value) bool {
+	_, ok := r.bigUint64Val(v)
+	return ok
+}
+
+// jitGlobalEpoch has site, a read's or a write's of a binding of env, the
+// global object, whose layout is s, check the count of its bindings'
+// changes. The binding is plain, initialized data at its position,
+// unshadowed, a write's writable: so while no binding of the global object
+// has changed but by appends, and no script-level lexical binding of a name
+// it has has been declared (globalEpoch), which the code checks rather than
+// each of those.
+func (r *Runtime) jitGlobalEpoch(site *ssa.GlobalSite, env Object, s *shape) {
+	if r.objFlags(env)&objGlobalBindings != 0 && s.unique && !s.loose && s.tree == r.shapes && s.tree.globalEpoch < jitGlobalEpochs {
+		site.Epoch, site.Scope = uint32(s.tree.globalEpoch)+1, uintptr(env)
+		site.ScopeShape = uintptr(unsafe.Pointer(s))
 	}
-	neg, _ := v.shortBigParts()
-	return !neg
 }
 
 // globalSite is Global's site of a read of the global name, a write or a
 // strict assignment's check, its cache site's index, or -1 for none:
 // register code's (jitRegFeedback).
 func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ssa.GlobalSite, bool) {
+	r := fb.r
 	env := fb.cl.scope()
-	if env == nil {
+	if env == 0 {
 		return ssa.GlobalSite{}, false
 	}
-	if !fb.r.isGlobalScope(env) {
+	if !r.isGlobalScope(env) {
 		return fb.moduleGlobal(name, env, siteIdx, write, check)
 	}
-	if fb.r.lexShadows(name) {
+	if r.lexShadows(name) {
 		return fb.lexGlobal(name, env, write)
 	}
+	envSh := r.objShape(env)
 	i := int32(-1)
 	if siteIdx >= 0 && siteIdx < len(fb.cl.ic) {
 		i = fb.cl.ic[siteIdx].idx
 	}
-	if i < 0 || int(i) >= int(env.valn) || env.shape.keys[i].key != name {
-		i = env.findOwn(name)
+	if i < 0 || int(i) >= int(r.objValn(env)) || envSh == nil || envSh.keys[i].key != name {
+		i = r.objFindOwn(env, name)
 	}
 	if i < 0 {
 		return ssa.GlobalSite{}, false
@@ -6332,7 +6489,7 @@ func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ss
 	if check {
 		// A strict assignment's check: data, which the cell's guard
 		// finds is there.
-		if env.shape.keys[i].isAccessor() {
+		if envSh.keys[i].isAccessor() {
 			return ssa.GlobalSite{}, false
 		}
 		return site, true
@@ -6340,38 +6497,32 @@ func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ss
 	if write {
 		// An assignment: a writable data property, which the code
 		// checks it still is.
-		if p := env.shape.keys[i]; p.isAccessor() || p.flags&propWritable == 0 {
+		if p := envSh.keys[i]; p.isAccessor() || p.flags&propWritable == 0 {
 			return ssa.GlobalSite{}, false
 		}
-		jitWritesGlobal(&site, env, name, i)
+		r.jitWritesGlobal(&site, env, name, i)
+		r.jitGlobalEpoch(&site, env, envSh)
 		return site, true
 	}
-	if p := env.shape.keys[i]; p.isAccessor() || p.flags&(propUninit|propPrivate|propDeleted) != 0 {
+	if p := envSh.keys[i]; p.isAccessor() || p.flags&(propUninit|propPrivate|propDeleted) != 0 {
 		// Not data the cell's guard finds, which deoptimizes where it
 		// does not: Go reads it.
 		return ssa.GlobalSite{}, false
 	}
-	if s := env.shape; env.flags&objGlobalBindings != 0 && s.unique && !s.loose && s.tree == fb.r.shapes && s.tree.globalEpoch < jitGlobalEpochs {
-		// Plain, initialized data at its position, unshadowed: so while no
-		// binding of the global object has changed but by appends, and no
-		// script-level lexical binding of a name the global object has
-		// has been declared (globalEpoch), which the read checks rather
-		// than each of those.
-		site.Epoch, site.Scope = uint32(s.tree.globalEpoch)+1, uintptr(unsafe.Pointer(env))
-		site.ScopeShape = uintptr(unsafe.Pointer(s))
-	}
-	site.Typed = jitTypedArray(env.vals()[i])
-	site.TypedKind = jitTypedKind(site.Typed, env.vals()[i])
-	if c := globalConstant(env, i, true); c != nil {
-		jitConstantGlobal(&site, c)
+	r.jitGlobalEpoch(&site, env, envSh)
+	ev := r.objVals(env)[i]
+	site.Typed = r.jitTypedArray(ev)
+	site.TypedKind = r.jitTypedKind(site.Typed, ev)
+	if c := r.globalConstant(env, i, true); c != nil {
+		r.jitConstantGlobal(&site, c)
 		return site, true
 	}
-	if p := env.shape.keys[i]; p.flags&(propWritable|propConfigurable) == 0 {
+	if p := envSh.keys[i]; p.flags&(propWritable|propConfigurable) == 0 {
 		switch {
-		case env.vals()[i].IsUndefined():
+		case ev.IsUndefined():
 			site.Fixed, site.Constant = true, ir.Value{Kind: ir.Undefined}
-		case env.vals()[i].IsNumber():
-			site.Fixed, site.Constant = true, ir.Float(env.vals()[i].Number())
+		case ev.IsNumber():
+			site.Fixed, site.Constant = true, ir.Float(ev.Number())
 		}
 	}
 	return site, true
@@ -6389,50 +6540,52 @@ func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ss
 // is (jitImportedBinding); and a name the module does not declare where the
 // global object, the environment's prototype, has it, if no script-level
 // lexical binding of the name shadows it. The rest is Go's.
-func (fb *jitFeedback) moduleGlobal(name Atom, env *Object, siteIdx int, write, check bool) (ssa.GlobalSite, bool) {
+func (fb *jitFeedback) moduleGlobal(name Atom, env Object, siteIdx int, write, check bool) (ssa.GlobalSite, bool) {
+	r := fb.r
+	envSh := r.objShape(env)
 	i := int32(-1)
 	if siteIdx >= 0 && siteIdx < len(fb.cl.ic) {
 		i = fb.cl.ic[siteIdx].idx
 	}
-	if i < 0 || int(i) >= int(env.valn) || env.shape.keys[i].key != name {
-		i = env.findOwn(name)
+	if i < 0 || int(i) >= int(r.objValn(env)) || envSh == nil || envSh.keys[i].key != name {
+		i = r.objFindOwn(env, name)
 	}
 	holder := env
 	shadowable := false
 	switch {
-	case i >= 0 && env.shape.keys[i].isAccessor():
+	case i >= 0 && envSh.keys[i].isAccessor():
 		// An import, which only a read reads: an assignment to one throws.
 		if write || check {
 			return ssa.GlobalSite{}, false
 		}
-		h, key, ok := fb.r.jitImportedBinding(env, name)
+		h, key, ok := r.jitImportedBinding(env, name)
 		if !ok {
 			return ssa.GlobalSite{}, false
 		}
-		if i = h.findOwn(key); i < 0 || h.shape.keys[i].isAccessor() {
+		if i = r.objFindOwn(h, key); i < 0 || r.objShape(h).keys[i].isAccessor() {
 			return ssa.GlobalSite{}, false
 		}
 		holder, name = h, key
 	case i < 0:
-		g := env.proto()
-		if write || check || g == nil || fb.r.lexShadows(name) || proxyOf(g) != nil {
+		g := r.objProto(env)
+		if write || check || g == 0 || r.lexShadows(name) || r.proxyOf(g) != nil {
 			return ssa.GlobalSite{}, false
 		}
-		if i = g.findOwn(name); i < 0 || g.shape.keys[i].isAccessor() {
+		if i = r.objFindOwn(g, name); i < 0 || r.objShape(g).keys[i].isAccessor() {
 			return ssa.GlobalSite{}, false
 		}
 		holder, shadowable = g, true
 	}
-	p := holder.propAt(i)
+	p := r.objPropAt(holder, i)
 	if write && p.flags&propWritable == 0 {
 		return ssa.GlobalSite{}, false
 	}
-	site := ssa.GlobalSite{Key: uint32(name), Index: i, Holder: uintptr(unsafe.Pointer(holder)), Shadowable: shadowable}
-	site.Typed = !write && !check && jitTypedArray(p.value)
-	site.TypedKind = jitTypedKind(site.Typed, p.value)
+	site := ssa.GlobalSite{Key: uint32(name), Index: i, Holder: uintptr(holder), Shadowable: shadowable}
+	site.Typed = !write && !check && r.jitTypedArray(p.value)
+	site.TypedKind = r.jitTypedKind(site.Typed, p.value)
 	if shadowable {
-		if c := globalConstant(holder, i, true); c != nil {
-			jitConstantGlobal(&site, c)
+		if c := r.globalConstant(holder, i, true); c != nil {
+			r.jitConstantGlobal(&site, c)
 			return site, true
 		}
 	}
@@ -6451,17 +6604,17 @@ func (fb *jitFeedback) moduleGlobal(name Atom, env *Object, siteIdx int, write, 
 
 // jitTypedArray reports whether v is a typed array (ssa.GlobalSite's
 // Typed).
-func jitTypedArray(v Value) bool {
-	return v.IsObject() && v.Object().class == ClassTypedArray
+func (r *Runtime) jitTypedArray(v Value) bool {
+	return v.IsObject() && r.objClass(v.Object()) == ClassTypedArray
 }
 
 // jitTypedKind is the element type plus one of v, a typed array if typed
 // (ssa.GlobalSite's TypedKind), or 0.
-func jitTypedKind(typed bool, v Value) uint8 {
+func (r *Runtime) jitTypedKind(typed bool, v Value) uint8 {
 	if !typed {
 		return 0
 	}
-	if t, ok := v.Object().dataOf().(*typedArrayData); ok {
+	if t, ok := r.objData(v.Object()).(*typedArrayData); ok {
 		return uint8(t.kind) + 1
 	}
 	return 0
@@ -6473,7 +6626,7 @@ func jitTypedKind(typed bool, v Value) uint8 {
 // resolveExport) -- found again here, from the modules loaded already, and
 // asking the host nothing; or false where it is not one this finds, a
 // namespace's export or one a star re-exports, which Go reads.
-func (r *Runtime) jitImportedBinding(env *Object, name Atom) (*Object, Atom, bool) {
+func (r *Runtime) jitImportedBinding(env Object, name Atom) (Object, Atom, bool) {
 	var m *Module
 	for _, x := range r.modules {
 		if x.env == env {
@@ -6482,7 +6635,7 @@ func (r *Runtime) jitImportedBinding(env *Object, name Atom) (*Object, Atom, boo
 		}
 	}
 	if m == nil {
-		return nil, 0, false
+		return 0, 0, false
 	}
 	local := r.atoms.name(name)
 	// The binding local of m is an import: where its module exports what
@@ -6493,13 +6646,13 @@ func (r *Runtime) jitImportedBinding(env *Object, name Atom) (*Object, Atom, boo
 		i := slices.IndexFunc(m.imports, func(imp moduleImport) bool { return imp.local == local })
 		if i < 0 {
 			if m.env == env {
-				return nil, 0, false
+				return 0, 0, false
 			}
 			return m.env, r.atoms.intern(local), true
 		}
 		imp := m.imports[i]
 		if imp.namespace {
-			return nil, 0, false
+			return 0, 0, false
 		}
 		src, want := r.jitLoadedModule(m, imp.specifier), imp.imported
 		if imp.isDefault {
@@ -6507,11 +6660,11 @@ func (r *Runtime) jitImportedBinding(env *Object, name Atom) (*Object, Atom, boo
 		}
 		for range 16 {
 			if src == nil {
-				return nil, 0, false
+				return 0, 0, false
 			}
 			exported, ok := src.exports[want]
 			if !ok || strings.HasPrefix(exported, nsExportPrefix) {
-				return nil, 0, false
+				return 0, 0, false
 			}
 			spec, imported, indirect := indirectSource(exported)
 			if !indirect {
@@ -6522,10 +6675,10 @@ func (r *Runtime) jitImportedBinding(env *Object, name Atom) (*Object, Atom, boo
 			src, want = r.jitLoadedModule(src, spec), imported
 		}
 		if src == nil || m != src {
-			return nil, 0, false
+			return 0, 0, false
 		}
 	}
-	return nil, 0, false
+	return 0, 0, false
 }
 
 // jitLoadedModule is the module m's request of specifier loaded, as
@@ -6544,27 +6697,28 @@ func (r *Runtime) jitLoadedModule(m *Module, specifier string) *Module {
 // env, where the interpreter reads it (globalLexProp). The binding stays
 // where it is, and one written once has a constant's cell (globalCells), as
 // a const's always is. A write to a const is Go's, which throws.
-func (fb *jitFeedback) lexGlobal(name Atom, env *Object, write bool) (ssa.GlobalSite, bool) {
-	lex := fb.r.globalLex
-	if !fb.r.isGlobalScope(env) {
+func (fb *jitFeedback) lexGlobal(name Atom, env Object, write bool) (ssa.GlobalSite, bool) {
+	r := fb.r
+	lex := r.globalLex
+	if !r.isGlobalScope(env) {
 		return ssa.GlobalSite{}, false
 	}
-	i := lex.findOwn(name)
+	i := r.objFindOwn(lex, name)
 	if i < 0 {
 		return ssa.GlobalSite{}, false
 	}
-	p := lex.propAt(i)
+	p := r.objPropAt(lex, i)
 	if write && p.flags&propWritable == 0 {
 		return ssa.GlobalSite{}, false
 	}
-	site := ssa.GlobalSite{Key: uint32(name), Index: i, Lexical: true, Typed: !write && jitTypedArray(p.value)}
-	site.TypedKind = jitTypedKind(site.Typed, p.value)
+	site := ssa.GlobalSite{Key: uint32(name), Index: i, Lexical: true, Typed: !write && r.jitTypedArray(p.value)}
+	site.TypedKind = r.jitTypedKind(site.Typed, p.value)
 	if write {
-		jitWritesGlobal(&site, lex, name, i)
+		r.jitWritesGlobal(&site, lex, name, i)
 		return site, true
 	}
-	if c := globalConstant(lex, i, true); c != nil {
-		jitConstantGlobal(&site, c)
+	if c := r.globalConstant(lex, i, true); c != nil {
+		r.jitConstantGlobal(&site, c)
 	}
 	return site, true
 }
@@ -6600,7 +6754,7 @@ func (fb *jitFeedback) stringPropertyOf(pc int, c *propCache, key Atom, big bool
 	}
 	if learned == [len(learned)]bool{} {
 		if c.shape != nil && c.shape != noShape || c.fills != 0 || slices.ContainsFunc(e.poly, func(p jitPolySite) bool { return p.pc == at }) ||
-			fb.r.proto.object == nil || fb.r.proto.object.findOwn(key) >= 0 {
+			fb.r.proto.object == 0 || fb.r.objFindOwn(fb.r.proto.object, key) >= 0 {
 			return ssa.PropertySite{}, false
 		}
 		return fb.primitiveSiteOf(ssa.PrimitiveString, key)
@@ -6633,16 +6787,17 @@ func (fb *jitFeedback) stringPropertyOf(pc int, c *propCache, key Atom, big bool
 // hasOwnProperty, Object.prototype's, is read so as V8 reads it off the
 // HeapNumber map's prototype chain, the chain's objects checked.
 func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.PropertySite, bool) {
-	proto := fb.r.jitPrimitiveProto(kind)
-	if proto == nil {
+	r := fb.r
+	proto := r.jitPrimitiveProto(kind)
+	if proto == 0 {
 		return ssa.PropertySite{}, false
 	}
-	chainBuf, nchain, i, ok := fb.r.jitPrimitiveChain(proto, key)
+	chainBuf, nchain, i, ok := r.jitPrimitiveChain(proto, key)
 	if !ok {
 		return ssa.PropertySite{}, false
 	}
 	chain := chainBuf[:nchain]
-	sh := chain[len(chain)-1].shape
+	sh := r.objShape(chain[len(chain)-1])
 	k := fb.keep()
 	site := ssa.PropertySite{Key: uint32(key), Shape: uintptr(unsafe.Pointer(sh)), Index: i, Primitive: kind}
 	if kind == ssa.PrimitiveString && len(chain) == 1 {
@@ -6652,15 +6807,15 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 		return site, true
 	}
 	for j, p := range chain {
-		k.holders, k.shapes = append(k.holders, p), append(k.shapes, rememberObj(p))
-		h := ssa.Holder{Object: uintptr(unsafe.Pointer(p)), Shape: uintptr(unsafe.Pointer(p.shape))}
+		k.holders, k.shapes = append(k.holders, p), append(k.shapes, r.rememberObj(p))
+		h := ssa.Holder{Object: uintptr(p), Shape: uintptr(unsafe.Pointer(r.objShape(p)))}
 		if j < len(site.Holders) {
 			site.Holders[j] = h
 		} else {
 			site.More = append(site.More, h)
 		}
 	}
-	jitVerifyPrimitiveChain(&site)
+	r.jitVerifyPrimitiveChain(&site)
 	return site, true
 }
 
@@ -6673,19 +6828,20 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 // for the key (String.prototype, a String wrapper, answers only
 // indices and length itself), up to jitAddDepth of them; or false. The
 // prototypes are chain[:n], in an array that needs no allocation.
-func (r *Runtime) jitPrimitiveChain(proto *Object, key Atom) (chain [jitAddDepth]*Object, n int, idx int32, ok bool) {
+func (r *Runtime) jitPrimitiveChain(proto Object, key Atom) (chain [jitAddDepth]Object, n int, idx int32, ok bool) {
 	if key.IsIndex() || key == atomLength {
 		return chain, 0, 0, false
 	}
-	for p := proto; p != nil; p = p.proto() {
+	for p := proto; p != 0; p = r.objProto(p) {
+		pcls := r.objClass(p)
 		if sh := r.ensureProtoShape(p); n == jitAddDepth || sh == nil || sh == noShape ||
-			!shapeClass(p.class) && p.class != ClassStringWrapper || p.synthesizes(key) {
+			!shapeClass(pcls) && pcls != ClassStringWrapper || r.objSynthesizes(p, key) {
 			return chain, 0, 0, false
 		}
 		chain[n] = p
 		n++
-		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if i := r.objFindOwn(p, key); i >= 0 {
+			if r.objShape(p).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return chain, 0, 0, false
 			}
 			return chain, n, i, true
@@ -6696,7 +6852,7 @@ func (r *Runtime) jitPrimitiveChain(proto *Object, key Atom) (chain [jitAddDepth
 
 // jitPrimitiveProto is the prototype the realm fixed for a primitive of
 // kind, nil while it has none.
-func (r *Runtime) jitPrimitiveProto(kind ssa.Primitive) *Object {
+func (r *Runtime) jitPrimitiveProto(kind ssa.Primitive) Object {
 	switch kind {
 	case ssa.PrimitiveBigInt:
 		return r.proto.bigint
@@ -6727,7 +6883,7 @@ func (fb *jitFeedback) writeCases(p *jitPolySite, site ssa.PropertySite, src jit
 		}
 		if c.next != nil {
 			nAdds++
-		} else if c.p1 == nil && c.idx >= 0 && c.idx < c.shape.n {
+		} else if c.p1 == 0 && c.idx >= 0 && c.idx < c.shape.n {
 			nCases++
 		}
 	}
@@ -6771,7 +6927,7 @@ func (fb *jitFeedback) writeCases(p *jitPolySite, site ssa.PropertySite, src jit
 			}
 			continue
 		}
-		if c.p1 == nil && c.idx >= 0 && c.idx < c.shape.n {
+		if c.p1 == 0 && c.idx >= 0 && c.idx < c.shape.n {
 			k.shapes = append(k.shapes, src.keep(c.shape))
 			cases = append(cases, ssa.PropertyCase{Shape: from, Index: c.idx})
 		}
@@ -6817,7 +6973,7 @@ func (fb *jitFeedback) deepAdd(d jitDeepAdd, src jitPropSrc) *ssa.PropertyAdd {
 	for j := range dn {
 		up := d.up[j]
 		sh := d.shapes[j]
-		h := ssa.Holder{Object: uintptr(unsafe.Pointer(up)), Shape: uintptr(unsafe.Pointer(sh))}
+		h := ssa.Holder{Object: uintptr(up), Shape: uintptr(unsafe.Pointer(sh))}
 		k.shapes, k.holders = append(k.shapes, src.keep(sh)), append(k.holders, up)
 		if j < len(a.Protos) {
 			a.Protos[j] = h
@@ -6869,13 +7025,13 @@ func (fb *jitFeedback) cases(p *jitPolySite, first uintptr) []ssa.PropertyCase {
 		k := ssa.PropertyCase{Shape: uintptr(unsafe.Pointer(c.shape)), Index: c.idx}
 		keep.shapes = append(keep.shapes, c.shape)
 		for i, h := range [2]struct {
-			p *Object
+			p Object
 			s *shape
 		}{{c.p1, c.s1}, {c.p2, c.s2}} {
-			if h.p == nil {
+			if h.p == 0 {
 				break
 			}
-			k.Holders[i] = ssa.Holder{Object: uintptr(unsafe.Pointer(h.p)), Shape: uintptr(unsafe.Pointer(h.s))}
+			k.Holders[i] = ssa.Holder{Object: uintptr(h.p), Shape: uintptr(unsafe.Pointer(h.s))}
 			keep.shapes, keep.holders = append(keep.shapes, h.s), append(keep.holders, h.p)
 		}
 		cases = append(cases, k)
@@ -6912,7 +7068,7 @@ func (fb *jitFeedback) deepCase(d *jitDeepRead) (ssa.PropertyCase, bool) {
 		}
 	}
 	for i, up := range d.up[:d.n] {
-		h := ssa.Holder{Object: uintptr(unsafe.Pointer(up)), Shape: uintptr(unsafe.Pointer(d.shapes[i]))}
+		h := ssa.Holder{Object: uintptr(up), Shape: uintptr(unsafe.Pointer(d.shapes[i]))}
 		keep.shapes, keep.holders = append(keep.shapes, d.shapes[i]), append(keep.holders, up)
 		if i < len(k.Holders) {
 			k.Holders[i] = h
@@ -6970,7 +7126,7 @@ func (fb *jitFeedback) siteFrom(key Atom, write bool, c *propCache, src jitPropS
 		// and one of a chain's cell (protoCell) by the cell.
 		return site, true
 	}
-	if c.p1 == nil {
+	if c.p1 == 0 {
 		if c.idx < c.shape.n {
 			k.shapes = append(k.shapes, src.keep(c.shape))
 			site.Shape, site.Index = uintptr(unsafe.Pointer(c.shape)), c.idx
@@ -6982,19 +7138,19 @@ func (fb *jitFeedback) siteFrom(key Atom, write bool, c *propCache, src jitPropS
 	// the index in the last one's table. A read only: a write makes a
 	// property of the receiver's own.
 	last := c.s1
-	if c.p2 != nil {
+	if c.p2 != 0 {
 		last = c.s2
 	}
-	if write || c.s1 == nil || c.s1 == noShape || c.p2 != nil && (c.s2 == nil || c.s2 == noShape) || c.idx >= last.n {
+	if write || c.s1 == nil || c.s1 == noShape || c.p2 != 0 && (c.s2 == nil || c.s2 == noShape) || c.idx >= last.n {
 		return site, true
 	}
 	k.shapes = append(k.shapes, src.keep(c.shape), src.keep(c.s1))
 	k.holders = append(k.holders, c.p1)
-	site.Holders[0] = ssa.Holder{Object: uintptr(unsafe.Pointer(c.p1)), Shape: uintptr(unsafe.Pointer(c.s1))}
-	if c.p2 != nil {
+	site.Holders[0] = ssa.Holder{Object: uintptr(c.p1), Shape: uintptr(unsafe.Pointer(c.s1))}
+	if c.p2 != 0 {
 		k.shapes = append(k.shapes, src.keep(c.s2))
 		k.holders = append(k.holders, c.p2)
-		site.Holders[1] = ssa.Holder{Object: uintptr(unsafe.Pointer(c.p2)), Shape: uintptr(unsafe.Pointer(c.s2))}
+		site.Holders[1] = ssa.Holder{Object: uintptr(c.p2), Shape: uintptr(unsafe.Pointer(c.s2))}
 	}
 	site.Shape, site.Index = uintptr(unsafe.Pointer(c.shape)), c.idx
 	return site, true
@@ -7020,16 +7176,16 @@ func (fb *jitFeedback) add(c *propCache, src jitPropSrc) *ssa.PropertyAdd {
 	}
 	val := ssa.PropertyAdd{From: uintptr(unsafe.Pointer(c.shape)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n}
 	for i, h := range [2]struct {
-		p *Object
+		p Object
 		s *shape
 	}{{c.p1, c.s1}, {c.p2, c.s2}} {
-		if h.p == nil {
+		if h.p == 0 {
 			break
 		}
 		if h.s == nil || h.s == noShape {
 			return nil
 		}
-		val.Protos[i] = ssa.Holder{Object: uintptr(unsafe.Pointer(h.p)), Shape: uintptr(unsafe.Pointer(h.s))}
+		val.Protos[i] = ssa.Holder{Object: uintptr(h.p), Shape: uintptr(unsafe.Pointer(h.s))}
 	}
 	k := fb.keep()
 	var add *ssa.PropertyAdd
@@ -7041,7 +7197,7 @@ func (fb *jitFeedback) add(c *propCache, src jitPropSrc) *ssa.PropertyAdd {
 	*add = val
 	k.shapes = append(k.shapes, src.keep(c.shape), src.keep(next))
 	for i, h := range [2]struct {
-		p *Object
+		p Object
 		s *shape
 	}{{c.p1, c.s1}, {c.p2, c.s2}} {
 		if add.Protos[i].Object != 0 {
@@ -7055,34 +7211,18 @@ func (fb *jitFeedback) add(c *propCache, src jitPropSrc) *ssa.PropertyAdd {
 // intrinsic, while the prototype still has it as it was made; and
 // otherwise nothing.
 func (r *Runtime) jitStringMethod() Value {
-	if r.jitCharCodeAt.ref == nil {
-		return Value{}
+	if !r.jitCharCodeAt.IsObject() {
+		return 0
 	}
 	s := r.jit
 	if !s.charCodeAtKnown {
 		s.charCodeAtKey, s.charCodeAtKnown = r.atoms.intern("charCodeAt"), true
 	}
-	m := r.proto.str.getOwn(s.charCodeAtKey)
+	m := r.objGetOwn(r.proto.str, s.charCodeAtKey)
 	if !m.ok() || m.flags()&^propDefault != 0 || !m.value().StrictEquals(r.jitCharCodeAt) {
-		return Value{}
+		return 0
 	}
 	return r.jitCharCodeAt
-}
-
-// jitSource is the value a run-time source names (internal/jit/ssa,
-// origin.go), which word holds as native code wrote it: the value's
-// address -- a slot's in the frame, the receiver's in a context, a captured
-// binding's, or a heap cell's native code loaded a reference from -- or nil
-// for a primitive's 0. It still holds the reference: native code stores no
-// pointer, and nothing else has run since it read it. Reading the address
-// back as a pointer is outside unsafe.Pointer's documented rules, and sound
-// while Go's heap does not move (internal/jit/README.md, "Reading the heap
-// in place").
-func jitSource(word *uint64) *Value {
-	if *word == 0 {
-		return nil
-	}
-	return *(**Value)(unsafe.Pointer(word))
 }
 
 // jitSSAStats counts what one function's new-pipeline code does. Each
@@ -7214,8 +7354,9 @@ const (
 // VM's stack. How deep calls may go they share in one place
 // (jitState.bounds).
 type jitShared struct {
-	global, lexNames, globalLex, strMethods, stackBase unsafe.Pointer
-	stackEnd                                           uint64
+	global, globalLex, strMethods uintptr
+	lexNames, stackBase           unsafe.Pointer
+	stackEnd                      uint64
 	// charCodeAt is String.prototype.charCodeAt as native code calls it
 	// (jitStringMethod), which every level's code reads in its own
 	// context: written only into a run's own, a native callee's charCodeAt
@@ -7225,8 +7366,8 @@ type jitShared struct {
 	// Value's word is a NaN, unequal to itself. strProto, strShape and
 	// ccOffset are where it is in String.prototype (abi.Context's
 	// StringProto), when it is there.
-	charCodeAt *Object
-	strProto   *Object
+	charCodeAt Object
+	strProto   Object
 	strShape   *shape
 	ccOffset   uint64
 	// realm is, where global is a realm's scope -- its global object, or
@@ -7263,27 +7404,27 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	}
 	s.sharedLooks++
 	sh := jitShared{
-		global: unsafe.Pointer(f.cl.scope()), lexNames: unsafe.Pointer(&r.lexNames),
+		global: uintptr(f.cl.scope()), lexNames: unsafe.Pointer(&r.lexNames),
 		stackBase: unsafe.Pointer(unsafe.SliceData(r.stack)), stackEnd: r.jitStackEnd(),
 	}
-	if f.cl.env == nil {
+	if f.cl.env == 0 {
 		sh.realm = unsafe.Pointer(f.cl.realm)
 	}
 	if r.isGlobalScope(f.cl.scope()) {
 		// The interpreter reads a script's lexical bindings where the
 		// scope is the realm's (globalLexProp).
-		sh.globalLex = unsafe.Pointer(r.globalLex)
+		sh.globalLex = uintptr(r.globalLex)
 	}
-	if p := r.proto.str; p != nil {
-		sh.strMethods = unsafe.Pointer(p)
+	if p := r.proto.str; p != 0 {
+		sh.strMethods = uintptr(p)
 	}
 	if m := r.jitStringMethod(); m.IsObject() {
 		sh.charCodeAt = m.Object()
-		if p := r.proto.str; p.shape != nil {
-			if i := p.findOwn(s.charCodeAtKey); i >= 0 {
+		if p := r.proto.str; r.objShape(p) != nil {
+			if i := r.objFindOwn(p, s.charCodeAtKey); i >= 0 {
 				// Its shape remembered: a change of its layout gives it
 				// another, which native code's check then misses.
-				sh.strProto, sh.strShape = p, rememberObj(p)
+				sh.strProto, sh.strShape = p, r.rememberObj(p)
 				sh.ccOffset = uint64(i) * uint64(jitEncoding.ValueSize)
 			}
 		}
@@ -7295,17 +7436,30 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	// the count is the length word of the queue's slice, a sum past a
 	// field's address, which made in the loop is moved to before it.
 	jobHead, jobCount := &r.jobHead, jitJobCount(r)
+	cageBase := r.heap.Base()
+	shapeTable := jitShapeTableAddr(r)
+	rememberObj := jitRememberObjAddr()
+	elemBarrier := jitElemBarrierAddr()
+	cursor, limit := r.heap.BumpPtrs()
+	if r.meter != nil {
+		// What a limited heap allocates is Go's to count.
+		cursor, limit = &jitNoBump, &jitNoBump
+	}
 	share := func(c *abi.Context) {
 		c.StackBase, c.StackEnd = sh.stackBase, sh.stackEnd
 		c.StackTop, c.StackHigh = &r.stackTop, &r.stackHigh
 		c.BackEdges, c.GlobalEpoch, c.TypedEpoch = &r.backEdges, &r.shapes.globalEpoch, &r.typedEpoch
 		c.JobHead, c.JobCount = jobHead, jobCount
 		c.Global, c.LexNames, c.GlobalLex, c.StringMethods = sh.global, sh.lexNames, sh.globalLex, sh.strMethods
-		*(*Value)(unsafe.Pointer(&c.CharCodeAt)) = Value{}
-		if sh.charCodeAt != nil {
-			*(*Value)(unsafe.Pointer(&c.CharCodeAt)) = Obj(sh.charCodeAt)
+		c.CharCodeAt = abi.Slot{}
+		if sh.charCodeAt != 0 {
+			c.CharCodeAt.Num = uint64(Obj(sh.charCodeAt))
 		}
-		c.StringProto, c.StringShape, c.CharCodeAtOffset = unsafe.Pointer(sh.strProto), unsafe.Pointer(sh.strShape), sh.ccOffset
+		c.StringProto, c.StringShape, c.CharCodeAtOffset = uintptr(sh.strProto), unsafe.Pointer(sh.strShape), sh.ccOffset
+		c.CageBase, c.ShapeTable = cageBase, shapeTable
+		c.RememberObj, c.ElemBarrier = rememberObj, elemBarrier
+		c.AllocCursor, c.AllocLimit = uintptr(unsafe.Pointer(cursor)), uintptr(unsafe.Pointer(limit))
+		c.Consts[0], c.Consts[1] = heap.TagObject, heap.TagString
 	}
 	for _, c := range s.ssaCtxs[idx:] {
 		share(c)
@@ -7316,6 +7470,30 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	s.ssaShared, s.ssaSharedFrom = sh, idx
 	s.ssaSharedGen++
 }
+
+// jitShapeTableAddr is where native code finds the table of shapes: its
+// first element's address (abi.Context's ShapeTable).
+func jitShapeTableAddr(r *Runtime) uintptr {
+	return uintptr(unsafe.Pointer(unsafe.SliceData(r.shapeTable)))
+}
+
+// jitShapeTableGrew has every context name the table of shapes made anew.
+func (r *Runtime) jitShapeTableGrew() {
+	if r.jit == nil {
+		return
+	}
+	at := jitShapeTableAddr(r)
+	for _, c := range r.jit.ssaCtxs {
+		c.ShapeTable = at
+	}
+	if c := r.jit.rtCtx; c != nil {
+		c.ShapeTable = at
+	}
+}
+
+// jitNoBump is the bump cursor and its limit that native code sees in a
+// runtime with a memory limit: no room, so that Go makes the allocation.
+var jitNoBump uintptr
 
 // jitContexts is how many contexts are made first: one for each run of
 // native code (jitRegStretch), each native call another (abi.Context.Level);
@@ -7331,32 +7509,21 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 // Go with no more than 24.
 const jitContexts = 4
 
-// jitContextsMost is how many contexts there may be for runs to begin in:
-// one for each frame the VM allows (Config.MaxCallDepth), and one past the
-// last a run begins in, which its start needs (jitRegStretch). Where there
-// is none for it the interpreter runs the frame (jitRunContexts). A native
-// call takes no context and asks for none: the frames' depth alone limits
-// it (abi.Bounds' DepthLimit), and past it the call is Go's, which throws
-// the interpreter's RangeError.
+// jitContextsMost is how many contexts there may be: one for each frame the
+// VM allows (Config.MaxCallDepth, N), and one past the last a run begins in,
+// which its start needs (jitRegStretch). A run d frames deep begins in a
+// context below d (jitRegStretchBegin asks in the tests), and each level of
+// it, and each frame its code inlines (jitRegLevelsFit), is a frame past its
+// own and has its view as many contexts past the run's: none lies past N.
+// Where there is none for a run the interpreter runs the frame
+// (jitRunContexts). A native call takes no context and asks for none: the
+// frames' depth alone limits it (abi.Bounds' DepthLimit), and past it the
+// call is Go's, which throws the interpreter's RangeError.
 func (r *Runtime) jitContextsMost() int { return r.maxFrames + 2 }
-
-// jitViewsMost is how many contexts there may be in all, those past
-// jitContextsMost for Go's views of native levels alone (jitContextsFor). A
-// run begins in a context up to the frames' limit N (runCtxs), at a frame
-// d deep, and its levels are the frames past d: the deepest, N deep, has its
-// view N-d contexts past the run's, so in one below 2N. A level Go goes on
-// with is a run in the context its view was in, its own levels as far past
-// it as their frames are past its frame, inside the same bound; the contexts
-// its code's inlined frames are asked for (jitRegLevelsFit) are of frames
-// too, and a generator's resumption is a level of two frames.
-func (r *Runtime) jitViewsMost() int { return 2*r.maxFrames + 2 }
-
-// jitViewsChunk is the most contexts a chunk past jitContextsMost has.
-const jitViewsChunk = 1024
 
 // jitContextsFor makes the contexts up to context k, where Go makes its view
 // of a native level or finds a level's own: a level that runs has its frame
-// inside the limit, so its context is one there may be (jitViewsMost). One
+// inside the limit, so its context is one there may be (jitContextsMost). One
 // past that is no level's, and what named it is wrong. Asked at every start
 // of code that inlines and at every call of Go from a native callee, it
 // inlines, and calls only where there are fewer -- and, in the build with the
@@ -7375,8 +7542,8 @@ func (r *Runtime) jitMakeContexts(k int) {
 		panic("vm: no context for a native level, a test's")
 	}
 	for len(s.ssaCtxs) <= k {
-		if n := len(s.ssaCtxs); !r.jitGrowContexts() && !r.jitAddContexts(min(jitViewsChunk, r.jitViewsMost()-n)) {
-			panic("vm: a native level's context past those the frames allow: " + strconv.Itoa(k) + " of " + strconv.Itoa(n))
+		if !r.jitGrowContexts() {
+			panic("vm: a native level's context past those the frames allow: " + strconv.Itoa(k) + " of " + strconv.Itoa(len(s.ssaCtxs)))
 		}
 	}
 }
@@ -7390,7 +7557,7 @@ func jitGrowTo[T any](s []T, n int) []T {
 }
 
 // jitGrowContexts adds a chunk of contexts -- jitContexts, or as many as
-// there are -- if there are fewer than runs may take (jitContextsMost), and
+// there are -- if there are fewer than there may be (jitContextsMost), and
 // reports whether it did.
 func (r *Runtime) jitGrowContexts() bool {
 	n := len(r.jit.ssaCtxs)
@@ -7452,6 +7619,9 @@ func (r *Runtime) jitAddContexts(add int) bool {
 		// where it has one (jitInRegion).
 		chunk[i].Region = r.jitInRegion()
 		chunk[i].SetIns(&ins[i])
+		if s.spentArg != 0 {
+			jitClearGoArgs(&chunk[i], nil)
+		}
 		s.ssaCtxs = append(s.ssaCtxs, &chunk[i])
 	}
 	for i := max(old, 1); i < len(s.ssaCtxs); i++ {
@@ -7465,6 +7635,9 @@ func (r *Runtime) jitAddContexts(add int) bool {
 			Hints: &s.hintTable, Mega: mega, Region: r.jitInRegion()}
 		rt.SetIns(&s.rtIn)
 		rt.SetConsts(&s.enc)
+		if s.spentArg != 0 {
+			jitClearGoArgs(rt, nil)
+		}
 		s.rtCtx = rt
 	}
 	if old == 0 {
@@ -7477,7 +7650,7 @@ func (r *Runtime) jitAddContexts(add int) bool {
 		s.ssaCtxs[0].Prev = unsafe.Pointer(stub)
 	}
 	s.ctxMost = max(s.ctxMost, len(s.ssaCtxs))
-	s.runCtxs = min(len(s.ssaCtxs), r.jitContextsMost())
+	s.runCtxs = len(s.ssaCtxs)
 	if old == 0 {
 		return true
 	}
@@ -7487,9 +7660,14 @@ func (r *Runtime) jitAddContexts(add int) bool {
 		c.StackBase, c.StackEnd, c.StackTop, c.StackHigh = last.StackBase, last.StackEnd, last.StackTop, last.StackHigh
 		c.BackEdges, c.Global, c.LexNames, c.GlobalLex = last.BackEdges, last.Global, last.LexNames, last.GlobalLex
 		c.GlobalEpoch, c.TypedEpoch = last.GlobalEpoch, last.TypedEpoch
+		c.JobHead, c.JobCount = last.JobHead, last.JobCount
 		c.StringMethods = last.StringMethods
 		c.CharCodeAt = last.CharCodeAt
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = last.StringProto, last.StringShape, last.CharCodeAtOffset
+		c.CageBase, c.ShapeTable = last.CageBase, last.ShapeTable
+		c.RememberObj, c.ElemBarrier = last.RememberObj, last.ElemBarrier
+		c.AllocCursor, c.AllocLimit = last.AllocCursor, last.AllocLimit
+		c.Consts[0], c.Consts[1] = last.Consts[0], last.Consts[1]
 	}
 	if s.bounds.LevelLimit == uint64(old) && s.levelBound > uint64(old) {
 		// The levels that have contexts now, to the VM's frames' limit.
@@ -7551,7 +7729,7 @@ func (s *jitState) jitShrinkContexts() {
 	s.ssaCtxs = append([]*abi.Context(nil), s.ssaCtxs[:end]...)
 	clear(s.inBlocks[blocks:])
 	s.inBlocks = s.inBlocks[:blocks]
-	s.runCtxs = min(s.runCtxs, end)
+	s.runCtxs = end
 	s.goRuns = jitShrinkTo(s.goRuns, end, s.ctxTop == 0)
 	s.regRuns = jitShrinkTo(s.regRuns, end, s.ctxTop == 0)
 	s.calleeOpen = jitShrinkTo(s.calleeOpen, end, s.ctxTop == 0)
@@ -7608,27 +7786,26 @@ func (r *Runtime) jitDerivedResult(v Value, err error) (Value, error) {
 // what runFD gives a derived construction's frame, from its header, read
 // by the level itself (jitLevelHeader): its function (abi.LevelFunction),
 // new.target, instance, and a binding of its this, bound if its super()
-// bound it (LevelThis).
+// bound it (LevelThisNum).
 func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
 	pfn, pnt := r.jitLevelHeader(l, abi.LevelFunction), r.jitLevelHeader(l, abi.LevelNewTarget)
-	if pfn == nil || pnt == nil || *(*unsafe.Pointer)(unsafe.Pointer(pfn)) == nil || *pnt == 0 {
+	if pfn == nil || pnt == nil || *pfn == 0 || *pnt == 0 {
 		return
 	}
-	value := func(num, ref abi.LevelWord) Value {
-		n, p := r.jitLevelHeader(l, num), r.jitLevelHeader(l, ref)
-		if n == nil || p == nil {
+	value := func(num abi.LevelWord) Value {
+		n := r.jitLevelHeader(l, num)
+		if n == nil {
 			return Undefined
 		}
-		s := abi.Slot{Num: *n, Ref: *(*unsafe.Pointer)(unsafe.Pointer(p))}
-		return *(*Value)(unsafe.Pointer(&s))
+		return Value(*n)
 	}
-	f.callee = *(**Object)(unsafe.Pointer(pfn))
-	f.newTarget = Obj(*(**Object)(unsafe.Pointer(pnt)))
-	if this := value(abi.LevelThisNum, abi.LevelThis); !this.IsUninitialized() {
+	f.callee = Object(*pfn)
+	f.newTarget = Obj(Object(*pnt))
+	if this := value(abi.LevelThisNum); !this.IsUninitialized() {
 		f.this, f.thisRef = this, &thisBinding{value: this, init: true}
 		return
 	}
-	f.this = value(abi.LevelInstanceNum, abi.LevelInstance)
+	f.this = value(abi.LevelInstanceNum)
 	f.thisRef = &thisBinding{value: f.this}
 }
 
@@ -7650,7 +7827,7 @@ func jitSuperBound(f *frame, v Value) Value {
 
 // jitBindThis binds the this of f, a derived constructor's frame Go
 // entered its code with, as a super() native code made bound it (its
-// header's LevelThis), where Go has not: as the interpreter's super()
+// header's LevelThisNum), where Go has not: as the interpreter's super()
 // binds the frame's binding, which a closure Go makes on f, an arrow,
 // shares. Native code made such a super() only where no arrow is made
 // before it (jitRegArrowBeforeSuper): none shares the binding unbound.
@@ -7662,7 +7839,7 @@ func (r *Runtime) jitBindThis(f *frame, ctx *abi.Context) {
 }
 
 func (r *Runtime) jitBindThisSlow(f *frame, ctx *abi.Context) {
-	if this, ok := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis); ok && !this.IsUninitialized() {
+	if this, ok := r.jitHeaderValue(ctx, abi.LevelThisNum); ok && !this.IsUninitialized() {
 		f.this, f.thisRef.value, f.thisRef.init = this, this, true
 	}
 }
@@ -7748,7 +7925,8 @@ func (r *Runtime) jitArgument(ctx *abi.Context) (Value, bool) {
 	if jitLevelOf(ctx).Live() != abi.LiveCall || cl == nil || !jitFrameArgs(cl.fn) {
 		return Undefined, false
 	}
-	args, fn := r.jitContextArgs(ctx), cl.fn
+	var argBuf [abi.MaxGoArgs]Value
+	args, fn := r.jitContextArgsInto(ctx, argBuf[:]), cl.fn
 	if ctx.GoOp>>abi.GoOpArgcShift&0xff == 1 {
 		if jitGoArg(ctx, 0).IsObject() {
 			return Undefined, false
@@ -7759,7 +7937,8 @@ func (r *Runtime) jitArgument(ctx *abi.Context) (Value, bool) {
 	if jitGoArg(ctx, 1).IsObject() || !k.IsNumber() {
 		return Undefined, false
 	}
-	if i := uint32(k.num); float64(i) == k.num && uint(i) < uint(len(args)) {
+	if kf := k.Number(); func() bool { i := uint32(kf); return float64(i) == kf && uint(i) < uint(len(args)) }() {
+		i := uint32(k.Number())
 		if n := int(ctx.GoOp>>abi.GoOpArgcShift&0xff) - 2; uint(i) < uint(n) && mapsArgument(fn, int(i)) {
 			// The parameter the mapped object would alias, as the code
 			// has it now (ir.Program's ArgumentParams): one it, or a
@@ -7799,13 +7978,20 @@ func jitFrameCallee(fn *bytecode.Function) bool { return fn.FrameCallee }
 // Go expanded, where the call wrote them in its context (abi.Context's
 // Args): valid while the level runs.
 func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
+	return r.jitContextArgsInto(c, nil)
+}
+
+// jitContextArgsInto is jitContextArgs backed by buf when copying out of
+// ctx.Args or ctx.Ins().RootArgs, avoiding a Go-heap allocation when buf
+// is large enough and does not escape.
+func (r *Runtime) jitContextArgsInto(c *abi.Context, buf []Value) []Value {
 	if args, ok := r.jitArgArea(c); ok {
 		return args
 	}
 	if jitLevelOf(c).Live() == 0 && c.ViewOf == 0 && c.In != 0 {
-		return jitRootArgsView(c, min(int(c.Ins().RootArgc), len(c.Ins().RootArgs)))
+		return jitRootArgsInto(c, buf, min(int(c.Ins().RootArgc), len(c.Ins().RootArgs)))
 	}
-	return jitArgsView(c, min(int(c.Argc), len(c.Args)))
+	return jitArgsInto(c, buf, min(int(c.Argc), len(c.Args)))
 }
 
 // jitArgArea is the arguments of the level in context c that its code's
@@ -7868,6 +8054,9 @@ func jitForgetHighSeen(r *Runtime) {
 	if r.jit == nil {
 		return
 	}
+	if r.jit.rtCtx != nil {
+		r.jit.rtCtx.HighSeen = 0
+	}
 	for _, c := range r.jit.ssaCtxs {
 		c.HighSeen = 0
 	}
@@ -7882,9 +8071,9 @@ var _ [abi.IterReleased - (unsafe.Offsetof(iterState{}.released) - unsafe.Offset
 // (newClosure), and plans its calls (planCall) where its function's
 // register code is built: what planCall asks of it is settled when it is
 // made.
-func (r *Runtime) makeClosure(f *frame, c Value) *Object {
+func (r *Runtime) makeClosure(f *frame, c Value) Object {
 	o := r.newClosure(f, c)
-	if fd := o.fn(); fd != nil && atomic.LoadPointer(&fd.closure.fn.VMCode) != nil {
+	if fd := r.objFn(o); fd != nil && atomic.LoadPointer(&fd.closure.fn.VMCode) != nil {
 		planCall(fd)
 	}
 	return o
@@ -7899,8 +8088,9 @@ func (r *Runtime) makeClosure(f *frame, c Value) *Object {
 // class check too. A number
 // converts without running code, so nothing can change the view between the
 // check and the store.
-func typedWrite(o *Object, i uint32, v Value) bool {
-	return typedStore(Obj(o), float64(i), v)
+func (r *Runtime) typedWrite(o Object, i uint32, v Value) bool {
+	t := r.headTyped(r.head(o))
+	return t != nil && t.store(float64(i), v)
 }
 
 // jitSharedHolds reports whether sh, what the contexts hold of what they
@@ -7914,23 +8104,24 @@ func typedWrite(o *Object, i uint32, v Value) bool {
 // charCodeAt that is not the intrinsic is looked up anew at every entry.
 func (r *Runtime) jitSharedHolds(sh *jitShared, f *frame) bool {
 	scope := f.cl.scope()
-	if sh.global != unsafe.Pointer(scope) || sh.stackBase != unsafe.Pointer(unsafe.SliceData(r.stack)) || sh.stackEnd != r.jitStackEnd() {
+	if sh.global != uintptr(scope) || sh.stackBase != unsafe.Pointer(unsafe.SliceData(r.stack)) || sh.stackEnd != r.jitStackEnd() {
 		return false
 	}
-	var lex unsafe.Pointer
+	var lex uintptr
 	if r.isGlobalScope(scope) {
-		lex = unsafe.Pointer(r.globalLex)
+		lex = uintptr(r.globalLex)
 	}
 	p := r.proto.str
-	if sh.globalLex != lex || p == nil || sh.strMethods != unsafe.Pointer(p) || sh.strProto != p || sh.charCodeAt == nil ||
-		p.shape == nil || p.shape != sh.strShape || !r.jitCharCodeAt.IsObject() || r.jitCharCodeAt.Object() != sh.charCodeAt {
+	psh := r.objShape(p)
+	if sh.globalLex != lex || p == 0 || sh.strMethods != uintptr(p) || sh.strProto != p || sh.charCodeAt == 0 ||
+		psh == nil || psh != sh.strShape || !r.jitCharCodeAt.IsObject() || r.jitCharCodeAt.Object() != sh.charCodeAt {
 		return false
 	}
-	i := sh.ccOffset / uint64(unsafe.Sizeof(Value{}))
-	if i >= uint64(p.valn) {
+	i := sh.ccOffset / uint64(unsafe.Sizeof(Value(0)))
+	if i >= uint64(r.objValn(p)) {
 		return false
 	}
-	k, v := p.shape.keys[i], p.vals()[i]
+	k, v := psh.keys[i], r.objVals(p)[i]
 	return k.key == r.jit.charCodeAtKey && k.flags&^propDefault == 0 && v.IsObject() && v.Object() == sh.charCodeAt
 }
 

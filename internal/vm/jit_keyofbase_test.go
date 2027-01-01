@@ -141,7 +141,8 @@ func TestJITKeyOfBaseEffects(t *testing.T) {
 			// A function for each of the 18 keys, then one for all of them.
 			for _, own := range []int{18, 1} {
 				src := keyOfBaseEffects + "run([" + strings.Repeat("("+form+"),", own) + "])"
-				want, err := newTestRuntime(t, Config{}).Run(compileForTest(t, src))
+				wantRt := newTestRuntime(t, Config{})
+				want, err := wantRt.Run(compileForTest(t, src))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -150,7 +151,7 @@ func TestJITKeyOfBaseEffects(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				g, w := strings.Split(got.String().Go(), "\n"), strings.Split(want.String().Go(), "\n")
+				g, w := strings.Split(r.strGo(got.String()), "\n"), strings.Split(wantRt.strGo(want.String()), "\n")
 				if len(g) != len(w) || len(w) != 18*12 {
 					t.Fatalf("%d lines, the interpreter %d: %s", len(g), len(w), g[0])
 				}

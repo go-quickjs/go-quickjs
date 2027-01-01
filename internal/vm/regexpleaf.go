@@ -3,7 +3,9 @@ package vm
 import (
 	"errors"
 	"sync"
+	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -70,20 +72,21 @@ var regexpLeafOnce sync.Once
 // search defined on p, as it was, and then the realm's exec and test given
 // their leaves' ops, and Object.prototype's hasOwnProperty its own
 // (objectLeaves).
-func regexpLeaves[_ any](r *Runtime, p *Object, search NativeFunc) {
+func regexpLeaves[_ any](r *Runtime, p Object, search NativeFunc) {
 	o := r.defMethod(p, "search", 1, search)
-	o.fn().callOp = callOpStrSearchRegExp
+	r.objFn(o).callOp = callOpStrSearchRegExp
 	r.jitRecordStrSearch(o)
-	if v := p.getOwn(r.atoms.intern("replaceAll")).value(); v.IsObject() {
+	if v := r.objGetOwn(p, r.atoms.intern("replaceAll")).value(); v.IsObject() {
 		r.strReplaceAllFn = v.Object()
 	}
 	regexpLeafOnce.Do(regexpLeafChecks[struct{}])
-	if fd := r.regexpExecFn.fn(); fd != nil && fd.native != nil {
+	if fd := r.objFn(r.regexpExecFn); fd != nil && fd.native != nil {
 		l := &regexpLeaf[struct{}]{slow: fd.native}
 		fd.native, fd.elemOp = l.match, elemRegExpExec
 		r.regexpExecDead = &l.dead
+		r.regexpExecFD = fd
 	}
-	if fd := r.regexpTestFn.fn(); fd != nil && fd.native != nil {
+	if fd := r.objFn(r.regexpTestFn); fd != nil && fd.native != nil {
 		l := &regexpLeaf[struct{}]{test: true, slow: fd.native}
 		fd.native, fd.elemOp, fd.callOp = l.match, elemRegExpTest, callOpRegExpTest
 	}
@@ -96,6 +99,8 @@ func regexpLeafChecks[_ any]() {
 	exec, test := &regexpLeaf[struct{}]{}, &regexpLeaf[struct{}]{test: true}
 	leafChecks[elemRegExpExec], leafChecks[elemRegExpTest] = exec.check, test.check
 	regexpNativeChecks[0], regexpNativeChecks[1] = exec.statefulCheck, test.statefulCheck
+	traceRegexpExecLeafHook = traceRegexpExecLeaf[struct{}]
+	sweepRegexpExecLeafHook = sweepRegexpExecLeaf[struct{}]
 	hasOwnLeafCheck[struct{}]()
 	isArrayLeafCheck[struct{}]()
 	createLeafCheck[struct{}]()
@@ -122,8 +127,8 @@ type regexpLeaf[_ any] struct {
 	// then makes what it does besides, the legacy statics and lastIndex,
 	// and gives back dummy, an object, for the array it would have made.
 	// match takes it as it begins, whatever it then does.
-	dead  *Object
-	dummy *Object
+	dead  Object
+	dummy Object
 	// reuse is the call about to be made -- its next, and only that one --
 	// where its array may be made again in the memory of its site's last
 	// (see regexpreuse.go), and reuseTable the arrays to make again.
@@ -140,22 +145,22 @@ type regexpLeaf[_ any] struct {
 	spent struct {
 		source string
 		flags  regexp.Flags
-		s      *String
+		s      String
 		start  int
 	}
 }
 
 // spends reports whether re's match of s from start, with no check, is the
 // one spent remembers.
-func (l *regexpLeaf[_]) spends(re *regexp.Regexp, s *String, start int) bool {
+func (l *regexpLeaf[_]) spends(r *Runtime, re *regexp.Regexp, s String, start int) bool {
 	m := l.spent.s
-	return m != nil && start == l.spent.start && re.Flags() == l.spent.flags && re.Source() == l.spent.source &&
-		(m == s || m.ascii == s.ascii && m.Equals(s))
+	return m != 0 && start == l.spent.start && re.Flags() == l.spent.flags && re.Source() == l.spent.source &&
+		(m == s || r.strASCII(m) == r.strASCII(s) && r.strEquals(m, s))
 }
 
 // spend remembers re's match of s from start as one past the step budget,
 // found by a call without a frame, for the calls made again (spends).
-func (l *regexpLeaf[_]) spend(re *regexp.Regexp, s *String, start int) {
+func (l *regexpLeaf[_]) spend(re *regexp.Regexp, s String, start int) {
 	l.spent.source, l.spent.flags, l.spent.s, l.spent.start = re.Source(), re.Flags(), s, start
 }
 
@@ -195,13 +200,13 @@ func (r *Runtime) leafAgain() error {
 // leaf's check passed or not.
 func (l *regexpLeaf[_]) match(r *Runtime, this Value, args []Value) (Value, error) {
 	dead := l.dead
-	l.dead = nil
-	var reuse execReuseCall
+	l.dead = 0
+	var reuse execReuseCall // gcroot: the call has them in registers
 	if l.reuse.site != nil {
-		reuse = l.reuse
-		l.reuse = execReuseCall{}
+		reuse.set(l.reuse.site, l.reuse.recv, l.reuse.locals)
+		l.reuse.set(nil, 0, nil)
 	}
-	return l.matchOf(r, this, args, dead, reuse, false)
+	return l.matchOf(r, this, args, dead, &reuse, false)
 }
 
 // matchOf is match's call, told of it by its caller rather than through
@@ -211,7 +216,7 @@ func (l *regexpLeaf[_]) match(r *Runtime, this Value, args []Value) (Value, erro
 // statefulCheck would refuse, or anything the built-in's own function
 // would match, errs with nothing made (errRegExpLeafAgain), to be made as
 // any other call is.
-func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Object, reuse execReuseCall, once bool) (Value, error) {
+func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead Object, reuse *execReuseCall, once bool) (Value, error) {
 	if once && r.stopped != nil {
 		return Undefined, r.stopped
 	}
@@ -222,24 +227,38 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 		return l.slow(r, this, args)
 	}
 	o := this.Object()
-	d, ok := o.dataOf().(*regexpData)
-	if !ok || o.class != ClassRegExp || o.valn == 0 || !o.vals()[0].IsNumber() || l.test && !r.execIsBuiltin(this) ||
-		once && (o.shape == nil || len(o.shape.keys) == 0 || o.shape.keys[0].key != atomLastIndex ||
-			d.re.Flags()&(regexp.FlagGlobal|regexp.FlagSticky) != 0 && o.shape.keys[0].flags&propWritable == 0) {
+	oh := r.heap.ObjectHeader(heap.Ref(o))
+	if oh.Kind != heap.Kind(ClassRegExp) || oh.Valn == 0 || !(*(*Value)(r.heap.Ptr(oh.Vals))).IsNumber() {
 		if once {
 			return Undefined, r.leafAgain()
 		}
 		return l.slow(r, this, args)
+	}
+	d := r.objRegExpData(o)
+	if d == nil || l.test && !r.execIsBuiltin(this) {
+		if once {
+			return Undefined, r.leafAgain()
+		}
+		return l.slow(r, this, args)
+	}
+	if once {
+		if initS := r.regexpInitShape; initS == nil || oh.Aux32 != initS.recordID {
+			sh := r.shapeByID(oh.Aux32)
+			if sh == nil || len(sh.keys) == 0 || sh.keys[0].key != atomLastIndex ||
+				d.re.Flags()&(regexp.FlagGlobal|regexp.FlagSticky) != 0 && sh.keys[0].flags&propWritable == 0 {
+				return Undefined, r.leafAgain()
+			}
+		}
 	}
 	re, s := d.re, args[0].String()
 	if re.Flags()&(regexp.FlagGlobal|regexp.FlagSticky) != 0 {
 		return l.stateful(r, o, d, s, dead == o, reuse)
 	}
 	var check func() error
-	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(r.strASCII(s)) {
 		check = r.checkInterruptNow
 	}
-	if check == nil && l.spent.s != nil && l.spends(re, s, 0) {
+	if check == nil && l.spent.s != 0 && l.spends(r, re, s, 0) {
 		// A leaf's call found it past the budget: made again with a frame,
 		// it throws; made again without one -- a pure body that gave up
 		// evaluated again, a leaf's call in it made anew, as often as pure
@@ -247,10 +266,13 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 		if !l.framed(r) {
 			return Undefined, r.leafAgain()
 		}
-		l.spent.source, l.spent.s = "", nil
+		l.spent.source, l.spent.s = "", 0
 		return l.failed(r, regexp.ErrComplexity)
 	}
-	if s.ascii && regexp.MissesASCII[struct{}](re, s.Go(), 0) {
+	var j subject
+	j.enter(r, s)
+	if j.ascii && regexp.MissesASCII[struct{}](re, j.bytes, 0) {
+		r.LeaveNoGC()
 		// A pattern anchored at the start whose first unit is not the
 		// subject's: no match, which writes nothing.
 		if l.test {
@@ -258,8 +280,8 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 		}
 		return Null, nil
 	}
-	j := subjectOf(s)
 	caps, err := j.match(re, r.legacyRegExp.spare(), 0, check)
+	r.LeaveNoGC()
 	if err != nil {
 		if !l.framed(r) {
 			if check == nil && errors.Is(err, regexp.ErrComplexity) {
@@ -290,8 +312,8 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 
 // dummyOf is what exec gives back for its result where nothing reads it
 // (dead): an empty array, frozen, made at its first, the same each time.
-func (l *regexpLeaf[_]) dummyOf(r *Runtime) *Object {
-	if l.dummy == nil {
+func (l *regexpLeaf[_]) dummyOf(r *Runtime) Object {
+	if l.dummy == 0 {
 		l.dummy = r.freezeArray(r.newArrayFrom(nil))
 	}
 	return l.dummy
@@ -301,32 +323,35 @@ func (l *regexpLeaf[_]) dummyOf(r *Runtime) *Object {
 // lastIndex, a number, says, and written back, as regexpMatch's
 // stateful branch matches. Where dead is set, nothing reads the result
 // (see match).
-func (l *regexpLeaf[_]) stateful(r *Runtime, o *Object, d *regexpData, s *String, dead bool, reuse execReuseCall) (Value, error) {
+func (l *regexpLeaf[_]) stateful(r *Runtime, o Object, d *regexpData, s String, dead bool, reuse *execReuseCall) (Value, error) {
 	re := d.re
-	li, err := r.toLength(o.vals()[0])
+	li, err := r.toLength(r.objValAt(o, 0))
 	if err != nil {
 		return Undefined, err
 	}
 	start := int(min(li, maxStringLength+1))
-	j := subjectOf(s)
+	var j subject
+	j.enter(r, s)
 	var caps []int
 	if start <= j.len() {
 		if re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0 && j.inPair(start) {
 			start--
 		}
 		var check func() error
-		if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
+		if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(j.ascii) {
 			check = r.checkInterruptNow
 		}
-		if check == nil && l.spent.s != nil && l.spends(re, s, start) {
+		if check == nil && l.spent.s != 0 && l.spends(r, re, s, start) {
+			r.LeaveNoGC()
 			// As match's: a call without a frame found it past the budget.
 			if !l.framed(r) {
 				return Undefined, r.leafAgain()
 			}
-			l.spent.source, l.spent.s = "", nil
+			l.spent.source, l.spent.s = "", 0
 			return l.failed(r, regexp.ErrComplexity)
 		}
 		if caps, err = j.match(re, r.legacyRegExp.spare(), start, check); err != nil {
+			r.LeaveNoGC()
 			// A call without a frame -- native code's, whose check passes
 			// on a global or a sticky RegExp (statefulCheck) -- has written
 			// nothing yet, and errs with nothing made, as match's does.
@@ -339,6 +364,7 @@ func (l *regexpLeaf[_]) stateful(r *Runtime, o *Object, d *regexpData, s *String
 			return l.failed(r, err)
 		}
 	}
+	r.LeaveNoGC()
 	if caps == nil {
 		if err := r.setLastIndex(o, Int(0)); err != nil {
 			return Undefined, err
@@ -393,11 +419,8 @@ func (l *regexpLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	o := this.Object()
-	if o.class != ClassRegExp {
-		return false
-	}
-	d, ok := o.dataOf().(*regexpData)
-	if !ok {
+	d := r.objRegExpData(o)
+	if d == nil {
 		return false
 	}
 	re := d.re
@@ -409,18 +432,36 @@ func (l *regexpLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if len(args) > 0 {
 		switch a := args[0]; {
 		case a.IsString():
-			ascii, str = a.String().ascii, true
+			ascii, str = r.strASCII(a.String()), true
 		case a.IsNumber(), a.IsBool(), a.IsUndefined(), a.IsNull():
 		default:
 			return false
 		}
 	}
 	// lastIndex, which ToLength converts, a number.
-	if !str && !re.NeverFails(ascii) || o.valn == 0 || o.shape == nil || len(o.shape.keys) == 0 || o.shape.keys[0].key != atomLastIndex || !o.vals()[0].IsNumber() {
+	oh := r.heap.ObjectHeader(heap.Ref(o))
+	vn := oh.Valn
+	if !str && !re.NeverFails(ascii) || vn == 0 {
+		return false
+	}
+	if !(*(*Value)(r.heap.Ptr(oh.Vals))).IsNumber() {
+		return false
+	}
+	if initS := r.regexpInitShape; initS != nil && oh.Aux32 == initS.recordID {
+		if !l.test {
+			return true
+		}
+		return r.propsIntact(r.proto.regexp, r.regexpExecProps)
+	}
+	sh := r.shapeByID(oh.Aux32)
+	if sh == nil || len(sh.keys) == 0 || sh.keys[0].key != atomLastIndex {
 		return false
 	}
 	// test's call of exec is the built-in's (execIsBuiltin).
-	return !l.test || o.proto() == r.proto.regexp && int(o.valn) == 1 && propsIntact(o.proto(), r.regexpExecProps)
+	if !l.test {
+		return true
+	}
+	return sh.proto == r.proto.regexp && vn == 1 && r.propsIntact(sh.proto, r.regexpExecProps)
 }
 
 // statefulCheck is check where the call is made once (regexpNativeChecks):
@@ -434,16 +475,90 @@ func (l *regexpLeaf[_]) statefulCheck(r *Runtime, this Value, args []Value) bool
 		return false
 	}
 	o := this.Object()
-	if o.class != ClassRegExp {
-		return false
-	}
-	d, ok := o.dataOf().(*regexpData)
-	if !ok || d.re.Flags()&(regexp.FlagGlobal|regexp.FlagSticky) == 0 {
+	d := r.objRegExpData(o)
+	if d == nil || d.re.Flags()&(regexp.FlagGlobal|regexp.FlagSticky) == 0 {
 		return l.check(r, this, args)
 	}
-	if len(args) == 0 || !args[0].IsString() || o.valn == 0 || o.shape == nil || len(o.shape.keys) == 0 ||
-		o.shape.keys[0].key != atomLastIndex || o.shape.keys[0].flags&propWritable == 0 || !o.vals()[0].IsNumber() {
+	oh := r.heap.ObjectHeader(heap.Ref(o))
+	vn := oh.Valn
+	if len(args) == 0 || !args[0].IsString() || vn == 0 || !(*(*Value)(r.heap.Ptr(oh.Vals))).IsNumber() {
 		return false
 	}
-	return !l.test || o.proto() == r.proto.regexp && int(o.valn) == 1 && propsIntact(o.proto(), r.regexpExecProps)
+	if initS := r.regexpInitShape; initS != nil && oh.Aux32 == initS.recordID {
+		if !l.test {
+			return true
+		}
+		return r.propsIntact(r.proto.regexp, r.regexpExecProps)
+	}
+	sh := r.shapeByID(oh.Aux32)
+	if sh == nil || len(sh.keys) == 0 || sh.keys[0].key != atomLastIndex || sh.keys[0].flags&propWritable == 0 {
+		return false
+	}
+	if !l.test {
+		return true
+	}
+	return sh.proto == r.proto.regexp && vn == 1 && r.propsIntact(sh.proto, r.regexpExecProps)
+}
+
+var (
+	traceRegexpExecLeafHook func(deadPtr *Object, v *heap.Visitor)
+	sweepRegexpExecLeafHook func(deadPtr *Object, isLive func(heap.Ref) bool)
+)
+
+// traceRegexpExecLeaf traces engine-heap references retained by a Realm's
+// regexpLeaf[struct{}] from regexpleaf.go so regexpLeaf stays ordered after
+// layoutPadMVT.
+func traceRegexpExecLeaf[_ any](deadPtr *Object, v *heap.Visitor) {
+	l := (*regexpLeaf[struct{}])(unsafe.Add(unsafe.Pointer(deadPtr), -int(unsafe.Offsetof(regexpLeaf[struct{}]{}.dead))))
+	if l.dead != 0 {
+		v.VisitRef(heap.Ref(l.dead))
+	}
+	if l.dummy != 0 {
+		v.VisitRef(heap.Ref(l.dummy))
+	}
+	if l.reuse.recv != 0 {
+		v.VisitRef(heap.Ref(l.reuse.recv))
+	}
+	if l.spent.s != 0 {
+		v.VisitRef(heap.Ref(l.spent.s))
+	}
+	if l.reuseTable != nil && !v.IsMajor() {
+		for i := range l.reuseTable.e {
+			e := &l.reuseTable.e[i]
+			if e.arr != 0 {
+				v.VisitRef(heap.Ref(e.arr))
+			}
+			for _, s := range e.strs {
+				if s != 0 {
+					v.VisitRef(heap.Ref(s))
+				}
+			}
+		}
+	}
+}
+
+// sweepRegexpExecLeaf sweeps weak engine-heap references in a Realm's
+// regexpLeaf[struct{}].
+func sweepRegexpExecLeaf[_ any](deadPtr *Object, isLive func(heap.Ref) bool) {
+	l := (*regexpLeaf[struct{}])(unsafe.Add(unsafe.Pointer(deadPtr), -int(unsafe.Offsetof(regexpLeaf[struct{}]{}.dead))))
+	if l.spent.s != 0 && !isLive(heap.Ref(l.spent.s)) {
+		l.spent.s = 0
+	}
+	if l.reuseTable != nil {
+		for i := range l.reuseTable.e {
+			e := &l.reuseTable.e[i]
+			dead := e.arr != 0 && !isLive(heap.Ref(e.arr))
+			if !dead {
+				for _, s := range e.strs {
+					if s != 0 && !isLive(heap.Ref(s)) {
+						dead = true
+						break
+					}
+				}
+			}
+			if dead {
+				*e = execReuseEntry{}
+			}
+		}
+	}
 }

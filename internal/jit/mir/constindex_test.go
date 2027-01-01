@@ -55,7 +55,7 @@ func constIndexCodeForTest(t *testing.T, arch, src string) []byte {
 		t.Fatal(err)
 	}
 	ssa.Optimize(f)
-	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+	enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 	var code *Code
 	if arch == "amd64" {
 		code, err = CompileAMD64(f, enc)

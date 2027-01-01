@@ -170,7 +170,7 @@ func testJITSortNative(t *testing.T, built *jitBuiltForTest) {
 		n := entry(c.fn)
 		e := n.e
 		if e == nil || !n.code || !n.loops || len(n.inlined) == 0 {
-			t.Errorf("%s makes no sort of its own: %+v", c.fn, e)
+			countErrorf(t, "%s makes no sort of its own: %+v", c.fn, e)
 			continue
 		}
 		hosts, finished, restarted := e.ssaStats.hosts, r.jit.loopsFinished, r.jit.sortsRestarted
@@ -178,13 +178,13 @@ func testJITSortNative(t *testing.T, built *jitBuiltForTest) {
 			t.Fatal(err)
 		}
 		if n := e.ssaStats.hosts - hosts; n != 0 {
-			t.Errorf("%s left its code %d times", c.src, n)
+			countErrorf(t, "%s left its code %d times", c.src, n)
 		}
 		if n := r.jit.loopsFinished - finished; n != 0 {
-			t.Errorf("%s: Go finished the sort %d times", c.src, n)
+			countErrorf(t, "%s: Go finished the sort %d times", c.src, n)
 		}
 		if n := r.jit.sortsRestarted - restarted; n != 0 {
-			t.Errorf("%s: Go sorted again %d times", c.src, n)
+			countErrorf(t, "%s: Go sorted again %d times", c.src, n)
 		}
 	}
 	// A comparator that is not a body to call again at will: Go's sort.
@@ -237,7 +237,7 @@ func jitSortsForTest(t *testing.T, stress jitStressConfig) (*Runtime, func(src, 
 		if err != nil {
 			t.Fatalf("%s: %v", c.src, err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s = %s, want %s", c.src, got, c.want)
 		}
 	}

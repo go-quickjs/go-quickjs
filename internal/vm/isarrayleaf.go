@@ -14,14 +14,14 @@ package vm
 
 // isArrayLeaf gives the realm's Array.isArray its leaf's op.
 func isArrayLeaf[_ any](r *Runtime) {
-	if r.proto.arrayCtor == nil {
+	if r.proto.arrayCtor == 0 {
 		return
 	}
-	m := r.proto.arrayCtor.getOwn(r.atoms.intern("isArray"))
+	m := r.objGetOwn(r.proto.arrayCtor, r.atoms.intern("isArray"))
 	if !m.ok() || !m.value().IsObject() {
 		return
 	}
-	if o := m.value().Object(); o.fn() != nil && o.fn().native != nil {
+	if o := m.value().Object(); r.objFn(o) != nil && r.objFn(o).native != nil {
 		setElemOp(r, o, elemArrIsArray)
 	}
 }
@@ -36,6 +36,6 @@ type isArrayCheck[_ any] struct{}
 
 // check reports whether Array.isArray, called with args, runs no script
 // and cannot throw.
-func (isArrayCheck[_]) check(_ *Runtime, _ Value, args []Value) bool {
-	return len(args) == 0 || !args[0].IsObject() || proxyOf(args[0].Object()) == nil
+func (isArrayCheck[_]) check(r *Runtime, _ Value, args []Value) bool {
+	return len(args) == 0 || !args[0].IsObject() || r.proxyOf(args[0].Object()) == nil
 }

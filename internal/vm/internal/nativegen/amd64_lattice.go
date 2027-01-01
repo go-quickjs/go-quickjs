@@ -79,7 +79,7 @@ func latticeAMD64(a *Asm, op bytecode.ROp, x *latticeExitsAMD64) (tail func()) {
 			a.Op(And, R9, R8, true)
 			w = R9
 		}
-		a.MovImm(RSI, shortIntBase)
+		a.MovImm(RSI, shortBigBase)
 		a.Op(Cmp, w, RSI, true)
 		a.Jcc(CondB, general)
 		a.TestMem8(RCX, 0, latticeBig64)
@@ -247,29 +247,27 @@ func latticeNumberAMD64(a *Asm, w Reg) {
 }
 
 // latticeTagAMD64 puts in ESI the kind of the tagged value whose word is
-// w: a BigInt from heapBigBits up, in the int64 range from shortIntBase;
-// another tag's kind by its low byte, the oddballs' in a row, a
-// string's, or another. It uses R9.
+// w: a BigInt in the int64 range from shortBigBase up, a heap BigInt by
+// its tag, a string tag, the oddballs (undefined, null,
+// boolean) in a row in the high 32 bits, or another. It uses R9.
 func latticeTagAMD64(a *Asm, w Reg) {
-	have, notBig, other := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	have := a.NewLabel()
 	a.MovImm(RSI, uint64(latticeBig64))
-	a.MovImm(R9, shortIntBase)
+	a.MovImm(R9, shortBigBase)
 	a.Op(Cmp, w, R9, true)
 	a.Jcc(CondAE, have)
+	a.MovRR(R9, w)
+	a.ShiftImm(Shr, R9, 32, true)
 	a.MovImm(RSI, uint64(latticeBig))
-	a.MovImm(R9, heapBigBits)
-	a.Op(Cmp, w, R9, true)
-	a.Jcc(CondAE, have)
-	a.Bind(notBig)
-	a.MovZX8(R9, w)
-	a.OpImm(Sub, R9, int32(KindUndefined), false)
-	a.MovImm(RSI, uint64(latticeOddball))
-	a.OpImm(Cmp, R9, int32(KindBool-KindUndefined), false)
-	a.Jcc(CondBE, have)
-	a.MovImm(RSI, uint64(latticeString))
-	a.OpImm(Cmp, R9, int32(KindString-KindUndefined), false)
+	a.OpImm(Cmp, R9, int32(uint32(heapBigBits>>32)), false)
 	a.Jcc(CondE, have)
-	a.Bind(other)
+	a.MovImm(RSI, uint64(latticeString))
+	a.OpImm(Cmp, R9, int32(uint32(stringBits>>32)), false)
+	a.Jcc(CondE, have)
+	a.OpImm(Sub, R9, int32(uint32(tagUndefined>>32)), false)
+	a.MovImm(RSI, uint64(latticeOddball))
+	a.OpImm(Cmp, R9, int32((tagBool-tagUndefined)>>32), false)
+	a.Jcc(CondBE, have)
 	a.MovImm(RSI, uint64(latticeOther))
 	a.Bind(have)
 }
@@ -309,18 +307,24 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	a.MovImm(RDX, uint64(elemOther))
 	a.Op(Cmp, R8, R10, true)
 	a.Jcc(CondB, have)
-	a.CmpMem(R8, RDI, ncObjBits, true)
+	a.Load(R9, RDI, ncObjBits)
+	a.Op(Xor, R9, R8, true)
+	a.MovRR32(RSI, R9)
+	a.Op(Cmp, R9, RSI, true)
 	a.Jcc(CondNE, notObj)
-	a.LoadIdx(R9, R12, RSI, 1, 8)
-	a.LoadU8(R9, R9, offObjClass)
-	a.OpImm(Cmp, R9, int32(ClassTypedArray), false)
+	a.Op(Test, RSI, RSI, false)
+	a.Jcc(CondE, have)
+	a.Load(R9, RDI, ncCageBase)
+	a.LeaIdx(R9, R9, RSI, 8, 0)
+	a.LoadU8(RSI, R9, offHdrKind)
+	a.OpImm(Cmp, RSI, int32(ClassTypedArray), false)
 	a.Jcc(CondE, typed)
 	for _, k := range []struct {
 		class Class
 		bit   uint8
 	}{{ClassArray, elemArray}, {ClassObject, elemObject}} {
 		a.MovImm(RDX, uint64(k.bit))
-		a.OpImm(Cmp, R9, int32(k.class), false)
+		a.OpImm(Cmp, RSI, int32(k.class), false)
 		a.Jcc(CondE, have)
 	}
 	a.MovImm(RDX, uint64(elemOther))
@@ -329,14 +333,13 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	// (abi.ElemSeenKinded's form), where it has one.
 	a.Bind(typed)
 	a.MovImm(RDX, uint64(elemTyped))
-	a.LoadIdx(R9, R12, RSI, 1, 8)
-	a.LoadU16(R8, R9, offObjFlags)
-	a.OpImm(And, R8, int32(objHasData), false)
+	a.Load(RSI, R9, offExoticExtern)
+	a.Op(Test, RSI, RSI, true)
 	a.Jcc(CondE, have)
-	a.Load(R8, R9, sizeObj+offExtData)
-	a.CmpMem(R8, RDI, ncTypedT, true)
+	a.Load(R8, RSI, offESData)
+	a.CmpMem(R8, RDI, ncTypedType, true)
 	a.Jcc(CondNE, have)
-	a.Load(R8, R9, sizeObj+offExtData+8)
+	a.Load(R8, RSI, offESData+8)
 	a.LoadU8(R8, R8, offTKind)
 	a.OpImm(Add, R8, 1, false)
 	a.ShiftImm(Shl, R8, abi.ElemSeenKindShift, false)
@@ -344,12 +347,9 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	a.MovRR(RDX, R8)
 	a.Jmp(have)
 	a.Bind(notObj)
-	a.MovRR(R9, R8)
-	a.Op(Xor, R9, R10, true)
-	a.ShiftImm(Shr, R9, 16, true)
-	a.Jcc(CondNE, have)
-	a.MovZX8(R9, R8)
-	a.OpImm(Cmp, R9, int32(KindString), false)
+	a.Load(R9, RDI, ncStrBits)
+	a.Op(Xor, R9, R8, true)
+	a.ShiftImm(Shr, R9, 32, true)
 	a.Jcc(CondNE, have)
 	a.MovImm(RDX, uint64(elemString))
 	a.Bind(have)
@@ -357,17 +357,12 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 		// The key, R[C]: whether a string.
 		notStr := a.NewLabel()
 		a.MovRR(RSI, RAX)
-		a.ShiftImm(Shr, RSI, 44, true)
-		a.OpImm(And, RSI, 0xFFFF0, false)
+		a.ShiftImm(Shr, RSI, 45, true)
+		a.OpImm(And, RSI, 0x7FFF8, false)
 		a.LoadIdx(R8, R12, RSI, 1, 0)
-		a.Op(Cmp, R8, R10, true)
-		a.Jcc(CondB, notStr)
-		a.MovRR(R9, R8)
-		a.Op(Xor, R9, R10, true)
-		a.ShiftImm(Shr, R9, 16, true)
-		a.Jcc(CondNE, notStr)
-		a.MovZX8(R9, R8)
-		a.OpImm(Cmp, R9, int32(KindString), false)
+		a.Load(R9, RDI, ncStrBits)
+		a.Op(Xor, R9, R8, true)
+		a.ShiftImm(Shr, R9, 32, true)
 		a.Jcc(CondNE, notStr)
 		// A typed array's element type is not recorded beside a
 		// string key, whose bit is among the type's.
@@ -446,19 +441,25 @@ func elemWriteAMD64(a *Asm, op bytecode.ROp) {
 	latticeByteAMD64(a, ops, 0, done)
 	// The receiver, R[A]: a typed array's data, its element type.
 	latticeRegAMD64(a, R8, 16)
-	a.CmpMem(R8, RDI, ncObjBits, true)
+	a.Load(R9, RDI, ncObjBits)
+	a.Op(Xor, R9, R8, true)
+	a.MovRR32(RSI, R9)
+	a.Op(Cmp, R9, RSI, true)
 	a.Jcc(CondNE, done)
-	a.LoadIdx(R9, R12, RSI, 1, 8)
-	a.LoadU8(RDX, R9, offObjClass)
+	a.Op(Test, RSI, RSI, false)
+	a.Jcc(CondE, done)
+	a.Load(R9, RDI, ncCageBase)
+	a.LeaIdx(R9, R9, RSI, 8, 0)
+	a.LoadU8(RDX, R9, offHdrKind)
 	a.OpImm(Cmp, RDX, int32(ClassTypedArray), false)
 	a.Jcc(CondNE, done)
-	a.LoadU16(RDX, R9, offObjFlags)
-	a.OpImm(And, RDX, int32(objHasData), false)
+	a.Load(RSI, R9, offExoticExtern)
+	a.Op(Test, RSI, RSI, true)
 	a.Jcc(CondE, done)
-	a.Load(R8, R9, sizeObj+offExtData)
-	a.CmpMem(R8, RDI, ncTypedT, true)
+	a.Load(R8, RSI, offESData)
+	a.CmpMem(R8, RDI, ncTypedType, true)
 	a.Jcc(CondNE, done)
-	a.Load(R8, R9, sizeObj+offExtData+8)
+	a.Load(R8, RSI, offESData+8)
 	a.LoadU8(RDX, R8, offTKind)
 	a.OpImm(Add, RDX, int32(abi.ElemWroteTyped)+1, false)
 	// Stored where the byte is not that already: the type where it has
@@ -478,22 +479,10 @@ func elemWriteAMD64(a *Asm, op bytecode.ROp) {
 	a.Bind(done)
 }
 
-// latticeStencil is the stencil whose feedback part is being emitted
-// (amd64_stencil.go's begin), nil while the handlers are: a stencil's
-// lattice byte and operands are constants of its instruction.
-var latticeStencil *stencilGen
-
 // latticeByteAMD64 puts in RCX the address of the lattice byte of the
 // instruction at RBX, plus plus, going on at none where the cc's lattice
-// has none; R9 is the cc. In a stencil, the byte's address is a hole the
-// compile fills (holeLattice), the template's lattice made before its
-// baseline code.
+// has none; R9 is the cc.
 func latticeByteAMD64(a *Asm, ops int32, plus int, none Label) {
-	if st := latticeStencil; st != nil {
-		a.MovAddr(RCX, 0x7FFFFFFFFFFFFFF0)
-		st.cur.holes = append(st.cur.holes, stencilHolePos{pos: a.Len() - 8, kind: holeLattice, arg: int32(plus)})
-		return
-	}
 	a.MovRR(RCX, RBX)
 	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
 	a.ShiftImm(Shr, RCX, 3, true)
@@ -505,18 +494,12 @@ func latticeByteAMD64(a *Asm, ops int32, plus int, none Label) {
 	a.AddMem(RCX, R9, ops)
 }
 
-// latticeRegAMD64 loads into w the number word of the register whose
+// latticeRegAMD64 loads into w the word of the register whose
 // field's lowest bit in the instruction is lsb, RSI its offset in the
-// window: decoded from RAX, or a stencil's constant.
+// window: decoded from RAX.
 func latticeRegAMD64(a *Asm, w Reg, lsb uint8) {
-	if st := latticeStencil; st != nil {
-		kind := map[uint8]uint8{16: holeA16, 32: holeB16, 48: holeC16}[lsb]
-		a.MovImm(RSI, 0x7FFF0000)
-		st.cur.holes = append(st.cur.holes, stencilHolePos{pos: a.Len() - 4, kind: kind})
-	} else {
-		a.MovRR(RSI, RAX)
-		a.ShiftImm(Shr, RSI, lsb-4, true)
-		a.OpImm(And, RSI, 0xFFFF0, false)
-	}
+	a.MovRR(RSI, RAX)
+	a.ShiftImm(Shr, RSI, lsb-3, true)
+	a.OpImm(And, RSI, 0x7FFF8, false)
 	a.LoadIdx(w, R12, RSI, 1, 0)
 }

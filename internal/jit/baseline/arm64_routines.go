@@ -48,21 +48,8 @@ func (c *Compiler) layStub(s *stub) {
 	case stubNaN:
 		a.LoadF(s.x, ctx, c.l.CtxNaN)
 		a.B(s.stubBack())
-	case stubLea:
-		a.AddImm(x0, rgs, int64(s.stubOff()), true)
-		c.link(s.stubBack())
-		c.jmpTo(s.stubTo())
 	case stubLink:
 		a.EmitStubLink(lnk, s.stubBack(), s.stubTo())
-	case stubImm:
-		if s.imm < 65536 {
-			a.EmitStubImm(x0, lnk, uint16(s.imm), s.stubBack(), s.stubTo())
-			return
-		}
-		a.MovImm(x0, s.imm)
-		a.EmitStubLink(lnk, s.stubBack(), s.stubTo())
-	case stubStoreAt:
-		a.EmitStubStoreAt(x0, x1, x4, x6, lnk, s.stubBack(), s.stubTo())
 	case stubMiss:
 		if c.t.Misses != 0 || c.t.MegaMisses != 0 {
 			c.count(c.t.Misses, s.op)
@@ -164,17 +151,16 @@ func (c *Compiler) megaStep(i int, handler Label) {
 	}
 	notObject := a.NewLabel()
 	a.Ubfx(x3, x0, obj, 16)
-	a.AddLsl(x3, rgs, x3, 4)
+	a.AddLsl(x3, rgs, x3, 3)
 	a.Load(x5, x3, slotOff(0))
-	c.isObject(x5, notObject)
-	a.Load(x3, x3, slotOff(0)+8)
+	c.objectFromVal(x3, x5, x6, notObject)
 	switch op {
 	case bytecode.RGetMethodW:
-		a.Store(ctx, c.l.CtxScrV0, x3)
+		a.Store(ctx, c.l.CtxScrV0, x5)
 	case bytecode.RSetProp:
 		// B, the value's register.
 		a.Ubfx(x2, x0, 32, 16)
-		a.AddLsl(x2, rgs, x2, 4)
+		a.AddLsl(x2, rgs, x2, 3)
 	}
 	a.Load(x16, ctx, c.l.CtxPlainTable)
 	a.Load(x16, x16, c.l.PlainMegaSlot+8*int32(i))
@@ -186,68 +172,37 @@ func (c *Compiler) megaStep(i int, handler Label) {
 
 // layWB lays the write-back routine (wbRoutine) of the descriptor at x2,
 // on at lnk: of the registers the compile's descriptors name, each
-// register's number to its slot, a NaN made the canonical one, then each
-// slot's pointer word cleared, its offset in the descriptor counted in
-// x1. A store while the collector marks is the barrier routine's, the
-// count, the descriptor's place and the link kept in the context's
-// scratch meanwhile.
+// register's 8-byte float64 Value to its slot on ValueStack, a NaN made
+// the canonical one. ValueStack slots hold no Go pointers, so no pointer
+// clearing or write barrier is needed.
 func (c *Compiler) layWB() {
 	c.wbLaid = true
 	a := &c.a
 	l := c.l
 	a.Bind(c.wb)
-	phase2 := a.NewLabel()
+	done := a.NewLabel()
 	for i, x := range cacheRegs[:c.wbRegs] {
 		next, nan, store := a.NewLabel(), a.NewLabel(), a.NewLabel()
 		if i > 0 {
-			// Past the descriptor's last register: its pointer words.
 			a.LoadU16(x6, x2, descCount)
 			a.CmpImm(x6, int64(2*i), true)
-			a.BCond(LS, phase2)
+			a.BCond(LS, done)
 		}
 		a.LoadU16(x0, x2, int32(2*i))
 		a.Cbz(x0, next, false)
-		a.AddLsl(x0, rgs, x0, 4)
+		a.AddLsl(x0, rgs, x0, 3)
 		a.FCmp(x, x)
 		a.BCond(VS, nan)
 		a.Bind(store)
-		a.StoreF(x0, -16, x)
+		a.StoreF(x0, -8, x)
 		a.B(next)
 		a.Bind(nan)
 		a.LoadF(x, ctx, l.CtxNaN)
 		a.B(store)
 		a.Bind(next)
 	}
-	loop, next, bar, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Bind(phase2)
-	a.MovImm(x1, 0)
-	a.Bind(loop)
-	a.LoadU16Idx(x0, x2, x1)
-	a.Cbz(x0, next, false)
-	a.AddLsl(x0, rgs, x0, 4)
-	a.AddImm(x0, x0, -8, true)
-	a.Load(x6, x0, 0)
-	a.Cbz(x6, next, true)
-	c.testMarking(bar)
-	a.Store(x0, 0, xzr)
-	a.Bind(next)
-	a.AddImm(x1, x1, 2, true)
-	a.LoadU16(x6, x2, descCount)
-	a.Cmp(x1, x6, true)
-	a.BCond(LO, loop)
+	a.Bind(done)
 	a.Br(lnk)
-	a.Bind(bar)
-	a.Store(ctx, l.CtxScratch+48, lnk)
-	a.Store(ctx, l.CtxScratch+56, x2)
-	a.Store(ctx, l.CtxScratch+64, x1)
-	a.MovImm(x1, 0)
-	c.link(back)
-	a.B(c.barrier)
-	a.Bind(back)
-	a.Load(lnk, ctx, l.CtxScratch+48)
-	a.Load(x2, ctx, l.CtxScratch+56)
-	a.Load(x1, ctx, l.CtxScratch+64)
-	a.B(next)
 }
 
 // count adds one to a tool's count of op at counts, where it counts.

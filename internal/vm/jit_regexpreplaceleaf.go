@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
@@ -72,23 +73,34 @@ var jitReplaceLeafs = [2]jitReplaceLeaf[struct{}]{{}, {dead: true}}
 func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
 	s, rx, tv := this.String(), args[0], args[1].String()
 	o := rx.Object()
-	d := o.dataOf().(*regexpData)
+	d := r.objRegExpData(o)
 	re := d.re
 	if r.stopped != nil {
 		return Undefined, r.jitRxStopped(o, d, s)
 	}
-	if s.length > literalSpanLimit/2 && re.Flags()&regexp.FlagGlobal != 0 && r.meter == nil {
+	sLenU, _, sFlags := r.heap.StringMeta(heap.Ref(s))
+	sLen := int(sLenU)
+	sASCII := sFlags&heap.StrFlagASCII != 0
+	if sLen > literalSpanLimit/2 && re.Flags()&regexp.FlagGlobal != 0 && r.meter == nil {
 		return replaceLong[struct{}](r, rx, s, tv, nil, l.dead, true)
 	}
 	var check func() error
-	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(sASCII) {
 		check = r.checkInterruptNow
+	}
+	tvView, tvASCII := r.heap.StringFlatASCII(heap.Ref(tv))
+	var tvLen int
+	if tvASCII {
+		tvLen = len(tvView)
+	} else {
+		tvView = r.strFlatView(tv)
+		tvLen = r.strLen(tv)
 	}
 	spans := r.takeSpans()
 	width := 2 * (re.GroupCount() + 1)
 	var err error
 	if re.Flags()&regexp.FlagGlobal != 0 {
-		whole := width > 2 && tv.length <= s.length && strings.IndexByte(tv.Go(), '$') < 0
+		whole := width > 2 && tvLen <= sLen && strings.IndexByte(tvView, '$') < 0
 		if whole {
 			width = 2
 		}
@@ -106,8 +118,8 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 	var v Value
 	switch {
 	case l.dead:
-		v = deadReplaced[struct{}](r, rx, s, tv, spans, width)
-	case s.ascii && tv.ascii && strings.IndexByte(tv.Go(), '$') < 0:
+		v = deadReplaced[struct{}](r, rx, s, sLen, tv, tvLen, tvView, spans, width)
+	case sASCII && tvASCII && strings.IndexByte(tvView, '$') < 0:
 		v, err = replacedFlat[struct{}](r, s, tv, spans, width, len(spans)/width)
 	default:
 		v, err = jitReplacedTemplate[struct{}](r, re, s, tv, spans, width)
@@ -126,18 +138,18 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 // stopped -- by a tick, or by a match's check -- lastIndex and the statics
 // are left as execMatchAll leaves them, those of the last match made, and
 // the stop given back.
-func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, spans []int, check func() error, whole bool) ([]int, error) {
+func jitReplaceMatches[_ any](r *Runtime, o Object, d *regexpData, s String, spans []int, check func() error, whole bool) ([]int, error) {
 	re := d.re
 	if err := r.setLastIndex(o, Int(0)); err != nil {
 		return spans, err
 	}
 	first, next := len(spans), 0
-	err := r.regexpLoopStop(false)
-	if err == nil && s.ascii {
-		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick, whole)
+	err := r.regexpLoopStop(false) // gcroot: a stop, which throws nothing, where lastIndex is written after it
+	if err == nil && r.strASCII(s) {
+		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, r.strFlatView(s), check, r.tick, whole)
 	} else if err == nil {
 		unicode := re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
-		spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), unicode, check, r.tick, whole)
+		spans, next, err = regexp.MatchAllInto[struct{}](re, spans, r.strCodeUnits(s), unicode, check, r.tick, whole)
 	}
 	if err != nil {
 		if r.stopped == nil {
@@ -158,9 +170,9 @@ func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, s
 // RegExp is sticky, which it writes back, and otherwise from the start --
 // but without making an error: a match's is given back as it is, nothing
 // written.
-func jitReplaceMatch[_ any](r *Runtime, o *Object, d *regexpData, s *String, spans []int, check func() error) ([]int, error) {
+func jitReplaceMatch[_ any](r *Runtime, o Object, d *regexpData, s String, spans []int, check func() error) ([]int, error) {
 	re := d.re
-	li, err := r.toLength(o.vals()[0])
+	li, err := r.toLength(r.objValAt(o, 0))
 	if err != nil {
 		return spans, err
 	}
@@ -169,16 +181,19 @@ func jitReplaceMatch[_ any](r *Runtime, o *Object, d *regexpData, s *String, spa
 	if sticky {
 		start = int(min(li, maxStringLength+1))
 	}
-	j := subjectOf(s)
+	var j subject
+	j.enter(r, s)
 	var caps []int
 	if start <= j.len() {
 		if re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0 && j.inPair(start) {
 			start--
 		}
 		if caps, err = j.match(re, r.legacyRegExp.spare(), start, check); err != nil {
+			r.LeaveNoGC()
 			return spans, err
 		}
 	}
+	r.LeaveNoGC()
 	if caps == nil {
 		if sticky {
 			err = r.setLastIndex(o, Int(0))
@@ -200,27 +215,44 @@ func jitReplaceMatch[_ any](r *Runtime, o *Object, d *regexpData, s *String, spa
 // replacedFlat does not: a subject or a template not all ASCII, or a
 // template with a $, expanded from its pieces (templatePieces) -- which
 // the leaf's check has bounded shorter than a string's limit.
-func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv *String, spans []int, width int) (Value, error) {
+func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv String, spans []int, width int) (Value, error) {
 	count := len(spans) / width
 	if count == 0 {
 		return Str(s), nil
 	}
-	j := subjectOf(s)
-	size := j.len()
-	template := tv.Go()
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	r.heap.PinValue(Str(tv).HeapValue())
+	r.prepareBorrowSubject(s)
+	r.prepareBorrowSubject(tv)
 	gl := r.groupsLayoutOf(re)
+	r.heap.CloseHandleScope(sc)
+
+	sASCII := r.strASCII(s)
+	tvASCII := r.strASCII(tv)
+	tvEndsHigh := !tvASCII && r.strEndsHigh(tv)
+	tvStartsLow := !tvASCII && r.strStartsLow(tv)
+	sByteLen := r.strByteLen(s)
+
+	r.EnterNoGC()
+	var j subject
+	j.borrow(r, s)
+	size := j.len()
+	template := r.strBorrowGo(tv)
 	var pieces []templatePiece
 	var pieceRoom [16]templatePiece
 	if strings.IndexByte(template, '$') >= 0 {
 		pieces = r.templatePieces(pieceRoom[:0], template, width/2-1, gl)
 	}
 	if pieces != nil && r.meter == nil {
-		if out := replacedPieces(&j, spans, width, pieces, template, gl); out != nil {
-			return Str(out), nil
+		if buf, units, ok := replacedPiecesBuf(&j, spans, width, pieces, template, gl); ok {
+			r.LeaveNoGC()
+			return Str(r.replacedText(buf, units)), nil
 		}
 	}
 	sb := r.newParts()
-	if err := sb.Grow(len(s.Go())); err != nil {
+	if err := sb.Grow(sByteLen); err != nil {
+		r.LeaveNoGC()
 		return Undefined, err
 	}
 	next := 0
@@ -233,11 +265,13 @@ func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv *String, sp
 			continue
 		}
 		if position := caps[0]; position >= next {
-			if s.ascii {
+			if sASCII {
 				if position > next {
 					sb.write(j.slice(next, position), false, false)
 				}
-				sb.WriteStr(tv)
+				if len(template) != 0 {
+					sb.write(template, tvEndsHigh, tvStartsLow)
+				}
 			} else {
 				sb.WriteString(j.slice(next, position))
 				sb.WriteString(template)
@@ -248,11 +282,12 @@ func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv *String, sp
 	if next < size {
 		sb.WriteString(j.slice(next, size))
 	}
-	if s.ascii && tv.ascii {
-		t := sb.String()
-		return Str(&String{s: t, length: len(t), ascii: true}), nil
+	outStr := sb.String()
+	r.LeaveNoGC()
+	if sASCII && tvASCII {
+		return Str(r.newString(outStr)), nil
 	}
-	return r.builtString(sb.String())
+	return r.builtString(outStr)
 }
 
 // jitReplaceLeafForm is jitLeafFormOf's form of the leaf's call st
@@ -262,7 +297,7 @@ func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv *String, sp
 // kept in st for the calls after; nil for any other function, which has no
 // leaf.
 func jitReplaceLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, first, argc int, method bool) *jitLeafForm {
-	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf)))
+	o := Object(st.Leaf)
 	if fd == nil || !method {
 		return nil
 	}
@@ -306,13 +341,13 @@ func (l *jitReplaceLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if !this.IsString() || len(args) < 2 || !args[0].IsObject() || !args[1].IsString() {
 		return false
 	}
-	if _, ok := r.replaceDirect(args[0]); !ok || !args[0].Object().vals()[0].IsNumber() {
+	if _, ok := r.replaceDirect(args[0]); !ok || !r.objValAt(args[0].Object(), 0).IsNumber() {
 		return false
 	}
-	n, tv := int64(this.String().length), args[1].String()
-	per := int64(tv.length)
+	n, tv := int64(r.strLen(this.String())), args[1].String()
+	per := int64(r.strLen(tv))
 	if per > 0 {
-		per += int64(strings.Count(tv.Go(), "$")) * n
+		per += int64(strings.Count(r.strFlatView(tv), "$")) * n
 	}
 	return per <= maxStringLength && n+(n+1)*per <= maxStringLength
 }

@@ -109,18 +109,18 @@ func testJITRegSortNative(t *testing.T) {
 	s := r.jitState()
 	for _, src := range native {
 		if e := entry(src); e == nil || e.code == nil || e.invalid || e.keep == nil || len(e.keep.inlined) == 0 || !learned(src) {
-			t.Errorf("%s has no native sort inlining its comparator", src)
+			countErrorf(t, "%s has no native sort inlining its comparator", src)
 		}
 		hosts, finished, restarted := s.hosts, s.loopsFinished, s.sortsRestarted
 		run(drive(src, "10"))
 		if n := s.hosts - hosts; n != 0 {
-			t.Errorf("%s left native code %d times", src, n)
+			countErrorf(t, "%s left native code %d times", src, n)
 		}
 		if n := s.loopsFinished - finished; n != 0 {
-			t.Errorf("%s: Go finished the sort %d times", src, n)
+			countErrorf(t, "%s: Go finished the sort %d times", src, n)
 		}
 		if n := s.sortsRestarted - restarted; n != 0 {
-			t.Errorf("%s: Go sorted again %d times", src, n)
+			countErrorf(t, "%s: Go sorted again %d times", src, n)
 		}
 	}
 	// A comparator that is not a body to call again at will, or a

@@ -128,14 +128,10 @@ func element(view ir.ArrayView, key float64) (*uint64, bool) {
 
 // eqTagged is OpEqTagged's comparison, by the words native code sees: two
 // numbers compare as numbers; equal words (objects' are one word, strings'
-// another) are equal values but for objects, the same only if they are one,
-// and strings, the same if one, unequal if of different lengths (a string
-// the heap does not describe is empty), and otherwise compared by their
-// code units if neither is a rope nor longer than maxEqualUnits, else left
-// to Go; other words differ, strictly unequal. Loosely, null and undefined
-// equal each other and an object with [[IsHTMLDDA]] alone, with nothing
-// converted; any other two are left to Go. It reports false where Go
-// decides.
+// another) are equal values, and distinct strings are left to Go (GoEqual);
+// other words differ, strictly unequal. Loosely, null and undefined equal
+// each other and an object with [[IsHTMLDDA]] alone, with nothing converted;
+// any other two are left to Go. It reports false where Go decides.
 func eqTagged(x, y ir.Value, strict bool, strings map[uint64]String, objects []Object) (bool, bool) {
 	if x.Kind == ir.Number && y.Kind == ir.Number {
 		return math.Float64frombits(x.Bits) == math.Float64frombits(y.Bits), true
@@ -401,6 +397,7 @@ type String struct {
 // value.
 type Object struct {
 	Shape    uintptr
+	ShapeID  uint32  // Shape's number, as a megamorphic entry names it
 	Proto    uintptr // a prototype's address, in Heap.Holders, or 0
 	Ordinary bool
 	// HTMLDDA is Annex B's [[IsHTMLDDA]]: == null and == undefined hold.
@@ -466,8 +463,7 @@ func (h *Heap) holder(o *Object, v *Value) (*Object, int) {
 	return h.search(o, v)
 }
 
-// isReference reports a value whose pointer word is not empty: an object or
-// a string.
+// isReference reports a value that is a reference: an object or a string.
 func isReference(x ir.Value) bool { return x.Kind == ir.Opaque || x.Kind == ir.String }
 
 // maxScan is abi.MaxScan, and maxEqualUnits abi.MaxEqualUnits.
@@ -539,22 +535,29 @@ func (h *Heap) search(o *Object, v *Value) (*Object, int) {
 // write; or, for a read, the last of the prototypes along the entry's
 // chain, each of the shape it names. Or -1.
 func (h *Heap) mega(o *Object, v *Value) (*Object, int) {
-	if h.Mega == nil || o.Shape == 0 {
+	if h.Mega == nil || o.ShapeID == 0 {
 		return nil, -1
 	}
 	for _, e := range h.Mega[:] {
-		if uintptr(e.Shape) != o.Shape || e.Key != v.Key {
+		if e.Shape != o.ShapeID || e.Key != v.Key {
 			continue
 		}
-		i := int(e.Index &^ abi.MegaWritable)
+		i := int(e.Index & (abi.MegaFar - 1))
 		if v.Op == OpPropWrite {
 			if e.Index&abi.MegaWritable == 0 {
 				return nil, -1
 			}
 			return o, i
 		}
-		if e.Chain == nil {
+		if e.Index&abi.MegaFar == 0 {
 			return o, i
+		}
+		if e.Index&abi.MegaNear != 0 {
+			holder := h.Holders[uintptr(uint32(e.Next))]
+			if holder == nil || holder.ShapeID != uint32(e.Next>>32) {
+				return nil, -1
+			}
+			return holder, i
 		}
 		if e.Index&abi.MegaCell != 0 {
 			if !*(*bool)(e.Chain) {
@@ -567,15 +570,15 @@ func (h *Heap) mega(o *Object, v *Value) (*Object, int) {
 			if holder == nil {
 				return nil, -1
 			}
-			return holder, int(e.Index & (abi.MegaCell - 1))
+			return holder, i
 		}
 		p := o
 		for _, l := range (*abi.MegaChain)(e.Chain) {
-			if l.Shape == nil {
+			if l == 0 {
 				break
 			}
 			next := h.Holders[p.Proto]
-			if p.Proto == 0 || next == nil || next.Shape != uintptr(l.Shape) {
+			if p.Proto == 0 || next == nil || next.ShapeID != l {
 				return nil, -1
 			}
 			p = next
@@ -662,7 +665,7 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 		}
 		return ir.Exit{Kind: kind, State: ir.StateMap{PC: s.PC, Depth: s.Depth}}, nil
 	}
-	// keep is the context's keep cells (OpKeep).
+	// keep is the frame's keep cells (OpKeep).
 	keep := make([]ir.Value, max(f.Keeps, 1))
 	polls := 0
 	blk, from := e.Block, -1
@@ -911,8 +914,7 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 					return ir.Exit{}, fmt.Errorf("%w: a property added", ErrUnsupported)
 				}
 				// Any value, unless the cell is one a live reference was
-				// loaded from (storeChecks): the collector marking or not,
-				// native code stores it, with Go's write barrier then.
+				// loaded from (storeChecks).
 				o, i := heap.property(&heap.Objects[a.p], v)
 				if i < 0 || i >= len(o.Props) {
 					return exit(v.State, ir.ExitKind(v.Aux))
@@ -1028,7 +1030,7 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 			case OpLoadCell:
 				vals[v.ID] = val{t: *a.cell}
 			case OpKeep:
-				// A copy, the collector marking or not.
+				// A copy.
 				keep[v.Index] = a.t
 				vals[v.ID] = val{cell: &keep[v.Index]}
 			case OpBoxObject:

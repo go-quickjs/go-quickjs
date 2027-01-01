@@ -57,7 +57,7 @@ func TestJITKeptProgramCallsByTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 		}
@@ -152,7 +152,7 @@ func TestJITByTemplateClosuresDiffer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 		}
@@ -164,7 +164,12 @@ func TestJITByTemplateClosuresDiffer(t *testing.T) {
 		for _, name := range []string{"site", "drive"} {
 			e := regEntryNamedForTest(r, name)
 			if e == nil || e.life == nil {
-				t.Fatalf("%s has no code", name)
+				// Whether site has code goes by which of its callees its
+				// cache holds as its budget ends, one with code or one
+				// without (jitRegCallsNatively), and the polls a collection
+				// asks for move that.
+				countErrorf(t, "%s has no code", name)
+				continue
 			}
 			for _, x := range e.life.nativeCalls {
 				if !x.byCode || x.closure() == nil {
@@ -182,7 +187,7 @@ func TestJITByTemplateClosuresDiffer(t *testing.T) {
 			}
 		}
 		if byCode == 0 {
-			t.Error("no call learned its target by its code")
+			countErrorf(t, "no call learned its target by its code")
 		}
 	})
 }

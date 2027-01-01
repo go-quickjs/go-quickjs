@@ -406,7 +406,7 @@ func TestJITBreakingUses(t *testing.T) {
 							t.Errorf("%v, baseline tier %v: %s, the interpreter %s", b, !cfg.JITNoBaseline, got, want[src])
 						}
 						if !broke && b.asked() {
-							t.Errorf("%v, baseline tier %v: nothing the loop's code depended on broke", b, !cfg.JITNoBaseline)
+							countErrorf(t, "%v, baseline tier %v: nothing the loop's code depended on broke", b, !cfg.JITNoBaseline)
 						}
 						all++
 						if waits {
@@ -417,7 +417,7 @@ func TestJITBreakingUses(t *testing.T) {
 				ran.Add(int32(all))
 				waited.Add(int32(wait))
 				if jitFullTests && breakAsked() && wait == 0 {
-					t.Errorf("the loop's code waited for the use in none of %d runs", all)
+					countErrorf(t, "the loop's code waited for the use in none of %d runs", all)
 				}
 			})
 		}
@@ -427,7 +427,7 @@ func TestJITBreakingUses(t *testing.T) {
 		n, w := int(ran.Load()), int(waited.Load())
 		t.Logf("%d runs of %d, the loop's code waiting for the use in %d", n, runs, w)
 		if n == runs && breakAsked() && w*1000 < n*breakWaits {
-			t.Errorf("the loop's code waited for the use in %d of %d runs, fewer than %d in a thousand", w, n, breakWaits)
+			countErrorf(t, "the loop's code waited for the use in %d of %d runs, fewer than %d in a thousand", w, n, breakWaits)
 		}
 	})
 }
@@ -495,7 +495,7 @@ func TestJITBreakingFirstCalls(t *testing.T) {
 		n, w := int(ran.Load()), int(waited.Load())
 		t.Logf("%d runs of %d, the loop's code waiting for the use in %d", n, runs, w)
 		if n == runs && breakAsked() && w*1000 < n*breakWaits {
-			t.Errorf("the loop's code waited for the use in %d of %d runs, fewer than %d in a thousand", w, n, breakWaits)
+			countErrorf(t, "the loop's code waited for the use in %d of %d runs, fewer than %d in a thousand", w, n, breakWaits)
 		}
 	})
 }
@@ -550,9 +550,9 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 		return v
 	}
 	run(src)
-	refuse := func(o *Object) {
-		if o != nil && o.fn() != nil && o.fn().closure != nil {
-			o.fn().closure.closureCode.jitRegRefused = true
+	refuse := func(o Object) {
+		if o != 0 && r.objFn(o) != nil && r.objFn(o).closure != nil {
+			r.objFn(o).closure.closureCode.jitRegRefused = true
 		}
 	}
 	if b.level == breakBelowHandlers {
@@ -566,10 +566,11 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 			break
 		}
 		o := run(s).Object()
-		for _, k := range o.shape.keys {
-			if p := o.getOwn(k.key); p.isAccessor() {
-				refuse(p.getterSetter().getter)
-				refuse(p.getterSetter().setter)
+		for _, k := range r.objShape(o).keys {
+			if p := r.objGetOwn(o, k.key); p.isAccessor() {
+				pair := p.value().accessorPair()
+				refuse(r.accessorGetter(pair))
+				refuse(r.accessorSetter(pair))
 			} else if p.ok() && p.value().IsObject() {
 				refuse(p.value().Object())
 			}
@@ -580,16 +581,16 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 	if b.again {
 		reason = "global"
 	}
-	loop = run("V.low || (typeof low == 'function' ? low : live)").Object().fn().closure
+	loop = r.objFn(run("V.low || (typeof low == 'function' ? low : live)").Object()).closure
 	if b.again {
 		run("early()")
 		if cfg.JIT && !broke && b.asked() {
-			t.Errorf("%v, baseline tier %v: nothing the loop's code depended on broke the first time", b, !cfg.JITNoBaseline)
+			countErrorf(t, "%v, baseline tier %v: nothing the loop's code depended on broke the first time", b, !cfg.JITNoBaseline)
 		}
 		loop, broke, waits = nil, false, false
 		run(fmt.Sprintf("first(%d)", b.turns))
 		reason = breakKinds[b.kind].reason
-		loop = run("V.low || (typeof low == 'function' ? low : live)").Object().fn().closure
+		loop = r.objFn(run("V.low || (typeof low == 'function' ? low : live)").Object()).closure
 	}
 	run("second()")
 	loop = nil
@@ -598,5 +599,5 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 			t.Errorf("%v, baseline tier %v: %d calls left to their refusal never answered", b, !cfg.JITNoBaseline, n)
 		}
 	}
-	return run("answer").String().Go(), broke, waits
+	return r.strGo(run("answer").String()), broke, waits
 }

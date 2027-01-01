@@ -1,242 +1,53 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"math/bits"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // A closure may take by value what its maker never assigns once the
 // closure is made (bytecode.UpvalueDesc's ByValue): a const initialized
 // by then, a parameter nothing stores to or aliases through arguments. It
-// copies the value into a cell of its own, closed from the start, which no frame
-// keeps open and closes as it returns: Havlak's and DeltaBlue's callbacks,
-// made at every call of their maker to read its parameters and consts,
-// had each been a cell besides, opened on the frame and closed with it.
-// It is in the package's last files, out of the way of the closures made
-// otherwise (newClosureIn), which are made as they were.
-
-// The variants whose captures are all taken by value carry their cells in
-// the same allocation too.
-type scriptFuncObject1v struct {
-	scriptFuncObject
-	captured [1]*upvalue
-	own      [1]upvalue
-}
-
-type scriptFuncObject2v struct {
-	scriptFuncObject
-	captured [2]*upvalue
-	own      [2]upvalue
-}
-
-type arrowFuncObject1v struct {
-	arrowFuncObject
-	captured [1]*upvalue
-	own      [1]upvalue
-}
-
-type arrowFuncObject2v struct {
-	arrowFuncObject
-	captured [2]*upvalue
-	own      [2]upvalue
-}
-
-type arrowFuncObject3v struct {
-	arrowFuncObject
-	captured [3]*upvalue
-	own      [3]upvalue
-}
+// copies the value into a closed cell of its own, which no frame keeps open
+// and closes as it returns.
 
 // newClosureByValue is newClosureIn for the template tmpl, some of whose
-// captures are by value, made in f, whose captured locals are on its
-// slots: the closure copies those into cells of its own, in the object's
-// allocation where they are all by value and few, else in the room the
-// bindings it is the first to share are given, with them. What follows
-// is newClosureIn's, step for step: that function is left as it was, so
-// that a closure that takes nothing by value is made by the same code.
+// captures are by value, made in f, whose captured locals are on its slots.
 //
 // Register code's captured locals are its window's registers, caps the
 // register of each of tmpl's upvalues (bytecode.RegCode's Caps) and wb the
 // window's base; caps is nil where newClosureIn makes it.
-func newClosureByValue[_ any](r *Runtime, f *frame, tmpl *closure, caps []uint16, wb int) *Object {
+func newClosureByValue[_ any](r *Runtime, f *frame, tmpl *closure, caps []uint16, wb int) Object {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
 	descs := tmpl.fn.Upvalues
-	arrow := tmpl.fn.Kind == bytecode.KindArrow
-	proto := r.funcProtoFor(tmpl.fn)
-	var o *Object
-	var fd *funcData
-	var child *closure
-	var upvalues []*upvalue
-	var extra *funcExtra
-	var cells []upvalue
-	own := byValueCount[struct{}](descs)
-	// Where they are all by value and few, the variant that carries their
-	// cells in the object's allocation.
-	var fo *scriptFuncObject
-	switch {
-	case own != len(descs):
-	case arrow && own == 1:
-		x := &arrowFuncObject1v{}
-		fo, extra, upvalues, cells = &x.scriptFuncObject, &x.extra, x.captured[:], x.own[:]
-	case arrow && own == 2:
-		x := &arrowFuncObject2v{}
-		fo, extra, upvalues, cells = &x.scriptFuncObject, &x.extra, x.captured[:], x.own[:]
-	case arrow && own == 3:
-		x := &arrowFuncObject3v{}
-		fo, extra, upvalues, cells = &x.scriptFuncObject, &x.extra, x.captured[:], x.own[:]
-	case !arrow && own == 1:
-		x := &scriptFuncObject1v{}
-		fo, upvalues, cells = &x.scriptFuncObject, x.captured[:], x.own[:]
-	case !arrow && own == 2:
-		x := &scriptFuncObject2v{}
-		fo, upvalues, cells = &x.scriptFuncObject, x.captured[:], x.own[:]
-	}
-	if fo != nil {
-		fo.shape, fo.class, fo.flags = rootFor(ClassFunction, proto), ClassFunction, objExtensible
-		fo.embedExt(&fo.side)
-		fo.side.data = &fo.fn
-		o, fd, child = &fo.Object, &fo.fn, &fo.cl
-	} else {
-		o, fd, child, upvalues, extra = newScriptFuncObject(proto, ClassFunction, len(descs), arrow)
-	}
-	tmpl.closureMade()
-	*child = closure{
-		fn: tmpl.fn, closureCode: tmpl.closureCode,
-		realm: r.Realm, upvalues: upvalues,
-	}
-	var room []upvalue
+	o, fd, upvalues := r.newFunction(f, tmpl)
 	for i, desc := range descs {
 		if !desc.FromParent {
-			upvalues[i] = f.cl.upvalues[desc.Index]
+			upvalues[i] = r.captures(f.callee)[desc.Index]
 			continue
 		}
-		var u *upvalue
-		switch {
-		case desc.ByValue && len(cells) != 0:
-			u, cells = &cells[0], cells[1:]
-		case desc.ByValue:
-			if len(room) == 0 {
-				room = make([]upvalue, cellsWanted[struct{}](r, f, descs, i, caps, wb))
-			}
-			u, room = &room[0], room[1:]
-		default:
-			slot := capturedSlot(r, f, desc, i, caps, wb)
-			if u = openOn(f, slot); u == nil {
-				if len(room) == 0 {
-					room = make([]upvalue, cellsWanted[struct{}](r, f, descs, i, caps, wb))
-				}
-				u, room = &room[0], room[1:]
-				u.slot = slot
-				f.openUpvalues = append(f.openUpvalues, u)
-			}
-			upvalues[i] = u
+		if desc.ByValue {
+			upvalues[i] = r.newClosedUpval(*capturedSlot(r, f, desc, i, caps, wb))
 			continue
 		}
-		u.closed = *capturedSlot(r, f, desc, i, caps, wb)
-		u.slot = &u.closed
+		slot := capturedSlot(r, f, desc, i, caps, wb)
+		u := r.openOn(f, slot)
+		if u == 0 {
+			u = r.newOpenUpvalPtr(slot)
+			f.openUpvalues = append(f.openUpvalues, u)
+		}
 		upvalues[i] = u
 	}
 
-	kind := ctorKindOf(tmpl.fn)
-	fd.closure, fd.name, fd.length, fd.ctorKind = child, tmpl.closureCode.name, int32(tmpl.fn.Length), kind
-	// A function created inside a `with` body keeps the objects: the names
-	// in its own body resolve against them too, and the frame that pushed
-	// them is gone by the time it runs. What a direct eval declared in the
-	// enclosing function travels the same way.
-	if f.withScopes != nil || f.evalVars != nil {
-		if extra == nil {
-			extra = &funcExtra{}
-		}
-		extra.rare = f.captureScopes()
-	}
-	fd.extra = extra
+	made := r.finishClosure(f, tmpl, o, fd)
 	if verifyShapes {
-		checkScopes(tmpl.fn, extra)
+		checkScopes(tmpl.fn, fd.extra)
 	}
-	if arrow {
-		// An arrow captures its surroundings rather than receiving them from
-		// the call. Nesting works because an arrow created inside another has
-		// already inherited them, so reading the creating frame is enough.
-		fd.arrow = true
-		fd.extra.lexThis = f.this
-		fd.extra.lexThisRef = f.thisRef
-		if fd.closure != nil && fd.closure.fn.UsesNewTarget {
-			fd.extra.setNewTarget(f.newTarget)
-		}
-		if f.callee != nil {
-			if outer := f.callee.fn(); outer != nil {
-				// super resolves against the enclosing method's home object,
-				// and super() calls its constructor's parent: the arrow shares
-				// the part that says them (funcData's classPart).
-				fd.cls = outer.cls
-			}
-		}
-	}
-
-	// A constructible function carries a fresh .prototype object, which is what
-	// `new` gives the instance and where a class hangs its methods. An arrow or
-	// a method is not constructible and does not get one.
-	if instance := r.instanceProtoFor(tmpl.fn); instance != nil {
-		// A generator function is not constructible, but it still has a
-		// .prototype: it is what the generator objects it produces inherit
-		// from. It carries no constructor back-reference, since nothing
-		// constructs it.
-		proto := newObject(instance, ClassObject)
-		o.setOwnRaw(atomPrototype, Obj(proto), propWritable)
-		return o
-	}
-	if kind != ctorNone {
-		if tmpl.fn.Kind == bytecode.KindNormal {
-			// An ordinary function's prototype is built when something first
-			// asks for it. Most functions are called rather than constructed
-			// from, and the object and its back-reference are two allocations
-			// per closure that nothing ever looks at.
-			fd.protoPending = true
-			return o
-		}
-		proto := newObject(r.proto.object, ClassObject)
-		proto.setOwnRaw(atomConstructor, Obj(o), propWritable|propConfigurable)
-		flags := propWritable
-		switch tmpl.fn.Kind {
-		case bytecode.KindConstructor, bytecode.KindDerivedConstructor:
-			// A class's prototype cannot be replaced, which is what makes a
-			// static member named "prototype" an error.
-			flags = 0
-		}
-		o.setOwnRaw(atomPrototype, Obj(proto), flags)
-		// A constructor's home object is its own prototype, which is what
-		// makes `super.m()` inside a constructor find the parent's method.
-		// Nothing outside a class can name super, so setting it on every
-		// constructible function is harmless.
-		fd.setHomeObject(proto)
-	}
-	return o
-}
-
-// byValueCount is how many of descs are taken by value. Not inlined: so
-// the generics this file adds come to a multiple of 64 bytes, and the
-// generic functions laid out after them keep their alignment within their
-// cache lines (an odd multiple of 32 had moved every one of them by half a
-// line).
-//
-//go:noinline
-func byValueCount[_ any](descs []bytecode.UpvalueDesc) int {
-	n := 0
-	for _, desc := range descs {
-		if desc.ByValue {
-			n++
-		}
-	}
-	return n
-}
-
-// cellsWanted is uncaptured for a closure that takes some of its captures
-// by value: the bindings no upvalue is open on yet, and those it copies,
-// each of which has a cell of its own.
-func cellsWanted[_ any](r *Runtime, f *frame, descs []bytecode.UpvalueDesc, from int, caps []uint16, wb int) int {
-	n := 0
-	for i := from; i < len(descs); i++ {
-		if desc := descs[i]; desc.FromParent && (desc.ByValue || openOn(f, capturedSlot(r, f, desc, i, caps, wb)) == nil) {
-			n++
-		}
-	}
-	return n
+	return made
 }
 
 // capturedSlot is where f keeps the local upvalue i of a closure it makes
@@ -249,12 +60,132 @@ func capturedSlot(r *Runtime, f *frame, desc bytecode.UpvalueDesc, i int, caps [
 	return &f.locals[desc.Index]
 }
 
-// openOn is the upvalue f keeps open on slot, or nil.
-func openOn(f *frame, slot *Value) *upvalue {
-	for _, u := range f.openUpvalues {
-		if u.slot == slot {
+// openMany is how many upvalues a frame has open for openOn to look for one in
+// the runtime's index.
+const openMany = 16
+
+// openOn is the upvalue of f's that is open on slot, 0 where there is none: a
+// cell is asked for the slot it is open on, not for the slot's address. A
+// function that holds a program's others has thousands open, asks for each
+// binding of each function it makes, and learns most often that it is the
+// first to capture it: that is asked of an index of the list (openIndex).
+func (r *Runtime) openOn(f *frame, slot *Value) upvalue {
+	at := uint32(r.heap.RefOf(uintptr(unsafe.Pointer(slot))))
+	if len(f.openUpvalues) > openMany {
+		if u, ok := r.openIndex.find(r.heap, f.openUpvalues, at); ok {
+			if r.heap.Checked() && u != openIn(r.heap, f.openUpvalues, at) {
+				panic("vm: the index of a frame's open upvalues is not its list's")
+			}
 			return u
 		}
 	}
-	return nil
+	return openIn(r.heap, f.openUpvalues, at)
+}
+
+// openIn is the upvalue of list that is open on the slot at, 0 for none.
+func openIn(h *heap.Heap, list []upvalue, at uint32) upvalue {
+	for _, u := range list {
+		// 0 is one not made, the memory limit met.
+		if u != 0 && openAt(h, u, at) {
+			return u
+		}
+	}
+	return 0
+}
+
+func openAt(h *heap.Heap, u upvalue, at uint32) bool {
+	c := h.CellHeader(heap.Ref(u))
+	return c.Aux32 == at && c.Aux16&heap.CellOpen != 0
+}
+
+// An openIndex finds in a frame's list of its open upvalues the one that is
+// open on a slot, or that there is none, without going through the list. It is
+// of one list at a time, the last that was asked twice in a row, and is brought
+// up to date as it is asked: what opens an upvalue adds it at the list's end,
+// and what closes some takes them out, wherever it does so. As an upvalue is
+// in a list once, the list up to a place is as it was where the same one is at
+// that place still. (An arguments object's own cell, which goes before the
+// others, is open on no slot.) A closed upvalue is known by itself. The next
+// collection may free those, and the index begins anew (reset).
+type openIndex struct {
+	seen   []upvalue  // the list, as it is in slots
+	slots  []openSlot // by the slot, the last opened on it; the next free place where another's is taken
+	used   int        // the places taken
+	missed uintptr    // the list that was asked for last and is not the index's
+}
+
+type openSlot struct {
+	at uint32
+	u  upvalue
+}
+
+// find is list's upvalue open on at, 0 for none, where list is x's or becomes
+// it.
+func (x *openIndex) find(h *heap.Heap, list []upvalue, at uint32) (upvalue, bool) {
+	n := min(len(x.seen), len(list))
+	if n == 0 || list[n-1] != x.seen[n-1] {
+		// Frames that ask by turns do not each make the index anew.
+		if of := uintptr(unsafe.Pointer(&list[0])); of != x.missed {
+			x.missed = of
+			return 0, false
+		}
+		n = 0
+	}
+	x.missed = 0
+	if n < len(list) {
+		if n == 0 || 2*(x.used+len(list)-n) > len(x.slots) {
+			n = 0
+			x.used = 0
+			// Of the room there is, what the list needs: another's may have
+			// been far longer.
+			if size := 1 << bits.Len(uint(4*len(list))); size <= cap(x.slots) {
+				x.slots = x.slots[:size]
+				clear(x.slots)
+			} else {
+				x.slots = make([]openSlot, size)
+			}
+		}
+		for _, u := range list[n:] {
+			if u == 0 {
+				continue
+			}
+			c := h.CellHeader(heap.Ref(u))
+			if c.Aux16&heap.CellOpen == 0 {
+				continue
+			}
+			s := x.place(c.Aux32)
+			if s.u == 0 {
+				x.used++
+			}
+			*s = openSlot{c.Aux32, u}
+		}
+	}
+	x.seen = append(x.seen[:n], list[n:]...)
+	if u := x.place(at).u; u != 0 && openAt(h, u, at) {
+		return u, true
+	}
+	return 0, true
+}
+
+// place is at's place, or the free one it would take.
+func (x *openIndex) place(at uint32) *openSlot {
+	mask := uint32(len(x.slots) - 1)
+	for i := at; ; i++ {
+		if s := &x.slots[i&mask]; s.u == 0 || s.at == at {
+			return s
+		}
+	}
+}
+
+// reset has x forget the list, before a collection frees an upvalue; a major
+// one gives its room back too. Nothing of it is left to name what the
+// collection frees: what walks the runtime's memory reads the places too.
+func (x *openIndex) reset(major bool) {
+	if major {
+		*x = openIndex{}
+		return
+	}
+	clear(x.seen)
+	clear(x.slots)
+	x.seen, x.used, x.missed = x.seen[:0], 0, 0
 }

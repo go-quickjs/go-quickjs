@@ -39,6 +39,9 @@ func TestJITHeldClocksCompileAlikeWhereverCollected(t *testing.T) {
 	collect := func(r *Runtime) {
 		host := r.jit.regexpHost
 		for i := 0; i < 200 && host.Held() == host.Placed(); i++ {
+			if r.heap != nil {
+				r.heap.CollectMajor()
+			}
 			runtime.GC()
 			time.Sleep(time.Millisecond)
 		}

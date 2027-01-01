@@ -176,7 +176,7 @@ func TestJITDeepReadNotWholeIsNoCase(t *testing.T) {
 	lost := []func(d *jitDeepRead){func(d *jitDeepRead) { d.shape = nil }}
 	for i := range d.n {
 		lost = append(lost,
-			func(d *jitDeepRead) { d.up[i] = nil },
+			func(d *jitDeepRead) { d.up[i] = 0 },
 			func(d *jitDeepRead) { d.shapes[i] = nil })
 	}
 	was := jitDeepReadsRefused.Load()
@@ -187,7 +187,7 @@ func TestJITDeepReadNotWholeIsNoCase(t *testing.T) {
 			t.Errorf("loss %d: a case %+v of a read that is not whole", i, c)
 		}
 		a := jitAccessorCase{shape: d.shape, up: d.up[:d.n], shapes: d.shapes[:d.n]}
-		if jitAccessorLive(&a, false) {
+		if r.jitAccessorLive(&a, false) {
 			t.Errorf("loss %d: an accessor's case that is not whole is live", i)
 		}
 	}

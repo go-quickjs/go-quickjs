@@ -144,7 +144,7 @@ func TestJITLongConcats(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", rd[0], err)
 			}
-			if got := v.String().Go(); got != rd[1] {
+			if got := rt.strGo(v.String()); got != rd[1] {
 				t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 			}
 		}
@@ -191,7 +191,7 @@ func TestJITConcatAdd(t *testing.T) {
 		"addLoop(17)":  "-1295841136:ab0,0ab,0,0,abab",
 	} {
 		v, err := r.Run(compileForTest(t, src))
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Errorf("%s = %v, %v; want Node's %s", src, v, err, want)
 		}
 	}

@@ -44,7 +44,7 @@ func TestJITInstanceOfCaptured(t *testing.T) {
 		if werr != nil || gerr != nil {
 			t.Fatalf("%s: %v, interpreter's %v", c, gerr, werr)
 		}
-		if got, w := gv.String().Go(), wv.String().Go(); got != w {
+		if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 			t.Fatalf("%s: got %s, interpreter %s", c, got, w)
 		}
 	}
@@ -59,7 +59,7 @@ func TestJITInstanceOfCaptured(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	test := r.global.getOwn(r.atoms.intern("m")).value().Object().getOwnVisible(r.atoms.intern("test")).value().Object().fn().closure
+	test := r.objFn(r.objGetOwnVisible(r.objGetOwn(r.global, r.atoms.intern("m")).value().Object(), r.atoms.intern("test")).value().Object()).closure
 	// The code that runs test's loop: its own, or run's where run's
 	// register code inlines it.
 	test = jitRunnerOfForTest(r, test, jitGlobalClosureForTest(r, "run"))

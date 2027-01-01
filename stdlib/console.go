@@ -20,6 +20,9 @@ import (
 // has to reach into objects, follow prototypes and notice cycles, and script is
 // where that is expressed exactly.
 func Console(rt *quickjs.Runtime, out, errOut io.Writer) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	write := func(w io.Writer) func(string) {
 		if w == nil {
 			return func(string) {}

@@ -75,7 +75,7 @@ func TestTierWordsChecked(t *testing.T) {
 			if msg := run(`function f(o) { let s = 0; for (const k in o) s += o[k]; return s } const o = { a: 1, b: 2 }; f(o); f(o)`); msg != "" {
 				t.Fatal(msg)
 			}
-			cc := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure.closureCode
+			cc := r.objFn(globalObject(r, "f")).closure.closureCode
 			if c.first && cc.jitBLMap == 0 {
 				t.Fatal("f has no baseline code")
 			}

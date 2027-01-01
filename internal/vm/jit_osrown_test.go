@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -215,5 +216,46 @@ func TestJITOSRFlushDropsItsCode(t *testing.T) {
 			t.Errorf("two's state keeps %d codes for its loops", len(life.osr))
 		}
 		run(`two(p, 10)`)
+	})
+}
+
+// Code for a loop, whose function no closure of the program holds any more
+// but the host does, is let go of where a collection takes what the code
+// names -- here the closure it was compiled for and the layout of the
+// object its loop reads -- and is closed then: its memory leaves the sum
+// the budget counts. It had been taken out of its function's list alone,
+// in no table and its memory counted for the runtime's life.
+func TestJITOSRCodeClosesWithItsTargets(t *testing.T) {
+	// Serial: sets the write-barrier flag (jitMarkingForTest).
+	osrOwnModes(t, func(t *testing.T, native bool) {
+		r, run := osrOwnRuntime(t, native, osrOwnTwo)
+		codes, e := osrOwnLoops(t, r, run)
+		// The function without code of its own, its loops' code kept, as
+		// where a frame waits in a loop first.
+		fn := e.key.Value()
+		r.jit.dropRegFor(e.key, e, e)
+		if left, _ := osrOwnCodes(r, "two"); len(left) != 2 {
+			t.Fatalf("%d codes for two's loops kept, want 2", len(left))
+		}
+		held := r.jit.regHeld
+		var bytes uintptr
+		for _, o := range codes {
+			bytes += uintptr(o.bytes)
+		}
+		run(`two = p = q = P = Q = null`)
+		r.heap.CollectMajor()
+		r.heap.CollectMajor()
+		for i, o := range codes {
+			if o.code != nil {
+				t.Errorf("the code for loop %d is open, retired %v, after what it names was collected", i, o.retiredAt != 0)
+			}
+		}
+		if got := uintptr(held - r.jit.regHeld); got != bytes {
+			t.Errorf("%d bytes of code let go of, want the two loops' %d", got, bytes)
+		}
+		if left := jitHoldsLeft(r); len(left) != 0 {
+			t.Errorf("held: %v", left)
+		}
+		runtime.KeepAlive(fn)
 	})
 }

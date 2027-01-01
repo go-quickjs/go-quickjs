@@ -1,10 +1,12 @@
 package vm
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
 
@@ -127,7 +129,8 @@ func hiddenAtom(a Atom) bool {
 // atomEntry is one interned key: either a string or a symbol.
 type atomEntry struct {
 	name string
-	sym  *Symbol
+	sym  Symbol
+	dead bool
 }
 
 // atomTable interns property keys for one runtime.
@@ -136,15 +139,33 @@ type atomEntry struct {
 // thousand of them -- so the first to finish publishes them as a base the
 // later ones share: theirs are the atoms from the base's end up.
 type atomTable struct {
+	rt *Runtime
 	// base is the shared names, read and never written, or nil.
 	base *atomBase
+	// publishEnd is the first dynamic atom index when base is nil (the very
+	// first runtime), so bootstrap atoms are never swept.
+	publishEnd Atom
 	// entries are the table's own atoms, from the base's end up.
 	entries []atomEntry
 	byName  map[string]Atom
-	// bySymbol maps a symbol to its atom. Symbols are compared by identity, so
-	// this is keyed by pointer. A symbol is a runtime's own, so no base holds
-	// one.
-	bySymbol map[*Symbol]Atom
+	// bySymbol maps a symbol to its atom. Symbols are compared by identity.
+	// A symbol is a runtime's own, so no base holds one.
+	bySymbol map[Symbol]Atom
+	// free holds recycled indices into entries freed by major GC weak sweeping
+	// (TestHeapWeakAtomReuse).
+	free []uint32
+	// marks tracks atoms visited during the current major GC (parallel to entries).
+	marks   []uint32
+	markGen uint32
+	// allocGen increments on every allocSlot (new or recycled from free), so
+	// negative keyAtoms entries are invalidated even when a recycled slot is
+	// assigned without growing len(entries).
+	allocGen uint32
+	// keepDead is whether the atoms swept stay dead, their numbers given to
+	// no other, and one that is looked up or visited panics: a stressed
+	// heap's (heap.Checks' Stress), whose sweeps find the atoms that
+	// something kept without a root.
+	keepDead bool
 }
 
 // atomBase is the names a built realm interns, with the static atoms first
@@ -162,13 +183,13 @@ func newAtomTable() *atomTable {
 		return &atomTable{
 			base:     b,
 			byName:   make(map[string]Atom, 64),
-			bySymbol: make(map[*Symbol]Atom),
+			bySymbol: make(map[Symbol]Atom),
 		}
 	}
 	t := &atomTable{
 		entries:  make([]atomEntry, 0, len(staticAtomNames)+64),
 		byName:   make(map[string]Atom, len(staticAtomNames)+64),
-		bySymbol: make(map[*Symbol]Atom),
+		bySymbol: make(map[Symbol]Atom),
 	}
 	for i, name := range staticAtomNames {
 		t.entries = append(t.entries, atomEntry{name: name})
@@ -183,12 +204,18 @@ func newAtomTable() *atomTable {
 // tables made after it, if none has been published. The names keep their
 // order, the static atoms first; the symbols, a runtime's own, are left out.
 func (t *atomTable) publish() {
-	if t.base != nil || sharedAtoms.Load() != nil {
+	if t.base != nil {
+		return
+	}
+	if t.publishEnd == 0 {
+		t.publishEnd = Atom(len(t.entries))
+	}
+	if sharedAtoms.Load() != nil {
 		return
 	}
 	b := &atomBase{byName: make(map[string]Atom, len(t.entries))}
 	for _, e := range t.entries {
-		if e.sym == nil {
+		if e.sym == 0 {
 			if a := Atom(len(b.entries)); !hiddenAtom(a) {
 				b.byName[e.name] = a
 			}
@@ -198,15 +225,190 @@ func (t *atomTable) publish() {
 	sharedAtoms.CompareAndSwap(nil, b)
 }
 
-// entry is the atom's entry, in the base or the table's own.
-func (t *atomTable) entry(a Atom) atomEntry {
+// baseLen returns the number of shared base entries before t.entries[0].
+func (t *atomTable) baseLen() Atom {
+	if t.base != nil {
+		return Atom(len(t.base.entries))
+	}
+	return 0
+}
+
+// dynamicBase returns the first atom number eligible for major-GC weak sweeping.
+func (t *atomTable) dynamicBase() Atom {
+	if t.base != nil {
+		return Atom(len(t.base.entries))
+	}
+	if t.publishEnd != 0 {
+		return t.publishEnd
+	}
+	return atomStaticAtomCount
+}
+
+// allocSlot allocates or reuses an entry in t.entries and returns its Atom ID.
+func (t *atomTable) allocSlot(e atomEntry) Atom {
+	t.allocGen++
+	base := t.baseLen()
+	if n := len(t.free); n > 0 {
+		idx := t.free[n-1]
+		t.free = t.free[:n-1]
+		t.entries[idx] = e
+		if int(idx) < len(t.marks) {
+			t.marks[idx] = t.markGen
+		}
+		return base + Atom(idx)
+	}
+	idx := len(t.entries)
+	t.entries = append(t.entries, e)
+	return base + Atom(idx)
+}
+
+// beginMark starts a new major-GC atom marking generation.
+func (t *atomTable) beginMark() {
+	if t == nil {
+		return
+	}
+	t.markGen++
+	if t.markGen == 0 {
+		clear(t.marks)
+		t.markGen = 1
+	}
+	if len(t.marks) < len(t.entries) {
+		ns := make([]uint32, len(t.entries))
+		copy(ns, t.marks)
+		t.marks = ns
+	}
+}
+
+// visitAtom records atom id as strongly reachable during the current GC and
+// visits its underlying Symbol object when the atom denotes a symbol key.
+func (t *atomTable) visitAtom(v *heap.Visitor, id uint32) {
+	if t == nil {
+		return
+	}
+	a := Atom(id)
+	if a.IsIndex() {
+		return
+	}
+	base := t.baseLen()
+	if a < base {
+		return
+	}
+	idx := int(a - base)
+	if idx < len(t.entries) {
+		if idx < len(t.marks) {
+			t.marks[idx] = t.markGen
+		}
+		if t.entries[idx].dead {
+			t.deadAtom("visited", Atom(idx))
+		}
+		// Every minor collection visits the symbols of all atoms
+		// (traceRoots), so that a layout given a key needs no barrier.
+		if sym := t.entries[idx].sym; sym != 0 && !v.Remembering() {
+			v.VisitRef(heap.Ref(sym))
+		}
+	}
+}
+
+// isLiveAtom reports whether atom a is alive after major-GC marking.
+func (t *atomTable) isLiveAtom(a Atom, isLive func(heap.Ref) bool) bool {
+	if a.IsIndex() || a < t.dynamicBase() {
+		return true
+	}
+	base := t.baseLen()
+	idx := int(a - base)
+	if idx < 0 || idx >= len(t.entries) {
+		return false
+	}
+	e := &t.entries[idx]
+	if e.dead {
+		return false
+	}
+	if e.sym != 0 {
+		return isLive(heap.Ref(e.sym))
+	}
+	return idx < len(t.marks) && t.marks[idx] == t.markGen
+}
+
+// sweepDead reclaims all unmarked dynamic atoms after major-GC marking and
+// weak-cache sweeping, returning their indices to the free list for reuse.
+func (t *atomTable) sweepDead(isLive func(heap.Ref) bool) int {
+	if t == nil || t.markGen == 0 {
+		return 0
+	}
+	base := t.baseLen()
+	dynStart := int(t.dynamicBase() - base)
+	if dynStart < 0 {
+		dynStart = 0
+	}
+	swept := 0
+	for idx := 0; idx < len(t.entries); idx++ {
+		e := &t.entries[idx]
+		if e.dead {
+			continue
+		}
+		if e.sym != 0 {
+			if isLive(heap.Ref(e.sym)) {
+				continue
+			}
+			delete(t.bySymbol, e.sym)
+			*e = atomEntry{dead: true}
+			if idx >= dynStart && !t.keepDead {
+				t.free = append(t.free, uint32(idx))
+			}
+			swept++
+			continue
+		}
+		if idx < dynStart {
+			continue
+		}
+		if idx < len(t.marks) && t.marks[idx] == t.markGen {
+			continue
+		}
+		delete(t.byName, e.name)
+		*e = atomEntry{dead: true}
+		if !t.keepDead {
+			t.free = append(t.free, uint32(idx))
+		}
+		swept++
+	}
+	return swept
+}
+
+// at is entry of an atom that may be dead.
+func (t *atomTable) at(a Atom) *atomEntry {
 	if b := t.base; b != nil {
 		if int(a) < len(b.entries) {
-			return b.entries[a]
+			return &b.entries[a]
 		}
-		return t.entries[int(a)-len(b.entries)]
+		a -= Atom(len(b.entries))
 	}
-	return t.entries[a]
+	return &t.entries[a]
+}
+
+// entry is the atom's entry, in the base or the table's own: until another
+// atom is made.
+func (t *atomTable) entry(a Atom) *atomEntry {
+	e := t.at(a)
+	if e.dead {
+		t.deadAtom("looked up", a-t.baseLen())
+	}
+	return e
+}
+
+// deadAtom panics where a stressed heap's collector has freed the atom at
+// the index a of the table's own, which was what the message says.
+//
+//go:noinline
+func (t *atomTable) deadAtom(was string, a Atom) {
+	if t.keepDead {
+		panic(fmt.Sprintf("vm: the dead atom %d of the table's own was %s", a, was))
+	}
+}
+
+// version returns a monotonic counter incremented on every atom allocation
+// (new or recycled from free), used to validate negative keyAtoms entries.
+func (t *atomTable) version() Atom {
+	return Atom(t.allocGen)
 }
 
 // next is the atom the table's next entry will be.
@@ -238,8 +440,7 @@ func (t *atomTable) intern(name string) Atom {
 	if a, ok := t.find(name); ok {
 		return a
 	}
-	a := t.next()
-	t.entries = append(t.entries, atomEntry{name: name})
+	a := t.allocSlot(atomEntry{name: name})
 	t.byName[name] = a
 	return a
 }
@@ -271,25 +472,32 @@ func (t *atomTable) internCopy(name string) Atom {
 	}
 	// What the two lines above found out, intern would ask both tables again.
 	name = strings.Clone(name)
-	a := t.next()
-	t.entries = append(t.entries, atomEntry{name: name})
+	a := t.allocSlot(atomEntry{name: name})
 	t.byName[name] = a
 	return a
 }
 
-// internSymbol returns the atom for a symbol key.
-func (t *atomTable) internSymbol(s *Symbol) Atom {
-	if s.atoms == t {
-		return s.atom
+// ofSymbol is the atom of a symbol key, or false where it has none yet. The
+// symbol keeps it: the table lets go of a symbol's atom with the symbol alone.
+func (t *atomTable) ofSymbol(s Symbol) (Atom, bool) {
+	if t.rt != nil && t.rt.heap != nil && !t.rt.heapClosed {
+		if a := Atom(t.rt.heap.SymbolHeader(heap.Ref(s)).Atom); a != 0 {
+			return a, true
+		}
 	}
-	if a, ok := t.bySymbol[s]; ok {
+	a, ok := t.bySymbol[s]
+	return a, ok
+}
+
+// internSymbol returns the atom for a symbol key.
+func (t *atomTable) internSymbol(s Symbol) Atom {
+	if a, ok := t.ofSymbol(s); ok {
 		return a
 	}
-	a := t.next()
-	t.entries = append(t.entries, atomEntry{sym: s})
+	a := t.allocSlot(atomEntry{sym: s})
 	t.bySymbol[s] = a
-	if s.atoms == nil {
-		s.atom, s.atoms = a, t
+	if t.rt != nil && t.rt.heap != nil && !t.rt.heapClosed && s != 0 {
+		t.rt.heap.SymbolHeader(heap.Ref(s)).Atom = uint32(a)
 	}
 	return a
 }
@@ -315,10 +523,25 @@ func (t *atomTable) arrayIndex(a Atom) (uint32, bool) {
 		return 0, false
 	}
 	e := t.entry(a)
-	if e.sym != nil {
+	if e.sym != 0 {
 		return 0, false
 	}
 	return arrayIndexOf(e.name)
+}
+
+// namesIndex reports whether a is the name of an array index, however it is
+// spelled, and whether it is a symbol (arrayIndex, IsSymbol), of an atom the
+// table has.
+func (t *atomTable) namesIndex(a Atom) (index, symbol bool) {
+	if a.IsIndex() {
+		return true, false
+	}
+	e := t.entry(a)
+	if e.sym != 0 {
+		return false, true
+	}
+	_, index = arrayIndexOf(e.name)
+	return index, false
 }
 
 // name returns the string form of an atom, which is what property enumeration
@@ -328,16 +551,16 @@ func (t *atomTable) name(a Atom) string {
 		return strconv.FormatUint(uint64(a.Index()), 10)
 	}
 	e := t.entry(a)
-	if e.sym != nil {
-		return e.sym.String()
+	if e.sym != 0 {
+		return t.rt.symbolString(e.sym)
 	}
 	return e.name
 }
 
 // symbol returns the symbol an atom denotes, or nil for a string key.
-func (t *atomTable) symbol(a Atom) *Symbol {
+func (t *atomTable) symbol(a Atom) Symbol {
 	if a.IsIndex() {
-		return nil
+		return 0
 	}
 	return t.entry(a).sym
 }
@@ -351,7 +574,7 @@ func (a Atom) Index() uint32 { return uint32(a) &^ atomIndexTag }
 // IsSymbol reports whether the atom denotes a symbol, which enumeration must
 // skip.
 func (t *atomTable) IsSymbol(a Atom) bool {
-	return !a.IsIndex() && t.entry(a).sym != nil
+	return !a.IsIndex() && t.entry(a).sym != 0
 }
 
 // arrayIndexOf reports whether name is a canonical array index, meaning the

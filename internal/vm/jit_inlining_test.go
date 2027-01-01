@@ -54,10 +54,10 @@ func jitNoLoopInlineForTest(t *testing.T) {
 func jitClosureForTest(t *testing.T, r *Runtime, src string) uintptr {
 	t.Helper()
 	v, err := r.Run(compileForTest(t, src))
-	if err != nil || !v.IsObject() || v.Object().fn() == nil {
+	if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 		t.Fatalf("%s: %v %v", src, v, err)
 	}
-	return uintptr(unsafe.Pointer(v.Object().fn().closure))
+	return uintptr(unsafe.Pointer(r.objFn(v.Object()).closure))
 }
 
 const inlineThrowSetup = `
@@ -191,7 +191,7 @@ func (b jitBoth) agree(t *testing.T, rounds ...string) {
 			}
 			continue
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := b.jit.strGo(gv.String()), b.want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", src, got, want)
 		}
 	}
@@ -229,7 +229,7 @@ func TestJITInlinedCalleeKeepsItsFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := jitHintForTest(r, takeV.Object().fn().closure); e == nil || len(e.failed) == 0 {
+	if e := jitHintForTest(r, r.objFn(takeV.Object()).closure); e == nil || len(e.failed) == 0 {
 		t.Fatalf("take's own code learned no failure: %+v", e)
 	}
 	both.agree(t, `cycle(q, 100)`, `cycle(q, 100)`)
@@ -567,12 +567,12 @@ func TestJITInlinesBySize(t *testing.T) {
 		want int
 	}{{`V`, 4}, {`V.prototype.minus`, 4}, {`M.prototype.delta`, 2}, {`V.prototype.dot`, 2}} {
 		if n := jitCountForTest(got, jitClosureForTest(t, r, c.src)); n != c.want {
-			t.Errorf("near inlines %s %d times, want %d (%x)", c.src, n, c.want, got)
+			countErrorf(t, "near inlines %s %d times, want %d (%x)", c.src, n, c.want, got)
 		}
 	}
 	both.agree(t, `drive(20000)`)
-	if n := jitCallbackMallocs(t, r, `drive(20000)`); n > 200 {
-		t.Errorf("drive(20000) allocated %d times", n)
+	if n := jitCallbackMallocs(t, r, `drive(20000)`, few); n > 200 {
+		countErrorf(t, "drive(20000) allocated %d times", n)
 	}
 }
 
@@ -757,8 +757,8 @@ func TestJITInlinedMegamorphicWrites(t *testing.T) {
 // TestJITInlinesSmallRecursionDeep has two small mutually recursive
 // functions called from a loop: their code inlines their chain as deep as
 // the slots its exits may name allow (abi.MaxRecords), however many
-// registers their call windows take -- each has its frame record's two
-// below it, which at 256 slots had cut the chain to 27 calls.
+// registers their call windows take -- each has its frame record's four
+// below it, which at 320 slots had cut the chain to 28 calls.
 func TestJITInlinesSmallRecursionDeep(t *testing.T) {
 	t.Parallel()
 	inlined := jitInlinedForTest(t)

@@ -123,7 +123,7 @@ func (p *Program) Validate() error {
 		}
 		dest := func(slot int) bool { return slot >= 0 && slot < p.Locals+p.StackSize }
 		target := func(n int) bool { return n >= 0 && n < len(p.Maps) && p.Maps[n].Depth >= 0 && p.starts(n) }
-		if in.Check && (in.CheckSlot < 0 || in.CheckSlot >= active) {
+		if in.ChecksSlot() && (in.CheckSlot < 0 || in.CheckSlot >= active) {
 			return bad("invalid guard slot")
 		}
 		left, right, third, write, extra := false, false, false, false, false

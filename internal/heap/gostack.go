@@ -603,7 +603,7 @@ func (h *Heap) findObject(place uintptr, major bool) Ref {
 	s := &h.goStack
 	if b := h.cage.blockOf(place); b < uintptr(len(s.blocks)) {
 		if s.blocks[b]&(scanFresh|scanParsed) == scanFresh {
-			h.parseFresh(b, place)
+			h.parseFresh(b)
 		}
 		if s.blocks[b]&scanFresh != 0 {
 			at := s.youngAt[b]
@@ -649,9 +649,9 @@ func (h *Heap) startBefore(starts []uint64, place uintptr) Ref {
 }
 
 // parseFresh finds where the objects allocated since the last collection start
-// in block b, which place is in. It is eachObject's walk, written out: of all
-// that the scan of a stack does, this is the most.
-func (h *Heap) parseFresh(b, place uintptr) {
+// in block b. It is eachObject's walk, written out: of all that the scan of a
+// stack does, this is the most.
+func (h *Heap) parseFresh(b uintptr) {
 	s := &h.goStack
 	s.blocks[b] |= scanParsed
 	n := len(s.young)

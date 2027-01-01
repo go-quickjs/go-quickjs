@@ -1,0 +1,553 @@
+package vm
+
+import (
+	"fmt"
+	"math/bits"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"unsafe"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/bignum"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// heapChecksDefault is the checks of its heap a runtime is made with where no
+// test says otherwise (testConfig's heapChecks), read once from the
+// environment: QJS_GC_STRESS, "minor" or "major", with ",every=N" after it for
+// one collection to N back edges or calls; QJS_HEAP_POISON,
+// QJS_HEAP_VERIFY and QJS_GC_GAPS, each on where it is 1; and
+// QJS_GC_VERIFY_MINOR, a number N: before one of each N minor collections a look
+// at all that is old for what no barrier told of (heap.Checks' Remembered), and
+// where N is 1 VerifyMinor's walk after each as well.
+var heapChecksDefault = heapChecksOf(os.Getenv)
+
+func heapChecksOf(getenv func(string) string) heap.Checks {
+	c := heap.Checks{
+		Poison:     getenv("QJS_HEAP_POISON") == "1",
+		VerifyHeap: getenv("QJS_HEAP_VERIFY") == "1",
+		Gaps:       getenv("QJS_GC_GAPS") == "1",
+	}
+	if s := getenv("QJS_GC_VERIFY_MINOR"); s != "" && s != "0" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 {
+			panic("QJS_GC_VERIFY_MINOR=" + s + ": no number of minor collections")
+		}
+		c.VerifyMinor, c.Remembered = n == 1, n
+	}
+	stress := getenv("QJS_GC_STRESS")
+	kind, every, paced := strings.Cut(stress, ",every=")
+	switch kind {
+	case "":
+	case "minor":
+		c.Stress = heap.StressMinor
+	case "major":
+		c.Stress = heap.StressMajor
+	default:
+		panic("QJS_GC_STRESS=" + stress + ": not minor or major")
+	}
+	if paced {
+		n, err := strconv.Atoi(every)
+		if err != nil || n < 1 {
+			panic("QJS_GC_STRESS=" + stress + ": no number of safepoints")
+		}
+		c.Every = n
+	}
+	return c
+}
+
+// heapHeld is what HoldCollections said, 0 where nothing did.
+var heapHeld atomic.Uint64
+
+// HoldCollections has the heap of every runtime made from now on allocate n
+// bytes before a collection of its own accord, for a tool whose runs of two
+// builds are to do the same work, Go's collector being off too
+// (JITHoldClocks). Call it before a runtime is made.
+func HoldCollections(n uint64) { heapHeld.Store(n) }
+
+// InitErr returns any fatal initialization error (such as cage reservation
+// failure, or no memory for the globals) encountered when creating r.
+func (r *Runtime) InitErr() error {
+	if r == nil {
+		return nil
+	}
+	return r.initErr
+}
+
+// noHeapError is why a runtime has no heap: what says what it had no memory
+// for, and err is the system's error, nil where the heap was full. It is
+// ErrMemoryLimit to errors.Is, whatever refused the memory.
+type noHeapError struct {
+	what string
+	err  error
+}
+
+func (e *noHeapError) Error() string {
+	s := "out of memory: no room for the runtime's " + e.what
+	if e.err != nil {
+		s += ": " + e.err.Error()
+	}
+	return s
+}
+
+func (e *noHeapError) Unwrap() error { return e.err }
+
+func (e *noHeapError) Is(target error) bool { return target == ErrMemoryLimit }
+
+// What the first realm makes, and a small script beside it: every built-in
+// function has a payload, and one with properties a layout of its own
+// (TestRealmRoom).
+const (
+	realmShapes  = 224
+	realmExterns = 768
+)
+
+// initHeap attaches a StickyImmix engine heap and ValueStack to the runtime.
+// On any failure, partial mappings are immediately released and
+// the error is returned to be recorded as r.initErr.
+func (r *Runtime) initHeap(checks heap.Checks, stackSize int, hooks *heap.ReserveHooks) error {
+	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns}
+	cfg.Records[heap.RecordShape] = realmShapes
+	if n := heapHeld.Load(); n != 0 {
+		cfg.MinorTrigger, cfg.MajorMinBytes = n, n
+	}
+	h, err := heap.New(cfg)
+	if err != nil {
+		r.heapClosed = true
+		return err
+	}
+	if stackSize <= 0 {
+		stackSize = 1024
+	}
+	st, err := h.NewValueStack(uint32(stackSize + 1))
+	if err != nil {
+		h.Close()
+		r.heapClosed = true
+		return err
+	}
+	if err := st.Commit(uint32(stackSize)); err != nil {
+		h.Close()
+		r.heapClosed = true
+		return err
+	}
+	r.heap, r.refs = h, h.Refs()
+	r.armGoGCCanary()
+	h.TraceRoots = r.traceHeapRoots
+	h.TraceLast = func(v *heap.Visitor, mark func()) {
+		r.traceJITKeptTemplates(v, mark)
+		r.keepCachedShapes(v, mark)
+	}
+	h.OnDue = r.collectSoon
+	h.OnExhausted = func() { panic(ErrMemoryLimit) }
+	h.InFrame = func() bool { return r.frameDepth > 0 }
+	h.StackAtom = r.visitStackAtom
+	h.OnMajorStart = r.atoms.beginMark
+	h.OnVisitAtom = r.atoms.visitAtom
+	h.RegisterWeakSweeper(r.sweepWeakCollections)
+	if h.Poisons() {
+		h.OnBeforeMinor = func() {
+			r.checkCachesListed()
+			r.checkJITListed()
+		}
+	}
+	h.OnVisitedWhole = r.visitedWhole
+	st.SyncTop = func() (uint32, uint32) {
+		return uint32(r.stackTop), uint32(r.stackHigh)
+	}
+	st.OnSweep = func(newHigh uint32) {
+		if int(newHigh) < r.stackHigh {
+			r.stackHigh = int(newHigh)
+			if jitStackHighLowered != nil {
+				jitStackHighLowered(r)
+			}
+		} else {
+			r.stackHigh = int(newHigh)
+		}
+	}
+	st.MaxWindowEnd = r.maxStackWindowEnd
+	r.heapStack = st
+	r.stack = unsafe.Slice((*Value)(st.BasePtr()), stackSize)
+	return nil
+}
+
+// visitStackAtom keeps the atom id, half a word of the goroutine's stack, if
+// it is one.
+func (r *Runtime) visitStackAtom(v *heap.Visitor, id uint32) {
+	t := r.atoms
+	if a, base := Atom(id), t.baseLen(); a >= base && a-base < Atom(len(t.entries)) && !t.entries[a-base].dead {
+		t.visitAtom(v, id)
+	}
+}
+
+func (r *Runtime) armGoGCCanary() {
+	// Allocate 32 bytes (> Go's 16-byte maxTinySize) so the canary never shares
+	// a tiny allocator block with an unrelated long-lived noscan object.
+	canary := new([4]uint64)
+	r.goGCCanary = weak.Make(canary)
+}
+
+// PollGoGC frees the slots of what the host has dropped if Go's collector has
+// run since the last poll, and makes the collection the engine's heap has
+// asked for, if any: for its own size, for what Go's cycle found it may keep
+// on Go's heap (AfterGoCycle), by a Runtime.GC call made inside a NoGC section,
+// or because the script before used up its room (heap.Heap.Spent). Safe to call
+// at any turn boundary with noGC == 0.
+func (r *Runtime) PollGoGC() {
+	if r == nil || r.heap == nil || r.heapClosed || r.heap.NoGC() != 0 {
+		return
+	}
+	if r.heap.Spent() {
+		// What filled the heap was the script before, which ended for it.
+		// The next one's own safepoints are too late to find that: its
+		// frames on Go's stack lie where those of the script before did,
+		// and what they have not written yet still names its values.
+		r.GC()
+		return
+	}
+	// A weak pointer read while Go marks keeps what it names for another cycle:
+	// the canary, so that a cycle that marks as a host calls in would go
+	// unseen, and all that the host has dropped.
+	if !nativeWB.enabled && r.goGCCanary.Value() == nil {
+		r.armGoGCCanary()
+		if r.heap.AfterGoCycle() {
+			return
+		}
+	}
+	r.heap.Safepoint()
+	r.heap.ClearStack()
+}
+
+// GC runs an immediate major collection on the runtime's engine heap,
+// sweeping any dropped HostRoots first. If called inside a non-collecting
+// (NoGC) section (such as a Go host callback invoked from JS), it schedules
+// a major collection at the next safepoint instead. It is a no-op if the
+// runtime is nil or closed.
+func (r *Runtime) GC() {
+	if r == nil || r.heap == nil || r.heapClosed {
+		return
+	}
+	if !r.mayCollect() {
+		r.heap.RequestMajorGC()
+		return
+	}
+	r.heap.SweepDroppedHostRoots()
+	r.heap.CollectAll()
+}
+
+// collectSoon makes the next poll due -- the next back edge's, the next
+// call's, or, in native code, the next function's start; or, for a heap that
+// is checked, the one so many further on (heap.Checks' Every) -- where the
+// runtime collects what the heap asked for (OnDue).
+func (r *Runtime) collectSoon(within int) {
+	if r.stopped != nil {
+		return
+	}
+	r.setBackEdges(min(r.backEdges, within))
+	r.interruptCounter = min(r.interruptCounter, within)
+}
+
+// safepointGC runs an engine-heap collection if due. Must ONLY be called at
+// audited safepoints where every live JS value is on r.stack[0:r.stackTop],
+// an active frame, or a HandleScope.
+func (r *Runtime) safepointGC() {
+	if r == nil || r.heap == nil || r.heapClosed {
+		return
+	}
+	if r.heap.Spent() {
+		r.spaceSpent()
+		return
+	}
+	if r.heap.NoGC() != 0 {
+		return
+	}
+	if !r.heap.ScansStack() && r.heap.Asked() && !r.mayCollect() {
+		r.heap.AskAgain()
+		return
+	}
+	r.heap.Safepoint()
+	r.heap.ClearStack()
+}
+
+// spaceSpent is a safepoint of a runtime whose engine heap has come to its
+// reserve (heap.Heap.Spent): it collects, where it can, and stops the script
+// where that leaves the heap as full.
+func (r *Runtime) spaceSpent() {
+	if r.mayCollect() {
+		r.heap.SweepDroppedHostRoots()
+		r.heap.CollectMajor()
+	}
+	if r.heap.Spent() && r.stopped == nil {
+		r.stop(ErrMemoryLimit)
+	}
+}
+
+// NewHostRealm makes a realm for the host, and the root it holds it by.
+func (r *Runtime) NewHostRealm() (*Realm, *heap.RootCell) {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
+	from := r.heap.BeginBuilt()
+	re := r.NewRealm()
+	root := r.NewRealmRoot(re)
+	r.heap.EndBuilt(from, root)
+	return re, root
+}
+
+// NewRealmRoot allocates a HostRoot pinning re's RecordRealm while the host
+// holds *quickjs.Realm.
+func (r *Runtime) NewRealmRoot(re *Realm) *heap.RootCell {
+	if r == nil || r.heap == nil || r.heapClosed || re == nil || re.recordID == 0 {
+		return nil
+	}
+	return r.heap.NewHostRoot(heap.RecordValue(heap.RecordRealm, re.recordID))
+}
+
+// maxStackWindowEnd returns the highest live register window end across active
+// frames for ValueStack S1 high-water tracking.
+func (r *Runtime) maxStackWindowEnd() uint32 {
+	top := r.stackTop
+	for i := 0; i < r.frameDepth; i++ {
+		if i/frameBlockSize >= len(r.frames) {
+			break
+		}
+		f := r.frameAt(i)
+		if f != nil && f.base+len(f.locals) > top {
+			top = f.base + len(f.locals)
+		}
+	}
+	return uint32(top)
+}
+
+// closeHeap idempotently closes and unmaps the runtime's engine heap.
+// It is called from ReleaseClosed once no frames, host calls, or entries
+// remain active on the runtime, and snapshotHostRoots has run.
+func (r *Runtime) closeHeap() {
+	if r == nil || r.heapClosed {
+		return
+	}
+	r.heapClosed = true
+	r.stack = nil
+	r.heapStack = nil
+	if r.heap != nil {
+		r.heap.Close()
+		r.heapUnmapCount++
+	}
+}
+
+// snapshotHostRoots records on every live RootCell what its Value answers
+// once the heap is unmapped: its equality, its text, an error's stack. It
+// reads objects, their layouts and the code their traces name, so it runs
+// before ReleaseClosed lets go of any table of these. A broken heap is not
+// read (TestHeapClosePrimitiveEquality, TestHeapBrokenHeapClose).
+func (r *Runtime) snapshotHostRoots() {
+	if r.heap != nil && !r.heapClosed && !r.heap.Broken() {
+		var seen map[heap.Value]heap.ClosedValue
+		r.heap.SnapshotHostRoots(func(cell *heap.RootCell, val heap.Value) {
+			r.snapshotHostRoot(cell, val, &seen)
+		})
+	}
+}
+
+// snapshotHostRoot records on cell what a Value of val answers once the cage
+// is unmapped. It runs none of a script's code and allocates nothing in the
+// heap. Immutable string and BigInt payloads are memoized in seen for the
+// duration of one close so repeated host roots to the same heap value share
+// a single Go copy.
+func (r *Runtime) snapshotHostRoot(cell *heap.RootCell, val heap.Value, seen *map[heap.Value]heap.ClosedValue) {
+	v := Value(val)
+	switch {
+	case v.IsHeapBigInt():
+		if seen != nil {
+			if cv, ok := (*seen)[val]; ok {
+				cell.SetClosed(cv)
+				return
+			}
+		}
+		neg, words := r.heap.HeapBigIntParts(val.Ref())
+		cv := heap.ClosedValue{Kind: heap.ClosedKindBigInt, Neg: neg, Words: slices.Clone(words)}
+		if seen != nil {
+			if *seen == nil {
+				*seen = make(map[heap.Value]heap.ClosedValue)
+			}
+			(*seen)[val] = cv
+		}
+		cell.SetClosed(cv)
+	case v.IsString():
+		if seen != nil {
+			if cv, ok := (*seen)[val]; ok {
+				cell.SetClosed(cv)
+				return
+			}
+		}
+		cv := heap.ClosedValue{Kind: heap.ClosedKindString, Text: r.heap.CopyGo(val.Ref())}
+		if seen != nil {
+			if *seen == nil {
+				*seen = make(map[heap.Value]heap.ClosedValue)
+			}
+			(*seen)[val] = cv
+		}
+		cell.SetClosed(cv)
+	case val.IsSymbol():
+		cell.SetClosed(heap.ClosedValue{Kind: heap.ClosedKindSymbol})
+	case v.IsObject():
+		c := heap.ClosedValue{Kind: heap.ClosedKindObject}
+		switch o := v.Object(); {
+		case r.objIsCallable(o):
+			c.Kind = heap.ClosedKindFunction
+		case r.objIsArray(o):
+			c.Kind = heap.ClosedKindArray
+		case r.objClass(o) == ClassError:
+			c.Text, c.HasText = r.errorText(o)
+			c.Stack = r.closedStack(o, c.Text)
+		}
+		cell.SetClosed(c)
+	}
+}
+
+// NewHostRoot allocates a host-root cell in r's engine heap for v.
+func (r *Runtime) NewHostRoot(v Value) *heap.RootCell {
+	if r == nil || r.heap == nil || r.heapClosed {
+		return nil
+	}
+	return r.heap.NewHostRoot(v.HeapValue())
+}
+
+// ReleaseHostRoot frees cell's host-root slot idempotently.
+func (r *Runtime) ReleaseHostRoot(cell *heap.RootCell) {
+	if r == nil || r.heap == nil || cell == nil {
+		return
+	}
+	r.heap.ReleaseHostRoot(cell)
+}
+
+// ReleaseHostValue is ReleaseHostRoot of v's own cell, which keeps what kind
+// of value v was.
+func (r *Runtime) ReleaseHostValue(cell *heap.RootCell, v Value) {
+	if r == nil || r.heap == nil || cell == nil {
+		return
+	}
+	if !cell.Released() && !r.heapClosed && !r.heap.Broken() && (v.IsObject() || v.Kind() == KindSymbol) {
+		r.snapshotHostRoot(cell, v.HeapValue(), nil)
+	}
+	r.heap.ReleaseHostRoot(cell)
+}
+
+// HeapBigIntParts returns the sign and 64-bit limbs of a HeapBigInt Value
+// owned by r (returns nil if r is closed or v is not a HeapBigInt).
+func (r *Runtime) HeapBigIntParts(v Value) (neg bool, words []uint64, ok bool) {
+	if r == nil || r.heap == nil || r.heapClosed || !v.isHeapBig() {
+		return false, nil, false
+	}
+	neg, words = r.heap.HeapBigIntParts(heap.Ref(v.heapBigInt()))
+	return neg, words, true
+}
+
+func uintsFromUint64(words []uint64) []uint {
+	if bits.UintSize == 64 {
+		ws := make([]uint, len(words))
+		for i, w := range words {
+			ws[i] = uint(w)
+		}
+		return ws
+	}
+	ws := make([]uint, 0, len(words)*2)
+	for _, w := range words {
+		ws = append(ws, uint(uint32(w)), uint(uint32(w>>32)))
+	}
+	for len(ws) > 0 && ws[len(ws)-1] == 0 {
+		ws = ws[:len(ws)-1]
+	}
+	return ws
+}
+
+// FormatBigIntParts formats a BigInt given by sign and 64-bit little-endian
+// limbs in base 10.
+func FormatBigIntParts(neg bool, words []uint64) string {
+	if len(words) == 0 {
+		return "0"
+	}
+	return string(bignum.Append(nil, neg, uintsFromUint64(words), 10))
+}
+
+// EqualBigIntParts reports whether two BigInts given by sign and 64-bit
+// little-endian limbs represent the same integer.
+func EqualBigIntParts(negA bool, wordsA []uint64, negB bool, wordsB []uint64) bool {
+	if len(wordsA) == 0 && len(wordsB) == 0 {
+		return true
+	}
+	if negA != negB || len(wordsA) != len(wordsB) {
+		return false
+	}
+	for i := range wordsA {
+		if wordsA[i] != wordsB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Heap returns the runtime's engine heap.
+func (r *Runtime) Heap() *heap.Heap {
+	if r == nil {
+		return nil
+	}
+	return r.heap
+}
+
+// HeapClosed reports whether the runtime's engine heap has been unmapped.
+func (r *Runtime) HeapClosed() bool {
+	if r == nil {
+		return true
+	}
+	return r.heapClosed || (r.heap != nil && r.heap.Closed())
+}
+
+// HeapUnmapCount returns how many times the runtime's engine heap was unmapped
+// (expected to be 0 while open and 1 after close, even if Close is called twice).
+func (r *Runtime) HeapUnmapCount() int {
+	if r == nil {
+		return 0
+	}
+	return r.heapUnmapCount
+}
+
+// HeapStats is what r's engine heap holds and did.
+func (r *Runtime) HeapStats() heap.MemoryStats { return r.heap.MemoryStats() }
+
+// HeapReport is a line of what r's engine heap did: its collections, how many
+// of the major ones left its blocks to be filled in the gaps between their
+// objects, and what its lines hold.
+func (r *Runtime) HeapReport() string {
+	st := r.heap.MemoryStats()
+	return fmt.Sprintf("%d minor and %d major collections, %d for a cycle of Go's, gaps filled after %d; %.1f MB of lines in use, %.1f MB live at the last major, %.1f MB committed",
+		st.MinorGCs, st.MajorGCs, st.MajorsForGo, st.GapMajors, float64(st.OccupiedLineBytes)/(1<<20), float64(st.LastMajorLiveBytes)/(1<<20), float64(st.CommittedHeapBytes)/(1<<20))
+}
+
+// NewString constructs a JavaScript string owned by r.
+func (r *Runtime) NewString(s string) String { return r.newString(s) }
+
+// StrCopyGo returns a Go-heap-owned copy of s's canonical WTF-8 text.
+func (r *Runtime) StrCopyGo(s String) string { return r.strCopyGo(s) }
+
+// StrLen returns the UTF-16 code-unit length of s.
+func (r *Runtime) StrLen(s String) int { return r.strLen(s) }
+
+// StrConcat concatenates two strings in r.
+func (r *Runtime) StrConcat(a, b String) String { return r.strConcat(a, b) }
+
+// StrEquals reports whether two strings in r have identical code units.
+func (r *Runtime) StrEquals(a, b String) bool { return r.strEquals(a, b) }
+
+// StrCompare compares two strings in UTF-16 code-unit order.
+func (r *Runtime) StrCompare(a, b String) int { return r.strCompare(a, b) }
+
+// StrCharCodeAt returns the UTF-16 code unit of s at index i, or -1 if out of bounds.
+func (r *Runtime) StrCharCodeAt(s String, i int) int { return r.strCharCodeAt(s, i) }
+
+// StrCodePointAt returns the Unicode code point of s starting at UTF-16 index i.
+func (r *Runtime) StrCodePointAt(s String, i int) rune { return r.strCodePointAt(s, i) }
+
+// StrSubstring returns s[start:end] in UTF-16 code units.
+func (r *Runtime) StrSubstring(s String, start, end int) String { return r.strSubstring(s, start, end) }

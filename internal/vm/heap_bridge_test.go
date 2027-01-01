@@ -1,0 +1,477 @@
+package vm
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// TestHeapBridgeLifecycle verifies that every vm.Runtime initializes a live
+// engine heap, keeps EntryGuard's noGC depth synchronized with heap.NoGC(), defers heap unmapping while inside nested
+// entries until the outermost Exit, and unmaps the heap exactly once even if
+// ReleaseClosed is invoked multiple times.
+func TestHeapBridgeLifecycle(t *testing.T) {
+	t.Parallel()
+
+	r1 := newTestRuntime(t, Config{})
+	r2 := newTestRuntime(t, Config{})
+	if r1.Heap() == nil || r2.Heap() == nil {
+		t.Fatal("expected non-nil engine heap on new Runtime")
+	}
+	if r1.HeapClosed() || r1.HeapUnmapCount() != 0 {
+		t.Fatalf("new runtime heap closed=%v unmaps=%d, want false/0", r1.HeapClosed(), r1.HeapUnmapCount())
+	}
+
+	// Unaudited entry increments both the runtime's noGC and Heap.NoGC; audited leaves them unchanged.
+	gOuter := r1.EnterEntry(false, nil)
+	if r1.noGC != 1 || r1.Heap().NoGC() != 1 {
+		t.Fatalf("after unaudited entry: rt.NoGC=%d heap.NoGC=%d, want 1/1", r1.noGC, r1.Heap().NoGC())
+	}
+	gInner := r1.EnterEntry(true, nil)
+	if r1.noGC != 1 || r1.Heap().NoGC() != 1 {
+		t.Fatalf("after audited entry: rt.NoGC=%d heap.NoGC=%d, want 1/1", r1.noGC, r1.Heap().NoGC())
+	}
+
+	// Closing inside an active entry defers unmapping until the outermost Exit.
+	r1.Close()
+	r1.ReleaseClosed()
+	if r1.HeapClosed() || r1.HeapUnmapCount() != 0 {
+		t.Fatalf("heap unmapped prematurely while inside entry: closed=%v unmaps=%d", r1.HeapClosed(), r1.HeapUnmapCount())
+	}
+	gInner.Complete()
+	gInner.Exit()
+	if r1.HeapClosed() || r1.HeapUnmapCount() != 0 {
+		t.Fatalf("heap unmapped prematurely after inner exit: closed=%v unmaps=%d", r1.HeapClosed(), r1.HeapUnmapCount())
+	}
+	gOuter.Complete()
+	gOuter.Exit()
+
+	if !r1.HeapClosed() || r1.HeapUnmapCount() != 1 {
+		t.Fatalf("after outermost exit: closed=%v unmaps=%d, want true/1", r1.HeapClosed(), r1.HeapUnmapCount())
+	}
+	if r1.noGC != 0 || r1.Heap().NoGC() != 0 {
+		t.Fatalf("after outermost exit: rt.NoGC=%d heap.NoGC=%d, want 0/0", r1.noGC, r1.Heap().NoGC())
+	}
+
+	// Second ReleaseClosed must be a no-op (still exactly 1 unmap).
+	r1.ReleaseClosed()
+	if r1.HeapUnmapCount() != 1 {
+		t.Fatalf("second ReleaseClosed unmap count = %d, want 1", r1.HeapUnmapCount())
+	}
+
+	r2.Close()
+	r2.ReleaseClosed()
+	if !r2.HeapClosed() || r2.HeapUnmapCount() != 1 {
+		t.Fatalf("r2 after close: closed=%v unmaps=%d, want true/1", r2.HeapClosed(), r2.HeapUnmapCount())
+	}
+}
+
+// TestHeapBridgeAbnormalUnwind verifies that both a Go panic and
+// runtime.Goexit inside an active EntryGuard unwind noGC on both Runtime and
+// Heap and end the runtime's script for good, and that its release then
+// unmaps the engine heap exactly once.
+func TestHeapBridgeAbnormalUnwind(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Panic", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			g := r.EnterEntry(false, nil)
+			defer g.Exit()
+			if r.Heap().NoGC() != 1 {
+				t.Fatalf("heap.NoGC inside entry = %d, want 1", r.Heap().NoGC())
+			}
+			panic("boom")
+		}()
+		if recovered != "boom" {
+			t.Fatalf("recovered = %v, want boom", recovered)
+		}
+		if r.noGC != 0 || r.Heap().NoGC() != 0 {
+			t.Fatalf("after panic: rt.NoGC=%d heap.NoGC=%d, want 0/0", r.noGC, r.Heap().NoGC())
+		}
+		if _, err := r.Run(compileForTest(t, "1")); err != ErrUnwound {
+			t.Errorf("after panic a script ends with %v, want ErrUnwound", err)
+		}
+		checkCollectsNoMore(t, r)
+		r.Close()
+		r.ReleaseClosed()
+		if !r.AbnormalClosed() || !r.HeapClosed() || r.HeapUnmapCount() != 1 {
+			t.Fatalf("after panic: abnormal=%v closed=%v unmaps=%d", r.AbnormalClosed(), r.HeapClosed(), r.HeapUnmapCount())
+		}
+	})
+
+	t.Run("Goexit", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			g := r.EnterEntry(false, nil)
+			defer g.Exit()
+			runtime.Goexit()
+		}()
+		<-done
+		if r.noGC != 0 || r.Heap().NoGC() != 0 {
+			t.Fatalf("after Goexit: rt.NoGC=%d heap.NoGC=%d, want 0/0", r.noGC, r.Heap().NoGC())
+		}
+		if _, err := r.Run(compileForTest(t, "1")); err != ErrUnwound {
+			t.Errorf("after Goexit a script ends with %v, want ErrUnwound", err)
+		}
+		checkCollectsNoMore(t, r)
+		r.Close()
+		r.ReleaseClosed()
+		if !r.AbnormalClosed() || !r.HeapClosed() || r.HeapUnmapCount() != 1 {
+			t.Fatalf("after Goexit: abnormal=%v closed=%v unmaps=%d", r.AbnormalClosed(), r.HeapClosed(), r.HeapUnmapCount())
+		}
+	})
+}
+
+// checkCollectsNoMore holds that nothing collects r's heap once a panic went
+// through its script: the frames left there cannot be walked.
+func checkCollectsNoMore(t *testing.T, r *Runtime) {
+	t.Helper()
+	before := r.Heap().MemoryStats()
+	r.GC()
+	r.PollGoGC()
+	r.heap.RequestMajorGC()
+	r.safepointGC()
+	if after := r.Heap().MemoryStats(); after.MajorGCs != before.MajorGCs || after.MinorGCs != before.MinorGCs {
+		t.Errorf("collections after a panic: %d major, %d minor, want none",
+			after.MajorGCs-before.MajorGCs, after.MinorGCs-before.MinorGCs)
+	}
+}
+
+// notSmallHeap is a script that keeps more than the 4 MiB up to which a heap is
+// collected at each cycle of Go's (heap.AfterGoCycle), and less than the 16 a
+// heap collects itself at.
+const notSmallHeap = `var keep = []; for (var i = 0; i < 100000; i++) keep.push([i, i]);
+`
+
+// TestGoCyclesMakeNoMajorCollection has Go's collector run between the turns
+// of a script whose heap is not small and has nothing to collect for: each
+// gives back the slots of what the host has dropped, and none has the engine's
+// heap collected, which marked all of it on the script's thread, however large,
+// at the next call into a runtime whose host allocates much. What a slot alone
+// held goes with the next major collection the heap makes.
+func TestGoCyclesMakeNoMajorCollection(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	r := newTestRuntime(t, Config{})
+	run := func(src string) Value {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	run(notSmallHeap + `var held = { a: [1, 2, 3] }, ref = new WeakRef(held)`)
+	r.heap.CollectMajor()
+	slots := r.heap.HostRootsLiveCount()
+	root := r.heap.NewHostRoot(run(`held`).HeapValue())
+	run(`held = null`)
+	if got := r.heap.HostRootsLiveCount(); got != slots+1 {
+		t.Fatalf("%d slots with one more value the host has, %d before", got, slots)
+	}
+	runtime.KeepAlive(root)
+	majors := r.heap.MemoryStats().MajorGCs
+	for range 3 {
+		runtime.GC()
+		run(`0`)
+	}
+	for range 100 {
+		r.goGCCanary = weak.Pointer[[4]uint64]{} // as a cycle of Go's leaves it
+		run(`0`)
+	}
+	if got := r.heap.MemoryStats().MajorGCs; got != majors {
+		countErrorf(t, "%d major collections for cycles of Go's collector, want none", got-majors)
+	}
+	if got := r.heap.HostRootsLiveCount(); got != slots {
+		t.Errorf("%d slots after the host dropped its value, want %d", got, slots)
+	}
+	r.GC()
+	if v := run(`ref.deref()`); !v.IsUndefined() {
+		t.Error("a major collection kept what only the dropped value held")
+	}
+}
+
+// TestCollectedInATurnThatRunsOn has a script go on in one loop that allocates
+// nothing. Its heap is collected there two minutes after the last time, as it
+// would be between turns. A cycle of Go's, which has a small heap collected as
+// the next turn starts, does not interrupt this one.
+func TestCollectedInATurnThatRunsOn(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, tc := range []struct {
+		name, heap string
+		meanwhile  func(r *Runtime)
+		want       uint64
+	}{
+		{"nothing", notSmallHeap, func(*Runtime) {}, 0},
+		{"a cycle of Go's", ``, func(*Runtime) { runtime.GC() }, 0},
+		{"two minutes", notSmallHeap, func(r *Runtime) { r.heap.AgeForTest(2 * time.Minute) }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			r := newTestRuntime(t, Config{})
+			if !r.heap.ScansStack() {
+				t.Skip("no collection under a test's own function, which may hold what it likes (mayCollect)")
+			}
+			var at uint64
+			define := func(name string, f func()) {
+				r.objSetOwnRaw(r.global, r.atoms.intern(name), r.NewFunction(name, 0, func(*Runtime, Value, []Value) (Value, error) {
+					f()
+					return Undefined, nil
+				}), propDefault)
+			}
+			define("meanwhile", func() {
+				r.heap.CollectMajor()
+				at = r.heap.MemoryStats().MajorGCs
+				tc.meanwhile(r)
+			})
+			var got uint64
+			define("majors", func() { got = r.heap.MemoryStats().MajorGCs - at })
+			if _, err := r.Run(compileForTest(t, tc.heap+`
+				function spin() { let n = 0; for (let i = 0; i < 1e6; i++) n += i & 3; return n; }
+				meanwhile(); spin(); majors();`)); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				countErrorf(t, "%d major collections in the loop, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGoCycleIsSeenBesideCalls has a host call in, again and again, while Go
+// marks. Each call looks whether a cycle of Go's is over; looking at a weak
+// pointer for it while Go marks keeps what that names for another cycle, so
+// that a host that calls in often enough missed most of them, and what it
+// had dropped stayed.
+func TestGoCycleIsSeenBesideCalls(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	if runtime.GOARCH == "wasm" {
+		t.Skip("this waits for a cycle beside its loop, which has the one thread there is to itself")
+	}
+	r := newTestRuntime(t, Config{})
+	// Enough for Go to mark that calls fall into the marking.
+	ballast := make([]*[4]*int, 1<<20)
+	for i := range ballast {
+		ballast[i] = new([4]*int)
+	}
+	const rounds = 20
+	seen := 0
+	for range rounds {
+		slots := r.heap.HostRootsLiveCount()
+		func() { runtime.KeepAlive(r.heap.NewHostRoot(Undefined.HeapValue())) }()
+		var done atomic.Bool
+		go func() {
+			runtime.GC()
+			done.Store(true)
+		}()
+		for !done.Load() {
+			r.PollGoGC()
+		}
+		r.PollGoGC()
+		if r.heap.HostRootsLiveCount() == slots {
+			seen++
+		}
+		runtime.GC()
+		r.PollGoGC()
+	}
+	runtime.KeepAlive(ballast)
+	// The marking may begin between the look at the flag and that at the
+	// pointer.
+	if seen < rounds*3/4 {
+		t.Errorf("%d of %d cycles of Go's collector were seen", seen, rounds)
+	}
+}
+
+// TestGoGrowthMakesAMajorCollection runs scripts of a long text, each dropped,
+// whose templates' records are all that keeps them. The text lies on Go's heap
+// and the engine's counts none of it, so that it is far from its own trigger,
+// and only what Go's cycles find live shows that a collection would free much.
+func TestGoGrowthMakesAMajorCollection(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	//
+	// No cycle but those: one that marks as a run begins is not looked at
+	// (PollGoGC), and what the first seen finds live is what growth is from.
+	holdCollector(t)
+	r := newTestRuntime(t, Config{})
+	if _, err := r.Run(compileForTest(t, notSmallHeap)); err != nil {
+		t.Fatal(err)
+	}
+	r.heap.CollectMajor()
+	runtime.GC()
+	low := gopace.Live()
+	src := "function f() { /* " + strings.Repeat("a long text ", 1<<16) + " */ }\n"
+	var fns []weak.Pointer[bytecode.Function]
+	most := uint64(0)
+	majors := r.heap.MemoryStats().MajorGCs
+	for i := range 40 {
+		fn := compileForTest(t, fmt.Sprintf("%s%d", src, i))
+		fns = append(fns, weak.Make(fn))
+		if _, err := r.Run(fn); err != nil {
+			t.Fatal(err)
+		}
+		runtime.GC()
+		most = max(most, gopace.Live())
+	}
+	made := r.heap.MemoryStats().MajorGCs - majors
+	alive := 0
+	for _, fn := range fns {
+		if fn.Value() != nil {
+			alive++
+		}
+	}
+	t.Logf("%d major collections, %d of 40 programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
+	if made == 0 || alive > 30 {
+		t.Errorf("%d major collections, and %d of 40 dropped programs alive", made, alive)
+	}
+}
+
+// TestHeapBridgeHundredRuntimes verifies that 100 runtimes can be created
+// concurrently, hold live engine heaps simultaneously, and each close and
+// unmap cleanly without error.
+func TestHeapBridgeHundredRuntimes(t *testing.T) {
+	t.Parallel()
+
+	const n = 100
+	rts := make([]*Runtime, n)
+	for i := range rts {
+		rts[i] = newTestRuntime(t, Config{})
+		if rts[i].Heap() == nil || rts[i].HeapClosed() {
+			t.Fatalf("runtime %d failed to initialize live engine heap", i)
+		}
+	}
+	for i, r := range rts {
+		r.Close()
+		r.ReleaseClosed()
+		if !r.HeapClosed() || r.HeapUnmapCount() != 1 {
+			t.Fatalf("runtime %d close failed: closed=%v unmaps=%d", i, r.HeapClosed(), r.HeapUnmapCount())
+		}
+	}
+}
+
+// TestHeapNativeReturnRaisesStackHigh verifies that returning from a native
+// callee with a smaller register window back to a caller with a larger
+// register window raises Runtime.stackHigh alongside Runtime.stackTop.
+// Without raising stackHigh on return, a minor GC in the smaller callee
+// lowers stackHigh below the caller's upper temporary slots; after the caller
+// writes young objects into those upper slots and calls the smaller callee
+// again, the next minor GC neither clears nor traces those upper slots,
+// leaving dangling Refs that fault or trip heap poisoning on the next GC.
+func TestHeapNativeReturnRaisesStackHigh(t *testing.T) {
+	t.Parallel()
+
+	r := newTestRuntime(t, Config{})
+	// Expose a JS-callable minor GC helper on globalThis.
+	gcFn := r.NewFunction("minorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		if rt.stackHigh < rt.stackTop {
+			t.Errorf("stackHigh (%d) < stackTop (%d) before minorGC", rt.stackHigh, rt.stackTop)
+		}
+		rt.Heap().CollectMinor()
+		return Undefined, nil
+	})
+	if err := r.SetProp(Obj(r.Global()), r.Intern("minorGC"), gcFn); err != nil {
+		t.Fatal(err)
+	}
+	src := `
+		var side = 0;
+		function leaf() {
+			side++;
+			return 1;
+		}
+		function mid() {
+			var x = leaf();
+			minorGC();
+			return x;
+		}
+		function outer() {
+			var s = mid();
+			// Populate outer's upper temporary register slots with young objects
+			// WITHOUT calling a deeper function (so enter() does not raise stackHigh).
+			var o = [
+				{v:1}, {v:2}, {v:3}, {v:4}, {v:5}, {v:6},
+				{v:7}, {v:8}, {v:9}, {v:10}, {v:11}, {v:12},
+				{v:13}, {v:14}, {v:15}, {v:16}, {v:17}, {v:18},
+				{v:19}, {v:20}, {v:21}, {v:22}, {v:23}, {v:24}
+			];
+			s += o[0].v + o[23].v;
+			o = null;
+			// Call mid() again: leaf()'s return lowers stackTop to mid's smaller
+			// window; minorGC must clear outer's upper slots before reclaiming them.
+			s += mid();
+			// Trigger GC back in outer while outer's full window [0..stackTop) is traced.
+			minorGC();
+			return s;
+		}
+		function driver() {
+			var total = 0;
+			for (var i = 0; i < 40; i++) {
+				total += outer();
+			}
+			return total;
+		}
+		driver();
+	`
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if got := int(v.Number()); got != 40*27 {
+		t.Fatalf("total = %d, want %d", got, 40*27)
+	}
+}
+
+// TestHostRealmIsOld makes realms for the host beside scripts that allocate,
+// in a heap whose minor collections are checked against a full look for what
+// lives. Each realm is old as it is made, so that the next minor collection
+// marks next to nothing of it, and its built-ins work after it, those a script
+// has written to too.
+func TestHostRealmIsOld(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jit=%v", jit), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{JIT: jit, test: &testConfig{heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}}})
+			const use = `var kept = kept || []; Array.prototype.mine = { at: [kept.length] };
+				Object.defineProperty(Map.prototype, "own", { get() { return new Map([[1, this]]) }, configurable: true });
+				for (var i = 0; i < 2000; i++) kept[i % 50] = { i: i, s: "s" + i };
+				[3, 1, 2].sort().map(String).join() + [].mine.at.length + new Map().own.size + /a(b)/.exec("xab")[1] + JSON.stringify(kept[49]) + new Date(0).toISOString()`
+			const want = `1,2,311b{"i":1999,"s":"s1999"}1970-01-01T00:00:00.000Z`
+			var realms []*Realm
+			var roots []*heap.RootCell
+			for range 6 {
+				before := r.heap.MemoryStats().MinorSurvivorBytes
+				re, root := r.NewHostRealm()
+				realms, roots = append(realms, re), append(roots, root)
+				r.heap.CollectMinor()
+				if n := r.heap.MemoryStats().MinorSurvivorBytes - before; len(realms) > 1 && n > 8<<10 {
+					t.Errorf("the minor collection after realm %d was made marked %d bytes", len(realms), n)
+				}
+				for _, re := range realms {
+					v, err := r.RunIn(re, compileForTest(t, use))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := r.strGo(v.String()); got != want {
+						t.Fatalf("a realm's script gives %q, want %q", got, want)
+					}
+					r.heap.CollectMinor()
+				}
+			}
+			r.heap.CollectMajor()
+			runtime.KeepAlive(roots)
+		})
+	}
+}

@@ -82,14 +82,14 @@ func (r *Runtime) temporalErr(err error) error {
 
 // temporalStdString is V8's String::ToStdString: UTF-8, a lone surrogate
 // as U+FFFD.
-func temporalStdString(s *String) string {
-	return string(utf16.Decode(s.codeUnits()))
+func (r *Runtime) temporalStdString(s String) string {
+	return string(utf16.Decode(r.strCodeUnits(s)))
 }
 
 // temporalBytes is the bytes V8 hands temporal_rs for a string to parse
 // (HandleStringEncodings).
-func (r *Runtime) temporalBytes(s *String) ([]byte, error) {
-	b, err := temporal.JSStringBytes(s.codeUnits())
+func (r *Runtime) temporalBytes(s String) ([]byte, error) {
+	b, err := temporal.JSStringBytes(r.strCodeUnits(s))
 	if err != nil {
 		return nil, r.temporalErr(err)
 	}
@@ -134,19 +134,19 @@ func (r *Runtime) temporalPositive(v Value) (float64, error) {
 
 // temporalGet is Get of a property of an object, or undefined where there
 // is no object.
-func (r *Runtime) temporalGet(o *Object, name string) (Value, error) {
-	if o == nil {
+func (r *Runtime) temporalGet(o Object, name string) (Value, error) {
+	if o == 0 {
 		return Undefined, nil
 	}
 	return r.getProp(o, r.atoms.intern(name), Obj(o))
 }
 
 // temporalValueOf is the Temporal value an object holds, or nil.
-func temporalValueOf(v Value) any {
+func (r *Runtime) temporalValueOf(v Value) any {
 	if !v.IsObject() {
 		return nil
 	}
-	switch x := v.Object().dataOf().(type) {
+	switch x := r.objData(v.Object()).(type) {
 	case temporal.PlainDate, temporal.PlainDateTime, temporal.PlainTime, temporal.PlainYearMonth,
 		temporal.PlainMonthDay, temporal.Instant, temporal.ZonedDateTime, temporal.Duration:
 		return x
@@ -158,20 +158,20 @@ func temporalValueOf(v Value) any {
 
 // temporalOptionsObject is GetOptionsObject: nil for undefined, which reads
 // as an object with no properties.
-func (r *Runtime) temporalOptionsObject(v Value) (*Object, error) {
+func (r *Runtime) temporalOptionsObject(v Value) (Object, error) {
 	switch {
 	case v.IsUndefined():
-		return nil, nil
+		return 0, nil
 	case v.IsObject():
 		return v.Object(), nil
 	}
-	return nil, r.intlInvalidArgumentType()
+	return 0, r.intlInvalidArgumentType()
 }
 
 // temporalStringOption is V8's GetStringOption over a list of values: the
 // index of the value, def where the option is absent, and an error where it
 // is required (def < 0).
-func (r *Runtime) temporalStringOption(o *Object, key, method string, values []string, def int) (int, error) {
+func (r *Runtime) temporalStringOption(o Object, key, method string, values []string, def int) (int, error) {
 	v, err := r.temporalGet(o, key)
 	if err != nil {
 		return 0, err
@@ -187,11 +187,11 @@ func (r *Runtime) temporalStringOption(o *Object, key, method string, values []s
 		return 0, err
 	}
 	for i, x := range values {
-		if s.Go() == x {
+		if r.strGo(s) == x {
 			return i, nil
 		}
 	}
-	return 0, r.throwRangeError("Value %s out of range for %s options property %s", s.Go(), method, key)
+	return 0, r.throwRangeError("Value %s out of range for %s options property %s", r.strGo(s), method, key)
 }
 
 var temporalUnitStrings = []string{"year", "month", "week", "day", "hour", "minute", "second", "millisecond",
@@ -199,7 +199,7 @@ var temporalUnitStrings = []string{"year", "month", "week", "day", "hour", "minu
 	"milliseconds", "microseconds", "nanoseconds"}
 
 // temporalUnitOption is GetTemporalUnitValuedOption: NoUnit where unset.
-func (r *Runtime) temporalUnitOption(o *Object, key, method string, required bool) (temporal.Unit, error) {
+func (r *Runtime) temporalUnitOption(o Object, key, method string, required bool) (temporal.Unit, error) {
 	def := len(temporalUnitStrings)
 	if required {
 		def = -1
@@ -243,7 +243,7 @@ func (r *Runtime) temporalValidateUnit(u temporal.Unit, group temporalUnitGroup,
 	return r.temporalRange("Found date unit, expect time unit")
 }
 
-func (r *Runtime) temporalRoundingIncrement(o *Object) (temporal.RoundingIncrement, error) {
+func (r *Runtime) temporalRoundingIncrement(o Object) (temporal.RoundingIncrement, error) {
 	v, err := r.temporalGet(o, "roundingIncrement")
 	if err != nil || v.IsUndefined() {
 		return 1, err
@@ -261,7 +261,7 @@ func (r *Runtime) temporalRoundingIncrement(o *Object) (temporal.RoundingIncreme
 var temporalModeStrings = []string{"ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand",
 	"halfTrunc", "halfEven"}
 
-func (r *Runtime) temporalRoundingMode(o *Object, method string, def temporal.RoundingMode) (temporal.RoundingMode, error) {
+func (r *Runtime) temporalRoundingMode(o Object, method string, def temporal.RoundingMode) (temporal.RoundingMode, error) {
 	i, err := r.temporalStringOption(o, "roundingMode", method, temporalModeStrings, int(def-temporal.Ceil))
 	if err != nil {
 		return 0, err
@@ -270,7 +270,7 @@ func (r *Runtime) temporalRoundingMode(o *Object, method string, def temporal.Ro
 }
 
 // temporalFractionalSecondDigits is GetTemporalFractionalSecondDigitsOption.
-func (r *Runtime) temporalFractionalSecondDigits(o *Object) (temporal.Precision, error) {
+func (r *Runtime) temporalFractionalSecondDigits(o Object) (temporal.Precision, error) {
 	v, err := r.temporalGet(o, "fractionalSecondDigits")
 	if err != nil || v.IsUndefined() {
 		return temporal.PrecisionAuto, err
@@ -280,7 +280,7 @@ func (r *Runtime) temporalFractionalSecondDigits(o *Object) (temporal.Precision,
 		if err != nil {
 			return 0, err
 		}
-		if s.Go() != "auto" {
+		if r.strGo(s) != "auto" {
 			return 0, r.intlPropertyOutOfRange("fractionalSecondDigits")
 		}
 		return temporal.PrecisionAuto, nil
@@ -369,7 +369,7 @@ func (r *Runtime) temporalZonedOptions(opts Value, method string, present bool) 
 }
 
 // temporalShowCalendar is GetTemporalShowCalendarNameOption.
-func (r *Runtime) temporalShowCalendar(o *Object, method string) (temporal.DisplayCalendar, error) {
+func (r *Runtime) temporalShowCalendar(o Object, method string) (temporal.DisplayCalendar, error) {
 	i, err := r.temporalStringOption(o, "calendarName", method, []string{"auto", "always", "never", "critical"}, 0)
 	return []temporal.DisplayCalendar{temporal.CalendarAuto, temporal.CalendarAlways, temporal.CalendarNever,
 		temporal.CalendarCritical}[i], err
@@ -377,7 +377,7 @@ func (r *Runtime) temporalShowCalendar(o *Object, method string) (temporal.Displ
 
 // temporalToStringOptions reads the fractional digits, the rounding mode
 // and the smallest unit, with between read after the digits.
-func (r *Runtime) temporalToStringOptions(o *Object, method string, between func() error) (temporal.ToStringRoundingOptions, error) {
+func (r *Runtime) temporalToStringOptions(o Object, method string, between func() error) (temporal.ToStringRoundingOptions, error) {
 	digits, err := r.temporalFractionalSecondDigits(o)
 	if err != nil {
 		return temporal.ToStringRoundingOptions{}, err
@@ -427,25 +427,25 @@ func (r *Runtime) temporalDifferenceSettings(opts Value, method string) (tempora
 // temporalRoundTo is round's reading of its argument: a string is the
 // smallest unit. V8 checks for an object itself, but in Instant's round,
 // where GetOptionsObject does.
-func (r *Runtime) temporalRoundTo(v Value, optionsObject bool) (*Object, error) {
+func (r *Runtime) temporalRoundTo(v Value, optionsObject bool) (Object, error) {
 	switch {
 	case v.IsUndefined():
-		return nil, r.temporalType("Must specify a roundTo parameter.")
+		return 0, r.temporalType("Must specify a roundTo parameter.")
 	case v.IsString():
-		o := newObject(nil, ClassObject)
-		o.setOwnRaw(r.atoms.intern("smallestUnit"), v, propDefault)
+		o := r.newObj(0, ClassObject)
+		r.objSetOwnRaw(o, r.atoms.intern("smallestUnit"), v, propDefault)
 		return o, nil
 	case v.IsObject():
 		return v.Object(), nil
 	case optionsObject:
-		return nil, r.intlInvalidArgumentType()
+		return 0, r.intlInvalidArgumentType()
 	}
-	return nil, r.temporalType("roundTo must be an object.")
+	return 0, r.temporalType("roundTo must be an object.")
 }
 
 // temporalRoundingOptions reads round's options: the increment, the mode,
 // and the required smallest unit, a time unit or extra.
-func (r *Runtime) temporalRoundingOptions(o *Object, method string, extra temporal.Unit) (temporal.RoundingOptions, error) {
+func (r *Runtime) temporalRoundingOptions(o Object, method string, extra temporal.Unit) (temporal.RoundingOptions, error) {
 	inc, err := r.temporalRoundingIncrement(o)
 	if err != nil {
 		return temporal.RoundingOptions{}, err
@@ -468,8 +468,8 @@ func (r *Runtime) temporalRoundingOptions(o *Object, method string, extra tempor
 // ==== Calendars and zones ====
 
 // temporalCalendarOf is the calendar of a calendared Temporal object.
-func temporalCalendarOf(v Value) (*temporal.Calendar, bool) {
-	switch x := temporalValueOf(v).(type) {
+func (r *Runtime) temporalCalendarOf(v Value) (*temporal.Calendar, bool) {
+	switch x := r.temporalValueOf(v).(type) {
 	case temporal.PlainDate:
 		return x.Calendar(), true
 	case temporal.PlainDateTime:
@@ -486,13 +486,13 @@ func temporalCalendarOf(v Value) (*temporal.Calendar, bool) {
 
 // temporalToCalendar is ToTemporalCalendarIdentifier.
 func (r *Runtime) temporalToCalendar(v Value) (*temporal.Calendar, error) {
-	if c, ok := temporalCalendarOf(v); ok {
+	if c, ok := r.temporalCalendarOf(v); ok {
 		return c, nil
 	}
 	if !v.IsString() {
 		return nil, r.temporalType("Calendar must be string or calendared Temporal object.")
 	}
-	id, ok := temporal.ParseCalendarString([]byte(temporalStdString(v.String())), r.intlCompat())
+	id, ok := temporal.ParseCalendarString([]byte(r.temporalStdString(v.String())), r.intlCompat())
 	if !ok {
 		return nil, r.temporalRange("Invalid calendar string")
 	}
@@ -500,10 +500,10 @@ func (r *Runtime) temporalToCalendar(v Value) (*temporal.Calendar, error) {
 }
 
 // temporalCanonicalCalendar is V8's CanonicalizeCalendar.
-func (r *Runtime) temporalCanonicalCalendar(s *String) (*temporal.Calendar, error) {
+func (r *Runtime) temporalCanonicalCalendar(s String) (*temporal.Calendar, error) {
 	// Lowercased as ASCII: Unicode's lowercase of "İ" is an ASCII "i",
 	// which would make "İSO8601" a calendar.
-	text := temporalStdString(s)
+	text := r.temporalStdString(s)
 	id, ok := temporal.CalendarID(temporalLowerASCII(text))
 	if !ok {
 		return nil, r.temporalRange("Unknown calendar type " + text + ".")
@@ -526,7 +526,7 @@ func (r *Runtime) temporalCalendarArg(v Value) (*temporal.Calendar, error) {
 // temporalCalendarWithISODefault is
 // GetTemporalCalendarIdentifierWithISODefault.
 func (r *Runtime) temporalCalendarWithISODefault(v Value) (*temporal.Calendar, error) {
-	if c, ok := temporalCalendarOf(v); ok {
+	if c, ok := r.temporalCalendarOf(v); ok {
 		return c, nil
 	}
 	c, err := r.temporalGet(v.Object(), "calendar")
@@ -541,7 +541,7 @@ func (r *Runtime) temporalCalendarWithISODefault(v Value) (*temporal.Calendar, e
 
 // temporalToTimeZone is ToTemporalTimeZoneIdentifier.
 func (r *Runtime) temporalToTimeZone(v Value) (temporal.TimeZone, error) {
-	if z, ok := temporalValueOf(v).(temporal.ZonedDateTime); ok {
+	if z, ok := r.temporalValueOf(v).(temporal.ZonedDateTime); ok {
 		return z.TimeZone(), nil
 	}
 	if !v.IsString() {
@@ -551,7 +551,7 @@ func (r *Runtime) temporalToTimeZone(v Value) (temporal.TimeZone, error) {
 	if err != nil {
 		return temporal.TimeZone{}, err
 	}
-	tz, err := d.Zones.TimeZoneFromString([]byte(temporalStdString(v.String())), r.intlCompat())
+	tz, err := d.Zones.TimeZoneFromString([]byte(r.temporalStdString(v.String())), r.intlCompat())
 	return tz, r.temporalErr(err)
 }
 
@@ -595,7 +595,7 @@ func (r *Runtime) temporalMonthCode(v Value) (string, error) {
 	if !p.IsString() {
 		return "", r.temporalType("Month code out of range.")
 	}
-	mc := temporalStdString(p.String())
+	mc := r.temporalStdString(p.String())
 	switch {
 	case len(mc) != 3 && len(mc) != 4, mc[0] != 'M', mc[1] < '0' || mc[1] > '9', mc[2] < '0' || mc[2] > '9',
 		len(mc) == 4 && mc[3] != 'L', mc[1] == '0' && mc[2] == '0' && len(mc) != 4:
@@ -613,7 +613,7 @@ func (r *Runtime) temporalOffsetString(v Value) (string, error) {
 	if !p.IsString() {
 		return "", r.temporalType("Offset must be string.")
 	}
-	s := temporalStdString(p.String())
+	s := r.temporalStdString(p.String())
 	if _, err := temporal.ParseOffset([]byte(s)); err != nil {
 		return "", r.temporalErr(err)
 	}
@@ -622,7 +622,7 @@ func (r *Runtime) temporalOffsetString(v Value) (string, error) {
 
 // temporalPrepareFields is PrepareCalendarFields: the fields asked for,
 // read in the order of their names, each converted as it is read.
-func (r *Runtime) temporalPrepareFields(cal *temporal.Calendar, o *Object, which temporalFields, req temporalRequired) (*temporalRecord, error) {
+func (r *Runtime) temporalPrepareFields(cal *temporal.Calendar, o Object, which temporalFields, req temporalRequired) (*temporalRecord, error) {
 	rec := &temporalRecord{}
 	eras := cal.HasEras()
 	found := false
@@ -659,7 +659,7 @@ func (r *Runtime) temporalPrepareFields(cal *temporal.Calendar, o *Object, which
 			if err != nil {
 				return err
 			}
-			text := temporalStdString(s)
+			text := r.temporalStdString(s)
 			rec.era = &text
 			return nil
 		},
@@ -931,7 +931,7 @@ func (r *Runtime) temporalRegulateZoned(rec *temporalRecord, overflow temporal.O
 
 // temporalTimeBag reads a property bag's time fields, in the order of
 // their names, each converted as it is read; false where there are none.
-func (r *Runtime) temporalTimeBag(o *Object) ([6]*float64, bool, error) {
+func (r *Runtime) temporalTimeBag(o Object) ([6]*float64, bool, error) {
 	var t [6]*float64
 	found := false
 	for i, key := range []string{"hour", "microsecond", "millisecond", "minute", "nanosecond", "second"} {
@@ -954,7 +954,7 @@ func (r *Runtime) temporalTimeBag(o *Object) ([6]*float64, bool, error) {
 
 // temporalIsPartial is IsPartialTemporalObject.
 func (r *Runtime) temporalIsPartial(v Value) (bool, error) {
-	if !v.IsObject() || temporalValueOf(v) != nil {
+	if !v.IsObject() || r.temporalValueOf(v) != nil {
 		return false, nil
 	}
 	for _, key := range []string{"calendar", "timeZone"} {

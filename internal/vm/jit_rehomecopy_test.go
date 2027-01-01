@@ -51,7 +51,7 @@ const rehomeCopySetup = `
 // parameter's slot for that value where it stands there again (back, after
 // p = a) -- a slot Go had rewritten at a poll with the header's p, an object,
 // for a number. A native call's description reads no slot the code writes
-// for a value loaded from it (boxed's a, whose number word is p's at
+// for a value loaded from it (boxed's a, whose word is p's at
 // entry), which pins no slot. Each answer the interpreter's, the last round's from the
 // frame written from g's call's state.
 func TestJITRehomeKeepsEntryCopies(t *testing.T) {
@@ -103,7 +103,7 @@ func TestJITRehomeKeepsEntryCopies(t *testing.T) {
 					if err != nil {
 						t.Fatalf("round %d: %v", i, err)
 					}
-					if got := v.String().Go(); got != w {
+					if got := rt.strGo(v.String()); got != w {
 						t.Fatalf("round %d, JIT %v: %q, want %q", i, rt == r, got, w)
 					}
 				}

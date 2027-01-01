@@ -37,6 +37,6 @@ func TestJITMadeClosureCalledByCode(t *testing.T) {
 	}
 	m := jitNativeForTest(t, r, "mk")
 	if m.ssaStats.hosts != 0 || r.jit.interpreted != 0 {
-		t.Errorf("mk left native code %d times, the interpreter finished %d runs; want none", m.ssaStats.hosts, r.jit.interpreted)
+		countErrorf(t, "mk left native code %d times, the interpreter finished %d runs; want none", m.ssaStats.hosts, r.jit.interpreted)
 	}
 }

@@ -82,8 +82,8 @@ type jitSnapRoot struct {
 	// the property data's gathers took, by the prototype each starts from
 	// (nil where none is kept), and the layout each prototype on them had
 	// (jitPropData's gatherChains, jitPropDataSrc).
-	chains   map[*Object]*protoCell
-	protoNow map[*Object]*shape
+	chains   map[Object]*protoCell
+	protoNow map[Object]*shape
 	// inside is whether each layout the gathers met keeps its objects'
 	// values in them (gatherInside).
 	inside map[*shape]bool
@@ -128,11 +128,11 @@ type jitSnapRoot struct {
 	// strMatch, strSplit, strSearch and strReplaceAll are the realm's
 	// String.prototype RegExp leaf methods, kept once on the compile's root
 	// (gatherLeaf).
-	strMatch      *Object
-	strSplit      *Object
-	strSearch     *Object
-	strReplaceAll *Object
-	arrJoin       *Object
+	strMatch      Object
+	strSplit      Object
+	strSearch     Object
+	strReplaceAll Object
+	arrJoin       Object
 	// keyNames are the texts of the keys its keyed stores' answers name
 	// (jitKeyedGather's keyName), made at the first: a key's text is its
 	// atom's, which every snapshot of the compile reads alike.
@@ -144,7 +144,7 @@ type jitSnapRoot struct {
 // decides, which its install takes into its entry.
 type jitSnapLists struct {
 	shapes                []*shape
-	holders               []*Object
+	holders               []Object
 	cells                 []*Value
 	links                 []*jitLink
 	inlined, made, linked []*closure

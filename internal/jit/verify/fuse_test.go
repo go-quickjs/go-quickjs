@@ -10,7 +10,6 @@ import (
 	"golang.org/x/arch/arm64/arm64asm"
 	"golang.org/x/arch/x86/x86asm"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -52,10 +51,8 @@ var fuseBigCorpus = []string{
 // benchmark's loop, x === null and y !== null, is a compare with null's word
 // and a conditional jump each.
 func TestMirFusedBranches(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000}
+	enc := verifyEnc()
+	enc.WriteBarrier = 0
 	tested := map[ssa.Op]int{}
 	compile := func(name string, p *ir.Program, fb ssa.Feedback) map[string]int {
 		f, err := ssa.BuildWith(p, fb)

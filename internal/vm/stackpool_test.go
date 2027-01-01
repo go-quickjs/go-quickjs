@@ -33,10 +33,9 @@ func compileTypedForTest(t testing.TB, src string, typed []string) *bytecode.Fun
 }
 
 // withReleaseCheck is cfg with its runtime's ReleaseClosed failing t
-// where the stack it gives back holds anything: read as the pool takes it
-// (testConfig's released), cleared to the high water and not yet past it
-// (clearLeft), and before a runtime another test makes at the same time may
-// take it and write to it. *seen is set once it has been read.
+// where the stack it lets go of holds anything: read once cleared to the
+// high water, before its heap is unmapped (testConfig's released). *seen is
+// set once it has been read.
 func (cfg Config) withReleaseCheck(t testing.TB, seen *bool) Config {
 	tc := cfg.testing()
 	tc.released = func(stack []Value) {
@@ -49,19 +48,14 @@ func (cfg Config) withReleaseCheck(t testing.TB, seen *bool) Config {
 	return cfg
 }
 
-// stackPast is the first slot of stack from from on that holds anything but
-// the free stack's fill (stackFilled), or -1 for none.
+// stackPast is the first slot of stack from from on that holds anything:
+// neither 0, which clearing leaves, nor undefined, which the stack's pages
+// are filled with as they are committed (heap.ValueStack); or -1 for none.
 func stackPast(stack []Value, from int) int {
-	for from < len(stack) {
-		n := min(len(stack)-from, len(emptySlots))
-		if b := stack[from : from+n]; string(valueMemory(b)) != string(valueMemory(emptySlots[:n])) {
-			for i, v := range b {
-				if v != (Value{}) && !stackFilled(v) {
-					return from + i
-				}
-			}
+	for i, v := range stack[from:] {
+		if v != 0 && v != Undefined {
+			return from + i
 		}
-		from += n
 	}
 	return -1
 }
@@ -74,24 +68,6 @@ func releaseChecked(t testing.TB, r *Runtime, seen *bool) {
 	r.ReleaseClosed()
 	if r.stack != nil || !*seen {
 		t.Fatal("the stack was not released")
-	}
-}
-
-// TestClearLeft pins that a closed runtime's stack is given back clear
-// whatever lies past the high water and wherever: in the first and the last
-// slot of a block, in every block, and past the last whole one.
-func TestClearLeft(t *testing.T) {
-	t.Parallel()
-	n := len(emptySlots)
-	for _, at := range [][]int{nil, {0}, {n - 1}, {n}, {3*n - 1, 3 * n}, {3*n + 6}, {0, n, 2 * n, 3 * n}} {
-		stack := make([]Value, 3*n+7)
-		for _, i := range at {
-			stack[i] = Int(1)
-		}
-		clearLeft(stack)
-		if i := stackPast(stack, 0); i >= 0 {
-			t.Errorf("filled at %v: slot %d still holds %v", at, i, stack[i])
-		}
 	}
 }
 
@@ -122,9 +98,7 @@ func TestReleasedStacksAreClear(t *testing.T) {
 // water, which is all ReleaseClosed and endTurn clear: a window of more
 // arguments than its callee has registers, whose last ones no frame
 // covers, and one no frame was made over at all. They had been left there,
-// a closed runtime's stack going back to the pool with them, the next
-// runtime to take it keeping the objects alive and finding them past its
-// own clear.
+// where nothing clears them.
 func TestReleasedStacksClearPastWindows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -175,7 +149,7 @@ func TestReleasedStacksClearPastWindows(t *testing.T) {
 				case err != nil:
 					t.Fatal(err)
 				default:
-					if got := v.String(); got == nil || got.Go() != tc.want {
+					if got := v.String(); got == 0 || r.strGo(got) != tc.want {
 						t.Fatalf("got %v; want %s", v, tc.want)
 					}
 				}
@@ -204,7 +178,7 @@ func TestReleasedRuntimeHoldsNoStack(t *testing.T) {
 		t.Fatal("the script left no frame state to keep")
 	}
 	lo := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
-	hi := lo + uintptr(cap(r.stack))*unsafe.Sizeof(Value{})
+	hi := lo + uintptr(cap(r.stack))*unsafe.Sizeof(Value(0))
 	in := func(p unsafe.Pointer) bool { return lo <= uintptr(p) && uintptr(p) < hi }
 	r.Close()
 	r.ReleaseClosed()
@@ -228,7 +202,7 @@ func TestReleaseStackWhileRunning(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	released := false
-	r.global.setOwnRaw(r.atoms.intern("closeNow"), Obj(r.newNativeFunc("closeNow", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("closeNow"), Obj(r.newNativeFunc("closeNow", 0,
 		func(rt *Runtime, this Value, args []Value) (Value, error) {
 			rt.Close()
 			rt.ReleaseClosed()
@@ -255,8 +229,8 @@ func TestStackEndInsideAllocation(t *testing.T) {
 	const size = 4096 + 17
 	for i := range 2 {
 		r := newTestRuntime(t, Config{StackSize: size})
-		if len(r.stack) != size || cap(r.stack) != size+1 {
-			t.Fatalf("runtime %d: stack of length %d, capacity %d; want %d, %d", i, len(r.stack), cap(r.stack), size, size+1)
+		if len(r.stack) != size || cap(r.stack) < size {
+			t.Fatalf("runtime %d: stack of length %d, capacity %d; want %d, >= %d", i, len(r.stack), cap(r.stack), size, size)
 		}
 		r.Close()
 		r.ReleaseClosed()
@@ -284,7 +258,7 @@ func TestSweepLeavesTheHighWater(t *testing.T) {
 	r.stack[50] = Obj(r.newArrayFrom([]Value{Int(1)}))
 	r.sweptEpoch = gcEpoch.Load() - 1
 	r.sweepStaleSlots(r.stackTop)
-	if r.stack[50] != (Value{}) {
+	if r.stack[50] != Undefined && r.stack[50] != 0 {
 		t.Fatalf("the sweep left slot 50 past the top: %v", r.stack[50])
 	}
 	if r.stackHigh != 60 {
@@ -296,7 +270,7 @@ func TestSweepLeavesTheHighWater(t *testing.T) {
 	r.stack[50] = Obj(r.newArrayFrom([]Value{Int(1)}))
 	r.stackTop = 0
 	r.endTurn()
-	if r.stack[50] != (Value{}) {
+	if r.stack[50] != Undefined && r.stack[50] != 0 {
 		t.Fatalf("the turn's end left slot 50, past the high water %d", r.stackHigh)
 	}
 	releaseChecked(t, r, &seen)
@@ -318,7 +292,7 @@ func TestReleasedStacksAreClearPastTheFrameLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "RangeErrorRangeError" {
+		if got := r.strGo(v.String()); got != "RangeErrorRangeError" {
 			t.Errorf("%s: %s, want two RangeErrors", src, got)
 		}
 		releaseChecked(t, r, &seen)

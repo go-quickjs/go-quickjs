@@ -10,7 +10,7 @@ import (
 
 // No register the emitters write as scratch, or keep for the frame and the
 // context, is one the allocator gives a value or a loop's budget: a routine
-// that writes scratch registers alone (refClearRoutine) keeps every value.
+// that writes scratch registers alone (numberStringCall) keeps every value.
 func TestScratchRegistersAreNotAllocated(t *testing.T) {
 	t.Parallel()
 	for _, r := range []amd64.Reg{scratchA, scratchB, scratchC, regCtx, regLocals, regStack} {

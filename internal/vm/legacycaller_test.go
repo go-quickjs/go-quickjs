@@ -30,25 +30,25 @@ func TestCallerMadeWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fns := v.Object().elemsOf()
+	fns := r.objElems(v.Object())
 	f, g, h := fns[0].Object(), fns[1].Object(), fns[2].Object()
-	if fd := f.fn(); fd.callerMade || !fd.protoPending {
+	if fd := r.objFn(f); fd.callerMade || !fd.protoPending {
 		t.Errorf("f: callerMade %v, protoPending %v after its name and length; want false, true",
 			fd.callerMade, fd.protoPending)
 	}
-	if fd := g.fn(); !fd.callerMade || !fd.protoPending {
+	if fd := r.objFn(g); !fd.callerMade || !fd.protoPending {
 		t.Errorf("g: callerMade %v, protoPending %v after its caller; want true, true",
 			fd.callerMade, fd.protoPending)
 	}
-	if fd := h.fn(); !fd.callerMade {
+	if fd := r.objFn(h); !fd.callerMade {
 		t.Errorf("h: caller not made by listing its keys")
 	}
-	gc, hc := g.getOwn(atomCaller), h.getOwn(atomCaller)
+	gc, hc := r.objGetOwn(g, atomCaller), r.objGetOwn(h, atomCaller)
 	if !gc.ok() || !hc.ok() {
 		t.Fatalf("caller in the tables: g %v, h %v", gc.ok(), hc.ok())
 	}
 	ga, ha := gc.getterSetter(), hc.getterSetter()
-	if ga.getter != ha.getter || ga.setter != ha.setter || ga.getter == nil || ga.setter == nil {
+	if r.accessorGetter(ga) != r.accessorGetter(ha) || r.accessorSetter(ga) != r.accessorSetter(ha) || r.accessorGetter(ga) == 0 || r.accessorSetter(ga) == 0 {
 		t.Errorf("the realm's functions do not share caller's getter and setter")
 	}
 }
@@ -91,7 +91,7 @@ func legacyHintForTest(t *testing.T, r *Runtime, src string, runs int) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.StrCopyGo(v.String())
 }
 
 // TestLegacyArgumentsOfConversions holds f.arguments of a function an

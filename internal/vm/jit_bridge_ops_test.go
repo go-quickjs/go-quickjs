@@ -114,7 +114,7 @@ func bridgeOpsRun(t *testing.T, cfg Config, src string, n int) (ans string, took
 		atExit, untaken = r.jit.bridgeTakes[1]-x0, r.jit.bridgeUntaken-u0
 		paced = r.jitStress.budget != 0
 	}
-	return v.String().Go(), took, atExit, untaken, paced
+	return r.strGo(v.String()), took, atExit, untaken, paced
 }
 
 // TestBridgeOperationsTakeNothing has a function the handlers' bridge
@@ -144,11 +144,11 @@ func TestBridgeOperationsTakeNothing(t *testing.T) {
 					t.Fatalf("got %.200q, want the interpreter's %.200q", got, want)
 				}
 				if untaken == 0 && !paced {
-					t.Fatalf("no call of Go passed a level the bridge entered over: the case tests nothing (taken at calls of %v, %d at an exit)", took, atExit)
+					countFatalf(t, "no call of Go passed a level the bridge entered over: the case tests nothing (taken at calls of %v, %d at an exit)", took, atExit)
 				}
 				bridgeOpsTookNone(t, took)
 				if c.refuse && atExit == 0 && !paced {
-					t.Errorf("the refusing operand's call taken at no exit")
+					countErrorf(t, "the refusing operand's call taken at no exit")
 				}
 			})
 		}
@@ -188,7 +188,7 @@ function caller(from, n) {
 		t.Fatalf("got %.300q, want the interpreter's %.300q, naming f and its caller", got, want)
 	}
 	if untaken == 0 && !paced {
-		t.Errorf("no call of Go passed a level the bridge entered over: the test tests nothing")
+		countErrorf(t, "no call of Go passed a level the bridge entered over: the test tests nothing")
 	}
 	bridgeOpsTookNone(t, took)
 }

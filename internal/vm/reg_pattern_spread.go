@@ -18,7 +18,7 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 	var v Value
 	var err error
 	if w.X() == bytecode.RCallSpreadIterable {
-		elems, dense := r.plainDenseElems(args)
+		elems, dense := r.plainDenseElems(args) // gcroot: the array has them, in its register
 		switch {
 		case dense && r.meter == nil && w.C() == 0:
 			v, err = r.callSpreadArgs(callee, this, args.Object(), elems)
@@ -28,19 +28,24 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 			v, err = r.construct(callee, slices.Clone(elems))
 		default:
 			list := r.newArrayFrom(nil)
-			if err := r.spreadInto(list, args); err != nil {
-				return err
+			sc := r.heap.OpenHandleScope()
+			r.heap.PinValue(Obj(list).HeapValue())
+			r.heap.PinValue(callee.HeapValue())
+			r.heap.PinValue(this.HeapValue())
+			err = r.spreadInto(list, args)
+			if err == nil {
+				if w.C() == 1 {
+					v, err = r.construct(callee, r.objElems(list))
+				} else {
+					v, err = r.call(callee, this, r.objElems(list))
+				}
 			}
-			if w.C() == 1 {
-				v, err = r.construct(callee, list.elemsOf())
-			} else {
-				v, err = r.call(callee, this, list.elemsOf())
-			}
+			r.heap.CloseHandleScope(sc)
 		}
 	} else {
-		var callArgs []Value
+		var callArgs []Value // gcroot: the list has them, in its register
 		if args.IsObject() {
-			callArgs = args.Object().elemsOf()
+			callArgs = r.objElems(args.Object())
 		}
 		if w.C() == 1 {
 			v, err = r.construct(callee, callArgs)
@@ -62,9 +67,9 @@ func (r *Runtime) regSetProtoOf(f *frame, rc *regCode, pc int, w bytecode.RInstr
 	if a.IsObject() {
 		switch {
 		case b.IsObject():
-			a.Object().setProto(b.Object())
+			r.objSetProto(a.Object(), b.Object())
 		case b.IsNull():
-			a.Object().setProto(nil)
+			r.objSetProto(a.Object(), 0)
 		}
 	}
 	return nil

@@ -8,7 +8,6 @@ import (
 
 	"golang.org/x/arch/x86/x86asm"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -29,11 +28,8 @@ var wordCorpus = []string{
 // (knownReference): x === y of two objects compares x's word, once, and
 // y's none, the two words being one.
 func TestMirWordsComparedOnce(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, String: 0xFFF8000000000009, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
 	stretches := 0
 	for _, src := range wordCorpus {
 		for i, p := range lowered(t, src) {

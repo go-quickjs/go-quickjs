@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -44,10 +43,8 @@ func (typedFeedback) RawMath(int) (ssa.Intrinsic, bool) {
 // -- for both targets: each function builds, and its code keeps the
 // rules (check).
 func TestTypedEmitted(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		CallGo: 0x72000, StoreRef: 0x70000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier, enc.CallGo = false, 0, 0x72000
 	n, heaps, divs, exact := 0, 0, 0, 0
 	for _, file := range []string{"../../vm/testdata/asm_ops.js", "../../vm/testdata/asm_edges.js", "../../v8bench/microbench_extra.js"} {
 		b, err := os.ReadFile(file)

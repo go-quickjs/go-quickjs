@@ -18,7 +18,7 @@ func TestSavedStringCallLegacyArguments(t *testing.T) {
 	program := compileForTest(t, savedStringCallLegacySource+`;legacy(42)`)
 	for range 3 {
 		v, err := r.Run(program)
-		if err != nil || v.String().Go() != "1:42" {
+		if err != nil || r.strGo(v.String()) != "1:42" {
 			t.Fatalf("got %v, %v; want 1:42", v, err)
 		}
 	}
@@ -34,7 +34,7 @@ function deep(n){let result=o.charCodeAt(n+0);return result}
 ''+deep(200)`)
 	for range 3 {
 		v, err := r.Run(program)
-		if err != nil || v.String().Go() != "200" {
+		if err != nil || r.strGo(v.String()) != "200" {
 			t.Fatalf("got %v, %v; want 200", v, err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestSavedStringCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != tc.want {
+				if got := r.strGo(v.String()); got != tc.want {
 					t.Fatalf("round %d: got %q, want %q", round, got, tc.want)
 				}
 			}
@@ -169,7 +169,7 @@ func TestStringUnitCalls(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != tc.want[k] {
+					if got := r.strGo(v.String()); got != tc.want[k] {
 						t.Fatalf("round %d: got %q, want %q", round, got, tc.want[k])
 					}
 				}

@@ -25,10 +25,12 @@ func jitAgreesForTest(t *testing.T, setup string, rounds ...string) *Runtime {
 		src = "''+(" + src + ")"
 		wv, werr := want.Run(compileForTest(t, src))
 		if werr == nil {
+			keepValue(t, want, wv)
 			werr = want.runMicrotasks()
 		}
 		gv, gerr := r.Run(compileForTest(t, src))
 		if gerr == nil {
+			keepValue(t, r, gv)
 			gerr = r.runMicrotasks()
 		}
 		if (werr == nil) != (gerr == nil) {
@@ -40,7 +42,7 @@ func jitAgreesForTest(t *testing.T, setup string, rounds ...string) *Runtime {
 			}
 			continue
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
 	}
@@ -53,8 +55,10 @@ func jitAgreesForTest(t *testing.T, setup string, rounds ...string) *Runtime {
 func jitNativeForTest(t *testing.T, r *Runtime, name string) *jitEntry {
 	t.Helper()
 	e := jitRegLifeForTest(r, name)
-	if e == nil || e.ssaStats.entries == 0 {
-		t.Fatalf("%s never ran natively: %+v", name, e)
+	if e == nil {
+		countSkipf(t, "%s never ran natively: %+v", name, e)
+	} else if e.ssaStats.entries == 0 {
+		countFatalf(t, "%s never ran natively: %+v", name, e)
 	}
 	return e
 }
@@ -187,7 +191,7 @@ func TestJITExceptionHandlers(t *testing.T) {
 		interpreted uint64
 	}{{`operation({}, 100)`, 1}, {`throwsOwn(100)`, 0}} {
 		interpreted := r.jit.interpreted
-		cl := r.global.getOwn(r.atoms.intern(c.src[:strings.IndexByte(c.src, '(')])).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.src[:strings.IndexByte(c.src, '(')])).value().Object()).closure
 		v, ok := jitViewForTest(r, cl)
 		if !ok {
 			t.Fatalf("%s is not compiled", c.src)

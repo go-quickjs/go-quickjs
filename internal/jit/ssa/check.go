@@ -382,7 +382,8 @@ func (b *builder) numbered() error {
 }
 
 // checkGoCalls checks that every call says what it calls, whose first callee
-// the passes read (classify), and that none is of an operation of Go the
+// the passes read (classify), but for one keepAcrossStores left to Go for
+// want of cells (KeepsFull), and that none is of an operation of Go the
 // backend makes inside others alone (goWithin), of which the passes, that
 // take such an operation by the value it is in, would know nothing.
 func checkGoCalls(f *Func) error {
@@ -392,6 +393,9 @@ func checkGoCalls(f *Func) error {
 				continue
 			}
 			if len(v.Calls()) == 0 {
+				if f.KeepsFull && v.IC != nil {
+					continue
+				}
 				return fmt.Errorf("v%d is a call with no callee", v.ID)
 			}
 			for _, c := range v.Calls() {

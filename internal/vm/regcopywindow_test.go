@@ -12,15 +12,16 @@ import (
 // is not the other side's, which copies the shorter's.
 func TestRegCopyWindow(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
 	of := func(i int) Value {
 		if i%3 == 0 {
 			return Int(i)
 		}
-		return Str(NewString(fmt.Sprint("value ", i)))
+		return Str(r.newString(fmt.Sprint("value ", i)))
 	}
 	text := func(v Value) string {
 		if v.IsString() {
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		return fmt.Sprint(v.Number())
 	}
@@ -106,7 +107,7 @@ func TestRegCopyWindowWhileCollecting(t *testing.T) {
 			if err != nil || !v.IsString() {
 				return ""
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		run(src.String())
 		for range 8 {

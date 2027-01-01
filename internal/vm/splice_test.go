@@ -105,7 +105,7 @@ func TestSpliceDenseMatchesSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.String().Go(); s != "" {
+	if s := r.strGo(v.String()); s != "" {
 		t.Fatalf("splice differs from the spec's:\n%s", s)
 	}
 }
@@ -122,11 +122,11 @@ func TestSpliceDenseTakes(t *testing.T) {
 		args []Value
 		want bool
 	}{
-		{`[1, 2, , 4]`, []Value{Int(1), Int(1), Str(NewString("x"))}, true},
+		{`[1, 2, , 4]`, []Value{Int(1), Int(1), Str(r.newString("x"))}, true},
 		{`[1, 2, 3]`, []Value{Float(-1.5), Float(9), Int(7), Int(8)}, true},
 		{`[]`, []Value{Int(0), Int(0)}, true},
 		{`[1, 2, 3]`, []Value{Int(1)}, false},
-		{`[1, 2, 3]`, []Value{Str(NewString("1")), Int(1)}, false},
+		{`[1, 2, 3]`, []Value{Str(r.newString("1")), Int(1)}, false},
 		{`class S extends Array {}; S.from([1, 2, 3])`, []Value{Int(1), Int(1)}, false},
 		{`var a = [1, 2, 3]; a.constructor = Array; a`, []Value{Int(1), Int(1)}, false},
 		{`Object.freeze([1, 2, 3])`, []Value{Int(1), Int(1)}, false},

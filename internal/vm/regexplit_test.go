@@ -37,7 +37,7 @@ func TestRegExpLiteralSharedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.regexpLiteralDone(a, v.Object())
-	var last *Object
+	var last Object
 	for i := range 3 {
 		v, err := r.newRegExpLiteral(b)
 		if err != nil {

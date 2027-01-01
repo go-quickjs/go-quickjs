@@ -59,7 +59,7 @@ func bridgeKindsRun(t *testing.T, cfg Config, src string) (string, uint64) {
 	if err != nil {
 		return "throws " + err.Error(), ins
 	}
-	return v.String().Go(), ins
+	return r.strGo(v.String()), ins
 }
 
 // TestBridgeThroughCall has baseline code call compiled functions through
@@ -149,7 +149,7 @@ func TestBridgeConstruct(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error(), ins
 		}
-		return v.String().Go(), ins
+		return r.strGo(v.String()), ins
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -269,7 +269,7 @@ func TestBridgeConstructQueuedMakesOneObject(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error(), r
 		}
-		return v.String().Go(), r
+		return r.strGo(v.String()), r
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -367,7 +367,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 			r.jitState().stressBudget = 1 << 30
 			r.backEdges = 1 << 30
 		}
-		r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1,
+		r.objSetOwnRaw(r.global, r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1,
 			func(r *Runtime, this Value, args []Value) (Value, error) {
 				if r.jit == nil {
 					return Undefined, nil
@@ -403,7 +403,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", s, err)
 			}
-			out = append(out, v.String().Go())
+			out = append(out, r.strGo(v.String()))
 			if cfg.JIT && i == counted && r.jitInOn() {
 				n.atCall, _ = r.JITBridgeTakes()
 				n.ins, _, _, _ = r.JITInCounts()
@@ -428,10 +428,10 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 		}
 		t.Logf("step %d: bridge's entries %d, levels taken over at a call %d, calls by the handlers %d, refused %v", counted, n.bridgeIns, n.atCall, n.ins, n.why)
 		if n.bridgeIns == 0 {
-			t.Fatal("no level entered by the bridge: the test tests nothing")
+			countFatalf(t, "no level entered by the bridge: the test tests nothing")
 		}
 		if n.atCall != 0 || n.why["bridged"] != 0 || n.ins == 0 {
-			t.Errorf("levels taken over at a call %d, calls refused as a bridged level's %d, calls by the handlers %d: want none, none, some", n.atCall, n.why["bridged"], n.ins)
+			countErrorf(t, "levels taken over at a call %d, calls refused as a bridged level's %d, calls by the handlers %d: want none, none, some", n.atCall, n.why["bridged"], n.ins)
 		}
 	})
 }
@@ -538,7 +538,7 @@ func TestBridgeConstructPlainHandlers(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error(), ins
 		}
-		return v.String().Go(), ins
+		return r.strGo(v.String()), ins
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -646,7 +646,7 @@ function drive(n) {
 			ins = r.jit.jitIns - in0
 			takes = (r.jit.bridgeTakes[0] + r.jit.bridgeTakes[1]) - takes0
 		}
-		return v.String().Go(), ins, takes, len(r.argStack)
+		return r.strGo(v.String()), ins, takes, len(r.argStack)
 	}
 	want, _, _, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -661,11 +661,11 @@ function drive(n) {
 				t.Errorf("%d kept arguments left on argStack", left)
 			}
 			if ins < 790 {
-				t.Errorf("jitIn calls = %d, want >= 790", ins)
+				countErrorf(t, "jitIn calls = %d, want >= 790", ins)
 			}
 			// Only the intentional throw case (1 call) should trigger take-over.
 			if takes > 2 {
-				t.Errorf("bridge takes = %d, want <= 2 (only the throw)", takes)
+				countErrorf(t, "bridge takes = %d, want <= 2 (only the throw)", takes)
 			}
 		})
 	}
@@ -716,13 +716,13 @@ function extraCaller(n) {
 				t.Fatalf("got %v, want 20100", got)
 			}
 			if ins := r.jit.jitIns - in0; ins < 190 {
-				t.Errorf("jitIn calls = %d, want >= 190", ins)
+				countErrorf(t, "jitIn calls = %d, want >= 190", ins)
 			}
 			if other := r.jit.jitInRefused[jitInOther] - other0; other != 0 {
-				t.Errorf("jitIn left: other = %d, want 0", other)
+				countErrorf(t, "jitIn left: other = %d, want 0", other)
 			}
 			if kept := r.jit.jitInRefused[jitInKeptArgs] - kept0; kept != 0 {
-				t.Errorf("jitIn left: kept arguments = %d, want 0", kept)
+				countErrorf(t, "jitIn left: kept arguments = %d, want 0", kept)
 			}
 		})
 	}
@@ -759,10 +759,10 @@ function qCaller(n) {
 			t.Fatalf("got %v, want 20700", got)
 		}
 		if other := r.jit.jitInRefused[jitInOther] - other0; other != 0 {
-			t.Errorf("jitIn left: other = %d, want 0", other)
+			countErrorf(t, "jitIn left: other = %d, want 0", other)
 		}
 		if kept := r.jit.jitInRefused[jitInKeptArgs] - kept0; kept < 190 {
-			t.Errorf("jitIn left: kept arguments = %d, want >= 190", kept)
+			countErrorf(t, "jitIn left: kept arguments = %d, want >= 190", kept)
 		}
 	})
 }

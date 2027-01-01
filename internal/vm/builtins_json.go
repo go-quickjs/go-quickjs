@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -32,8 +33,8 @@ func (e *jsonEncoder) encodeBigIntWrapper(buf []byte, v Value) ([]byte, bool, er
 }
 
 func (r *Runtime) initJSONBuiltins() {
-	j := newObject(r.proto.object, ClassJSONObject)
-	keyOrder[struct{}](r, j, nil, "JSON")
+	j := r.newObj(r.proto.object, ClassJSONObject)
+	keyOrder[struct{}](r, j, 0, "JSON")
 	r.defValue(r.global, "JSON", Obj(j))
 	r.defToStringTag(j, "JSON")
 
@@ -44,6 +45,7 @@ func (r *Runtime) initJSONBuiltins() {
 		if enc == nil {
 			enc = new(jsonEncoder)
 		}
+		rt.hold(enc)
 		v, err := enc.stringify(rt, arg(args, 0), arg(args, 1), arg(args, 2))
 		enc.finish()
 		st.enc = enc
@@ -59,15 +61,18 @@ func (r *Runtime) initJSONBuiltins() {
 		// A reviver is told the source text of each primitive it is handed,
 		// so the parse keeps a record of it; without one, or with one that
 		// cannot see the context it is told it in, there is nothing to keep.
-		context := isCallable(reviver) && rt.seesThirdArg(reviver)
+		context := rt.isCallable(reviver) && rt.seesThirdArg(reviver)
 		v, rec, err := parseJSONOf[struct{}](rt, s, context)
-		if err != nil || !isCallable(reviver) {
+		if err != nil || !rt.isCallable(reviver) {
 			return v, err
 		}
 		// The reviver walks the result bottom-up, so a nested value is already
 		// revived by the time its parent sees it.
-		root := newObject(rt.proto.object, ClassObject)
-		root.setOwnRaw(rt.atoms.intern(""), v, propDefault)
+		root := rt.newObj(rt.proto.object, ClassObject)
+		rt.objSetOwnRaw(root, rt.atoms.intern(""), v, propDefault)
+		if rec != nil {
+			rt.hold(rec)
+		}
 		rv := &jsonReviver{fn: reviver, context: context}
 		if !context {
 			rv.cb = rt.regCallbackOf(reviver, Obj(root))
@@ -87,7 +92,7 @@ func (r *Runtime) initJSONBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		text := s.Go()
+		text := rt.strFlatView(s)
 		if text == "" || isJSONSpace(text[0]) || isJSONSpace(text[len(text)-1]) {
 			return Undefined, rt.throwSyntaxError("JSON.rawJSON requires text with no space around it")
 		}
@@ -101,15 +106,15 @@ func (r *Runtime) initJSONBuiltins() {
 		if p.pos != len(text) {
 			return Undefined, rt.throwSyntaxError("unexpected trailing content in JSON at position %d", p.pos)
 		}
-		o := newObjectExt(nil, ClassObject, objExtensible)
-		o.setData(rawJSON{})
-		o.setOwnRaw(rt.atoms.intern("rawJSON"), Str(s), propEnumerable)
-		o.flags &^= objExtensible
+		o := rt.newObjExt(0, ClassObject, objExtensible)
+		rt.objSetData(o, rawJSON{})
+		rt.objSetOwnRaw(o, rt.atoms.intern("rawJSON"), Str(s), propEnumerable)
+		rt.objClearFlags(o, objExtensible)
 		return Obj(o), nil
 	})
 
 	r.defMethod(j, "isRawJSON", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return Bool(isRawJSON(arg(args, 0))), nil
+		return Bool(rt.isRawJSON(arg(args, 0))), nil
 	})
 }
 
@@ -118,11 +123,11 @@ func (r *Runtime) initJSONBuiltins() {
 // merely looks the same is serialized as the object it is.
 type rawJSON struct{}
 
-func isRawJSON(v Value) bool {
+func (r *Runtime) isRawJSON(v Value) bool {
 	if !v.IsObject() {
 		return false
 	}
-	_, ok := v.Object().dataOf().(rawJSON)
+	_, ok := r.objData(v.Object()).(rawJSON)
 	return ok
 }
 
@@ -135,7 +140,7 @@ func (r *Runtime) jsonIndent(v Value) (string, error) {
 	// A Number or String object stands for the primitive it wraps, which is
 	// what makes JSON.stringify(x, null, new Number(2)) indent by two.
 	if v.IsObject() {
-		switch v.Object().class {
+		switch r.objClass(v.Object()) {
 		case ClassNumberWrapper:
 			n, err := r.toNumber(v)
 			if err != nil {
@@ -167,10 +172,10 @@ func (r *Runtime) jsonIndent(v Value) (string, error) {
 		// Ten code units, not ten bytes: a non-ASCII indent would otherwise be
 		// cut in the middle of a character.
 		s := v.String()
-		if s.Len() > 10 {
-			s = s.Substring(0, 10)
+		if r.strLen(s) > 10 {
+			s = r.strSubstring(s, 0, 10)
 		}
-		return s.Go(), nil
+		return r.strGo(s), nil
 	}
 	return "", nil
 }
@@ -191,8 +196,8 @@ type jsonEncoder struct {
 	// stack is the objects being written, innermost last, and deep those
 	// past jsonStackScan of them, which detect the cycles that would
 	// otherwise recurse forever.
-	stack []*Object
-	deep  map[*Object]bool
+	stack []Object
+	deep  map[Object]bool
 	// limit is the length of the text at which charged is to be called.
 	limit int
 	// buf is the buffer kept for the next call, empty.
@@ -208,6 +213,16 @@ type jsonEncoder struct {
 	// raw text wider than ASCII.
 	rescan bool
 
+	// layouts are those of the objects being written whose keys writeLayout
+	// reads.
+	layouts []*shape
+
+	// met is the object apply gave back last, and metLayout its layout's
+	// jsonLayout, or 0: encodeObject comes next, for the same object, and
+	// takes both.
+	met       Object
+	metLayout *jsonLayout
+
 	// replacer is the function form, called for every key.
 	replacer Value
 	hasFn    bool
@@ -218,6 +233,26 @@ type jsonEncoder struct {
 	// were listed, which becomes the order of the output.
 	allowed    []Atom
 	hasAllowed bool
+}
+
+// traceHeld visits the keys a list of them asks for, which are gathered
+// while the list's getters run, and what a cycle is found by: a getter may
+// take an object being written out of the one that has it.
+func (e *jsonEncoder) traceHeld(v *heap.Visitor) {
+	for _, a := range e.allowed {
+		v.VisitAtom(uint32(a))
+	}
+	for _, o := range e.stack {
+		visitObjRef(v, o)
+	}
+	for o := range e.deep {
+		visitObjRef(v, o)
+	}
+	for _, s := range e.layouts {
+		if s.recordID != 0 {
+			v.VisitRecord(heap.RecordShape, s.recordID)
+		}
+	}
 }
 
 // stringify is JSON.stringify.
@@ -244,8 +279,8 @@ func (e *jsonEncoder) stringify(rt *Runtime, value, replacer, space Value) (Valu
 	// built only when there is a replacer to see it.
 	holder := Undefined
 	if e.hasFn {
-		root := newObject(rt.proto.object, ClassObject)
-		root.setOwnRaw(rt.atoms.intern(""), value, propDefault)
+		root := rt.newObj(rt.proto.object, ClassObject)
+		rt.objSetOwnRaw(root, rt.atoms.intern(""), value, propDefault)
 		holder = Obj(root)
 	}
 	v, err := e.apply(holder, atomEmpty, value)
@@ -267,62 +302,22 @@ func (e *jsonEncoder) stringify(rt *Runtime, value, replacer, space Value) (Valu
 		e.buf = buf[:0]
 		return Undefined, nil
 	}
-	counted := !e.rescan && (!e.wide || e.excess != 0)
-	if counted && len(buf) <= jsonShortText {
-		e.buf = buf[:0]
-		return Str(shortString(buf, len(buf)-e.excess, !e.wide)), nil
+	// The string is a copy in the engine's heap, and the buffer the next
+	// call's, or let go of (finish).
+	e.buf = buf[:0]
+	if e.rescan || e.wide && e.excess == 0 {
+		return rt.builtString(unsafe.String(unsafe.SliceData(buf), len(buf)))
 	}
-	var text string
-	if cap(buf) > jsonKeepBytes && len(buf) >= cap(buf)-cap(buf)/8 {
-		// Too large to be kept, and nearly all text: it is the string.
-		text = unsafe.String(unsafe.SliceData(buf), len(buf))
-	} else {
-		text = string(buf)
-		e.buf = buf[:0]
-	}
-	if !counted {
-		return rt.builtString(text)
-	}
-	length := len(text) - e.excess
+	length := len(buf) - e.excess
 	if length > maxStringLength {
 		return Undefined, rt.throwStringLength()
 	}
-	return Str(&String{s: text, length: length, ascii: !e.wide}), nil
-}
-
-// jsonShortText is the longest text a String is made around (shortString).
-const jsonShortText = 48
-
-// shortString is a String of the text, of the given length, which has no
-// surrogate unpaired, in one allocation with it, of one of Go's size classes:
-// a String and text apart are two, which is half of what JSON.stringify
-// costs a small value.
-func shortString(text []byte, length int, ascii bool) *String {
-	var s *String
-	var to []byte
-	switch n := len(text); {
-	case n <= 16:
-		x := new(struct {
-			String
-			text [16]byte
-		})
-		s, to = &x.String, x.text[:n]
-	case n <= 32:
-		x := new(struct {
-			String
-			text [32]byte
-		})
-		s, to = &x.String, x.text[:n]
-	default:
-		x := new(struct {
-			String
-			text [jsonShortText]byte
-		})
-		s, to = &x.String, x.text[:n]
+	if !e.wide {
+		return Str(rt.asciiString(buf)), nil
 	}
-	copy(to, text)
-	s.s, s.length, s.ascii = unsafe.String(unsafe.SliceData(to), len(to)), length, ascii
-	return s
+	out, room := rt.newFlatUTF8(len(buf), length, 0)
+	copy(room, buf)
+	return Str(out), nil
 }
 
 // charged is called as the text reaches limit: what it holds is charged, and
@@ -346,18 +341,25 @@ func (e *jsonEncoder) finish() {
 	e.pad, e.indent = e.pad[:0], ""
 	e.replacer, e.hasFn, e.allowed, e.hasAllowed = Undefined, false, nil, false
 	e.argv = [2]Value{}
+	e.met, e.metLayout = 0, nil
 	e.meter = heldMeter{}
 	e.rt = nil
+	clear(e.layouts[:cap(e.layouts)])
+	e.layouts = e.layouts[:0]
 }
 
 // setReplacer resolves the second argument, which is either a function called
 // for every key or a list of the keys to keep.
 func (e *jsonEncoder) setReplacer(v Value) error {
-	if isCallable(v) {
+	if e.rt.isCallable(v) {
 		e.replacer, e.hasFn = v, true
 		return nil
 	}
-	if !v.IsObject() || !v.Object().IsArray() {
+	isArr, err := e.rt.isArray(v)
+	if err != nil {
+		return err
+	}
+	if !isArr {
 		return nil
 	}
 	a, err := e.rt.viewArrayLike(v)
@@ -374,7 +376,7 @@ func (e *jsonEncoder) setReplacer(v Value) error {
 		// Only strings and numbers name a property here; a Number or String
 		// wrapper counts too, which is why the check is on the unwrapped kind.
 		if item.IsObject() {
-			switch item.Object().class {
+			switch e.rt.objClass(item.Object()) {
 			case ClassStringWrapper, ClassNumberWrapper:
 				item, err = e.rt.toPrimitive(item, hintString)
 				if err != nil {
@@ -415,7 +417,7 @@ func (e *jsonEncoder) needsApply(v Value) bool {
 // a primitive the parse produced. A value the reviver has replaced by then --
 // by changing a property it has yet to reach -- has no source, since the text
 // is not the text of that value.
-func (r *Runtime) reviveJSON(holder *Object, key Value, reviver *jsonReviver, rec *jsonRecord) (Value, error) {
+func (r *Runtime) reviveJSON(holder Object, key Value, reviver *jsonReviver, rec *jsonRecord) (Value, error) {
 	return r.reviveJSONAt(holder, atomEmpty, key, reviver, rec, 0)
 }
 
@@ -441,7 +443,7 @@ func (r *Runtime) seesThirdArg(fn Value) bool {
 	if !fn.IsObject() || r.nodeQuirks || r.debug != nil {
 		return true
 	}
-	fd := fn.Object().fn()
+	fd := r.objFn(fn.Object())
 	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != r.Realm {
 		return true
 	}
@@ -452,7 +454,7 @@ func (r *Runtime) seesThirdArg(fn Value) bool {
 // reviveJSONAt is reviveJSON with the depth it has reached, which is bounded
 // for the same reason the parser's is (jsonLevelsPerNest), and with k, the
 // atom of key.
-func (r *Runtime) reviveJSONAt(holder *Object, k Atom, key Value, reviver *jsonReviver, rec *jsonRecord, depth int) (Value, error) {
+func (r *Runtime) reviveJSONAt(holder Object, k Atom, key Value, reviver *jsonReviver, rec *jsonRecord, depth int) (Value, error) {
 	if depth%jsonLevelsPerNest == 0 {
 		if err := r.nest(); err != nil {
 			return Undefined, err
@@ -463,18 +465,22 @@ func (r *Runtime) reviveJSONAt(holder *Object, k Atom, key Value, reviver *jsonR
 	if err != nil {
 		return Undefined, err
 	}
-	var context *Object
+	var context Object
 	if reviver.context {
-		context = newObject(r.proto.object, ClassObject)
+		context = r.newObj(r.proto.object, ClassObject)
 	}
-	if rec == nil || !rec.value.SameValue(val) {
+	if rec == nil || !r.SameValue(rec.value, val) {
 		rec = nil
 	} else if !val.IsObject() {
-		context.setOwnRaw(atomSource, Str(NewString(r.ownText(rec.source))), propDefault)
+		r.objSetOwnRaw(context, atomSource, Str(r.newString(r.ownText(rec.source))), propDefault)
 	}
 	if val.IsObject() {
 		o := val.Object()
-		if o.IsArray() {
+		isArr, err := r.isArray(val)
+		if err != nil {
+			return Undefined, err
+		}
+		if isArr {
 			a, err := r.viewArrayLike(val)
 			if err != nil {
 				return Undefined, err
@@ -507,19 +513,30 @@ func (r *Runtime) reviveJSONAt(holder *Object, k Atom, key Value, reviver *jsonR
 				if err != nil {
 					return Undefined, err
 				}
+				pksc := r.heap.OpenHandleScope()
+				for _, pk := range pks {
+					r.heap.PinAtom(uint32(pk))
+				}
 				keys = make([]Atom, 0, len(pks))
 				for _, pk := range pks {
-					if r.atoms.symbol(pk) != nil {
+					if r.atoms.symbol(pk) != 0 {
 						continue
 					}
 					enumerable, err := r.isEnumerable(o, pk)
 					if err != nil {
+						r.heap.CloseHandleScope(pksc)
 						return Undefined, err
 					}
 					if enumerable {
 						keys = append(keys, pk)
 					}
 				}
+				r.heap.CloseHandleScope(pksc)
+			}
+			sc := r.heap.OpenHandleScope()
+			r.heap.PinValue(val.HeapValue())
+			for _, pk := range keys {
+				r.heap.PinAtom(uint32(pk))
 			}
 			for _, pk := range keys {
 				var child *jsonRecord
@@ -528,17 +545,20 @@ func (r *Runtime) reviveJSONAt(holder *Object, k Atom, key Value, reviver *jsonR
 				}
 				el, err := r.reviveJSONAt(o, pk, Str(r.keyText(pk)), reviver, child, depth+1)
 				if err != nil {
+					r.heap.CloseHandleScope(sc)
 					return Undefined, err
 				}
 				if err := r.reviveWrite(o, pk, el); err != nil {
+					r.heap.CloseHandleScope(sc)
 					return Undefined, err
 				}
 			}
+			r.heap.CloseHandleScope(sc)
 		}
 	}
 	if !reviver.context {
 		// A reviver that cannot see the context is given none.
-		argv := reviver.argv[:2]
+		argv := reviver.argv[:2] // gcroot: the call has them in its frame
 		argv[0], argv[1] = key, val
 		if cb := reviver.cb; cb != nil {
 			return cb.callWith(Obj(holder), argv)
@@ -555,7 +575,7 @@ func (r *Runtime) reviveJSONAt(holder *Object, k Atom, key Value, reviver *jsonR
 // A refusal is ignored: a property that cannot be redefined simply keeps its
 // value. A trap that throws is not, since that is user code failing rather than
 // the object declining.
-func (r *Runtime) reviveWrite(o *Object, key Atom, v Value) error {
+func (r *Runtime) reviveWrite(o Object, key Atom, v Value) error {
 	if v.IsUndefined() {
 		_, err := r.deleteProp(o, key, false)
 		return err
@@ -563,10 +583,10 @@ func (r *Runtime) reviveWrite(o *Object, key Atom, v Value) error {
 	// What is there already, as the parse left it, takes the value in place:
 	// to define a property that has every attribute as one with every
 	// attribute changes nothing else, whatever kind of data property it is.
-	if o.class == ClassObject && !key.IsIndex() {
-		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags == propDefault {
-			o.written(i, v)
-			o.vals()[i] = v
+	if r.objClass(o) == ClassObject && !key.IsIndex() {
+		if i := r.objFindOwn(o, key); i >= 0 && r.objShape(o).keys[i].flags == propDefault {
+			r.objWritten(o, i, v)
+			r.storeProp(o, i, v)
 			return nil
 		}
 	}
@@ -622,28 +642,45 @@ func (e *jsonEncoder) encode(buf []byte, v Value) ([]byte, bool, error) {
 // appendString writes a string that is a value, whose length it knows: each
 // of a string's bytes past its code units stays in the text, but for a lone
 // surrogate's, which its escape replaces.
-func (e *jsonEncoder) appendString(buf []byte, s *String) []byte {
-	text := s.Go()
-	buf, surrogates := appendJSONString(buf, text, s.ascii)
-	if !s.ascii {
-		e.wide = true
-		e.excess += len(text) - s.length - 2*surrogates
+func (e *jsonEncoder) appendString(buf []byte, s String) []byte {
+	// The text is read where it lies in the engine's heap, a rope made flat
+	// for the next time: nothing here collects.
+	if s == 0 {
+		return append(buf, `""`...)
 	}
+	text := e.rt.refs.FlatText(heap.Ref(s))
+	if text == "" {
+		text = e.rt.strFlatView(s)
+	}
+	units, _, flags := e.rt.refs.StringMeta(heap.Ref(s))
+	if flags&heap.StrFlagASCII != 0 {
+		buf, _ = appendJSONString(buf, text, true)
+		return buf
+	}
+	buf, surrogates := appendJSONString(buf, text, false)
+	e.wide = true
+	e.excess += len(text) - int(units) - 2*surrogates
 	return buf
 }
 
 // encodeObject is encode for an object.
 func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 	o := v.Object()
-	switch o.class {
+	var l *jsonLayout
+	if e.met == o {
+		l = e.metLayout
+	}
+	e.met = 0
+	cls := e.rt.objClass(o)
+	switch cls {
 	case ClassObject:
 		// What JSON.rawJSON made is its text, and is written as it is.
-		if o.flags&objHasExt != 0 && isRawJSON(v) {
+		if e.rt.objFlags(o)&objHasExt != 0 && e.rt.isRawJSON(v) {
 			text, err := e.rt.getValueProp(v, e.rt.atoms.intern("rawJSON"))
 			if err != nil {
 				return buf, false, err
 			}
-			s := text.String().Go()
+			s := e.rt.strFlatView(text.String())
 			if !wtf8.IsASCII(s) {
 				e.rescan = true
 			}
@@ -664,13 +701,13 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 		}
 		return e.encode(buf, Str(sv))
 	case ClassBooleanWrapper:
-		b, _ := o.dataOf().(bool)
+		b, _ := e.rt.objData(o).(bool)
 		return e.encode(buf, Bool(b))
 	case ClassBigIntWrapper:
 		return e.encodeBigIntWrapper(buf, v)
 	}
 
-	if o.IsCallable() || o.class == ClassProxy && hostNoJSON(o) {
+	if cls == ClassFunction || cls == ClassProxy && (e.rt.objIsCallable(o) || hostNoJSON(e.rt, o)) {
 		return buf, false, nil
 	}
 	if e.entered(o) {
@@ -684,12 +721,25 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 	}
 	e.enter(o)
 	var err error
+	isArr := cls == ClassArray
+	if cls == ClassProxy {
+		if isArr, err = e.rt.isArrayOfProxy(o); err != nil {
+			return buf, false, err
+		}
+	}
 	switch {
-	case o.class == ClassArray || o.IsArray():
+	case isArr:
 		buf, err = e.encodeElements(buf, v, o)
-	case o.class == ClassObject && o.flags&objHasExt == 0 && !e.hasAllowed:
-		if l := e.rt.jsonLayoutOf(o); l != nil && l.ordinary {
+	case cls == ClassObject && e.rt.objFlags(o)&objHasExt == 0 && !e.hasAllowed:
+		if l == nil {
+			l = e.rt.jsonLayoutOf(o)
+		}
+		if l != nil && l.ordinary {
+			// The layout's keys are read after what a value's getter or
+			// toJSON runs, which may give o another and drop this one.
+			e.layouts = append(e.layouts, e.rt.objShape(o))
 			buf, err = e.writeLayout(buf, v, o, l)
+			e.layouts = e.layouts[:len(e.layouts)-1]
 			break
 		}
 		fallthrough
@@ -714,7 +764,7 @@ const jsonStackScan = 64
 
 // entered reports whether o is being written, so that a cycle would write it
 // for ever.
-func (e *jsonEncoder) entered(o *Object) bool {
+func (e *jsonEncoder) entered(o Object) bool {
 	for _, x := range e.stack {
 		if x == o {
 			return true
@@ -724,23 +774,23 @@ func (e *jsonEncoder) entered(o *Object) bool {
 }
 
 // enter notes that o is being written.
-func (e *jsonEncoder) enter(o *Object) {
+func (e *jsonEncoder) enter(o Object) {
 	e.depth++
 	if len(e.stack) < jsonStackScan {
 		e.stack = append(e.stack, o)
 		return
 	}
 	if e.deep == nil {
-		e.deep = map[*Object]bool{}
+		e.deep = map[Object]bool{}
 	}
 	e.deep[o] = true
 }
 
 // leave notes that o, entered last, is written.
-func (e *jsonEncoder) leave(o *Object) {
+func (e *jsonEncoder) leave(o Object) {
 	e.depth--
 	if e.depth < jsonStackScan {
-		e.stack[e.depth] = nil
+		e.stack[e.depth] = 0
 		e.stack = e.stack[:e.depth]
 		return
 	}

@@ -54,7 +54,7 @@ func codeStays(t *testing.T, stress jitStressConfig, hook func(r *Runtime, b int
 			r.jitStress = stress
 			r.SetJITWarmUp(10, 10)
 		}
-		r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			if hook != nil && jit && len(args) == 1 && args[0].Number() >= 0 {
 				hook(rt, int(args[0].Number()))
 			}

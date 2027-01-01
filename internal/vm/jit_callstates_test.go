@@ -74,7 +74,7 @@ func callStatesSource(n int) string {
 }
 
 // A native call describes every value its caller holds, however many: a
-// caller of more than the 320 the context has room for (abi.MaxRecords)
+// caller of more than the 384 the context has room for (abi.MaxRecords)
 // had been refused, the interpreter running it. Where the callee leaves
 // native code or throws, Go makes the caller's frame of the
 // description, and each answer is the interpreter's, whether the collector
@@ -86,7 +86,7 @@ func TestJITCallStatesPastRecords(t *testing.T) {
 		for (var k = 0; k < 60; k++) out.push(f(k % 17, k % 9 === 8 ? { w: 1, v: k } : k % 9 === 7 ? { v: 'q' } : { v: k }));
 		out.join('\n')`
 	for _, marking := range []bool{false, true} {
-		for _, n := range []int{64, 310, 400, 1200} {
+		for _, n := range []int{64, 370, 440, 1200} {
 			t.Run(fmt.Sprintf("%d/marking=%v", n, marking), func(t *testing.T) {
 				if marking {
 					// Serial: the collector's gate, which marking holds.
@@ -106,7 +106,7 @@ func TestJITCallStatesPastRecords(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					out[i] = v.String().Go()
+					out[i] = rt.strGo(v.String())
 				}
 				if out[0] != out[1] {
 					a, b := strings.Split(out[1], "\n"), strings.Split(out[0], "\n")
@@ -161,7 +161,7 @@ func TestJITCallStatesShared(t *testing.T) {
 			t.Fatal(err)
 		}
 		// n calls of g answer i + 1 each, and the arrays their indices.
-		if got, want := v.String().Go(), fmt.Sprint(n*(39*40/2+40)+40*n*(n-1)/2); got != want {
+		if got, want := r.strGo(v.String()), fmt.Sprint(n*(39*40/2+40)+40*n*(n-1)/2); got != want {
 			t.Fatalf("%d values: got %s, want %s", n, got, want)
 		}
 		if calls < n {
@@ -226,10 +226,15 @@ func TestJITCallStatesBigInts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out[i] = v.String().Go()
+			out[i] = rt.strGo(v.String())
 		}
 		if out[0] != out[1] {
-			t.Fatalf("%s: %d values: got %.300s, interpreter %.300s", value, n, out[1], out[0])
+			at := 0
+			for at < min(len(out[0]), len(out[1])) && out[0][at] == out[1][at] {
+				at++
+			}
+			from := max(0, at-60)
+			t.Fatalf("%s: %d values: at %d of %d and %d: got %.120s, interpreter %.120s", value, n, at, len(out[1]), len(out[0]), out[1][from:], out[0][from:])
 		}
 		if e := jitRegOfForTest(r, jitGlobalClosureForTest(r, "f")); e == nil || e.code == nil {
 			t.Fatalf("%s: %d values: not compiled", value, n)

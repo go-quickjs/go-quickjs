@@ -3,6 +3,8 @@ package vm
 import (
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // typedCallbackScript calls every callback-taking method of every kind of
@@ -526,7 +528,7 @@ func TestTypedArrayCallbacksAgreeWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != typedCallbackWant {
+		if got := r.strGo(v.String()); got != typedCallbackWant {
 			diffLinesForTest(t, round, got, typedCallbackWant)
 		}
 		r.Close()
@@ -584,14 +586,14 @@ func TestTypedArrayCallbacksAllocateOncePerLoop(t *testing.T) {
 	for _, cb := range []Value{get("pure"), get("tree")} {
 		allocs := func(ta Value) float64 {
 			args := []Value{ta, cb}
-			return testing.AllocsPerRun(50, func() {
+			return allocsPerRun(t, r, 50, 2*heap.ExoticHdrSize, func() {
 				if _, err := r.Call(each, Undefined, args); err != nil {
 					t.Fatal(err)
 				}
 			})
 		}
 		if a, b := allocs(short), allocs(long); a != b && allocsOrdinary() {
-			t.Errorf("%v allocations over one element, %v over 256", a, b)
+			countErrorf(t, "%v allocations over one element, %v over 256", a, b)
 		}
 	}
 }

@@ -38,10 +38,10 @@ type SSACode struct {
 	calls   []*abi.CallState
 	goCalls []*abi.GoCallState
 	// homes are the homes its entries read, by PC (mir's Code.EntryHomes),
-	// which Run and CopyHomes fill; valueSize, numOffset and refOffset are
-	// its encoding's, for them.
-	homes                           []abi.EntryHome
-	valueSize, numOffset, refOffset int32
+	// which Run and CopyHomes fill; valueSize and numOffset are its
+	// encoding's, for them.
+	homes                []abi.EntryHome
+	valueSize, numOffset int32
 	// footprint is what the code holds (Footprint), which never changes
 	// while it is open.
 	footprint int
@@ -131,7 +131,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 		calls: c.Calls, goCalls: c.GoCalls, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
-		s.valueSize, s.numOffset, s.refOffset = enc.ValueSize, enc.NumOffset, enc.RefOffset
+		s.valueSize, s.numOffset = enc.ValueSize, enc.NumOffset
 	}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
@@ -225,7 +225,7 @@ func (s *SSACode) Run(pc int, ctx *abi.Context) error {
 
 // CopyHomes copies, for an entry at slot IR PC pc into ctx's frame, which
 // has every register in its window, each register the entry reads from its
-// home (mir's layRegHomes) there: its pointer word with Go's write barrier.
+// home (mir's layRegHomes) there, a plain copy of its word.
 // Run makes it; a caller that jumps to the entry's address (EntryAddress)
 // makes it first. A frame a native call entered with its parameters alone
 // has no window to copy from, and is never entered there by Go: it goes
@@ -240,7 +240,6 @@ func (s *SSACode) CopyHomes(pc int, ctx *abi.Context) {
 		from := unsafe.Add(ctx.Locals, int(h.Reg*s.valueSize))
 		to := unsafe.Add(ctx.Stack, int(h.Home*s.valueSize))
 		*(*uint64)(unsafe.Add(to, int(s.numOffset))) = *(*uint64)(unsafe.Add(from, int(s.numOffset)))
-		*(*unsafe.Pointer)(unsafe.Add(to, int(s.refOffset))) = *(*unsafe.Pointer)(unsafe.Add(from, int(s.refOffset)))
 	}
 }
 
@@ -577,14 +576,14 @@ func callGoClobberAddr() uintptr
 // that did not save one it reads after the call goes wrong.
 func CallGoClobber() uint64 { return uint64(callGoClobberAddr()) }
 
-// storeRef is where native code stores a pointer word while the collector
+// storeRef is where native code stores a pointer of Go's while Go's collector
 // marks (entry_*.s), and storeRefAddr its address: V8's code's call of its
 // write barrier, a routine that saves nothing native code keeps, calling
 // storeRefGo.
 func storeRef()
 func storeRefAddr() uintptr
 
-// StoreRef is where native code jumps to store a pointer word with Go's
+// StoreRef is where native code jumps to store a pointer of Go's with Go's
 // write barrier (abi.Encoding's StoreRef).
 func StoreRef() uint64 { return uint64(storeRefAddr()) }
 
@@ -622,7 +621,7 @@ func StoreRefCalls() uint64 { return storeRefCalls }
 // which storeRef's caller, native code, did not check, nor preempts: what
 // it does is the barrier's, which compiled Go makes in any function.
 // Neither the race detector nor checkptr is told of the store: slot is
-// any cell's pointer word, in an object, a frame's slots or the context.
+// any word of Go's memory native code writes a pointer of Go's to.
 //
 //go:nosplit
 //go:norace
@@ -642,13 +641,13 @@ func goCall(ctx *abi.Context) uintptr {
 	fail := ExpandGoCall(ctx)
 	ctx.GoStatus = 1
 	if HostCall != nil && HostCall(ctx) {
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 	} else if ctx.GoStatus == abi.GoCaught && ctx.GoLast != 0 {
 		// What it threw is the frame's handler's: on at the call's
 		// continuation there, asked only of a call Go did not make.
 		st := (*abi.GoCallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.GoLast))))
 		ctx.GoSite += uintptr(int64(st.Catch))
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 	} else if fail != 0 {
 		// Where the call goes if Go did nothing, its code testing nothing.
 		ctx.GoSite += uintptr(int64(fail))

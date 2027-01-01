@@ -209,7 +209,7 @@ func jitAgreesForTestMade(t *testing.T, cfg Config, c jitStressConfig, made func
 			}
 			continue
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%+v round %d (%s): got %s, interpreter %s", c, i, src, got, want)
 		}
 	}
@@ -226,9 +226,9 @@ func TestJITEscapeAllocates(t *testing.T) {
 	defer holdCollectorNow(t)()
 	r := jitAgreesForTestWith(t, jitStressConfig{}, escapeSetup, `literal(50)`, `literal(50)`, `construct(50)`, `construct(50)`, `nested(50)`, `nested(50)`, `dots(50)`, `dots(50)`)
 	for _, src := range []string{`literal(20000)`, `construct(20000)`, `nested(20000)`, `dots(20000)`} {
-		jitCallbackMallocs(t, r, src)
-		if n := jitCallbackMallocs(t, r, src); n > 200 {
-			t.Errorf("%s: %d allocations", src, n)
+		jitCallbackMallocs(t, r, src, anyBytes)
+		if n := jitCallbackMallocs(t, r, src, few); n > 200 {
+			countErrorf(t, "%s: %d allocations", src, n)
 		}
 	}
 }
@@ -272,11 +272,11 @@ func TestJITEscapeCollector(t *testing.T) {
 	for _, c := range []jitStressConfig{{}, {threshold: true, budget: 2, deopt: 3}} {
 		r := jitAgreesForTestWith(t, c, setup, rounds...)
 		if r.jit.materialized == 0 {
-			t.Errorf("%+v: Go made no object the code did not make", c)
+			countErrorf(t, "%+v: Go made no object the code did not make", c)
 		}
 	}
 	if calls == 0 {
-		t.Error("no call of Go")
+		countErrorf(t, "no call of Go")
 	}
 }
 

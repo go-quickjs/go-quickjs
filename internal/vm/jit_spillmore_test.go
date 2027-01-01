@@ -70,7 +70,7 @@ func spillMoreObject(r *Runtime, i int) Value {
 
 // spillMoreCollect defines collect, a collection, in r.
 func spillMoreCollect(r *Runtime) {
-	r.global.setOwnRaw(r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
 		func(*Runtime, Value, []Value) (Value, error) {
 			runtime.GC()
 			return Undefined, nil
@@ -112,12 +112,17 @@ func TestJITSpillMore(t *testing.T) {
 					spillMoreCollect(r)
 					r.jitMemoryLimit = 1 << 36
 				}
-				for i, c := range []Value{Float(7), Float(9), Str(NewString("q"))} {
-					args := []Value{Float(1.25 + float64(i)), Float(0.5), c, Undefined, Str(NewString("pp" + fmt.Sprint(i))), Float(2)}
+				for i, c := range []any{Float(7), Float(9), "q"} {
+					makeArgs := func(rt *Runtime) []Value {
+						cv, ok := c.(Value)
+						if !ok {
+							cv = Str(rt.newString(c.(string)))
+						}
+						return []Value{Float(1.25 + float64(i)), Float(0.5), cv, spillMoreObject(rt, i), Str(rt.newString("pp" + fmt.Sprint(i))), Float(2)}
+					}
 					fn0, _ := rts[0].GetProp(Obj(rts[0].Global()), rts[0].Intern(name))
 					guards := rts[0].RegNativeStats().Guards
-					args[3] = spillMoreObject(rts[0], i)
-					res := rts[0].RegNativeCall(fn0, args, false)
+					res := rts[0].RegNativeCall(fn0, makeArgs(rts[0]), false)
 					if res.Skipped != "" || res.Entered < 0 {
 						t.Fatalf("%s: not native: %q", name, res.Skipped)
 					}
@@ -126,8 +131,7 @@ func TestJITSpillMore(t *testing.T) {
 						t.Errorf("%s: no deoptimization at the string", name)
 					}
 					fn1, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern(name))
-					args[3] = spillMoreObject(rts[1], i)
-					v, err := rts[1].Call(fn1, Undefined, args)
+					v, err := rts[1].Call(fn1, Undefined, makeArgs(rts[1]))
 					if want := regNativeShow(rts[1], v, err); got != want {
 						t.Fatalf("%s(%d): natively %q, called %q", name, i, got, want)
 					}
@@ -160,8 +164,8 @@ func TestJITSpillMoreCompiles(t *testing.T) {
 	spillMoreCollect(r)
 	r.jitMemoryLimit = 1 << 36
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	r.RegNativeCall(fn, []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}, false)
-	cl := fn.Object().fn().closure
+	r.RegNativeCall(fn, []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(r.newString("pp")), Float(2)}, false)
+	cl := r.objFn(fn.Object()).closure
 	e := r.jit.regCache[r.jitRegKeyOf(cl)]
 	if e == nil || e.p == nil {
 		t.Fatalf("%s: not lowered", name)
@@ -205,13 +209,14 @@ func TestJITSpillStatesLinear(t *testing.T) {
 		spillMoreCollect(r)
 		r.jitMemoryLimit = 1 << 36
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		r.RegNativeCall(fn, []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}, false)
-		cl := fn.Object().fn().closure
+		r.RegNativeCall(fn, []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(r.newString("pp")), Float(2)}, false)
+		cl := r.objFn(fn.Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.p == nil {
 			t.Fatalf("%s: not lowered", name)
 		}
 		var ms runtime.MemStats
+		// Go's alone: a compile makes nothing of the engine's.
 		runtime.ReadMemStats(&ms)
 		before := ms.TotalAlloc
 		f, err := ssa.BuildWith(e.p, r.jitRegFeedbackFor(cl, e.p))

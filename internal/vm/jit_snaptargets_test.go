@@ -27,7 +27,7 @@ func init() {
 			restores = append(restores, func() { e.nativeCalls, e.inlines, e.viaLeaves = calls, inlines, vias })
 		}
 		applyFn, global := r.applyFn, r.globalThis
-		r.applyFn, r.globalThis = nil, Undefined
+		r.applyFn, r.globalThis = 0, Undefined
 		restores = append(restores, func() { r.applyFn, r.globalThis = applyFn, global })
 		return func() {
 			for i := len(restores) - 1; i >= 0; i-- {
@@ -71,7 +71,7 @@ func TestJITLearnedCopyCut(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	o := &Object{}
+	o := Object(1)
 	live := &jitEntry{jitLearned: &jitLearned{}}
 	live.nativeCalls = make([]jitInline, 1, 4)
 	live.nativeCalls[0] = jitInline{pc: 1}
@@ -200,7 +200,7 @@ func TestJITSnapshotFinishWritesTheAsking(t *testing.T) {
 			}
 			// An exit's, meanwhile: of a call the function makes, of an
 			// object no call is known to make.
-			met := &Object{}
+			met := Object(1)
 			exit := jitInline{pc: 0, obj: jitWeakObjOf(met), cl: jitWeakClosureOf(cl)}
 			e.nativeCalls = append(e.nativeCalls, exit)
 			finishes := r.jitState().goroutineTimes.FinishDerives

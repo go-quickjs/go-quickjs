@@ -196,7 +196,7 @@ func TestJITLazyAnswersOfCalls(t *testing.T) {
 			if c.new {
 				t.Cleanup(func() {
 					if made.Load() == 0 && !t.Failed() {
-						t.Error("no construction was left at a lazy exit in a frame a native call entered with its parameters alone")
+						countErrorf(t, "no construction was left at a lazy exit in a frame a native call entered with its parameters alone")
 					}
 				})
 			}
@@ -225,7 +225,7 @@ func TestJITLazyAnswersOfCalls(t *testing.T) {
 								if err != nil {
 									t.Fatalf("broken at every %d: %v", n, err)
 								}
-								if got := v.String().Go(); got != "15" {
+								if got := r.strGo(v.String()); got != "15" {
 									t.Fatalf("broken at every %d: %s, want 15", n, got)
 								}
 							}
@@ -284,7 +284,7 @@ func TestJITLazyConstructionByDefault(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != "820" {
+				if got := r.strGo(v.String()); got != "820" {
 					t.Errorf("%s, want 820", got)
 				}
 			})

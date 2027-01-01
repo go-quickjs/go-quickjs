@@ -43,7 +43,7 @@ func TestNativeCodeDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := mir.CompileARM64(f, abi.Encoding{ValueSize: 16, StoreRef: 1})
+	c, err := mir.CompileARM64(f, abi.Encoding{ValueSize: 8, StoreRef: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

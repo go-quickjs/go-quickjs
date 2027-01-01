@@ -92,7 +92,7 @@ func TestJITIn(t *testing.T) {
 			t.Errorf("viaCallee does not inline hasKey: %v", v.inlined())
 		}
 	}
-	p := r.global.getOwn(r.atoms.intern("P")).value().Object().getOwnVisible(r.atoms.intern("has")).value().Object().fn().closure
+	p := r.objFn(r.objGetOwnVisible(r.objGetOwn(r.global, r.atoms.intern("P")).value().Object(), r.atoms.intern("has")).value().Object()).closure
 	if v, ok := jitViewForTest(r, p); !ok || v.e.ssaStats.entries == 0 {
 		t.Fatalf("P.has never ran natively: %+v", v.e)
 	}
@@ -135,14 +135,14 @@ func TestJITInGoCalls(t *testing.T) {
 		t.Fatal(v, err)
 	}
 	if left := e.ssaStats.hosts - before.hosts; left != 0 || !code.same(r, jitGlobalClosureForTest(r, "count")) {
-		t.Errorf("count left native code %d times", left)
+		countErrorf(t, "count left native code %d times", left)
 	}
 	// arr's four number keys, 3, 0, 1 and 2, answered natively: two of
 	// its elements, its hole and one past them; and 'a' and 'b' of each,
 	// from the cache (hasCache), as its sets keep them: six entries, where
 	// three that fall in one set of two would put one out at each round.
 	if most, least := 3*8-4, 3*8-4-3*2; calls > most || calls < least {
-		t.Errorf("%d calls of Go, want from %d to %d, one for each in but arr's indices and the cached names", calls, least, most)
+		countErrorf(t, "%d calls of Go, want from %d to %d, one for each in but arr's indices and the cached names", calls, least, most)
 	}
 	// A proxy's trap, and an object key's toString, are Go's after an exit
 	// at each, called as often as the interpreter calls them.
@@ -155,16 +155,16 @@ func TestJITInGoCalls(t *testing.T) {
 	} {
 		before = e.ssaStats
 		v, err = r.Run(compileForTest(t, c.src))
-		if err != nil || v.String().Go() != c.want {
+		if err != nil || r.strGo(v.String()) != c.want {
 			t.Fatalf("%s: %v, %v, want %s", c.src, v, err, c.want)
 		}
 		if left := e.ssaStats.hosts - before.hosts; left != c.exits {
-			t.Errorf("%s: count left native code %d times, want %d", c.src, left, c.exits)
+			countErrorf(t, "%s: count left native code %d times, want %d", c.src, left, c.exits)
 		}
 	}
 }
 
 // jitGlobalClosureForTest is the closure the global name holds.
 func jitGlobalClosureForTest(r *Runtime, name string) *closure {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 }

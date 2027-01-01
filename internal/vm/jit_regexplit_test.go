@@ -4,7 +4,6 @@ package vm
 
 import (
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -163,9 +162,9 @@ func TestJITRegExpLiteralGivenBack(t *testing.T) {
 	// had before thousands of turns, not one filled in anew. (Not what
 	// the loops allocate: under checkptr each call of Go allocates.)
 	for _, src := range []string{"tests(4000)", "tests2(4000)"} {
-		had := map[unsafe.Pointer]bool{}
+		had := map[uint32]bool{}
 		for pool := range sizes {
-			for _, o := range pool.Objects[:pool.Count] {
+			for _, o := range pool.Refs[:pool.Count] {
 				had[o] = true
 			}
 		}
@@ -173,7 +172,7 @@ func TestJITRegExpLiteralGivenBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		for pool := range sizes {
-			for _, o := range pool.Objects[:pool.Count] {
+			for _, o := range pool.Refs[:pool.Count] {
 				if !had[o] {
 					t.Fatalf("%s filled a literal's pool anew", src)
 				}

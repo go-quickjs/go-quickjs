@@ -9,7 +9,7 @@ import (
 )
 
 // Native code reads the prototype of an object that keeps it in its table
-// (polyproto.go) there, not in its layout (mir's loadProto): instanceof,
+// (polyproto.go) there, not in its layout (mir's loadProtoAt): instanceof,
 // the in operator and reads up the chain of the first objects made on
 // prototypes made and dropped, and of objects made on them, answer as the
 // interpreter does, before and after their prototypes change; and a loop
@@ -64,9 +64,9 @@ func TestJITPolyProto(t *testing.T) {
 		}
 	}
 	// The objects the loop reads, the first of their prototypes, keep their prototypes in their tables.
-	xs := r.global.getOwn(r.atoms.intern("xs")).value().Object()
-	if o := xs.elemsOf()[1].Object(); o.flags&objPolyProto == 0 || o.proto().flags&objPolyProto == 0 {
-		t.Fatalf("xs[1] and its prototype: poly %v and %v; want both", o.flags&objPolyProto != 0, o.proto().flags&objPolyProto != 0)
+	xs := r.objGetOwn(r.global, r.atoms.intern("xs")).value().Object()
+	if o := r.objElems(xs)[1].Object(); r.objFlags(o)&objPolyProto == 0 || r.objFlags(r.objProto(o))&objPolyProto == 0 {
+		t.Fatalf("xs[1] and its prototype: poly %v and %v; want both", r.objFlags(o)&objPolyProto != 0, r.objFlags(r.objProto(o))&objPolyProto != 0)
 	}
 	for _, c := range cases {
 		wv, werr := want.Run(compileForTest(t, "String("+c+")"))
@@ -74,7 +74,7 @@ func TestJITPolyProto(t *testing.T) {
 		if werr != nil || gerr != nil {
 			t.Fatalf("%s: %v, interpreter's %v", c, gerr, werr)
 		}
-		if got, w := gv.String().Go(), wv.String().Go(); got != w {
+		if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 			t.Fatalf("%s: got %s, interpreter %s", c, got, w)
 		}
 	}
@@ -92,7 +92,7 @@ func TestJITPolyProto(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fn := r.global.getOwn(r.atoms.intern("isF")).value().Object().fn().closure
+	fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern("isF")).value().Object()).closure
 	cv, ok := jitViewForTest(r, fn)
 	if !ok {
 		t.Fatalf("isF was not compiled: %+v", cv.e)
@@ -157,7 +157,7 @@ func TestJITPolyProtoIn(t *testing.T) {
 	// deoptimizes at (ssa's unfedSite) -- each run, the loop then run on from
 	// the interpreter -- but megamorphic ones (jitFeedback.megamorphic),
 	// which Go makes from native code.
-	fn := r.global.getOwn(r.atoms.intern("probe")).value().Object().fn().closure
+	fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern("probe")).value().Object()).closure
 	cv, ok := jitViewForTest(r, fn)
 	if !ok {
 		t.Fatalf("probe was not compiled: %+v", cv.e)
@@ -212,11 +212,11 @@ func TestJITHolderLayoutSaysPrototype(t *testing.T) {
 		if werr != nil || gerr != nil {
 			t.Fatalf("%s: %v, interpreter's %v", c, gerr, werr)
 		}
-		if got, w := gv.String().Go(), wv.String().Go(); got != w {
+		if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 			t.Fatalf("%s: got %s, interpreter %s", c, got, w)
 		}
 	}
-	fn := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	if cv, ok := jitViewForTest(r, fn); !ok {
 		t.Fatalf("sum was not compiled: %+v", cv.e)
 	}

@@ -89,7 +89,7 @@ func TestJITInlinedCallbackFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := ref.strGo(v.String())
 	// The interpreter's own answer, as V8's: the built-in's frame between
 	// each callback and its caller.
 	for _, line := range []string{
@@ -129,7 +129,7 @@ func TestJITInlinedCallbackFrames(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want {
+					if got := r.strGo(v.String()); got != want {
 						t.Errorf("%+v:\n%s\nthe interpreter:\n%s", stress, got, want)
 					}
 					// Under stress the code leaves too often for

@@ -4,11 +4,13 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // jitFeedbackSumForTest is the mark the tier had before it counted
@@ -61,8 +63,8 @@ func jitFeedbackSumForTest(cl *closure) uint64 {
 				// holder's layout or the transition's.
 				idx = 0
 			}
-			h := uint64(uintptr(unsafe.Pointer(x.shape)))*31 + uint64(uintptr(unsafe.Pointer(x.p1)))*37 +
-				uint64(uintptr(unsafe.Pointer(x.s1)))*41 + uint64(uintptr(unsafe.Pointer(x.p2)))*43 +
+			h := uint64(uintptr(unsafe.Pointer(x.shape)))*31 + uint64(uintptr(x.p1))*37 +
+				uint64(uintptr(unsafe.Pointer(x.s1)))*41 + uint64(uintptr(x.p2))*43 +
 				uint64(uintptr(unsafe.Pointer(x.s2)))*47 + uint64(uintptr(unsafe.Pointer(x.next)))*53 + uint64(uint32(idx))*59
 			if x.getter {
 				h++
@@ -123,6 +125,12 @@ func genericSitesForTest(cl *closure) map[int]bool {
 // not, the caches hold what they held then (a set that
 // changed and came back, its shapes' addresses reused or not) or other
 // entries whose sum is the same (a cancellation), which it counts.
+//
+// Entries that name what a collection found dead go with it, and are no
+// learning (cacheSweep.prop): the sum moves, and the count must not. So the
+// oracle sees each collection of the runtime it watches, asks as the sweep does
+// which of the entries it noted name something dead, and takes a sum that moved
+// for the loss of those alone, at every site, as one that did not.
 type learnOracle struct {
 	last   map[*closureCode]learnSeen
 	checks int
@@ -131,12 +139,79 @@ type learnOracle struct {
 	// returned and cancelled count the checks whose count moved and sum
 	// did not, the caches' entries as they were or others.
 	returned, cancelled int
+	// swept counts those whose sum moved by what collections took alone.
+	swept int
 }
 
 type learnSeen struct {
 	sum   uint64
 	count uint32
 	held  []jitHeld
+	// dead are the entries of held, by site and place, that named something
+	// a collection since found dead.
+	dead map[[2]int]bool
+	// generic is the sites whose entries the sum leaves out.
+	generic map[int]bool
+}
+
+// learnSeenOf is what cl's caches have learned and hold.
+func learnSeenOf(cl *closure) learnSeen {
+	return learnSeen{sum: jitFeedbackSumForTest(cl), count: cl.jitLearned, held: heldOfForTest(cl), dead: map[[2]int]bool{}, generic: genericSitesForTest(cl)}
+}
+
+// onlySwept reports whether what now has is what was had but for entries that
+// named something dead: each entry left as it was, none new, a site given up
+// only where it lost one.
+func (was learnSeen) onlySwept(now learnSeen) bool {
+	if len(was.held) != len(now.held) {
+		return false
+	}
+	for i := range was.held {
+		a, b := &was.held[i], &now.held[i]
+		if was.generic[i] && now.generic[i] {
+			continue
+		}
+		left := 0
+		for j := range a.e[:a.n] {
+			x, y := jitHeld{n: 1}, jitHeld{n: 1}
+			x.e[0] = a.e[j]
+			found := slices.ContainsFunc(b.e[:b.n], func(e jitHeldEntry) bool {
+				y.e[0] = e
+				return x.same(&y)
+			})
+			if found {
+				left++
+			} else if !was.dead[[2]int{i, j}] {
+				return false
+			}
+		}
+		if left != b.n || b.reads > a.reads || b.deep > a.deep || a.gaveUp && !b.gaveUp || b.gaveUp && !a.gaveUp && left == a.n {
+			return false
+		}
+	}
+	return true
+}
+
+// watch has o see r's collections, those of the runtimes before it being over.
+func (o *learnOracle) watch(r *Runtime) {
+	clear(o.last)
+	sweep := r.heap.TraceWeak
+	r.heap.TraceWeak = func(isMajor bool, isLive func(heap.Ref) bool) {
+		w := cacheSweep{isMajor: isMajor, isLive: isLive, isRecordLive: r.heap.IsRecordLive}
+		for _, seen := range o.last {
+			for i := range seen.held {
+				for j, e := range seen.held[i].e[:seen.held[i].n] {
+					// One that was dead before has names that may be others' now.
+					if !seen.dead[[2]int{i, j}] && w.deadEntry(&propCache{shape: e.shape, s1: e.s1, s2: e.s2, next: e.next, p1: e.p1, p2: e.p2}) {
+						seen.dead[[2]int{i, j}] = true
+					}
+				}
+			}
+		}
+		if sweep != nil {
+			sweep(isMajor, isLive)
+		}
+	}
 }
 
 // heldOfForTest is what cl's caches hold, cache by cache (jitHeld).
@@ -189,14 +264,16 @@ func watchLearning(t *testing.T) *learnOracle {
 // taken records what cl's caches hold where the tier takes the mark its
 // next check compares with: what changed between the two is the check's.
 func (o *learnOracle) taken(cl *closure) {
-	o.last[cl.closureCode] = learnSeen{sum: jitFeedbackSumForTest(cl), count: cl.jitLearned, held: heldOfForTest(cl)}
+	o.last[cl.closureCode] = learnSeenOf(cl)
 }
 
 func (o *learnOracle) check(cl *closure) {
 	o.checks++
-	now := learnSeen{sum: jitFeedbackSumForTest(cl), count: cl.jitLearned, held: heldOfForTest(cl)}
+	now := learnSeenOf(cl)
 	if was, ok := o.last[cl.closureCode]; ok {
 		switch {
+		case now.sum != was.sum && now.count == was.count && was.onlySwept(now):
+			o.swept++
 		case now.sum != was.sum && now.count == was.count:
 			name := "?"
 			if cl.fn != nil {
@@ -251,11 +328,14 @@ func runLearnCase(t *testing.T, k learnCase, native bool) {
 	if fn == "" {
 		fn = "f"
 	}
-	cl := globalObject(r, fn).fn().closure
+	cl := r.objFn(globalObject(r, fn)).closure
 	sum, count := jitFeedbackSumForTest(cl), cl.jitLearned
 	run(k.learn)
 	if jitFeedbackSumForTest(cl) == sum {
-		t.Fatalf("%s's caches' sum did not move across %q: the case learns nothing", fn, k.learn)
+		// Under GC stress a site's cases die between its runs, and it has met
+		// all it is told of before k.learn.
+		countErrorf(t, "%s's caches' sum did not move across %q: the case learns nothing", fn, k.learn)
+		return
 	}
 	if cl.jitLearned == count {
 		t.Errorf("%s's caches learned across %q, their count of learnings %d did not move", fn, k.learn, count)
@@ -478,6 +558,7 @@ func TestJITLearningOracle(t *testing.T) {
 			runtime := func() *Runtime {
 				r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
 				r.SetJITWarmUp(3, 2)
+				o.watch(r)
 				return r
 			}
 			for _, k := range learnCases {
@@ -519,8 +600,8 @@ func TestJITLearningOracle(t *testing.T) {
 			for _, m := range o.missed {
 				t.Errorf("sum moved, count did not: %s", m)
 			}
-			t.Logf("%d checks; the count moved where the sum did not at %d with the entries as they were, at %d with others summing alike",
-				o.checks, o.returned, o.cancelled)
+			t.Logf("%d checks; the count moved where the sum did not at %d with the entries as they were, at %d with others summing alike; the sum moved by what collections took at %d",
+				o.checks, o.returned, o.cancelled, o.swept)
 		})
 	}
 }
@@ -532,13 +613,24 @@ func TestJITLearningOracle(t *testing.T) {
 // closure and fills the second three when second is called.
 func learnCancelForTest(t *testing.T, r *Runtime) (*closure, func()) {
 	t.Helper()
-	cl := globalObject(r, "f").fn().closure
+	cl := r.objFn(globalObject(r, "f")).closure
 	// f never runs, so that its caches learn from the fills below alone, and
 	// has its tables as a first run makes them.
 	r.regOf(cl)
 	c := &cl.ic[0]
 	var layouts [3]shape
-	protos := make([]Object, 16)
+	// Objects made in a row lie so but where a block of the heap ends.
+	var protos []Object
+	for tries := 0; len(protos) < 16; tries++ {
+		if tries == 1000 {
+			t.Fatal("objects made in a row do not lie at a uniform stride: the test's premise changed")
+		}
+		o := keepValue(t, r, Obj(r.NewObject())).Object()
+		if n := len(protos); n > 1 && o-protos[n-1] != protos[1]-protos[0] {
+			protos = protos[:0]
+		}
+		protos = append(protos, o)
+	}
 	protoLayouts := make([]shape, 16)
 	const base = 5
 	// Each fill counted as the first of its shape's: a site that has met
@@ -546,7 +638,7 @@ func learnCancelForTest(t *testing.T, r *Runtime) (*closure, func()) {
 	// change its compile reads.
 	fill := func(i, at int) {
 		learns := r.jitLearnsNow()
-		r.fillCache(c, propCache{shape: &layouts[i], idx: 1, fills: uint8(i + 1), p1: &protos[base+at], s1: &protoLayouts[base+at]}, true)
+		r.fillCache(c, propCache{shape: &layouts[i], idx: 1, fills: uint8(i + 1), p1: protos[base+at], s1: &protoLayouts[base+at]}, true)
 		r.regFilled(cl, learns)
 	}
 	for i, at := range []int{6, 7, -4} {
@@ -571,7 +663,8 @@ func TestJITLearningPureMethodRead(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	g := globalObject(r, "g").fn()
+	gObj := globalObject(r, "g")
+	g := r.objFn(gObj)
 	cl := g.closure
 	if cl.reg == nil || cl.reg.rc.Leaf != bytecode.LeafPure {
 		t.Fatalf("g's body is not a pure one (%v): the test's premise changed", cl.reg.rc.Leaf)
@@ -580,7 +673,7 @@ func TestJITLearningPureMethodRead(t *testing.T) {
 	// An object for this: a sloppy body called without one is not run
 	// frameless.
 	q := Obj(globalObject(r, "Q"))
-	if _, ok := r.pureCall(g, q, []Value{q}); !ok {
+	if _, ok := r.pureCall(gObj, g, q, []Value{q}); !ok {
 		t.Fatal("pureCall did not answer g(Q)")
 	}
 	if jitFeedbackSumForTest(cl) == sum {

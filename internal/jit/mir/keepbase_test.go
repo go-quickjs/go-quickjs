@@ -49,23 +49,23 @@ var keepRule = frameRule{what: "a keep cell's displacement", sources: []string{"
 // the arithmetic that borrows DX, from its saved Stack (spillBase); in
 // clearSpillRefs, from the operands' first the context names, which an
 // entry loads into that register after.
-var spillRule = frameRule{what: "a spill slot's displacement", sources: []string{"spillDisp", "spillRefDisp"},
+var spillRule = frameRule{what: "a spill slot's displacement", sources: []string{"spillDisp"},
 	base: func(e ast.Expr) bool {
 		return isKvr(e) || isCall(e, "spillBase") || isIdent(e, "regStack") || isIdent(e, "a64Stack")
 	},
 	exempt: map[string]bool{"clearSpillRefs": true}}
 
 // headerRule is the level's header words': slots of the frame past its
-// keep cells (layHeader), from the operands' register; in headerAt, from
-// the operands' first its base holds.
+// keep cells (layHeader), from the operands' register; in headerAt and
+// functionAt, from the operands' first its base holds.
 var headerRule = frameRule{what: "a header word's displacement", sources: []string{"hvo"},
 	// ownBase is the operands' register wherever ownDisp is a header
 	// word's: the level's own words.
 	base: func(e ast.Expr) bool { return isKvr(e) || isCall(e, "ownBase") },
-	// headerAt lays a frame's header from the operands' first a register
+	// headerAt and functionAt lay a frame's header from the operands' first a register
 	// holds before the operands' register is the frame's; genFrame the
 	// generator's words so (abi.LevelGenObject, LevelGenCursor).
-	exempt: map[string]bool{"headerAt": true, "genFrame": true}}
+	exempt: map[string]bool{"headerAt": true, "functionAt": true, "genFrame": true}}
 
 // frameBaseFindings is keepBaseFindings for rule's slots.
 func frameBaseFindings(fset *token.FileSet, files []*ast.File, rule frameRule) []string {

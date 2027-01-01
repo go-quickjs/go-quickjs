@@ -56,7 +56,7 @@ func TestRecordStoreCases(t *testing.T) {
 				if err != nil {
 					t.Fatalf("jit %v: %v", jit, err)
 				}
-				if got := v.String().Go(); got != c.want {
+				if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("jit %v: got %s, want %s", jit, got, c.want)
 				}
 				r.Close()

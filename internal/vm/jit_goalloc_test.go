@@ -3,8 +3,9 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A call of Go native code makes allocates nothing of its own: the
@@ -49,16 +50,15 @@ func TestJITGoCallAllocatesNothing(t *testing.T) {
 		run()
 	}
 	const n = 10
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
+	before := figuresOf(r)
 	for range n {
 		run()
 	}
-	runtime.ReadMemStats(&after)
+	after := before.since(t, r, n*1000*heap.ExoticHdrSize+few) // the wrapper of each write
 	writes := float64(n * 1000)
-	per := float64(after.Mallocs-before.Mallocs) / writes
+	per := float64(after.mallocs) / writes
 	if per > 2.5 {
-		t.Errorf("%.2f allocations a write of a number's property; want 2, the wrapper's", per)
+		countErrorf(t, "%.2f allocations a write of a number's property; want 2, the wrapper's", per)
 	}
 	t.Logf("%.2f allocations a write", per)
 }

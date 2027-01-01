@@ -192,6 +192,13 @@ func (a *Asm) LoadIdxScaled(dst, base, index Reg, scale uint8, disp int32) {
 	a.modrmSIB(byte(dst), base, index, scale, disp)
 }
 
+// LoadU32IdxScaled is LoadIdxScaled of 32 bits, zero-extended.
+func (a *Asm) LoadU32IdxScaled(dst, base, index Reg, scale uint8, disp int32) {
+	a.rexSIB(false, byte(dst), byte(index), byte(base), false)
+	a.emit(0x8B)
+	a.modrmSIB(byte(dst), base, index, scale, disp)
+}
+
 // LoadU32Idx is dst = [base + index + disp], 32 bits, zero-extended.
 func (a *Asm) LoadU32Idx(dst, base, index Reg, disp int32) {
 	a.rexSIB(false, byte(dst), byte(index), byte(base), false)
@@ -357,6 +364,14 @@ func (a *Asm) LoadSDIdx(dst XReg, base, index Reg, disp int32) {
 	a.rexSIB(false, byte(dst), byte(index), byte(base), false)
 	a.emit2(0x0F, 0x10)
 	a.modrmSIB(byte(dst), base, index, 0, disp)
+}
+
+// LoadSDIdxScaled is dst = the double at [base + index<<scale + disp].
+func (a *Asm) LoadSDIdxScaled(dst XReg, base, index Reg, scale uint8, disp int32) {
+	a.emit(0xF2)
+	a.rexSIB(false, byte(dst), byte(index), byte(base), false)
+	a.emit2(0x0F, 0x10)
+	a.modrmSIB(byte(dst), base, index, scale, disp)
 }
 
 // StoreSSIdx is [base + index + disp] = the float in src.

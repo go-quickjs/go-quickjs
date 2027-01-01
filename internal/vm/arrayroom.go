@@ -1,7 +1,5 @@
 package vm
 
-import "weak"
-
 // An empty array literal learns the length its arrays grow to, so repeated
 // results need not allocate every buffer on the way there.
 //
@@ -42,9 +40,10 @@ const (
 // arrayRoom is an empty literal's site.
 type arrayRoom struct {
 	// sample is the array the site last made, while it is held strongly,
-	// and weak what is left of it after a collection: at most one is set.
-	sample *Object
-	weak   weak.Pointer[Object]
+	// and weak what is left of it after a collection (swept by
+	// sweepWeakCollections): at most one is set.
+	sample Object
+	weak   Object
 	// room is the capacity the site's next array is made with, 0 for
 	// ordinary growth; previous is the last length seen.
 	room, previous int
@@ -59,11 +58,15 @@ type arrayRoom struct {
 	// result came to, not what a callback's growing array had reached.
 	// Native code's literal takes only that room (jitLiteralArraySource).
 	confirmed int32
+	// shapeID caches the ClassArray root shape's RecordID for native bump
+	// allocation in RNewArrayE while wait > 0 and room == 0 (fits in the
+	// 4-byte tail padding so arrayRoom stays 40 bytes).
+	shapeID uint32
 }
 
 // arrayObserve notes a's length as s's latest sample.
-func arrayObserve[_ any](s *arrayRoom, a *Object) {
-	n := len(a.elemsOf())
+func arrayObserve[_ any](r *Runtime, s *arrayRoom, a Object) {
+	n := len(r.objElems(a))
 	if n > arrayRoomLimit {
 		n = 0
 	}
@@ -79,8 +82,8 @@ func arrayObserve[_ any](s *arrayRoom, a *Object) {
 // where it is what a result came to, the room that confirms
 // (arrayRoom's confirmed). It is no generic function, which the layout
 // lock does not hold among the others.
-func arrayConfirm(s *arrayRoom, a *Object) {
-	arrayObserve[struct{}](s, a)
+func arrayConfirm(r *Runtime, s *arrayRoom, a Object) {
+	arrayObserve[struct{}](r, s, a)
 	s.confirmed = int32(s.room)
 }
 
@@ -95,32 +98,32 @@ func arraySamplesLetGo[_ any](r *Runtime) {
 	keep := r.arraySamples[:0]
 	for _, s := range r.arraySamples {
 		if r.frameDepth != 0 {
-			if s.sample != nil {
+			if s.sample != 0 {
 				// A sample may disappear before the next literal. Give
 				// unused room back now, even if its final length is lost.
-				if n := len(s.sample.elemsOf()); n < s.room {
+				if n := len(r.objElems(s.sample)); n < s.room {
 					s.room = n
 					if n < arrayRoomLeast {
 						s.room = 0
 					}
 				}
-				s.weak = weak.Make(s.sample)
-				s.sample = nil
+				s.weak = s.sample
+				s.sample = 0
 			}
-			if s.weak.Value() != nil {
+			if s.weak != 0 {
 				keep = append(keep, s)
 				continue
 			}
 		} else {
 			a := s.sample
-			if a == nil {
-				a = s.weak.Value()
+			if a == 0 {
+				a = s.weak
 			}
-			if a != nil {
-				arrayConfirm(s, a)
+			if a != 0 {
+				arrayConfirm(r, s, a)
 			}
 		}
-		s.sample, s.weak, s.listed = nil, weak.Pointer[Object]{}, false
+		s.sample, s.weak, s.listed = 0, 0, false
 	}
 	clear(r.arraySamples[len(keep):])
 	r.arraySamples = keep
@@ -175,31 +178,30 @@ func (n *arrayEmptyNode[_]) make(r *Runtime, cc *closureCode) Value {
 	track := s.wait == 0
 	if track {
 		previous := s.sample
-		if previous == nil {
-			previous = s.weak.Value()
-			s.weak = weak.Pointer[Object]{}
+		if previous == 0 {
+			previous = s.weak
+			s.weak = 0
 		}
-		if previous != nil {
-			arrayObserve[struct{}](s, previous)
+		if previous != 0 {
+			arrayObserve[struct{}](r, s, previous)
 			if s.wait != 0 {
-				s.sample = nil
+				s.sample = 0
 				track = false
 			}
 		}
 	} else {
 		s.wait--
 	}
-	var a *Object
+	var a Object
 	if s.room == 0 {
-		// newArrayObject of no room, for what it would ask of n.
-		ao := new(arrayObject)
-		ao.Object = Object{shape: rootFor(ClassArray, r.proto.array), class: ClassArray,
-			flags: objExtensible | objArrayLengthWritable | objHasExt}
-		ao.side.elems = ao.inline[:0]
-		a = &ao.Object
+		a = r.newObj(r.proto.array, ClassArray)
+		if a != 0 {
+			if sh := r.objShape(a); sh != nil && sh.recordID != 0 {
+				s.shapeID = sh.recordID
+			}
+		}
 	} else {
-		a = newArrayObject(r.proto.array, s.room)
-		a.extOf().elems = a.elemsOf()[:0]
+		a = r.newArrRoom(r.proto.array, s.room)
 	}
 	if track {
 		if !s.listed {

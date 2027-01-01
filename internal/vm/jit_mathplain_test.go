@@ -60,7 +60,7 @@ func TestJITMathPlainCall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 		}
 	}
@@ -81,7 +81,7 @@ func TestJITMathPlainCall(t *testing.T) {
 			t.Errorf("%s ran natively %d times, made %d calls of Go with frames and left its code %d times", name, entries, calls, hosts)
 		}
 	}
-	treeId := r.global.getOwn(r.atoms.intern("treeId")).value().Object().fn().closure
+	treeId := r.objFn(r.objGetOwn(r.global, r.atoms.intern("treeId")).value().Object()).closure
 	if e, link := jitEntryLinkOfForTest(r, treeId); e == nil || link == nil {
 		t.Error("treeId has no code native callers call")
 	} else {
@@ -106,7 +106,7 @@ func TestJITMathPlainCall(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 		}
 	}

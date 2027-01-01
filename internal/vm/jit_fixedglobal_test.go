@@ -96,12 +96,14 @@ func TestJITFixedGlobalsAfterFailure(t *testing.T) {
 			case err != nil:
 				got = append(got, strings.SplitN(err.Error(), ":", 2)[0])
 			case v.IsString():
-				got = append(got, v.String().Go())
+				got = append(got, r.strGo(v.String()))
 			default:
 				got = append(got, fmt.Sprint(v))
 			}
 		}
-		other := r.NewRealm()
+		other := keepRealm(t, r)
+		otherRoot := r.NewRealmRoot(other)
+		defer r.heap.ReleaseHostRoot(otherRoot)
 		run(other, "Object.defineProperty(globalThis, 'U', {value: 7, writable: true}); Object.defineProperty(globalThis, 'N', {value: 7, writable: true}); ''")
 		run(nil, fixedGlobalSrc)
 		run(other, fixedGlobalSrc)
@@ -145,7 +147,7 @@ func TestJITFixedGlobalsAfterFailure(t *testing.T) {
 				t.Errorf("%s: f and h ran natively %d and %d times, want both", m.name, native["f [reg]"], native["h [reg]"])
 			}
 			fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-			cl := fv.Object().fn().closure
+			cl := r.objFn(fv.Object()).closure
 			l := r.jit.regLearned[r.jitRegKeyOf(cl)]
 			failed := 0
 			for rpc, w := range cl.reg.rc.Code {

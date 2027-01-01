@@ -983,11 +983,9 @@ const (
 )
 
 // RFrameRecRegs is how many registers below a call's window hold the
-// callee's frame record (docs/register-interpreter.md, "Frames and
-// calls"): its caller's continuation, its position and window, and the
-// callee's closure where the window's register 0 does not hold it. The
-// caller reserves them with the window and reads none of them.
-const RFrameRecRegs = 2
+// callee's frame record (4 × 8-byte Value = 32 bytes: continuation,
+// caller's closure, call instruction address, and caller's window).
+const RFrameRecRegs = 4
 
 // RegCode is a function's code in the register form.
 type RegCode struct {

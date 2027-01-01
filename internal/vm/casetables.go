@@ -21,8 +21,8 @@ import (
 // asciiCase is caseConvert for an ASCII string, in which only the 26 letters
 // have a case, each the other's with bit 5 flipped. A string with none to
 // change is returned as it is.
-func asciiCase(s *String, upper bool) *String {
-	g := s.Go()
+func (r *Runtime) asciiCase(s String, upper bool) String {
+	g := r.strFlatView(s)
 	lo, hi := byte('A'), byte('Z')
 	if upper {
 		lo, hi = 'a', 'z'
@@ -34,8 +34,9 @@ func asciiCase(s *String, upper bool) *String {
 	if i == len(g) {
 		return s
 	}
-	// Written into the String's own allocation where it is short.
-	out, b := newFlatBytes(len(g))
+	out, b := r.newFlatASCII(len(g))
+	// Re-fetch view after allocation in case heap grew.
+	g = r.strFlatView(s)
 	copy(b, g[:i])
 	for ; i < len(g); i++ {
 		c := g[i]
@@ -44,8 +45,6 @@ func asciiCase(s *String, upper bool) *String {
 		}
 		b[i] = c
 	}
-	out.setBytes(b)
-	out.length, out.ascii = s.length, true
 	return out
 }
 
@@ -66,7 +65,7 @@ const caseMemoWays = 4
 // result is the conversion of a text where each of its bytes is that byte
 // converted (isCaseOf).
 type caseMemo struct {
-	sets [64][caseMemoWays]*String
+	sets [64][caseMemoWays]String
 	// next is the way the next result put in takes, in turn.
 	next uint8
 }
@@ -76,10 +75,10 @@ type caseMemo struct {
 // caseMemoMax bytes remembered, in a memo made at the first conversion,
 // so that the same text converted again is the same string, which a
 // string's immutability allows.
-func (r *Runtime) asciiCaseMemo(s *String, upper bool) *String {
-	g := s.Go()
+func (r *Runtime) asciiCaseMemo(s String, upper bool) String {
+	g := r.strFlatView(s)
 	if len(g) > caseMemoMax || len(g) == 0 {
-		return asciiCase(s, upper)
+		return r.asciiCase(s, upper)
 	}
 	if len(g) == 1 {
 		c := g[0]
@@ -100,11 +99,14 @@ func (r *Runtime) asciiCaseMemo(s *String, upper bool) *String {
 	}
 	set := &m.sets[h]
 	for _, out := range set {
-		if out != nil && len(out.s) == len(g) && isCaseOf(out.s, g, upper) {
-			return out
+		if out != 0 {
+			ov := r.strFlatView(out)
+			if len(ov) == len(g) && isCaseOf(ov, g, upper) {
+				return out
+			}
 		}
 	}
-	out := asciiCase(s, upper)
+	out := r.asciiCase(s, upper)
 	if out != s {
 		set[m.next%caseMemoWays] = out
 		m.next++

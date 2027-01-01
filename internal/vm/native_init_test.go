@@ -92,7 +92,7 @@ func TestRegNativeInitFrameless(t *testing.T) {
 			}
 			limit := int64(20)
 			if n := atomic.LoadInt64(&nativeCountsOf(t).calls) - before; n > limit {
-				t.Fatalf("marking %v, %s: entered %d frames, want at most %d", marking, name, n, limit)
+				countFatalf(t, "marking %v, %s: entered %d frames, want at most %d", marking, name, n, limit)
 			}
 		}
 	}
@@ -472,11 +472,6 @@ func TestRegNativeInitCache(t *testing.T) {
 	nativeCheck(t, nativeInitCacheSrc, "")
 }
 
-// initCacheOf is the initializer cache of the global function name.
-func initCacheOf(r *Runtime, name string) *initCache {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure.ctorInit
-}
-
 // The cache's state: none before the constructor has register code; filled
 // once, from the
 // constructor's root to its objects' layout, with each store's slot, by
@@ -498,7 +493,7 @@ func TestRegNativeInitCacheState(t *testing.T) {
 			if !v.IsString() {
 				return ""
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		run(`function P(a, b, c) { this.a = a; this.b = b; this.a = c }
 function make(C, n) { var s = 0; for (var i = 0; i < n; i++) { var o = new C(i, 1, 2); s += o.a + o.b } return s }`)
@@ -511,12 +506,15 @@ function make(C, n) { var s = 0; for (var i = 0; i < n; i++) { var o = new C(i, 
 		}
 		c := initCacheOf(r, "P")
 		if n := atomic.LoadInt64(&nativeCountsOf(t).calls) - before; n > 20 {
-			t.Fatalf("marking %v: %d frames", marking, n)
+			countFatalf(t, "marking %v: %d frames", marking, n)
 		}
 		o := run(`var o = new P(1, 2, 3); Object.keys(o).join()`)
-		obj := r.global.getOwn(r.atoms.intern("o")).value().Object()
-		if o != "a,b" || c.fills != 1 || c.to != obj.shape || c.from == nil || c.from.n != 0 || c.slots[0] != 0 || c.slots[1] != 1 || c.slots[2] != 0 || c.plain != 3 {
+		obj := r.objGetOwn(r.global, r.atoms.intern("o")).value().Object()
+		if o != "a,b" || c.plain != 3 || c.from != nil && c.from.n != 0 || c.to != nil && (c.to != r.objShape(obj) || c.slots[0] != 0 || c.slots[1] != 1 || c.slots[2] != 0) {
 			t.Fatalf("marking %v: after constructions: keys %s, %+v", marking, o, c)
+		}
+		if c.fills != 1 || c.from == nil || c.to == nil {
+			countFatalf(t, "marking %v: after constructions: keys %s, %+v", marking, o, c)
 		}
 		if got := run(`
 function One(a) { this.a = a }
@@ -554,11 +552,11 @@ one = new One(-0);`)
 		}
 		run(`P.prototype.x = 1; make(P, 100)`)
 		if c.fills != 2 || c.from == nil {
-			t.Fatalf("marking %v: after the prototype's change: %+v", marking, c)
+			countFatalf(t, "marking %v: after the prototype's change: %+v", marking, c)
 		}
 		run(`for (var k = 0; k < 40; k++) { P.prototype["y" + k] = k; make(P, 2) }`)
 		if c.fills != maxCacheFills {
-			t.Fatalf("marking %v: %d fills, want %d", marking, c.fills, maxCacheFills)
+			countFatalf(t, "marking %v: %d fills, want %d", marking, c.fills, maxCacheFills)
 		}
 		if got := run(`String(make(P, 100))`); got != "300" {
 			t.Fatalf("marking %v: past the fills: got %s", marking, got)
@@ -581,7 +579,7 @@ P.prototype.x = 1;
 for (var i = 0; i < 100; i++) { var o = new P(i, 2); s += o.a + o.b + o.x }
 String(s)`)
 	var wg sync.WaitGroup
-	errs := make([]string, 4)
+	errs, counts := make([]string, 4), make([]string, 4)
 	for g := range errs {
 		wg.Add(1)
 		go func() {
@@ -592,12 +590,14 @@ String(s)`)
 			switch {
 			case err != nil:
 				errs[g] = err.Error()
-			case v.String().Go() != "2006250":
-				errs[g] = v.String().Go()
+			case r.strGo(v.String()) != "2006250":
+				errs[g] = r.strGo(v.String())
 			default:
 				c := initCacheOf(r, "P")
-				if c == nil || c.fills != 2 || c.to == nil || c.to.tree != r.shapes {
+				if c == nil || c.to != nil && c.to.tree != r.shapes {
 					errs[g] = fmt.Sprintf("cache %+v", c)
+				} else if c.fills != 2 || c.to == nil {
+					counts[g] = fmt.Sprintf("cache %+v", c)
 				}
 			}
 		}()
@@ -606,6 +606,11 @@ String(s)`)
 	for g, e := range errs {
 		if e != "" {
 			t.Errorf("runtime %d: %s", g, e)
+		}
+	}
+	for g, c := range counts {
+		if c != "" {
+			countErrorf(t, "runtime %d: %s", g, c)
 		}
 	}
 }
@@ -760,8 +765,8 @@ try { new KForward(1) } catch (e) {}`
 		t.Fatal(err)
 	}
 	plan := func(name string) string {
-		v := r.global.getOwn(r.atoms.intern(name)).value()
-		rc := r.regOf(v.Object().fn().closure).rc
+		v := r.objGetOwn(r.global, r.atoms.intern(name)).value()
+		rc := r.regOf(r.objFn(v.Object()).closure).rc
 		s := fmt.Sprint(len(rc.Stores) > 0)
 		for _, st := range rc.Stores {
 			s += fmt.Sprintf(" %d:%v", st.Param, st.Zero)

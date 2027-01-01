@@ -3,20 +3,20 @@ package vm
 import (
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A for-of's cursor and its object -- every for-of's, spread's and array
-// destructuring's -- are 88 bytes, in the size class of 96: the object
-// has no ext, its class saying where the state is, and what only for-in
-// walks is kept apart in its own cursor's allocation, which fits 192
-// bytes.
+// destructuring's -- are 56 bytes, and what only for-in walks is kept apart in
+// its own cursor's allocation, which fits 192 bytes.
 func TestCursorSizes(t *testing.T) {
 	t.Parallel()
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("sizes of a 64-bit build")
 	}
-	if size := unsafe.Sizeof(iterObject{}); size != 88 {
-		t.Errorf("iterObject is %d bytes, want 88", size)
+	if size := unsafe.Sizeof(iterObject{}); size != 56 {
+		t.Errorf("iterObject is %d bytes, want 56", size)
 	}
 	if size := unsafe.Sizeof(forInObject{}); size > 192 {
 		t.Errorf("forInObject is %d bytes, want at most 192", size)
@@ -33,9 +33,9 @@ func TestCursorOneAllocation(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	arr := Obj(r.newArrayFrom([]Value{Int(1), Int(2), Int(3)}))
-	if n := testing.AllocsPerRun(100, func() {
+	if n := allocsPerRun(t, r, 100, heap.ExoticHdrSize, func() {
 		cur, err := r.startForOf(arr)
-		if err != nil || cursorOf(cur) == nil || cursorOf(cur).arr == nil {
+		if err != nil || r.cursorOf(cur) == nil || r.cursorOf(cur).arr == 0 {
 			t.Fatal("no cursor over the array")
 		}
 	}); n != 1 && allocsOrdinary() {
@@ -53,8 +53,8 @@ func TestCursorOneAllocation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tt.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tt.want {
-			t.Errorf("%s = %s, want %s", tt.src, got.Go(), tt.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tt.want {
+			t.Errorf("%s = %s, want %s", tt.src, r.strGo(got), tt.want)
 		}
 	}
 }
@@ -88,8 +88,8 @@ func TestTreeForInAsInterpreter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tc.want {
-			t.Errorf("%s = %q, want %q", tc.src, got.Go(), tc.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tc.want {
+			t.Errorf("%s = %q, want %q", tc.src, r.strGo(got), tc.want)
 		}
 		r.Close()
 	}
@@ -119,8 +119,8 @@ func TestTreeMapIterAsInterpreter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tc.want {
-			t.Errorf("%s = %q, want %q", tc.src, got.Go(), tc.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tc.want {
+			t.Errorf("%s = %q, want %q", tc.src, r.strGo(got), tc.want)
 		}
 		r.Close()
 	}

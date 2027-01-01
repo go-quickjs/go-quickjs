@@ -118,11 +118,11 @@ func TestJITCalledClosuresAllocate(t *testing.T) {
 	defer holdCollectorNow(t)()
 	stack := Config{StackSize: collectingStack}
 	r := jitAgreesForTestIn(t, stack, jitStressConfig{}, calledSetup, `drive(50)`, `drive(50)`, `drive(50)`)
-	jitCallbackMallocs(t, r, `drive(5000)`)
-	n := jitCallbackMallocs(t, r, `drive(5000)`)
+	jitCallbackMallocs(t, r, `drive(5000)`, anyBytes)
+	n := jitCallbackMallocs(t, r, `drive(5000)`, few)
 	t.Logf("drive(5000): %d allocations", n)
 	if n > 200 {
-		t.Errorf("drive(5000): %d allocations", n)
+		countErrorf(t, "drive(5000): %d allocations", n)
 	}
 	calls, every := 0, jitCollectEvery()
 	jitTestSwitch(t, func(jc *jitTestConfig) {
@@ -134,7 +134,7 @@ func TestJITCalledClosuresAllocate(t *testing.T) {
 	})
 	jitAgreesForTestIn(t, stack, jitStressConfig{threshold: true, budget: 2, deopt: 3}, calledSetup, calledRounds()...)
 	if calls == 0 {
-		t.Error("no call of Go")
+		countErrorf(t, "no call of Go")
 	}
 }
 
@@ -142,10 +142,8 @@ func TestJITCalledClosuresAllocate(t *testing.T) {
 // unmade ones (jitRegMadeIn) to the frame's slots that hold values: a
 // slot past them, a keep cell, spill slot or call's record of the code's
 // own, is a raw word, which the scan had read to the frame's end -- one
-// whose words named an unmade closure's template it gave the closure in
-// place of the code's data, and one whose number word alone matched a
-// template's tag had its other word converted to a closure, which
-// checkptr rejected.
+// whose word named an unmade closure's template it gave the closure in
+// place of the code's data.
 func TestJITMadeInLeavesRawSlots(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -172,9 +170,9 @@ func TestJITMadeInLeavesRawSlots(t *testing.T) {
 		// Past the stack's top: cleared at the turn's end, as a frame's.
 		r.stackWritten(end)
 		raw := wb + e.p.Regs + e.scratch + e.values
-		r.stack[raw] = templateValue(e.keep.made[0])
+		r.stack[raw] = r.newTemplateValue(e.keep.made[0])
 		r.jitRegMadeIn(&frame{cl: cl}, e, wb, nil)
-		if got := r.stack[raw]; got.template() != e.keep.made[0] {
+		if got := r.stack[raw]; r.templateOf(got) != e.keep.made[0] {
 			t.Errorf("%s: the raw slot past its values, %d past the window, made %v", name, raw-wb, got)
 		}
 		return

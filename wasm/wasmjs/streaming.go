@@ -199,7 +199,7 @@ func (a *api) streamCompile(t thrower, source, options vm.Value, p *vm.HostPromi
 	}
 	sd := &streamDecode{s: decoder.NewStream(a.limits, 0)}
 	push := a.rt.NewFunc("push", 1, func(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
-		b, ok := vm.HostBufferSource(arg(args, 0))
+		b, ok := vm.HostBufferSource(rt, arg(args, 0))
 		if !ok {
 			return vm.False, nil
 		}
@@ -212,7 +212,7 @@ func (a *api) streamCompile(t thrower, source, options vm.Value, p *vm.HostPromi
 		if err != nil {
 			return vm.Undefined, err
 		}
-		url = s.Go()
+		url = rt.StrCopyGo(s)
 		return vm.Undefined, nil
 	})
 	bp, err := a.rt.Call(streamFn, vm.Undefined, []vm.Value{source, vm.Obj(push), vm.Obj(setURL)})
@@ -266,8 +266,11 @@ func (a *api) instantiateStreaming(rt *vm.Runtime, this vm.Value, args []vm.Valu
 		a.settle(p, t.typeError("Argument 1 must be an object"), nil)
 		return p.Value(), nil
 	}
+	// The imports are read once the module is compiled, in a job.
+	root := rt.NewHostRoot(ffi)
 	err := a.streamCompile(t, arg(args, 0), arg(args, 2), p, func(md *moduleData) {
 		a.instantiateLater(p, md, ffi)
+		rt.ReleaseHostRoot(root)
 	})
 	if err != nil {
 		return vm.Undefined, err

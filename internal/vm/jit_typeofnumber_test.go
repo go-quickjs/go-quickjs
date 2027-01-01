@@ -75,6 +75,6 @@ func TestJITTypeofNumberAddedNatively(t *testing.T) {
 	calls = 0
 	jitCallForTest(t, r, `add(a, 8000)`, 32500)
 	if calls > 20 {
-		t.Errorf("Go was called %d times in 7,000 additions of numbers", calls)
+		countErrorf(t, "Go was called %d times in 7,000 additions of numbers", calls)
 	}
 }

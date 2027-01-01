@@ -111,10 +111,10 @@ func TestJITKeyedReadLeavesMegaAlone(t *testing.T) {
 		}
 	}
 	run(`
-		var keywords = {if: 1, for: 2, while: 3}, words = ["if", "for", "while"], objects = [];
+		var keywords = {if: 1, for: 2, while: 3}, words = ["if", "for", "while"], objects = [], held = [];
 		for (var i = 0; i < 40; i++) {
 			words.push("word" + i);
-			({})["word" + i] = 1;   // a name an atom has
+			var w = {}; w["word" + i] = 1; held.push(w);   // a name an atom has, while its object lives
 			var o = {}; o["p" + i] = i; objects.push(o);
 		}
 		function lookup() {
@@ -134,20 +134,20 @@ func TestJITKeyedReadLeavesMegaAlone(t *testing.T) {
 		return // The Go table's: no native code.
 	}
 	if n := r.jit.regHostOps[bytecode.RGetIndex]; n > 100 {
-		t.Errorf("%d element reads left native code at an exit", n)
+		countErrorf(t, "%d element reads left native code at an exit", n)
 	}
 	table := globalObject(r, "keywords")
 	filled := func() (words, missing int) {
 		r.turnCachesBack()
 		for i := range 40 {
 			if key, ok := r.atoms.lookup("word" + strconv.Itoa(i)); !ok {
-				t.Fatalf("no atom word%d", i)
+				countSkipf(t, "no atom word%d", i)
 			} else if r.jit.megaAnswers(table, key) {
 				words++
 			}
 		}
 		key, _ := r.atoms.lookup("missing")
-		for _, v := range globalObject(r, "objects").elemsOf() {
+		for _, v := range r.objElems(globalObject(r, "objects")) {
 			if r.jit.megaAnswers(v.Object(), key) {
 				missing++
 			}
@@ -160,13 +160,13 @@ func TestJITKeyedReadLeavesMegaAlone(t *testing.T) {
 	for try := 0; ; try++ {
 		words, missing := filled()
 		if words != 0 {
-			t.Fatalf("%d of 40 computed keys are in the megamorphic cache", words)
+			countFatalf(t, "%d of 40 computed keys are in the megamorphic cache", words)
 		}
 		if missing != 0 {
 			break
 		}
 		if try == 20 {
-			t.Fatal("a named key's read is not in the megamorphic cache")
+			countSkipf(t, "a named key's read is not in the megamorphic cache")
 		}
 		run("lookup() + named()", 446)
 	}

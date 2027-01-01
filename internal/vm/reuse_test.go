@@ -46,7 +46,7 @@ func TestReusedClosureAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "90 6 2,3,4 0,1,10,11,20,21"; got != want {
+	if got, want := r.strGo(v.String()), "90 6 2,3,4 0,1,10,11,20,21"; got != want {
 		t.Fatalf("= %q, want %q", got, want)
 	}
 	if _, err := r.Run(compileForTest(t, `
@@ -54,15 +54,14 @@ func TestReusedClosureAnswers(t *testing.T) {
 		loop(100)`)); err != nil {
 		t.Fatal(err)
 	}
-	var a, b runtime.MemStats
 	runtime.GC()
-	runtime.ReadMemStats(&a)
+	a := figuresOf(r)
 	v, err = r.Run(compileForTest(t, `loop(10000)`))
-	runtime.ReadMemStats(&b)
+	b := a.since(t, r, few)
 	if err != nil || v.Number() != 49995000 {
 		t.Fatalf("= %v, %v", v, err)
 	}
-	if n := b.Mallocs - a.Mallocs; n > 1000 && allocsOrdinary() {
-		t.Errorf("10,000 iterations made %d allocations", n)
+	if n := b.mallocs; n > 1000 && allocsOrdinary() {
+		countErrorf(t, "10,000 iterations made %d allocations", n)
 	}
 }

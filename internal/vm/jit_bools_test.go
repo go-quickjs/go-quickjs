@@ -130,6 +130,67 @@ func TestJITRegBoolsNoDeopt(t *testing.T) {
 }
 
 // TestJITRegBoolLiterals runs boolLiteralSrc compiled by the JIT, the
+const jitBoolLiteralSrc = `
+var calls = 0
+var vals = [false, true, 0, 1, -0, 2, NaN, "", "0", "1", "true", "false", null, undefined, 0n, 1n, 2n, Symbol(),
+	{}, [], [0], [1], Object(false), Object(true), { valueOf() { calls++; return 1 } }, { valueOf() { throw new RangeError("v") } }, function () {}]
+function strict(v) {
+	var s = ""
+	s += v === true ? "a" : "-"; s += true === v ? "b" : "-"; s += v !== true ? "c" : "-"; s += true !== v ? "d" : "-"
+	s += v === false ? "e" : "-"; s += false === v ? "f" : "-"; s += v !== false ? "g" : "-"; s += false !== v ? "h" : "-"
+	if (v === true) s += "i"; if (!(false !== v)) s += "j"
+	return s
+}
+function loose(v) {
+	var s = ""
+	try { s += v == true ? "a" : "-" } catch (e) { s += e.name[0] }
+	try { s += false == v ? "b" : "-" } catch (e) { s += e.name[0] }
+	try { s += v != false ? "c" : "-" } catch (e) { s += e.name[0] }
+	try { s += true != v ? "d" : "-" } catch (e) { s += e.name[0] }
+	return s
+}
+function value(v) { var t = v === true, f = false !== v; return (t ? "T" : "t") + (f ? "F" : "f") }
+function loop(v) { var n = 0; do { n++ } while (n < 3 && v === true); while (n < 6 && false !== v) n++; return n }
+function all(v) { return strict(v) + "|" + loose(v) + "|" + value(v) + "|" + loop(v) }
+function run() {
+	var out
+	calls = 0
+	for (var r = 0; r < 60; r++) { out = []; for (var i = 0; i < vals.length; i++) out.push(all(vals[i])) }
+	out.push(calls)
+	return out.join("\n")
+}
+run()`
+
+const jitBoolLiteralWant = `--cdef--j|-b-d|tf|1
+ab----ghi|a-c-|TF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|a-c-|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|a-c-|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|a-c-|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|--cd|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|a-c-|tF|6
+--cd--gh|-b-d|tF|6
+--cd--gh|a-c-|tF|6
+--cd--gh|a-c-|tF|6
+--cd--gh|RRRR|tF|6
+--cd--gh|--cd|tF|6
+240`
+
+// TestJITRegBoolLiterals runs boolLiteralSrc compiled by the JIT, the
 // collector idle and marking, with Node's answers: jbool lowered as a
 // strict comparison with the literal (compile's LowerReg), on both sides
 // and both senses, its back edges in loop among them.
@@ -145,20 +206,20 @@ func TestJITRegBoolLiterals(t *testing.T) {
 			}
 			// strict compiled as its own code, not inlined in all.
 			jitNoInlineForTest(t, "strict")
-			rts := regNativeRuntimes(t, boolLiteralSrc)
+			rts := regNativeRuntimes(t, jitBoolLiteralSrc)
 			for _, r := range rts {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
 				for range 3 {
 					v, err := r.Call(fn, Undefined, nil)
-					if got := regNativeShow(r, v, err); got != boolLiteralWant {
-						t.Fatalf("JIT %v:\n%s\nwant\n%s", r.jitEnabled, got, boolLiteralWant)
+					if got := regNativeShow(r, v, err); got != jitBoolLiteralWant {
+						t.Fatalf("JIT %v:\n%s\nwant\n%s", r.jitEnabled, got, jitBoolLiteralWant)
 					}
 				}
 			}
 			r := rts[0]
 			for _, name := range []string{"strict", "loop"} {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-				if e := fn.Object().fn().closure.closureCode.jitReg; e == nil || e.code == nil {
+				if e := r.objFn(fn.Object()).closure.closureCode.jitReg; e == nil || e.code == nil {
 					t.Errorf("%s not compiled", name)
 				}
 			}

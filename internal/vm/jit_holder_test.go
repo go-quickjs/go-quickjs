@@ -42,7 +42,7 @@ function stores(n) {
 }
 `
 
-// A value read from an object's cell keeps its pointer word there, so the
+// A value read from an object's cell is read there again by an exit, so the
 // object must stay reachable while the value is used (ssa's Holder): the
 // keep cell an exec's array is in stays the array's while its [0] is live,
 // and a store over the cell an object was read from keeps the values read

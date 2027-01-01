@@ -102,7 +102,7 @@ func TestShiftUnshiftDenseMatchesSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.String().Go(); s != "" {
+	if s := r.strGo(v.String()); s != "" {
 		t.Fatalf("shift or unshift differs from the spec's:\n%s", s)
 	}
 }

@@ -39,6 +39,6 @@ func TestModuleChainLinksInLinearTime(t *testing.T) {
 		t.Errorf("the loader was asked %d times for %d modules", calls, n)
 	}
 	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("took %v", d)
+		countErrorf(t, "took %v", d)
 	}
 }

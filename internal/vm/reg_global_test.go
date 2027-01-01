@@ -37,7 +37,7 @@ func TestRegGlobalEpoch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
-		if got := v.String().Go(); got != s.want {
+		if got := r.strGo(v.String()); got != s.want {
 			t.Errorf("step %d: got %s, want %s", i, got, s.want)
 		}
 	}
@@ -80,7 +80,7 @@ func TestRegGlobalLex(t *testing.T) {
 			if err != nil {
 				t.Fatalf("native %v step %d: %v", native, i, err)
 			}
-			if got := v.String().Go(); got != s.want {
+			if got := r.strGo(v.String()); got != s.want {
 				t.Errorf("native %v step %d: got %s, want %s", native, i, got, s.want)
 			}
 		}

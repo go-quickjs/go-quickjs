@@ -49,8 +49,8 @@ type durationOptions struct {
 	hasFractional    bool
 }
 
-func (r *Runtime) initDurationFormat(intlObj *Object) {
-	proto := newObject(r.proto.object, ClassObject)
+func (r *Runtime) initDurationFormat(intlObj Object) {
+	proto := r.newObj(r.proto.object, ClassObject)
 	ctor := r.newMemberCtor("DurationFormat", 0, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		made, err := rt.protoFromNewTargetErr(rt.intlProtoOf("DurationFormat"))
 		if err != nil {
@@ -63,8 +63,8 @@ func (r *Runtime) initDurationFormat(intlObj *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		out := newObjectExt(made, ClassObject, objExtensible)
-		out.setData(o)
+		out := rt.newObjExt(made, ClassObject, objExtensible)
+		rt.objSetData(out, o)
 		return Obj(out), nil
 	})
 	r.defValue(intlObj, "DurationFormat", Obj(ctor))
@@ -85,7 +85,7 @@ func (r *Runtime) initDurationFormat(intlObj *Object) {
 		if err != nil {
 			return Undefined, rt.intlTemporalRange("Duration was not valid.")
 		}
-		return Str(NewString(text)), nil
+		return Str(rt.newString(text)), nil
 	})
 	r.defMethod(proto, "formatToParts", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		o, err := rt.durationFormatOf(this, "Intl.DurationFormat.prototype.formatToParts")
@@ -116,7 +116,7 @@ func (r *Runtime) initDurationFormat(intlObj *Object) {
 			return Undefined, err
 		}
 		resolved := o.format.ResolvedOptions()
-		out := newObject(rt.proto.object, ClassObject)
+		out := rt.newObj(rt.proto.object, ClassObject)
 		rt.putString(out, "locale", resolved.Locale)
 		rt.putString(out, "numberingSystem", resolved.NumberingSystem)
 		rt.putString(out, "style", o.style)
@@ -188,7 +188,7 @@ func (r *Runtime) durationOptionsFrom(service string, args []Value) (*durationOp
 // readDurationUnits reads how each part of a duration is to be written. A part
 // asked for as a number draws the parts after it into the same run of numbers,
 // which is how "1:46:40" comes about.
-func (r *Runtime) readDurationUnits(o *durationOptions, options *Object) error {
+func (r *Runtime) readDurationUnits(o *durationOptions, options Object) error {
 	previous := ""
 	for i, unit := range durationUnits {
 		allowed := []string{"long", "short", "narrow"}
@@ -281,10 +281,10 @@ func (r *Runtime) durationFrom(v Value) ([len(durationUnits)]float64, error) {
 		return [10]float64(temporalDurationFields(d)), nil
 	}
 	o := v.Object()
-	if o == nil {
+	if o == 0 {
 		return out, r.intlTemporalType("Duration argument must be Duration or string.")
 	}
-	if duration, ok := o.dataOf().(temporal.Duration); ok {
+	if duration, ok := r.objData(o).(temporal.Duration); ok {
 		return [10]float64(temporalDurationFields(duration)), nil
 	}
 	any := false
@@ -360,8 +360,8 @@ func validDuration(duration [len(durationUnits)]float64) bool {
 }
 
 func (r *Runtime) durationFormatOf(this Value, method string) (*durationOptions, error) {
-	if o := this.Object(); o != nil {
-		if opts, ok := o.dataOf().(*durationOptions); ok {
+	if o := this.Object(); o != 0 {
+		if opts, ok := r.objData(o).(*durationOptions); ok {
 			return opts, nil
 		}
 	}

@@ -9,17 +9,26 @@ package hostaccess
 
 import (
 	"fmt"
+	"os"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 var (
 	// VM is the VM runtime of a *quickjs.Runtime.
 	VM func(rt any) *vm.Runtime
+	// Usable is why a *quickjs.Runtime runs nothing, ErrClosed or that New
+	// had no memory for it, and nil where it runs: what is to use VM's asks
+	// it first.
+	Usable func(rt any) error
 	// Wrap is a VM value as the quickjs.Value of a *quickjs.Runtime, and
-	// Unwrap the VM value of a quickjs.Value.
-	Wrap   func(rt any, v vm.Value) any
-	Unwrap func(v any) vm.Value
+	// Unwrap the VM value of a quickjs.Value. ValueVM is the VM runtime
+	// owning a quickjs.Value, or nil for a primitive made without one.
+	Wrap    func(rt any, v vm.Value) any
+	Unwrap  func(v any) vm.Value
+	ValueVM func(v any) *vm.Runtime
 	// EvalInternal evaluates a script of the module's own in a
 	// *quickjs.Runtime, as EvalFile does but compiled as though the runtime
 	// had no debugger: one made WithDebugger neither lists it nor stops in
@@ -68,4 +77,17 @@ func JITCrashesError(n int, list []vm.JITCrash) string {
 	}
 	c := list[0]
 	return fmt.Sprintf("the JIT's compilers crashed %d times, first the %s compiling %s (%s:%d): %s\n%s", n, c.Tier, c.Name, c.Script, c.Line, c.Message, c.Stack)
+}
+
+// JITRequired is rc, the exit code of a test package's tests, or 1 where
+// QUICKJS_REQUIRE_JIT is set, as each lane that is there for native code sets
+// it, and rt, a *quickjs.Runtime made with the JIT, has none: the tests then
+// ran in the interpreter. It prints why. Package vm's own tests ask the same
+// (jitRequired).
+func JITRequired(rt any, rc int) int {
+	if os.Getenv("QUICKJS_REQUIRE_JIT") == "" || VM(rt).JITBaselineEnabled() {
+		return rc
+	}
+	fmt.Printf("QUICKJS_REQUIRE_JIT: a runtime made with the JIT has none (backend %v, the stack's scan: %v)\n", jit.Supported(), heap.CheckGo())
+	return max(rc, 1)
 }

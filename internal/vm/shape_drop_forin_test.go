@@ -29,21 +29,21 @@ func TestForInStartMovesDroppedLayout(t *testing.T) {
 			}
 			o := globalObject(r, "o")
 			sweepShapes[struct{}](r.shapes)
-			if o.shape.marks&shapeDropped == 0 {
+			if r.objShape(o).marks&shapeDropped == 0 {
 				t.Fatalf("the sweep kept o's layout")
 			}
 			v, err := r.Run(compileForTest(t, `var keys = []; for (var k in o) keys.push(k); keys.join()`))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "q1,uniq" {
+			if got := r.strGo(v.String()); got != "q1,uniq" {
 				t.Errorf("for-in's keys = %q, want %q", got, "q1,uniq")
 			}
-			if o.shape.marks&shapeDropped != 0 {
+			if r.objShape(o).marks&shapeDropped != 0 {
 				t.Errorf("o is still of the dropped layout after for-in's start")
 			}
-			if again := JSONParse(t, r, `{"q1":1,"uniq":2}`); o.shape != again.shape {
-				t.Errorf("o of layout %p, the next object of its keys %p", o.shape, again.shape)
+			if again := JSONParse(t, r, `{"q1":1,"uniq":2}`); r.objShape(o) != r.objShape(again) {
+				t.Errorf("o of layout %p, the next object of its keys %p", r.objShape(o), r.objShape(again))
 			}
 		})
 	}

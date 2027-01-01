@@ -5,7 +5,6 @@ package vm
 import (
 	"fmt"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -96,9 +95,10 @@ for (let k = 0; k < 60; k++) f(10)`)
 	// as any level's.
 	wb := len(r.stack)
 	walk := func(ret uintptr) (jitWalked, bool) {
-		was := [2]Value{r.stack[wb-2], r.stack[wb-1]}
-		defer func() { r.stack[wb-2], r.stack[wb-1] = was[0], was[1] }()
-		jitSetSlotWord(&r.stack[wb-2], uint64(ret))
+		var was [bytecode.RFrameRecRegs]Value
+		copy(was[:], r.stack[wb-bytecode.RFrameRecRegs:wb])
+		defer copy(r.stack[wb-bytecode.RFrameRecRegs:wb], was[:])
+		jitSetSlotWord(&r.stack[wb-bytecode.RFrameRecRegs], uint64(ret))
 		return r.jitRegWalk(wb)
 	}
 	for _, ret := range rets {
@@ -184,9 +184,10 @@ for (let k = 0; k < 60; k++) f(10)`
 	}
 	walk := func(r *Runtime, ret uintptr) bool {
 		wb := len(r.stack)
-		was := [2]Value{r.stack[wb-2], r.stack[wb-1]}
-		defer func() { r.stack[wb-2], r.stack[wb-1] = was[0], was[1] }()
-		jitSetSlotWord(&r.stack[wb-2], uint64(ret))
+		var was [bytecode.RFrameRecRegs]Value
+		copy(was[:], r.stack[wb-bytecode.RFrameRecRegs:wb])
+		defer copy(r.stack[wb-bytecode.RFrameRecRegs:wb], was[:])
+		jitSetSlotWord(&r.stack[wb-bytecode.RFrameRecRegs], uint64(ret))
 		_, ok := r.jitRegWalk(wb)
 		return ok
 	}
@@ -231,8 +232,8 @@ func jitLevelReadCheck(r *Runtime, l *jitRegLevel) error {
 		// Not a view of the level's code.
 		return nil
 	}
-	for _, w := range []abi.LevelWord{abi.LevelNewTarget, abi.LevelFunction, abi.LevelThis, abi.LevelThisNum,
-		abi.LevelInstance, abi.LevelInstanceNum, abi.LevelArgc, abi.LevelArgcRef, abi.LevelClosure, abi.LevelDepth} {
+	for _, w := range []abi.LevelWord{abi.LevelNewTarget, abi.LevelFunction, abi.LevelThisNum,
+		abi.LevelInstanceNum, abi.LevelArgc, abi.LevelArgcRef, abi.LevelClosure, abi.LevelDepth} {
 		if got, want := r.jitLevelHeader(l, w), r.jitHeader(c, w); got != want {
 			return fmt.Errorf("context %d (%s): header word %d at %p by the level, %p by its context", l.ctx, l.cl.fn.Name, w, got, want)
 		}
@@ -293,13 +294,13 @@ func jitLazyLevelCheck(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64)
 	if want, _ := jit.CallPC(c); want != pc {
 		return fmt.Errorf("context %d (%s): call pc %d by the records, %d by the context", j, l.cl.fn.Name, pc, want)
 	}
-	if l.gen == nil && l.called != nil {
+	if l.gen == nil && l.called != 0 {
 		held, word := jit.CalledFunction(s.ssaCtxs[s.callerCtxOf(j)])
 		if word == 0 {
 			word = uintptr(held)
 		}
-		if word != 0 && uintptr(unsafe.Pointer(l.called)) != word {
-			return fmt.Errorf("context %d (%s): function %p by the records, %#x by the context", j, l.cl.fn.Name, l.called, word)
+		if word != 0 && uintptr(l.called) != word {
+			return fmt.Errorf("context %d (%s): function %#x by the records, %#x by the context", j, l.cl.fn.Name, l.called, word)
 		}
 	}
 	return nil

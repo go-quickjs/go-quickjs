@@ -131,7 +131,7 @@ func TestJITStringBuildersLinear(t *testing.T) {
 				r := linearRuntime(t, sh.src(name, n))
 				linearFirstCall(r, name, linearElemListsArgs(r), true)
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				e := r.jit.regCache[r.jitRegKeyOf(cl)]
 				if e == nil || e.p == nil {
 					t.Fatalf("%s: not lowered", name)
@@ -222,7 +222,7 @@ out.join("\n");
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "" {
+			if got := r.strGo(v.String()); got != "" {
 				t.Error(got)
 			}
 			if c.jit && r.JITStats().SSAEntries == 0 {

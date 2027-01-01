@@ -75,7 +75,7 @@ func TestJITResumeEntriesOnDemand(t *testing.T) {
 	}
 	fcv := jitNativeCodeForTest(t, both.jit, "fact")
 	fe := fcv.e
-	fn := both.jit.global.getOwn(both.jit.atoms.intern("fact")).value().Object().fn().closure.fn
+	fn := both.jit.objFn(both.jit.objGetOwn(both.jit.global, both.jit.atoms.intern("fact")).value().Object()).closure.fn
 	self := -1
 	for _, x := range jitTargets(fe) {
 		if cl := x.closure(); cl != nil && cl.fn == fn {
@@ -126,7 +126,7 @@ func TestJITEntriesAfterInlinedCalls(t *testing.T) {
 		both.agree(t, `run()`)
 	}
 	r := both.jit
-	cl := r.global.getOwn(r.atoms.intern("Q")).value().Object().getOwn(r.atoms.intern("prototype")).value().Object().getOwn(r.atoms.intern("place")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("Q")).value().Object(), r.atoms.intern("prototype")).value().Object(), r.atoms.intern("place")).value().Object()).closure
 	// The calls the code inlines, by register pc, those its register
 	// code's compiles inlined, which its life notes where their exits are
 	// counted (inlines).

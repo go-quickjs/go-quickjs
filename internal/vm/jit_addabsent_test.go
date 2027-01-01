@@ -69,7 +69,7 @@ func TestJITAddPropAbsent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("worlds(%s, 30) = %s, want %s", c.ctor, got, c.want)
 			}
 		})

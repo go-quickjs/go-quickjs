@@ -4,12 +4,9 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -141,7 +138,7 @@ func TestJITKeepCellsPerValue(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%d values: %.200s, interpreter %.200s", n, got, want)
 				}
 				cl := jitGlobalClosureForTest(r, "f")
@@ -223,7 +220,7 @@ func TestJITArraysAliveOverCall(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != strconv.Itoa(want) {
+					if got := r.strGo(v.String()); got != strconv.Itoa(want) {
 						t.Fatalf("drive answers %s, want %d", got, want)
 					}
 				}
@@ -363,9 +360,9 @@ func TestJITKeepCellsRecursionDepth(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						d, ok := strings.CutSuffix(v.String().Go(), "RangeErrormaximum call stack size exceeded")
+						d, ok := strings.CutSuffix(r.strGo(v.String()), "RangeErrormaximum call stack size exceeded")
 						if depth[i], err = strconv.ParseFloat(d, 64); !ok || err != nil {
-							t.Fatalf("deep: %s", v.String().Go())
+							t.Fatalf("deep: %s", r.strGo(v.String()))
 						}
 					}
 					if depth[1] > depth[0] || depth[1] < 0.9*depth[0] {
@@ -380,8 +377,8 @@ func TestJITKeepCellsRecursionDepth(t *testing.T) {
 // What a keep cell held is the collector's once the program lets go of it:
 // n objects a host function gave, all alive at once and then dropped, are
 // gone while the function that held them still runs, in a loop of native
-// code, and after a collection in it: the loop's polls empty the cells
-// nothing reads (mir's rehomeDeadKeeps), however many there are.
+// code, and after a collection in it, which empties the cells its call's
+// map does not name (safepointAtMode), however many there are.
 func TestJITKeepCellsLetGo(t *testing.T) {
 	// Serial: forces collections and waits for their count.
 	for _, n := range []int{20, 300, 2500} {
@@ -413,16 +410,16 @@ func TestJITKeepCellsLetGo(t *testing.T) {
 				// The host's functions do as they are named in the last
 				// run alone, the one that counts.
 				last := false
-				var held []weak.Pointer[Object]
+				var held []*heapWeakObj
 				set := func(name string, f func(r *Runtime) Value) {
-					r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
+					r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
 						func(r *Runtime, _ Value, _ []Value) (Value, error) { return f(r), nil })), propDefault)
 				}
 				set("give", func(r *Runtime) Value {
 					o := r.NewObject()
-					o.setOwnRaw(r.atoms.intern("v"), Int32(1), propDefault)
+					r.objSetOwnRaw(o, r.atoms.intern("v"), Int32(1), propDefault)
 					if last {
-						held = append(held, weak.Make(o))
+						held = append(held, watchObject(r, o))
 					}
 					return Obj(o)
 				})
@@ -430,17 +427,13 @@ func TestJITKeepCellsLetGo(t *testing.T) {
 					if !last {
 						return Undefined
 					}
-					e := gcEpoch.Load()
-					runtime.GC()
-					for end := time.Now().Add(10 * time.Second); gcEpoch.Load() == e && time.Now().Before(end); {
-						time.Sleep(time.Millisecond)
-					}
+					collectApart(r)
 					return Undefined
 				})
 				set("alive", func(r *Runtime) Value {
 					alive := 0
 					for _, w := range held {
-						if w.Value() != nil {
+						if w.alive() {
 							alive++
 						}
 					}
@@ -466,7 +459,7 @@ func TestJITKeepCellsLetGo(t *testing.T) {
 					t.Fatal(err)
 				}
 				if len(held) != n || v.Number() != 0 {
-					t.Errorf("%v of %d objects alive in the loop after they were dropped", v, len(held))
+					t.Errorf("%v of %d objects alive in the loop after they were dropped", v.Number(), len(held))
 				}
 				if native {
 					if e := jitNativeForTest(t, r, "f"); r.jit.pollSweeps == 0 || e.ssaStats.work-work < 400000 {

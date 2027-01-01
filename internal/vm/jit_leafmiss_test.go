@@ -4,9 +4,22 @@ package vm
 
 import "testing"
 
+const jitLeafMissSource = `
+function leafValue(f, x) { var v = f(x); return v }
+function leafMake(x) { return function () { return x } }
+function leafMakeOther(x) { return function () { return x } }
+function leafMisses(n) {
+	var sum = 0;
+	for (var i = 0; i < n; i++) {
+		var f = i & 1 ? leafMake(i) : leafMakeOther(i);
+		sum += leafValue(f, 0);
+	}
+	return sum;
+}`
+
 func TestJITRegLeafMiss(t *testing.T) {
 	t.Parallel()
-	regWrongCheck(t, nativeLeafMissSource, []regWrongCase{
+	regWrongCheck(t, jitLeafMissSource, []regWrongCase{
 		{"leafMisses", []float64{100}, 3, "4950"},
 	})
 }
@@ -17,7 +30,7 @@ func TestJITRegLeafMiss(t *testing.T) {
 // and takes back the first count, which had doubled the site's frequency.
 func TestJITRegLeafMissCountedOnce(t *testing.T) {
 	t.Parallel()
-	prog := compileForTest(t, nativeLeafMissSource)
+	prog := compileForTest(t, jitLeafMissSource)
 	r := newTestRuntime(t, Config{JIT: true})
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.jitStress = jitStressConfig{}
@@ -26,7 +39,7 @@ func TestJITRegLeafMissCountedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("leafValue"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	// Never compiled: the interpreter runs every call of it, and counts.
 	cl.jitRegRefused = true
 	misses, _ := r.GetProp(Obj(r.Global()), r.Intern("leafMisses"))

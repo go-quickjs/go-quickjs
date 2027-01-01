@@ -27,7 +27,7 @@ func TestOrdinaryConversionCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "6000|s|s1|new2|9|17" {
+	if got := r.strGo(v.String()); got != "6000|s|s1|new2|9|17" {
 		t.Fatalf("ordinary conversion callbacks: %s", got)
 	}
 }
@@ -74,7 +74,7 @@ func TestOrdinaryConversionUnrunBodies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true|t|t" {
+	if got := r.strGo(v.String()); got != "true|t|t" {
 		t.Fatalf("conversion by unrun bodies: %s", got)
 	}
 }
@@ -121,7 +121,7 @@ func TestOrdinaryConversionLookupOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "7|seven|8|hook|7|9|11|12/symbol|method|proxy" {
+	if got := r.strGo(v.String()); got != "7|seven|8|hook|7|9|11|12/symbol|method|proxy" {
 		t.Fatalf("conversion lookup order: %s", got)
 	}
 }

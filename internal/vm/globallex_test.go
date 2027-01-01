@@ -12,11 +12,11 @@ import (
 // frame runs, fill none: the functions it is asked of make a call.
 func globalSitesOf(t *testing.T, r *Runtime, name string) (filled, current int) {
 	t.Helper()
-	p := r.global.getOwn(r.atoms.intern(name))
-	if !p.ok() || !p.value().IsObject() || p.value().Object().fn() == nil || p.value().Object().fn().closure == nil {
+	p := r.objGetOwn(r.global, r.atoms.intern(name))
+	if !p.ok() || !p.value().IsObject() || r.objFn(p.value().Object()) == nil || r.objFn(p.value().Object()).closure == nil {
 		t.Fatalf("%s is not a function", name)
 	}
-	for _, ep := range p.value().Object().fn().closure.regEpochs {
+	for _, ep := range r.objFn(p.value().Object()).closure.regEpochs {
 		if ep != 0 {
 			filled++
 			if ep == r.shapes.globalEpoch+1 {
@@ -67,7 +67,7 @@ func TestGlobalLexicalDeclarationKeepsGlobalSites(t *testing.T) {
 				if !v.IsString() {
 					return ""
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			run(setup)
 			for _, name := range []string{"rg", "rs", "wg", "ws"} {

@@ -32,18 +32,18 @@ var (
 	// fillStoreAt is fillStoreCache, which setPropCached calls it in place
 	// of, then, where that remembered nothing, fillChainStore; it reports
 	// whether the write still counts as a fill, being one no entry holds.
-	fillStoreAt func(r *Runtime, c *propCache, o *Object, before *shape, key Atom) bool
+	fillStoreAt func(r *Runtime, c *propCache, o Object, before *shape, key Atom) bool
 
 	// fillChainStore remembers in c the addition of key to o, of shape
 	// before, along the shared transition to its shape now, where o's
 	// prototype chain is longer than an entry holds, if no prototype on it
 	// intercepts the write and the chain can have a cell: the entry is then
 	// before, the transition, o's prototype and the chain's cell.
-	fillChainStore func(r *Runtime, c *propCache, o *Object, before *shape, key Atom)
+	fillChainStore func(r *Runtime, c *propCache, o Object, before *shape, key Atom)
 )
 
 func init() {
-	fillStoreAt = func(r *Runtime, c *propCache, o *Object, before *shape, key Atom) bool {
+	fillStoreAt = func(r *Runtime, c *propCache, o Object, before *shape, key Atom) bool {
 		r.fillStoreCache(c, o, before, key)
 		if c.shape != before {
 			fillChainStore(r, c, o, before, key)
@@ -51,23 +51,23 @@ func init() {
 		return c.shape != before && c.fills < maxCacheFills
 	}
 
-	fillChainStore = func(r *Runtime, c *propCache, o *Object, before *shape, key Atom) {
+	fillChainStore = func(r *Runtime, c *propCache, o Object, before *shape, key Atom) {
 		const plain = propAccessor | propPrivate | propDeleted | propUninit
-		next := o.shape
+		next := r.objShape(o)
 		if c.shape == nil || before.unique || next == nil || next == before || next.unique || next.loose ||
 			next.parent != before || next.key != key || next.flags&(plain|propWritable) != propWritable ||
-			o.flags&objPolyProto != 0 {
+			r.objFlags(o)&objPolyProto != 0 {
 			// A cache of no site's, which the JIT fills to learn o's
 			// layout, or a write fillStoreCache refuses for its
 			// transition.
 			return
 		}
 		depth := 0
-		for p := o.proto(); p != nil; p = p.proto() {
+		for p := r.objProto(o); p != 0; p = r.objProto(p) {
 			if depth++; depth > maxChainDepth {
 				return
 			}
-			if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) || !passesWrite(p, key) {
+			if r.ensureProtoShape(p) == nil || !shapeClass(r.objClass(p)) || r.objSynthesizes(p, key) || !r.passesWrite(p, key) {
 				return
 			}
 		}
@@ -76,10 +76,10 @@ func init() {
 			// something of its own.
 			return
 		}
-		cell := r.chainCell(o.proto())
+		cell := r.chainCell(r.objProto(o))
 		if cell == nil {
 			return
 		}
-		r.fillCache(c, propCache{shape: remember(before), next: remember(next), fills: c.fills + 1, p1: o.proto(), cell: cell}, jitBuilt && r.jitOn())
+		r.fillCache(c, propCache{shape: remember(before), next: remember(next), fills: c.fills + 1, p1: r.objProto(o), cell: cell}, jitBuilt && r.jitOn())
 	}
 }

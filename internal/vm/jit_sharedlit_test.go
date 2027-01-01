@@ -71,7 +71,7 @@ func TestJITWritesSharedLiteral(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s, _ := sharedElemsForTest(v); !s {
+			if s, _ := sharedElemsForTest(r, v); !s {
 				t.Fatalf("a literal's array is not shared in %p", r)
 			}
 		}
@@ -124,7 +124,7 @@ func TestJITMakesSharedLiteral(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s, _ := sharedElemsForTest(v); !s {
+		if s, _ := sharedElemsForTest(r, v); !s {
 			t.Error("native code's array of a literal of constants does not share them")
 		}
 		var native bool

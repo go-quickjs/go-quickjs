@@ -64,7 +64,7 @@ func TestJITLoopCodeDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := wv.String().Go()
+	want := ref.strGo(wv.String())
 	for _, way := range []string{"callee", "inlined"} {
 		t.Run(way, func(t *testing.T) {
 			t.Parallel()
@@ -88,7 +88,7 @@ func TestJITLoopCodeDependencies(t *testing.T) {
 				if !o.invalid {
 					t.Errorf("work's code for its loop is valid after the protector it depends on broke")
 				}
-				if got := gv.String().Go(); got != want {
+				if got := r.strGo(gv.String()); got != want {
 					t.Errorf("%s, want the Go table's %s", got, want)
 				}
 			})

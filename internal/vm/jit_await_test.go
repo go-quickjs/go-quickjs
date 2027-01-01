@@ -7,6 +7,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // jitAwaitSrc awaits every kind of value in async functions' loops and
@@ -79,7 +81,7 @@ func jitAwaitRun(t *testing.T, r *Runtime, rounds int) string {
 			t.Fatal(err)
 		}
 		v, _ := r.GetProp(Obj(r.Global()), r.Intern("res"))
-		got = v.String().Go()
+		got = r.strGo(v.String())
 	}
 	return got
 }
@@ -283,5 +285,28 @@ function run(n) { calls(n).then(function (v) { res = v }) }
 	e := jitNativeForTest(t, r, "calls")
 	if e.ssaStats.runGoCalls == 0 || !e.loopSlow {
 		t.Errorf("calls' calls of addOne judged %d times, its loop slow %v: want them judged, and the loop slow", e.ssaStats.runGoCalls, e.loopSlow)
+	}
+}
+
+// TestJITSpillOfUnwrittenRegister: code entered as a function is resumed
+// copies the frame's registers to its spill slots, and a call's map names the
+// slot of one that nothing has written, which has a word left on the stack: a
+// collection may not take it for a reference.
+func TestJITSpillOfUnwrittenRegister(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for i, c := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3}, {threshold: true, deopt: 5}} {
+		r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{
+			heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: 5, Poison: true},
+		}})
+		r.jitStress = c
+		if _, err := r.Run(compileForTest(t, jitAwaitSrc)); err != nil {
+			t.Fatal(err)
+		}
+		if got := jitAwaitRun(t, r, 2); got != jitAwaitWant {
+			t.Errorf("config %d: %s, want %s", i, got, jitAwaitWant)
+		}
 	}
 }

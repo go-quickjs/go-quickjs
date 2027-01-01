@@ -21,7 +21,7 @@ func TestBigArithKeepsSmallResultsApart(t *testing.T) {
 	for _, x := range vals {
 		for _, y := range vals {
 			for _, op := range ops {
-				a, b := NewBigInt(x), NewBigInt(y)
+				a, b := r.newBigInt(x), r.newBigInt(y)
 				var want big.Int
 				switch op {
 				case bytecode.OpAdd:
@@ -40,41 +40,38 @@ func TestBigArithKeepsSmallResultsApart(t *testing.T) {
 						want.Rem(big.NewInt(x), big.NewInt(y))
 					}
 				}
-				v, err := r.bigOp(op, heapOf(a), heapOf(b))
+				v, err := r.bigOp(op, heapOf(r, a), heapOf(r, b))
 				if err != nil {
 					t.Fatal(err)
 				}
 				// A second result from the same operands must not disturb the
 				// first.
-				if _, err := r.bigOp(bytecode.OpMul, heapOf(a), heapOf(a)); err != nil {
+				if _, err := r.bigOp(bytecode.OpMul, heapOf(r, a), heapOf(r, a)); err != nil {
 					t.Fatal(err)
 				}
-				if got := bigIntOf(v.BigInt()); got.Cmp(&want) != 0 || bigIntOf(a).Int64() != x || bigIntOf(b).Int64() != y {
-					t.Fatalf("%v %v %v = %v, want %v (operands now %v, %v)", x, op, y, got, &want, a, b)
+				if got := bigValOf(r, v); got.Cmp(&want) != 0 || bigIntOf(r, a).Int64() != x || bigIntOf(r, b).Int64() != y {
+					t.Fatalf("%v %v %v = %v, want %v (operands now %v, %v)", x, op, y, got, &want, bigIntOf(r, a), bigIntOf(r, b))
 				}
 			}
 		}
 	}
 	// A product that outgrows its two words.
-	x := NewBigInt(math.MaxInt64)
-	v, _ := r.bigOp(bytecode.OpMul, heapOf(x), heapOf(x))
+	x := r.newBigInt(math.MaxInt64)
+	v, _ := r.bigOp(bytecode.OpMul, heapOf(r, x), heapOf(r, x))
 	for i := 0; i < 3; i++ {
 		v, _ = r.bigOp(bytecode.OpMul, v, v)
 	}
 	want := new(big.Int).Exp(big.NewInt(math.MaxInt64), big.NewInt(16), nil)
-	if bigIntOf(v.BigInt()).Cmp(want) != 0 {
-		t.Fatalf("(2**63-1)**16 = %v, want %v", v.BigInt(), want)
+	if bigValOf(r, v).Cmp(want) != 0 {
+		t.Fatalf("(2**63-1)**16 = %v, want %v", bigValOf(r, v), want)
 	}
 }
 
-// heapOf is b as a Value as it is: a BigInt of its own, whatever its value
-// -- but zero, which no BigInt on the heap is, and is held in its Value.
-// The arithmetic's operands read a heap BigInt's words past its header
-// (heapParts), which for zero, of none, would point past its allocation:
-// checkptr=2 stopped the package's tests there.
-func heapOf(b *BigInt) Value {
-	if b.digits() == 0 {
-		return Big(b)
+// heapOf is b as a Value as it is: a BigInt on the engine heap, whatever its
+// value -- except zero, which has no limbs and is held inline as a ShortBigInt.
+func heapOf(r *Runtime, b BigInt) Value {
+	if r.bigIntDigits(b) == 0 {
+		return shortBigConst(0)
 	}
 	return heapBig(b)
 }

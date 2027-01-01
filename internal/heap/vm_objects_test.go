@@ -43,7 +43,7 @@ func TestHeapOrdinaryWithPayload(t *testing.T) {
 	h.SetInlineProp(obj, 0, StringValue(propChild))
 
 	pl := &testPayload{refs: []Ref{payloadChild}}
-	h.AttachExtern(obj, pl, 64, ExternGoHeap)
+	h.AttachExtern(obj, pl, 64)
 
 	root := h.NewHostRoot(ObjectValue(obj))
 	defer h.ReleaseHostRoot(root)

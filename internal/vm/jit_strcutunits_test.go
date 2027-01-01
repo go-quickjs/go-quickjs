@@ -29,7 +29,7 @@ func TestJITLexerCutsShareUnits(t *testing.T) {
 				for _, re := range r.regexpCache {
 					native = native || re.HasNativeUTF16()
 				}
-				cl := r.global.getOwn(r.atoms.intern("lex")).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("lex")).value().Object()).closure
 				if !native || jitFunctionCodeForTest(r, cl) == nil {
 					t.Fatalf("the lexer compiled %v, its pattern native for UTF-16 %v", jitFunctionCodeForTest(r, cl) != nil, native)
 				}

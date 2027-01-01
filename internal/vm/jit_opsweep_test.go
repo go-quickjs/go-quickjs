@@ -103,7 +103,7 @@ func opSweepRun(t *testing.T, pi int, fns []opSweepFn) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Split(v.String().Go(), "\n"), r
+		return strings.Split(r.strGo(v.String()), "\n"), r
 	}
 	want, _ := run(Config{})
 	got, r := run(Config{JIT: true})

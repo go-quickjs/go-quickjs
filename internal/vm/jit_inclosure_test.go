@@ -32,19 +32,19 @@ func TestJITInSkipsBuiltins(t *testing.T) {
 		}
 		for _, name := range []string{"builtins", "closures"} {
 			if e := regEntryNamedForTest(r, name); e == nil || e.invalid {
-				t.Fatalf("%s has no code: %+v", name, e)
+				countFatalf(t, "%s has no code: %+v", name, e)
 			}
 		}
 		asked, calls := r.jit.jitInAsked, builtinCallsOfGo(r)
 		both.agree(t, `builtins(1000, {n: 2})`)
 		if builtinCallsOfGo(r) == calls {
-			t.Fatal("builtins' code made no call of Go of the built-ins in 1,000 turns")
+			countFatalf(t, "builtins' code made no call of Go of the built-ins in 1,000 turns")
 		}
 		if n := r.jit.jitInAsked - asked; n != 0 {
-			t.Errorf("builtins' calls of Go of the built-ins asked jitIn %d times", n)
+			countErrorf(t, "builtins' calls of Go of the built-ins asked jitIn %d times", n)
 		}
 		if r.jit.jitInAsked == 0 {
-			t.Error("closures' calls of w asked jitIn nothing")
+			countErrorf(t, "closures' calls of w asked jitIn nothing")
 		}
 	})
 }

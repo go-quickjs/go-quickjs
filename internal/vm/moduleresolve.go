@@ -227,7 +227,7 @@ func (r *Runtime) namespaceNames(m *Module) ([]string, error) {
 	// In code unit order, which is what makes Object.keys of a namespace the
 	// same across engines.
 	sort.Slice(out, func(i, j int) bool {
-		return NewString(out[i]).Compare(NewString(out[j])) < 0
+		return r.strCompare(r.newString(out[i]), r.newString(out[j])) < 0
 	})
 	return out, nil
 }

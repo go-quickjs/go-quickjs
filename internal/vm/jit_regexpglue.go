@@ -7,6 +7,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"github.com/go-quickjs/go-quickjs/internal/vm/regexproutines"
@@ -42,71 +43,31 @@ const (
 // in jitRegExpScratch.pieces for a native replace.
 const jitRxPiecesMax = 32
 
-// Pooled string block classes for native replace output strings, plus
-// pooled plain Array blocks for native match/split result arrays and
-// jitRegExpRefillStub action codes.
+// Action codes for jitRegExpRefillStub and pooled plain Array / groups
+// object limits.
 const (
-	jitRxStrClasses         = 6
-	jitRxStrRoom0           = 32
-	jitRxStrRoom1           = 80
-	jitRxStrRoom2           = 144
-	jitRxStrRoom3           = 272
-	jitRxStrRoom4           = 520
-	jitRxStrRoom5           = 1024
-	jitRxRefillStr0         = 10 // jitRegExpRefillStub codes 10..15
-	jitRxArrPoolMax         = 8  // pooled plain arrays of 1..8 elements
-	jitRxRefillArr0         = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
-	jitRxRefillPrepSubj     = 30 // flatten saveSubj (and cache UTF-16 units if non-ASCII)
-	jitRxRefillPrepTv       = 31 // flatten saveTv
-	jitRxRefillGrowSpans    = 32 // grow spansBuf to at least saveNeed int64 slots
-	jitRxRefillShrinkSpans  = 33 // release oversized spansBuf back to inline spans
-	jitRxRefillMatchAlloc   = 34 // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
-	jitRxRefillEmptyArr     = 35 // allocate empty Array (saveArrObj)
-	jitRxRefillGroupsLayout = 36 // initialize regexpAnnex.groups and eagerly build groupsLayout.shape
-	jitRxRefillGrpAlloc     = 37 // allocate blank groups object (saveGrpObj) for >8 named groups
-	jitRxRefillUTF16Slice   = 38 // allocate UTF-16 slice (saveOut) when cutting inside a 4-byte pair
-	jitRxRefillPoll         = 39 // nothing: the routine's poll, a call of Go between matches
-	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
-	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
-	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
-	jitRxRefillGrowReplace  = 49 // compact a plain replacement or grow its offsets
-	jitRxRefillPrepMatch    = 50 // match may search a wide string by byte
-	jitRxRefillPrepReplace  = 51 // likewise for a plain replacement
-	jitRxRefillAlloc0       = jitRxStrRoom5 + 1
+	jitRxArrPoolMax         = 8      // pooled plain arrays of 1..8 elements
+	jitRxRefillArr0         = 20     // jitRegExpRefillStub code for arrPools[0..7] (20..27)
+	jitRxRefillPrepSubj     = 30     // flatten saveSubj (and cache UTF-16 units if non-ASCII)
+	jitRxRefillPrepTv       = 31     // flatten saveTv
+	jitRxRefillGrowSpans    = 32     // grow spansBuf to at least saveNeed int64 slots
+	jitRxRefillShrinkSpans  = 33     // release oversized spansBuf back to inline spans
+	jitRxRefillMatchAlloc   = 34     // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
+	jitRxRefillEmptyArr     = 35     // allocate empty Array (saveArrObj)
+	jitRxRefillGroupsLayout = 36     // initialize regexpAnnex.groups and eagerly build groupsLayout.shape
+	jitRxRefillGrpAlloc     = 37     // allocate blank groups object (saveGrpObj) for >8 named groups
+	jitRxRefillUTF16Slice   = 38     // allocate UTF-16 slice (saveOut) when cutting inside a 4-byte pair
+	jitRxRefillPoll         = 39     // nothing: the routine's poll, a call of Go between matches
+	jitRxGroupsPoolMax      = 8      // pooled null-prototype groups objects for 1..8 named groups
+	jitRxRefillGrp0         = 40     // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
+	jitRxRefillTick         = 48     // interrupt check when r.interruptCounter expires in a global loop
+	jitRxRefillGrowReplace  = 49     // compact a plain replacement or grow its offsets
+	jitRxRefillPrepMatch    = 50     // match may search a wide string by byte
+	jitRxRefillPrepReplace  = 51     // likewise for a plain replacement
+	jitRxRefillStrExact     = 52     // allocate exact-size flat ASCII string (length in pollRegs[2]) into saveOut
 	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort or r.ctxDone not nil
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
 )
-
-// rxStrSlot wraps String with a leading zero-size non-comparable field so
-// [N]rxStrSlot has the exact layout of [N]String without generating a
-// compiler equality function.
-type rxStrSlot struct {
-	_ [0]func()
-	String
-}
-
-// rxArrBlock is a plain result Array for native match/split routines with
-// inline element storage and String structs in one allocation. The
-// rxStrSlots already keep the block non-comparable. A zero-sized
-// field after them would add a word of padding.
-type rxArrBlock[E, S any] struct {
-	Object
-	side   arrayExt
-	inline E
-	strs   S
-}
-
-func newRxArrBlock[E, S any](proto *Object, n int) *Object {
-	b := new(rxArrBlock[E, S])
-	b.shape, b.class = rootFor(ClassArray, proto), ClassArray
-	b.flags = objExtensible | objArrayLengthWritable | objHasExt
-	b.side.elems = unsafe.Slice((*Value)(unsafe.Pointer(&b.inline)), n)
-	strs := unsafe.Slice((*String)(unsafe.Pointer(&b.strs)), n)
-	for i := range strs {
-		strs[i].ascii = true
-	}
-	return &b.Object
-}
 
 // jitRxPiece is one parsed piece of an ASCII replacement template, stored
 // in jitRegExpScratch.pieces with no GC pointers.
@@ -116,22 +77,6 @@ type jitRxPiece struct {
 	lo   int64
 	hi   int64
 	_    [0]func()
-}
-
-// A replacement's String and its bytes share one allocation. Keep the
-// zero-size field first: at the end it adds a word, putting 32 and 80
-// bytes of text with their 48-byte String in the next size class.
-type jitRxStrBlock[B any] struct {
-	_ [0]func()
-	String
-	b B
-}
-
-// A refill makes at most 16 strings, far fewer than an ObjectPool holds.
-type jitRxStrPool struct {
-	_           [0]func()
-	objects     [16]*String
-	count, size uint64
 }
 
 // jitRegExpScratch is a runtime's scratch workspace for native RegExp glue
@@ -146,6 +91,10 @@ type jitRegExpScratch struct {
 	rt *Runtime
 
 	// Process-constant addresses populated once at allocation.
+	cageBase    uintptr // r.heap.Base() (immutable per Runtime; 1-load Ref->ptr)
+	heapBump    uintptr // &r.heap.cursor (immutable per Runtime; [0]=cursor, [8]=limit)
+	charStrings uintptr // &r.jit.charStrings[0] (256 tagged 1-char ASCII/Latin-1 Values)
+	shapeTable  uintptr // &r.shapeTable (*[]*shape header)
 	leafFast    uintptr
 	emptyStr    uintptr
 	refillMatch uintptr
@@ -161,6 +110,8 @@ type jitRegExpScratch struct {
 	saveSt      uintptr
 	saveBack    uintptr
 	saveRec     uintptr
+	saveRd      uintptr // cached *regexpData for saveRec (kept alive by saveRec's ExternSlot)
+	saveVals    uintptr // cached cage address of saveRec's o.Vals PropStore (non-moving)
 	saveSubj    uintptr
 	saveFast    uintptr
 	saveArr     uintptr
@@ -172,10 +123,10 @@ type jitRegExpScratch struct {
 	saveStrs    uintptr
 	saveWhich   uint64 // target legacyRegExp.bufs index (which ^ 1)
 	saveTv      uintptr
-	saveOut     *String
-	saveArrObj  *Object
+	saveOut     String
+	saveArrObj  Object
 	saveStrsObj *String
-	saveGrpObj  *Object
+	saveGrpObj  Object
 	saveGL      uintptr
 	saveGrp     uintptr
 	saveCount   int64
@@ -213,11 +164,13 @@ type jitRegExpScratch struct {
 	stack    [jitRegExpStackLen]uint64
 	spans    [jitRxSpansMax]int64
 	pieces   [jitRxPiecesMax]jitRxPiece
-	strPools [jitRxStrClasses]jitRxStrPool
 
 	// polls counts the routines' polls (jitRxRefillPoll), and stops the
 	// stops their global loops found (jitRxStopped), for the tests.
 	polls, stops uint64
+	// inRefill is true while jitRegExpRefill is executing on the runtime
+	// goroutine so traceJITRoots visits in-flight save* scratch Refs.
+	inRefill bool
 
 	_ [0]func()
 }
@@ -228,33 +181,37 @@ type jitRegExpScratch struct {
 // array for unused exec results, and the realm's exec reuse table. Stored on
 // Realm so nothing on Runtime retains a realm.
 type jitRegExpRealm struct {
-	matchPools  [jitRegExpPoolMax]abi.ObjectPool
-	arrPools    [jitRxArrPoolMax]abi.ObjectPool
-	groupsPools [jitRxGroupsPoolMax]abi.ObjectPool
-	initShape   *shape
-	dummy       *Object
-	reuseTable  *execReuseTable
-	_           [0]func()
+	initShape    *shape
+	protoShape   *shape
+	protoPtr     uintptr // immutable cage address of r.proto.regexp (StickyImmix is non-moving)
+	initShapeID  uint32
+	protoShapeID uint32
+	dummy        Object
+	reuseTable   *execReuseTable
+	matchPools   [jitRegExpPoolMax]abi.ObjectPool
+	arrPools     [jitRxArrPoolMax]abi.ObjectPool
+	groupsPools  [jitRxGroupsPoolMax]abi.ObjectPool
+	_            [0]func()
 }
 
 // jitRxLiteral reads the arguments of match or replace before the
 // routine has checked their tags. A missing UTF-16 cache sends it to
 // the leaf, which checks the receiver and the built-ins as usual.
-func jitRxLiteral[_ any](rx *jitRegExpScratch, s *String, action int64) bool {
+func jitRxLiteral[_ any](rx *jitRegExpScratch, s String, action int64) bool {
 	ctx := *(**abi.Context)(unsafe.Pointer(&rx.saveCtx))
-	arg := *(*Value)(unsafe.Pointer(&ctx.GoArgs[2]))
+	arg := jitGoArg(ctx, 2)
 	if fl, ok := rx.rt.builtinFlagBits(arg); !ok || fl&regexp.FlagGlobal == 0 {
 		return false
 	}
-	var tv *String
+	var tv String
 	if action == jitRxRefillPrepReplace {
-		v := *(*Value)(unsafe.Pointer(&ctx.GoArgs[3]))
+		v := jitGoArg(ctx, 3)
 		if !v.IsString() {
 			return false
 		}
 		tv = v.String()
 	}
-	lit, u := longLiteral[struct{}](arg.Object().dataOf().(*regexpData).re, s, tv)
+	lit, u := longLiteral[struct{}](rx.rt, rx.rt.objData(arg.Object()).(*regexpData).re, s, tv)
 	return lit != "" || u != nil
 }
 
@@ -281,11 +238,29 @@ func (r *Runtime) jitRegExpEnsure() {
 		return
 	}
 	if s.rx == nil {
+		if s.charStrings == nil {
+			s.charStrings = new([256]Value)
+			for b := range s.charStrings {
+				if b < 0x80 {
+					s.charStrings[b] = Str(r.asciiCharString(byte(b)))
+				} else {
+					s.charStrings[b] = Str(r.latin1CharString(byte(b)))
+				}
+			}
+		}
 		var annexIface any = (*regexpAnnex)(nil)
+		bumpCur, bumpLim := r.heap.BumpPtrs()
+		if uintptr(unsafe.Pointer(bumpLim)) != uintptr(unsafe.Pointer(bumpCur))+8 {
+			panic("vm: heap BumpPtrs cursor/limit are not adjacent")
+		}
 		rx := &jitRegExpScratch{
 			rt:          r,
+			cageBase:    r.heap.Base(),
+			heapBump:    uintptr(unsafe.Pointer(bumpCur)),
+			charStrings: uintptr(unsafe.Pointer(s.charStrings)),
+			shapeTable:  uintptr(unsafe.Pointer(&r.shapeTable)),
 			leafFast:    jitLeafFastAddr(),
-			emptyStr:    uintptr(unsafe.Pointer(emptyString)),
+			emptyStr:    uintptr(emptyString),
 			refillMatch: jitRegExpRefillStubAddr(),
 			annexType:   *(*uintptr)(unsafe.Pointer(&annexIface)),
 			spansCap:    jitRxSpansMax,
@@ -295,14 +270,22 @@ func (r *Runtime) jitRegExpEnsure() {
 	}
 	if r.Realm.rx == nil {
 		if r.regexpInitShape == nil {
-			var tmp Object
-			tmp.shape, tmp.class, tmp.flags = rootFor(ClassRegExp, r.proto.regexp), ClassRegExp, objExtensible|objInlineProps
-			var slot [1]Value
-			tmp.setRoom(&slot[0], 1)
-			tmp.setOwnRaw(atomLastIndex, Int(0), propWritable)
-			r.regexpInitShape = tmp.shape
+			tmp := r.newLiteralObject(r.proto.regexp, ClassRegExp, 1)
+			r.objSetOwnRaw(tmp, atomLastIndex, Int(0), propWritable)
+			r.regexpInitShape = markProgram(r.objShape(tmp))
 		}
-		rx := &jitRegExpRealm{initShape: r.regexpInitShape}
+		protoShape := r.objShape(r.proto.regexp)
+		var protoShapeID uint32
+		if protoShape != nil {
+			protoShapeID = r.ensureShapeRecord(protoShape)
+		}
+		rx := &jitRegExpRealm{
+			initShape:    r.regexpInitShape,
+			initShapeID:  r.ensureShapeRecord(r.regexpInitShape),
+			protoShape:   protoShape,
+			protoPtr:     r.heap.Addr(heap.Ref(r.proto.regexp)),
+			protoShapeID: protoShapeID,
+		}
 
 		if r.regexpExecDead != nil {
 			l := execReuseLeaf[struct{}](r)
@@ -334,10 +317,10 @@ func (r *Runtime) jitRegExpEnsureMatchLayout() *shape {
 		return t
 	}
 	arr := r.newArrayFrom(nil)
-	arr.setOwnRaw(atomIndex, Int(0), propDefault)
-	arr.setOwnRaw(atomInput, Str(emptyString), propDefault)
-	arr.setOwnRaw(atomGroups, Undefined, propDefault)
-	t := layoutShapeOf(arr)
+	r.objSetOwnRaw(arr, atomIndex, Int(0), propDefault)
+	r.objSetOwnRaw(arr, atomInput, Str(emptyString), propDefault)
+	r.objSetOwnRaw(arr, atomGroups, Undefined, propDefault)
+	t := r.layoutShapeOf(arr)
 	r.matchLayout = t
 	return t
 }
@@ -354,6 +337,8 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	if rx == nil || rx.rt == nil {
 		return
 	}
+	rx.inRefill = true
+	defer func() { rx.inRefill = false }()
 	r := rx.rt
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
@@ -364,38 +349,34 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	if n < 0 {
 		k := int(-n)
 		if k < 1 || k > jitRxArrMax {
-			rx.saveArrObj = nil
+			rx.saveArrObj = 0
 			rx.saveStrsObj = nil
 			return
 		}
-		arr := newArrayObject(r.proto.array, k)
-		strs := make([]String, k)
-		for i := range strs {
-			strs[i].ascii = true
-		}
+		arr := r.newArrObj(r.proto.array, k)
 		rx.saveArrObj = arr
-		rx.saveStrsObj = &strs[0]
+		rx.saveStrsObj = nil
 		return
 	}
 	switch n {
 	case jitRxRefillPrepSubj, jitRxRefillPrepMatch, jitRxRefillPrepReplace:
 		if rx.saveSubj != 0 {
-			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
-			s.flatten()
-			if !s.ascii && s.length > 0 && s.aux == nil {
+			s := String(rx.saveSubj)
+			_, _ = r.heap.FlattenString(heap.Ref(s))
+			if !r.strASCII(s) && r.strLen(s) > 0 && r.heap.CachedUnits16View(heap.Ref(s)) == nil {
 				// The routine checks for missing units on return. Leave
 				// them missing when its leaf can scan the original bytes.
-				if n != jitRxRefillPrepSubj && s.length > literalSpanLimit/2 && jitRxLiteral[struct{}](rx, s, n) {
+				if n != jitRxRefillPrepSubj && r.strLen(s) > literalSpanLimit/2 && jitRxLiteral[struct{}](rx, s, n) {
 					return
 				}
-				s.cachedUnits()
+				r.strUnits(s)
 			}
 		}
 		return
 	case jitRxRefillPrepTv:
 		if rx.saveTv != 0 {
-			tv := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveTv)))
-			tv.flatten()
+			tv := String(rx.saveTv)
+			_, _ = r.heap.FlattenString(heap.Ref(tv))
 		}
 		return
 	case jitRxRefillGrowReplace:
@@ -403,8 +384,8 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		// native buffer. Let the leaf collect batches before growing
 		// beyond the retained buffer, once we know it is not sparse.
 		if rx.spansCap >= jitRxSpansShrink && rx.saveSubj != 0 {
-			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
-			if s.length >= jitRxSpansLimit/2 {
+			s := String(rx.saveSubj)
+			if r.strLen(s) >= jitRxSpansLimit/2 {
 				return
 			}
 		}
@@ -479,7 +460,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		return
 	case jitRxRefillMatchAlloc:
 		k := int(rx.saveN)
-		rx.saveArrObj = nil
+		rx.saveArrObj = 0
 		rx.saveStrsObj = nil
 		if k < 1 || k > jitRegExpCapMax/2 {
 			return
@@ -488,72 +469,79 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		if t == nil || t.proto != r.proto.array {
 			return
 		}
-		var arr *Object
-		var strs []String
+		var arr Object
 		if k <= matchBlockMax {
-			arr, strs = matchBlockOf[struct{}](r.proto.array, k, k)
+			arr = matchBlockOf[struct{}](r, r.proto.array, k)
 		} else {
-			arr, _ = newMatchResult(r.proto.array, k, false)
-			strs = make([]String, k)
+			arr = r.newMatchResult(r.proto.array, k, false)
 		}
-		arr.setVals(arr.vals()[:3])
-		arr.shape = t
-		arr.vals()[2] = Undefined
-		for i := range strs {
-			strs[i].ascii = true
-		}
+		r.heap.ObjSetValn(heap.Ref(arr), 3)
+		r.objSetShape(arr, t)
+		r.storeProp(arr, 0, Undefined)
+		r.storeProp(arr, 1, Undefined)
+		r.storeProp(arr, 2, Undefined)
 		rx.saveArrObj = arr
-		rx.saveStrsObj = &strs[0]
+		rx.saveStrsObj = nil
 		return
 	case jitRxRefillEmptyArr:
-		rx.saveArrObj = newArrayObject(r.proto.array, 0)
+		rx.saveArrObj = r.newArrObj(r.proto.array, 0)
 		return
 	case jitRxRefillGroupsLayout:
 		if rx.saveRec != 0 {
-			o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveRec)))
-			if d, ok := o.dataOf().(*regexpData); ok && d.re != nil {
+			o := Object(rx.saveRec)
+			if d, ok := r.objData(o).(*regexpData); ok && d.re != nil {
 				g := r.groupsLayoutOf(d.re)
 				if g != nil && g.shape == nil && !g.made {
-					tmp := newLiteralObject(nil, ClassObject, len(g.names))
+					tmp := r.newLiteralObject(0, ClassObject, len(g.names))
 					for _, name := range g.names {
-						tmp.setOwnRaw(name, Undefined, propDefault)
+						r.objSetOwnRaw(tmp, name, Undefined, propDefault)
 					}
 					g.made = true
-					if s := tmp.shape; s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
+					if s := r.objShape(tmp); s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
 						g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n])}
+						r.ensureShapeRecord(g.shape)
 					}
 				}
 			}
 		}
 		return
 	case jitRxRefillGrpAlloc:
-		rx.saveGrpObj = nil
+		rx.saveGrpObj = 0
 		if rx.saveGL == 0 {
-			rx.saveArrObj = nil
+			rx.saveArrObj = 0
 			rx.saveStrsObj = nil
 			return
 		}
 		g := (*groupsLayout)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveGL)))
 		m := len(g.names)
 		if m < 1 || m > 64 {
-			rx.saveArrObj = nil
+			rx.saveArrObj = 0
 			rx.saveStrsObj = nil
 			return
 		}
-		o := newLiteralObject(nil, ClassObject, m)
+		o := r.newLiteralObject(0, ClassObject, m)
 		for _, name := range g.names {
-			o.setOwnRaw(name, Undefined, propDefault)
+			r.objSetOwnRaw(o, name, Undefined, propDefault)
 		}
 		rx.saveGrpObj = o
 		return
+	case jitRxRefillStrExact:
+		need := rx.pollRegs[2]
+		if need == 0 || need > maxStringLength {
+			rx.saveOut = 0
+			return
+		}
+		out, _ := r.newFlatASCII(int(need))
+		rx.saveOut = out
+		return
 	case jitRxRefillUTF16Slice:
-		rx.saveOut = nil
+		rx.saveOut = 0
 		if rx.saveSubj != 0 {
-			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
-			u := s.cachedUnits()
+			s := String(rx.saveSubj)
+			u := r.strCodeUnits(s)
 			lo, hi := int(rx.sliceLo), int(rx.sliceHi)
 			if lo >= 0 && hi >= lo && hi <= len(u) {
-				rx.saveOut = fromUnits(u[lo:hi])
+				rx.saveOut = r.fromUnits(u[lo:hi])
 			}
 		}
 		return
@@ -573,24 +561,17 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		}
 		sz := min(2*max(pool.Size, 4), maxCap)
 		pool.Size = sz
+		defer r.jit.filled(r.jit.fill(pool))
 		m := idx + 1
 		for i := range int(sz) {
-			o := newLiteralObject(nil, ClassObject, m)
-			o.valn = uint32(m)
-			pool.Objects[i] = unsafe.Pointer(o)
+			o := r.newLiteralObject(0, ClassObject, m)
+			r.objSetValn(o, uint32(m))
+			for j := range m {
+				r.storeProp(o, int32(j), Undefined)
+			}
+			pool.Refs[i] = uint32(o)
+			pool.Count = uint64(i + 1)
 		}
-		pool.Count = sz
-		return
-	}
-	if n >= jitRxRefillAlloc0 {
-		if n > maxStringLength {
-			rx.saveOut = nil
-			return
-		}
-		out, b := newFlatBytes(int(n))
-		out.setBytes(b)
-		out.length, out.ascii = int(n), true
-		rx.saveOut = out
 		return
 	}
 	if n >= jitRxRefillArr0 && n < jitRxRefillArr0+jitRxArrPoolMax {
@@ -608,70 +589,13 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		}
 		sz := min(2*max(pool.Size, 4), maxCap)
 		pool.Size = sz
+		defer r.jit.filled(r.jit.fill(pool))
 		proto := r.proto.array
 		for i := range int(sz) {
-			var arr *Object
-			switch idx + 1 {
-			case 1:
-				arr = newRxArrBlock[[1]Value, [1]rxStrSlot](proto, 1)
-			case 2:
-				arr = newRxArrBlock[[2]Value, [2]rxStrSlot](proto, 2)
-			case 3:
-				arr = newRxArrBlock[[3]Value, [3]rxStrSlot](proto, 3)
-			case 4:
-				arr = newRxArrBlock[[4]Value, [4]rxStrSlot](proto, 4)
-			case 5:
-				arr = newRxArrBlock[[5]Value, [5]rxStrSlot](proto, 5)
-			case 6:
-				arr = newRxArrBlock[[6]Value, [6]rxStrSlot](proto, 6)
-			case 7:
-				arr = newRxArrBlock[[7]Value, [7]rxStrSlot](proto, 7)
-			case 8:
-				arr = newRxArrBlock[[8]Value, [8]rxStrSlot](proto, 8)
-			}
-			pool.Objects[i] = unsafe.Pointer(arr)
+			arr := r.newArrObj(proto, idx+1)
+			pool.Refs[i] = uint32(arr)
+			pool.Count = uint64(i + 1)
 		}
-		pool.Count = sz
-		return
-	}
-	if n >= jitRxRefillStr0 && n < jitRxRefillStr0+jitRxStrClasses {
-		cls := int(n - jitRxRefillStr0)
-		pool := &rx.strPools[cls]
-		if pool.count != 0 {
-			return
-		}
-		// Bound the bytes held idle by halving the refill limit every two classes.
-		maxCap := uint64(len(pool.objects)) >> (cls / 2)
-		sz := min(2*max(pool.size, 4), maxCap)
-		pool.size = sz
-		for i := range int(sz) {
-			var s *String
-			var buf []byte
-			switch cls {
-			case 0:
-				x := new(jitRxStrBlock[[jitRxStrRoom0]byte])
-				s, buf = &x.String, x.b[:]
-			case 1:
-				x := new(jitRxStrBlock[[jitRxStrRoom1]byte])
-				s, buf = &x.String, x.b[:]
-			case 2:
-				x := new(jitRxStrBlock[[jitRxStrRoom2]byte])
-				s, buf = &x.String, x.b[:]
-			case 3:
-				x := new(jitRxStrBlock[[jitRxStrRoom3]byte])
-				s, buf = &x.String, x.b[:]
-			case 4:
-				x := new(jitRxStrBlock[[jitRxStrRoom4]byte])
-				s, buf = &x.String, x.b[:]
-			case 5:
-				x := new(jitRxStrBlock[[jitRxStrRoom5]byte])
-				s, buf = &x.String, x.b[:]
-			}
-			s.s = unsafe.String(&buf[0], len(buf))
-			s.ascii = true
-			pool.objects[i] = s
-		}
-		pool.count = sz
 		return
 	}
 	if n < 1 || n > jitRegExpPoolMax || r.Realm.rx == nil {
@@ -685,38 +609,42 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	if t == nil || t.proto != r.proto.array {
 		return
 	}
+	sid := r.layoutNumber(t)
+	arrFlags := uint16(objExtensible | objArrayLengthWritable | objInlineProps | objHasExt)
 	sz := min(2*max(pool.Size, abi.PoolSize), jitRegExpPoolCap)
 	pool.Size = sz
-	proto := r.proto.array
+	defer r.jit.filled(r.jit.fill(pool))
 	for i := range int(sz) {
-		var arr *Object
-		var strs []String
-		switch n {
-		case 1:
-			arr, strs = newMatchBlock[[1]Value, [1]String](proto, 1, 1)
-		case 2:
-			arr, strs = newMatchBlock[[2]Value, [2]String](proto, 2, 2)
-		case 3:
-			arr, strs = newMatchBlock[[3]Value, [3]String](proto, 3, 3)
-		case 4:
-			arr, strs = newMatchBlock[[4]Value, [4]String](proto, 4, 4)
+		ref, err := r.heap.AllocArrayWithFlags(sid, 3, arrFlags)
+		if err != nil {
+			break
 		}
-		arr.setVals(arr.vals()[:3])
-		arr.shape = t
-		arr.vals()[2] = Undefined
-		for k := range strs {
-			strs[k].ascii = true
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinValue(Obj(Object(ref)).HeapValue())
+		store, err := r.heap.AllocValueArray(heap.KindValueArray, uint32(n))
+		r.heap.CloseHandleScope(sc)
+		if err != nil {
+			break
 		}
-		pool.Objects[i] = unsafe.Pointer(arr)
+		dst := unsafe.Slice((*Value)(unsafe.Add(r.heap.Ptr(store), heap.ValueArrayHdrSize)), int(n))
+		clear(dst)
+		r.heap.ValueArrayHeader(store).InitLen = uint32(n)
+		r.heap.ObjSetElems(ref, store)
+		r.heap.ObjSetValn(ref, 3)
+		vp := unsafe.Add(r.heap.Ptr(ref), heap.ArrayHdrSize)
+		*(*Value)(vp) = Undefined
+		*(*Value)(unsafe.Add(vp, 8)) = Undefined
+		*(*Value)(unsafe.Add(vp, 16)) = Undefined
+		pool.Refs[i] = uint32(ref)
+		pool.Count = uint64(i + 1)
 	}
-	pool.Count = sz
 }
 
 // jitRegExpStringLeafForm returns the jitLeafForm for String.prototype.match,
 // split, or search when called as an ssa.GoLeaf and falling back from the
 // native RegExp glue routines into jitLeafFast. Generic, instantiated with struct{} alone, so that it lies after the
 // package's functions and closures and moves none of them (jit_regexpleaf.go).
-func jitRegExpStringLeafForm[_ any](r *Runtime, st *abi.GoCallState, o *Object, first, argc int) *jitLeafForm {
+func jitRegExpStringLeafForm[_ any](r *Runtime, st *abi.GoCallState, o Object, first, argc int) *jitLeafForm {
 	var check func(r *Runtime, this Value, args []Value) bool
 	var native NativeFunc
 	switch {
@@ -757,7 +685,7 @@ func (jitReplaceAllLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	fl, ok := r.builtinFlagBits(args[0])
-	return ok && fl&regexp.FlagGlobal != 0 && propsIntact(r.proto.regexp, r.regexpSymMatchProps)
+	return ok && fl&regexp.FlagGlobal != 0 && r.propsIntact(r.proto.regexp, r.regexpSymMatchProps)
 }
 
 // jitRxStopped is a routine's leaf's answer where the runtime is stopped:
@@ -768,7 +696,7 @@ func (jitReplaceAllLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 // statics of the last. A routine that went to Go at its entry, the runtime
 // stopped already, made none. The call made again with a frame then stops
 // at its first tick, before any step.
-func (r *Runtime) jitRxStopped(o *Object, d *regexpData, s *String) error {
+func (r *Runtime) jitRxStopped(o Object, d *regexpData, s String) error {
 	rx := r.jit.rx
 	if rx == nil || rx.saveFlag&jitRxFlagStopped == 0 {
 		return r.stopped
@@ -776,13 +704,13 @@ func (r *Runtime) jitRxStopped(o *Object, d *regexpData, s *String) error {
 	rx.saveFlag &^= jitRxFlagStopped
 	rx.stops++
 	made := rx.saveCount > 0
-	if o == nil {
+	if o == 0 {
 		made = rx.saveHasLast != 0
 	}
 	if !made {
 		return r.stopped
 	}
-	if o != nil {
+	if o != 0 {
 		if err := r.setLastIndex(o, Int(int(rx.savePos))); err != nil {
 			return err
 		}
@@ -803,31 +731,31 @@ func (jitMatchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	fl, ok := r.builtinFlagBits(args[0])
-	if !ok || !propsIntact(r.proto.regexp, r.regexpSymMatchProps) || !r.builtinExecOf(args[0]) {
+	if !ok || !r.propsIntact(r.proto.regexp, r.regexpSymMatchProps) || !r.builtinExecOf(args[0]) {
 		return false
 	}
 	o := args[0].Object()
-	if !o.vals()[0].IsNumber() {
+	if !r.objValAt(o, 0).IsNumber() {
 		// A global match writes over it (jitReplaceLeaf's check).
 		return false
 	}
-	return fl&(regexp.FlagGlobal|regexp.FlagSticky) == 0 || o.shape.keys[0].flags&propWritable != 0
+	return fl&(regexp.FlagGlobal|regexp.FlagSticky) == 0 || r.objShape(o).keys[0].flags&propWritable != 0
 }
 
 func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
 	s, rx := this.String(), args[0]
 	o := rx.Object()
-	d := o.dataOf().(*regexpData)
+	d := r.objData(o).(*regexpData)
 	re := d.re
 	if r.stopped != nil {
 		return Undefined, r.jitRxStopped(o, d, s)
 	}
 	var check func() error
-	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(r.strASCII(s)) {
 		check = r.checkInterruptNow
 	}
 	if re.Flags()&regexp.FlagGlobal == 0 {
-		li, err := r.toLength(o.vals()[0])
+		li, err := r.toLength(r.objValAt(o, 0))
 		if err != nil {
 			return Undefined, r.leafAgain()
 		}
@@ -836,16 +764,19 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		if sticky {
 			start = int(min(li, maxStringLength+1))
 		}
-		j := subjectOf(s)
+		var j subject
+		j.enter(r, s)
 		var caps []int
 		if start <= j.len() {
 			if re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0 && j.inPair(start) {
 				start--
 			}
 			if caps, err = j.match(re, r.legacyRegExp.spare(), start, check); err != nil {
+				r.LeaveNoGC()
 				return Undefined, r.leafAgain()
 			}
 		}
+		r.LeaveNoGC()
 		if caps == nil {
 			if sticky {
 				if err := r.setLastIndex(o, Int(0)); err != nil {
@@ -862,7 +793,7 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		r.takeLegacyMatch(d.legacy(), s, caps)
 		return Obj(matchResultOf[struct{}](r, re, caps, s)), nil
 	}
-	if s.length > literalSpanLimit/2 && r.meter == nil {
+	if r.strLen(s) > literalSpanLimit/2 && r.meter == nil {
 		if v, ok, err := matchFixed[struct{}](r, rx, s, true); ok {
 			return v, err
 		}
@@ -901,7 +832,7 @@ func (jitSplitLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	_, ok := r.splitDirect(args[0])
-	return ok && propsIntact(r.proto.regexp, r.regexpSymSplitProps)
+	return ok && r.propsIntact(r.proto.regexp, r.regexpSymSplitProps)
 }
 
 func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
@@ -912,16 +843,17 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		return stringSplit(r, this, args)
 	}
 	s := this.String()
-	re := args[0].Object().dataOf().(*regexpData).re
+	re := r.objData(args[0].Object()).(*regexpData).re
 	d := regexpData{re: re, realm: r.Realm}
 	if r.stopped != nil {
-		return Undefined, r.jitRxStopped(nil, &d, s)
+		return Undefined, r.jitRxStopped(0, &d, s)
 	}
 	limit, _ := r.splitLimit(arg(args, 1))
 	if limit == 0 {
 		return Obj(r.newArrayFrom(nil)), nil
 	}
-	j := subjectOf(s)
+	var j subject
+	j.enter(r, s)
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
 		check = r.checkInterruptNow
@@ -929,6 +861,7 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	size := j.len()
 	if size == 0 {
 		caps, err := j.search(re, r.legacyRegExp.spare(), 0, check)
+		r.LeaveNoGC()
 		if err != nil {
 			return Undefined, r.leafAgain()
 		}
@@ -942,12 +875,14 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	var lastRoom [8]int
 	spans, last := r.takeSpans(), lastRoom[:0]
 	if err := r.regexpLoopStop(true); err != nil {
+		r.LeaveNoGC()
 		r.giveSpans(spans)
 		return Undefined, err
 	}
 	p, q := 0, 0
 	for q < size {
 		if err := r.tick(); err != nil {
+			r.LeaveNoGC()
 			// The stop: the last match's statics, as splitPieces leaves them.
 			return r.splitPieces(&d, s, spans, last, err)
 		}
@@ -956,6 +891,7 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 			r.capsBuf = caps
 		}
 		if err != nil {
+			r.LeaveNoGC()
 			if r.stopped != nil {
 				return r.splitPieces(&d, s, spans, last, err)
 			}
@@ -974,6 +910,7 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		}
 		spans = append(spans, p, at)
 		if int64(len(spans)/2) == limit {
+			r.LeaveNoGC()
 			return r.splitPieces(&d, s, spans, last, nil)
 		}
 		p = e
@@ -984,11 +921,13 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 			}
 			spans = append(spans, lo, hi)
 			if int64(len(spans)/2) == limit {
+				r.LeaveNoGC()
 				return r.splitPieces(&d, s, spans, last, nil)
 			}
 		}
 		q = p
 	}
+	r.LeaveNoGC()
 	spans = append(spans, p, size)
 	return r.splitPieces(&d, s, spans, last, nil)
 }
@@ -1001,12 +940,14 @@ func (jitSearchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	o := args[0].Object()
-	if o.class != ClassRegExp || o.proto() != r.proto.regexp || int(o.valn) != 1 ||
-		o.shape.keys[0].key != atomLastIndex || o.shape.keys[0].flags&propWritable == 0 ||
-		r.proto.regexp.shape == nil || !r.proto.regexp.shape.pristine {
+	os := r.objShape(o)
+	ps := r.objShape(r.proto.regexp)
+	if r.objClass(o) != ClassRegExp || r.objProto(o) != r.proto.regexp || int(r.objValn(o)) != 1 ||
+		os == nil || os.keys[0].key != atomLastIndex || os.keys[0].flags&propWritable == 0 ||
+		ps == nil || !ps.pristine {
 		return false
 	}
-	_, ok := o.dataOf().(*regexpData)
+	_, ok := r.objData(o).(*regexpData)
 	return ok
 }
 
@@ -1015,14 +956,16 @@ func (jitSearchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, err
 		return Undefined, r.stopped
 	}
 	s, o := this.String(), args[0].Object()
-	d := o.dataOf().(*regexpData)
+	d := r.objData(o).(*regexpData)
 	re := d.re
 	var check func() error
-	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(r.strASCII(s)) {
 		check = r.checkInterruptNow
 	}
-	j := subjectOf(s)
+	var j subject
+	j.enter(r, s)
 	caps, err := j.match(re, r.legacyRegExp.spare(), 0, check)
+	r.LeaveNoGC()
 	if err != nil {
 		return Undefined, r.leafAgain()
 	}

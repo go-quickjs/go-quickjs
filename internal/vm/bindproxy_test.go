@@ -25,7 +25,7 @@ func TestBindProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "x,1,2|1,2|bound f|1|3|true|3|applyy1,2|construct1,2true|true|true|TypeError|TypeError"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
@@ -73,7 +73,7 @@ func TestBindReadsItsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "proto,own length,get length,get name|bound f|2|true|true|null|true|true|RangeError|RangeError|RangeError|0|Infinity|TypeError|TypeError|TypeError|TypeError|function|TypeError"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
@@ -117,7 +117,7 @@ func TestBoundConstruct(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `{"a":7,"b":1}construct 71p,get prototype|{"a":7,"b":8}construct 781p,get prototype|{"a":7,"b":1}construct 71Array|{"a":7,"b":9,"d":true}construct 79D|[[1,2,3],[1,2,5],3,true]|[{"n":"C","x":1},{"n":"E","x":1}]|[{"a":[1,2,3],"g":{"0":1,"1":2,"2":3}},{"a":[4,5],"g":{"0":4,"1":5}}]`
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

@@ -82,15 +82,12 @@ func barrierFlag(in x86asm.Inst) bool {
 // operands' first (the record's call word) below the callee's window --
 // no context's ReturnTo, which only a generator's code keeps.
 func TestMirCallsLean(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		LinkEntry: 8, LinkIn: 16, ClosureUpvalues: 24,
-		// Register code's call (ssa.CallSite's Window) is made natively
-		// only where Go makes the calls it does not (mir's call), as the
-		// VM's encoding always lets it: without CallGo, every call exits.
-		CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.LinkEntry, enc.LinkIn, enc.FuncCaptures = 8, 16, 24
+	// Register code's call (ssa.CallSite's Window) is made natively
+	// only where Go makes the calls it does not (mir's call), as the
+	// VM's encoding always lets it: without CallGo, every call exits.
+	enc.CallGo = 0x72000
 	dropped, used, boxes, entries, returns, frames := 0, 0, 0, 0, 0, 0
 	for _, src := range callCorpus {
 		for i, p := range lowered(t, src) {
@@ -259,7 +256,7 @@ func TestMirCallsLean(t *testing.T) {
 			// record says, as every tier's return does: the window that
 			// ended (RSI) in R8, the VM's stack's top put back at its index,
 			// the continuation read from below it, the caller's window, the
-			// record's pointer word, read into the window's register, RSI,
+			// record's word for it, read into the window's register, RSI,
 			// and the caller's operands' first, the record's call word, into
 			// the operands' register, RDX -- nothing else of the record, which
 			// a continuation that needs it reads itself -- and a jump there.
@@ -284,11 +281,8 @@ func TestMirCallsLean(t *testing.T) {
 // instructions and a description of their own each time: a twentieth of
 // Typescript's code.
 func TestMirCallsOneGoFallback(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		LinkEntry: 8, LinkIn: 16, ClosureUpvalues: 24, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.LinkEntry, enc.LinkIn, enc.FuncCaptures, enc.CallGo = 8, 16, 24, 0x72000
 	for _, target := range []struct {
 		name    string
 		compile func(*ssa.Func, abi.Encoding) (*mir.Code, error)
@@ -380,11 +374,11 @@ func returnsThroughRecord(code []x86asm.Inst, enc abi.Encoding) bool {
 				continue
 			}
 			switch {
-			case in.Op == x86asm.MOV && m.Disp == -2*vs+int64(enc.NumOffset):
+			case in.Op == x86asm.MOV && m.Disp == -4*vs:
 				cont = true
-			case in.Op == x86asm.MOV && m.Disp == -vs+int64(enc.RefOffset) && in.Args[0] == x86asm.RSI:
+			case in.Op == x86asm.MOV && m.Disp == -vs && in.Args[0] == x86asm.RSI:
 				win = true
-			case in.Op == x86asm.MOV && m.Disp == -vs+int64(enc.NumOffset) && in.Args[0] == x86asm.RDX:
+			case in.Op == x86asm.MOV && m.Disp == -2*vs && in.Args[0] == x86asm.RDX:
 				call = true
 			default:
 				other++
@@ -400,11 +394,8 @@ func returnsThroughRecord(code []x86asm.Inst, enc abi.Encoding) bool {
 // instructions.
 func TestMirCallMarkers(t *testing.T) {
 	t.Parallel()
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		LinkEntry: 8, LinkIn: 16, ClosureUpvalues: 24, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.LinkEntry, enc.LinkIn, enc.FuncCaptures, enc.CallGo = 8, 16, 24, 0x72000
 	markers := map[string]int{}
 	for _, src := range callCorpus {
 		for i, p := range lowered(t, src) {

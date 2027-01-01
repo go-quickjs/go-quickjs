@@ -14,7 +14,7 @@ package vm
 
 // typedArrayCtorFor returns the intrinsic constructor for an element type,
 // which is the default a species lookup falls back to.
-func (r *Runtime) typedArrayCtorFor(kind elemType) *Object {
+func (r *Runtime) typedArrayCtorFor(kind elemType) Object {
 	return r.typedArrayCtors[kind]
 }
 

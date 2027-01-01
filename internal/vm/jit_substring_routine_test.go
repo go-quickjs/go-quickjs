@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
-	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // jitSubstringText is the string jitSubstringForms cut, ASCII and flat.
@@ -54,33 +55,37 @@ func jitSubstringLoop(form string) string {
 // text, jitSubstringText, cut [start, end), is the string the built-in
 // makes of it: the empty string, the runtime's string of the one
 // character, text itself, or a view of text's bytes.
-func jitSubstringCheck(t *testing.T, r *Runtime, what string, got, text *String, start, end int) {
+func jitSubstringCheck(t *testing.T, r *Runtime, what string, got, text String, start, end int) {
 	t.Helper()
 	switch n := end - start; {
 	case n <= 0:
 		if got != emptyString {
-			t.Errorf("%s: %q, not the empty string", what, got.Go())
+			t.Errorf("%s: %q, not the empty string", what, r.strGo(got))
 		}
 	case n == 1:
 		if want := r.asciiCharString(jitSubstringText[start]); got != want {
-			t.Errorf("%s: %q, not the runtime's string of %q", what, got.Go(), want.Go())
+			t.Errorf("%s: %q, not the runtime's string of %q", what, r.strGo(got), r.strGo(want))
 		}
-	case n == text.length:
+	case n == r.strLen(text):
 		if got != text {
-			t.Errorf("%s: %q, not the string itself", what, got.Go())
+			t.Errorf("%s: %q, not the string itself", what, r.strGo(got))
 		}
 	default:
-		if got.Go() != jitSubstringText[start:end] || !got.ascii || got.left != nil || got.aux != nil || got.length != n {
-			t.Fatalf("%s: %q (ASCII %v, length %d), want %q", what, got.Go(), got.ascii, got.length, jitSubstringText[start:end])
+		if r.strGo(got) != jitSubstringText[start:end] || !r.strASCII(got) || r.heap.StringKind(heap.Ref(got)) == heap.KindConsString || r.strLen(got) != n {
+			t.Fatalf("%s: %q (ASCII %v, length %d), want %q", what, r.strGo(got), r.strASCII(got), r.strLen(got), jitSubstringText[start:end])
 		}
-		if unsafe.StringData(got.s) != unsafe.StringData(text.s[start:]) {
-			t.Errorf("%s: a copy of the text's bytes, not a view of them", what)
+		if n >= 64 && r.strLen(text) <= 4*n {
+			if parent, isSlice := r.heap.StringSliceParent(heap.Ref(got)); !isSlice || parent != heap.Ref(text) {
+				t.Errorf("%s: a copy of the text's bytes, not a view of them", what)
+			}
+		} else if r.heap.StringKind(heap.Ref(got)) != heap.KindFlatASCIIString {
+			t.Errorf("%s: short substring kind %d, want flat ASCII copy", what, r.heap.StringKind(heap.Ref(got)))
 		}
 	}
 }
 
 // jitSubstringGlobal is r's global s, the text cut.
-func jitSubstringGlobal(t *testing.T, r *Runtime) *String {
+func jitSubstringGlobal(t *testing.T, r *Runtime) String {
 	t.Helper()
 	v, err := r.Run(compileForTest(t, "s"))
 	if err != nil {
@@ -131,11 +136,13 @@ func TestJITSubstringRoutine(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				keepValue(t, r, v)
 				nat := r.jit.strNative - before
 				wv, err := want.Run(compileForTest(t, "cut(s, 1)"))
 				if err != nil {
 					t.Fatal(err)
 				}
+				keepValue(t, want, wv)
 				jitSubstringCheck(t, want, c.form+", the interpreter's", wv.String(), jitSubstringGlobal(t, want), c.start, c.end)
 				jitSubstringCheck(t, r, c.form+", native code's", v.String(), jitSubstringGlobal(t, r), c.start, c.end)
 				if nat < n {
@@ -189,7 +196,7 @@ function runAll() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != jitSubstringText[3:20] {
+		if got := m.strGo(v.String()); got != jitSubstringText[3:20] {
 			t.Fatalf("with a memory limit: %q", got)
 		}
 	}
@@ -224,8 +231,8 @@ func TestJITSubstringRoutinePool(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if r.jit.str.ropePool != nil {
-		t.Fatal("the pool is made with no view asked of it")
+	if r.jit.str.strPools[1] != nil {
+		t.Fatal("the pool is made with no cut asked of it")
 	}
 	if r.jit.strNative < 300 {
 		t.Fatalf("%d calls of slice(-1) made natively", r.jit.strNative)
@@ -240,33 +247,33 @@ func TestJITSubstringRoutinePool(t *testing.T) {
 		}
 	}
 	// The compile is native code's whose call of the routine has met no
-	// pool: the next cut's first view, of a pool made anew, is native.
-	r.jit.str.ropePool = nil
+	// pool: the next cut's first copy, of a pool made anew, is native.
+	r.jit.str.strPools[1] = nil
 	before := r.jit.strNative
 	v, err := r.Run(compileForTest(t, "cut(s, 1)"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	jitSubstringCheck(t, r, "the first view", v.String(), text, 3, 20)
-	if r.jit.strNative != before+1 || r.jit.str.ropePool == nil || r.jit.str.ropePool.Count == 0 {
-		t.Fatalf("the first view of no pool: %d made natively, the pool %+v", r.jit.strNative-before, r.jit.str.ropePool)
+	jitSubstringCheck(t, r, "the first cut", v.String(), text, 3, 20)
+	if r.jit.strNative != before+1 || r.jit.str.strPools[1] == nil || r.jit.str.strPools[1].Count == 0 {
+		t.Fatalf("the first cut of no pool: %d made natively, the pool %+v", r.jit.strNative-before, r.jit.str.strPools[1])
 	}
 
 	// An empty pool Go does not fill: the leaf's call in Go, each time.
 	jitTestSwitch(t, func(c *jitTestConfig) { c.noRopeRefill = true })
-	r.jit.str.ropePool.Count = 0
+	r.jit.str.strPools[1].Count = 0
 	before = r.jit.strNative
 	for i := range 9 {
 		v, err := r.Run(compileForTest(t, fmt.Sprintf("cut(s, %d)", 1+i)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		jitSubstringCheck(t, r, "a view of an empty pool", v.String(), text, 3, 20)
+		jitSubstringCheck(t, r, "a cut of an empty pool", v.String(), text, 3, 20)
 	}
 	if r.jit.strNative != before {
-		t.Errorf("an empty pool Go does not fill: %d views made natively", r.jit.strNative-before)
+		t.Errorf("an empty pool Go does not fill: %d cuts made natively", r.jit.strNative-before)
 	}
-	if r.jit.str.ropePool.Count != 0 {
-		t.Errorf("an empty pool Go does not fill holds %d", r.jit.str.ropePool.Count)
+	if r.jit.str.strPools[1].Count != 0 {
+		t.Errorf("an empty pool Go does not fill holds %d", r.jit.str.strPools[1].Count)
 	}
 }

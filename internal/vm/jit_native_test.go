@@ -68,11 +68,15 @@ func regNativeRuntimes(t *testing.T, src string) [2]*Runtime {
 // regNativeShow is v, or what err threw, as text.
 func regNativeShow(r *Runtime, v Value, err error) string {
 	text := func(v Value) string {
+		// Its toString may run script and collect.
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+		r.heap.PinValue(v.HeapValue())
 		s, err := r.toString(v)
 		if err != nil {
 			return "not shown: " + err.Error()
 		}
-		return s.Go()
+		return r.strGo(s)
 	}
 	var th *Thrown
 	if errors.As(err, &th) {

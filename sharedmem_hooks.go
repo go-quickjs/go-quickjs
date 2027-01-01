@@ -11,7 +11,7 @@ import (
 func init() {
 	sharedmem.Share = func(v any) (any, bool, error) {
 		val, ok := v.(Value)
-		if !ok || val.rt == nil {
+		if !ok || val.rt == nil || val.closed() {
 			return nil, false, nil
 		}
 		m, ok, err := val.rt.SharedMemoryOf(val.v)
@@ -29,6 +29,6 @@ func init() {
 		if !ok {
 			return Value{}, errors.New("quickjs: not shared memory")
 		}
-		return Value{v: r.rt.NewSharedArrayBuffer(m), rt: r.rt}, nil
+		return wrapValue(r.rt, r.rt.NewSharedArrayBuffer(m)), nil
 	}
 }

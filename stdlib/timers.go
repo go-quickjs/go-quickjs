@@ -2,6 +2,7 @@ package stdlib
 
 import (
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Timers installs setTimeout, setInterval, their clear counterparts and
@@ -18,6 +19,9 @@ import (
 const maxTimeoutMS = 1<<31 - 1
 
 func Timers(rt *quickjs.Runtime, loop *Loop) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	set := func(name string, kind timerKind) error {
 		return rt.Set(name, func(r *quickjs.Runtime, fn quickjs.Value, delay quickjs.Value, rest ...quickjs.Value) (float64, error) {
 			if !fn.IsFunction() {

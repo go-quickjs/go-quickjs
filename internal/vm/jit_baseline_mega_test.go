@@ -184,6 +184,7 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				keepValue(t, r, v)
 				more, _ := r.GetProp(Obj(r.Global()), r.Intern("more"))
 				before := nativeExitOps(t)
 				m, err := r.Call(more, Undefined, []Value{Float(60)})
@@ -191,11 +192,11 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 					t.Fatal(err)
 				}
 				after := nativeExitOps(t)
-				if got := v.String().Go() + "/" + m.String().Go(); got != want {
+				if got := r.strGo(v.String()) + "/" + r.strGo(m.String()); got != want {
 					t.Fatalf("baseline %s, the interpreter %s", got, want)
 				}
 				if full {
-					if o := globalObject(r, "many").elemsOf()[0].Object(); !r.dictObject(o) {
+					if o := r.objElems(globalObject(r, "many"))[0].Object(); !r.dictObject(o) {
 						t.Fatal("an object past the cap is no dictionary object")
 					}
 				}
@@ -213,7 +214,7 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 					}
 				}
 				if r.jit.blGoProps > 200 {
-					t.Errorf("Go made %d reads and writes from baseline code", r.jit.blGoProps)
+					countErrorf(t, "Go made %d reads and writes from baseline code", r.jit.blGoProps)
 				}
 			})
 		}
@@ -302,15 +303,15 @@ func TestBaselineDictEntryRead(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if o := globalObject(r, "objs").elemsOf()[1].Object(); !r.dictObject(o) {
+				if o := r.objElems(globalObject(r, "objs"))[1].Object(); !r.dictObject(o) {
 					t.Fatal("an object past the cap is no dictionary object")
 				}
-				first := call(t, r, "loop", Float(4))
+				first := keepValue(t, r, call(t, r, "loop", Float(4)))
 				misses, mega := r.jit.blMisses, r.jit.blMegaMisses
 				before := nativeExitOps(t)
 				v := call(t, r, "loop", Float(50))
 				after := nativeExitOps(t)
-				if got := first.String().Go() + v.String().Go(); got != want {
+				if got := r.strGo(first.String()) + r.strGo(v.String()); got != want {
 					t.Fatalf("baseline %s, the interpreter %s", got, want)
 				}
 				if n, _, _, _, _ := r.jitBLStats(); n == 0 {

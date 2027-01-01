@@ -41,6 +41,7 @@ type Workspace struct {
 	liveOps     arena.Arena[ir.LiveOp]
 	liveSets    arena.Arena[ir.LiveSet]
 	rangeRefs   arena.Arena[rangeRef]
+	refIvs      arena.Arena[refIv]
 	// rangesBuf is the live ranges of the values with holes
 	// (buildLiveRanges), kept from compile to compile, and rangesUsed
 	// how many of them the last compile used.
@@ -104,26 +105,22 @@ type Workspace struct {
 	goCallsBuf []*abi.GoCallState
 	callsBuf   []*abi.CallState
 	cellsBuf   []uintptr
-	shadowSeen []int
 	// findRehomes' tables: rehomesBuf its plans by block ID (core's
-	// rehomes), cleared at RewindAt; rehomeRewire, rehomePinned and
-	// rehomeReached the lists of the header being looked at, which its
+	// rehomes), cleared at RewindAt; rehomePinned the
+	// list of the header being looked at, which its
 	// plan copies; rehomeStack rehomeFollow's search's stack; and
 	// rehomeSlots pollState's list of the slots, which the poll's state
 	// copies. None of them reaches the code.
-	rehomesBuf    []*rehomePlan
-	rehomeRewire  []int32
-	rehomePinned  []int32
-	rehomeReached []int32
-	rehomeStack   []*ssa.Value
-	rehomeSlots   []abi.ExitSlot
+	rehomesBuf   []*rehomePlan
+	rehomePinned []int32
+	rehomeStack  []*ssa.Value
+	rehomeSlots  []abi.ExitSlot
 	// Each code generator's assembler and tables, including arm64's
 	// buffer for encoding its instruction words as little-endian bytes:
 	// its budget stubs' maps (compiler's budgetStubs, budgetReal), made at
-	// the first one needed and kept empty, and its cold items, the keeps
-	// they emit and the run of keeps being emitted (compiler's coldItems,
-	// coldKeeps, keeping), given back cleared when a compile ends, so
-	// that they keep none of its values alive.
+	// the first one needed and kept empty, and its cold items (compiler's
+	// coldItems), given back cleared when a compile ends, so that they keep
+	// none of its values alive.
 	amd64 struct {
 		c           compiler
 		a           amd64.Asm
@@ -134,8 +131,6 @@ type Workspace struct {
 		stubFor     []stub
 		cold        []func()
 		coldItems   []amd64Cold
-		coldKeeps   []*ssa.Value
-		keeping     []*ssa.Value
 		coldBudget  []int
 		pool        []poolConst
 		poolTab     []int32
@@ -169,8 +164,6 @@ type Workspace struct {
 		stubFor     []a64Stub
 		cold        []func()
 		coldItems   []a64Cold
-		coldKeeps   []*ssa.Value
-		keeping     []*ssa.Value
 		coldBudget  []int
 		goFails     []a64GoFail
 		exits       []*abi.ExitDescriptor
@@ -221,6 +214,7 @@ type callScratch struct {
 	// sharedBuf the nodes it is of.
 	shared    uint32
 	sharedBuf []uint32
+	maps      mapTable
 }
 
 // clearFuncs empties fs, dropping the closures it held, for reuse.
@@ -257,6 +251,7 @@ func (w *Workspace) init() {
 	w.liveOps.KeepBig()
 	w.liveSets.KeepBig()
 	w.rangeRefs.KeepBig()
+	w.refIvs.KeepBig()
 }
 
 // Bytes is the memory the workspace keeps between compiles: its arenas'
@@ -265,18 +260,18 @@ func (w *Workspace) init() {
 func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
-		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + capBytes(w.rangesBuf) + int(unsafe.Sizeof(w.holeSegs)) + w.live.Bytes()
+		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.refIvs.Bytes() + capBytes(w.rangesBuf) + int(unsafe.Sizeof(w.holeSegs)) + w.live.Bytes()
 	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
-	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.coldKeeps) + capBytes(w.amd64.keeping) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
-	n += w.arm64.a.Bytes() + capBytes(w.arm64.code) + capBytes(w.arm64.labels) + capBytes(w.arm64.stubFor) + capBytes(w.arm64.cold) + capBytes(w.arm64.coldItems) + capBytes(w.arm64.coldKeeps) + capBytes(w.arm64.keeping)
+	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
+	n += w.arm64.a.Bytes() + capBytes(w.arm64.code) + capBytes(w.arm64.labels) + capBytes(w.arm64.stubFor) + capBytes(w.arm64.cold) + capBytes(w.arm64.coldItems)
 	n += capBytes(w.arm64.goFails) + capBytes(w.amd64.goFails) + capBytes(w.amd64.exits) + capBytes(w.arm64.exits) + capBytes(w.amd64.conts) + capBytes(w.arm64.conts)
 	// A map's entries, as their keys and values, at least.
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
 	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
-	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.shadowSeen) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.slotNodes)
-	n += w.callShare.bytes()
+	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomePinned) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.slotNodes)
+	n += w.callShare.bytes() + w.calls.maps.bytes()
 	return n
 }
 
@@ -317,6 +312,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.liveOps.RewindAt(cycle)
 	w.liveSets.RewindAt(cycle)
 	w.rangeRefs.RewindAt(cycle)
+	w.refIvs.RewindAt(cycle)
 	w.rangesBuf = w.rangesBuf[:0]
 	// The last compile's loop headers' plans, which were in the arenas.
 	clear(w.rehomesBuf)
@@ -332,6 +328,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	clear(w.callsBuf[:cap(w.callsBuf)])
 	w.callsBuf = w.callsBuf[:0]
 	w.callShare.release()
+	w.calls.maps.release()
 	w.core, w.amd64.c, w.arm64.c = core{}, compiler{}, a64Compiler{}
 	// The scratch tables -- the move schedule's, the uses', the groups',
 	// the exit descriptions' and the assemblers' -- go once they hold more
@@ -359,12 +356,12 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.exitInlHeadBuf, w.exitInlRunsBuf = nil, nil
 		w.exitKidsBuf = nil
 		w.exitInlinesBuf = nil
-		w.goCallsBuf, w.callsBuf, w.cellsBuf, w.shadowSeen = nil, nil, nil, nil
-		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots = nil, nil, nil, nil, nil, nil
+		w.goCallsBuf, w.callsBuf, w.cellsBuf = nil, nil, nil
+		w.rehomesBuf, w.rehomePinned, w.rehomeStack, w.rehomeSlots = nil, nil, nil, nil
 		w.slotNodes = nil
 		w.rangesBuf, w.rangesUsed = nil, 0
-		w.amd64.a, w.amd64.labels, w.amd64.stubs, w.amd64.budgetStubs, w.amd64.budgetReal, w.amd64.stubFor, w.amd64.cold, w.amd64.coldItems, w.amd64.coldKeeps, w.amd64.keeping, w.amd64.pool, w.amd64.poolTab = amd64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-		w.arm64.a, w.arm64.labels, w.arm64.stubs, w.arm64.budgetStubs, w.arm64.budgetReal, w.arm64.stubFor, w.arm64.cold, w.arm64.coldItems, w.arm64.coldKeeps, w.arm64.keeping = arm64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		w.amd64.a, w.amd64.labels, w.amd64.stubs, w.amd64.budgetStubs, w.amd64.budgetReal, w.amd64.stubFor, w.amd64.cold, w.amd64.coldItems, w.amd64.pool, w.amd64.poolTab = amd64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil
+		w.arm64.a, w.arm64.labels, w.arm64.stubs, w.arm64.budgetStubs, w.arm64.budgetReal, w.arm64.stubFor, w.arm64.cold, w.arm64.coldItems = arm64.Asm{}, nil, nil, nil, nil, nil, nil, nil
 		w.arm64.code = nil
 		w.arm64.goFails, w.arm64.exits, w.arm64.conts = nil, nil, nil
 		w.amd64.goFails, w.amd64.exits, w.amd64.conts = nil, nil, nil
@@ -390,14 +387,14 @@ func (w *Workspace) scratchUsed() int {
 func (w *Workspace) UsedBytes() int {
 	return w.bools.UsedBytes() + w.bytes.UsedBytes() + w.ints.UsedBytes() + w.intSlices.UsedBytes() + w.int32s.UsedBytes() + w.words.UsedBytes() + w.sets.UsedBytes() + w.values.UsedBytes() + w.blocks.UsedBytes() +
 		w.intervals.UsedBytes() + w.recs.UsedBytes() + w.gms.UsedBytes() + w.regEdges.UsedBytes() + w.ivRefs.UsedBytes() + w.locs.UsedBytes() + w.saved.UsedBytes() + w.exitNodes.UsedBytes() + w.asks.UsedBytes() +
-		w.rehomePlans.UsedBytes() + w.liveOps.UsedBytes() + w.liveSets.UsedBytes() + w.rangeRefs.UsedBytes()
+		w.rehomePlans.UsedBytes() + w.liveOps.UsedBytes() + w.liveSets.UsedBytes() + w.rangeRefs.UsedBytes() + w.refIvs.UsedBytes()
 }
 
 // arenaBytes is what the workspace's arenas keep.
 func (w *Workspace) arenaBytes() int {
 	return w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
-		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes()
+		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.refIvs.Bytes()
 }
 
 // CompileIn is Compile, in w.
@@ -524,6 +521,13 @@ func (c *core) rangeRefs(n int) []rangeRef {
 		return c.ws.rangeRefs.Make(n)
 	}
 	return make([]rangeRef, n)
+}
+
+func (c *core) refIvSlice(n int) []refIv {
+	if c.ws != nil {
+		return c.ws.refIvs.Make(n)
+	}
+	return make([]refIv, n)
 }
 
 func (c *core) rangesBuf() []liveRange {

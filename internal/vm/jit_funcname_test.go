@@ -40,7 +40,7 @@ func TestJITFunctionNameWork(t *testing.T) {
 					if _, err := r.Run(compileForTest(t, funcNameKinds+`var it = kinds.`+c.kind)); err != nil {
 						t.Fatal(err)
 					}
-					get := func(name string) Value { return r.global.getOwn(r.atoms.intern(name)).value() }
+					get := func(name string) Value { return r.objGetOwn(r.global, r.atoms.intern(name)).value() }
 					run := func(n int) Value {
 						res := r.RegNativeCall(get(prop.fn), []Value{get("it"), Int(n)}, false)
 						if res.Err != nil || res.Skipped != "" {
@@ -55,23 +55,23 @@ func TestJITFunctionNameWork(t *testing.T) {
 					st0 := r.RegNativeStats()
 					v := run(n)
 					st := r.RegNativeStats()
-					if s, err := r.ToString(v); err != nil || s.Go() != prop.want {
+					if s, err := r.ToString(v); err != nil || r.strGo(s) != prop.want {
 						t.Errorf("%v, %v, want %q", s, err, prop.want)
 					}
 					if st.Entries == st0.Entries {
-						t.Error("did not run natively")
+						countErrorf(t, "did not run natively")
 					}
 					if calls != prop.calls {
-						t.Errorf("%d calls of Go in %d reads, want %d", calls, n, prop.calls)
+						countErrorf(t, "%d calls of Go in %d reads, want %d", calls, n, prop.calls)
 					}
 					if g := st.Guards - st0.Guards; g != 0 {
-						t.Errorf("%d guards failed", g)
+						countErrorf(t, "%d guards failed", g)
 					}
 					work[i] = jitMarkingWork{calls: uint64(calls), hosts: st.Hosts - st0.Hosts, interpreted: st.Interpreted - st0.Interpreted}
 				})
 			}
 			if work[0] != work[1] {
-				t.Errorf("%s of %s: %+v, and while marking %+v", prop.fn, c.kind, work[0], work[1])
+				countErrorf(t, "%s of %s: %+v, and while marking %+v", prop.fn, c.kind, work[0], work[1])
 			}
 		}
 	}
@@ -272,7 +272,7 @@ func TestJITInheritedFunctionLength(t *testing.T) {
 				if _, err := r.Run(compileForTest(t, setup+"var it = kinds."+c.kind)); err != nil {
 					t.Fatal(err)
 				}
-				get := func(name string) Value { return r.global.getOwn(r.atoms.intern(name)).value() }
+				get := func(name string) Value { return r.objGetOwn(r.global, r.atoms.intern(name)).value() }
 				run := func(n int) Value {
 					res := r.RegNativeCall(get("lengthOf"), []Value{get("it"), Int(n)}, false)
 					if res.Err != nil || res.Skipped != "" {
@@ -286,7 +286,7 @@ func TestJITInheritedFunctionLength(t *testing.T) {
 				st0 := r.RegNativeStats()
 				v := run(n)
 				st := r.RegNativeStats()
-				if s, err := r.ToString(v); err != nil || s.Go() != c.want || v.IsString() != (c.kind == "notNumber") {
+				if s, err := r.ToString(v); err != nil || r.strGo(s) != c.want || v.IsString() != (c.kind == "notNumber") {
 					t.Errorf("%v, %v, want %s", s, err, c.want)
 				}
 				if st.Entries == st0.Entries {
@@ -298,7 +298,7 @@ func TestJITInheritedFunctionLength(t *testing.T) {
 				if got := get("got"); c.framed != 0 && !got.sameBits(get("it")) {
 					t.Error("the receiver was not the function read")
 				}
-				if c.answers != "" && !get(c.answers).Object().synthesizes(atomLength) {
+				if c.answers != "" && !r.objSynthesizes(get(c.answers).Object(), atomLength) {
 					t.Errorf("the reads made %s's length a property", c.answers)
 				}
 				work[i] = jitMarkingWork{calls: st.GoCalls - st0.GoCalls, hosts: st.Hosts - st0.Hosts, interpreted: st.Interpreted - st0.Interpreted}

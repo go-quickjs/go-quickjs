@@ -81,13 +81,13 @@ func TestJITCalleeCompiledWhateverTheLevel(t *testing.T) {
 			if err != nil || !fv.IsObject() {
 				t.Fatalf("T's run: %v, %v", fv, err)
 			}
-			cl := fv.Object().fn().closure
+			cl := r.objFn(fv.Object()).closure
 			fed := (int64(jitBudgetForFeedback) + regWork(cl.reg) - 1) / regWork(cl.reg) // runs that return at their end
 			if at == 0 {
-				t.Fatalf("%s: T's run never compiled for its native callers:\n%s", drive, jitTierLines(*events))
+				countFatalf(t, "%s: T's run never compiled for its native callers:\n%s", drive, jitTierLines(*events))
 			}
 			if at < fed {
-				t.Errorf("%s: T's run compiled at invocation %d, before its feedback's budget, %d runs", drive, at, fed)
+				countErrorf(t, "%s: T's run compiled at invocation %d, before its feedback's budget, %d runs", drive, at, fed)
 			}
 			t.Logf("%s: T's run compiled at invocation %d (feedback's budget %d runs)", drive, at, fed)
 		}
@@ -156,21 +156,21 @@ func TestJITUnfedCalleeRunsByJitIn(t *testing.T) {
 		if err != nil || !fv.IsObject() {
 			t.Fatalf("T's run: %v, %v", fv, err)
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		fed := (int64(jitBudgetForFeedback) + regWork(cl.reg) - 1) / regWork(cl.reg) // runs that return at their end
 		if at == 0 {
-			t.Fatalf("T's run never compiled for its native callers:\n%s", jitTierLines(*events))
+			countFatalf(t, "T's run never compiled for its native callers:\n%s", jitTierLines(*events))
 		}
 		// Asked at its first call of Go, which makes it known, and at the
 		// one its fed count's end sends: no more before its compile.
 		if n := goCalls() - before; n > 4 {
-			t.Errorf("T's run called through Go %d times; want at most 4, the rest by jitIn", n)
+			countErrorf(t, "T's run called through Go %d times; want at most 4, the rest by jitIn", n)
 		}
 		if ins1-ins0 < uint64(fed)/2 {
-			t.Errorf("jitIn made %d calls while T's run warmed; want about %d", ins1-ins0, fed)
+			countErrorf(t, "jitIn made %d calls while T's run warmed; want about %d", ins1-ins0, fed)
 		}
 		if at < fed || at > fed+2 {
-			t.Errorf("T's run compiled at invocation %d; want at its feedback's budget, %d runs", at, fed)
+			countErrorf(t, "T's run compiled at invocation %d; want at its feedback's budget, %d runs", at, fed)
 		}
 		t.Logf("T's run compiled at invocation %d (feedback's budget %d runs), %d calls of Go, %d by jitIn", at, fed, goCalls()-before, ins1-ins0)
 	})
@@ -198,7 +198,7 @@ function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 
 				t.Fatalf("grid(3) = %q", regNativeShow(r, v, err))
 			}
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		c := cl.reg
 		bl := c.rc.BackLive
 		var outer int

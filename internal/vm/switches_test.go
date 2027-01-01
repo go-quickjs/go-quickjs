@@ -29,7 +29,8 @@ import (
 // newTestRuntime is New for a test or benchmark tb: every runtime the
 // package's tests make is made by it, with the test binary's defaults
 // (testDefaults) and the switches tb set (testConfigFor), and the stack it
-// gives back when released checked clear (withReleaseCheck).
+// gives back when released checked clear (withReleaseCheck). It is released
+// as tb ends (releaseAtEnd).
 func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	if cfg.test == nil || cfg.test.released == nil {
 		cfg = cfg.withReleaseCheck(tb, new(bool))
@@ -39,12 +40,29 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	e.mu.Lock()
 	e.runtimes = append(e.runtimes, weak.Make(r))
 	e.mu.Unlock()
+	releaseAtEnd(tb, r) // first, so that it runs after what else looks at r
 	checkNoFullTree(tb, r)
 	checkApartHeap(tb, r)
 	for _, made := range testRuntimeMade {
 		made(tb, r)
 	}
 	return r
+}
+
+// releaseAtEnd closes r as tb ends, where the test has not, and releases its
+// heap: the runtime's Close leaves that to its caller, and a heap no one
+// releases keeps its memory until a cycle of Go's collector, which knows
+// nothing of its size, happens to come. It holds r weakly, as a test of what
+// a runtime lets go of may be tb. A test that has failed may have left a
+// goroutine running r, which must not lose the heap under it.
+func releaseAtEnd(tb testing.TB, r *Runtime) {
+	w := weak.Make(r)
+	tb.Cleanup(func() {
+		if r := w.Value(); r != nil && !tb.Failed() && !r.heapClosed {
+			r.Close()
+			r.ReleaseClosed()
+		}
+	})
 }
 
 // testRuntimeMade are told of each runtime a test makes: what a build's
@@ -57,11 +75,18 @@ var testRuntimeMade []func(tb testing.TB, r *Runtime)
 // are not. It holds r weakly, as a test of what a runtime lets go of may be
 // tb. It walks r's heap, which nothing else may use then: a test whose
 // goroutines have runtimes waits for them to be done with them, closing
-// included.
+// included. A heap a panic left in the middle of a collection it leaves
+// alone, and one of a test that has failed: that is the fault to show. A
+// panic of the walk's own is an error, since one here would hide the test's.
 func checkApartHeap(tb testing.TB, r *Runtime) {
 	w := weak.Make(r)
 	tb.Cleanup(func() {
-		if r := w.Value(); r != nil && r.stack != nil {
+		defer func() {
+			if p := recover(); p != nil {
+				tb.Errorf("the walk of the heap at the end: %v", p)
+			}
+		}()
+		if r := w.Value(); r != nil && !tb.Failed() && r.stack != nil && !r.heapClosed && !r.heap.Broken() {
 			if h := r.ApartHeap(); h.Unmarked != 0 {
 				tb.Errorf("%d objects apart whose layouts do not say so; the first: %v", h.Unmarked, h.First)
 			}
@@ -163,7 +188,7 @@ func testEntryOf(tb testing.TB) *testSwitchEntry {
 // kept by its parent until every test beside it has ended: each runtime a
 // test closes in a Cleanup, as most here do, would stay with what it holds
 // to the end of the package's run. Functions that do nothing are put over
-// them, more than there can be for n runtimes: newTestRuntime gives three
+// them, more than there can be for n runtimes: newTestRuntime gives four
 // for each, the helpers above it and the tests a few more.
 func dropCleanups(tb testing.TB, n int) {
 	for range 16 * (n + 1) {

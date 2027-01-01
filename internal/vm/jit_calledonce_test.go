@@ -12,8 +12,40 @@ import (
 // The package's tests check every lookup of a run by its window, which goes
 // through the runs in the order they began, against all of them.
 func init() {
+	if regRunWalkCheck == nil {
+		regRunWalkCheck = func(s *jitState) {
+			prev := -1
+			for i := range s.regRuns {
+				if run := &s.regRuns[i]; run.f != nil {
+					if run.wb <= prev {
+						panic(fmt.Sprintf("vm: active regRun %d window %d not after previous %d", i, run.wb, prev))
+					}
+					prev = run.wb
+				}
+			}
+			s.regCalls.runsSorted = true
+		}
+	}
 	if regRunCheck == nil {
-		regRunCheck = func(s *jitState, wb int, is bool) {
+		regRunCheck = func(s *jitState, wb, at int, is bool) {
+			if is {
+				return
+			}
+			if s.regCalls.runsSorted {
+				foundLater := false
+				for k := at + 1; k < len(s.regRuns); k++ {
+					if run := &s.regRuns[k]; run.f != nil {
+						if run.wb > wb {
+							return
+						}
+						foundLater = true
+						break
+					}
+				}
+				if !foundLater {
+					return
+				}
+			}
 			read := s.regCalls.read
 			all := s.isRegRunWindow(wb)
 			s.regCalls.read = read // not the walk's
@@ -81,7 +113,7 @@ func calledOnceRuntime(t *testing.T, n int, look func(r *Runtime, es []*jitRegEn
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := r.jit.regCache[r.jit.regKeyOfClosure(f.Object().fn().closure)]
+		e := r.jit.regCache[r.jit.regKeyOfClosure(r.objFn(f.Object()).closure)]
 		if e == nil || e.code == nil {
 			t.Fatalf("function %d has no optimized code", i)
 		}
@@ -96,8 +128,8 @@ func calledOnceRuntime(t *testing.T, n int, look func(r *Runtime, es []*jitRegEn
 }
 
 // jitGlobalClosureObject is the function the global name holds.
-func jitGlobalClosureObject(r *Runtime, name string) *Object {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object()
+func jitGlobalClosureObject(r *Runtime, name string) Object {
+	return r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()
 }
 
 // calledOnceWays let go of the code of functions nothing runs, each in one

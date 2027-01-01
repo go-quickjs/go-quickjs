@@ -50,8 +50,8 @@ func TestJITHomedRegisterCaughtValue(t *testing.T) {
 					t.Fatalf("round %d: %v", round, err)
 				}
 				s, err := r.ToString(v)
-				if err != nil || s.Go() != want {
-					t.Fatalf("round %d: got %q, %v; want %q", round, s.Go(), err, want)
+				if err != nil || r.strGo(s) != want {
+					t.Fatalf("round %d: got %q, %v; want %q", round, r.strGo(s), err, want)
 				}
 			}
 			if r.jit == nil || r.jit.entries == 0 {

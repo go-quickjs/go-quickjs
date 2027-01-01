@@ -1,18 +1,13 @@
 package ssa
 
-// Native code holds a reference's number word, and reads its pointer word
-// where it came from when it needs it (origin.go): a reference read from a
-// cell needs the cell to keep it. A property store over that cell, while
-// the reference is still used, would change it, and used to leave the
-// store to Go (storeChecks): reading a field into a variable, then writing
-// it -- p = this.queue; this.queue = p.link -- left native code each time.
-// V8's code keeps such a value in a register, which its collector finds;
-// Go's cannot. So the value is kept instead, in a cell of the context's
-// that the collector scans and no store writes (abi.Context.Keep, OpKeep),
-// where it is made: the value itself becomes a copy whose shadow is that
-// cell (OpKept), and every use of it reads the copy, as it did the value.
-// While the collector marks, native code writes the keep with Go's write
-// barrier (mir's valueStore), as it makes the stores themselves.
+// The cell a reference was read from may be all that keeps the reference's
+// object. A property store over the cell, while the reference is still
+// used, would let go of it: p = this.queue; this.queue = p.link. So the
+// value is kept, in a cell of the frame's own that a collection visits and
+// no store writes (OpKeep), where it is made: the value itself becomes a
+// copy whose shadow is that cell (OpKept), and every use of it reads the
+// copy, as it did the value. The keep is a plain store: the frame needs no
+// barrier.
 //
 // Kept where it is made, a value is kept once, wherever the stores that
 // write its cell are, and its uses need not be rebuilt: the copy is the
@@ -46,8 +41,8 @@ package ssa
 // and the stores' checks from what is live then.
 //
 // A store whose values do not all fit in the cells left is not kept for:
-// a call is then made by Go, a property store checks its cell against
-// theirs (storeChecks), and a BigInt's box makes the function unsafe. A
+// a call is then made by Go, a property store has them for its operands
+// (storeChecks), and a BigInt's box makes the function unsafe. A
 // deep call's path whose copies do not fit is cut (joinChecks).
 func keepAcrossStores(f *Func) (bool, *liveStores) {
 	live := liveAcross(f)
@@ -63,7 +58,7 @@ func keepAcrossStores(f *Func) (bool, *liveStores) {
 	defer ph.release(f)
 	var joinsBuf [8]joinSaves
 	joins := joinsBuf[:0]
-	room := maxKeepCopies - f.KeepCopies
+	room := f.keepLimit() - f.KeepCopies
 	// own marks, by value ID, the holder values a store may write the cell
 	// of, which are kept where they are made: a holder of them is its copy
 	// then, as one kept already is, whose keep cell holds it while what
@@ -182,6 +177,7 @@ func keepAcrossStores(f *Func) (bool, *liveStores) {
 			continue
 		}
 		// Past the cells left: none of them kept for this store.
+		f.KeepsFull = true
 		for _, c := range order[from:] {
 			kept[c.ID] = false
 		}
@@ -300,7 +296,7 @@ func mendShadows(f *Func, kept []bool, order, made []*Value) {
 
 // keepPhis finds the phis that must be kept with the values kept where
 // they are made. A phi of a kept value -- a loop's, carrying it round --
-// holds its pointer word in the value's keep cell, which the value's keep
+// has the value's keep cell for its source, which the value's keep
 // writes again each time the value is made: where the phi may still be
 // used then, the phi is kept too, before, as a value of its own. It may be
 // used there only if it dominates where the value is made: a value is used
@@ -386,9 +382,8 @@ func (p *keepPhis) add(f *Func, kept []bool, order []*Value, from int) []*Value 
 // keepWhereMade keeps each value of order, each in a cell of its own, where
 // it is made, and returns, by each one's ID, the value made: the value made becomes a new one, of its op, and the value
 // itself the copy, after its keep (OpKeepRef, OpKeep, OpKept) -- a phi's
-// after its block's phis, where every phi kept there reads its pointer word
-// before any is kept, since one may be read from a cell another's keep
-// writes: a phi of a phi carried round a loop.
+// after its block's phis, where every phi kept there is read before any is
+// kept (OpKeepRef).
 func keepWhereMade(f *Func, kept []bool, order []*Value) []*Value {
 	// made is, by the kept value's ID, the value made; its block's count
 	// of kept values, by block ID.
@@ -469,7 +464,7 @@ func keepWhereMade(f *Func, kept []bool, order []*Value) []*Value {
 	return made
 }
 
-// keepGroup appends to values the refs, the keeps and the copies of the
+// keepGroup appends to values the reads, the keeps and the copies of the
 // kept values cs, made at one place.
 func keepGroup(values, cs []*Value) []*Value {
 	for _, c := range cs {
@@ -481,24 +476,23 @@ func keepGroup(values, cs []*Value) []*Value {
 	return append(values, cs...)
 }
 
-// WritesKeepCell reports whether v writes the context's keep cell v.Index
-// (abi.Context.Keep): a keep (OpKeep), a native call's result
+// WritesKeepCell reports whether v writes the frame's keep cell v.Index
+// (abi.ExitFrame's KeepBase): a keep (OpKeep), a native call's result
 // (OpCall), a BigInt's box (OpBigBox). mir gives the cells out by these
 // writes (core's colorKeeps).
 func (v *Value) WritesKeepCell() bool {
 	return v.Op == OpCall && len(v.Calls()) != 0 || v.Op == OpKeep || v.Op == OpBigBox
 }
 
-// fuseKeepRefs has each keep read the pointer word it copies itself, where
-// that reads what its OpKeepRef would have: the keep takes its value alone
+// fuseKeepRefs has each keep read the value it copies itself, where that
+// reads what its OpKeepRef would have: the keep takes its value alone
 // (OpKeep's one operand), and the ref goes. The keeps of a block's phis
-// read every pointer word before writing any keep cell, since one phi's
-// pointer word may be read from a cell another's keep writes -- a phi of
-// a phi carried round a loop, whose shadow is a merge of keep cells.
-// Where no value's source is a keep cell another keep of the group writes
-// before its own, reading it at its own keep reads the same word: so it
-// is for nearly every keep, and the refs had been a tenth of a compile's
-// values, each a register live across the keeps before its own.
+// come after all their refs, since one phi's source may be a cell another's
+// keep writes -- a phi of a phi carried round a loop, whose shadow is a
+// merge of keep cells. Where no value's source is a keep cell another keep
+// of the group writes before its own, the ref goes: so it is for nearly
+// every keep, and the refs had been a tenth of a compile's values, each a
+// register live across the keeps before its own.
 func fuseKeepRefs(f *Func) {
 	if f.Keeps == 0 {
 		return
@@ -628,7 +622,7 @@ func joinChecks(f *Func, kept []bool, joins []joinSaves) bool {
 			continue
 		}
 		s, b := j.call, j.call.Block
-		if f.KeepCopies+len(saves) > maxKeepCopies {
+		if f.KeepCopies+len(saves) > f.keepLimit() {
 			dropDeepJoin(b)
 			leaveDeepPath(f, b)
 			cut = true

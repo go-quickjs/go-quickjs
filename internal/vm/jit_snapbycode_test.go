@@ -66,11 +66,11 @@ var other = function () { return 8; };
 			}
 			r.jitState().unavailable = false
 			rd := jitGlobalClosureForTest(r, "rd")
-			arr := r.global.getOwn(r.atoms.intern("fs")).value().Object()
+			arr := r.objGetOwn(r.global, r.atoms.intern("fs")).value().Object()
 			v0, _ := r.GetProp(Obj(arr), r.Intern("0"))
 			v1, _ := r.GetProp(Obj(arr), r.Intern("1"))
 			o0, o1 := v0.Object(), v1.Object()
-			cl0, cl1 := o0.fn().closure, o1.fn().closure
+			cl0, cl1 := r.objFn(o0).closure, r.objFn(o1).closure
 			if !jitWeakClosureOf(cl0).sameCode(cl1) {
 				t.Fatal("the two closures are not of one code, environment and realm")
 			}
@@ -138,7 +138,7 @@ var other = function () { return 8; };
 			show := func(sites []ssa.CallSite) string {
 				var b strings.Builder
 				for _, site := range sites {
-					fmt.Fprintf(&b, "[fs[1]'s object %v, closure %v, by its code %v] ", site.Callee == uintptr(unsafe.Pointer(o1)),
+					fmt.Fprintf(&b, "[fs[1]'s object %v, closure %v, by its code %v] ", site.Callee == uintptr(o1),
 						site.Closure == uintptr(unsafe.Pointer(cl1)), site.ByCode != 0)
 				}
 				return b.String()
@@ -176,7 +176,7 @@ var other = function () { return 8; };
 			if !byCode {
 				t.Fatal("the derivation did not learn the arrow by its code at f's call")
 			}
-			if _, taken := tg.factsFor(jitTargetKey{nil, want, want.reg}); !taken {
+			if _, taken := tg.factsFor(jitTargetKey{0, want, want.reg}); !taken {
 				t.Error("the gather did not take the facts of the closure learned by its code of no object")
 			}
 			// The asking's, of the same learning, on the runtime's

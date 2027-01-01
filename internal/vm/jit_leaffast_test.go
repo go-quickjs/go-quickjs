@@ -45,7 +45,7 @@ var leafFastWants = [][2]string{
 // description names its function (abi.GoCallState's Leaf), which native
 // code passes no operand for, and Go applies the leaf with no expansion of
 // the call nor any dispatch of calls of Go, as the form it made of the
-// call at its first says (jitLeafForm), the result's number word back in a
+// call at its first says (jitLeafForm), the result's word back in a
 // register. A leaf that refuses -- at's check, of an object -- leaves
 // the call to an exit, the interpreter converting the object; each answer
 // is Node's and the interpreter's.
@@ -127,7 +127,7 @@ func jitLeafFastAgree(t *testing.T, r *Runtime) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 		}
 	}
@@ -208,11 +208,11 @@ func TestJITLeafColdSaves(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %s, want Node's %s", rd[0], got, rd[1])
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("chain3")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("chain3")).value().Object()).closure
 	if _, ok := jitViewForTest(r, cl); !ok || r.jit.leafFast-fast < 3*8*90-48 {
 		t.Errorf("chain3's leaves' calls through the routine: %d, want 3 a call but the refused", r.jit.leafFast-fast)
 	}
@@ -258,7 +258,7 @@ func TestJITLeafNativeForms(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
 		if rd[0] == "every()" {
@@ -279,7 +279,7 @@ func TestJITLeafNativeForms(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
 	}
@@ -335,7 +335,7 @@ func TestJITGoFast(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
 		if rd[0] == "plainRuns(40)" {
@@ -385,7 +385,7 @@ func TestJITGoAddDirect(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
 	}
@@ -442,7 +442,7 @@ func TestJITMathCallsSaveLive(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", rd[0], err)
 			}
-			if got := v.String().Go(); got != rd[1] {
+			if got := r.strGo(v.String()); got != rd[1] {
 				t.Errorf("marking %v: %s = %q, want Node's %q", marking, rd[0], got, rd[1])
 			}
 		}
@@ -494,7 +494,7 @@ func TestJITNumberPredicates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
 		}
-		if got := v.String().Go(); got != rd[1] {
+		if got := r.strGo(v.String()); got != rd[1] {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
 	}

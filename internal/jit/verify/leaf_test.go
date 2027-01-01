@@ -78,10 +78,8 @@ func (leaves) LeafKind(fn uintptr) (ssa.LeafKind, ssa.Writes) {
 // native forms of codePointAt and at, before their calls, and of Number's
 // predicates, keep them too.
 func TestMirLeafCalls(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
 	for _, fast := range []uint64{0x73000, 0} {
 		e := enc
 		e.LeafFast = fast
@@ -187,10 +185,8 @@ func (m maths) Intrinsic(pc int) (ssa.Intrinsic, bool) {
 // to the allocation, every register saved around either routine -- by code
 // that keeps the rules on both targets.
 func TestMirMathCalls(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
 	var stubs [abi.MaxGoStubs]uint64
 	for i := range stubs {
 		stubs[i] = 0x76000 + uint64(i)*0x100

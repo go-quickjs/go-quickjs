@@ -80,7 +80,7 @@ func TestJITMegamorphicPrototypes(t *testing.T) {
 					if werr != nil || gerr != nil {
 						t.Fatalf("marking %v, round %d, %s: %v, interpreter's %v", marking, round, c, gerr, werr)
 					}
-					if got, w := gv.String().Go(), wv.String().Go(); got != w {
+					if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 						t.Fatalf("marking %v, round %d, %s: got %s, interpreter %s", marking, round, c, got, w)
 					}
 				}
@@ -116,7 +116,7 @@ func TestJITMegamorphicPrototypes(t *testing.T) {
 				}
 			}
 			for _, name := range []string{"walk", "kinds", "leaves"} {
-				cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 				e, code := jitStatsOfForTest(r, cl)
 				if e == nil {
 					t.Fatalf("marking %v: %s was not compiled: %+v", marking, name, e)
@@ -168,9 +168,9 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 	}
 	r.jitState()
 	r.jit.megaBack()
-	objs := func(name string) []*Object {
-		arr := r.global.getOwn(r.atoms.intern(name)).value()
-		out := make([]*Object, n)
+	objs := func(name string) []Object {
+		arr := r.objGetOwn(r.global, r.atoms.intern(name)).value()
+		out := make([]Object, n)
 		for i := range out {
 			v, err := r.getValueProp(arr, Atom(atomIndexTag|uint32(i)))
 			if err != nil || !v.IsObject() {
@@ -186,11 +186,11 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 		for i := range n {
 			r.jitMegaFillProto(before[i], x)
 			r.jitMegaFillProto(before[i], none)
-			r.jitMegaFillAdd(after[i], before[i].shape, y)
+			r.jitMegaFillAdd(after[i], r.objShape(before[i]), y)
 		}
 	}
 	fill()
-	if got := testing.AllocsPerRun(5, fill); got != 0 {
+	if got := allocsPerRun(t, r, 5, 0, fill); got != 0 {
 		t.Fatalf("%d fills allocated %v times", 3*n, got)
 	}
 	answered := 0
@@ -202,15 +202,18 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 	if answered < 32 {
 		t.Fatalf("%d of the last 64 receivers' reads answered: too few fills to test", answered)
 	}
-	chained, adds := 0, 0
+	chained, near, adds := 0, 0, 0
 	for base := 0; base < abi.MegaEntries; base += abi.MegaWays {
 		set := r.jit.mega[base:][:abi.MegaWays]
 		for w, e := range set {
+			if e.Index&abi.MegaNear != 0 {
+				near++ // names its prototype, along no chain
+			}
 			if e.Chain == nil || e.Index&abi.MegaCell != 0 {
 				continue
 			}
 			chained++
-			if e.Next != nil {
+			if e.Next != 0 {
 				adds++
 			}
 			if !slices.Contains(chainAddrs(r.jit.megaHeld.chains[base:][:abi.MegaWays]), (*abi.MegaChain)(e.Chain)) {
@@ -223,8 +226,8 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 			}
 		}
 	}
-	if chained != abi.MegaEntries || adds == 0 {
-		t.Fatalf("%d of %d entries along a chain, %d additions: the cache not filled with chains to test", chained, abi.MegaEntries, adds)
+	if chained+near != abi.MegaEntries || chained < abi.MegaEntries/2 || near == 0 || adds == 0 {
+		t.Fatalf("%d of %d entries along a chain and %d of a first prototype, %d additions: the cache not filled with chains to test", chained, abi.MegaEntries, near, adds)
 	}
 }
 
@@ -267,15 +270,15 @@ func TestJITPrototypesUsedOnceKeepTheirLayout(t *testing.T) {
 	if st := r.JITStats(); st.SSAEntries == 0 {
 		t.Fatalf("scopes never ran natively: %+v", st)
 	}
-	if v, err := r.Run(compileForTest(t, `''+scopes(500)`)); err != nil || v.String().Go() != "250000" {
+	if v, err := r.Run(compileForTest(t, `''+scopes(500)`)); err != nil || r.strGo(v.String()) != "250000" {
 		t.Fatalf("scopes(500) = %v, %v; want 250000", v, err)
 	}
 	a := globalObject(r, "last")
-	if a.flags&objPolyProto == 0 || a.shape == nil || a.shape.unique {
+	if r.objFlags(a)&objPolyProto == 0 || r.objShape(a) == nil || r.objShape(a).unique {
 		t.Fatal("the middle object lost its shared layout")
 	}
-	p := a.proto()
-	if p == nil || p.shape == nil || p.shape.unique {
+	p := r.objProto(a)
+	if p == 0 || r.objShape(p) == nil || r.objShape(p).unique {
 		t.Fatalf("the last turn's parent, used once as a prototype, has a layout of its own: %+v", p)
 	}
 }
@@ -302,13 +305,13 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 			r.jitState()
 			r.jit.megaBack()
 			mid, child, other := globalObject(r, "mid"), globalObject(r, "child"), globalObject(r, "other")
-			if mid.flags&objPolyProto == 0 || mid.shape != other.proto().shape || child.shape != other.shape {
+			if r.objFlags(mid)&objPolyProto == 0 || r.objShape(mid) != r.objShape(r.objProto(other)) || r.objShape(child) != r.objShape(other) {
 				t.Fatal("expected shared shapes with distinct prototypes")
 			}
-			shape := mid.shape
+			shape := r.objShape(mid)
 			x, y := r.atoms.intern("x"), r.atoms.intern("y")
 			r.jitMegaFillProto(child, x)
-			if !r.jitMegaFillProto(child, y) || mid.shape != shape || mid.flags&objPolyProto == 0 {
+			if !r.jitMegaFillProto(child, y) || r.objShape(mid) != shape || r.objFlags(mid)&objPolyProto == 0 {
 				t.Fatal("filling a short chain changed its prototype's layout or lost the absence")
 			}
 			for _, key := range []Atom{x, y} {
@@ -323,7 +326,7 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 				Object.setPrototypeOf(mid, {x: 3, y: 4});
 				[child.x, child.y, other.x].join("|")
 			`))
-			if err != nil || v.String().Go() != "3|4|2" {
+			if err != nil || r.strGo(v.String()) != "3|4|2" {
 				t.Fatalf("reads after changing the prototype: %v, %v", v, err)
 			}
 			if r.jit.megaAnswers(child, x) || r.jit.megaAnswers(child, y) {
@@ -378,7 +381,7 @@ func TestJITMegaFillRead(t *testing.T) {
 				t.Fatalf("%s.x: fill answered an accessor", name)
 			}
 		}
-		if got := run(`[hits, near.x, far.x, hits].join()`).String().Go(); got != "0,1,2,2" {
+		if got := r.strGo(run(`[hits, near.x, far.x, hits].join()`).String()); got != "0,1,2,2" {
 			t.Fatalf("getter calls: got %s", got)
 		}
 	})

@@ -2,13 +2,14 @@
 
 package vm
 
-import "unsafe"
+import "github.com/go-quickjs/go-quickjs/internal/heap"
 
 // A loop's string builder (internal/jit/ssa's stringBuilders): s += x, at
 // each iteration, made by appends to one string (ssa.GoAppend) where
 // nothing but those appends sees it in the loop, rather than a string an
 // iteration. The string is the builder's while it is building
-// (String.building): its tail, a flat string over a buffer with room,
+// (heap.StrFlagBuilding | heap.StrFlagTailed): its tail, a KindExternString
+// over a mutable Go []byte buffer with room (capacity in Header.Aux32),
 // grows in place, and its length and ends with it. Nothing else holds it
 // then -- the loop's code uses it only for its appends, and freezes it
 // where it uses it after (ssa.OpFreeze) -- but native code itself, which
@@ -20,81 +21,75 @@ import "unsafe"
 // nowhere, so that a string a loop goes on building at each entry is not
 // copied again at each.
 
-// strJITBuilderMark marks String.ropes on a string owned by jitAppend so
-// RoutineAppend and jitAppend recognize a loop builder in O(1) without
-// scanning jitState.builders and never confuse it with strAppend's ropes
-// (0..strAppendRopes-1), strPrefixMark (0x40), or strRooted (0x80).
+// strJITBuilderMark is kept for jit_stringroutines_layout.go.
 const strJITBuilderMark = 0x20
-
-// jitBuilderTail is a builder's tail with its first buffer in it: a short
-// builder, of 32 bytes or fewer at its start, is one allocation, of Go's
-// 112-byte size class, rather than its tail's and its buffer's. The tail is
-// first, where native code's appends find it (s.aux, or s itself); once
-// the builder outgrows the 40 bytes, growStringBuffer gives buf a buffer of
-// its own, and what was written in the first stays as it was, for the
-// strings already cut from it.
-type jitBuilderTail struct {
-	strTail
-	_ [0]func()
-	b [40]byte
-}
 
 // jitAppend is ssa.GoAppend's answer for s += x: s grown in place, if it is
 // a builder, or a builder of the two; or false for what Go makes after an
 // exit -- a string past the length limit, or a lone high surrogate at the
 // join meeting a low one, which a join makes one code point of.
-func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
-	if x.length == 0 {
+func (r *Runtime) jitAppend(s, x String) (String, bool) {
+	xLen, xBytes, xFlags := r.heap.StringMeta(heap.Ref(x))
+	if xLen == 0 {
 		return s, true
 	}
-	if s.length+x.length > maxStringLength-64 {
-		return nil, false
+	sLen, sBytes, sFlags := r.heap.StringMeta(heap.Ref(s))
+	if int(sLen)+int(xLen) > maxStringLength-64 {
+		return 0, false
 	}
 	j := r.jit
-	if s.building {
-		if s.tailed && s.ropes == strJITBuilderMark {
-			var t *strTail
-			if s.left == nil {
-				t = (*strTail)(unsafe.Pointer(s))
-			} else {
-				t = (*strTail)(s.aux)
+	if sFlags&heap.StrFlagBuilding != 0 {
+		if sFlags&heap.StrFlagTailed != 0 {
+			sRef := heap.Ref(s)
+			tRef := sRef
+			if r.heap.StringKind(sRef) == heap.KindConsString {
+				_, tRef = r.heap.StringConsParts(sRef)
 			}
-			// A flat ASCII builder with spare room keeps its backing address.
-			// Its byte count is also its UTF-16 length.
-			if &t.String == s && s.ascii && x.left == nil && len(x.s) == 1 && len(t.buf) < cap(t.buf) {
-				n := len(t.buf) + 1
-				t.buf = t.buf[:n]
-				t.buf[n-1] = x.s[0]
-				s.s = unsafe.String(unsafe.StringData(s.s), n)
-				s.length = n
+			if buf, ok := r.heap.ExternBuilderBuf(tRef); ok {
+				tLen, _, tFlags := r.heap.StringMeta(tRef)
+				if tFlags&heap.StrFlagEndsHigh != 0 && xFlags&heap.StrFlagStartsLow != 0 {
+					return 0, false
+				}
+				var xView string
+				if v, flat := r.heap.StringFlatView(heap.Ref(x)); flat {
+					xView = v
+				} else {
+					xView = r.heap.CopyGo(heap.Ref(x))
+				}
+				need := len(buf) + len(xView)
+				if need > cap(buf) {
+					newCap := max(cap(buf)*2, need)
+					nb := make([]byte, need, newCap)
+					copy(nb, buf)
+					copy(nb[len(buf):], xView)
+					r.heap.ReplaceExternBuilderBuf(tRef, nb)
+				} else {
+					nb := append(buf, xView...)
+					th := r.heap.StringHdr(tRef)
+					th.ByteLen = uint32(len(nb))
+				}
+				th := r.heap.StringHdr(tRef)
+				th.Length = tLen + xLen
+				newTFlags := (tFlags & (heap.StrFlagStartsLow | heap.StrFlagBuilding | heap.StrFlagTailed)) |
+					(tFlags & xFlags & heap.StrFlagASCII) |
+					(xFlags & heap.StrFlagEndsHigh)
+				th.Aux16 = newTFlags
+				if tRef != sRef {
+					sh := r.heap.StringHdr(sRef)
+					sh.Length = sLen + xLen
+					sh.ByteLen = sBytes + xBytes
+					sh.Aux16 = (sFlags & (heap.StrFlagStartsLow | heap.StrFlagBuilding | heap.StrFlagTailed)) |
+						(sFlags & xFlags & heap.StrFlagASCII) |
+						(xFlags & heap.StrFlagEndsHigh)
+				}
 				j.appended++
 				return s, true
 			}
-			if t.endsHigh && x.startsLow {
-				return nil, false
-			}
-			text := x.Go()
-			if len(text) > cap(t.buf)-len(t.buf) {
-				t.buf = growStringBuffer(t.buf, text)
-			} else {
-				t.buf = append(t.buf, text...)
-			}
-			t.s = unsafe.String(unsafe.SliceData(t.buf), len(t.buf))
-			t.length += x.length
-			t.ascii = t.ascii && x.ascii
-			t.endsHigh = x.endsHigh
-			if s != &t.String {
-				s.length += x.length
-				s.ascii = s.ascii && x.ascii
-				s.endsHigh = x.endsHigh
-			}
-			j.appended++
-			return s, true
 		}
-		// Not one of this runtime's loop builders (e.g. from strAppend): as if frozen.
-		s.building = false
+		// Not one of this runtime's loop builders: as if frozen.
+		r.heap.Header(heap.Ref(s)).Aux16 &^= heap.StrFlagBuilding
 	}
-	if s.length == 0 && !x.building {
+	if sLen == 0 && xFlags&heap.StrFlagBuilding == 0 {
 		// '' + x is x: no builder before a second append needs one. A loop
 		// that starts from '' and appends once -- most of Buble's, in
 		// Web Tooling -- had made a builder at each entry, frozen unused,
@@ -103,62 +98,55 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 		// share: its buffer grows in place.
 		return x, true
 	}
-	if s.endsHigh && x.startsLow {
-		return nil, false
+	if sFlags&heap.StrFlagEndsHigh != 0 && xFlags&heap.StrFlagStartsLow != 0 {
+		return 0, false
 	}
 	if h := r.jitTest.builderMade; h != nil {
 		h()
 	}
-	xs := x.Go()
-	head := ""
-	if s.left == nil && len(s.s)+len(xs) < ropeThreshold {
-		head = s.s
-	}
-	n := len(head) + len(xs)
-	var t *strTail
-	if n <= 32 {
-		bt := new(jitBuilderTail)
-		copy(bt.b[copy(bt.b[:], head):], xs)
-		bt.buf = bt.b[:n:len(bt.b)]
-		bt.s = unsafe.String(&bt.b[0], n)
-		bt.length = x.length
-		bt.ascii = x.ascii
-		bt.endsHigh = x.endsHigh
-		bt.startsLow = x.startsLow
-		t = &bt.strTail
+	var xs string
+	if v, flat := r.heap.StringFlatView(heap.Ref(x)); flat {
+		xs = v
 	} else {
-		buf := make([]byte, n, max(64, 2*n))
-		copy(buf[copy(buf, head):], xs)
-		t = &strTail{
-			String: String{
-				s:         unsafe.String(unsafe.SliceData(buf), n),
-				length:    x.length,
-				ascii:     x.ascii,
-				endsHigh:  x.endsHigh,
-				startsLow: x.startsLow,
-			},
-			buf: buf,
+		xs = r.heap.CopyGo(heap.Ref(x))
+	}
+	head := ""
+	useHead := false
+	if r.heap.StringKind(heap.Ref(s)) != heap.KindConsString && int(sBytes)+len(xs) < ropeThreshold {
+		if v, flat := r.heap.StringFlatView(heap.Ref(s)); flat {
+			head = v
+			useHead = true
 		}
 	}
-	b := &t.String
-	switch {
-	case head != "":
-		// s begins the buffer: the builder is its tail alone.
-		t.length, t.ascii, t.startsLow = s.length+x.length, s.ascii && x.ascii, s.startsLow
-	case s.length != 0:
-		b = &String{left: s, aux: unsafe.Pointer(&t.String), length: s.length + x.length, ascii: s.ascii && x.ascii,
-			endsHigh: x.endsHigh, startsLow: s.startsLow}
+	n := len(head) + len(xs)
+	buf := make([]byte, n, max(64, 2*n))
+	copy(buf[copy(buf, head):], xs)
+
+	var bRef heap.Ref
+	var err error
+	if useHead {
+		flags := (sFlags & heap.StrFlagStartsLow) | (xFlags & heap.StrFlagEndsHigh) | (sFlags & xFlags & heap.StrFlagASCII)
+		bRef, err = r.heap.AllocExternBuilder(buf, sLen+xLen, flags)
+		if err != nil {
+			return 0, false
+		}
+	} else {
+		tFlags := xFlags & (heap.StrFlagASCII | heap.StrFlagStartsLow | heap.StrFlagEndsHigh)
+		bRef, err = r.heap.AllocConsBuilder(heap.Ref(s), buf, xLen, tFlags, sLen, sBytes, sFlags)
+		if err != nil {
+			return 0, false
+		}
 	}
-	b.building, b.tailed, b.ropes = true, true, strJITBuilderMark
+	b := String(bRef)
 	if len(j.builders) >= max(64, j.buildersFull) {
 		// The ones native code has frozen since Go last froze them all are
 		// let go of, once the list is twice what the last look kept:
 		// looked through at each new one past 64, a loop that built 300
 		// strings looked at some 300 for each.
 		kept := j.builders[:0]
-		for _, s := range j.builders {
-			if s.building {
-				kept = append(kept, s)
+		for _, bs := range j.builders {
+			if r.heap.Header(heap.Ref(bs)).Aux16&heap.StrFlagBuilding != 0 {
+				kept = append(kept, bs)
 			}
 		}
 		clear(j.builders[len(kept):])
@@ -173,7 +161,14 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 func (r *Runtime) jitFreezeBuilders() {
 	j := r.jit
 	for _, s := range j.builders {
-		s.building = false
+		ref := heap.Ref(s)
+		h := r.heap.Header(ref)
+		h.Aux16 &^= heap.StrFlagBuilding
+		if r.heap.StringKind(ref) == heap.KindConsString {
+			if _, right := r.heap.StringConsParts(ref); right != heap.RefNull {
+				r.heap.Header(right).Aux16 &^= heap.StrFlagBuilding
+			}
+		}
 	}
 	clear(j.builders)
 	j.builders, j.buildersFull = j.builders[:0], 0

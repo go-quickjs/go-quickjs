@@ -143,12 +143,12 @@ func rhForInStart(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 // so that the next cursor over an array does (arrCursor).
 func rhIterClose(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
-	cur := cursorOf(regs[w.B()])
+	cur := st.r.cursorOf(regs[w.B()])
 	if cur != nil && cur.forIn {
 		cur.done = true
 		return pc + 1
 	}
-	arr := cur != nil && cur.arr != nil
+	arr := cur != nil && cur.arr != 0
 	err := st.r.iterCloseNormal(regs[w.B()])
 	if arr && err == nil {
 		cur.released = true
@@ -162,14 +162,14 @@ func rhIterCloseThrow(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 	// throws is dropped.
 	r := st.r
 	st.at(pc)
-	cur := cursorOf(regs[w.B()])
+	cur := st.r.cursorOf(regs[w.B()])
 	if cur == nil {
 		return pc + 1
 	}
-	arr := cur.arr != nil
-	if !cur.forIn && !cur.done && !cur.delegation && (!arr || r.unwalkToClose(cur)) {
+	arr := cur.arr != 0
+	if !cur.forIn && !cur.done && !cur.delegation && (!arr || r.unwalkToClose(regs[w.B()], cur)) {
 		cur.done = true
-		r.closeIterator(cur.iter)
+		r.closeIterator(cur.iter, nil)
 	}
 	if arr {
 		// Its pattern or loop reads it no more (arrCursor).
@@ -344,7 +344,7 @@ func rhCheckGlobalRef(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 // rhAssertResolved is assert_resolved.
 func rhAssertResolved(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	r, f := st.r, st.at(pc)
-	if !regs[w.A()].Truthy() {
+	if !st.r.Truthy(regs[w.A()]) {
 		return st.fail(r.throwReferenceError("%s is not defined", r.atoms.name(regName(f.cl, st.c, pc, w.B()))))
 	}
 	return pc + 1

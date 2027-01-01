@@ -16,10 +16,11 @@ import (
 // closures it inlines, the objects, layouts and cells it reads, the links
 // it calls through, its pools.
 func TestJITBadSnapshotAsksAnew(t *testing.T) {
-	t.Parallel()
+	// Serial: holds the collector off (holdCollector).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	holdCollector(t)
 	c := jitGatherStopCases[1]
 	keepOf := func(t *testing.T, background bool) (string, int) {
 		t.Helper()
@@ -79,7 +80,7 @@ func TestJITBadSnapshotAsksAnew(t *testing.T) {
 	}
 	if gotHolders != wantHolders {
 		if gcEpoch.Load() == e {
-			t.Errorf("the code built after a bad snapshot keeps %d holders; the compile on the spot, %d", gotHolders, wantHolders)
+			countErrorf(t, "the code built after a bad snapshot keeps %d holders; the compile on the spot, %d", gotHolders, wantHolders)
 		} else {
 			t.Logf("holders not compared: a cycle came during the compiles (%d after a bad snapshot, %d on the spot)", gotHolders, wantHolders)
 		}

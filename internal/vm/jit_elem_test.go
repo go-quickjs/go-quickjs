@@ -144,7 +144,7 @@ func TestJITRegTypedKinds(t *testing.T) {
 				k := []int{abi.ElemInt8, abi.ElemUint8, abi.ElemUint8Clamped, abi.ElemInt16, abi.ElemUint16, abi.ElemInt32, abi.ElemUint32, abi.ElemFloat32, abi.ElemFloat64}[i]
 				r := rts[0]
 				for _, f := range []string{"sum", "fill"} {
-					cl := r.global.getOwn(r.atoms.intern(f + n)).value().Object().fn().closure
+					cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(f+n)).value().Object()).closure
 					e := r.jit.regCache[r.jitKeyOf(cl.fn)]
 					if e == nil || e.code == nil || e.life == nil {
 						t.Errorf("%s%s has no register code", f, n)

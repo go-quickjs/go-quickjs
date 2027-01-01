@@ -43,7 +43,7 @@ func TestJITNativeCalleesCallsOfGoNotStretches(t *testing.T) {
 		return v
 	}
 	fv, cv, o := global("fwd"), global("caller"), global("o")
-	fwd = fv.Object().fn().closure.fn
+	fwd = r.objFn(fv.Object()).closure.fn
 	call := func(f, arg Value) {
 		t.Helper()
 		if _, err := r.Call(f, Undefined, []Value{arg}); err != nil {
@@ -52,7 +52,7 @@ func TestJITNativeCalleesCallsOfGoNotStretches(t *testing.T) {
 	}
 	// fwd's code, compiled for its own calls, which Go enters.
 	for k := 0; ; k++ {
-		if cc := fv.Object().fn().closure.closureCode; cc.jitReg != nil && cc.jitReg.code != nil {
+		if cc := r.objFn(fv.Object()).closure.closureCode; cc.jitReg != nil && cc.jitReg.code != nil {
 			break
 		}
 		if k == 100*jitInvocationsForCompile {

@@ -35,6 +35,7 @@ func TestBaselineQueueLetsGo(t *testing.T) {
 	if s == nil || len(s.blQueue) == 0 {
 		t.Fatal("the program's template not queued")
 	}
+	r.heap.CollectMajor()
 	for range 200 {
 		runtime.GC()
 		alive := 0

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // memoSlotsApart says the texts take slots of their own in the memo: when
@@ -57,11 +59,11 @@ func TestConcatMemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	elems := v.Object().elemsOf()
-	distinct := map[*String]bool{}
+	elems := r.objElems(v.Object())
+	distinct := map[String]bool{}
 	for i, e := range elems {
 		tag := []string{"1234.5678", "abc", "1234.5678"}[i/40]
-		if got, want := e.String().Go(), "String for key "+tag+" in leaf node"; got != want {
+		if got, want := r.strGo(e.String()), "String for key "+tag+" in leaf node"; got != want {
 			t.Fatalf("leaf %d is %q, want %q", i, got, want)
 		}
 		distinct[e.String()] = true
@@ -74,9 +76,9 @@ func TestConcatMemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	distinct = map[*String]bool{}
-	for i, e := range v.Object().elemsOf() {
-		if got, want := e.String().Go(), fmt.Sprintf("key-%d", i%4); got != want {
+	distinct = map[String]bool{}
+	for i, e := range r.objElems(v.Object()) {
+		if got, want := r.strGo(e.String()), fmt.Sprintf("key-%d", i%4); got != want {
 			t.Fatalf("key %d is %q, want %q", i, got, want)
 		}
 		distinct[e.String()] = true
@@ -94,27 +96,27 @@ func TestConcatMemo(t *testing.T) {
 	for range 3 {
 		want += " " + once
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("halves\n got %s\nwant %s", got, want)
 	}
 	t.Run("recent", func(t *testing.T) {
 		r := newTestRuntime(t, Config{})
 		defer r.Close()
-		parts := []Value{Str(NewString("pre-")), Str(NewString("abc")), Str(NewString("-post"))}
+		parts := []Value{Str(r.newString("pre-")), Str(r.newString("abc")), Str(r.newString("-post"))}
 		first := r.joinMemoized(parts)
 		if got := r.joinMemoized(parts); got != first || r.concatMemo.recentGate.hits != 1 {
 			t.Fatal("repeated pieces did not use the recent join")
 		}
 		// The address alone cannot establish identity: input storage can
 		// be reused, and a builder can change without moving its bytes.
-		impostor := NewString("pre-abd-post")
+		impostor := r.newString("pre-abd-post")
 		r.concatMemo.recent.s = impostor
-		if got := r.joinMemoized(parts); got.Go() != "pre-abc-post" || got == impostor {
-			t.Fatalf("recent join with another text returned %q", got.Go())
+		if got := r.joinMemoized(parts); r.strGo(got) != "pre-abc-post" || got == impostor {
+			t.Fatalf("recent join with another text returned %q", r.strGo(got))
 		}
-		parts[1].String().building = true
+		r.heap.Header(heap.Ref(parts[1].String())).Aux16 |= heap.StrFlagBuilding
 		hits := r.concatMemo.recentGate.hits
-		if got := r.joinMemoized(parts); got.Go() != "pre-abc-post" || r.concatMemo.recentGate.hits != hits {
+		if got := r.joinMemoized(parts); r.strGo(got) != "pre-abc-post" || r.concatMemo.recentGate.hits != hits {
 			t.Fatal("recent join used a builder's pieces")
 		}
 	})
@@ -136,11 +138,11 @@ for (let i = 0; i < 5000; i++) globalThis.last = 'k' + i + 'v'
 		t.Fatalf("memo not off after joins that never repeat: %+v", m)
 	}
 	for _, s := range m.slots {
-		if s != nil {
+		if s != 0 {
 			t.Fatal("memo off but still keeps strings")
 		}
 	}
-	if m.recent.s != nil {
+	if m.recent.s != 0 {
 		t.Fatal("memo off but still keeps its recent join")
 	}
 	off := m.off
@@ -182,30 +184,29 @@ func TestConcatMemoCollision(t *testing.T) {
 		if r.concatMemo == nil {
 			r.concatMemo = new(concatMemo)
 		}
-		impostor := NewString(other)
+		impostor := r.newString(other)
 		r.concatMemo.slots[at] = impostor
 		r.concatMemo.recent = joinRecent{}
 		v, err := r.Run(compileForTest(t, `j('abc')`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String(); got == impostor || got.Go() != want {
-			t.Fatalf("slot holding %q: join gave %q (impostor %v)", other, got.Go(), got == impostor)
+		if got := v.String(); got == impostor || r.strGo(got) != want {
+			t.Fatalf("slot holding %q: join gave %q (impostor %v)", other, r.strGo(got), got == impostor)
 		}
-		if s := r.concatMemo.slots[at]; s == impostor || s.Go() != want {
+		if s := r.concatMemo.slots[at]; s == impostor || r.strGo(s) != want {
 			t.Errorf("slot holding %q: not replaced by the join's string", other)
 		}
 	}
 	// The same text with other flags is not the join's either.
-	odd := NewString(want)
-	odd.ascii = false
+	odd := r.newString(want + "\u00e9")
 	r.concatMemo.slots[at] = odd
 	r.concatMemo.recent = joinRecent{}
 	v, err := r.Run(compileForTest(t, `j('abc')`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.String() == odd || !v.String().ascii {
+	if v.String() == odd || !r.strASCII(v.String()) {
 		t.Error("join returned a string whose flags differ from its own")
 	}
 }
@@ -308,7 +309,7 @@ function same(n) { const out = []; for (let i = 0; i < n; i++) out.push('c' + id
 	}
 	// Colliding joins: each a miss, and the join memo turns itself off.
 	n := 3 * concatMemoJudged
-	if got := run(r, fmt.Sprintf("joins(%d)", n)).String().Go(); got != ids[(n-1)&63] {
+	if got := r.strGo(run(r, fmt.Sprintf("joins(%d)", n)).String()); got != ids[(n-1)&63] {
 		t.Fatalf("joins gave %q, want %q", got, ids[(n-1)&63])
 	}
 	m := r.concatMemo
@@ -316,7 +317,7 @@ function same(n) { const out = []; for (let i = 0; i < n; i++) out.push('c' + id
 		t.Fatalf("the join memo is still on after colliding joins: %d of %d hit", m.hits, m.seen)
 	}
 	for _, s := range m.slots {
-		if s != nil {
+		if s != 0 {
 			t.Fatal("the join memo is off but keeps strings")
 		}
 	}
@@ -327,7 +328,7 @@ function same(n) { const out = []; for (let i = 0; i < n; i++) out.push('c' + id
 		t.Error("the colliding joins turned another runtime's memo off")
 	}
 	// Colliding pairs: the pair memo's gate skips it.
-	if got := run(r, "pairs(5000)").String().Go(); got != pairs[(5000-1)&63] {
+	if got := r.strGo(run(r, "pairs(5000)").String()); got != pairs[(5000-1)&63] {
 		t.Fatalf("pairs gave %q, want %q", got, pairs[(5000-1)&63])
 	}
 	if r.concats.gate.skip == 0 {
@@ -341,7 +342,7 @@ function same(n) { const out = []; for (let i = 0; i < n; i++) out.push('c' + id
 	if m.off != 0 || r.concats.gate.skip != 0 {
 		t.Fatalf("the memos did not come back (join memo off for %d more, pair memo skips %d more)", m.off, r.concats.gate.skip)
 	}
-	out := run(r, "same(8)").Object().elemsOf()
+	out := r.objElems(run(r, "same(8)").Object())
 	for i := 2; i < len(out); i++ {
 		if out[i].String() != out[i-2].String() {
 			t.Fatalf("a repeated text at %d is a new string: the memos found nothing after coming back", i)
@@ -388,7 +389,7 @@ func TestJoinPairsAcrossEmptyParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.Repeat("true,true,true,true,true,82,4,", 3)
-	if got := v.String().Go(); got != want[:len(want)-1] {
+	if got := r.strGo(v.String()); got != want[:len(want)-1] {
 		t.Fatalf("got %q, want %q", got, want[:len(want)-1])
 	}
 }

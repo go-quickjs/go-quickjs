@@ -66,7 +66,7 @@ func jitLooseRuntime(t *testing.T, cfg Config) (r *Runtime, eval func(src string
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	if _, err := r.Run(compileForTest(t, jitLooseSetup)); err != nil {
 		t.Fatal(err)
@@ -133,13 +133,13 @@ func TestJITLooseLayoutGivenOnce(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, "var o = deep("+o+", true)")); err != nil {
 			t.Fatal(err)
 		}
-		if s := globalObject(r, "o").shape; !s.loose || !s.unique {
+		if s := r.objShape(globalObject(r, "o")); !s.loose || !s.unique {
 			t.Fatalf("%s: the object's layout is loose %v, unique %v: the test tests nothing", o, s.loose, s.unique)
 		}
 		for range 6 {
 			eval("read(o, 20000)")
 		}
-		s, calls, stubs, exits, uses := globalObject(r, "o").shape, r.jit.goCalls, r.jit.goStub, r.jit.hosts, jitNativeUsesForTest(r, "read")
+		s, calls, stubs, exits, uses := r.objShape(globalObject(r, "o")), r.jit.goCalls, r.jit.goStub, r.jit.hosts, jitNativeUsesForTest(r, "read")
 		if got := eval("read(o, 20000)"); got != "1" {
 			t.Errorf("%s: read %s, want 1", o, got)
 		}
@@ -149,7 +149,7 @@ func TestJITLooseLayoutGivenOnce(t *testing.T) {
 		if l := jitCodeForTest(r, "read"); l == nil || l.entrySlow {
 			t.Errorf("%s: read's code judged slow, or none", o)
 		}
-		if s.loose || globalObject(r, "o").shape != s {
+		if s.loose || r.objShape(globalObject(r, "o")) != s {
 			t.Errorf("%s: the object's layout is loose %v, or not the one it was given", o, s.loose)
 		}
 	}
@@ -180,8 +180,8 @@ func TestJITLooseLayoutGivenOnce(t *testing.T) {
 		t.Errorf("a result each step: %s loops of 60 wrong", got)
 	}
 	given, loose := 0, 0
-	for _, v := range globalObject(r, "made").elemsOf() {
-		if s := v.Object().shape; s.loose {
+	for _, v := range r.objElems(globalObject(r, "made")) {
+		if s := r.objShape(v.Object()); s.loose {
 			loose++
 		} else {
 			given++

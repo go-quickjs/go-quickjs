@@ -230,7 +230,7 @@ func TestJITRegBigIntFirstCompile(t *testing.T) {
 					t.Errorf("%s: with the JIT %q, without %q, want %q", name, got[0], got[1], wants[name])
 				}
 				r := rts[0]
-				cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 				e := r.jit.regCache[r.jitKeyOf(cl.fn)]
 				if e == nil || e.code == nil || e.invalid {
 					t.Fatalf("%s has no register code", name)
@@ -395,7 +395,7 @@ function keys(n) {
 				t.Fatalf("keys: with the JIT %q, without %q, want 5890", got[0], got[1])
 			}
 			r := rts[0]
-			cl := r.global.getOwn(r.atoms.intern("keys")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("keys")).value().Object()).closure
 			e := r.jit.regCache[r.jitKeyOf(cl.fn)]
 			if e == nil || e.life == nil {
 				t.Fatal("keys has no register code")

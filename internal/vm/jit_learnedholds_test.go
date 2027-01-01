@@ -30,7 +30,7 @@ func TestJITSharedLiteralKeepsNoClosure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl := gv.Object().fn().closure
+	cl := r.objFn(gv.Object()).closure
 	for i := range 40 {
 		if res := r.RegNativeCall(gv, []Value{Float(float64(i))}, false); res.Err != nil {
 			t.Fatal(res.Err)
@@ -100,7 +100,7 @@ func TestJITTwinLearningKeepsNoHeap(t *testing.T) {
 	if err != nil || !mv.IsObject() {
 		t.Fatalf("m.f: %v, %v", mv, err)
 	}
-	cl := mv.Object().fn().closure
+	cl := r.objFn(mv.Object()).closure
 	tc := cl.regTyped
 	if tc == nil || tc.typedExt().twin == nil {
 		t.Fatal("f has no typed code and twin")

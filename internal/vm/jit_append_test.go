@@ -4,9 +4,9 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -103,14 +103,13 @@ func TestJITRegUpvalueAppendOwned(t *testing.T) {
 			// address becomes an unsafe.Pointer, six an append here.
 			skipUnlessAllocsOrdinary(t)
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("appends"))
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
+			before := figuresOf(r)
 			if _, err := r.Call(fn, Undefined, []Value{Float(n)}); err != nil {
 				t.Fatal(err)
 			}
-			runtime.ReadMemStats(&after)
-			if allocs := after.Mallocs - before.Mallocs; allocs > n/8 {
-				t.Errorf("%d allocations for %d appends: not grown in place", allocs, n)
+			after := before.since(t, r, n*(heap.ConsStringSize+4))
+			if allocs := after.mallocs; allocs > n/8 {
+				countErrorf(t, "%d allocations for %d appends: not grown in place", allocs, n)
 			}
 		})
 	}

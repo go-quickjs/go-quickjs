@@ -101,7 +101,7 @@ function w() { var s = 0; for (var i = 0; i < 300; i++) s += c(20); return s }`,
 						// the catching level, the levels above it made
 						// frames of, and leaves the rest native.
 						if w.found < depth-1 {
-							t.Errorf("depth %d: %d levels made frames of, want every one", depth, w.found)
+							countErrorf(t, "depth %d: %d levels made frames of, want every one", depth, w.found)
 						}
 						continue
 					}
@@ -109,12 +109,12 @@ function w() { var s = 0; for (var i = 0; i < 300; i++) s += c(20); return s }`,
 					// as exits, all but the run's own callee's a top's whose
 					// caller went on natively.
 					if w.tops == 0 || w.found != w.unwound || w.unwound > w.tops+2 {
-						t.Errorf("depth %d: %d exits of tops, %d levels unwound, %d made frames of; want one frame an exit", depth, w.tops, w.unwound, w.found)
+						countErrorf(t, "depth %d: %d exits of tops, %d levels unwound, %d made frames of; want one frame an exit", depth, w.tops, w.unwound, w.found)
 					}
 					// And the views the level's and its caller's, at its
 					// exit and its calls of Go.
 					if w.views > 4*w.unwound+4 {
-						t.Errorf("depth %d: %d views made for %d exits; want at most four an exit", depth, w.views, w.unwound)
+						countErrorf(t, "depth %d: %d views made for %d exits; want at most four an exit", depth, w.views, w.unwound)
 					}
 				}
 			})

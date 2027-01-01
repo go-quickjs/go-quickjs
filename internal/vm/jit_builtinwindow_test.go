@@ -93,10 +93,10 @@ func TestJITBuiltinCallWindow(t *testing.T) {
 	}
 }
 
-// While the collector marks, the window's pointer words are stored again
-// through the barrier's routine (mir's windowShade), as every pointer
-// native code stores while it marks: copyWithin's receiver and its
-// function, at each of the loop's turns.
+// Under the engine heap, the VM's ValueStack holds 8-byte NaN-boxed uint64
+// values rather than Go heap pointers, so writing a built-in call's window
+// while Go's collector marks requires zero Go write-barrier (storeRef) calls
+// while still taking the window path for every call.
 func TestJITBuiltinCallWindowShades(t *testing.T) {
 	// Serial: counts the barrier's stores, the process's (jit.StoreRefCalls).
 	if !jitSSABackend {
@@ -121,8 +121,8 @@ function loop(n) {
 		t.Fatal(err)
 	}
 	calls, window = jit.StoreRefCalls()-calls, want.jit.goWindow-window
-	if window < 1000 || calls < 2*window {
-		t.Errorf("%d calls on the window while the collector marks, %d stores through the barrier: want two at each", window, calls)
+	if window < 1000 || calls != 0 {
+		t.Errorf("%d calls on the window while the collector marks, %d stores through the barrier: want 0 on engine-heap ValueStack", window, calls)
 	}
 }
 
@@ -192,7 +192,7 @@ func TestJITBuiltinCallTarget(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", src, err)
 					}
-					got[i] = v.String().Go()
+					got[i] = rt.strGo(v.String())
 				}
 				if got[0] != got[1] {
 					t.Fatalf("%s: the JIT's %q, the interpreter's %q", src, got[1], got[0])
@@ -209,7 +209,7 @@ func TestJITBuiltinCallTarget(t *testing.T) {
 			}
 			// Another realm's copyWithin, which the swap gives T.
 			for _, rt := range rts {
-				re := rt.NewRealm()
+				re := keepRealm(t, rt)
 				v, err := rt.RunIn(re, compileForTest(t, "Array.prototype.copyWithin"))
 				if err != nil {
 					t.Fatal(err)
@@ -293,7 +293,7 @@ func TestJITBuiltinCallFromCallee(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", src, err)
 					}
-					got[i] = v.String().Go()
+					got[i] = rt.strGo(v.String())
 				}
 				if got[0] != got[1] {
 					t.Fatalf("%s: the JIT's %q, the interpreter's %q", src, got[1], got[0])

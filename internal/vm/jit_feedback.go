@@ -7,13 +7,36 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
+
+// fillShapeIDs gives f the numbers of the layouts that fb keeps for the code
+// (ssa.Func's SetShapeID).
+func (fb *jitFeedback) fillShapeIDs(f *ssa.Func) {
+	if fb == nil || f == nil {
+		return
+	}
+	k := fb.keep()
+	if len(k.shapes) == 0 {
+		return
+	}
+	f.ShapeIDRoom(len(k.shapes))
+	for _, sh := range k.shapes {
+		if sh == nil {
+			continue
+		}
+		if id := atomic.LoadUint32(&sh.recordID); id != 0 {
+			f.SetShapeID(uintptr(unsafe.Pointer(sh)), id)
+		}
+	}
+}
 
 // jitRegFeedback is the JIT's feedback for a function's register code, the
 // program compile.LowerReg makes of it (docs/register-interpreter.md,
@@ -265,7 +288,7 @@ func (f *jitRegFeedback) regLitCache(rpc int, w bytecode.RInstr) (key Atom, c *p
 			return 0, nil, false
 		}
 		// Filled by the first read, answered by the second.
-		c = new(propCache)
+		c = &propCache{shape: noShape, ownShape: noShape}
 		learns := r.jitLearnsNow()
 		r.cachedProp(c, lit.Object(), key)
 		_, found := r.cachedProp(c, lit.Object(), key)
@@ -273,6 +296,7 @@ func (f *jitRegFeedback) regLitCache(rpc int, w bytecode.RInstr) (key Atom, c *p
 		if !found || c.getter {
 			return 0, nil, false
 		}
+		fb.e.took()
 		fb.e.regLitReads[int32(rpc)] = c
 	}
 	return key, c, true
@@ -301,7 +325,7 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 	}
 	o := v.Object()
 	prev := fb.e.regLitReads[int32(rpc)]
-	if prev != nil && prev.ownShape == o.shape && prev.ownShape != noShape {
+	if prev != nil && prev.ownShape == fb.r.objShape(o) && prev.ownShape != noShape {
 		return prev, true
 	}
 	// Filled by the first read, answered by the second, in a cache on the
@@ -310,8 +334,9 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 	// field for field, is given that one, and one that finds anything else
 	// one of its own, filled anew, as the code it is made for reads what
 	// the read finds now. An own property's, its object's shape the one
-	// the kept cache was filled for, is that cache's at once.
-	var tmp propCache
+	// the kept cache was filled for, is that cache's at once. It begins with
+	// noShape: no layout at all is what an empty object of no prototype has.
+	tmp := propCache{shape: noShape, ownShape: noShape}
 	learns := fb.r.jitLearnsNow()
 	fb.r.cachedProp(&tmp, o, key)
 	_, found := fb.r.cachedProp(&tmp, o, key)
@@ -327,6 +352,7 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 	if fb.e.regLitReads == nil {
 		fb.e.regLitReads = map[int32]*propCache{}
 	}
+	fb.e.took()
 	fb.e.regLitReads[int32(rpc)] = c
 	return c, true
 }
@@ -423,7 +449,7 @@ func jitInsideShapes(site *ssa.PropertySite, src jitPropSrc) {
 // no prototype, has none. fb keeps each cell. A megamorphic site, whose
 // code compares the layouts to search where they changed, takes none.
 func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
-	as := func(x uintptr) *Object { return *(**Object)(unsafe.Pointer(&x)) }
+	as := func(x uintptr) Object { return Object(x) }
 	chain := func(h *[2]ssa.Holder, more []ssa.Holder) {
 		if h[0].Object == 0 || h[0].Cell != 0 {
 			return
@@ -564,10 +590,10 @@ func jitPrivatePropertyOf(code *jitPropCode, pc int, op ir.Op, src jitPropSrc, f
 		return ssa.PropertySite{}, false
 	}
 	sym := src.symbol(atom)
-	if sym == nil {
+	if sym == 0 {
 		return ssa.PropertySite{}, false
 	}
-	ps := ssa.PropertySite{Key: uint32(atom), Private: uintptr(unsafe.Pointer(sym))}
+	ps := ssa.PropertySite{Key: uint32(atom), Private: uintptr(sym)}
 	ps.Megamorphic = op == ir.HasProperty && c.fills >= maxCacheFills
 	k := fb.keep()
 	for i, c := range cases {
@@ -683,7 +709,7 @@ func (f *jitRegFeedback) accessorAt(rpc int, key Atom, cache *propCache, write b
 // accessorCalled is a, the accessor site of callee, cl's function object
 // where the code may call it, with the inline site and the native call
 // the code makes of it.
-func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee *Object, cl *closure, ok, write bool) (ssa.AccessorSite, bool) {
+func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee Object, cl *closure, ok, write bool) (ssa.AccessorSite, bool) {
 	if !ok || cl == nil {
 		return a, ok
 	}
@@ -710,10 +736,10 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee *Object, cl *
 // code's. A callee with no code native callers may call yet Go runs from
 // native code at each call (the link's entry 0) and compiles for them
 // (jitRegKnownCallee), as it does a call's callee.
-func (f *jitRegFeedback) accessorCall(callee *Object, cl *closure, write bool) (ssa.CallSite, bool) {
+func (f *jitRegFeedback) accessorCall(callee Object, cl *closure, write bool) (ssa.CallSite, bool) {
 	r := f.fb.r
 	argc := jitB2i(write)
-	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow && cl.fn.UsesThis {
+	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || r.objFn(callee).arrow && cl.fn.UsesThis {
 		return ssa.CallSite{}, false
 	}
 	rc := cl.reg
@@ -722,10 +748,10 @@ func (f *jitRegFeedback) accessorCall(callee *Object, cl *closure, write bool) (
 	k.links = append(k.links, l)
 	k.holders = append(k.holders, callee)
 	site := ssa.CallSite{
-		Callee: uintptr(unsafe.Pointer(callee)), Closure: uintptr(unsafe.Pointer(cl)),
+		Callee: uintptr(callee), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 		Argc: argc, Method: true, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
-		Window: 1, FrameArgs: rc.args, ReadsFunction: jitFrameCallee(cl.fn),
+		Window: 1, FrameArgs: rc.args, ReadsFunction: true,
 	}
 	if cl.fn.HasTailCall {
 		// As a method call's: its calls in tail position may give its
@@ -745,10 +771,10 @@ func (f *jitRegFeedback) accessorCall(callee *Object, cl *closure, write bool) (
 // (jitRegInlineArgs) -- a setter's, inlined, counted none. Its window the
 // function, from a cell (InlineSite's FunctionCell), the receiver, a
 // setter's value.
-func (f *jitRegFeedback) accessorInline(callee *Object, cl *closure, write bool) (ssa.InlineSite, bool) {
+func (f *jitRegFeedback) accessorInline(callee Object, cl *closure, write bool) (ssa.InlineSite, bool) {
 	r := f.fb.r
 	argc := jitB2i(write)
-	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow && cl.fn.UsesThis || cl.fn == f.fb.fn || cl.fn == f.fb.keep().fn ||
+	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || r.objFn(callee).arrow && cl.fn.UsesThis || cl.fn == f.fb.fn || cl.fn == f.fb.keep().fn ||
 		r.jitNoInlined(cl.fn) || cl.reg.args || r.jitMegaGetter(cl) {
 		return ssa.InlineSite{}, false
 	}
@@ -765,9 +791,9 @@ func (f *jitRegFeedback) accessorInline(callee *Object, cl *closure, write bool)
 	k.inlined = append(k.inlined, cl)
 	return ssa.InlineSite{
 		Program: p, Feedback: r.jitRegCalleeOf(k, cl, p), Inlined: r.jitRegInlinedOf(cl),
-		Callee: uintptr(unsafe.Pointer(callee)), Closure: uintptr(unsafe.Pointer(cl)),
+		Callee: uintptr(callee), Closure: uintptr(unsafe.Pointer(cl)),
 		Argc: argc, Method: true, Params: 2 + int(cl.reg.params), ThisSlot: -1, Window: true,
-		Upvalues: jitUpvalueCells(cl), FunctionCell: uintptr(unsafe.Pointer(cell)),
+		Upvalues: jitUpvalueCells(callee, cl), FunctionCell: uintptr(unsafe.Pointer(cell)),
 	}, true
 }
 
@@ -813,7 +839,7 @@ func (f *jitRegFeedback) CalledClosure(pc int) (ssa.MadeCallback, ssa.InlineSite
 // called, as its site's cache (regCalls, by the register instruction's C)
 // holds it: a monomorphic target from the first compile. Its closure is nil
 // for a built-in.
-func (f *jitRegFeedback) callTarget(pc int) (*Object, *closure, bool) {
+func (f *jitRegFeedback) callTarget(pc int) (Object, *closure, bool) {
 	return f.callsData().callTarget(pc)
 }
 
@@ -1274,7 +1300,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		// Array.apply(null, arguments) without a frame (jitForwardPlain) --
 		// the realm's apply checked by the code.
 		applyFn := q.src.realm().applyFn
-		if !q.p.Forwards || applyFn == nil {
+		if !q.p.Forwards || applyFn == 0 {
 			return nil
 		}
 		if sites, generic := q.callSites(pc, w, 2, false); len(sites) != 0 {
@@ -1283,13 +1309,13 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 				// (ssa.CallSite's Generic), as a call's, register code's
 				// (mir's genWindowForward), or Go's.
 				sites[0].Generic = true
-				sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+				sites[0].GenericEnv, sites[0].GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
 			}
 			return sites
 		}
 		k := q.src.keep()
 		k.holders = append(k.holders, applyFn)
-		return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, Forward: true, Apply: uintptr(unsafe.Pointer(applyFn)), Argc: 2, ThisSlot: -1})
+		return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, Forward: true, Apply: uintptr(applyFn), Argc: 2, ThisSlot: -1})
 	}
 	n := argc + 1
 	if method {
@@ -1327,18 +1353,18 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			// call, it had been the commonest call of Go of Web Tooling's
 			// parsers: acorn's 155,000 a run, lebab's 229,000.
 			sites = nil
-			if realm := q.src.realm(); realm.callFn != nil && argc >= 1 && q.cl != nil && !q.rc.Typed {
+			if realm := q.src.realm(); realm.callFn != 0 && argc >= 1 && q.cl != nil && !q.rc.Typed {
 				k := q.src.keep()
 				k.holders = append(k.holders, realm.callFn)
-				return q.singleCallSite(ssa.CallSite{Generic: true, GenericMet: true, Via: uintptr(unsafe.Pointer(realm.callFn)),
-					GenericEnv: uintptr(unsafe.Pointer(q.cl.env)), GenericRealm: uintptr(unsafe.Pointer(q.cl.realm)),
+				return q.singleCallSite(ssa.CallSite{Generic: true, GenericMet: true, Via: uintptr(realm.callFn),
+					GenericEnv: uintptr(q.cl.env), GenericRealm: uintptr(unsafe.Pointer(q.cl.realm)),
 					Argc: argc, Method: true, ThisSlot: -1, Window: q.window(pc)})
 			}
 		}
 		if len(sites) != 0 {
 			if w.Op() != bytecode.RNewW {
 				if q.cl != nil && !q.rc.Typed {
-					sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+					sites[0].GenericEnv, sites[0].GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
 				}
 				met := generic || l != nil && slices.Contains(l.genericCalls, int32(rpc)) || fb.flags&(jitFeedGeneric|jitFeedMega) != 0
 				if met || l != nil && jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
@@ -1351,7 +1377,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 					// numbers, where each number's call had left native code.
 					sites[0].Generic, sites[0].GenericMet = true, met
 					if q.cl != nil && q.rc.Typed {
-						sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+						sites[0].GenericEnv, sites[0].GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
 					}
 					if q.rc.Typed {
 						// Typed code's call through a function table: any of its
@@ -1379,7 +1405,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		// code native callers may call takes the frame's place through its
 		// link (mir's genericWindowTailJump), as a generic call's does,
 		// where Go had made the call at a host exit.
-		site.GenericEnv, site.GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+		site.GenericEnv, site.GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
 		// One that learned a built-in it calls directly: deep in the
 		// stack too, by Go, the frame given up (ssa.CallSite's TailBuiltin).
 		site.TailBuiltin = q.tailBuiltinAt(w)
@@ -1445,18 +1471,18 @@ func (q *jitCallCtx) builtinTarget(rpc int, w bytecode.RInstr) uintptr {
 		return 0
 	}
 	o := calls[w.C()].callee
-	if o == nil {
+	if o == 0 {
 		return 0
 	}
 	realm := src.realm()
-	fd := o.fn()
+	fd := src.fnOf(o)
 	if fd == nil || fd.native == nil || fd.mathOp != 0 || fd.bound || o == realm.callFn || fd.realm != nil && fd.realm != realm.realm ||
 		jitLeafOp(fd.elemOp) || fd.elemOp == elemPush {
 		return 0
 	}
 	k := src.keep()
 	k.holders = append(k.holders, o)
-	return uintptr(unsafe.Pointer(o))
+	return uintptr(o)
 }
 
 // unfed reports whether the call w at register pc rpc has fed nothing the
@@ -1466,7 +1492,7 @@ func (q *jitCallCtx) builtinTarget(rpc int, w bytecode.RInstr) uintptr {
 // from then on.
 func (q *jitCallCtx) unfed(rpc int, w bytecode.RInstr) bool {
 	calls := q.src.calls(int(w.C()))
-	if uint(w.C()) < uint(len(calls)) && calls[w.C()].callee != nil {
+	if uint(w.C()) < uint(len(calls)) && calls[w.C()].callee != 0 {
 		return false
 	}
 	if fb := q.src.callFeed(int(w.C())); fb.n != 0 || fb.flags != 0 {
@@ -1524,7 +1550,7 @@ func (q *jitCallCtx) builtinAt(w bytecode.RInstr, method bool) bool {
 		return false
 	}
 	e := &calls[w.C()]
-	return e.kind&^regCallMarks == regCallNative && e.callee != nil
+	return e.kind&^regCallMarks == regCallNative && e.callee != 0
 }
 
 // tailBuiltinAt reports whether the call w, in tail position, learned a
@@ -1536,7 +1562,7 @@ func (q *jitCallCtx) tailBuiltinAt(w bytecode.RInstr) bool {
 		return false
 	}
 	e := &calls[w.C()]
-	return e.kind&^regCallMarks == regCallNative && e.callee != nil
+	return e.kind&^regCallMarks == regCallNative && e.callee != 0
 }
 
 // litAt reports whether the method call w at register pc rpc is marked to
@@ -1589,11 +1615,11 @@ func (q *jitCallCtx) builtinSite(w bytecode.RInstr, argc int, method bool) (ssa.
 	}
 	e := &calls[w.C()]
 	o := e.callee
-	if e.kind&^regCallMarks != regCallNative || o == nil {
+	if e.kind&^regCallMarks != regCallNative || o == 0 {
 		return ssa.CallSite{}, false
 	}
 	realm := src.realm()
-	fd := o.fn()
+	fd := src.fnOf(o)
 	if fd == nil || fd.realm != realm.realm {
 		return ssa.CallSite{}, false
 	}
@@ -1601,8 +1627,8 @@ func (q *jitCallCtx) builtinSite(w bytecode.RInstr, argc int, method bool) (ssa.
 	switch {
 	case argc == 0 && fd.elemOp == elemPop:
 		k.holders = append(k.holders, o)
-		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(o)), ThisSlot: -1, Method: true, Pop: true,
-			Protos: [2]ssa.Holder{{Object: uintptr(unsafe.Pointer(realm.array))}}}, true
+		return ssa.CallSite{Callee: uintptr(o), ThisSlot: -1, Method: true, Pop: true,
+			Protos: [2]ssa.Holder{{Object: uintptr(realm.array)}}}, true
 	case argc >= 0 && fd.elemOp == elemPush:
 		p := src.arrayProtos()
 		if !p.ok {
@@ -1610,9 +1636,9 @@ func (q *jitCallCtx) builtinSite(w bytecode.RInstr, argc int, method bool) (ssa.
 		}
 		k.shapes = append(k.shapes, p.apShape, p.opShape)
 		k.holders = append(k.holders, o, p.ap, p.op)
-		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(o)), ThisSlot: -1, Argc: argc, Method: true, Push: true,
-			Protos: [2]ssa.Holder{{Object: uintptr(unsafe.Pointer(p.ap)), Shape: uintptr(unsafe.Pointer(p.apShape))},
-				{Object: uintptr(unsafe.Pointer(p.op)), Shape: uintptr(unsafe.Pointer(p.opShape))}}}, true
+		return ssa.CallSite{Callee: uintptr(o), ThisSlot: -1, Argc: argc, Method: true, Push: true,
+			Protos: [2]ssa.Holder{{Object: uintptr(p.ap), Shape: uintptr(unsafe.Pointer(p.apShape))},
+				{Object: uintptr(p.op), Shape: uintptr(unsafe.Pointer(p.opShape))}}}, true
 	}
 	return ssa.CallSite{}, false
 }
@@ -1636,7 +1662,7 @@ func (f *jitRegFeedback) BigIntSole() (uint64, bool) {
 // one, a call's window or a return of it, a store of it to a global, a read
 // of its property or a postfix update of it, which leaves its value in
 // another register, has it hold its value no more. What an operator stores
-// to one is the register's alone (the VM's bigSoleBit), and its old value
+// to one is the register's alone (heap.BigSole), and its old value
 // given back where it was so (ssa's ReleaseOld).
 func regSoleRegisters(fn *bytecode.Function, rc *bytecode.RegCode, p *ir.Program) uint64 {
 	if bits.UintSize != 64 || fn.Generator || fn.Async || fn.HasDirectEval || fn.UsesArguments || rc.UsesArguments || rc.LocalReg != nil {
@@ -1716,7 +1742,7 @@ func (f *jitRegFeedback) ViaLeaf(pc int) (uintptr, uintptr, bool) {
 func (q *jitCallCtx) viaLeaf(pc int) (uintptr, uintptr, bool) {
 	w, op, ok := jitRegAt(q.p, q.rc, pc)
 	l, realm := q.src.learned(), q.src.realm()
-	if !ok || op != ir.Host || !q.p.Code[pc].Window || l == nil || realm.callFn == nil || jitRegCallOp(w.Op()) != bytecode.RCallMW || w.X() < 1 {
+	if !ok || op != ir.Host || !q.p.Code[pc].Window || l == nil || realm.callFn == 0 || jitRegCallOp(w.Op()) != bytecode.RCallMW || w.X() < 1 {
 		return 0, 0, false
 	}
 	rpc := int32(q.p.Origin[pc])
@@ -1734,12 +1760,12 @@ func (q *jitCallCtx) viaLeaf(pc int) (uintptr, uintptr, bool) {
 		if x.pc != rpc {
 			continue
 		}
-		if !jitViaLeafCallable(x.obj, realm.realm) {
+		if !jitViaLeafCallableFD(q.src.fnOf(x.obj), realm.realm) {
 			return 0, 0, false
 		}
 		k := q.src.keep()
 		k.holders = append(k.holders, realm.callFn, x.obj)
-		return uintptr(unsafe.Pointer(realm.callFn)), uintptr(unsafe.Pointer(x.obj)), true
+		return uintptr(realm.callFn), uintptr(x.obj), true
 	}
 	return 0, 0, false
 }
@@ -1748,8 +1774,11 @@ func (q *jitCallCtx) viaLeaf(pc int) (uintptr, uintptr, bool) {
 // calls through Function.prototype.call (jitViaLeafSeen), is a leaf native
 // code calls without a frame (jitLeafOp), of realm or of none: what of it
 // is fixed when it is made.
-func jitViaLeafCallable(o *Object, realm *Realm) bool {
-	fd := o.fn()
+func (r *Runtime) jitViaLeafCallable(o Object, realm *Realm) bool {
+	return jitViaLeafCallableFD(r.objFn(o), realm)
+}
+
+func jitViaLeafCallableFD(fd *funcData, realm *Realm) bool {
 	return fd != nil && fd.native != nil && !fd.bound && jitLeafOp(fd.elemOp) && (fd.realm == nil || fd.realm == realm)
 }
 
@@ -1757,7 +1786,7 @@ func jitViaLeafCallable(o *Object, realm *Realm) bool {
 // call_w's, or call_method_w's where method says, including tail position
 // -- last called, as its site's cache holds it (regCalls), and its argument
 // count.
-func (f *jitRegFeedback) methodCall(pc int, method bool) (*Object, int, bool) {
+func (f *jitRegFeedback) methodCall(pc int, method bool) (Object, int, bool) {
 	return f.callsData().methodCall(pc, method)
 }
 
@@ -1785,7 +1814,7 @@ func (f *jitRegFeedback) FromCharCode(pc int) (uintptr, bool) {
 // Intrinsic is ssa.IntrinsicFeedback's: the realm's Math function a call at
 // the program's instruction pc -- a method's, Math.sqrt(x), or a plain one
 // of the function read before -- calls (methodCall), made natively or by Go
-// called from native code (jitFeedback's mathIntrinsic).
+// called from native code (mathIntrinsicOf).
 func (f *jitRegFeedback) Intrinsic(pc int) (ssa.Intrinsic, bool) {
 	return f.callsData().intrinsic(pc, f.fb.keep())
 }
@@ -2015,6 +2044,7 @@ func (f *jitRegFeedback) literalOf(rpc int, w bytecode.RInstr) *jitLiteral {
 		// In the place of the literal whose root the site left, which
 		// code compiled before keeps by its pool (its keep's pools).
 		last := len(e.literals) - 1
+		e.took()
 		e.literals[stale] = e.literals[last]
 		e.literals = e.literals[:last]
 		return &e.literals[stale]
@@ -2079,7 +2109,7 @@ func (r *Runtime) jitRegSharedLiteral(e *jitEntry, cl *closure, rc *bytecode.Reg
 		return nil
 	}
 	ic := &cl.ic[w.C()]
-	if ic.p1 == nil {
+	if ic.p1 == 0 {
 		lit := rc.Literals[rc.Aux[rpc]]
 		vals := make([]Value, len(lit))
 		for i, x := range lit {
@@ -2099,12 +2129,18 @@ func (r *Runtime) jitRegSharedLiteral(e *jitEntry, cl *closure, rc *bytecode.Reg
 				vals[i] = Undefined
 			}
 		}
-		ic.p1 = sharedMade(r, vals)
+		r.cacheGlobal(ic, sharedMade(r, vals))
+		if cl.recordID != 0 {
+			// The site's array, which the template keeps (rsNewArrayK).
+			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
+		}
 	}
-	if ic.idx < 0 || sharedCount(ic.p1.extAt().elems).num >= sharedGiveUp {
+	store := r.heap.ObjElemsStore(heap.Ref(ic.p1))
+	if ic.idx < 0 || store == heap.RefNull || r.heap.StoreLiteralSiteID(store) >= sharedGiveUp {
 		return nil
 	}
-	n := len(ic.p1.extAt().elems)
+	n := int(r.heap.ObjElemsLen(heap.Ref(ic.p1)))
+	e.took()
 	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), array: true, n: n, fn: cl.fn, shared: true})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(&jitPoolSource{array: true, n: n, sharedOf: cl.closureCode, sharedPC: int32(w.C())})
@@ -2321,15 +2357,15 @@ func (f *jitRegFeedback) typedKindAt(rpc int) (ssa.TypedSite, bool) {
 		// the interpreter, known to the cell as native code's call of Go
 		// would make it (jitTypedSeen), so that the write is compiled for
 		// it from the first, with no compile again for it.
-		cell.num = math.Float64frombits(math.Float64bits(cell.num) | 1<<kind)
+		*cell = Value(uint64(*cell) | 1<<kind)
 	} else if kind, ok := f.elemReadKind(rpc); ok {
 		// An element read's, the type its typed arrays had
 		// (abi.ElemSeenKinded): read natively from the first.
-		cell.num = math.Float64frombits(math.Float64bits(cell.num) | 1<<kind)
+		*cell = Value(uint64(*cell) | 1<<kind)
 	}
 	k := f.fb.keep()
 	k.cells = append(k.cells, cell)
-	met := math.Float64bits(cell.num)
+	met := uint64(*cell)
 	return ssa.TypedSite{Kinds: uint16(met), Cell: uintptr(unsafe.Pointer(cell)), Over: met&abi.TypedCellOver != 0}, true
 }
 

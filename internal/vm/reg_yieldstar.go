@@ -25,12 +25,12 @@ func init() {
 			}
 			return Undefined, false, nil
 		case 2:
-			if st := cursorOf(v); st != nil {
+			if st := r.cursorOf(v); st != nil {
 				st.done = true
 			}
 			return Undefined, false, nil
 		}
-		st := cursorOf(v)
+		st := r.cursorOf(v)
 		if st == nil || st.done {
 			return Undefined, false, nil
 		}
@@ -43,7 +43,7 @@ func init() {
 			if ret.IsNullish() {
 				return Undefined, false, nil
 			}
-			if !isCallable(ret) {
+			if !r.isCallable(ret) {
 				return Undefined, false, r.throwTypeError("the iterator's return method is not callable")
 			}
 			res, err := r.call(ret, st.iter, nil)
@@ -56,13 +56,13 @@ func init() {
 		// whose return method always answers: with what the iterator's own
 		// return gives, its value awaited, or, where it has none, a result
 		// saying it is done.
-		if st.arr == nil {
+		if st.arr == 0 {
 			ret, err := r.getValueProp(st.iter, atomReturn)
 			if err != nil {
 				return Undefined, false, err
 			}
 			if !ret.IsNullish() {
-				if !isCallable(ret) {
+				if !r.isCallable(ret) {
 					return Undefined, false, r.throwTypeError("the iterator's return method is not callable")
 				}
 				res, err := r.call(ret, st.iter, nil)

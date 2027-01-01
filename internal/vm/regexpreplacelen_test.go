@@ -100,7 +100,7 @@ function both(re, s) { re.lastIndex = 3; var a = measured(re, s); re.lastIndex =
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); strings.Contains(got, "!=") || !strings.HasPrefix(got, "SyntaxError,") {
+		if got := r.strGo(v.String()); strings.Contains(got, "!=") || !strings.HasPrefix(got, "SyntaxError,") {
 			t.Errorf("past the budget: %s", got)
 		}
 	}
@@ -126,7 +126,7 @@ o.join(' ')`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "3banan0 8 6 5b"; got != want {
+	if got, want := r.strGo(v.String()), "3banan0 8 6 5b"; got != want {
 		t.Errorf("got %s, want Node's %s", got, want)
 	}
 }

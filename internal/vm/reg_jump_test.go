@@ -187,11 +187,11 @@ func TestRegLazyArguments(t *testing.T) {
 				r := newTestRuntime(t, Config{}.withNative(native))
 				r.SetEvaluator(captureEvaluator)
 				v, err := r.Run(fn)
-				var got *String
+				var got String
 				if err == nil {
 					got, err = r.ToString(v)
 				}
-				if err != nil || got.Go() != tt.want {
+				if err != nil || r.strGo(got) != tt.want {
 					t.Errorf("native %v: got %v, %v; want %s", native, v, err, tt.want)
 				}
 				r.Close()

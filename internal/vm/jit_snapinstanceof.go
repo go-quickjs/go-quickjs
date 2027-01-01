@@ -34,7 +34,7 @@ func init() {
 func gatherInstanceOf(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.inst
 	*d = jitInstanceOfData{}
-	if fb.fb.r.hasInstanceFn == nil {
+	if fb.fb.r.hasInstanceFn == 0 {
 		return
 	}
 	for rpc, w := range fb.rc.Code {

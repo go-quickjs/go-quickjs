@@ -2,6 +2,8 @@ package vm
 
 import (
 	intl "github.com/go-quickjs/go-intl"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // numberOptions is a resolved Intl.NumberFormat: the options as the runtime
@@ -37,7 +39,12 @@ type numberOptions struct {
 
 	// formatFn is the bound function the format getter hands out, kept so that
 	// every ask answers with the same one.
-	formatFn *Object
+	formatFn Object
+	// self is the object whose data this is, 0 where it is a method\'s own.
+	self Object
 
 	nf *intl.NumberFormat
 }
+
+// TracePayload traces the function the format getter hands out.
+func (o *numberOptions) TracePayload(v *heap.Visitor) { visitObjRef(v, o.formatFn) }

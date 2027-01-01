@@ -3,7 +3,6 @@ package vm
 import (
 	"math"
 	"strconv"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -14,10 +13,10 @@ import (
 // none of this.
 
 // encodeElements writes an array, or a proxy of one.
-func (e *jsonEncoder) encodeElements(buf []byte, v Value, o *Object) ([]byte, error) {
-	a := arrayLike{o: o}
-	if o.class == ClassArray {
-		a.n = int64(o.arrayLength())
+func (e *jsonEncoder) encodeElements(buf []byte, v Value, o Object) ([]byte, error) {
+	a := arrayLike{r: e.rt, o: o}
+	if e.rt.objClass(o) == ClassArray {
+		a.n = int64(e.rt.objArrayLen(o))
 	} else if err := e.rt.readArrayLike(&a, v); err != nil {
 		return buf, err
 	}
@@ -80,32 +79,42 @@ func (e *jsonEncoder) encodeElements(buf []byte, v Value, o *Object) ([]byte, er
 }
 
 // encodeProps writes an object that is no array.
-func (e *jsonEncoder) encodeProps(buf []byte, v Value, o *Object) ([]byte, error) {
+func (e *jsonEncoder) encodeProps(buf []byte, v Value, o Object) ([]byte, error) {
 	if e.hasAllowed {
-		return e.writeKeys(buf, v, o, e.allowed)
+		// The encoder holds both o and the list (traceHeld).
+		return e.writePinnedKeys(buf, v, o, e.allowed)
 	}
-	// Small ordinary objects can snapshot their keys on the stack. Keep
-	// the snapshot even for getters: one may change the keys still to come.
+	// An ordinary object's keys are a snapshot of its table, on the stack where
+	// they are few. Keep the snapshot even for getters: one may change the keys
+	// still to come.
 	var localKeys [8]Atom
-	var keys []Atom
-	plain := o.class == ClassObject && o.flags&(objHasExt|objElemRecord) == 0 && int(o.valn) <= len(localKeys)
+	var keys []Atom // gcroot: pinned; of a plain object, its shape has them
+	h := e.rt.head(o)
+	plain := headClass(h) == ClassObject && headFlags(h)&(objHasExt|objElemRecord) == 0
 	if plain {
 		keys = localKeys[:0]
-		for _, p := range o.keys() {
-			if p.flags&propDeleted != 0 || p.flags&propEnumerable == 0 || e.rt.atoms.symbol(p.key) != nil {
+		props := e.rt.headKeys(h, e.rt.headShape(h))
+		if len(props) > len(localKeys) {
+			keys = make([]Atom, 0, len(props))
+		}
+		for _, p := range props {
+			if p.flags&(propDeleted|propPrivate|propEnumerable) != propEnumerable {
 				continue
 			}
-			if _, index := e.rt.atoms.arrayIndex(p.key); index {
+			index, symbol := e.rt.atoms.namesIndex(p.key)
+			if index {
 				plain = false
 				break
 			}
-			keys = append(keys, p.key)
+			if !symbol {
+				keys = append(keys, p.key)
+			}
 		}
 	}
 	if !plain {
 		keys = nil
 		var own []Atom
-		if p := proxyOf(o); p != nil {
+		if p := e.rt.proxyOf(o); p != nil {
 			// A proxy's keys come from its ownKeys trap, which the plain
 			// property table would not reflect.
 			var err error
@@ -118,9 +127,12 @@ func (e *jsonEncoder) encodeProps(buf []byte, v Value, o *Object) ([]byte, error
 				return buf, err
 			}
 		}
+		sc := e.rt.heap.OpenHandleScope()
+		defer e.rt.heap.CloseHandleScope(sc)
+		e.rt.pinKeys(own)
 		keys = own[:0]
 		for _, k := range own {
-			if e.rt.atoms.symbol(k) != nil {
+			if e.rt.atoms.symbol(k) != 0 {
 				continue
 			}
 			enumerable, err := e.rt.isEnumerable(o, k)
@@ -139,7 +151,17 @@ func (e *jsonEncoder) encodeProps(buf []byte, v Value, o *Object) ([]byte, error
 // writeKeys writes the properties of o that keys name, in their order: an
 // explicit key list fixes both which properties appear and their order,
 // and otherwise they are its own enumerable string keys.
-func (e *jsonEncoder) writeKeys(buf []byte, v Value, o *Object, keys []Atom) ([]byte, error) {
+func (e *jsonEncoder) writeKeys(buf []byte, v Value, o Object, keys []Atom) ([]byte, error) {
+	sc := e.rt.heap.OpenHandleScope()
+	e.rt.heap.PinValue(v.HeapValue())
+	e.rt.pinKeys(keys)
+	buf, err := e.writePinnedKeys(buf, v, o, keys)
+	e.rt.heap.CloseHandleScope(sc)
+	return buf, err
+}
+
+// writePinnedKeys is writeKeys, whose caller holds o and keys.
+func (e *jsonEncoder) writePinnedKeys(buf []byte, v Value, o Object, keys []Atom) ([]byte, error) {
 	var inner []byte
 	colon := ":"
 	if e.indent != "" {
@@ -252,9 +274,10 @@ type jsonLayoutKey struct {
 // for a layout only o has, which may change under it. Of an object with a
 // record of its index keys (ordelems.go) it is its names', which follow the
 // record's indices (writeRecord), or nil where its table has an index too.
-func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
-	s := o.shape
-	if s == nil || s.unique || s.loose || o.flags&objPolyProto != 0 {
+func (r *Runtime) jsonLayoutOf(o Object) *jsonLayout {
+	h := r.head(o)
+	s := r.headShape(h)
+	if s == nil || s.unique || s.loose || headFlags(h)&objPolyProto != 0 {
 		return nil
 	}
 	if sd := s.side; sd != nil && sd.json != nil {
@@ -262,7 +285,7 @@ func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
 		// decides that check alone (recordNames).
 		return sd.json
 	}
-	if o.flags&objElemRecord != 0 {
+	if headFlags(h)&objElemRecord != 0 {
 		// Out of line, so that nothing of o is kept across a call on
 		// the common path.
 		return r.jsonLayoutOfRecord(o)
@@ -278,11 +301,11 @@ func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
 // table has an index too (recordNames).
 //
 //go:noinline
-func (r *Runtime) jsonLayoutOfRecord(o *Object) *jsonLayout {
+func (r *Runtime) jsonLayoutOfRecord(o Object) *jsonLayout {
 	if r.recordNames(o) == nil {
 		return nil
 	}
-	if !r.jsonCaches().metBefore(o.shape, o) {
+	if !r.jsonCaches().metBefore(r.objShape(o), o) {
 		return nil
 	}
 	return r.newJSONLayout(o)
@@ -300,8 +323,8 @@ func (r *Runtime) jsonLayoutOfRecord(o *Object) *jsonLayout {
 // layout of an object's own keys had a jsonLayout made, its keys and their
 // text, which nothing read again. An address reused for another object
 // after a collection only makes a layout's jsonLayout one object later.
-func (st *jsonState) metBefore(s *shape, o *Object) bool {
-	at := uintptr(unsafe.Pointer(o))
+func (st *jsonState) metBefore(s *shape, o Object) bool {
+	at := uintptr(o)
 	if s.marks&shapeJSONMet != 0 {
 		return st.metOn != at
 	}
@@ -323,17 +346,17 @@ const (
 )
 
 // newJSONLayout makes o's layout's jsonLayout.
-func (r *Runtime) newJSONLayout(o *Object) *jsonLayout {
-	l := &jsonLayout{ordinary: o.class == ClassObject, ascii: true}
+func (r *Runtime) newJSONLayout(o Object) *jsonLayout {
+	l := &jsonLayout{ordinary: r.objClass(o) == ClassObject, ascii: true}
 	if l.ordinary {
 		var text []byte
-		for _, k := range o.ownKeys(false, r.atoms) {
-			i := o.findOwn(k)
+		for _, k := range r.objOwnKeys(o, false, r.atoms) {
+			i := r.objFindOwn(o, k)
 			if i < 0 {
 				continue
 			}
-			flags := o.shape.keys[i].flags
-			if flags&(propEnumerable|propPrivate|propDeleted) != propEnumerable || r.atoms.symbol(k) != nil {
+			flags := r.objShape(o).keys[i].flags
+			if flags&(propEnumerable|propPrivate|propDeleted) != propEnumerable || r.atoms.symbol(k) != 0 {
 				continue
 			}
 			text = append(text, ',')
@@ -352,8 +375,8 @@ func (r *Runtime) newJSONLayout(o *Object) *jsonLayout {
 		}
 		l.text = string(text)
 	}
-	r.lookForToJSON(l, o.shape)
-	sideOf[struct{}](o.shape).json = l
+	r.lookForToJSON(l, r.objShape(o))
+	sideOf[struct{}](r.objShape(o)).json = l
 	return l
 }
 
@@ -367,10 +390,14 @@ func (r *Runtime) lookForToJSON(l *jsonLayout, s *shape) {
 			l.asks = true
 		}
 	}
-	for p := s.proto; p != nil && !l.asks; p = p.proto() {
+	for p := s.proto; p != 0 && !l.asks; {
 		// A proxy or a namespace answers for itself; the rest hold it in
 		// their tables.
-		l.asks = proxyOf(p) != nil || p.class == ClassModuleNamespace || p.getOwn(atomToJSON).ok()
+		h := r.head(p)
+		s := r.headShape(h)
+		cls := headClass(h)
+		l.asks = cls == ClassProxy || cls == ClassModuleNamespace || s.find(int(r.refs.PropsLen(h)), atomToJSON) >= 0
+		p = r.headProto(h, s)
 	}
 }
 

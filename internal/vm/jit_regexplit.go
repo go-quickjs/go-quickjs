@@ -3,8 +3,6 @@
 package vm
 
 import (
-	"unsafe"
-
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -32,14 +30,15 @@ func (r *Runtime) jitRegExpLitDone(l *jitLiteral, v Value) {
 		return
 	}
 	o := v.Object()
-	if o.proto() != (*Object)(pool.Proto) || o.class != ClassRegExp || int(o.valn) != 1 {
+	if r.objProto(o) != Object(pool.ProtoRef) || r.objClass(o) != ClassRegExp || int(r.objValn(o)) != 1 {
 		return
 	}
-	ro := (*regexpObject)(unsafe.Pointer(o))
-	if ro.rd.re != &ro.re || ro.rd.realm != r.Realm || ro.side.data != any(&ro.rd) || ro.re.Source() != l.lit.Str {
+	rd, ok := r.objData(o).(*regexpData)
+	if !ok || rd == nil || rd.re != &rd.inlineRe || rd.realm != r.Realm || rd.re.Source() != l.lit.Str {
 		return
 	}
-	o.vals()[0] = Int(0)
-	pool.Objects[pool.Count] = unsafe.Pointer(o)
+	r.storeProp(o, 0, Int(0))
+	pool.Refs[pool.Count] = uint32(o)
 	pool.Count++
+	r.jit.young.pool(pool)
 }

@@ -7,7 +7,7 @@ import (
 )
 
 // Register code reads a typed array's element straight from its buffer
-// (typedRead), and leaves the rest to getElem: every kind of element, keys
+// (typedArrayData.read), and leaves the rest to getElem: every kind of element, keys
 // past the end, fractions and negatives, a detached buffer, a resizable one
 // shrunk under a view of a fixed length or tracked by one, answer as the
 // interpreter has them.
@@ -42,7 +42,7 @@ func TestTreeTypedArrayReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The answer the stack interpreter gave, 2642 bytes, by its SHA-256.
-	got := v.String().Go()
+	got := r.strGo(v.String())
 	if sum := sha256.Sum256([]byte(got)); hex.EncodeToString(sum[:]) != "1e875621561ed9910819be07737dc8e6f8630d24aa721ebef59e64256d2436ce" || len(got) != 2642 {
 		t.Errorf("got\n%s", got)
 	}
@@ -87,7 +87,7 @@ func TestTreeArrayAppends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want+" | "+want+" | "+want {
+	if got := r.strGo(v.String()); got != want+" | "+want+" | "+want {
 		t.Errorf("got:\n%s\nwant three of\n%s", got, want)
 	}
 }
@@ -124,7 +124,7 @@ func TestTreeTypedArrayWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The answer the stack interpreter gave, 18362 bytes, by its SHA-256.
-	got := v.String().Go()
+	got := r.strGo(v.String())
 	if sum := sha256.Sum256([]byte(got)); hex.EncodeToString(sum[:]) != "bfd66702db916c993d5a91f06038f606ce062d4cc8a68bab1ef2581ea179b26e" || len(got) != 18362 {
 		t.Errorf("got\n%s", got)
 	}
@@ -167,7 +167,7 @@ func TestArrayLengthGrowsWithHoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got:\n%s\nwant\n%s", got, want)
 	}
 }

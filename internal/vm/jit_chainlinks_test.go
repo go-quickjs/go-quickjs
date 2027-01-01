@@ -53,7 +53,7 @@ function work(n, at) {
 			if err != nil {
 				t.Fatalf("%s: %v", code, err)
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		show(ref, src)
 		show(r, src)
@@ -61,7 +61,7 @@ function work(n, at) {
 			show(r, "var t = 0; for (var j = 0; j < 300; j++) t += work(20, -1); '' + t")
 		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
 			t.Fatalf("work has no valid code that takes a chain by its cell: %+v", e)
 		}

@@ -69,6 +69,26 @@ func TestEorLsl(t *testing.T) {
 	}
 }
 
+// AddUxtw is ADD Xd, Xn, Wm, UXTW #s: add x1, x25, w2, uxtw #3 and
+// add x0, x14, w5, uxtw #0.
+func TestAddUxtw(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		d, n, m Reg
+		s       uint8
+		want    uint32
+	}{
+		{1, 25, 2, 3, 0x8B224F21},
+		{0, 14, 5, 0, 0x8B2541C0},
+	} {
+		var a Asm
+		a.AddUxtw(tc.d, tc.n, tc.m, tc.s)
+		if len(a.buf) != 1 || a.buf[0] != tc.want {
+			t.Errorf("AddUxtw(%d, %d, %d, %d) = %#08x, want %#08x", tc.d, tc.n, tc.m, tc.s, a.buf, tc.want)
+		}
+	}
+}
+
 // ClzW is CLZ of W registers, sf 0: clz w0, w1, clz w15, w28 and clz w9,
 // w17.
 func TestClzW(t *testing.T) {

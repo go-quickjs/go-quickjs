@@ -23,7 +23,7 @@ func reaskRuntimeForTest(t *testing.T, src string) (*Runtime, *jitState) {
 // returns the last result.
 func reaskCallForTest(t *testing.T, r *Runtime, name string, n int, args ...Value) Value {
 	t.Helper()
-	fn := r.global.getOwn(r.atoms.intern(name)).value()
+	fn := r.objGetOwn(r.global, r.atoms.intern(name)).value()
 	var v Value
 	for range n {
 		var err error
@@ -36,7 +36,7 @@ func reaskCallForTest(t *testing.T, r *Runtime, name string, n int, args ...Valu
 
 // reaskEntryForTest is the cache's entry for the global function name.
 func reaskEntryForTest(r *Runtime, name string) *jitRegEntry {
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	return r.jit.regCache[r.jitRegKeyOf(cl)]
 }
 
@@ -61,11 +61,11 @@ func TestJITHostOnlyRefusedOnce(t *testing.T) {
 			t.Fatalf("loop(500) = %v, want 124750", v)
 		}
 	}
-	res := r.global.getOwn(r.atoms.intern("res")).value().Object()
-	if n := res.getOwn(r.atoms.intern("count")).value().Number(); n != 4000 {
+	res := r.objGetOwn(r.global, r.atoms.intern("res")).value().Object()
+	if n := r.objGetOwn(res, r.atoms.intern("count")).value().Number(); n != 4000 {
 		t.Fatalf("disposed %v times, want 4000", n)
 	}
-	if n := res.getOwn(r.atoms.intern("total")).value().Number(); n != 8002000 {
+	if n := r.objGetOwn(res, r.atoms.intern("total")).value().Number(); n != 8002000 {
 		t.Fatalf("running total %v, want 8002000", n)
 	}
 	if s.hostRefusals == 0 {
@@ -128,7 +128,7 @@ func TestJITHostOnlyAskedOnNewHints(t *testing.T) {
 		t.Fatalf("asked again %d times with nothing changed", s.hostRefusals-before)
 	}
 	for range 32 {
-		reaskCallForTest(t, r, "put", 1, Str(NewString("a")), Str(NewString("b")))
+		reaskCallForTest(t, r, "put", 1, Str(r.newString("a")), Str(r.newString("b")))
 	}
 	if e := reaskEntryForTest(r, "put"); s.hostRefusals == before && (e == nil || e.code == nil) {
 		t.Fatal("put was not asked again once its addition met strings")
@@ -150,11 +150,11 @@ func TestJITHostOnlyLoopCall(t *testing.T) {
 		function each(a) { a.forEach(add) }
 		function other(a) { return a.indexOf(add) }
 	`)
-	arr := r.global.getOwn(r.atoms.intern("arr")).value()
+	arr := r.objGetOwn(r.global, r.atoms.intern("arr")).value()
 	reaskCallForTest(t, r, "each", 64, arr)
 	reaskCallForTest(t, r, "other", 64, arr)
-	out := r.global.getOwn(r.atoms.intern("out")).value().Object()
-	if n := out.getOwn(r.atoms.intern("n")).value().Number(); n != 640 {
+	out := r.objGetOwn(r.global, r.atoms.intern("out")).value().Object()
+	if n := r.objGetOwn(out, r.atoms.intern("n")).value().Number(); n != 640 {
 		t.Fatalf("out.n = %v, want 640", n)
 	}
 	if e := reaskEntryForTest(r, "each"); e == nil || e.code == nil || e.hostOnly {
@@ -196,10 +196,10 @@ func TestJITHostOnlyKnownCallee(t *testing.T) {
 	if e := reaskEntryForTest(r, "caller"); e == nil || e.code == nil {
 		t.Fatalf("caller has no code: the test's shape changed: %+v", e)
 	}
-	if cc := r.global.getOwn(r.atoms.intern("big")).value().Object().fn().closure.closureCode; !cc.jitInKnown {
+	if cc := r.objFn(r.objGetOwn(r.global, r.atoms.intern("big")).value().Object()).closure.closureCode; !cc.jitInKnown {
 		t.Fatal("big is not known to its native caller: the test's shape changed")
 	}
-	reaskCallForTest(t, r, "big", 8, r.global.getOwn(r.atoms.intern("objs")).value())
+	reaskCallForTest(t, r, "big", 8, r.objGetOwn(r.global, r.atoms.intern("objs")).value())
 	if e := reaskEntryForTest(r, "big"); e == nil || e.code == nil || !e.callee {
 		t.Fatalf("big, known to its native caller, has no code for it: %+v", e)
 	}

@@ -28,7 +28,16 @@ type jitLearned struct {
 	// left unmade (ssa.Func's CallbackSeen): the compiles after it are told
 	// each is (ssa.MadeCallback's Seen). In that padding too.
 	callbackSeen bool
-	regLink      *jitLink
+	// parked says that parked code holds it (jitParked's learned), whose
+	// pointers are cleared and whose sweep is that code's. In that padding
+	// too, as is young, its place in the list of what a minor collection
+	// looks at (jitYoung), from 1, 0 where it is not in it.
+	parked  bool
+	young   int32
+	regLink *jitLink
+	// lists are the runtime's lists, which have it as it takes a reference
+	// (took); nil in what is listed nowhere, a compile's copy.
+	lists *jitYoung
 	// failed and failedEntries are the sites, by slot IR PC, and the
 	// entries, by PC, whose speculation failed in the code (jitRegDeoptSeen).
 	// failed is sorted, inserted into by jitHintInsert and searched by

@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A fresh invocation has no live locals from the previous invocation.
@@ -38,9 +40,9 @@ func TestJITRegExpReuseFreshCalls(t *testing.T) {
 			`)); err != nil {
 				t.Fatal(err)
 			}
-			fn := r.global.getOwn(r.atoms.intern("Exec")).value()
-			re := r.global.getOwn(r.atoms.intern("re")).value()
-			args := []Value{re, Str(NewString("abc")), Int32(64)}
+			fn := r.objGetOwn(r.global, r.atoms.intern("Exec")).value()
+			re := r.objGetOwn(r.global, r.atoms.intern("re")).value()
+			args := []Value{re, Str(r.newString("abc")), Int32(64)}
 			call := func() {
 				v, err := r.Call(fn, Undefined, args)
 				if err != nil || !v.IsNumber() || v.Number() != 5 {
@@ -59,7 +61,7 @@ func TestJITRegExpReuseFreshCalls(t *testing.T) {
 			for i := range tb.e {
 				if e := &tb.e[i]; e.site != nil && e.n == 4 {
 					own := false
-					for _, site := range fn.Object().fn().closure.reg.reuse {
+					for _, site := range r.objFn(fn.Object()).closure.reg.reuse {
 						own = own || e.site == site
 					}
 					if !own {
@@ -118,13 +120,13 @@ func TestJITRegExpReuse(t *testing.T) {
 		r := jitAgreesForTest(t, setup, rounds...)
 		jitNativeForTest(t, r, "Exec")
 		if !jitReuseNativeForTest(r, 0) {
-			t.Errorf("marking %v: no array made again by a native frame in a runtime running the JIT", marking)
+			countErrorf(t, "marking %v: no array made again by a native frame in a runtime running the JIT", marking)
 		}
 		v, err := r.Run(compileForTest(t, "all() + ' # ' + all() + ' # ' + leaks()"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), want[0]+" # "+want[1]+" # "+want[2]; got != want {
+		if got, want := r.strGo(v.String()), want[0]+" # "+want[1]+" # "+want[2]; got != want {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, want)
 		}
 		release()
@@ -137,12 +139,12 @@ func TestJITRegExpReuse(t *testing.T) {
 // the functions of r's global object.
 func jitReuseNativeForTest(r *Runtime, n int) bool {
 	own := map[*execReuseSite]bool{}
-	for _, k := range r.global.ownKeys(false, r.atoms) {
-		v := r.global.getOwn(k).value()
-		if !v.IsObject() || v.Object().fn() == nil || v.Object().fn().closure == nil {
+	for _, k := range r.objOwnKeys(r.global, false, r.atoms) {
+		v := r.objGetOwn(r.global, k).value()
+		if !v.IsObject() || r.objFn(v.Object()) == nil || r.objFn(v.Object()).closure == nil {
 			continue
 		}
-		if c := firstReg(v.Object().fn().closure.fn); c != nil {
+		if c := firstReg(r.objFn(v.Object()).closure.fn); c != nil {
 			for _, s := range c.reuse {
 				own[s] = true
 			}
@@ -178,7 +180,7 @@ function then() { var t = 0; for (var k = 0; k < 3000; k++) t += Exec(six, 'xyzw
 	jitNativeForTest(t, r, "Exec")
 	if v, err := r.Run(compileForTest(t, "first() + ' ' + then()")); err != nil {
 		t.Fatal(err)
-	} else if got := v.String().Go(); got != "12000 36000" {
+	} else if got := r.strGo(v.String()); got != "12000 36000" {
 		t.Fatalf("got %s, want 12000 36000", got)
 	}
 	if !jitReuseNativeForTest(r, 7) {
@@ -261,7 +263,7 @@ func TestJITRegExpReuseFrames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != jitReuseWant {
+		if got := r.strGo(v.String()); got != jitReuseWant {
 			t.Errorf("marking %v: %s, want %s", marking, got, jitReuseWant)
 		}
 	}
@@ -305,7 +307,7 @@ func TestJITRegExpReuseCopies(t *testing.T) {
 			`)); err != nil {
 				t.Fatal(err)
 			}
-			fn := r.global.getOwn(r.atoms.intern("sticky")).value()
+			fn := r.objGetOwn(r.global, r.atoms.intern("sticky")).value()
 			call := func(n int) {
 				t.Helper()
 				v, err := r.Call(fn, Undefined, []Value{Int32(int32(n))})
@@ -326,12 +328,15 @@ func TestJITRegExpReuseCopies(t *testing.T) {
 			skipUnlessAllocsOrdinary(t)
 			const n = 2000
 			defer holdCollectorNow(t)()
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
+			before := figuresOf(r)
 			call(n)
-			runtime.ReadMemStats(&after)
-			if made := after.Mallocs - before.Mallocs; made > n/10 {
-				t.Errorf("sticky(%d) allocated %d times, %.2f a turn of its loop", n, made, float64(made)/n)
+			// Each match's string is made anew, 24 bytes, and no array: a
+			// string may be read by any that the array was copied to. In
+			// the V8 suite's RegExp what is made so is less than 0.5% of
+			// the instructions, the heap's collections included.
+			after := before.since(t, r, n*15*(heap.StringHdrSize+8)+few)
+			if made := after.mallocs; made > n/10 {
+				countErrorf(t, "sticky(%d) allocated %d times, %.2f a turn of its loop", n, made, float64(made)/n)
 			}
 		})
 	}

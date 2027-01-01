@@ -32,15 +32,15 @@ package vm
 
 // objectHasOwnProperty is Object.prototype.hasOwnProperty.
 func objectHasOwnProperty(rt *Runtime, this Value, args []Value) (Value, error) {
-	name, err := rt.toPropertyName(arg(args, 0))
-	if err != nil {
+	var name propertyName
+	if err := rt.toPropertyName(arg(args, 0), &name); err != nil {
 		return Undefined, err
 	}
 	o, err := rt.toObject(this)
 	if err != nil {
 		return Undefined, err
 	}
-	key, known := rt.keyFor(o, name)
+	key, known := rt.keyFor(o, &name)
 	if !known {
 		return False, nil
 	}
@@ -53,15 +53,15 @@ func objectHasOwnProperty(rt *Runtime, this Value, args []Value) (Value, error) 
 
 // leafHasOwnProperty is its leaf's check: whether hasOwnProperty, called
 // on this with args, runs no script and cannot throw.
-func leafHasOwnProperty(_ *Runtime, this Value, args []Value) bool {
+func leafHasOwnProperty(r *Runtime, this Value, args []Value) bool {
 	if len(args) != 0 && args[0].IsObject() {
 		return false
 	}
 	if !this.IsObject() {
 		return !this.IsNullish()
 	}
-	o := this.Object()
-	return proxyOf(o) == nil && o.class != ClassModuleNamespace
+	cls := r.objClass(this.Object())
+	return cls != ClassProxy && cls != ClassModuleNamespace
 }
 
 // objectLeaves gives the realm's Object.prototype.hasOwnProperty its
@@ -70,11 +70,11 @@ func leafHasOwnProperty(_ *Runtime, this Value, args []Value) bool {
 func objectLeaves[_ any](r *Runtime) {
 	isArrayLeaf[struct{}](r)
 	createLeaf[struct{}](r)
-	m := r.proto.object.getOwn(r.atoms.intern("hasOwnProperty"))
+	m := r.objGetOwn(r.proto.object, r.atoms.intern("hasOwnProperty"))
 	if !m.ok() || !m.value().IsObject() {
 		return
 	}
-	if o := m.value().Object(); o.fn() != nil && o.fn().native != nil {
+	if o := m.value().Object(); r.objFn(o) != nil && r.objFn(o).native != nil {
 		setElemOp(r, o, elemObjHasOwn)
 	}
 }

@@ -7,7 +7,6 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -82,12 +81,10 @@ func (t typeofs) NativeCalls(pc int) []ssa.CallSite {
 // type (ssa.OpTypeIs) and strict equalities with constants keep the
 // rules, for each target.
 func TestMirTypeof(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000006, String: 0xFFF8000000000004, Symbol: 0xFFF8000000000005,
-		HeapBigTag: 0xFFFBFFFFFFFFFFFF, ObjectFlags: 2, ObjectClass: 1, FlagHTMLDDA: 8, ClassFunction: 2,
-		ClassProxy: 26, UndefinedCell: 0x60000, StoreRef: 0x70000, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier = false, 0
+	enc.ObjectFlags, enc.ObjectClass, enc.FlagHTMLDDA = 2, 1, 8
+	enc.ClassFunction, enc.ClassProxy, enc.CallGo = 2, 26, 0x72000
 	cells, tests, strs := 0, 0, 0
 	for _, src := range typeofCorpus {
 		prog, err := parser.Parse(src, parser.Options{})

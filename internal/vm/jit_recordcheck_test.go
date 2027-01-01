@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"unsafe"
@@ -31,7 +30,7 @@ func jitRecordIn(r *Runtime, wb int) bool {
 	if wb < bytecode.RFrameRecRegs {
 		return false
 	}
-	ret := uintptr(math.Float64bits(r.stack[wb-bytecode.RFrameRecRegs].num))
+	ret := uintptr(r.stack[wb-bytecode.RFrameRecRegs])
 	if ret == 0 {
 		return false
 	}
@@ -46,7 +45,7 @@ func jitRecordIn(r *Runtime, wb int) bool {
 // jitRecordCaller is the window of the caller the frame record of the
 // window at wb names, which every record holds, an optimized call's too.
 func jitRecordCaller(r *Runtime, wb int) int {
-	return int((uintptr(r.stack[wb-1].ref) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+	return int((uintptr(r.stack[wb-1]) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value(0)))
 }
 
 // TestRecordCheckFindsOptimizedRecords holds the check to its word: a
@@ -69,7 +68,7 @@ func TestRecordCheckFindsOptimizedRecords(t *testing.T) {
 	const wb = 16
 	saved := r.stack[wb-bytecode.RFrameRecRegs]
 	defer func() { r.stack[wb-bytecode.RFrameRecRegs] = saved }()
-	r.stack[wb-bytecode.RFrameRecRegs].num = math.Float64frombits(uint64(e.code.CallEntry()))
+	r.stack[wb-bytecode.RFrameRecRegs] = Value(uint64(e.code.CallEntry()))
 	defer func() {
 		p := recover()
 		if s, _ := p.(string); !strings.Contains(s, "an optimized call wrote") {
@@ -118,14 +117,14 @@ function drive(n) { var s = 0; for (var j = 0; j < n; j++) s = (s + lvl(j)) | 0;
 			r.jitState().stressBudget = 1 << 30
 			r.backEdges = 1 << 30
 		}
-		r.global.setOwnRaw(r.atoms.intern("host"), Obj(r.newNativeFunc("host", 1,
+		r.objSetOwnRaw(r.global, r.atoms.intern("host"), Obj(r.newNativeFunc("host", 1,
 			func(r *Runtime, this Value, args []Value) (Value, error) {
 				if r.jit == nil || args[0].Number() == 0 || len(r.jit.bridges) == 0 {
 					return Int(1), nil
 				}
 				b := &r.jit.bridges[0]
 				n := (*nativeCtx)(nativePtr(&b.nc))
-				wb := int((n.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+				wb := int((n.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value(0)))
 				for wb > int(b.base) && b.framed != 0 {
 					if wb > len(r.stack) {
 						t.Errorf("a record's caller has its window at %d, past the stack's %d", wb, len(r.stack))
@@ -164,6 +163,6 @@ function drive(n) { var s = 0; for (var j = 0; j < n; j++) s = (s + lvl(j)) | 0;
 	}
 	t.Logf("host functions called above a native caller's record: %d", met)
 	if met == 0 {
-		t.Error("no level finished alone above a native caller: the test tests nothing")
+		countErrorf(t, "no level finished alone above a native caller: the test tests nothing")
 	}
 }

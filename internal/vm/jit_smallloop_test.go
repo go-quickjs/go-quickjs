@@ -272,9 +272,9 @@ func TestJITInlinedSmallLoopPolls(t *testing.T) {
 			defer cancel()
 			var at float64
 			for _, rt := range []*Runtime{want, r} {
-				rt.global.setOwnRaw(rt.atoms.intern("cancel"), rt.NewFunction("cancel", 0,
+				rt.objSetOwnRaw(rt.global, rt.atoms.intern("cancel"), rt.NewFunction("cancel", 0,
 					func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-						at = rt.global.getOwn(rt.atoms.intern("c")).value().Object().getOwn(rt.atoms.intern("n")).value().num
+						at = rt.objGetOwn(rt.objGetOwn(rt.global, rt.atoms.intern("c")).value().Object(), rt.atoms.intern("n")).value().Number()
 						cancel()
 						return Undefined, nil
 					}), propDefault)
@@ -293,7 +293,7 @@ func TestJITInlinedSmallLoopPolls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 				}
 				if i == 3 {
@@ -313,7 +313,7 @@ func TestJITInlinedSmallLoopPolls(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("cancelled script ended with %v", err)
 			}
-			n := r.global.getOwn(r.atoms.intern("c")).value().Object().getOwn(r.atoms.intern("n")).value().num
+			n := r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("c")).value().Object(), r.atoms.intern("n")).value().Number()
 			if n-at > 2*backEdgeCheckInterval {
 				t.Fatalf("the inlined loop ran %v iterations past its interrupt", n-at)
 			}

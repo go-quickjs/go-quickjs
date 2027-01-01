@@ -130,6 +130,7 @@ func TestAMD64WasmIndexed(t *testing.T) {
 						ms := memx{r64(b), r64(x), scale, int64(disp)}
 						expectX(t, "LeaIdx "+name, encode(func(a *amd64.Asm) { a.LeaIdx(d, b, x, 1<<scale, disp) }), x86asm.LEA, 0, r64(d), ms)
 						expectX(t, "LoadIdxScaled "+name, encode(func(a *amd64.Asm) { a.LoadIdxScaled(d, b, x, scale, disp) }), x86asm.MOV, 8, r64(d), ms)
+						expectX(t, "LoadU32IdxScaled "+name, encode(func(a *amd64.Asm) { a.LoadU32IdxScaled(d, b, x, scale, disp) }), x86asm.MOV, 4, r32(d), ms)
 					}
 				}
 			}
@@ -142,6 +143,9 @@ func TestAMD64WasmIndexed(t *testing.T) {
 					m := memx{r64(b), r64(x), 0, int64(disp)}
 					expectX(t, "LoadSSIdx", encode(func(a *amd64.Asm) { a.LoadSSIdx(f, b, x, disp) }), x86asm.MOVSS, 4, xr(f), m)
 					expectX(t, "LoadSDIdx", encode(func(a *amd64.Asm) { a.LoadSDIdx(f, b, x, disp) }), x86asm.MOVSD_XMM, 8, xr(f), m)
+					for scale := uint8(0); scale < 4; scale++ {
+						expectX(t, "LoadSDIdxScaled", encode(func(a *amd64.Asm) { a.LoadSDIdxScaled(f, b, x, scale, disp) }), x86asm.MOVSD_XMM, 8, xr(f), memx{r64(b), r64(x), scale, int64(disp)})
+					}
 					expectX(t, "StoreSSIdx", encode(func(a *amd64.Asm) { a.StoreSSIdx(b, x, disp, f) }), x86asm.MOVSS, 4, m, xr(f))
 					expectX(t, "StoreSDIdx", encode(func(a *amd64.Asm) { a.StoreSDIdx(b, x, 1, disp, f) }), x86asm.MOVSD_XMM, 8, m, xr(f))
 				}

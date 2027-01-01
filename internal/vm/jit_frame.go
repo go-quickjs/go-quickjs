@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -82,7 +83,7 @@ func (r *Runtime) jitRegFrameCallee(ctx *abi.Context, root int) (run jitRegRun, 
 	}
 	if w, ok := r.jitRegWalk(l.wb); ok {
 		if wi, ok := r.jitStackIndex(w.stack); ok {
-			l.called = jitRegCalledBy(w.st, unsafe.Pointer(&r.stack[wi]), l.cl)
+			l.called = r.jitRegCalledBy(w.st, unsafe.Pointer(&r.stack[wi]), l.cl)
 		}
 	}
 	r.jit.recordFrameOps++
@@ -104,7 +105,7 @@ func (r *Runtime) jitRegStandInRun(l *jitRegLevel) jitRegRun {
 		// context, every level's, holds the last construction's, a nested
 		// one's.
 		if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
-			f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
+			f.newTarget = Obj(Object(*p))
 		}
 	}
 	return jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb}
@@ -116,11 +117,11 @@ func (r *Runtime) jitRegStandInRun(l *jitRegLevel) jitRegRun {
 // object -- zero, as a frame of its own: cleared whole only where a use
 // left another set. A call of Go on a native callee's frame, at every
 // read of arguments in Earley's variadic functions, had cleared all of it,
-// its pointers with the write barrier, each time.
+// its pointers of Go's with Go's write barrier, each time.
 func (s *jitState) standIn() *frame {
 	f := &s.calleeFrame
 	if f.locals != nil || f.pc != 0 || f.regKind != 0 || f.args != nil || f.openUpvalues != nil || f.handlers != nil ||
-		f.thisRef != nil || f.evalVars != nil || f.withScopes != nil || !f.native.none() || f.savedSP != 0 || f.paramsOnly || f.scope[0] != nil {
+		f.thisRef != nil || f.evalVars != 0 || f.withScopes != nil || f.native != "" || f.savedSP != 0 || f.paramsOnly || f.scope[0] != 0 {
 		*f = frame{}
 	}
 	return f
@@ -190,7 +191,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 			// function's code that makes one where it would is not
 			// compiled (compile's argumentsOwn).
 			args, ok := r.jitRegFrameArgs(ctx, f, c, level)
-			if !ok || f.cl.fn.MappedArguments && f.cl.fn.ParamCount > 0 || f.cl.fn.MappedArguments && f.callee == nil {
+			if !ok || f.cl.fn.MappedArguments && f.cl.fn.ParamCount > 0 || f.cl.fn.MappedArguments && f.callee == 0 {
 				return false
 			}
 			keep(Obj(r.newArgumentsObject(&frame{cl: f.cl, callee: f.callee, args: args})))
@@ -212,7 +213,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 		return ok
 	case ssa.GoCells:
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoClosurePool {
-			jitRefillCells(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+			r.jitRefillCells(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
 		}
 		// A frame a native call entered with its parameters alone
 		// (jitLevelCompact) as a native callee's: its cells closed, no
@@ -221,7 +222,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 	case ssa.GoClosure, ssa.GoClose:
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoClosurePool {
 			if pool := *(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)); pool.Cells != 0 {
-				jitRefillCells(pool)
+				r.jitRefillCells(pool)
 			} else {
 				r.jitRefillPool(pool)
 			}
@@ -287,6 +288,10 @@ func (r *Runtime) jitRegFrameWhole(ctx *abi.Context, f *frame, c *regCode, wb in
 	case bytecode.RClosureW:
 		a := wb + int(w.A())
 		saved := r.stack[a]
+		// Whatever the slot held goes back to it, past a collection too.
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+		r.heap.PinValue(saved.HeapValue())
 		if _, _, err := r.regWhole(f, c, wb, rpc); err != nil {
 			return false
 		}
@@ -325,8 +330,8 @@ func (r *Runtime) jitRegLevelClosure(ctx *abi.Context, f *frame, c *regCode, wb 
 		return false
 	}
 	tmpl := f.cl.consts[w.BC()]
-	t := tmpl.template()
-	if t == nil || jitNeedsMaker(tmpl) {
+	t := r.templateOf(tmpl)
+	if t == nil || r.jitNeedsMaker(tmpl) {
 		return false
 	}
 	for _, u := range t.fn.Upvalues {
@@ -336,13 +341,13 @@ func (r *Runtime) jitRegLevelClosure(ctx *abi.Context, f *frame, c *regCode, wb 
 	}
 	f.this = r.stack[wb+1]
 	if f.cl.fn.Kind == bytecode.KindDerivedConstructor && t.fn.Kind == bytecode.KindArrow {
-		this, _ := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis)
+		this, _ := r.jitHeaderValue(ctx, abi.LevelThisNum)
 		if this.IsUninitialized() {
 			return false
 		}
 		f.this = this
 	}
-	keepClosure(ctx, Obj(regMadeClosure(r.newClosureIn(f, tmpl, nil))))
+	keepClosure(ctx, Obj(r.regMadeClosure(r.newClosureIn(f, tmpl, nil))))
 	return true
 }
 
@@ -421,7 +426,7 @@ func jitLevelCompactOf(ctx *abi.Context, e *jitRegEntry) bool {
 		// its header's mark (jitHeaderIn: or the copy an expansion kept),
 		// within the VM's stack, to say which it is, the place checked
 		// against the header's count in the verifier's build.
-		vs := unsafe.Sizeof(Value{})
+		vs := unsafe.Sizeof(Value(0))
 		locals, stack := uintptr(jitLevelOf(ctx).Locals()), uintptr(jitLevelOf(ctx).Stack())
 		regs := int(fr.CallRegs)
 		if stack < locals+uintptr(regs+e.scratch)*vs || (stack-locals)%vs != 0 {
@@ -460,7 +465,7 @@ func jitLevelCompactOf(ctx *abi.Context, e *jitRegEntry) bool {
 		}
 		return compact
 	}
-	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
+	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value(0))
 }
 
 // jitCellsOnRegisters panics, in the verifier's build, where a captured
@@ -480,18 +485,18 @@ func (r *Runtime) jitCellsOnRegisters(e *jitRegEntry, wb int, ctx *abi.Context) 
 	if p == nil {
 		return
 	}
-	cells := unsafe.Slice((**upvalue)(p), len(regs))
+	cells := unsafe.Slice((*upvalue)(p), len(regs))
 	for k, reg := range regs {
-		if wb+reg < len(r.stack) && cells[k] != nil && cells[k].slot != &r.stack[wb+reg] {
+		if wb+reg < len(r.stack) && cells[k] != 0 && r.upvalSlotPtr(cells[k]) != &r.stack[wb+reg] {
 			panic("vm: a frame left to the interpreter with a captured register's cell not on it")
 		}
 	}
 }
 
-// jitNoArgArea is what the pointer word of the argument count in the
-// header of a frame Go entered holds (abi.LevelArgcRef): that frame has
-// no argument area, every register in its place, whatever its count says
-// (jitLevelCompact). A native call's entry writes nil there.
+// jitNoArgArea is what abi.LevelArgcRef holds, its address, in the header
+// of a frame Go entered: that frame has no argument area, every register
+// in its place, whatever its count says (jitLevelCompact). A native call's
+// entry writes 0 there.
 var jitNoArgArea byte
 
 // jitRegExpanded readies the frame of the level ctx runs, of e's code, its
@@ -554,36 +559,33 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 	if len(regs) == 0 || wb+e.p.Regs > len(r.stack) {
 		return false
 	}
-	cells, room := jitNewCells(len(regs))
+	cells := make([]upvalue, len(regs))
+	r.jitPinCellsSlab(cells, nil)
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	params := e.p.ParamBase + e.p.Params
 	for k, reg := range regs {
 		reg := int(reg)
-		slot := &r.stack[wb+reg]
+		slotIdx := wb + reg
 		if level {
 			// At the level's start: a register past its parameters is
 			// undefined, which the frame a native call entered has no slot
 			// for (jitLevelCompact).
-			u := &room[k]
-			u.closed = Undefined
+			v := Undefined
 			if reg < params || !jitLevelCompact(ctx, e) {
-				u.closed = *slot
+				v = r.stack[slotIdx]
 			}
-			u.slot = &u.closed
+			u := r.newClosedUpval(v)
+			r.heap.PinRef(heap.Ref(u))
 			cells[k] = u
 			continue
 		}
-		var u *upvalue
-		for _, o := range f.openUpvalues {
-			if o.slot == slot {
-				u = o
-				break
-			}
-		}
-		if u == nil {
-			u = &room[k]
-			u.slot = slot
+		u := r.openOn(f, &r.stack[slotIdx])
+		if u == 0 {
+			u = r.newOpenUpval(slotIdx)
 			f.openUpvalues = append(f.openUpvalues, u)
 		}
+		r.heap.PinRef(heap.Ref(u))
 		cells[k] = u
 	}
 	r.jitSetHeaderRef(ctx, abi.LevelCells, unsafe.Pointer(unsafe.SliceData(cells)))
@@ -604,7 +606,7 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *jitRegEntry, wb int, level bool, i int) bool {
 	jitCellsHeld(ctx)
 	regs, cellAt := e.capturedRegs()
-	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
+	cells := unsafe.Slice((*upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClose {
 		// A frame a native call entered with its parameters alone, which
 		// Go has made the run's own since, has no register to open a cell
@@ -621,22 +623,20 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 			return false
 		}
 		if !closed && len(f.openUpvalues) != 0 {
-			regCloseRegs(f, regWindow(r.stack, wb), i, end-i)
+			r.regCloseRegs(f, regWindow(r.stack, wb), i, end-i)
 		}
 		for reg := i; reg < min(end, len(cellAt)); reg++ {
 			k := cellAt[reg]
 			if k < 0 {
 				continue
 			}
-			v := *cells[k].slot
+			v := r.getUpval(cells[k])
 			if closed {
-				u := &upvalue{closed: v}
-				u.slot = &u.closed
-				cells[k] = u
+				cells[k] = r.newClosedUpval(v)
 				continue
 			}
 			r.stack[wb+reg] = v
-			u := &upvalue{slot: &r.stack[wb+reg]}
+			u := r.newOpenUpval(wb + reg)
 			f.openUpvalues = append(f.openUpvalues, u)
 			cells[k] = u
 		}
@@ -650,7 +650,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 		return false
 	}
 	tmpl := f.cl.consts[i]
-	t := tmpl.template()
+	t := r.templateOf(tmpl)
 	if t == nil {
 		return false
 	}
@@ -662,14 +662,14 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 	// super), left to the frame Go makes of the level at the exit.
 	f.this = r.stack[wb+1]
 	if level && f.cl.fn.Kind == bytecode.KindDerivedConstructor && t.fn.Kind == bytecode.KindArrow {
-		this, _ := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis)
-		if this.IsUninitialized() || jitNeedsMaker(tmpl) {
+		this, _ := r.jitHeaderValue(ctx, abi.LevelThisNum)
+		if this.IsUninitialized() || r.jitNeedsMaker(tmpl) {
 			return false
 		}
 		f.this = this
 	}
 	caps := c.rc.Caps[i]
-	if level && jitNeedsMaker(tmpl) {
+	if level && r.jitNeedsMaker(tmpl) {
 		// What it reads of its maker's frame -- new.target, the arguments
 		// -- the stand-in has not: left to the frame Go makes at the exit.
 		return false
@@ -693,16 +693,15 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 			return false
 		}
 	}
-	o, fd, child, captured, extra := newScriptFuncObject(
-		r.funcProtoFor(t.fn), ClassFunction, len(ups), t.fn.Kind == bytecode.KindArrow)
+	o, fd, captured := r.newFunction(f, t)
 	for k, u := range ups {
 		if u.FromParent {
 			captured[k] = cells[cellAt[caps[k]]]
 		} else {
-			captured[k] = f.cl.upvalues[u.Index]
+			captured[k] = r.captures(f.callee)[u.Index]
 		}
 	}
-	keepClosure(ctx, Obj(regMadeClosure(r.finishClosure(f, t, o, fd, child, captured, extra))))
+	keepClosure(ctx, Obj(r.regMadeClosure(r.finishClosure(f, t, o, fd))))
 	if !level {
 		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 	}
@@ -727,11 +726,13 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 	if r.jitHeaderRef(ctx, abi.LevelCells) == nil || e == nil || e.p == nil || wb+e.p.Regs > len(r.stack) {
 		return
 	}
-	lo, hi := uintptr(unsafe.Pointer(&r.stack[wb])), uintptr(unsafe.Pointer(&r.stack[wb+e.p.Regs-1]))
 	if run {
 		kept := f.openUpvalues[:0]
 		for _, u := range f.openUpvalues {
-			if p := uintptr(unsafe.Pointer(u.slot)); p >= lo && p <= hi {
+			if !r.upvalIsOpen(u) {
+				continue
+			}
+			if idx, ok := r.stackSlotIndex(r.upvalSlotPtr(u)); ok && idx >= wb && idx < wb+e.p.Regs {
 				kept = append(kept, u)
 			}
 		}
@@ -739,12 +740,15 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 		f.openUpvalues = kept
 	}
 	regs, _ := e.capturedRegs()
-	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
+	cells := unsafe.Slice((*upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
 	for k, reg := range regs {
-		slot := &r.stack[wb+int(reg)]
-		if u := cells[k]; u.slot != slot {
-			*slot = *u.slot
-			u.slot = slot
+		slotIdx := wb + int(reg)
+		if u := cells[k]; !r.upvalPointsToSlot(u, slotIdx) {
+			r.stack[slotIdx] = r.getUpval(u)
+			ch := r.heap.CellHeader(heap.Ref(u))
+			ch.Aux16 |= heap.CellOpen
+			ch.Aux32 = uint32(r.heapStack.SlotRef(uint32(slotIdx)))
+			ch.Value = heap.Undefined
 			f.openUpvalues = append(f.openUpvalues, u)
 		}
 	}
@@ -760,18 +764,19 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Function) (Value, bool) {
 	if ctx.GoOp>>abi.GoOpArgcShift&0xff == 1 {
 		if o := jitGoArg(ctx, 0); o.IsObject() {
-			return jitArgumentMade(o, Undefined, true)
+			return r.jitArgumentMade(o, Undefined, true)
 		}
 		return Int(len(args)), true
 	}
 	k := jitGoArg(ctx, 0)
 	if o := jitGoArg(ctx, 1); o.IsObject() {
-		return jitArgumentMade(o, k, false)
+		return r.jitArgumentMade(o, k, false)
 	}
 	if !k.IsNumber() {
 		return Undefined, false
 	}
-	if i := uint32(k.num); float64(i) == k.num && uint(i) < uint(len(args)) {
+	kn := k.Number()
+	if i := uint32(kn); float64(i) == kn && uint(i) < uint(len(args)) {
 		if n := int(ctx.GoOp>>abi.GoOpArgcShift&0xff) - 2; uint(i) < uint(n) && mapsArgument(fn, int(i)) {
 			// The parameter the mapped object would alias, as the code has
 			// it now (ir.Program's ArgumentParams): one it, or a closure,
@@ -780,7 +785,7 @@ func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Fun
 			return jitGoArg(ctx, 2+int(i)), true
 		}
 		return args[i], true
-	} else if float64(i) == k.num && i != math.MaxUint32 && jitElemAbsent(r.proto.object, k.num) {
+	} else if float64(i) == kn && i != math.MaxUint32 && r.jitElemAbsent(r.proto.object, kn) {
 		// Past the arguments: the object, made, would have no element
 		// there, and nothing up its chain -- the realm's Object.prototype,
 		// the object's until one is made and given another -- has one,
@@ -807,22 +812,22 @@ func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Fun
 // hold. Refused whenever the object was made, such a read had left
 // native code at each call: a strict function storing into its arguments
 // and reading them back, found slow at its entries.
-func jitArgumentMade(o, k Value, length bool) (Value, bool) {
+func (r *Runtime) jitArgumentMade(o, k Value, length bool) (Value, bool) {
 	obj := o.Object()
-	if obj.class != ClassArguments {
+	if r.objClass(obj) != ClassArguments {
 		return Undefined, false
 	}
 	if !length {
-		if !jitArgsElemReadable(o, k) {
+		if !r.jitArgsElemReadable(o, k) {
 			return Undefined, false
 		}
-		return obj.elemsOf()[uint32(k.num)], true
+		return r.objElems(obj)[uint32(k.Number())], true
 	}
-	i := obj.findOwn(atomLength)
-	if i < 0 || obj.shape.keys[i].flags&(propAccessor|propDeleted|propPrivate|propUninit) != 0 {
+	i := r.objFindOwn(obj, atomLength)
+	if i < 0 || r.objShape(obj).keys[i].flags&(propAccessor|propDeleted|propPrivate|propUninit) != 0 {
 		return Undefined, false
 	}
-	return obj.vals()[i], true
+	return r.objValAt(obj, int(i)), true
 }
 
 // jitRegClearDead writes undefined to the registers of the window at wb
@@ -906,7 +911,7 @@ func (r *Runtime) jitRegRehome(ctx *abi.Context) {
 			// context holds (jitRegRunCallee); not a frame a native call
 			// entered, which, as a native callee's, is brought up to date
 			// by no poll.
-			s.rehomed += uint64(s.exitScratch.Rehome(ctx, h))
+			s.rehomed += uint64(jit.Rehome(ctx, h))
 		}
 	}
 	if hook := r.jitTest.pollMade; hook != nil {

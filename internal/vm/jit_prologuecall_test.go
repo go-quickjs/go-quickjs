@@ -256,8 +256,8 @@ func TestJITPrologueGenericCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	native := 0
-	for _, f := range v.Object().elemsOf() {
-		if l := jitEntryLinkForTest(jitHintForTest(r, f.Object().fn().closure)); l != nil && l.in != 0 {
+	for _, f := range r.objElems(v.Object()) {
+		if l := jitEntryLinkForTest(jitHintForTest(r, r.objFn(f.Object()).closure)); l != nil && l.in != 0 {
 			native++
 		}
 	}

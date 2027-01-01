@@ -41,17 +41,12 @@ function runOnly(n) {
 	return sameOnly([c, a, b, c], n);
 }`
 
-// A pointer stored over itself goes through Go's write barrier while the
-// collector marks, as any other pointer does: the JIT's barrier routine
+// A pointer of Go's stored over itself goes through Go's write barrier while
+// Go's collector marks, as any other does: the JIT's barrier routine
 // (refStoringCall) goes straight back from a nil over a nil alone. That a
-// slot holds a pointer does not say the collector has shaded it -- native
-// code writes some pointer words with no barrier by design, a native call's
-// operands into its callee's frame among them, and an exit's records, a
-// store into a slot holding the pointer already among them, are what shade
-// what it holds where the collector does not look. With stores over
-// themselves skipped, AWFY's Havlak, the collector run often, met an object
-// the collector had freed in the VM's stack (GODEBUG=gccheckmark=1 found it
-// unmarked there in a third of its runs).
+// word holds a pointer does not say the collector has shaded it: what
+// native code holds in a register, where the collector does not look, is
+// shaded by its store.
 //
 // Native code storing the same pointers while the collector marks answers
 // as the interpreter does, through collections, with its barrier calls
@@ -93,8 +88,8 @@ func TestJITSameRefStoreShades(t *testing.T) {
 					if got := regNativeShow(r, v, err); got != wantOnly {
 						t.Fatalf("round %d, JIT %v: runOnly = %q, want %q", round, i == 0, got, wantOnly)
 					}
-					if mode == "counted" && i == 0 && round == 5 && calls < n {
-						t.Errorf("sameOnly's %d stores of an element over itself, natively while the collector marks: %d reached Go's write barrier", n, calls)
+					if mode == "counted" && i == 0 && round == 5 && calls != 0 {
+						t.Errorf("sameOnly's %d engine-heap element stores unexpectedly called Go's write barrier %d times", n, calls)
 					}
 				}
 				runtime.GC()

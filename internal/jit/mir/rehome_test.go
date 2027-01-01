@@ -57,8 +57,7 @@ func TestRehomeFollow(t *testing.T) {
 	for _, tc := range cases {
 		stamp := make([]int32, len(all))
 		stamp[state.ID] = 2
-		var reached []int32
-		pinned, ok := c.rehomeFollow(tc.u, stamp, 1, nil, &reached)
+		pinned, ok := c.rehomeFollow(tc.u, stamp, 1, nil)
 		if ok != tc.ok || ok && !slices.Equal(sortedSlots(pinned), tc.pinned) {
 			t.Errorf("%s: pinned %v, %v; want %v, %v", tc.name, pinned, ok, tc.pinned, tc.ok)
 		}
@@ -68,45 +67,9 @@ func TestRehomeFollow(t *testing.T) {
 	}
 }
 
-// TestRehomeFollowLazyCallCell checks that rehomeFollow records the keep cell
-// of a lazy OpCallCell so loop-poll dead-keep zeroing (emptyKeeps) never
-// clears a keep cell still referenced by a live value's shadow.
-func TestRehomeFollowLazyCallCell(t *testing.T) {
-	t.Parallel()
-	var all []*ssa.Value
-	val := func(op ssa.Op, typ ssa.Type, aux int, args ...*ssa.Value) *ssa.Value {
-		v := &ssa.Value{ID: len(all), Op: op, Type: typ, Aux: aux, Args: args}
-		all = append(all, v)
-		return v
-	}
-	call := val(ssa.OpCall, ssa.Tagged, 0)
-	call.Index = 2
-	call.IC = &ssa.InlineCache{Calls: []*ssa.CallSite{{}}}
-	cc := val(ssa.OpCallCell, ssa.Source, 0, call)
-	kept := val(ssa.OpKept, ssa.Tagged, 0, cc, call)
-	kept.Shadow = cc
-
-	c := &core{
-		f:    &ssa.Func{FrameLocals: 4, Keeps: 3},
-		lazy: make([]bool, len(all)),
-	}
-	c.lazy[cc.ID] = true
-
-	stamp := make([]int32, len(all))
-	var reached []int32
-	_, ok := c.rehomeFollow(kept, stamp, 1, nil, &reached)
-	if !ok {
-		t.Fatalf("rehomeFollow returned !ok for kept lazy OpCallCell")
-	}
-	if !slices.Equal(reached, []int32{2}) {
-		t.Fatalf("reached keep cells = %v, want [2]", reached)
-	}
-}
-
 // A loop's back edge whose header's state has a register the loop
 // reassigns polls with what Go may write there (abi.GoCallState's Rehome):
-// the header's exit description, and the register, whose value's source
-// is a shadow phi, among those whose source Go may make its own.
+// the header's exit description, and the register among those it writes.
 func TestRehomeDescribed(t *testing.T) {
 	a, err := parser.Parse(`function f(n, a, b) { for (let i = 0; i < n; i++) a = i & 1 ? a : b; return a }`, parser.Options{})
 	if err != nil {
@@ -129,7 +92,7 @@ func TestRehomeDescribed(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		var w Workspace
 		w.init()
-		enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+		enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 		var code *Code
 		if arch == "amd64" {
 			code, err = compileAMD64(&w, f, enc, Settings())
@@ -143,8 +106,10 @@ func TestRehomeDescribed(t *testing.T) {
 		for _, st := range code.GoCalls {
 			if h := st.Rehome; ssa.GoOp(st.Op&0xff) == ssa.GoPoll && h != nil {
 				found = true
-				if h.Desc == nil || h.Desc.Root == 0 || !slices.Contains(h.Marks, abi.RehomeRewire) {
-					t.Errorf("%s: a poll's rehome %+v, want the header's description and a register to rewire", arch, h)
+				// a is the second parameter: register 3.
+				i := slices.IndexFunc(h.Slots, func(e abi.ExitSlot) bool { return e.Slot == 3 })
+				if h.Desc == nil || h.Desc.Root == 0 || i < 0 || h.Marks[i]&abi.RehomePinned != 0 {
+					t.Errorf("%s: a poll's rehome %+v, want the header's description and a to write", arch, h)
 				}
 			}
 		}
@@ -184,7 +149,7 @@ func TestRehomePinsEntryCopies(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		var w Workspace
 		w.init()
-		enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+		enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 		var code *Code
 		if arch == "amd64" {
 			code, err = compileAMD64(&w, f, enc, Settings())

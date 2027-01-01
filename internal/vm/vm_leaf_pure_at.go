@@ -13,7 +13,7 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // registers a window of the runtime's stack above every frame's, each
 // depth of pure calls above the one that called it: register 1 the this,
 // the parameters' from 2, the arguments read where the caller has them.
-func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, mayStore bool) (Value, bool) {
+func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Value, depth int, mayStore bool) (Value, bool) {
 	cl := fd.closure
 	c := cl.reg
 	if c == nil && cl.regTaken {
@@ -23,7 +23,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 	}
 	// An arrow is marked pure by the compiler only where its body never
 	// reads this, so the this it is called with does not matter.
-	if c == nil || c.rc.Leaf != bytecode.LeafPure || cl.pureMiss >= pureMissLimit || len(fd.extra.with()) > 0 || fd.extra.evalVars() != nil {
+	if c == nil || c.rc.Leaf != bytecode.LeafPure || cl.pureMiss >= pureMissLimit || len(fd.extra.with()) > 0 || fd.extra.evalVars() != 0 {
 		return Undefined, false
 	}
 	if cl.fn.CoerceThis && !this.IsObject() {
@@ -84,7 +84,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				return miss()
 			}
 			ob, ic := o.Object(), &cl.ic[w.C()]
-			v, ok := ic.own(ob)
+			v, ok := r.cacheOwn(ic, ob)
 			if !ok {
 				name := cl.names[c.siteName[w.C()]]
 				learns := r.jitLearnsNow()
@@ -110,7 +110,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			v, ok := r.cachedData(&cl.ic[w.C()], ob, name)
 			r.regFilled(cl, learns)
 			if !ok {
-				if v, ok = plainOwn(ob, name); !ok {
+				if v, ok = r.plainOwn(ob, name); !ok {
 					return miss()
 				}
 			}
@@ -158,19 +158,19 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			}
 			ob, e := o.Object(), &cl.ic[w.C()]
 			// An entry for a setter calls it, which no pure body may.
-			if s := ob.shape; s == nil || s != e.shape || e.getter {
+			if s := r.objShape(ob); s == nil || s != e.shape || e.getter {
 				return miss()
 			}
 			if e.next == nil {
 				if verifyShapes {
-					checkShape(ob)
+					r.checkShape(ob)
 				}
-				ob.vals()[e.idx] = regs[w.B()]
-			} else if e.adds(ob) {
+				r.storeProp(ob, e.idx, regs[w.B()])
+			} else if r.cacheAdds(e, ob) {
 				if verifyShapes {
 					r.verifyStoreCache(e, ob, cl.names[c.siteName[w.C()]])
 				}
-				ob.appendTransition(regs[w.B()], e.next)
+				r.objAppendTransition(ob, regs[w.B()], e.next)
 			} else {
 				return miss()
 			}
@@ -192,20 +192,21 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			}
 			ob := o.Object()
 			e := &cl.ic[w.C()]
-			if ob.shape != e.ownShape {
+			h := r.head(ob)
+			if r.headShape(h) != e.ownShape {
 				return miss()
 			}
-			p := &ob.vals()[e.idx]
+			p := r.headSlot(h, e.idx)
 			if !p.IsNumber() {
 				return miss()
 			}
-			p.num = regNum(p.Number() + b.Number()).num
+			p.setImm(regNum(p.Number() + b.Number()))
 		case bytecode.RGetLength:
 			switch v := regs[w.B()]; {
 			case v.IsString():
-				regs[w.A()] = Int(v.String().Len())
-			case v.IsObject() && v.Object().class == ClassArray:
-				regs[w.A()] = Uint32(v.Object().arrayLength())
+				regs[w.A()] = Int(r.strLen(v.String()))
+			case v.IsObject() && r.objClass(v.Object()) == ClassArray:
+				regs[w.A()] = Uint32(r.objArrayLen(v.Object()))
 			default:
 				return miss()
 			}
@@ -270,9 +271,9 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				return miss()
 			}
 			if op == bytecode.RInc {
-				regs[w.A()] = Float(v.num + 1)
+				regs[w.A()] = Float(v.Number() + 1)
 			} else {
-				regs[w.A()] = Float(v.num - 1)
+				regs[w.A()] = Float(v.Number() - 1)
 			}
 		case bytecode.RUnary:
 			v := regs[w.B()]
@@ -281,16 +282,16 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				if !v.IsNumber() {
 					return miss()
 				}
-				regs[w.A()] = Float(-v.num)
+				regs[w.A()] = Float(-v.Number())
 			case bytecode.OpNot:
-				regs[w.A()] = Bool(!truthy(v))
+				regs[w.A()] = Bool(!r.Truthy(v))
 			default:
 				return miss()
 			}
 		case bytecode.RTypeof:
 			regs[w.A()] = Str(r.typeofString(regs[w.B()]))
 		case bytecode.RGetUpval:
-			regs[w.A()] = cl.upvalues[w.BC()].get()
+			regs[w.A()] = r.getUpval(r.upvalAt(callee, uint32(w.BC())))
 		case bytecode.RSetUpval:
 			// Like a property's store, this is the body's last chance to give
 			// up, and is refused where the caller could still give up.
@@ -298,21 +299,17 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				r.pureRefused = true
 				return Undefined, false
 			}
-			cl.upvalues[w.BC()].set(regs[w.A()])
+			r.storeUpval(r.upvalAt(callee, uint32(w.BC())), regs[w.A()])
 		case bytecode.RStrFreeze:
-			if v := regs[w.A()]; v.IsString() {
-				if s := v.String(); s.building {
-					s.building = false
-				}
-			}
+			// Engine-heap strings are immutable; freeze is a no-op.
 		case bytecode.RJmp:
 			pc += int(int32(w.BC()))
 		case bytecode.RJmpF:
-			if !truthy(regs[w.A()]) {
+			if !r.Truthy(regs[w.A()]) {
 				pc += int(int32(w.BC()))
 			}
 		case bytecode.RJmpT:
-			if truthy(regs[w.A()]) {
+			if r.Truthy(regs[w.A()]) {
 				pc += int(int32(w.BC()))
 			}
 		case bytecode.RJSEq, bytecode.RJSNe, bytecode.RJSEqI, bytecode.RJSNeI:
@@ -320,7 +317,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			if op == bytecode.RJSEq || op == bytecode.RJSNe {
 				b = regs[w.B()]
 			}
-			if regs[w.A()].StrictEquals(b) == (op == bytecode.RJSEq || op == bytecode.RJSEqI) {
+			if r.StrictEquals(regs[w.A()], b) == (op == bytecode.RJSEq || op == bytecode.RJSEqI) {
 				pc += int(w.SC())
 			}
 		case bytecode.RJNull, bytecode.RJNotNull:
@@ -329,7 +326,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			v := regs[w.A()]
 			null := v.IsNull()
 			if w.X()&bytecode.RNullStrict == 0 {
-				if v.IsObject() && v.object().flags&objHTMLDDA != 0 {
+				if v.IsObject() && r.objFlags(v.object())&objHTMLDDA != 0 {
 					return miss()
 				}
 				null = null || v.IsUndefined()
@@ -338,7 +335,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				pc += int(w.SC())
 			}
 		case bytecode.RJBool:
-			if regs[w.A()].StrictEquals(Bool(w.X()&1 != 0)) == (w.X()&bytecode.RCmpTrue != 0) {
+			if r.StrictEquals(regs[w.A()], Bool(w.X()&1 != 0)) == (w.X()&bytecode.RCmpTrue != 0) {
 				pc += int(w.SC())
 			}
 		case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt,
@@ -351,7 +348,7 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			case j.reg:
 				b = regs[w.B()]
 			case j.upval:
-				b = cl.upvalues[w.B()].get()
+				b = r.getUpval(r.upvalAt(callee, uint32(w.B())))
 			}
 			res, ok := r.pureCompare(j.op, regs[w.A()], b)
 			if !ok {
@@ -361,16 +358,16 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				pc += int(w.SC())
 			}
 		case bytecode.RSwitch:
-			if to := c.switches[w.BC()].lookup(regs[w.A()], cl.consts); to >= 0 {
+			if to := c.switches[w.BC()].lookup(r, regs[w.A()], cl.consts); to >= 0 {
 				pc = int(to) - 1
 			}
 		case bytecode.RSwitchTypeof:
-			if to := c.switches[w.BC()].typeTo[typeofKind[struct{}](regs[w.A()])]; to >= 0 {
+			if to := c.switches[w.BC()].typeTo[typeofKind[struct{}](r, regs[w.A()])]; to >= 0 {
 				pc = int(to) - 1
 			}
 		case bytecode.RJTypeof:
 			x := w.X()
-			if (typeofKind[struct{}](regs[w.A()]) == int(x&^bytecode.RCmpTrue)) == (x&bytecode.RCmpTrue != 0) {
+			if (typeofKind[struct{}](r, regs[w.A()]) == int(x&^bytecode.RCmpTrue)) == (x&bytecode.RCmpTrue != 0) {
 				pc += int(w.SC())
 			}
 		case bytecode.RRet:
@@ -396,23 +393,23 @@ func (r *Runtime) pureConstruct(callee Value, args []Value) (Value, bool) {
 		return Undefined, false
 	}
 	o := callee.Object()
-	fd := o.fn()
-	if fd == nil || fd.ctorKind != ctorBase || fd.bound || fd.native != nil || fd.fieldInit() != nil ||
+	fd := r.objFn(o)
+	if fd == nil || fd.ctorKind != ctorBase || fd.bound || fd.native != nil || fd.fieldInit() != 0 ||
 		fd.closure == nil || fd.closure.realm != r.Realm || leafKind(fd.closure) != bytecode.LeafSetThis ||
-		o.class != ClassFunction {
+		r.objClass(o) != ClassFunction {
 		return Undefined, false
 	}
-	p := o.getOwnVisible(atomPrototype)
+	p := r.objGetOwnVisible(o, atomPrototype)
 	if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
 		return Undefined, false
 	}
 	proto := p.value().Object()
-	root := r.shapes.ctorRoot(fd, proto)
-	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(fd))
+	root := r.shapes.ctorRoot(o, fd, proto)
+	obj := r.newOrdinary(fd, root, proto, root.roomFor(fd))
 	if !r.leafStores(fd.closure, obj, args) {
 		return Undefined, false
 	}
-	root.noteBuilt(fd, int(obj.valn))
+	root.noteBuilt(fd, int(r.objValn(obj)))
 	return Obj(obj), true
 }
 
@@ -560,47 +557,41 @@ func (r *Runtime) pureElemOp(op uint8, this Value, args []Value, mayStore bool) 
 		return Undefined, false
 	}
 	o := r.plainArray(this)
-	if o == nil {
+	if o == 0 {
 		return Undefined, false
 	}
 	switch op {
 	case elemPush:
-		o.ownElems()
-		els := o.elemsOf()
-		if !r.noInheritedIndices(o) || o.flags&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
-			int64(len(els))+int64(len(args)) > maxArrayLength {
+		r.objOwnElems(o)
+		h := r.head(o)
+		n := int64(r.refs.ElemsLen(h)) + int64(len(args))
+		if !r.noInheritedIndices(o) || headFlags(h)&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
+			n > maxArrayLength {
 			return Undefined, false
 		}
-		// Each element stored where it goes: a slice appended is a call
-		// of the runtime's copy, made for any length, where most pushes
-		// are of one.
-		end := len(els)
-		if end+len(args) > cap(els) {
-			els = growElems[struct{}](els, len(args))
+		if len(args) == 1 {
+			r.objAppendElem(o, args[0])
+		} else {
+			r.objAppendElems(o, args)
 		}
-		els = els[:end+len(args)]
-		for i, v := range args {
-			els[end+i] = v
-		}
-		o.extOf().elems = els
-		return Float(float64(len(els))), true
+		return Float(float64(n)), true
 	case elemPop:
-		return popDense(o)
+		return r.popDense(o)
 	}
 	return Undefined, false
 }
 
 // popDense removes an own last element from an array with writable length.
-func popDense(o *Object) (Value, bool) {
-	side := o.extAt()
-	n := len(side.elems) - 1
-	if n < 0 || o.flags&objArrayLengthWritable == 0 || isHole(side.elems[n]) {
+func (r *Runtime) popDense(o Object) (Value, bool) {
+	els := r.objElems(o)
+	n := len(els) - 1
+	if n < 0 || r.objFlags(o)&objArrayLengthWritable == 0 || isHole(els[n]) {
 		return Undefined, false
 	}
-	v := side.elems[n]
-	o.ownElems()
-	side.elems[n] = Undefined
-	side.elems = side.elems[:n]
+	v := els[n]
+	r.objOwnElems(o)
+	r.storeElem(o, uint32(n), Undefined)
+	r.objSetElemsLen(o, n)
 	return v, true
 }
 
@@ -616,10 +607,10 @@ func (r *Runtime) pureGlobal(cl *closure, at uint32, name Atom) (Value, bool) {
 	site := &cl.ic[at]
 	// The environment the site found the name in, as the interpreter's read
 	// takes it (see propCache): no scope to ask for, no key to compare.
-	if env := site.p1; env != nil && (r.globalLex.valn == 0 || !r.lexShadows(name)) {
-		if i := uint(site.idx); i < uint(int(env.valn)) {
-			if p := env.shape.keys[i]; p.flags&plain == 0 {
-				return env.vals()[i], true
+	if env := site.p1; env != 0 && (r.objValn(r.globalLex) == 0 || !r.lexShadows(name)) {
+		if i := uint(site.idx); i < uint(int(r.objValn(env))) {
+			if p := r.objShape(env).keys[i]; p.flags&plain == 0 {
+				return r.objVals(env)[i], true
 			}
 		}
 	}
@@ -630,7 +621,7 @@ func (r *Runtime) pureGlobal(cl *closure, at uint32, name Atom) (Value, bool) {
 func (r *Runtime) pureGlobalSlow(cl *closure, site *propCache, name Atom) (Value, bool) {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
 	env := cl.scope()
-	if r.globalLex.valn != 0 {
+	if r.objValn(r.globalLex) != 0 {
 		if p := r.globalLexProp(env, name); p.ok() {
 			if p.value().IsUninitialized() {
 				return Undefined, false
@@ -638,18 +629,18 @@ func (r *Runtime) pureGlobalSlow(cl *closure, site *propCache, name Atom) (Value
 			return p.value(), true
 		}
 	}
-	if i := uint(site.idx); i < uint(int(env.valn)) {
-		if p := env.shape.keys[i]; p.key == name && p.flags&plain == 0 {
+	if i := uint(site.idx); i < uint(int(r.objValn(env))) {
+		if p := r.objShape(env).keys[i]; p.key == name && p.flags&plain == 0 {
 			if site.p1 != env {
-				site.p1 = env
+				r.cacheGlobal(site, env)
 			}
-			return env.vals()[i], true
+			return r.objVals(env)[i], true
 		}
 	}
-	if i := env.findOwn(name); i >= 0 {
-		if p := env.shape.keys[i]; p.flags&plain == 0 {
-			noteGlobalSlot(site, env, i)
-			return env.vals()[i], true
+	if i := r.objFindOwn(env, name); i >= 0 {
+		if p := r.objShape(env).keys[i]; p.flags&plain == 0 {
+			r.noteGlobalSlot(site, env, i)
+			return r.objVals(env)[i], true
 		}
 	}
 	return Undefined, false
@@ -661,7 +652,7 @@ func pureArith(op bytecode.Op, a, b Value) (Value, bool) {
 	if !a.IsNumber() || !b.IsNumber() {
 		return Undefined, false
 	}
-	x, y := a.num, b.num
+	x, y := a.Number(), b.Number()
 	switch op {
 	case bytecode.OpAdd:
 		return Float(x + y), true
@@ -697,17 +688,17 @@ func (r *Runtime) pureCompare(op bytecode.Op, a, b Value) (res, ok bool) {
 		// to nothing, and 0 to -0.
 		switch op {
 		case bytecode.OpEq, bytecode.OpStrictEq:
-			return a.num == b.num, true
+			return a.Number() == b.Number(), true
 		case bytecode.OpNe, bytecode.OpStrictNe:
-			return a.num != b.num, true
+			return a.Number() != b.Number(), true
 		}
-		return compareFloats(op, a.num, b.num), true
+		return compareFloats(op, a.Number(), b.Number()), true
 	}
 	switch op {
 	case bytecode.OpStrictEq:
-		return a.StrictEquals(b), true
+		return r.StrictEquals(a, b), true
 	case bytecode.OpStrictNe:
-		return !a.StrictEquals(b), true
+		return !r.StrictEquals(a, b), true
 	case bytecode.OpEq, bytecode.OpNe:
 		if a.IsObject() || b.IsObject() {
 			return false, false
@@ -721,7 +712,7 @@ func (r *Runtime) pureCompare(op bytecode.Op, a, b Value) (res, ok bool) {
 	if !a.IsNumber() || !b.IsNumber() {
 		return pureBigCompare[struct{}](op, a, b)
 	}
-	return compareFloats(op, a.num, b.num), true
+	return compareFloats(op, a.Number(), b.Number()), true
 }
 
 // pureInvoke is a call inside a pure body, made without a frame where it can
@@ -732,12 +723,12 @@ func (r *Runtime) pureInvoke(callee, this Value, args []Value, depth int, maySto
 	if !callee.IsObject() {
 		return Undefined, false
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	if fd == nil {
 		return Undefined, false
 	}
 	if fd.mathOp != 0 {
-		if v, ok := mathCall(fd.mathOp, args); ok {
+		if v, ok := r.mathCall(fd.mathOp, args); ok {
 			return v, true
 		}
 	}
@@ -745,7 +736,7 @@ func (r *Runtime) pureInvoke(callee, this Value, args []Value, depth int, maySto
 		if r.meter != nil || !leafChecks[op](r, this, args) {
 			return Undefined, false
 		}
-		v, err := fd.native(r, this, args)
+		v, err := r.callNative(fd, this, args)
 		return v, err == nil
 	} else if op != 0 {
 		return r.pureElemOp(op, this, args, mayStore)
@@ -759,7 +750,7 @@ func (r *Runtime) pureInvoke(callee, this Value, args []Value, depth int, maySto
 		if depth+1 >= pureCallDepth {
 			return Undefined, false
 		}
-		return r.pureCallAt(fd, this, args, depth+1, mayStore)
+		return r.pureCallAt(callee.Object(), fd, this, args, depth+1, mayStore)
 	case bytecode.LeafGetThis, bytecode.LeafGetThisLength, bytecode.LeafGetThisIndex:
 		if !this.IsObject() || fd.arrow {
 			return Undefined, false

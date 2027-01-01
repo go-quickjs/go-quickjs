@@ -24,7 +24,7 @@ type Built struct {
 // go of.
 func (h *Heap) built() Built {
 	h.reconcileConsumed()
-	b := Built{builtRoot: builtRoot{bytes: h.smallAllocSinceGC + h.largeObjectBytes + h.externs.goBytes + h.externs.nonGoBytes + h.recordBytes,
+	b := Built{builtRoot: builtRoot{bytes: h.smallAllocSinceGC + h.largeObjectBytes + h.externs.goBytes + h.recordBytes,
 		records: h.recordBytes, majors: h.stats.MajorGCs}, due: h.gcDue, since: h.allocSinceMinor,
 		spans: len(h.spans.fresh), externs: len(h.youngExterns), los: len(h.youngLOS), touched: len(h.touchedRecords)}
 	if b.spans != 0 {

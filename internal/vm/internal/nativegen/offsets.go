@@ -1,105 +1,183 @@
 package nativegen
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
 
 // The offsets the handlers read: the native context's (nc), the
 // frame record's (rec), and the other types' (off, size), from vm's
 // layout (loadOffsets). Runtime's and closureCode's are relative to
 // the context's rt and cc (rtRel, ccRel).
 var (
-	ncIP        int32
-	ncPC        int32
-	ncTop       int32
-	ncGoTable   int32
-	ncSlowTable int32
-	ncCallH     int32
-	ncAfter     int32
-	ncCntExits  int32
-	ncEnded     int32
-	ncSt        int32
-	ncStates    int32
-	ncProtoStr  int32
-	ncProtoNum  int32
-	ncPrimProps int32
-	ncW         int32
-	ncRegs      int32
-	ncTable     int32
-	ncIC        int32
-	ncBudget    int32
-	ncObjBits   int32
-	ncTagBase   int32
-	ncTagHi     int32
-	ncOne       int32
-	ncNaN       int32
-	ncHole      int32
-	ncUndef     int32
-	ncTrue      int32
-	ncFalse     int32
-	ncWB        int32
-	ncStore     int32
-	ncEpoch     int32
-	ncCodeBase  int32
-	ncRC        int32
-	ncNF        int32
-	ncDepth     int32
-	ncRT        int32
-	ncCC        int32
-	ncCCBase    int32
-	ncMade      int32
-	ncBaseTop   int32
-	ncFramed    int32
-	ncCl        int32
-	ncTickAt    int32
-	ncCountsAt  int32
-	ncBLAt      int32
-	ncBLPollAt  int32
-	ncBLRet     int32
-	ncBLNext    int32
-	ncUsed      int32
-	ncTopOK     int32
-	ncRetDone   int32
-	ncStrBits   int32
-	ncTypeofs   int32
-	ncFuncT     int32
-	ncProxyT    int32
-	ncTypedT    int32
-	ncTypedEp   int32
-	ncHas       int32
-	ncBigHigh   int32
-	ncBigHighX  int32
-	ncNull      int32
-	ncUninit    int32
-	ncEmptyStr  int32
-	ncSetterNx  int32
-	ncPolyEnt   int32
-	ncScratch   int32
-	ncRCOff     int32
-	ncStatesLen int32
-	ncFV        int32
-	offRtFrames int32
+	ncIP          int32
+	ncPC          int32
+	ncTop         int32
+	ncGoTable     int32
+	ncSlowTable   int32
+	ncCallH       int32
+	ncAfter       int32
+	ncCntExits    int32
+	ncEnded       int32
+	ncSt          int32
+	ncStates      int32
+	ncStatesLen   int32
+	ncW           int32
+	ncRegs        int32
+	ncTable       int32
+	ncIC          int32
+	ncBudget      int32
+	ncObjBits     int32
+	ncTagBase     int32
+	ncTagHi       int32
+	ncOne         int32
+	ncNaN         int32
+	ncHole        int32
+	ncUndef       int32
+	ncTrue        int32
+	ncFalse       int32
+	ncWB          int32
+	ncStore       int32
+	ncEpoch       int32
+	ncCodeBase    int32
+	ncRC          int32
+	ncNF          int32
+	ncDepth       int32
+	ncRT          int32
+	ncCC          int32
+	ncCCBase      int32
+	ncMade        int32
+	ncBaseTop     int32
+	ncFramed      int32
+	ncCl          int32
+	ncUsed        int32
+	ncTopOK       int32
+	ncRetDone     int32
+	ncStrBits     int32
+	ncTypeofs     int32
+	ncNull        int32
+	ncUninit      int32
+	ncSetterNx    int32
+	ncPolyEnt     int32
+	ncScratch     int32
+	ncRCOff       int32
+	ncFV          int32
+	ncClosureFn   int32
+	ncLitFn       int32
+	ncBuiltinFn   int32
+	ncCallMissFn  int32
+	ncJITCallFn   int32
+	ncNewFn       int32
+	ncApplyFn     int32
+	ncCallFn      int32
+	ncThisRef     int32
+	ncMiss        int32
+	ncCageBase    int32
+	ncStackComm   int32
+	ncFuncType    int32
+	ncTypedType   int32
+	ncRememberObj int32
+	ncElemBarrier int32
+	ncEmptyStrVal int32
+	ncSymBits     int32
+	ncHeapBigBits int32
+	ncShortBig    int32
+	ncHeapCursor  int32
+	ncHeapLimit   int32
+	ncNoFastApply int32
+	ncApplyAt     int32
+	ncSuper       int32
+	ncProtoStr    int32
+	ncProtoNum    int32
+	ncPrimProps   int32
 
-	offObjClass int32
-	offObjFlags int32
-	sizeObj     int32
-	offExtData  int32
-	offStrLen   int32
+	// Engine heap headers (internal/heap).
+	offHdrKind       int32
+	offHdrFlags      int32
+	offHdrAux16      int32
+	offHdrAux32      int32
+	offObjVals       int32
+	offObjInlineCap  int32
+	offObjValn       int32
+	offArrElems      int32
+	offArrLen        int32
+	offArrArrayLen   int32
+	offVAAllocCap    int32
+	offVAInitLen     int32
+	offCellValue     int32
+	offStrLength     int32
+	offStrByteLen    int32
+	offExternDataPtr int32
+	offSymAtom       int32
+	offFuncExtern    int32
+	offExoticExtern  int32
+	offTKind         int32
+	offESData        int32
+	offFDBound       int32
+	offFDArrow       int32
+	offFDExtra       int32
+	offFDClosure     int32
+	offFDElemOp      int32
+	offShapeRecordID int32
+	offShapeIndex    int32
+	offShapeProto    int32
+	offShapeKeys     int32
+	offShapeN        int32
+	offShapeNum      int32
+	offShapeNext     int32
+	offShapeSlack    int32
+	offShapeMarks    int32
+	offPKKey         int32
+	offPKFlags       int32
+	sizePropKey      int32
+	offIdxIndexKeys  int32
+	offCellValid     int32
 
-	offTData     int32
-	offTLength   int32
-	offTEpoch    int32
-	offTKind     int32
-	offTReadonly int32
+	// hasCache / sharedCache entries.
+	offHEKey         int32
+	offHEShape       int32
+	offHEProto       int32
+	offHECell        int32
+	offHEHas         int32
+	sizeHasEntry     int32
+	offSEShape       int32
+	offSEP1          int32
+	offSEP2          int32
+	offSES1          int32
+	offSES2          int32
+	offSECell        int32
+	offSEKey         int32
+	offSEIdx         int32
+	sizeSharedEntry  int32
+	offRealmShared   int32
+	offRealmHas      int32
+	offRealmProtoObj int32
+	offPEKey         int32
+	offPEIdx         int32
+	offPEProto       int32
+	offPEShape       int32
+	sizePrimEntry    int32
 
-	offObjShape   int32
-	offShapeProto int32
-	offCellValid  int32
-	offHKey       int32
-	offHShape     int32
-	offHProto     int32
-	offHCell      int32
-	offHHas       int32
-	sizeH         int32
+	// PropCache.
+	offPCShape         int32
+	offPCNext          int32
+	offPCP1            int32
+	offPCP2            int32
+	offPCS1            int32
+	offPCS2            int32
+	offPCCell          int32
+	offPCPoly          int32
+	offPCIdx           int32
+	offPCGetter        int32
+	offPCFills         int32
+	offPCOwnShape      int32
+	offPCOwnShapeID    int32
+	offPCShapeID       int32
+	offPCInstanceProto int32
+	sizePropCache      int32
+	offPolyN           int32
 
+	// Runtime (relative to rtBase).
 	offRtStack      int32
 	offRtStackTop   int32
 	offRtStackHigh  int32
@@ -112,43 +190,24 @@ var (
 	offRtArgStack   int32
 	offRtBackEdges  int32
 	offRtEdgeCredit int32
-	// offRealmShared and offRealmDeep are where a Realm has its caches of
-	// the reads and the additions of sites that have given up (vm's
-	// sharedProp, deepStore).
-	offRealmShared  int32
-	offRealmDeep    int32
-	offShapeIndex   int32
-	offIdxIndexKeys int32
-	offStrS         int32
-	offStrLeft      int32
-	offStrAux       int32
-	offStrASCII     int32
-	offStrBuilding  int32
-	offStrTailed    int32
-	offTailBuf      int32
+	offRtFrames     int32
+	offRtShapeTable int32
+	offRtRealm      int32
+	offRtNodeQuirks int32
 	offRtMeter      int32
-	offFDElemOp     int32
-	offFDBound      int32
 	// offFDOwnProps is whether the function has made its name and length
-	// properties (propsMaterialized).
+	// properties (propsMaterialized), offFDNameV the string value of its
+	// name, 0 until one has asked for it (funcName).
 	offFDOwnProps int32
-	offStF        int32
-	offStC        int32
-	offStCl       int32
-	offStWb       int32
-	offStErr      int32
-	offRCLocals   int32
-	offItDone     int32
-	offItArr      int32
-	offItIdx      int32
-	offCCNames    int32
-	offRCSiteName int32
-	offPEKey      int32
-	offPEIdx      int32
-	offPEProto    int32
-	offPEShape    int32
-	offStRegs     int32
+	offFDNameV    int32
 
+	// regState & frame.
+	offStF       int32
+	offStC       int32
+	offStCl      int32
+	offStWb      int32
+	offStErr     int32
+	offStRegs    int32
 	offFCl       int32
 	offFBase     int32
 	offFPC       int32
@@ -162,189 +221,89 @@ var (
 	offFEvalVars int32
 	offFWith     int32
 	offFNative   int32
+	offFThis     int32
 	sizeFrame    int32
 
-	offClCode      int32
-	offClUpvals    int32
-	offCCIC        int32
-	offCCConsts    int32
-	offCCRegEpochs int32
-	offCCRegCalls  int32
-
-	offRCCode      int32
-	offRCAux       int32
-	offCCReg       int32
-	offCCJITEnters int32
-	offSymAtom     int32
-	offSymAtoms    int32
-	offRtAtoms     int32
-	offRCNumRegs   int32
-	offRCParams    int32
-	offRCInits     int32
-	offRCKeep      int32
-	offRCNewTarget int32
-	offRCNcap      int32
-	offRCLeaf      int32
-	offRCArgs      int32
-	offRCLeafArg   int32
-	offRCLeafVal   int32
-
-	offECallee int32
-	offECl     int32
-	offERC     int32
-	offEThis   int32
-	offEKind   int32
-	sizeE      int32
-
-	// A generator's step (genStep, genYield): the cursor's, the
-	// generator's and its frame's fields.
-	offItIter  int32
-	offItNext  int32
-	offItForIn int32
-
-	// A Map or Set iterator's step.
-	offItMapStep, offMapIterMap, offMapIterKind, offMapIterDone               int32
-	offMapIterAt, offMapIterLast, offMapIterGen                               int32
-	offMapEntries, offMapGen, offMapKey, offMapValue, offMapSeq, sizeMapEntry int32
-	// A cursor's close (iter_close): its mark of an array's cursor
-	// closed, and the realm's cell of %ArrayIteratorPrototype%'s
-	// chain with no return method (arrayIterNoReturn).
-	offItReleased       int32
-	offRealmArrIterCell int32
-	offGen              int32
-	offGCl              int32
-	offGThis            int32
-	offGCallee          int32
-	offGVals            int32
-	offGPC              int32
-	offGNargs           int32
-	offGSaved           int32
-	offGRare            int32
-	offGState           int32
-	offGDeleg           int32
-	offGStarted         int32
-	offGReg             int32
-	offGAwaitJob        int32
-	offClRealm          int32
-	offRCGenFrom        int32
-	offRealmNext        int32
-	offFDName           int32
-	offFHandlers        int32
-	offFSavedSP         int32
-	offFParams          int32
-	offFThis            int32
-
-	// Closures and upvalues (closeUps, closure_w).
-	ncClosureFn  int32
-	ncLitFn      int32
-	ncBuiltinFn  int32
-	ncIterResFn  int32
-	ncCallMissFn int32
-	ncJITCallFn  int32
-	ncNewFn      int32
-	ncHasInst    int32
-	ncSuperFn    int32
-	ncCallFn     int32
-	ncApplyFn    int32
-	ncReflectFn  int32
-	ncReflect    int32
-	ncMiss       int32
-	// The native initializer's (init.go): the realm's apply, the
-	// forwarded arguments' words, the plans of a callee's code, a
-	// forwarder's table of its method's reads, a function's closure.
-	ncApplyAt int32
-	ncFwdArgs int32
-	// ncDictShape is where the context has the shape of a site's entry
-	// for dictionary objects (megaRead's dictRead), and offRealmGlobal
-	// where a Realm has its global object, which is no dictionary object
-	// (vm's dictObject).
-	ncDictShape    int32
-	offRealmGlobal int32
-	offRCInitPlan  int32
-	offRCFwdKind   int32
-	offRCFwdSites  int32
-	offRCFwdArgs   int32
-	offRCInitNew   int32
-	offCCInit      int32
-	offCCFwd       int32
-	offFdClosure   int32
-	offUpSlot      int32
-	offUpClosed    int32
-	offRCLeafUp    int32
-	offRCTailTo    int32
-
-	offFiKeys      int32
-	offFiObj       int32
-	offFiShape     int32
-	offFiIndexKeys int32
-	offFiAtoms     int32
-	offFiRec       int32
-	offFiRecKeys   int32
-	offFiRecAt     int32
-	offFiRecWord   int32
-	offFiLayoutEnd int32
-	offRecDense    int32
-	offRtKeyAtoms  int32
-	offRtIntStrs   int32
-	offKAS         int32
-	offKAAtom      int32
-	offKANone      int32
-	offKANext      int32
-	sizeKA         int32
-
-	// offRtCharStrs and offRtLatin1Strs are the runtime's strings of one
-	// ASCII and one Latin-1 character past it (unitString).
-	offRtCharStrs, offRtLatin1Strs int32
-
-	// Switches (switchW).
-	offRCSwitches int32
-	offSwDense    int32
-	offSwLo       int32
-	offSwHi       int32
-	offSwByLen    int32
-	offSwFlat     int32
-	offSCK        int32
-	offSCTo       int32
-	offSCStr      int32
-	offSwFew      int32
-	offSwNums     int32
-	offSwOther    int32
-
-	// RegExp & String intrinsics (strIntrinsic, RLit).
-	offObjValp      int32
-	offFDCallOp     int32
-	offShapePrist   int32
-	offRtJoining    int32
-	offRtRegExpLits int32
-	offRealmProtoR  int32
-	offRealmProtoS  int32
-	offRealmInitS   int32
-	offRealmLegInv  int32
-	offRealmLegIn   int32
-	offRealmLegSub  int32
-	offRealmLegBuf  int32
-	offRealmLegWh   int32
-	offRealmLegN    int32
-	offRORdRe       int32
-	offRORdRealm    int32
-	offFastFlags    int32
-	offFastKind     int32
-	offFastHasReq   int32
-	offFastAnchored int32
-	offFastLitPtr   int32
-	offFastLitLen   int32
-	offFastReqPtr   int32
-	offFastReqLen   int32
-	offFastReqMin   int32
-	offFastClsBits  int32
-	offRegLitC      int32
-	offRegLitRe     int32
-	sizeRegLit      int32
-	offRCRC         int32
-	offBCRCConsts   int32
+	// closure, closureCode, regCode, regCallCache.
 	offClFn         int32
-	offFnConsts     int32
-	sizeConst       int32
+	offClCode       int32
+	offClUpvals     int32
+	offClRealm      int32
+	offFnMappedArgs int32
+	offFnParamCount int32
+	offCCIC         int32
+	offCCConsts     int32
+	offCCRegEpochs  int32
+	offCCRegCalls   int32
+	offCCReg        int32
+	offCCJITEnters  int32
+	offCCNames      int32
+	offCCArrays     int32
+	offARRoom       int32
+	offARWait       int32
+	offARShapeID    int32
+	offRCCode       int32
+	offRCAux        int32
+	offRCLocals     int32
+	offRCNumRegs    int32
+	offRCParams     int32
+	offRCInits      int32
+	offRCKeep       int32
+	offRCNewTarget  int32
+	offRCNcap       int32
+	offRCLeaf       int32
+	offRCArgs       int32
+	offRCLeafArg    int32
+	offRCLeafVal    int32
+	offRCLeafUp     int32
+	offRCLeafNative int32
+	offRCTailTo     int32
+	offRCApplyFast  int32
+	offRCSiteName   int32
+	offRCSwitches   int32
+
+	offECallee     int32
+	offECl         int32
+	offERC         int32
+	offEThis       int32
+	offEKind       int32
+	offEProtoShape int32
+	offEProtoIdx   int32
+	offECtor       int32
+	offEElemOp     int32
+	sizeE          int32
+
+	offCFRoot          int32
+	offCFFinal         int32
+	offCFS1            int32
+	offCFS2            int32
+	offCFInitFnShape   int32
+	offCFFnProtoShape  int32
+	offCFInitCC        int32
+	offCFArgIdx        int32
+	offCFProto         int32
+	offCFP1            int32
+	offCFP2            int32
+	offCFInitFn        int32
+	offCFFnProto       int32
+	offCFApplyFn       int32
+	offCFInitMethodIdx int32
+	offCFApplyIdx      int32
+	offCFRoom          int32
+	offCFInitN         int32
+	offCFEnterDirect   int32
+	offCFZeroMask      int32
+
+	// Switch tables.
+	offSwDense int32
+	offSwLo    int32
+	offSwHi    int32
+	offSwFew   int32
+	offSwNums  int32
+	offSwOther int32
+	offSCK     int32
+	offSCTo    int32
+	sizeSC     int32
 )
 
 // loadOffsets sets the offsets from the layout being generated from.
@@ -360,9 +319,7 @@ func loadOffsets() {
 	ncEnded = off("nativeCtx.ended")
 	ncSt = off("nativeCtx.st")
 	ncStates = off("nativeCtx.states")
-	ncProtoStr = off("nativeCtx.protoStr")
-	ncProtoNum = off("nativeCtx.protoNum")
-	ncPrimProps = off("nativeCtx.primProps")
+	ncStatesLen = ncStates + 8
 	ncW = off("nativeCtx.w")
 	ncRegs = off("nativeCtx.regs")
 	ncTable = off("nativeCtx.table")
@@ -391,56 +348,129 @@ func loadOffsets() {
 	ncBaseTop = off("nativeCtx.baseTop")
 	ncFramed = off("nativeCtx.framed")
 	ncCl = off("nativeCtx.cl")
-	ncTickAt = off("nativeCtx.tickAt")
-	ncCountsAt = off("nativeCtx.countsAt")
-	ncBLAt = off("nativeCtx.blAt")
-	ncBLPollAt = off("nativeCtx.blPollAt")
-	ncBLRet = off("nativeCtx.blRet")
-	ncBLNext = off("nativeCtx.blNext")
 	ncUsed = off("nativeCtx.used")
 	ncTopOK = off("nativeCtx.topOK")
 	ncRetDone = off("nativeCtx.retDone")
 	ncStrBits = off("nativeCtx.strBits")
 	ncTypeofs = off("nativeCtx.typeofs")
-	ncFuncT = off("nativeCtx.funcType")
-	ncProxyT = off("nativeCtx.proxyType")
-	ncTypedT = off("nativeCtx.typedType")
-	ncTypedEp = off("nativeCtx.typedEpoch")
-	ncHas = off("nativeCtx.has")
-	ncBigHigh = off("nativeCtx.bigHigh")
-	ncBigHighX = off("nativeCtx.bigHighX")
 	ncNull = off("nativeCtx.null")
 	ncUninit = off("nativeCtx.uninit")
-	ncEmptyStr = off("nativeCtx.emptyStr")
 	ncSetterNx = off("nativeCtx.setterNext")
 	ncPolyEnt = off("nativeCtx.polyEntries")
 	ncScratch = off("nativeCtx.scratch")
 	ncRCOff = off("nativeCtx.rcOff")
-	ncStatesLen = off("nativeCtx.states") + 8
 	ncFV = off("nativeCtx.fv")
-	offRtFrames = rtRel(off("Runtime.frames"))
+	ncClosureFn = off("nativeCtx.closureFn")
+	ncLitFn = off("nativeCtx.litFn")
+	ncBuiltinFn = off("nativeCtx.builtinFn")
+	ncCallMissFn = off("nativeCtx.callMissFn")
+	ncJITCallFn = off("nativeCtx.jitCallFn")
+	ncNewFn = off("nativeCtx.newFn")
+	ncApplyFn = off("nativeCtx.applyFn")
+	ncCallFn = off("nativeCtx.callFn")
+	ncThisRef = off("nativeCtx.thisRef")
+	ncMiss = off("nativeCtx.miss")
+	ncCageBase = off("nativeCtx.cageBase")
+	ncStackComm = off("nativeCtx.stackComm")
+	ncFuncType = off("nativeCtx.funcType")
+	ncTypedType = off("nativeCtx.typedType")
+	ncRememberObj = off("nativeCtx.rememberObj")
+	ncElemBarrier = off("nativeCtx.elemBarrier")
+	ncEmptyStrVal = off("nativeCtx.emptyStrVal")
+	ncSymBits = off("nativeCtx.symBits")
+	ncHeapBigBits = off("nativeCtx.heapBigBits")
+	ncShortBig = off("nativeCtx.shortBig")
+	ncHeapCursor = off("nativeCtx.heapCursor")
+	ncHeapLimit = off("nativeCtx.heapLimit")
+	ncNoFastApply = off("nativeCtx.noFastApply")
+	ncApplyAt = off("nativeCtx.applyAt")
+	ncSuper = off("nativeCtx.super")
+	ncProtoStr = off("nativeCtx.protoStr")
+	ncProtoNum = off("nativeCtx.protoNum")
+	ncPrimProps = off("nativeCtx.primProps")
 
-	offObjClass = off("Object.class")
-	offObjFlags = off("Object.flags")
-	sizeObj = size("Object")
-	offExtData = off("objectExt.data")
-	offStrLen = off("String.length")
-
-	offTData = off("typedArrayData.data")
-	offTLength = off("typedArrayData.length")
-	offTEpoch = off("typedArrayData.epoch")
+	offHdrKind = off("Header.Kind")
+	offHdrFlags = off("Header.Flags")
+	offHdrAux16 = off("Header.Aux16")
+	offHdrAux32 = off("Header.Aux32")
+	offObjVals = off("ObjectHeader.Vals")
+	offObjInlineCap = off("ObjectHeader.InlineCap")
+	offObjValn = off("ObjectHeader.Valn")
+	offArrElems = off("ArrayHeader.Elems")
+	offArrLen = off("ArrayHeader.Length")
+	offArrArrayLen = off("ArrayHeader.ArrayLen")
+	offVAAllocCap = off("ValueArrayHeader.AllocCap")
+	offVAInitLen = off("ValueArrayHeader.InitLen")
+	offCellValue = off("CellHeader.Value")
+	offStrLength = off("StringHeader.Length")
+	offStrByteLen = off("StringHeader.ByteLen")
+	offExternDataPtr = off("ExternStringObj.DataPtr")
+	offSymAtom = off("SymbolObj.Atom")
+	offFuncExtern = off("FunctionHeader.Extern")
+	offExoticExtern = off("ExoticHeader.Extern")
 	offTKind = off("typedArrayData.kind")
-	offTReadonly = off("typedArrayData.readonly")
-
-	offObjShape = off("Object.shape")
+	offESData = off("ExternSlot.Data")
+	offFDBound = off("funcData.bound")
+	offFDArrow = off("funcData.arrow")
+	offFDExtra = off("funcData.extra")
+	offFDClosure = off("funcData.closure")
+	offFDElemOp = off("funcData.elemOp")
+	offShapeRecordID = off("shape.recordID")
+	offShapeIndex = off("shape.index")
 	offShapeProto = off("shape.proto")
+	offShapeKeys = off("shape.keys")
+	offShapeN = off("shape.n")
+	offShapeNum = off("shape.num")
+	offShapeNext = off("shape.next")
+	offShapeSlack = off("shape.slack")
+	offShapeMarks = off("shape.marks")
+	offPKKey = off("propKey.key")
+	offPKFlags = off("propKey.flags")
+	sizePropKey = size("propKey")
+	offIdxIndexKeys = off("propIndex.indexKeys")
 	offCellValid = off("protoCell.valid")
-	offHKey = off("hasEntry.key")
-	offHShape = off("hasEntry.shape")
-	offHProto = off("hasEntry.proto")
-	offHCell = off("hasEntry.cell")
-	offHHas = off("hasEntry.has")
-	sizeH = size("hasEntry")
+
+	offHEKey = off("hasEntry.key")
+	offHEShape = off("hasEntry.shape")
+	offHEProto = off("hasEntry.proto")
+	offHECell = off("hasEntry.cell")
+	offHEHas = off("hasEntry.has")
+	sizeHasEntry = size("hasEntry")
+	offSEShape = off("sharedEntry.shape")
+	offSEP1 = off("sharedEntry.p1")
+	offSEP2 = off("sharedEntry.p2")
+	offSES1 = off("sharedEntry.s1")
+	offSES2 = off("sharedEntry.s2")
+	offSECell = off("sharedEntry.cell")
+	offSEKey = off("sharedEntry.key")
+	offSEIdx = off("sharedEntry.idx")
+	sizeSharedEntry = size("sharedEntry")
+	offRealmShared = off("Realm.shared")
+	offRealmHas = off("Realm.has")
+	offRealmProtoObj = off("Realm.proto") + off("intrinsics.object")
+	offPEKey = off("primEntry.key")
+	offPEIdx = off("primEntry.idx")
+	offPEProto = off("primEntry.proto")
+	offPEShape = off("primEntry.shape")
+	sizePrimEntry = size("primEntry")
+
+	offPCShape = off("propCache.shape")
+	offPCNext = off("propCache.next")
+	offPCP1 = off("propCache.p1")
+	offPCP2 = off("propCache.p2")
+	offPCS1 = off("propCache.s1")
+	offPCS2 = off("propCache.s2")
+	offPCCell = off("propCache.cell")
+	offPCPoly = off("propCache.poly")
+	offPCIdx = off("propCache.idx")
+	offPCGetter = off("propCache.getter")
+	offPCFills = off("propCache.fills")
+	offPCOwnShape = off("propCache.ownShape")
+	offPCOwnShapeID = off("propCache.ownShapeID")
+	offPCShapeID = off("propCache.shapeID")
+	offPCInstanceProto = off("propCache.instanceProto")
+	sizePropCache = size("propCache")
+	offPolyN = off("propPoly.n")
 
 	offRtStack = rtRel(off("Runtime.stack"))
 	offRtStackTop = rtRel(off("Runtime.stackTop"))
@@ -454,36 +484,18 @@ func loadOffsets() {
 	offRtArgStack = rtRel(off("Runtime.argStack"))
 	offRtBackEdges = rtRel(off("Runtime.backEdges"))
 	offRtEdgeCredit = rtRel(off("Runtime.edgeCredit"))
-	offRealmShared = off("Realm.shared")
-	offRealmDeep = off("Realm.deep")
-	offShapeIndex = off("shape.index")
-	offIdxIndexKeys = off("propIndex.indexKeys")
-	offStrS = off("String.s")
-	offStrLeft = off("String.left")
-	offStrAux = off("String.aux")
-	offStrASCII = off("String.ascii")
-	offStrTailed = off("String.tailed")
-	offTailBuf = off("strTail.buf")
+	offRtFrames = rtRel(off("Runtime.frames"))
+	offRtShapeTable = rtRel(off("Runtime.shapeTable"))
+	offRtRealm = rtRel(off("Runtime.Realm"))
+	offRtNodeQuirks = rtRel(off("Runtime.nodeQuirks"))
 	offRtMeter = rtRel(off("Runtime.meter"))
-	offStrBuilding = off("String.building")
-	offFDElemOp = off("funcData.elemOp")
-	offFDBound = off("funcData.bound")
 	offFDOwnProps = off("funcData.propsMaterialized")
+	offFDNameV = off("funcData.name") + off("funcName.v")
 	offStF = off("regState.f")
 	offStC = off("regState.c")
 	offStCl = off("regState.cl")
 	offStWb = off("regState.wb")
 	offStErr = off("regState.err")
-	offRCLocals = off("regCode.locals")
-	offItDone = off("iterObject.st") + off("iterState.done")
-	offItArr = off("iterObject.st") + off("iterState.arr")
-	offItIdx = off("iterObject.st") + off("iterState.idx")
-	offCCNames = ccRel(off("closureCode.names"))
-	offRCSiteName = off("regCode.siteName")
-	offPEKey = off("primEntry.key")
-	offPEIdx = off("primEntry.idx")
-	offPEProto = off("primEntry.proto")
-	offPEShape = off("primEntry.shape")
 	offStRegs = off("regState.regs")
 
 	offFCl = off("frame.cl")
@@ -499,22 +511,30 @@ func loadOffsets() {
 	offFEvalVars = off("frame.evalVars")
 	offFWith = off("frame.withScopes")
 	offFNative = off("frame.native")
+	offFThis = off("frame.this")
 	sizeFrame = size("frame")
 
+	offClFn = off("closure.fn")
 	offClCode = off("closure.closureCode")
 	offClUpvals = off("closure.upvalues")
+	offClRealm = off("closure.realm")
+	offFnMappedArgs = off("Function.MappedArguments")
+	offFnParamCount = off("Function.ParamCount")
 	offCCIC = ccRel(off("closureCode.ic"))
 	offCCConsts = ccRel(off("closureCode.consts"))
 	offCCRegEpochs = ccRel(off("closureCode.regEpochs"))
 	offCCRegCalls = ccRel(off("closureCode.regCalls"))
 	offCCReg = ccRel(off("closureCode.reg"))
 	offCCJITEnters = ccRel(off("closureCode.jitEnters"))
+	offCCNames = ccRel(off("closureCode.names"))
+	offCCArrays = ccRel(off("closureCode.arrays"))
+	offARRoom = off("arrayRoom.room")
+	offARWait = off("arrayRoom.wait")
+	offARShapeID = off("arrayRoom.shapeID")
 
 	offRCCode = off("regCode.code")
 	offRCAux = off("regCode.aux")
-	offSymAtom = off("Symbol.atom")
-	offSymAtoms = off("Symbol.atoms")
-	offRtAtoms = rtRel(off("Runtime.atoms"))
+	offRCLocals = off("regCode.locals")
 	offRCNumRegs = off("regCode.numRegs")
 	offRCParams = off("regCode.params")
 	offRCInits = off("regCode.inits")
@@ -525,149 +545,54 @@ func loadOffsets() {
 	offRCArgs = off("regCode.args")
 	offRCLeafArg = off("regCode.leafArg")
 	offRCLeafVal = off("regCode.leafVal")
+	offRCLeafUp = off("regCode.leafUp")
+	offRCLeafNative = off("regCode.leafNative")
+	offRCTailTo = off("regCode.tailTo")
+	offRCApplyFast = off("regCode.applyFast")
+	offRCSiteName = off("regCode.siteName")
+	offRCSwitches = off("regCode.switches")
 
 	offECallee = off("regCallCache.callee")
 	offECl = off("regCallCache.cl")
 	offERC = off("regCallCache.rc")
 	offEThis = off("regCallCache.this")
 	offEKind = off("regCallCache.kind")
+	offEProtoShape = off("regCallCache.protoShape")
+	offEProtoIdx = off("regCallCache.protoIdx")
+	offECtor = off("regCallCache.ctor")
+	offEElemOp = off("regCallCache.elemOp")
 	sizeE = size("regCallCache")
 
-	offItIter = off("iterObject.st") + off("iterState.iter")
-	offItNext = off("iterObject.st") + off("iterState.next")
-	offItForIn = off("iterObject.st") + off("iterState.forIn")
-	offItMapStep = off("iterObject.st") + off("iterState.mapStep")
-	offMapIterMap = off("mapIterData.m")
-	offMapIterKind = off("mapIterData.kind")
-	offMapIterDone = off("mapIterData.done")
-	offMapIterAt = off("mapIterData.at") + off("mapCursor.i")
-	offMapIterGen = off("mapIterData.at") + off("mapCursor.gen")
-	offMapIterLast = off("mapIterData.at") + off("mapCursor.last")
-	offMapEntries, offMapGen = off("jsMap.entries"), off("jsMap.gen")
-	offMapKey, offMapValue, offMapSeq = off("mapEntry.key"), off("mapEntry.value"), off("mapEntry.seq")
-	sizeMapEntry = size("mapEntry")
-	offItReleased = off("iterObject.st") + off("iterState.released")
-	offRealmArrIterCell = off("Realm.arrayIterCell")
-	offGen = off("generatorObject.g")
-	offGCl = off("generator.cl")
-	offGThis = off("generator.this")
-	offGCallee = off("generator.callee")
-	offGVals = off("generator.vals")
-	offGPC = off("generator.pc")
-	offGNargs = off("generator.nargs")
-	offGSaved = off("generator.saved")
-	offGRare = off("generator.rare")
-	offGState = off("generator.state")
-	offGDeleg = off("generator.delegating")
-	offGStarted = off("generator.started")
-	offGReg = off("generator.reg")
-	offGAwaitJob = off("generator.awaitJob")
-	offClRealm = off("closure.realm")
-	offRCGenFrom = off("regCode.genFrom")
-	offRealmNext = off("Realm.genNextFn")
-	offFDName = off("funcData.name")
-	offFHandlers = off("frame.handlers")
-	offFSavedSP = off("frame.savedSP")
-	offFParams = off("frame.paramsOnly")
-	offFThis = off("frame.this")
-	ncClosureFn = off("nativeCtx.closureFn")
-	ncLitFn = off("nativeCtx.litFn")
-	ncBuiltinFn = off("nativeCtx.builtinFn")
-	ncIterResFn = off("nativeCtx.iterResFn")
-	ncCallMissFn = off("nativeCtx.callMissFn")
-	ncJITCallFn = off("nativeCtx.jitCallFn")
-	ncNewFn = off("nativeCtx.newFn")
-	ncHasInst = off("nativeCtx.hasInst")
-	ncSuperFn = off("nativeCtx.superFn")
-	ncCallFn = off("nativeCtx.callFn")
-	ncApplyFn = off("nativeCtx.applyFn")
-	ncReflectFn = off("nativeCtx.reflectFn")
-	ncReflect = off("nativeCtx.reflect")
-	ncMiss = off("nativeCtx.miss")
-	ncApplyAt = off("nativeCtx.applyAt")
-	ncFwdArgs = off("nativeCtx.fwdArgs")
-	ncDictShape = off("nativeCtx.dictShape")
-	offRealmGlobal = off("Realm.global")
-	offRCInitPlan = off("regCode.initPlan")
-	offRCFwdKind = off("regCode.fwdKind")
-	offRCFwdSites = off("regCode.fwdSites")
-	offRCFwdArgs = off("regCode.fwdArgs")
-	offRCInitNew = off("regCode.initNew")
-	offCCInit = ccRel(off("closureCode.ctorInit"))
-	offCCFwd = ccRel(off("closureCode.fwd"))
-	offFdClosure = off("funcData.closure")
-	offUpSlot = off("upvalue.slot")
-	offUpClosed = off("upvalue.closed")
-	offRCLeafUp = off("regCode.leafUp")
-	offRCTailTo = off("regCode.tailTo")
-	offFiKeys = off("forInObject.in") + off("forInState.keys")
-	offFiObj = off("forInObject.in") + off("forInState.obj")
-	offFiShape = off("forInObject.in") + off("forInState.shape")
-	offFiIndexKeys = off("forInObject.in") + off("forInState.indexKeys")
-	offFiAtoms = off("forInObject.in") + off("forInState.atoms")
-	offFiRec = off("forInObject.in") + off("forInState.rec")
-	offFiRecKeys = off("forInObject.in") + off("forInState.recKeys")
-	offFiRecAt = off("forInObject.in") + off("forInState.recAt")
-	offFiRecWord = off("forInObject.in") + off("forInState.recWord")
-	offFiLayoutEnd = off("forInObject.in") + off("forInState.layoutEnd")
-	offRecDense = off("ordElems.dense")
-	offRtKeyAtoms = rtRel(off("Runtime.keyAtoms"))
-	offRtIntStrs = rtRel(off("Runtime.intStrings"))
-	offRtCharStrs = rtRel(off("Runtime.charStrings"))
-	offRtLatin1Strs = rtRel(off("Runtime.latin1Strings"))
-	offKAS = off("keyAtom.s")
-	offKAAtom = off("keyAtom.atom")
-	offKANone = off("keyAtom.none")
-	offKANext = off("keyAtom.next")
-	sizeKA = size("keyAtom")
-	offRCSwitches = off("regCode.switches")
+	offCFRoot = off("ctorFast.root")
+	offCFFinal = off("ctorFast.final")
+	offCFS1 = off("ctorFast.s1")
+	offCFS2 = off("ctorFast.s2")
+	offCFInitFnShape = off("ctorFast.initFnShape")
+	offCFFnProtoShape = off("ctorFast.fnProtoShape")
+	offCFInitCC = off("ctorFast.initCC")
+	offCFArgIdx = off("ctorFast.argIdx")
+	offCFProto = off("ctorFast.proto")
+	offCFP1 = off("ctorFast.p1")
+	offCFP2 = off("ctorFast.p2")
+	offCFInitFn = off("ctorFast.initFn")
+	offCFFnProto = off("ctorFast.fnProto")
+	offCFApplyFn = off("ctorFast.applyFn")
+	offCFInitMethodIdx = off("ctorFast.initMethodIdx")
+	offCFApplyIdx = off("ctorFast.applyIdx")
+	offCFRoom = off("ctorFast.room")
+	offCFInitN = off("ctorFast.initN")
+	offCFEnterDirect = off("ctorFast.enterDirect")
+	offCFZeroMask = off("ctorFast.zeroMask")
+
 	offSwDense = off("regSwitchTable.dense")
 	offSwLo = off("regSwitchTable.lo")
 	offSwHi = off("regSwitchTable.hi")
-	offSwByLen = off("regSwitchTable.byLen")
-	offSwFlat = off("regSwitchTable.flat")
-	offSCK = off("SwitchCase.K")
-	offSCTo = off("SwitchCase.To")
-	offSCStr = off("SwitchCase.Str")
 	offSwFew = off("regSwitchTable.few")
 	offSwNums = off("regSwitchTable.nums")
 	offSwOther = off("regSwitchTable.other")
-
-	offObjValp = off("Object.valp")
-	offFDCallOp = off("funcData.callOp")
-	offShapePrist = off("shape.pristine")
-	offRtJoining = rtRel(off("Runtime.joining"))
-	offRtRegExpLits = rtRel(off("Runtime.regexpLits"))
-	offRealmProtoR = off("Realm.proto") + off("intrinsics.regexp")
-	offRealmProtoS = off("Realm.regexpProtoShape")
-	offRealmInitS = off("Realm.regexpInitShape")
-	leg := off("Realm.legacyRegExp")
-	offRealmLegInv = leg + off("legacyRegExpStatics.invalid")
-	offRealmLegIn = leg + off("legacyRegExpStatics.input")
-	offRealmLegSub = leg + off("legacyRegExpStatics.subject")
-	offRealmLegBuf = leg + off("legacyRegExpStatics.bufs")
-	offRealmLegWh = leg + off("legacyRegExpStatics.which")
-	offRealmLegN = leg + off("legacyRegExpStatics.n")
-	offRORdRe = off("regexpObject.rd") + off("regexpData.re")
-	offRORdRealm = off("regexpObject.rd") + off("regexpData.realm")
-	offFastFlags = off("NativeFast.Flags")
-	offFastKind = off("NativeFast.Kind")
-	offFastHasReq = off("NativeFast.HasReqLit")
-	offFastAnchored = off("NativeFast.Anchored")
-	offFastLitPtr = off("NativeFast.LitPtr")
-	offFastLitLen = off("NativeFast.LitLen")
-	offFastReqPtr = off("NativeFast.ReqLitPtr")
-	offFastReqLen = off("NativeFast.ReqLitLen")
-	offFastReqMin = off("NativeFast.ReqLitMinOff")
-	offFastClsBits = off("NativeFast.ClassBits")
-	offRegLitC = off("regexpLiteral.c")
-	offRegLitRe = off("regexpLiteral.re")
-	sizeRegLit = size("regexpLiteral")
-	offRCRC = off("regCode.rc")
-	offBCRCConsts = off("RegCode.Constants")
-	offClFn = off("closure.fn")
-	offFnConsts = off("Function.Constants")
-	sizeConst = size("Constant")
+	offSCK = off("SwitchCase.K")
+	offSCTo = off("SwitchCase.To")
+	sizeSC = size("SwitchCase")
 }
 
 // scr is scratch word i.
@@ -679,14 +604,57 @@ func rtRel(off int32) int32 { return off - int32(rtBase) }
 
 func ccRel(off int32) int32 { return off - int32(ccBase) }
 
-// A native frame's record (vm's nativeRecord), the two registers below
-// its window that register code reserves (bytecode.RFrameRecRegs), by its
-// words' offsets from the window: the continuation its return goes to and
-// its caller's closure; its caller's call instruction's address and the
-// caller's window.
+// A native frame's record (vm's nativeRecord), the four 8-byte registers below
+// its window that register code reserves (bytecode.RFrameRecRegs = 4):
+// continuation code address, caller closure pointer, caller call instruction
+// address, and caller window address.
 const (
-	recRet  = -16 * bytecode.RFrameRecRegs
+	recRet  = -8 * bytecode.RFrameRecRegs
 	recClos = recRet + 8
 	recPC   = recRet + 16
 	recBase = recRet + 24
+
+	// coreNum and coreRef are the displacements of a JIT level's core header
+	// words -- its depth (abi.LevelDepth) and its closure (abi.LevelClosure)
+	// -- from its frame's end (past the 4 frame record slots).
+	coreRef = recRet - 8  // -40: slot frameEnd-5 (abi.LevelClosure)
+	coreNum = recRet - 16 // -48: slot frameEnd-6 (abi.LevelDepth)
 )
+
+// jitCallSpec is what a builtin's native Call (jitCall) is given: the
+// level's In word holding the builtin's call's description (an
+// abi.GoCallState, which jitBack takes as a call of Go's: its keep cell,
+// where the answer goes), the level's context's offset of the receiver's
+// Value, the level's In word that says, while the callee's frames run,
+// what the builtin was doing (stageAs, 0 where the call is refused or
+// done), and the jitState's count of the calls it made.
+type jitCallSpec struct {
+	desc, recv, stage, stageAs, count int32
+	// way is the level's In word whose low bit says the function is given
+	// one argument, the Value at arg past the description's LeafForm.
+	way, arg int32
+	// check says the level's native context was only taken (jitTake):
+	// once the callee is found to need a frame (no leaf), the level is
+	// checked as jitIn checks one (jitLevel), taken again with its depth,
+	// failing where it may not call by the handlers; and the inlined frames
+	// it is made from are counted there, by its description (inlinedFrames).
+	check bool
+}
+
+// The InSave words past the registers, linkTail's: the context's words it
+// changes as it gives the frame up (Locals, Stack, Code, the VM's stack's
+// top), the call's kind and argument count, and the code's depth word.
+const (
+	saveLocals = 24 + iota
+	saveStack
+	saveCode
+	saveTop
+	saveOp
+	saveDepth
+)
+
+// saveAt is the offset in the In words of InSave's word i.
+func saveAt(i int) int32 { return abi.OffInSave + int32(8*i) }
+
+// The words past the registers lie in InSave.
+var _ [abi.InSaveWords - 1 - saveDepth]struct{}

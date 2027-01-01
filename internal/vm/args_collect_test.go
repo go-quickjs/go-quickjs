@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"runtime"
 	"strconv"
 	"testing"
 )
@@ -37,9 +36,7 @@ func TestReturnedArgumentsCollected(t *testing.T) {
 				if len(r.argStack) != 0 || cap(r.argStack) == 0 {
 					t.Fatalf("saved argument buffer: len=%d cap=%d", len(r.argStack), cap(r.argStack))
 				}
-				for range 4 {
-					runtime.GC()
-				}
+				r.heap.CollectMajor()
 				v, err := r.Run(compileForTest(t, `refs.every(ref => ref.deref() === undefined)`))
 				if err != nil {
 					t.Fatal(err)
@@ -59,7 +56,7 @@ func TestArgumentSweepPreservesLiveArguments(t *testing.T) {
 		t.Run("native="+strconv.FormatBool(native), func(t *testing.T) {
 			r := newTestRuntime(t, Config{}.withNative(native))
 			defer r.Close()
-			r.global.setOwnRaw(r.atoms.intern("sweep"), Obj(r.newNativeFunc("sweep", 0,
+			r.objSetOwnRaw(r.global, r.atoms.intern("sweep"), Obj(r.newNativeFunc("sweep", 0,
 				func(rt *Runtime, this Value, args []Value) (Value, error) {
 					rt.clearReturnedFrames()
 					return Undefined, nil
@@ -111,9 +108,7 @@ func TestArgumentsLayoutReleasesCallee(t *testing.T) {
 	if r.argsLayouts[1] == nil {
 		t.Fatal("no mapped arguments layout")
 	}
-	for range 4 {
-		runtime.GC()
-	}
+	r.heap.CollectMajor()
 	v, err := r.Run(compileForTest(t, "ref.deref() === undefined"))
 	if err != nil || !v.BoolValue() {
 		t.Fatalf("first mapped callee still reachable: %v, %v", v, err)

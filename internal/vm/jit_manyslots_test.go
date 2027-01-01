@@ -85,7 +85,7 @@ func TestJITManySlots(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answers = append(answers, v.String().Go())
+			answers = append(answers, want.strGo(v.String()))
 		}
 		want.Close()
 		want.ReleaseClosed()
@@ -108,7 +108,7 @@ func TestJITManySlots(t *testing.T) {
 							if err != nil {
 								t.Fatal(err)
 							}
-							if got := v.String().Go(); got != answers[i] {
+							if got := r.strGo(v.String()); got != answers[i] {
 								t.Fatalf("%s: got %s, interpreter %s", round, got, answers[i])
 							}
 						}
@@ -163,6 +163,7 @@ func TestJITManySlotsCompileTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		var before, after runtime.MemStats
+		// Go's alone: a compile makes nothing of the engine's.
 		runtime.ReadMemStats(&before)
 		start := time.Now()
 		if _, err := r.Run(call); err != nil {

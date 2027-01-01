@@ -46,17 +46,17 @@ func TestRegDirectTailCallbacks(t *testing.T) {
 			r.Close()
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), round+"|"+round+"|"+round; got != want {
+		if got, want := r.strGo(v.String()), round+"|"+round+"|"+round; got != want {
 			t.Errorf("quirks %v: got %q, want %q", cfg.NodeQuirks, got, want)
 		}
 		for _, name := range []string{"row", "variable", "recurse", "toBound", "toArgs", "toFail", "arrow"} {
-			fd := r.global.getOwn(r.atoms.intern(name)).value().Object().fn()
+			fd := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object())
 			if !fd.closure.fn.HasTailCall || fd.regCall == nil {
 				t.Errorf("quirks %v: %s: tail calls %v, direct entry %v", cfg.NodeQuirks, name, fd.closure.fn.HasTailCall, fd.regCall != nil)
 			}
 		}
 		if !cfg.NodeQuirks {
-			callback := r.global.getOwn(r.atoms.intern("row")).value()
+			callback := r.objGetOwn(r.global, r.atoms.intern("row")).value()
 			ready := r.regCallbackOf(callback, Undefined)
 			if ready == nil {
 				t.Fatal("tail-calling row callback was not retained")
@@ -77,7 +77,7 @@ func TestRegRetainedTailWindow(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	r.global.setOwnRaw(r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 1,
+	r.objSetOwnRaw(r.global, r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 1,
 		func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			saved, depth := rt.stackTop, rt.frameDepth
 			ready := rt.regCallbackOf(args[0], Undefined)
@@ -166,7 +166,7 @@ func TestRegTailCallbacksInTailChains(t *testing.T) {
 			p := compileForTest(t, c.src)
 			for round := range 3 {
 				v, err := r.Run(p)
-				if err != nil || v.String().Go() != c.want {
+				if err != nil || r.strGo(v.String()) != c.want {
 					t.Errorf("quirks %v, case %d, round %d: got %v, %v; want %s", cfg.NodeQuirks, i, round, v, err, c.want)
 				}
 			}

@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	a64 "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
-	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
 )
 
 // The arm64 compiler's templates: each operation the compiler owns in
@@ -131,8 +131,8 @@ func (c *Compiler) loadInt(x XReg, v int32) { c.fconst(x, int64(v)) }
 
 // loadEmpty is R[A] = the empty string, the context's.
 func (c *Compiler) loadEmpty(A uint16) {
-	c.a.Load(x5, ctx, c.l.CtxStrBits)
-	c.storeValue(A, c.l.CtxEmptyStr, ctx)
+	c.a.Load(x5, ctx, c.l.CtxEmptyStr)
+	c.a.Store(rgs, slotOff(A), x5)
 }
 
 // jmp is an unconditional jump of the instruction w at pc to target.
@@ -253,12 +253,134 @@ func (c *Compiler) index(r Reg, x XReg, miss Label) {
 	a.BCond(NE, miss)
 }
 
-// object puts in x3 the object register r holds, going to miss where it
-// holds none. It uses x5 and x6.
+// refToPtr converts a zero-extended uint32 heap.Ref in ref into a pointer
+// in dst (cageBase + ref<<3). tmp must differ from ref.
+func (c *Compiler) refToPtr(dst, ref, tmp Reg) {
+	a := &c.a
+	a.Load(tmp, ctx, c.l.CtxCageBase)
+	a.AddLsl(dst, tmp, ref, 3)
+}
+
+// objectFromVal validates that val is TagObject with non-zero Ref and puts
+// its engine-heap pointer in ptrDst, else jumps to miss. tmp is scratch
+// (must differ from val and ptrDst).
+func (c *Compiler) objectFromVal(ptrDst, val, tmp Reg, miss Label) {
+	a := &c.a
+	a.Load(tmp, ctx, c.l.CtxObjBits)
+	a.Op(a64.Eor, tmp, tmp, val, true)
+	a.MovRR32(ptrDst, tmp)
+	a.Cmp(tmp, ptrDst, true)
+	a.BCond(NE, miss)
+	a.Cbz(ptrDst, miss, false)
+	if ptrDst == tmp {
+		panic("baseline: objectFromVal ptrDst == tmp")
+	}
+	a.Load(tmp, ctx, c.l.CtxCageBase)
+	a.AddLsl(ptrDst, tmp, ptrDst, 3)
+}
+
+// stringFromVal validates that val is TagString with non-zero Ref and puts
+// its engine-heap pointer in ptrDst, else jumps to miss. tmp is scratch
+// (must differ from val and ptrDst).
+func (c *Compiler) stringFromVal(ptrDst, val, tmp Reg, miss Label) {
+	a := &c.a
+	a.Load(tmp, ctx, c.l.CtxStrBits)
+	a.Op(a64.Eor, tmp, tmp, val, true)
+	a.MovRR32(ptrDst, tmp)
+	a.Cmp(tmp, ptrDst, true)
+	a.BCond(NE, miss)
+	a.Cbz(ptrDst, miss, false)
+	a.Load(tmp, ctx, c.l.CtxCageBase)
+	a.AddLsl(ptrDst, tmp, ptrDst, 3)
+}
+
+// shapeMatch checks that shReg (*shape pointer) is non-nil, has a non-zero
+// recordID, and matches objPtr.Aux32 (uint32), else jumps to miss.
+// Clobbers tmp (may equal shReg) and x6.
+func (c *Compiler) shapeMatch(objPtr, shReg, tmp Reg, miss Label) {
+	a, l := &c.a, c.l
+	a.Cbz(shReg, miss, true)
+	a.LoadU32(tmp, shReg, l.ShapeRecordID)
+	a.LoadU32(x6, objPtr, l.ObjShape)
+	a.Cmp(tmp, x6, false)
+	a.BCond(NE, miss)
+}
+
+// loadObjShape loads the *shape of objPtr via objPtr.Aux32 -> rt.shapeTable[id]
+// into dst, going to miss if id == 0, out of bounds, or nil. tmp must differ
+// from dst, objPtr, and x6.
+func (c *Compiler) loadObjShape(dst, objPtr, tmp Reg, miss Label) {
+	a, l := &c.a, c.l
+	a.LoadU32(tmp, objPtr, l.ObjShape)
+	a.Load(dst, ctx, l.CtxRT)
+	a.Load(x6, dst, l.RtShapeTable+8)
+	a.Cmp(tmp, x6, true)
+	a.BCond(HS, miss)
+	a.Load(dst, dst, l.RtShapeTable)
+	a.LoadIdx(dst, dst, tmp, true)
+	a.Cbz(dst, miss, true)
+}
+
+// loadValn puts objPtr's property count in dst (uint8 Valn, or uint32
+// ValueArrayHeader.InitLen when Valn == 255). tmp must differ from dst and objPtr.
+func (c *Compiler) loadValn(dst, objPtr, tmp Reg) {
+	a, l := &c.a, c.l
+	done := a.NewLabel()
+	a.LoadU8(dst, objPtr, l.ObjValn)
+	a.CmpImm(dst, 255, false)
+	a.BCond(NE, done)
+	a.LoadU32(tmp, objPtr, l.ObjValp)
+	a.Load(dst, ctx, l.CtxCageBase)
+	a.AddLsl(tmp, dst, tmp, 3)
+	a.AddImm(tmp, tmp, -int64(l.VAHdrSize), true)
+	a.LoadU32(dst, tmp, l.VAInitLen)
+	a.Bind(done)
+}
+
+// propSlotAddr puts the address of property slot idxReg of objPtr in dst
+// (cageBase + (objPtr.Vals + idxReg)<<3). tmp must differ from objPtr and
+// idxReg (dst may equal idxReg or tmp).
+func (c *Compiler) propSlotAddr(dst, objPtr, idxReg, tmp Reg) {
+	a, l := &c.a, c.l
+	a.LoadU32(tmp, objPtr, l.ObjValp)
+	a.Op(a64.Add, tmp, tmp, idxReg, true)
+	a.Load(dst, ctx, l.CtxCageBase)
+	a.AddLsl(dst, dst, tmp, 3)
+}
+
+// externData puts in dataDst the Go payload of the object at objPtr, whose
+// ExternSlot's address is at externOff, or goes to miss where it has none or
+// one of another type than the word at [ctx+typeOff]. tmp must differ from
+// dataDst, objPtr, and x6; dataDst may be objPtr.
+func (c *Compiler) externData(dataDst, objPtr Reg, externOff, typeOff int32, tmp Reg, miss Label) {
+	a, l := &c.a, c.l
+	a.Load(tmp, objPtr, externOff)
+	a.Cbz(tmp, miss, true)
+	a.Load(dataDst, tmp, l.ESData)
+	c.cmpMem(dataDst, ctx, typeOff)
+	a.BCond(NE, miss)
+	a.Load(dataDst, tmp, l.ESData+8)
+}
+
+// externDataWord is externData comparing the payload's type word against
+// the immediate typeWord.
+func (c *Compiler) externDataWord(dataDst, objPtr Reg, externOff int32, typeWord uint64, tmp Reg, miss Label) {
+	a, l := &c.a, c.l
+	a.Load(tmp, objPtr, externOff)
+	a.Cbz(tmp, miss, true)
+	a.Load(dataDst, tmp, l.ESData)
+	c.lit(x6, typeWord)
+	a.Cmp(dataDst, x6, true)
+	a.BCond(NE, miss)
+	a.Load(dataDst, tmp, l.ESData+8)
+}
+
+// object puts in x3 the engine-heap object pointer register r holds,
+// leaving the full NaN-boxed Value in x5, going to miss where it holds none.
+// It uses x4.
 func (c *Compiler) object(r uint16, miss Label) {
 	c.ldSlot(x5, r)
-	c.isObject(x5, miss)
-	c.ldPtr(x3, r)
+	c.objectFromVal(x3, x5, x4, miss)
 }
 
 // icEntry puts in x1 the address of the site's cache entry C: x22 is the
@@ -276,21 +398,6 @@ func (c *Compiler) icEntry(C int) {
 		a.Bind(ok)
 	}
 	a.AddImm(x1, icr, off, true)
-}
-
-// valp puts in dst the address of the value at the slot index idx of the
-// object at obj: its values' address plus idx*16. It uses x6.
-func (c *Compiler) valp(dst, obj, idx Reg) {
-	c.a.Load(x6, obj, c.l.ObjValp)
-	c.a.AddLsl(dst, x6, idx, 4)
-}
-
-// shapeIs goes to l where the object at obj is not of the shape at
-// [base+disp] (ne), or is (eq). It uses r and x6.
-func (c *Compiler) shapeCmp(r, obj, base Reg, disp int32) {
-	c.a.Load(r, base, disp)
-	c.a.Load(x6, obj, c.l.ObjShape)
-	c.a.Cmp(r, x6, true)
 }
 
 // addProp is add_prop's R[A].name += R[B], and add_prop_imm's += SB, by
@@ -311,10 +418,10 @@ func (c *Compiler) addProp(pc int, w bytecode.RInstr, imm bool) bool {
 	}
 	c.object(w.A(), miss)
 	c.icEntry(C)
-	c.shapeCmp(x4, x3, x1, l.CacheOwnShape)
-	a.BCond(NE, miss)
+	a.Load(x4, x1, l.CacheOwnShape)
+	c.shapeMatch(x3, x4, x4, miss)
 	a.LoadS32(x2, x1, l.CacheIdx)
-	c.valp(x2, x3, x2)
+	c.propSlotAddr(x2, x3, x2, x4)
 	if imm {
 		c.fconst(1, int64(w.SB()))
 	}
@@ -350,22 +457,12 @@ func (c *Compiler) elemsDense(mask uint16, miss Label) {
 	a.BCond(NE, miss)
 }
 
-// elemAt puts in r the address of element idx of the object at x3, where
-// idx is below its length, else goes to past. It uses x6.
-func (c *Compiler) elemAt(r, idx Reg, past Label) {
-	a := &c.a
-	a.Load(x6, x3, c.l.ObjSize+8)
-	a.Cmp(idx, x6, true)
-	a.BCond(HS, past)
-	a.Load(x6, x3, c.l.ObjSize)
-	a.AddLsl(r, x6, idx, 4)
-}
-
 // addIndex is a statement's update of a dense array's element holding a
 // number, by a number: add_index's R[A][R[B]] += R[C], add_index_k's
 // R[A][C] += R[B] and add_index_imm's R[A][R[B]] += SC, the element's
 // word alone written. Anything else its handler's.
 func (c *Compiler) addIndex(pc int, w bytecode.RInstr, op bytecode.ROp) bool {
+	a := &c.a
 	l := c.l
 	A := w.A()
 	if c.cache.find(A) >= 0 {
@@ -386,27 +483,22 @@ func (c *Compiler) addIndex(pc int, w bytecode.RInstr, op bytecode.ROp) bool {
 	}
 	c.object(A, miss)
 	if op == bytecode.RAddIndexK {
-		c.a.MovImm(x1, uint64(w.C()))
+		a.MovImm(x1, uint64(w.C()))
 	} else {
 		c.index(x1, xk, miss)
 	}
 	c.elemsDense(l.FlagMapped|l.FlagShared|l.FlagExt, miss)
-	c.elemAt(x1, x1, miss)
+	a.LoadU32(x2, x3, l.ArrElems)
+	a.Cbz(x2, miss, false)
+	a.LoadU32(x4, x3, l.ArrLen)
+	a.Cmp(x1, x4, true)
+	a.BCond(HS, miss)
+	a.Op(a64.Add, x2, x2, x1, true)
+	a.Load(x4, ctx, l.CtxCageBase)
+	a.AddLsl(x1, x4, x2, 3)
 	c.numberAdd(x1, xv, miss)
 	c.stats.Owned++
 	return true
-}
-
-// isString goes to miss where the number word in w is not a string's. It
-// uses x1.
-func (c *Compiler) isString(w Reg, miss Label) {
-	a := &c.a
-	a.Op(a64.Eor, x1, w, tag, true)
-	a.ShiftImm(a64.Lsr, x1, x1, 16, true)
-	a.Cbnz(x1, miss, true)
-	a.Ubfx(x1, w, 0, 8)
-	a.CmpImm(x1, int64(c.l.KindString), false)
-	a.BCond(NE, miss)
 }
 
 // charCodeAt is char_code_at's s.charCodeAt(i) of a flat string, the
@@ -432,37 +524,35 @@ func (c *Compiler) charCodeAt(pc int, w bytecode.RInstr) bool {
 	xi := c.num(X, miss)
 	// The string.
 	c.ldSlot(x5, B)
-	c.isString(x5, miss)
-	c.ldPtr(x3, B)
+	c.stringFromVal(x3, x5, x1, miss)
 	// The method: String.prototype's entry for the key, of this
 	// prototype and its shape, the built-in.
 	a.Load(x2, ctx, l.CtxRT)
 	a.Load(x2, x2, l.RtRealm)
 	a.Load(x4, ctx, l.CtxProtoStr)
-	a.LoadIdx(x4, x2, x4, false)
-	a.Cbz(x4, miss, true)
+	a.Op(a64.Add, x4, x2, x4, true)
+	a.LoadU32(x4, x4, 0)
+	a.Cbz(x4, miss, false)
 	a.Load(x6, ctx, l.CtxPrimProps)
 	a.AddImm(x1, x6, int64(key&63)*int64(l.PrimSize), true)
 	a.Op(a64.Add, x1, x1, x2, true)
 	a.LoadU32(x5, x1, l.PrimKey)
 	a.CmpImm(x5, int64(key), false)
 	a.BCond(NE, miss)
-	c.cmpMem(x4, x1, l.PrimProto)
+	a.LoadU32(x6, x1, l.PrimProto)
+	a.Cmp(x4, x6, false)
 	a.BCond(NE, miss)
-	c.shapeCmp(x5, x4, x1, l.PrimShape)
-	a.BCond(NE, miss)
+	c.refToPtr(x4, x4, x6)
+	a.Load(x5, x1, l.PrimShape)
+	c.shapeMatch(x4, x5, x5, miss)
 	a.LoadS32(x5, x1, l.PrimIdx)
-	c.valp(x5, x4, x5)
+	c.propSlotAddr(x5, x4, x5, x6)
 	a.Load(x1, x5, 0)
-	c.isObject(x1, miss)
-	a.Load(x5, x5, 8)
-	a.LoadU16(x2, x5, l.ObjFlags)
-	a.TstImm(x2, uint64(l.FlagHasData), false)
-	a.BCond(EQ, miss)
-	a.Load(x2, x5, l.ObjExtData)
-	c.cmpMem(x2, ctx, l.CtxFuncType)
+	c.objectFromVal(x4, x1, x6, miss)
+	a.LoadU8(x2, x4, l.ObjClass)
+	a.CmpImm(x2, int64(l.ClassFunction), false)
 	a.BCond(NE, miss)
-	a.Load(x5, x5, l.ObjExtData+8)
+	c.externData(x5, x4, l.FuncExtern, l.CtxFuncType, x2, miss)
 	a.LoadU8(x2, x5, l.FDElemOp)
 	a.CmpImm(x2, int64(l.ElemStrCharCodeAt), false)
 	a.BCond(NE, miss)
@@ -472,13 +562,13 @@ func (c *Compiler) charCodeAt(pc int, w bytecode.RInstr) bool {
 	// NaN.
 	wide, have, nan, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Fcvtzs(x1, xi)
-	c.cmpMem(x1, x3, l.StrLen)
+	a.LoadU32(x6, x3, l.StrLen)
+	a.Cmp(x1, x6, true)
 	a.BCond(HS, nan)
-	a.Load(x6, x3, l.StrLeft)
-	a.Cbnz(x6, miss, true)
-	a.LoadU8(x2, x3, l.StrASCII)
-	a.Cbz(x2, wide, false)
-	a.Load(x2, x3, l.StrS)
+	a.LoadU8(x2, x3, l.ObjClass)
+	a.CmpImm(x2, int64(l.KindFlatASCII), false)
+	a.BCond(NE, wide)
+	a.AddImm(x2, x3, int64(l.StrS), true)
 	a.LoadU8Idx(x1, x2, x1)
 	a.Bind(have)
 	a.Scvtf(0, x1, true)
@@ -500,7 +590,7 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 	l := c.l
 	A, B := w.A(), w.B()
 	t := pc + 1 + int(w.SC())
-	if c.cache.find(B) >= 0 || t <= pc || t >= len(c.t.Code) {
+	if l.IterType == 0 || c.cache.find(B) >= 0 || t <= pc || t >= len(c.t.Code) {
 		return false
 	}
 	miss := c.miss(pc, w)
@@ -509,22 +599,26 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 	a.LoadU8(x1, x3, l.ObjClass)
 	a.CmpImm(x1, int64(l.ClassCursor), false)
 	a.BCond(NE, miss)
+	c.externDataWord(x4, x3, l.ObjExtData, l.IterType, x1, miss)
+	a.MovRR(x3, x4)
 	a.LoadU8(x1, x3, l.ItDone)
 	a.Cbnz(x1, miss, false)
-	a.Load(x4, x3, l.ItArr)
-	a.Cbz(x4, miss, true)
+	a.LoadU32(x4, x3, l.ItArr)
+	a.Cbz(x4, miss, false)
+	c.refToPtr(x4, x4, x2)
 	a.Load(x1, x3, l.ItIdx)
 	a.LoadU16(x2, x4, l.ObjFlags)
 	a.AndImm(x2, x2, uint64(l.FlagExt|l.FlagSparse), false)
 	a.CmpImm(x2, int64(l.FlagExt), false)
 	a.BCond(NE, miss)
 	end := a.NewLabel()
-	a.Load(x6, x4, l.ObjSize+8)
+	a.LoadU32(x6, x4, l.ArrLen)
 	a.Cmp(x1, x6, true)
 	a.BCond(HS, end)
-	a.Load(x6, x4, l.ObjSize)
-	a.AddLsl(x1, x6, x1, 4)
-	a.Load(x5, x1, 0)
+	a.LoadU32(x6, x4, l.ArrElems)
+	a.Cbz(x6, miss, false)
+	c.refToPtr(x4, x6, x2)
+	a.LoadIdx(x5, x4, x1, true)
 	c.const64(x2, l.HoleWord)
 	a.Cmp(x5, x2, true)
 	a.BCond(EQ, miss)
@@ -532,7 +626,7 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 	a.AddImm(x6, x6, 1, true)
 	a.Store(x3, l.ItIdx, x6)
 	c.cache.drop(A)
-	c.storeValue(A, 8, x1)
+	a.Store(rgs, slotOff(A), x5)
 	c.laterK(coldItem{f: ckStepEnd, l: labs(end), pc: int32(t)})
 	c.stats.Owned++
 	return true
@@ -543,10 +637,8 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 func (c *Compiler) cmpUpval(pc int, w bytecode.RInstr, cond bcond) bool {
 	a := &c.a
 	c.room(1)
-	// The block's slots written back before the upvalue is read: a pointer
-	// word's clearing while the collector marks keeps the registers the
-	// cache holds alone (barrierRoutine), and F1, the upvalue's, is none.
-	// A miss then has nothing to write back.
+	// The block's slots written back before the upvalue is read, so that a
+	// miss has nothing to write back.
 	c.flush()
 	miss := c.miss(pc, w)
 	if c.goCompareOK(w) {
@@ -843,9 +935,7 @@ func (c *Compiler) nullJump(pc int, w bytecode.RInstr, when bool) bool {
 		if !strict {
 			c.cmpMem(x5, ctx, l.CtxUndef)
 			a.BCond(EQ, yes)
-			c.cmpMem(x5, ctx, l.CtxObjBits)
-			a.BCond(NE, no)
-			c.ldPtr(x4, A)
+			c.objectFromVal(x4, x5, x1, no)
 			a.LoadU16(x1, x4, l.ObjFlags)
 			a.TstImm(x1, uint64(l.FlagHTMLDDA), false)
 			a.BCond(NE, miss)
@@ -902,9 +992,7 @@ func (c *Compiler) jumpTypeof(pc int, w bytecode.RInstr) bool {
 			// is "undefined": the handler's.
 			c.cmpMem(x5, ctx, l.CtxUndef)
 			a.BCond(EQ, match)
-			c.cmpMem(x5, ctx, l.CtxObjBits)
-			a.BCond(NE, odd)
-			c.ldPtr(x4, A)
+			c.objectFromVal(x4, x5, x2, odd)
 			a.LoadU16(x2, x4, l.ObjFlags)
 			a.TstImm(x2, uint64(l.FlagHTMLDDA), false)
 			a.BCond(NE, miss)
@@ -918,40 +1006,30 @@ func (c *Compiler) jumpTypeof(pc int, w bytecode.RInstr) bool {
 		case 3:
 			a.Cmp(x5, tag, true)
 			a.BCond(LO, match)
-			a.B(other)
+			a.B(odd)
 		case 4:
-			a.Cmp(x5, tag, true)
-			a.BCond(LO, other)
-			a.Op(a64.Eor, x1, x5, tag, true)
-			a.ShiftImm(a64.Lsr, x1, x1, 16, true)
-			a.Cbnz(x1, other, true)
-			a.Ubfx(x1, x5, 0, 8)
-			a.CmpImm(x1, int64(l.KindString), false)
+			a.ShiftImm(a64.Lsr, x1, x5, 32, true)
+			a.CmpImm(x1, int64(l.TagStrHi), false)
 			a.BCond(EQ, match)
 			a.B(odd)
 		case 1, 7:
-			// An object: a function's where its data is one's, a
-			// proxy's and one == null the handler's; else an object's.
+			// An object: a function's where its class is ClassFunction,
+			// a proxy's and one == null the handler's; else an object's.
 			// null is an object's too.
-			fn, plainObj := a.NewLabel(), a.NewLabel()
+			fn := a.NewLabel()
 			if t == 1 {
 				c.cmpMem(x5, ctx, l.CtxNull)
 				a.BCond(EQ, match)
 			}
-			c.cmpMem(x5, ctx, l.CtxObjBits)
-			a.BCond(NE, odd)
-			c.ldPtr(x4, A)
+			c.objectFromVal(x4, x5, x2, odd)
 			a.LoadU16(x2, x4, l.ObjFlags)
 			a.TstImm(x2, uint64(l.FlagHTMLDDA), false)
 			a.BCond(NE, miss)
-			a.TstImm(x2, uint64(l.FlagHasData), false)
-			a.BCond(EQ, plainObj)
-			a.Load(x1, x4, l.ObjExtData)
-			c.cmpMem(x1, ctx, l.CtxFuncType)
+			a.LoadU8(x1, x4, l.ObjClass)
+			a.CmpImm(x1, int64(l.ClassFunction), false)
 			a.BCond(EQ, fn)
-			c.cmpMem(x1, ctx, l.CtxProxyType)
+			a.CmpImm(x1, int64(l.ClassProxy), false)
 			a.BCond(EQ, miss)
-			a.Bind(plainObj)
 			if t == 1 {
 				a.B(match)
 				a.Bind(fn)
@@ -982,9 +1060,8 @@ func (c *Compiler) jumpTypeof(pc int, w bytecode.RInstr) bool {
 	return true
 }
 
-// loadConst is R[A] = Constants[BC]: a number held, any other Value
-// copied from the template's constants, its pointer word stored as the
-// handlers store one.
+// loadConst is R[A] = Constants[BC]: a number held, any other Value's word
+// copied from the template's constants.
 func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 	a := &c.a
 	i := int(w.BC())
@@ -1014,12 +1091,12 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 			c.stats.Owned++
 			return true
 		}
-		c.ccElem(x1, c.l.CCConsts, 16*uint64(i))
+		c.ccElem(x1, c.l.CCConsts, 8*uint64(i))
 	} else {
-		c.lit(x1, uint64(c.t.ConstsAddr)+16*uint64(i))
+		c.lit(x1, uint64(c.t.ConstsAddr)+8*uint64(i))
 	}
 	a.Load(x5, x1, 0)
-	c.storeValue(A, 8, x1)
+	a.Store(rgs, slotOff(A), x5)
 	c.stats.Owned++
 	return true
 }
@@ -1168,11 +1245,11 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.ldSlot(x5, w.A())
 		a.Cmp(x5, tag, true)
 		a.BCond(LO, isNum)
-		c.const64(x4, c.l.TrueWord)
+		a.MovImm(x4, c.l.TrueWord)
 		a.Cmp(x5, x4, true)
 		a.BCond(EQ, yes)
 		for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
-			c.const64(x4, falsy)
+			a.MovImm(x4, falsy)
 			a.Cmp(x5, x4, true)
 			a.BCond(EQ, no)
 		}
@@ -1202,9 +1279,8 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 }
 
 // move is R[A] = R[B]: a number held in a register stays held, for A too;
-// any other register's Value is copied in the frame, its pointer word
-// stored as the handlers store one, and A's held number, if any,
-// forgotten.
+// any other register's word is copied in the frame, and A's held number,
+// if any, forgotten.
 func (c *Compiler) move(pc int, w bytecode.RInstr) {
 	a := &c.a
 	A, B := w.A(), w.B()
@@ -1221,54 +1297,9 @@ func (c *Compiler) move(pc int, w bytecode.RInstr) {
 	c.cache.drop(A)
 	if !c.moveSlotStamped(A, B) {
 		c.ldSlot(x5, B)
-		c.storeValue(A, slotOff(B)+8, rgs)
+		a.Store(rgs, slotOff(A), x5)
 	}
 	_ = pc
-}
-
-// storeValue stores a Value to register A in the frame: its number word
-// in x5, its pointer word at [base+refOff], stored plainly while the
-// collector does not mark and, where it differs from the frame's, by the
-// barrier's routine while it does.
-func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
-	c.a.Load(x4, base, refOff)
-	c.storeNumPtr(A)
-}
-
-// storeNumPtr stores a Value to register A in the frame, its number word
-// in x5 and its pointer word in x4, as storeValue stores one.
-func (c *Compiler) storeNumPtr(A uint16) {
-	l0 := c.a.NewLabels(2)
-	marking, done := l0, l0+1
-	c.a.EmitStoreNumPtr(rgs, x5, x4, wbf, slotOff(A), marking, done)
-	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
-}
-
-// storeNumPtrHot is storeNumPtr's hot code, its stub's labels marking and
-// done.
-func (c *Compiler) storeNumPtrHot(A uint16, marking, done Label) {
-	a := &c.a
-	a.Store(rgs, slotOff(A), x5)
-	c.testMarking(marking)
-	a.Store(rgs, slotOff(A)+8, x4)
-	a.Bind(done)
-}
-
-// slotStoreRoutine is the compile's store of x4 at [x20+x0], a frame
-// slot's pointer word, while the collector marks, by the barrier's routine
-// where it differs from the frame's; on at lnk.
-func (c *Compiler) slotStoreRoutine() Label {
-	if c.slotStore >= 0 {
-		return c.slotStore
-	}
-	if c.sharedRoutine(&c.slotStore, rSlotStore) {
-		return c.slotStore
-	}
-	a := &c.a
-	c.slotStore = a.NewLabel()
-	barrier := c.barrierRoutine()
-	c.laterK(coldItem{f: ckSlotStoreRoutine, l: labs(barrier)})
-	return c.slotStore
 }
 
 // literal is R[A] = undefined, null, true or false: its word, in the
@@ -1279,11 +1310,6 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	c.cache.drop(A)
 	c.const64(x5, word)
 	a.Store(rgs, slotOff(A), x5)
-	clr, back := a.NewLabel(), a.NewLabel()
-	c.ldPtr(x6, A)
-	a.Cbnz(x6, clr, true)
-	a.Bind(back)
-	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), imm: uint64(uint32(slotOff(A) + 8))})
 }
 
 // layWide32Routine lays wide32Routine's routine at k's label 0.
@@ -1338,38 +1364,60 @@ func (c *Compiler) layLearnRoutine(k *coldItem) {
 	a.Br(lnk)
 }
 
-// laySlotStoreRoutine lays slotStoreRoutine's routine, the barrier's at k's label 0.
-func (c *Compiler) laySlotStoreRoutine(k *coldItem) {
-	a := &c.a
-	barrier := k.lab(0)
-	same := a.NewLabel()
-	a.Bind(c.slotStore)
-	a.LoadIdx(x6, rgs, x0, false)
-	a.Cmp(x4, x6, true)
-	a.BCond(EQ, same)
-	a.Op(a64.Add, x0, rgs, x0, true)
-	a.MovRR(x1, x4)
-	c.jmpTo(barrier)
-	a.Bind(same)
-	a.Br(lnk)
-}
-
-// layCharCodeWide is a charCodeAt's cold paths: a two-byte string's at k's label 0, NaN at
-// its label 3, its labels miss, have and done 1, 2 and 4.
+// layCharCodeWide is charCodeAt's cold paths: a unit of a string that is not flat
+// ASCII -- a flattened rope's, of the string it leads to, or a FlatUTF8String's
+// (cached Units16 RawArray or fixed-width 3-byte WTF-8) -- at label 0 and out-of-range NaN
+// at label 3, with miss, have, and done at labels 1, 2, and 4.
 func (c *Compiler) layCharCodeWide(k *coldItem) {
 	a := &c.a
 	l := c.l
 	wide, miss, have, nan, done := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
 	a.Bind(wide)
-	a.Load(x2, x3, l.StrAux)
-	direct := a.NewLabel()
-	a.Cbz(x2, direct, true)
-	a.AddLsl(x2, x2, x1, 1)
-	a.LoadU16(x1, x2, 0)
-	a.B(have)
-	a.Bind(direct)
-	stringunit.ARM64(a, x3, x1, x2, l.StrS, l.StrLen, miss)
-	a.B(have)
+	if l.KindFlatUTF8 != 0 {
+		flat := a.NewLabel()
+		a.CmpImm(x2, int64(abi.StrKindThin), false)
+		a.BCond(NE, flat)
+		a.LoadU32(x2, x3, abi.StrThinTo)
+		c.refToPtr(x3, x2, x5)
+		a.LoadU8(x2, x3, l.ObjClass)
+		a.CmpImm(x2, int64(l.KindFlatASCII), false)
+		a.BCond(NE, flat)
+		a.AddImm(x2, x3, int64(l.StrS), true)
+		a.Op(a64.Add, x2, x2, x1, true)
+		a.LoadU8(x1, x2, 0)
+		a.B(have)
+		a.Bind(flat)
+		a.CmpImm(x2, int64(l.KindFlatUTF8), false)
+		a.BCond(NE, miss)
+		direct := a.NewLabel()
+		a.LoadU32(x2, x3, l.StrS) // Units16 Ref
+		a.Cbz(x2, direct, false)
+		c.refToPtr(x2, x2, x5)
+		a.AddImm(x2, x2, int64(l.VAHdrSize), true) // RawArrayHdrSize == 16
+		a.AddLsl(x2, x2, x1, 1)
+		a.LoadU16(x1, x2, 0)
+		a.B(have)
+		a.Bind(direct)
+		// Fixed-width 3-byte WTF-8: ByteLen == 3 * Length (Length is in x6).
+		a.AddLsl(x2, x6, x6, 1) // 3 * Length
+		a.LoadU32(x5, x3, l.StrByteLen)
+		a.Cmp(x2, x5, true)
+		a.BCond(NE, miss)
+		a.AddImm(x2, x3, int64(l.StrUTF8Data), true)
+		a.AddLsl(x1, x1, x1, 1) // 3 * idx
+		a.Op(a64.Add, x2, x2, x1, true)
+		a.LoadU8(x1, x2, 0)
+		a.AndImm(x1, x1, 15, false)
+		a.LoadU8(x5, x2, 1)
+		a.AndImm(x5, x5, 63, false)
+		a.AddLsl(x1, x5, x1, 6)
+		a.LoadU8(x5, x2, 2)
+		a.AndImm(x5, x5, 63, false)
+		a.AddLsl(x1, x5, x1, 6)
+		a.B(have)
+	} else {
+		a.B(miss)
+	}
 	a.Bind(nan)
 	a.LoadF(0, ctx, l.CtxNaN)
 	a.B(done)
@@ -1395,10 +1443,7 @@ func (c *Compiler) layTypeofOdd(k *coldItem) {
 	l := c.l
 	odd, other, miss := k.lab(0), k.lab(1), k.lab(2)
 	a.Bind(odd)
-	a.Cmp(x5, tag, true)
-	a.BCond(LO, other)
-	a.Ubfx(x1, x5, 0, 8)
-	a.CmpImm(x1, int64(l.KindUndefined), false)
-	a.BCond(LO, miss)
+	c.cmpMem(x5, ctx, l.CtxUninit)
+	a.BCond(EQ, miss)
 	a.B(other)
 }

@@ -34,14 +34,14 @@ func TestJITGoEntriesCensus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !v.IsNumber() || v.num != 634690 {
+	if !v.IsNumber() || v.Number() != 634690 {
 		t.Fatalf("caller(400) = %v, want 634690", v)
 	}
 	// A host's call of a compiled function, Go's call path's: the
 	// handlers' calls of kept are the bridge's from its first, its link
 	// given with its code.
 	kv, _ := r.GetProp(Obj(r.Global()), r.Intern("kept"))
-	if v, err := r.Call(kv, Undefined, []Value{Float(1), Float(2)}); err != nil || !v.IsNumber() || v.num != 3 {
+	if v, err := r.Call(kv, Undefined, []Value{Float(1), Float(2)}); err != nil || !v.IsNumber() || v.Number() != 3 {
 		t.Fatalf("kept(1, 2) = %v, %v; want 3", v, err)
 	}
 	m := r.JITGoEntries()

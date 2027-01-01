@@ -112,7 +112,7 @@ func TestJITRegTailInline(t *testing.T) {
 				n    int
 			}{{"tails", 3}, {"arrow", 1}, {"rec", 1}, {"captured", 2}} {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				e := r.jit.regCache[r.jitKeyOf(cl.fn)]
 				if e == nil || e.p == nil {
 					t.Errorf("%s: not compiled", c.name)

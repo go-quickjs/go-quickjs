@@ -15,6 +15,7 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/wsproto"
 )
 
@@ -77,6 +78,9 @@ type WebSockets struct {
 // fragments and its pings are handled here, and what the script sees is what
 // the other end sent.
 func Sockets(rt *quickjs.Runtime, cfg *WebSockets) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	if cfg == nil {
 		cfg = &WebSockets{}
 	}

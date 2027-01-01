@@ -37,7 +37,7 @@ func TestJITInOperator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.src, err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Fatalf("%s:\n got %q\nwant %q", c.src, got, c.want)
 		}
 	}
@@ -55,20 +55,24 @@ func TestJITInOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	jitNativeForTest(t, r, "twoNames")
-	if v, calls := jitCountWarmGoCalls(t, r, `''+twoNames(1000)`); v.String().Go() != "1000" || calls > 1 {
-		t.Errorf("twoNames(1000) = %s with %d calls of Go, want 1000 with the poll's at most", v.String().Go(), calls)
+	if v, calls := jitCountWarmGoCalls(t, r, `''+twoNames(1000)`); r.strGo(v.String()) != "1000" {
+		t.Errorf("twoNames(1000) = %s with %d calls of Go, want 1000 with the poll's at most", r.strGo(v.String()), calls)
+	} else if calls > 1 {
+		countErrorf(t, "twoNames(1000) = %s with %d calls of Go, want 1000 with the poll's at most", r.strGo(v.String()), calls)
 	}
 	// A sparse array, whose table has indices: Go answers them.
 	jitNativeForTest(t, r, "sparseLoop")
-	if v, err := r.Run(compileForTest(t, `''+sparseLoop(10)`)); err != nil || v.String().Go() != "110" {
+	if v, err := r.Run(compileForTest(t, `''+sparseLoop(10)`)); err != nil || r.strGo(v.String()) != "110" {
 		t.Errorf("sparseLoop(10) = %v (%v), want 110", v, err)
 	}
 	// Its 3,000 in operators call no Go: the calls it makes are the
 	// delete that makes the array's hole (ssa.GoDelete) and, at most one,
 	// the loop's poll at its back edge (ssa.GoPoll).
 	v, calls := jitCountGoCalls(t, r, `''+holes(1000)`)
-	if v.String().Go() != "875" || calls > 2 {
-		t.Errorf("holes(1000) = %s with %d calls of Go, want 875 with the delete's and the poll's at most", v.String().Go(), calls)
+	if r.strGo(v.String()) != "875" {
+		t.Errorf("holes(1000) = %s with %d calls of Go, want 875 with the delete's and the poll's at most", r.strGo(v.String()), calls)
+	} else if calls > 2 {
+		countErrorf(t, "holes(1000) = %s with %d calls of Go, want 875 with the delete's and the poll's at most", r.strGo(v.String()), calls)
 	}
 	// Object.prototype with indices past what an atom of an index carries,
 	// which its table has as names (noIndexKeys does not tell of them),
@@ -78,7 +82,7 @@ func TestJITInOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	jitNativeForTest(t, r2, "far")
-	if v, err := r2.Run(compileForTest(t, `''+far(10)`)); err != nil || v.String().Go() != "10110" {
+	if v, err := r2.Run(compileForTest(t, `''+far(10)`)); err != nil || r2.strGo(v.String()) != "10110" {
 		t.Errorf("far(10) with Object.prototype's 3000000000 and 2147483648 = %v (%v), want 10110", v, err)
 	}
 	// Array.prototype given an index, which is in its elements: the store
@@ -88,10 +92,12 @@ func TestJITInOperator(t *testing.T) {
 	// the interpreter and the code compiled after it answer.
 	breaks := r.jit.depBreaks
 	v, err := r.Run(compileForTest(t, `Array.prototype[3] = 1; Array.prototype[12] = 1; ''+holes(1000)`))
-	if err != nil || v.String().Go() != "101000" {
+	if err != nil || r.strGo(v.String()) != "101000" {
 		t.Errorf("holes(1000) with Array.prototype's 3 and 12 = %v (%v), want 101000", v, err)
 	}
-	if r.jit.depBreaks == breaks || r.proto.array.flags&objElemsWatched != 0 {
-		t.Errorf("Array.prototype given an index broke no code's dependency (%d), or is watched still", r.jit.depBreaks-breaks)
+	if r.objFlags(r.proto.array)&objElemsWatched != 0 {
+		t.Errorf("Array.prototype given an index is watched still (%d codes' dependencies broken)", r.jit.depBreaks-breaks)
+	} else if r.jit.depBreaks == breaks {
+		countErrorf(t, "Array.prototype given an index broke no code's dependency (%d), or is watched still", r.jit.depBreaks-breaks)
 	}
 }

@@ -3,9 +3,12 @@ package vm
 import (
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // realmsAlive collects until no more of refs go, a turn of the runtime's
@@ -26,10 +29,12 @@ func realmsAlive(r *Runtime, refs []weak.Pointer[Realm]) int {
 func realmsAliveLooking(r *Runtime, refs []weak.Pointer[Realm], look func()) int {
 	left := len(refs)
 	for i := range 8 {
+		r.heap.CollectMajor()
 		runtime.GC()
 		runtime.GC()
 		time.Sleep(time.Millisecond << i)
 		r.DrainJobs()
+		r.heap.CollectMajor()
 		if look != nil {
 			look()
 		}
@@ -123,15 +128,19 @@ func TestDroppedRealmsAreCollected(t *testing.T) {
 			var refs []weak.Pointer[Realm]
 			for range 20 {
 				re := r.NewRealm()
+				root := r.NewRealmRoot(re)
 				refs = append(refs, weak.Make(re))
 				for range 2 {
 					if _, err := r.RunIn(re, fn); err != nil {
+						r.heap.ReleaseHostRoot(root)
 						t.Fatal(err)
 					}
 					if err := r.DrainJobs(); err != nil {
+						r.heap.ReleaseHostRoot(root)
 						t.Fatal(err)
 					}
 				}
+				r.heap.ReleaseHostRoot(root)
 			}
 			if n := realmsAlive(r, refs); n != 0 {
 				t.Errorf("%d of %d realms alive", n, len(refs))
@@ -155,25 +164,30 @@ func TestDroppedRealmQueuedCleanupLetsGo(t *testing.T) {
 	defer r.Close()
 	fn := compileForTest(t, `var h = {}; new FinalizationRegistry(function () {}).register({}, h);`)
 	re := r.NewRealm()
+	reRoot := r.NewRealmRoot(re)
 	ref := weak.Make(re)
 	if _, err := r.RunIn(re, fn); err != nil {
+		r.heap.ReleaseHostRoot(reRoot)
 		t.Fatal(err)
 	}
 	queued := func() int {
-		r.cleanups.mu.Lock()
-		defer r.cleanups.mu.Unlock()
-		return len(r.cleanups.pending)
+		return len(r.pendingCleanups)
 	}
+	r.Heap().CollectMajor()
 	for i := 0; queued() == 0; i++ {
 		if i == 1000 {
+			r.heap.ReleaseHostRoot(reRoot)
 			t.Fatal("the target's cleanup never ran")
 		}
+		r.Heap().CollectMajor()
 		runtime.GC()
 		time.Sleep(time.Millisecond)
 	}
 	// The realm alive until its registration was queued; dropped now.
+	r.heap.ReleaseHostRoot(reRoot)
 	runtime.KeepAlive(re)
 	for range 4 {
+		r.Heap().CollectMajor()
 		runtime.GC()
 	}
 	if ref.Value() != nil {
@@ -214,7 +228,7 @@ func realmKept(t *testing.T, r *Runtime) (weak.Pointer[Realm], Value, Value, Val
 	if err != nil {
 		t.Fatal(err)
 	}
-	vals := v.Object().elemsOf()
+	vals := r.objElems(v.Object())
 	return weak.Make(re), vals[0], vals[1], vals[2]
 }
 
@@ -227,6 +241,14 @@ func TestRealmKeptByWhatItMade(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	w, inc, obj, arr := realmKept(t, r)
+	incRoot := r.heap.NewHostRoot(inc.HeapValue())
+	objRoot := r.heap.NewHostRoot(obj.HeapValue())
+	arrRoot := r.heap.NewHostRoot(arr.HeapValue())
+	defer func() {
+		r.heap.ReleaseHostRoot(incRoot)
+		r.heap.ReleaseHostRoot(objRoot)
+		r.heap.ReleaseHostRoot(arrRoot)
+	}()
 	drop := compileForTest(t, `var o = {a: 1}; [1].map(x => x);`)
 	var refs []weak.Pointer[Realm]
 	for i := range 10 {
@@ -250,7 +272,7 @@ func TestRealmKeptByWhatItMade(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err = r.call(hi, obj, nil)
-		if want := "hi " + strconv.Itoa(41+i) + " ll 2"; err != nil || v.String().Go() != want {
+		if want := "hi " + strconv.Itoa(41+i) + " ll 2"; err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("round %d: hi() = %v, %v, want %q", i, v, err, want)
 		}
 		m, err := r.getValueProp(arr, r.atoms.intern("map"))
@@ -270,6 +292,9 @@ func TestRealmKeptByWhatItMade(t *testing.T) {
 	}
 	// Let go of all of it, and it goes.
 	inc, obj, arr = Undefined, Undefined, Undefined
+	r.heap.ReleaseHostRoot(incRoot)
+	r.heap.ReleaseHostRoot(objRoot)
+	r.heap.ReleaseHostRoot(arrRoot)
 	if n := realmsAlive(r, []weak.Pointer[Realm]{w}); n != 0 {
 		t.Error("the realm stayed once nothing held what it made")
 	}
@@ -283,7 +308,9 @@ func TestRealmKeptByAnotherRealm(t *testing.T) {
 	defer r.Close()
 	w, inc, _, _ := realmKept(t, r)
 	holder := r.NewRealm()
-	r.InRealm(holder, func() { r.global.setOwnRaw(r.atoms.intern("kept"), inc, propDefault) })
+	holderRoot := r.NewRealmRoot(holder)
+	defer r.heap.ReleaseHostRoot(holderRoot)
+	r.InRealm(holder, func() { r.objSetOwnRaw(r.global, r.atoms.intern("kept"), inc, propDefault) })
 	inc = Undefined
 	if n := realmsAlive(r, []weak.Pointer[Realm]{w}); n != 1 {
 		t.Fatal("the realm went with another's global holding its function")
@@ -309,12 +336,12 @@ func TestRealmIntrinsicsAreItsOwn(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	math := func(name string) *Object {
-		m := r.global.getOwn(r.atoms.intern("Math")).value().Object()
-		return m.getOwn(r.atoms.intern(name)).value().Object()
+	math := func(name string) Object {
+		m := r.objGetOwn(r.global, r.atoms.intern("Math")).value().Object()
+		return r.objGetOwn(m, r.atoms.intern(name)).value().Object()
 	}
 	pow, leaves := r.powFn, len(r.leafFns)
-	if pow == nil || pow != math("pow") || r.atan2Fn != math("atan2") || r.hypotFn != math("hypot") || r.randomFn != math("random") {
+	if pow == 0 || pow != math("pow") || r.atan2Fn != math("atan2") || r.hypotFn != math("hypot") || r.randomFn != math("random") {
 		t.Fatal("the realm's Math functions are not its own")
 	}
 	re := r.NewRealm()
@@ -322,7 +349,7 @@ func TestRealmIntrinsicsAreItsOwn(t *testing.T) {
 		t.Fatal("a realm's making changed what the runtime's first knows of its built-ins")
 	}
 	r.InRealm(re, func() {
-		if r.powFn == pow || r.powFn != math("pow") || len(r.leafFns) != leaves || r.leafFns[0] == nil {
+		if r.powFn == pow || r.powFn != math("pow") || len(r.leafFns) != leaves || r.leafFns[0] == 0 {
 			t.Error("the new realm does not know its own built-ins")
 		}
 	})
@@ -376,8 +403,8 @@ func TestRealmCachesAreItsOwn(t *testing.T) {
 	}
 	// A read whose site has given up asks the realm's shared cache.
 	r.InRealm(re, func() {
-		o := newObject(r.proto.object, ClassObject)
-		o.setOwnRaw(r.atoms.intern("x"), Int(1), propDefault)
+		o := r.newObj(r.proto.object, ClassObject)
+		r.objSetOwnRaw(o, r.atoms.intern("x"), Int(1), propDefault)
 		if v, ok := r.sharedProp(o, r.atoms.intern("x"), true); !ok || v.Number() != 1 {
 			t.Errorf("sharedProp: %v, %v", v, ok)
 		}
@@ -439,6 +466,55 @@ func TestFinalizationRegistryKeptByItsRealm(t *testing.T) {
 	}
 }
 
+// TestCleanupsOutliveTheirRealm: the cleanups due are run one after another,
+// each a script's. One may drop the realm of the next's registry, which
+// nothing else keeps, and a collection in it freed the registry, with what
+// it held for its target, before its callback's turn.
+func TestCleanupsOutliveTheirRealm(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}}})
+	defer r.Close()
+	var root *heap.RootCell
+	var seen []string
+	r.objSetOwnRaw(r.global, r.atoms.intern("drop"), r.NewFunction("drop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		seen = append(seen, "drop")
+		rt.heap.ReleaseHostRoot(root)
+		rt.heap.CollectMajor()
+		return Undefined, nil
+	}), propDefault)
+	if _, err := r.Run(compileForTest(t, `
+		(function () { new FinalizationRegistry(() => drop()).register({}, 1) })();`)); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		re := r.NewRealm()
+		root = r.NewRealmRoot(re)
+		prev := r.pushRealm(re)
+		defer r.popRealm(prev)
+		r.objSetOwnRaw(r.global, r.atoms.intern("note"), r.NewFunction("note", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+			seen = append(seen, rt.strGo(args[0].String()))
+			return Undefined, nil
+		}), propDefault)
+		if _, err := r.Run(compileForTest(t, `
+			(function () {
+				const fr = new FinalizationRegistry(h => note(h.name + h.of.join()));
+				fr.register({}, { name: "held", of: [1, 2] });
+			})();`)); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	r.heap.CollectMajor()
+	if n := len(r.pendingCleanups); n != 2 {
+		t.Fatalf("%d cleanups are due, want 2", n)
+	}
+	if err := r.DrainJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(seen, " "); got != "drop held1,2" {
+		t.Errorf("the callbacks ran as %q, want %q", got, "drop held1,2")
+	}
+}
+
 // Realms made and dropped give the shape tree back what they took: the
 // shapes on their prototypes, and the roots of their literals, which code
 // counts as it runs, had filled it after some tens of thousands of runs of
@@ -487,17 +563,76 @@ func TestMatchLayoutReleasesInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := weak.Make(v.String())
+	ref := watchObject(r, Object(v.String()))
+	v = Undefined
 	if r.matchLayout == nil {
 		t.Fatal("no match layout")
 	}
 	if _, err := r.Run(compileForTest(t, `/b/.exec("b"); 0`)); err != nil {
 		t.Fatal(err)
 	}
-	for range 4 {
-		runtime.GC()
-	}
-	if ref.Value() != nil {
+	r.Heap().CollectMajor()
+	if ref.alive() {
 		t.Fatal("first match input still reachable")
+	}
+}
+
+// TestBuiltinFunctionsShareALayout: the functions of a realm that have no
+// property have one layout, as a script's have, each realm's its own; one that
+// is given a property, as the realm is made or by a script, leaves it, and the
+// others are as they were. Each layout is a record of the heap, which every
+// realm made pays for: a realm had 668 of them, and has 121.
+func TestBuiltinFunctionsShareALayout(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.ReleaseClosed()
+	eval := func(src string) Value {
+		t.Helper()
+		v, err := r.RunIn(r.Realm, compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	layout := func(src string) *shape { return r.objShape(eval(src).Object()) }
+	shared := layout(`Array.prototype.map`)
+	if shared == nil || shared.unique {
+		t.Fatal("a built-in function has a layout of its own, or none")
+	}
+	for _, src := range []string{`Math.max`, `String.prototype.at`, `Object.getOwnPropertyDescriptor(Map.prototype, "size").get`, `parseInt`} {
+		if layout(src) != shared {
+			t.Errorf("%s has another layout than Array.prototype.map", src)
+		}
+	}
+	if s := layout(`Array`); s == shared || !s.unique {
+		t.Error("a constructor, which has properties, has the layout of those that have none")
+	}
+	v := eval(`Math.max.extra = 1; delete Math.min.name;
+		[Math.max.extra, "extra" in Math.min, Math.min.name, Math.max.name, Math.abs.name, "extra" in Math.abs,
+			Object.getOwnPropertyNames(Math.max), Object.getOwnPropertyNames(Math.min), Object.getOwnPropertyNames(Math.abs)].join("|")`)
+	if got := r.describe(v); got != `"1|false||max|abs|false|length,name,extra|length|length,name"` && got != "1|false||max|abs|false|length,name,extra|length|length,name" {
+		t.Errorf("a property given to one built-in function, and one taken from another: %s", got)
+	}
+	if layout(`Math.max`) == shared || layout(`Math.min`) == shared || layout(`Math.abs`) != shared {
+		t.Error("the layout of a function that changed is that of those that did not")
+	}
+	// Each plain object is made on the first of the roots of Object.prototype
+	// (rootFor), whose first function is Function.prototype.
+	eval(`for (let i = 0; i < 9; i++) (class { m() {} }); 1`)
+	if s := r.objShape(r.proto.object).protoRoot(); s == nil || s.rootClass != ClassObject {
+		t.Error("the first layout kept on Object.prototype is not that of plain objects")
+	}
+	before := r.heap.RecordCount(heap.RecordShape)
+	re := r.NewRealm()
+	if n := r.heap.RecordCount(heap.RecordShape) - before; n > 150 {
+		t.Errorf("a realm has %d layouts, want about 121", n)
+	}
+	v, err := r.RunIn(re, compileForTest(t, `Math.abs`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := r.objShape(v.Object())
+	if other == shared || other.unique {
+		t.Error("two realms' built-in functions, of two prototypes, share a layout")
 	}
 }

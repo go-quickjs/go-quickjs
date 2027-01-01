@@ -1,9 +1,6 @@
 package regexpgen
 
-import (
-	"math"
-	"strconv"
-)
+import "math"
 
 // Bit flags stored in jitRegExpScratch.saveFlag.
 const (
@@ -36,9 +33,13 @@ type emitter struct {
 	cold               []func() // code laid after every routine (emitCold), off the paths matches take
 	laysCold           bool     // emitCold is laying e.cold: loop heads are not aligned
 	returnMiss         label    // write miss result + optional literal pool return + jump back
-	returnHit          label    // write hit result (r8 = num, result already in Keep) + Give + jump back
-	giveAndReturn      label    // optional literal pool return (st.Give) then jump back (r8 = num)
-	storePtrSlow       label    // out-of-line marking barrier for storePtr
+	returnHit          label    // write hit result (r8 = value, result already in Keep) + Give + jump back
+	giveAndReturn      label    // optional literal pool return (st.Give) then jump back (r8 = value)
+	rememberObjSlow    label    // out-of-line StickyImmix object barrier trampoline caller
+	elemBarrierSlow    label    // out-of-line StickyImmix element barrier trampoline caller
+	strBytesPtrSub     label    // shared string bytes pointer resolver (r0=strRef -> r0=bytesPtr, r1=strPtr)
+	strUnits16PtrSub   label    // shared string cached Units16 pointer resolver (r0=strRef -> r0=units16Ptr, r1=strPtr)
+	allocStrSub        label    // shared pooled/refill flat string allocator (r0=needRoom -> r0=strRef)
 	scanLitSub         label    // shared ASCII literal search
 	scanLitWideSub     label    // shared UTF-16 ASCII-literal search
 	scanLitUnitsSub    label    // shared UTF-16 []uint16 literal search
@@ -54,95 +55,103 @@ type emitter struct {
 	afterNativeA       label    // return point from ASCII pattern native code
 
 	// Cached layout offsets and constants:
-	offCtxGoArgs      int32
-	offCtxStack       int32
-	offCtxHost        int32
-	offCtxLocals      int32
-	offCtxStatus      int32
-	offCtxConsts7     int32
-	offStKeep         int32
-	offStOp           int32
-	offStUnused       int32
-	offStReuse        int32
-	offStInline       int32
-	offStGive         int32
-	offStLeafForm     int32
-	offFormSite       int32
-	offFormNone       int32
-	offRTMeter        int32
-	offRTJIT          int32
-	offRTRealm        int32
-	offRTAbort        int32
-	offRTCtxDone      int32
-	offRTStopped      int32
-	offRTIntCtr       int32
-	offRTDebug        int32
-	offRTGoWork       int32
-	offRTRxStop       int32
-	offJITRx          int32
-	offJITRxNative    int32
-	offJITEncLeaf     int32
-	offJITEncStore    int32
-	offRealmRx        int32
-	offRealmProtoR    int32
-	offRealmProtoCtor int32
-	offRealmProtoA    int32
-	offRealmProtoS    int32
-	offRealmML        int32
-	offRealmLegInv    int32
-	offRealmLegIn     int32
-	offRealmLegSub    int32
-	offRealmLegBuf    int32
-	offRealmLegWh     int32
-	offRealmLegN      int32
-	offRxRealmPool    int32
-	offRxRealmArrPool int32
-	offRxRealmGrpPool int32
-	offRxRealmInit    int32
-	offRxRealmDum     int32
-	offRxRealmRTbl    int32
-	offObjShape       int32
-	offObjValp        int32
-	offObjClass       int32
-	offObjElems       int32
-	offRORdRe         int32
-	offRORdRealm      int32
-	offRORe           int32
-	offAnnexR         int32
-	offAnnexGrp       int32
-	offGLRawNames     int32
-	offGLGroups       int32
-	offGLShape        int32
-	offShapeProto     int32
-	offShapePrist     int32
-	offStrS           int32
-	offStrLeft        int32
-	offStrAux         int32
-	offStrLen         int32
-	offStrASCII       int32
-	offStrEndsH       int32
-	offStrStartsL     int32
-	offPoolObjects    int32
-	offPoolCount      int32
-	offPoolSize       int32
-	offPoolProto      int32
-	offRTblEntries    int32
-	offRTblClean      int32
-	offREntSite       int32
-	offREntN          int32
-	offREntArr        int32
-	offREntStrs       int32
-	offREntHeld       int32
-	offREntSHeld      int32
-	offREntCell       int32
-	offSiteL          int32
-	offSiteS          int32
-	offSiteStrs       int32
-	offSiteSlot       int32
-	offCellValid      int32
-	offMatchFields    int32
-	offMatchInline    int32
-	offArrInline      int32
+	offCtxGoArgs       int32
+	offCtxStack        int32
+	offCtxHost         int32
+	offCtxLocals       int32
+	offCtxStatus       int32
+	offCtxCageBase     int32
+	offCtxRememberObj  int32
+	offCtxElemBarrier  int32
+	offStKeep          int32
+	offStOp            int32
+	offStUnused        int32
+	offStReuse         int32
+	offStInline        int32
+	offStGive          int32
+	offStLeafForm      int32
+	offFormSite        int32
+	offFormNone        int32
+	offRTMeter         int32
+	offRTJIT           int32
+	offRTRealm         int32
+	offRTAbort         int32
+	offRTCtxDone       int32
+	offRTStopped       int32
+	offRTIntCtr        int32
+	offRTDebug         int32
+	offRTGoWork        int32
+	offRTRxStop        int32
+	offJITRx           int32
+	offJITRxNative     int32
+	offJITEncLeaf      int32
+	offRealmRx         int32
+	offRealmProtoR     int32
+	offRealmProtoCtor  int32
+	offRealmProtoA     int32
+	offRealmProtoS     int32
+	offRealmML         int32
+	offRealmLegInv     int32
+	offRealmLegIn      int32
+	offRealmLegSub     int32
+	offRealmLegBuf     int32
+	offRealmLegWh      int32
+	offRealmLegN       int32
+	offRxRealmPool     int32
+	offRxRealmArrPool  int32
+	offRxRealmGrpPool  int32
+	offRxRealmInit     int32
+	offRxRealmInitID   int32
+	offRxRealmProtoShp int32
+	offRxRealmProtoPtr int32
+	offRxRealmProtoSID int32
+	offRxRealmDum      int32
+	offRxRealmRTbl     int32
+	offHdrKind         int32
+	offHdrFlags        int32
+	offHdrAux16        int32
+	offHdrAux32        int32
+	offObjHdrVals      int32
+	offArrHdrElems     int32
+	offArrHdrLen       int32
+	offExoticExtern    int32
+	offExternData      int32
+	offRdRe            int32
+	offRdInlineRe      int32
+	offRdRealm         int32
+	offAnnexR          int32
+	offAnnexGrp        int32
+	offGLRawNames      int32
+	offGLGroups        int32
+	offGLShape         int32
+	offShapeProto      int32
+	offShapePrist      int32
+	offShapeRecID      int32
+	offStrHdrLength    int32
+	offStrHdrByteLen   int32
+	offConsLeft        int32
+	offExternDataPtr   int32
+	offExternUnits16   int32
+	offSliceParent     int32
+	offSliceUnits16    int32
+	offSliceByteOff    int32
+	offSliceUnitOff    int32
+	offPoolRefs        int32
+	offPoolCount       int32
+	offPoolSize        int32
+	offPoolProtoRef    int32
+	offRTblEntries     int32
+	offRTblClean       int32
+	offREntSite        int32
+	offREntN           int32
+	offREntArr         int32
+	offREntHeld        int32
+	offREntCell        int32
+	offSiteL           int32
+	offSiteS           int32
+	offSiteStrs        int32
+	offSiteSlot        int32
+	offCellValid       int32
 
 	// NativeCtx offsets (relative to rRX, since ctx is at offset 0):
 	offNCSubj    int32
@@ -169,8 +178,11 @@ type emitter struct {
 	offRxStack       int32
 	offRxSpans       int32
 	offRxPieces      int32
-	offRxStrPools    int32
 	offRxRT          int32
+	offRxCageBase    int32
+	offRxHeapBump    int32
+	offRxCharStrs    int32
+	offRxShapeTable  int32
 	offRxLeafFast    int32
 	offRxEmptyStr    int32
 	offRxRefill      int32
@@ -179,6 +191,8 @@ type emitter struct {
 	offRxSaveSt      int32
 	offRxSaveBack    int32
 	offRxSaveRec     int32
+	offRxSaveRd      int32
+	offRxSaveVals    int32
 	offRxSaveSubj    int32
 	offRxSaveFast    int32
 	offRxSaveArr     int32
@@ -252,7 +266,26 @@ type emitter struct {
 	// Sizes & constants:
 	sizePool           int32
 	sizeREnt           int32
-	sizeStr            int32
+	poolCapacity       int32
+	heapColorMask      int32
+	heapFlagLogged     int32
+	heapFlagCarded     int32
+	heapKindFlatASCII  int32
+	heapKindFlatUTF8   int32
+	heapKindConsString int32
+	heapKindThinString int32
+	classRegExp        int32
+	heapKindExternStr  int32
+	heapKindSliceStr   int32
+	heapFlatASCIIHdr0  uint64
+	heapMaxImmixObj    int32
+	heapStringHdrSize  int32
+	heapFlatUTF8Off    int32
+	heapRawArrayHdr    int32
+	heapValArrayHdr    int32
+	strFlagASCII       int32
+	strFlagEndsHigh    int32
+	strFlagStartsLow   int32
 	objectBits         uint64
 	stringBits         uint64
 	nullBits           uint64
@@ -282,11 +315,7 @@ type emitter struct {
 	spansMax           int32
 	spansShrink        int32
 	piecesMax          int32
-	strRooms           []int32
-	sizeStrPool        int32
-	offStrPoolCount    int32
-	offStrPoolObjects  int32
-	refillStr0         int32
+	refillStrExact     int32
 	arrPoolMax         int32
 	refillArr0         int32
 	refillPrepReplace  int32
@@ -320,7 +349,9 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offCtxHost = int32(r.konst("offContextHost"))
 	e.offCtxLocals = int32(r.konst("offContextLocals"))
 	e.offCtxStatus = int32(r.konst("offContextStatus"))
-	e.offCtxConsts7 = int32(r.konst("offContextConsts7"))
+	e.offCtxCageBase = r.off("Context.CageBase")
+	e.offCtxRememberObj = r.off("Context.RememberObj")
+	e.offCtxElemBarrier = r.off("Context.ElemBarrier")
 
 	e.offStKeep = r.off("GoCallState.Keep")
 	e.offStOp = r.off("GoCallState.Op")
@@ -346,7 +377,6 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offJITRx = r.off("jitState.rx")
 	e.offJITRxNative = r.off("jitState.rxNative")
 	e.offJITEncLeaf = r.off("jitState.enc") + r.off("Encoding.LeafFast")
-	e.offJITEncStore = r.off("jitState.enc") + r.off("Encoding.StoreRef")
 
 	e.offRealmRx = r.off("Realm.rx")
 	e.offRealmProtoR = r.off("Realm.proto") + r.off("intrinsics.regexp")
@@ -366,16 +396,25 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxRealmArrPool = r.off("jitRegExpRealm.arrPools")
 	e.offRxRealmGrpPool = r.off("jitRegExpRealm.groupsPools")
 	e.offRxRealmInit = r.off("jitRegExpRealm.initShape")
+	e.offRxRealmInitID = r.off("jitRegExpRealm.initShapeID")
+	e.offRxRealmProtoShp = r.off("jitRegExpRealm.protoShape")
+	e.offRxRealmProtoPtr = r.off("jitRegExpRealm.protoPtr")
+	e.offRxRealmProtoSID = r.off("jitRegExpRealm.protoShapeID")
 	e.offRxRealmDum = r.off("jitRegExpRealm.dummy")
 	e.offRxRealmRTbl = r.off("jitRegExpRealm.reuseTable")
 
-	e.offObjShape = r.off("Object.shape")
-	e.offObjValp = r.off("Object.valp")
-	e.offObjClass = r.off("Object.class")
-	e.offObjElems = r.size("Object") + r.off("objectExt.elems")
-	e.offRORdRe = r.off("regexpObject.rd") + r.off("regexpData.re")
-	e.offRORdRealm = r.off("regexpObject.rd") + r.off("regexpData.realm")
-	e.offRORe = r.off("regexpObject.re")
+	e.offHdrKind = r.off("Header.Kind")
+	e.offHdrFlags = r.off("Header.Flags")
+	e.offHdrAux16 = r.off("Header.Aux16")
+	e.offHdrAux32 = r.off("Header.Aux32")
+	e.offObjHdrVals = r.off("ObjectHeader.Vals")
+	e.offArrHdrElems = r.off("ArrayHeader.Elems")
+	e.offArrHdrLen = r.off("ArrayHeader.Length")
+	e.offExoticExtern = r.off("ExoticHeader.Extern")
+	e.offExternData = r.off("ExternSlot.Data")
+	e.offRdRe = r.off("regexpData.re")
+	e.offRdInlineRe = r.off("regexpData.inlineRe")
+	e.offRdRealm = r.off("regexpData.realm")
 	e.offAnnexR = r.off("regexpAnnex.r")
 	e.offAnnexGrp = r.off("regexpAnnex.groups")
 	e.offGLRawNames = r.off("groupsLayout.rawNames")
@@ -383,38 +422,35 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offGLShape = r.off("groupsLayout.shape")
 	e.offShapeProto = r.off("shape.proto")
 	e.offShapePrist = r.off("shape.pristine")
+	e.offShapeRecID = r.off("shape.recordID")
 
-	e.offStrS = r.off("String.s")
-	e.offStrLeft = r.off("String.left")
-	e.offStrAux = r.off("String.aux")
-	e.offStrLen = r.off("String.length")
-	e.offStrASCII = r.off("String.ascii")
-	e.offStrEndsH = r.off("String.endsHigh")
-	e.offStrStartsL = r.off("String.startsLow")
+	e.offStrHdrLength = r.off("StringHeader.Length")
+	e.offStrHdrByteLen = r.off("StringHeader.ByteLen")
+	e.offConsLeft = r.off("ConsStringObj.Left")
+	e.offExternDataPtr = r.off("ExternStringObj.DataPtr")
+	e.offExternUnits16 = r.off("ExternStringObj.Units16")
+	e.offSliceParent = r.off("SliceStringObj.Parent")
+	e.offSliceUnits16 = r.off("SliceStringObj.Units16")
+	e.offSliceByteOff = r.off("SliceStringObj.ByteOffset")
+	e.offSliceUnitOff = r.off("SliceStringObj.UnitOffset")
 
-	e.offPoolObjects = r.off("ObjectPool.Objects")
+	e.offPoolRefs = r.off("ObjectPool.Refs")
 	e.offPoolCount = r.off("ObjectPool.Count")
 	e.offPoolSize = r.off("ObjectPool.Size")
-	e.offPoolProto = r.off("ObjectPool.Proto")
+	e.offPoolProtoRef = r.off("ObjectPool.ProtoRef")
 
 	e.offRTblEntries = r.off("execReuseTable.e")
 	e.offRTblClean = r.off("execReuseTable.clean")
 	e.offREntSite = r.off("execReuseEntry.site")
 	e.offREntN = r.off("execReuseEntry.n")
 	e.offREntArr = r.off("execReuseEntry.arr")
-	e.offREntStrs = r.off("execReuseEntry.strs")
 	e.offREntHeld = r.off("execReuseEntry.held")
-	e.offREntSHeld = r.off("execReuseEntry.sHeld")
 	e.offREntCell = r.off("execReuseEntry.cell")
 	e.offSiteL = r.off("execReuseSite.l")
 	e.offSiteS = r.off("execReuseSite.s")
 	e.offSiteStrs = r.off("execReuseSite.strs")
 	e.offSiteSlot = r.off("execReuseSite.slot")
 	e.offCellValid = r.off("protoCell.valid")
-
-	e.offMatchFields = int32(r.konst("offMatchFields"))
-	e.offMatchInline = int32(r.konst("offMatchInline"))
-	e.offArrInline = int32(r.konst("offArrInline"))
 
 	e.offNCSubj = r.off("nativeCtx.subject")
 	e.offNCEnd = r.off("nativeCtx.end")
@@ -441,8 +477,11 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxStack = r.off("jitRegExpScratch.stack")
 	e.offRxSpans = r.off("jitRegExpScratch.spans")
 	e.offRxPieces = r.off("jitRegExpScratch.pieces")
-	e.offRxStrPools = r.off("jitRegExpScratch.strPools")
 	e.offRxRT = r.off("jitRegExpScratch.rt")
+	e.offRxCageBase = r.off("jitRegExpScratch.cageBase")
+	e.offRxHeapBump = r.off("jitRegExpScratch.heapBump")
+	e.offRxCharStrs = r.off("jitRegExpScratch.charStrings")
+	e.offRxShapeTable = r.off("jitRegExpScratch.shapeTable")
 	e.offRxLeafFast = r.off("jitRegExpScratch.leafFast")
 	e.offRxEmptyStr = r.off("jitRegExpScratch.emptyStr")
 	e.offRxRefill = r.off("jitRegExpScratch.refillMatch")
@@ -451,6 +490,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxSaveSt = r.off("jitRegExpScratch.saveSt")
 	e.offRxSaveBack = r.off("jitRegExpScratch.saveBack")
 	e.offRxSaveRec = r.off("jitRegExpScratch.saveRec")
+	e.offRxSaveRd = r.off("jitRegExpScratch.saveRd")
+	e.offRxSaveVals = r.off("jitRegExpScratch.saveVals")
 	e.offRxSaveSubj = r.off("jitRegExpScratch.saveSubj")
 	e.offRxSaveFast = r.off("jitRegExpScratch.saveFast")
 	e.offRxSaveArr = r.off("jitRegExpScratch.saveArr")
@@ -519,7 +560,26 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.sizePool = r.size("ObjectPool")
 	e.sizeREnt = r.size("execReuseEntry")
-	e.sizeStr = r.size("String")
+	e.poolCapacity = int32(r.konst("poolCapacity"))
+	e.heapColorMask = int32(r.konst("heapColorMask"))
+	e.heapFlagLogged = int32(r.konst("heapFlagLogged"))
+	e.heapFlagCarded = int32(r.konst("heapFlagCarded"))
+	e.heapKindFlatASCII = int32(r.konst("heapKindFlatASCII"))
+	e.heapKindFlatUTF8 = int32(r.konst("heapKindFlatUTF8"))
+	e.heapKindConsString = int32(r.konst("heapKindConsString"))
+	e.heapKindThinString = int32(r.konst("heapKindThinString"))
+	e.classRegExp = int32(r.konst("ClassRegExp"))
+	e.heapKindExternStr = int32(r.konst("heapKindExternString"))
+	e.heapKindSliceStr = int32(r.konst("heapKindSliceString"))
+	e.heapFlatASCIIHdr0 = r.konst("heapFlatASCIIHdr0")
+	e.heapMaxImmixObj = int32(r.konst("heapMaxImmixObj"))
+	e.heapStringHdrSize = int32(r.konst("heapStringHdrSize"))
+	e.heapFlatUTF8Off = int32(r.konst("heapFlatUTF8DataOffset"))
+	e.heapRawArrayHdr = int32(r.konst("heapRawArrayHdrSize"))
+	e.heapValArrayHdr = int32(r.konst("heapValueArrayHdrSize"))
+	e.strFlagASCII = int32(r.konst("strFlagASCII"))
+	e.strFlagEndsHigh = int32(r.konst("strFlagEndsHigh"))
+	e.strFlagStartsLow = int32(r.konst("strFlagStartsLow"))
 	e.objectBits = r.konst("objectBits")
 	e.stringBits = r.konst("stringBits")
 	e.nullBits = r.konst("nullBits")
@@ -549,14 +609,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.spansMax = int32(r.konst("spansMax"))
 	e.spansShrink = int32(r.konst("spansShrink"))
 	e.piecesMax = int32(r.konst("piecesMax"))
-	e.sizeStrPool = r.size("jitRxStrPool")
-	e.offStrPoolCount = r.off("jitRxStrPool.count")
-	e.offStrPoolObjects = r.off("jitRxStrPool.objects")
-	e.strRooms = make([]int32, r.konst("strClasses"))
-	for i := range e.strRooms {
-		e.strRooms[i] = int32(r.konst("strRoom" + strconv.Itoa(i)))
-	}
-	e.refillStr0 = int32(r.konst("refillStr0"))
+	e.refillStrExact = int32(r.konst("refillStrExact"))
 	e.arrPoolMax = int32(r.konst("arrPoolMax"))
 	e.refillArr0 = int32(r.konst("refillArr0"))
 	e.refillPrepReplace = int32(r.konst("refillPrepReplace"))
@@ -588,38 +641,574 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	return e, nil
 }
 
-// emitStorePtr stores the pointer in valReg into [addrReg + 0], calling
-// storeRef if the collector is marking and the slot value changes.
-// Preserves rRX; clobbers all other vregs (safe under StoreRefClobber).
-func (e *emitter) emitStorePtr(addrReg, valReg vreg) {
+// emitRefToPtr converts a zero-extended uint32 heap.Ref in ref into its
+// 64-bit cage pointer in dst (dst = rx.cageBase + (ref << 3)).
+// Requires tmp != dst (and if dst == ref, tmp != ref).
+func (e *emitter) emitRefToPtr(dst, ref, tmp vreg) {
 	m := e.m
-	// Move into canonical (r0=addr, r1=val) without clobbering either.
-	switch {
-	case addrReg == r0 && valReg == r1:
-	case addrReg == r1 && valReg == r0:
-		m.MovRR(r2, r0)
-		m.MovRR(r0, r1)
-		m.MovRR(r1, r2)
-	case valReg == r0:
-		m.MovRR(r1, valReg)
-		m.MovRR(r0, addrReg)
-	default:
-		m.MovRR(r0, addrReg)
-		m.MovRR(r1, valReg)
+	if dst != ref {
+		m.MovRR(dst, ref)
 	}
-	done := m.NewLabel()
-	m.Load(r2, rRX, e.offRxSaveCtx)
-	m.Load(r2, r2, e.offCtxConsts7)
-	m.LoadU8(r2, r2, 0)
-	m.Op(aluTest, r2, r2, false)
+	m.ShiftImm(shiftLeft, dst, 3, true)
+	m.Load(tmp, rRX, e.offRxCageBase)
+	m.Op(aluAdd, dst, tmp, true)
+}
+
+// emitCheckTagRef verifies that the 8-byte NaN-boxed Value in valReg carries
+// tagBits (e.objectBits or e.stringBits) with a non-zero 32-bit heap.Ref,
+// placing the zero-extended uint32 Ref in refDst and jumping to miss otherwise.
+// Requires tmp != valReg && tmp != refDst.
+func (e *emitter) emitCheckTagRef(refDst, valReg, tmp vreg, tagBits uint64, miss label) {
+	m := e.m
+	m.MovImm(tmp, tagBits)
+	m.Op(aluXor, tmp, valReg, true)
+	m.MovRR(refDst, tmp)
+	m.ShiftImm(shiftRight, tmp, 32, true)
+	m.Op(aluTest, tmp, tmp, true)
+	m.Jcc(condNE, miss)
+	m.Op(aluTest, refDst, refDst, true)
+	m.Jcc(condE, miss)
+}
+
+// emitUnwrapThinStr unwraps any KindThinString forwarding chain starting at
+// refReg (uint32 String Ref), leaving the unwrapped Ref in refReg, its cage
+// pointer in ptrDst, and its Header.Kind in tmp. The common 1-hop ThinString
+// (produced by FlattenString on ropes) is unwrapped inline to avoid cold jumps;
+// longer chains fall back to e.rare. Requires ptrDst, refReg, tmp pairwise distinct.
+func (e *emitter) emitUnwrapThinStr(refReg, ptrDst, tmp vreg) {
+	m := e.m
 	slow := m.NewLabel()
-	m.Jcc(condNE, slow)
-	m.Store(r0, 0, r1)
-	m.Jmp(done)
-	m.Bind(slow)
-	m.LeaLabel(r8, done)
-	m.Jmp(e.storePtrSlow)
+	done := m.NewLabel()
+	e.emitRefToPtr(ptrDst, refReg, tmp)
+	m.LoadU8(tmp, ptrDst, e.offHdrKind)
+	m.OpImm(aluCmp, tmp, e.heapKindThinString, false)
+	m.Jcc(condNE, done)
+	// Inline 1-hop ThinString unwrap (the standard flattened rope layout).
+	m.LoadU32(refReg, ptrDst, e.offConsLeft)
+	e.emitRefToPtr(ptrDst, refReg, tmp)
+	m.LoadU8(tmp, ptrDst, e.offHdrKind)
+	m.OpImm(aluCmp, tmp, e.heapKindThinString, false)
+	m.Jcc(condE, slow)
 	m.Bind(done)
+	e.rare(func() {
+		m.Bind(slow)
+		m.LoadU32(refReg, ptrDst, e.offConsLeft)
+		e.emitRefToPtr(ptrDst, refReg, tmp)
+		m.LoadU8(tmp, ptrDst, e.offHdrKind)
+		m.OpImm(aluCmp, tmp, e.heapKindThinString, false)
+		m.Jcc(condE, slow)
+		m.Jmp(done)
+	})
+}
+
+// emitLoadRegExpData resolves *regexpData from a ClassRegExp ExoticHeader at
+// objPtr, whose layout is a RegExp's, jumping to fail if it is none after all:
+// another object may have the layout, and no payload where a RegExp has its
+// own. tmp must differ from dst and objPtr.
+func (e *emitter) emitLoadRegExpData(dst, objPtr, tmp vreg, fail label) {
+	m := e.m
+	m.LoadU8(tmp, objPtr, e.offHdrKind)
+	m.OpImm(aluCmp, tmp, e.classRegExp, false)
+	m.Jcc(condNE, fail)
+	m.Load(tmp, objPtr, e.offExoticExtern)
+	m.Op(aluTest, tmp, tmp, true)
+	m.Jcc(condE, fail)
+	m.Load(dst, tmp, e.offExternData+8)
+}
+
+// emitCheckRegexpProtoPristine checks that RegExp.prototype (cached cage
+// address in rxRealm.protoPtr) still has its cached initial shape in rxRealm
+// (r6) and that shape.pristine != 0. Requires tmp1, tmp2 pairwise distinct and
+// r6 = *jitRegExpRealm.
+func (e *emitter) emitCheckRegexpProtoPristine(tmp1, tmp2 vreg, fail label) {
+	m := e.m
+	m.Load(tmp1, r6, e.offRxRealmProtoPtr)
+	m.LoadU32(tmp1, tmp1, e.offHdrAux32)
+	m.LoadU32(tmp2, r6, e.offRxRealmProtoSID)
+	m.Op(aluCmp, tmp1, tmp2, false)
+	m.Jcc(condNE, fail)
+	m.Load(tmp1, r6, e.offRxRealmProtoShp)
+	m.LoadU8(tmp1, tmp1, e.offShapePrist)
+	m.Op(aluTest, tmp1, tmp1, false)
+	m.Jcc(condE, fail)
+}
+
+// emitCheckProtoPristine checks that the object Ref in protoRefReg has a
+// non-nil shape in rx.shapeTable with shape.pristine != 0. Requires tmp1,
+// tmp2, tmp3 pairwise distinct (protoRefReg may equal tmp1).
+func (e *emitter) emitCheckProtoPristine(protoRefReg, tmp1, tmp2, tmp3 vreg, fail label) {
+	m := e.m
+	m.Op(aluTest, protoRefReg, protoRefReg, false)
+	m.Jcc(condE, fail)
+	e.emitRefToPtr(tmp1, protoRefReg, tmp2)
+	m.LoadU32(tmp1, tmp1, e.offHdrAux32)
+	m.Op(aluTest, tmp1, tmp1, false)
+	m.Jcc(condE, fail)
+	m.Load(tmp2, rRX, e.offRxShapeTable)
+	m.Load(tmp3, tmp2, 8)
+	m.Op(aluCmp, tmp1, tmp3, true)
+	m.Jcc(condAE, fail)
+	m.Load(tmp2, tmp2, 0)
+	m.LoadIdx64(tmp1, tmp2, tmp1)
+	m.Op(aluTest, tmp1, tmp1, true)
+	m.Jcc(condE, fail)
+	m.LoadU8(tmp1, tmp1, e.offShapePrist)
+	m.Op(aluTest, tmp1, tmp1, false)
+	m.Jcc(condE, fail)
+}
+
+// emitCallStrBytesPtr resolves r0 (uint32 String Ref) into r0 (bytesPtr) and
+// r1 (strPtr), handling KindFlatASCIIString inline and falling back to
+// strBytesPtrSub out-of-line for UTF-8, slice, extern, or thin strings.
+// Clobbers r0, r1, r2 (and r3, r8 on the slow path), matching strBytesPtrSub.
+func (e *emitter) emitCallStrBytesPtr() {
+	m := e.m
+	slow := m.NewLabel()
+	done := m.NewLabel()
+	e.emitRefToPtr(r1, r0, r2)
+	m.LoadU8(r2, r1, e.offHdrKind)
+	m.OpImm(aluCmp, r2, e.heapKindFlatASCII, false)
+	m.Jcc(condNE, slow)
+	m.Lea(r0, r1, e.heapStringHdrSize)
+	m.Bind(done)
+	e.rare(func() {
+		m.Bind(slow)
+		m.LeaLabel(r8, done)
+		m.Jmp(e.strBytesPtrSub)
+	})
+}
+
+// emitObjBarrier runs the StickyImmix object write barrier on owner
+// (objRefReg, objPtrReg) after storing a heap-ref Value into an inline
+// property slot of owner. Preserves rRX; clobbers r2 on fast path and all
+// scratch registers r0..r11 on the out-of-line slow path.
+func (e *emitter) emitObjBarrier(objRefReg, objPtrReg vreg) {
+	m := e.m
+	done := m.NewLabel()
+	slow := m.NewLabel()
+	m.LoadU8(r2, objPtrReg, e.offHdrFlags)
+	m.OpImm(aluTest, r2, e.heapFlagLogged, false)
+	m.Jcc(condE, slow)
+	m.Bind(done)
+	e.rare(func() {
+		m.Bind(slow)
+		if objRefReg != r1 {
+			m.MovRR(r1, objRefReg)
+		}
+		m.LeaLabel(r8, done)
+		m.Jmp(e.rememberObjSlow)
+	})
+}
+
+// emitUncardedElemBarrier runs the StickyImmix write barrier on an uncarded
+// ValueArray (allocCap <= heap.CardThreshold=512, guaranteed for exec n<=32
+// and match/split K<=256) after storing a non-immortal heap-ref Value.
+func (e *emitter) emitUncardedElemBarrier(storeRefReg, storePtrReg vreg) {
+	m := e.m
+	done := m.NewLabel()
+	slow := m.NewLabel()
+	m.LoadU8(r2, storePtrReg, e.offHdrFlags)
+	m.OpImm(aluTest, r2, e.heapFlagLogged, false)
+	m.Jcc(condE, slow)
+	m.Bind(done)
+	e.rare(func() {
+		m.Bind(slow)
+		if storeRefReg != r1 {
+			m.MovRR(r1, storeRefReg)
+		}
+		m.LeaLabel(r8, done)
+		m.Jmp(e.rememberObjSlow)
+	})
+}
+
+// emitFillLoopSetup hoists loop-invariant pointers for the match/exec result
+// fill loops into dead scratch slots:
+//
+//	rx.saveRunAt  = elemsPtr (cage pointer to arr.Elems[0])
+//	rx.saveP      = storeRef (ValueArrayHeader Ref = elemsRef - 2)
+//	rx.saveOutLen = subj.Length
+//	rx.saveStrs   = subjBytesPtr (for ASCII subjects only)
+func (e *emitter) emitFillLoopSetup() {
+	m := e.m
+	m.Load(r8, rRX, e.offRxSaveArr)
+	e.emitRefToPtr(r8, r8, r0)
+	m.LoadU32(r9, r8, e.offArrHdrElems)
+	e.emitRefToPtr(r8, r9, r0) // r8 = elemsPtr
+	m.Store(rRX, e.offRxSaveRunAt, r8)
+	m.OpImm(aluSub, r9, e.heapValArrayHdr>>3, false)
+	m.Store(rRX, e.offRxSaveP, r9)
+
+	// Always hoist subj.Length (and subjBytesPtr for ASCII subjects).
+	wideSetup := m.NewLabel()
+	setupDone := m.NewLabel()
+	m.Load(r0, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r0, flagWide, false)
+	m.Jcc(condNE, wideSetup)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	e.emitCallStrBytesPtr()
+	m.Store(rRX, e.offRxSaveStrs, r0) // subjBytesPtr
+	m.LoadU32(r1, r1, e.offStrHdrLength)
+	m.Store(rRX, e.offRxSaveOutLen, r1) // subjLen
+	m.Jmp(setupDone)
+
+	m.Bind(wideSetup)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	e.emitRefToPtr(r1, r0, r2)
+	m.LoadU32(r1, r1, e.offStrHdrLength)
+	m.Store(rRX, e.offRxSaveOutLen, r1)
+	m.Bind(setupDone)
+}
+
+// emitFillASCIIPiece fills arr.Elems[i] with the proper ASCII substring
+// [lo, hi) (r4=lo, r5=hi, r8=&elems[i], r6=i, 0 < hi-lo < subjLen) and jumps
+// to fillNext. Uses the immortal 1-char table for len==1, inline strPools[0]
+// pop for 2..strRooms[0], and allocStrSub for longer slices.
+func (e *emitter) emitFillASCIIPiece(fillNext label) {
+	m := e.m
+	// r0 = byteLen = hi - lo.
+	m.MovRR(r0, r5)
+	m.Op(aluSub, r0, r4, true)
+
+	// 1-byte ASCII shortcut: immortal CharStrings[subjBytes[lo]], zero alloc/copy/barrier.
+	notOne := m.NewLabel()
+	m.OpImm(aluCmp, r0, 1, true)
+	m.Jcc(condNE, notOne)
+	m.Load(r1, rRX, e.offRxSaveStrs) // subjBytesPtr
+	m.LoadIdx8(r0, r1, r4)           // b = subjBytes[lo]
+	m.Load(r2, rRX, e.offRxCharStrs) // &[256]Value
+	m.LoadIdx64(r0, r2, r0)          // tagged Str(charStrings[b])
+	m.Store(r8, 0, r0)
+	m.Jmp(fillNext)
+
+	// 2..byteLen: inline exact-size StickyImmix bump allocation from rx.heapBump
+	// (cursor/limit), falling back to allocStrSub only when the block/budget runs
+	// out or byteLen exceeds MaxImmixObjSize - StringHdrSize.
+	m.Bind(notOne)
+	m.Store(rRX, e.offRxSliceLo, r4)
+	m.Store(rRX, e.offRxSliceHi, r0)
+	useSlowAlloc := m.NewLabel()
+	haveStrPtr := m.NewLabel()
+	m.OpImm(aluCmp, r0, e.heapMaxImmixObj-e.heapStringHdrSize, true)
+	m.Jcc(condA, useSlowAlloc)
+	m.Lea(r1, r0, e.heapStringHdrSize+7)
+	m.OpImm(aluAnd, r1, -8, true) // r1 = alignUp(16 + byteLen, 8)
+	m.Load(r2, rRX, e.offRxHeapBump)
+	m.Load(r5, r2, 0) // r5 = cur (sPtr)
+	m.Load(r3, r2, 8) // r3 = lim
+	m.Op(aluAdd, r1, r5, true)
+	m.Op(aluCmp, r1, r3, true)
+	m.Jcc(condA, useSlowAlloc)
+	m.Store(r2, 0, r1) // heap.cursor = cur + sz
+	m.MovImm(r3, e.heapFlatASCIIHdr0)
+	m.Store(r5, 0, r3)
+	m.Store32(r5, e.offStrHdrLength, r0)
+	m.Store32(r5, e.offStrHdrByteLen, r0)
+	m.MovRR(r9, r5)
+	m.Load(r3, rRX, e.offRxCageBase)
+	m.Op(aluSub, r9, r3, true)
+	m.ShiftImm(shiftRight, r9, 3, true) // r9 = sRef
+	m.MovRR(r6, r0)                     // r6 = byteLen
+	m.Jmp(haveStrPtr)
+
+	e.rare(func() {
+		m.Bind(useSlowAlloc)
+		retAlloc := m.NewLabel()
+		m.LeaLabel(r8, retAlloc)
+		m.Jmp(e.allocStrSub)
+		m.Bind(retAlloc)
+		m.MovRR(r9, r0) // r9 = sRef
+		m.Load(r6, rRX, e.offRxSliceHi)
+		e.emitRefToPtr(r5, r9, r1) // r5 = sPtr
+		m.Store32(r5, e.offStrHdrLength, r6)
+		m.Store32(r5, e.offStrHdrByteLen, r6)
+		m.Jmp(haveStrPtr)
+	})
+
+	m.Bind(haveStrPtr)
+	// Copy byteLen bytes from cached subjBytesPtr + lo to sPtr + 16.
+	m.Load(r1, rRX, e.offRxSaveStrs)
+	m.Load(r0, rRX, e.offRxSliceLo)
+	m.Op(aluAdd, r1, r0, true)         // src = subjBytesPtr + lo
+	m.Lea(r0, r5, e.heapStringHdrSize) // dst = sPtr + 16
+	m.MovRR(r2, r6)                    // len = byteLen
+	retCopy := m.NewLabel()
+	m.LeaLabel(r8, retCopy)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(retCopy)
+	// Store TagString | r9 into cached elemsPtr[i] and run uncarded barrier.
+	m.Load(r6, rRX, e.offRxSaveIdx)
+	m.Load(r8, rRX, e.offRxSaveRunAt) // elemsPtr
+	m.Lea(r10, r8, -e.heapValArrayHdr)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 3, true)
+	m.Op(aluAdd, r8, r3, true)
+	m.MovImm(r0, e.stringBits)
+	m.Op(aluOr, r9, r0, true)
+	m.Store(r8, 0, r9)
+	m.Load(r4, rRX, e.offRxSaveP) // storeRef
+	e.emitUncardedElemBarrier(r4, r10)
+	m.Jmp(fillNext)
+}
+
+// emitElemBarrier runs the StickyImmix element write barrier on ValueArray
+// (storeRefReg, storePtrReg) for element slot idxReg after storing a heap-ref
+// Value into elems[idx]. Preserves rRX; clobbers r2 on fast path and all
+// scratch registers r0..r11 on the out-of-line slow path.
+func (e *emitter) emitElemBarrier(storeRefReg, storePtrReg, idxReg vreg) {
+	m := e.m
+	done := m.NewLabel()
+	carded := m.NewLabel()
+	slow := m.NewLabel()
+	m.LoadU8(r2, storePtrReg, e.offHdrFlags)
+	m.OpImm(aluTest, r2, e.heapFlagCarded, false)
+	m.Jcc(condNE, carded)
+	m.OpImm(aluTest, r2, e.heapFlagLogged, false)
+	m.Jcc(condE, slow)
+	m.Bind(done)
+	e.rare(func() {
+		m.Bind(slow)
+		if storeRefReg != r1 {
+			m.MovRR(r1, storeRefReg)
+		}
+		m.LeaLabel(r8, done)
+		m.Jmp(e.rememberObjSlow)
+
+		m.Bind(carded)
+		// Young carded store: its first scan covers every slot.
+		m.OpImm(aluTest, r2, e.heapColorMask, false)
+		m.Jcc(condE, done)
+		// Move (storeRefReg, idxReg) into (r0, r1) without clobbering either.
+		switch {
+		case storeRefReg == r0 && idxReg == r1:
+		case storeRefReg == r1 && idxReg == r0:
+			m.MovRR(r2, r0)
+			m.MovRR(r0, r1)
+			m.MovRR(r1, r2)
+		case idxReg == r0:
+			m.MovRR(r1, idxReg)
+			m.MovRR(r0, storeRefReg)
+		default:
+			m.MovRR(r0, storeRefReg)
+			m.MovRR(r1, idxReg)
+		}
+		m.LeaLabel(r8, done)
+		m.Jmp(e.elemBarrierSlow)
+	})
+}
+
+// emitStrBytesPtr emits strBytesPtrSub: resolves the byte payload pointer of a
+// flattened engine-heap string Ref.
+// Inputs:  r0=strRef (uint32, non-Cons), r8=return addr.
+// Outputs: r0=bytesPtr (64-bit host pointer), r1=strPtr (unwrapped StringHeader).
+// Clobbers: r0, r1, r2, r3. Preserves: rRX, r4..r11.
+func (e *emitter) emitStrBytesPtr() {
+	m := e.m
+	m.Align(16)
+	m.Bind(e.strBytesPtrSub)
+	m.Load(r2, rRX, e.offRxCageBase)
+	unwrap := m.NewLabel()
+	notASCII := m.NewLabel()
+	notUTF8 := m.NewLabel()
+	notThin := m.NewLabel()
+	notExtern := m.NewLabel()
+	sliceUTF8 := m.NewLabel()
+	sliceExtern := m.NewLabel()
+
+	m.Bind(unwrap)
+	m.MovRR(r1, r0)
+	m.ShiftImm(shiftLeft, r1, 3, true)
+	m.Op(aluAdd, r1, r2, true) // r1 = strPtr
+	m.LoadU8(r3, r1, e.offHdrKind)
+	m.OpImm(aluCmp, r3, e.heapKindFlatASCII, false)
+	m.Jcc(condNE, notASCII)
+	m.Lea(r0, r1, e.heapStringHdrSize)
+	m.JmpReg(r8)
+
+	m.Bind(notASCII)
+	m.OpImm(aluCmp, r3, e.heapKindFlatUTF8, false)
+	m.Jcc(condNE, notUTF8)
+	m.Lea(r0, r1, e.heapFlatUTF8Off)
+	m.JmpReg(r8)
+
+	m.Bind(notUTF8)
+	m.OpImm(aluCmp, r3, e.heapKindThinString, false)
+	m.Jcc(condNE, notThin)
+	m.LoadU32(r0, r1, e.offConsLeft)
+	m.Jmp(unwrap)
+
+	m.Bind(notThin)
+	m.OpImm(aluCmp, r3, e.heapKindExternStr, false)
+	m.Jcc(condNE, notExtern)
+	m.Load(r0, r1, e.offExternDataPtr)
+	m.JmpReg(r8)
+
+	// KindSliceString: Parent is always flat or external.
+	m.Bind(notExtern)
+	m.LoadU32(r0, r1, e.offSliceParent)
+	m.ShiftImm(shiftLeft, r0, 3, true)
+	m.Op(aluAdd, r0, r2, true) // r0 = parentPtr
+	m.LoadU8(r3, r0, e.offHdrKind)
+	m.OpImm(aluCmp, r3, e.heapKindFlatASCII, false)
+	m.Jcc(condNE, sliceUTF8)
+	m.OpImm(aluAdd, r0, e.heapStringHdrSize, true)
+	m.LoadU32(r3, r1, e.offSliceByteOff)
+	m.Op(aluAdd, r0, r3, true)
+	m.JmpReg(r8)
+
+	m.Bind(sliceUTF8)
+	m.OpImm(aluCmp, r3, e.heapKindFlatUTF8, false)
+	m.Jcc(condNE, sliceExtern)
+	m.OpImm(aluAdd, r0, e.heapFlatUTF8Off, true)
+	m.LoadU32(r3, r1, e.offSliceByteOff)
+	m.Op(aluAdd, r0, r3, true)
+	m.JmpReg(r8)
+
+	m.Bind(sliceExtern)
+	m.Load(r0, r0, e.offExternDataPtr)
+	m.LoadU32(r3, r1, e.offSliceByteOff)
+	m.Op(aluAdd, r0, r3, true)
+	m.JmpReg(r8)
+}
+
+// emitStrUnits16Ptr emits strUnits16PtrSub: resolves the cached UTF-16 code
+// units (*uint16) pointer of a flattened non-ASCII engine-heap string Ref, or
+// returns 0 if not cached yet.
+// Inputs:  r0=strRef (uint32), r8=return addr.
+// Outputs: r0=units16Ptr (or 0), r1=strPtr (unwrapped StringHeader).
+// Clobbers: r0, r1, r2, r3. Preserves: rRX, r4..r11.
+func (e *emitter) emitStrUnits16Ptr() {
+	m := e.m
+	m.Align(16)
+	m.Bind(e.strUnits16PtrSub)
+	m.Load(r2, rRX, e.offRxCageBase)
+	unwrap := m.NewLabel()
+	notUTF8 := m.NewLabel()
+	notSlice := m.NewLabel()
+	notExtern := m.NewLabel()
+	notThin := m.NewLabel()
+	haveRef := m.NewLabel()
+	noUnits := m.NewLabel()
+
+	m.Bind(unwrap)
+	m.MovRR(r1, r0)
+	m.ShiftImm(shiftLeft, r1, 3, true)
+	m.Op(aluAdd, r1, r2, true)
+	m.LoadU8(r3, r1, e.offHdrKind)
+	m.OpImm(aluCmp, r3, e.heapKindFlatUTF8, false)
+	m.Jcc(condNE, notUTF8)
+	m.LoadU32(r0, r1, e.heapStringHdrSize) // Units16 Ref at +16
+	m.Jmp(haveRef)
+
+	m.Bind(notUTF8)
+	m.OpImm(aluCmp, r3, e.heapKindSliceStr, false)
+	m.Jcc(condNE, notSlice)
+	m.LoadU32(r0, r1, e.offSliceUnits16)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, haveRef)
+	// Share parent's cached Units16 at UnitOffset without per-slice copies.
+	m.LoadU32(r0, r1, e.offSliceParent)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, noUnits)
+	m.ShiftImm(shiftLeft, r0, 3, true)
+	m.Op(aluAdd, r0, r2, true)
+	m.LoadU8(r3, r0, e.offHdrKind)
+	sliceParentExtern := m.NewLabel()
+	sliceParentHaveRef := m.NewLabel()
+	m.OpImm(aluCmp, r3, e.heapKindFlatUTF8, false)
+	m.Jcc(condNE, sliceParentExtern)
+	m.LoadU32(r0, r0, e.heapStringHdrSize)
+	m.Jmp(sliceParentHaveRef)
+	m.Bind(sliceParentExtern)
+	m.OpImm(aluCmp, r3, e.heapKindExternStr, false)
+	m.Jcc(condNE, notThin)
+	m.LoadU32(r0, r0, e.offExternUnits16)
+	m.Bind(sliceParentHaveRef)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, noUnits)
+	m.ShiftImm(shiftLeft, r0, 3, true)
+	m.Op(aluAdd, r0, r2, true)
+	m.OpImm(aluAdd, r0, e.heapRawArrayHdr, true)
+	m.LoadU32(r3, r1, e.offSliceUnitOff)
+	m.ShiftImm(shiftLeft, r3, 1, true)
+	m.Op(aluAdd, r0, r3, true)
+	m.JmpReg(r8)
+
+	m.Bind(notSlice)
+	m.OpImm(aluCmp, r3, e.heapKindExternStr, false)
+	m.Jcc(condNE, notExtern)
+	m.LoadU32(r0, r1, e.offExternUnits16)
+	m.Jmp(haveRef)
+
+	m.Bind(notExtern)
+	m.OpImm(aluCmp, r3, e.heapKindThinString, false)
+	m.Jcc(condNE, notThin)
+	m.LoadU32(r0, r1, e.offConsLeft)
+	m.Jmp(unwrap)
+
+	m.Bind(notThin)
+	m.MovImm(r0, 0)
+	m.JmpReg(r8)
+
+	m.Bind(haveRef)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, noUnits)
+	m.ShiftImm(shiftLeft, r0, 3, true)
+	m.Op(aluAdd, r0, r2, true)
+	m.OpImm(aluAdd, r0, e.heapRawArrayHdr, true)
+	m.Bind(noUnits)
+	m.JmpReg(r8)
+}
+
+// emitAllocStr emits allocStrSub: allocates a blank flat ASCII string Ref with
+// r0 bytes of inline room past StringHdrSize via inline StickyImmix bump
+// allocation from rx.heapBump, falling back to jitRxRefillStrExact when the
+// current block/budget runs out or r0 exceeds MaxImmixObjSize - StringHdrSize.
+// Inputs:  r0=needRoom (1..maxStringLength), r8=return addr.
+// Outputs: r0=strRef (uint32, or 0 on failure).
+// Clobbers: r0..r11. Preserves: rRX.
+func (e *emitter) emitAllocStr() {
+	m := e.m
+	m.Align(16)
+	m.Bind(e.allocStrSub)
+	bumpSlow := m.NewLabel()
+	m.OpImm(aluCmp, r0, e.heapMaxImmixObj-e.heapStringHdrSize, true)
+	m.Jcc(condA, bumpSlow)
+	m.Lea(r1, r0, e.heapStringHdrSize+7)
+	m.OpImm(aluAnd, r1, -8, true) // aligned size
+	m.Load(r2, rRX, e.offRxHeapBump)
+	m.Load(r4, r2, 0) // cur
+	m.Load(r5, r2, 8) // lim
+	m.Op(aluAdd, r1, r4, true)
+	m.Op(aluCmp, r1, r5, true)
+	m.Jcc(condA, bumpSlow)
+	m.Store(r2, 0, r1)
+	m.MovImm(r3, e.heapFlatASCIIHdr0)
+	m.Store(r4, 0, r3)
+	m.Store32(r4, e.offStrHdrLength, r0)
+	m.Store32(r4, e.offStrHdrByteLen, r0)
+	m.MovRR(r0, r4)
+	m.Load(r3, rRX, e.offRxCageBase)
+	m.Op(aluSub, r0, r3, true)
+	m.ShiftImm(shiftRight, r0, 3, true)
+	m.JmpReg(r8)
+
+	e.rare(func() {
+		m.Bind(bumpSlow)
+		m.Store(rRX, e.offRxPollRegs+8, r8)
+		m.Store(rRX, e.offRxPollRegs+16, r0)
+		m.MovImm(r1, uint64(e.refillStrExact))
+		afterExact := m.NewLabel()
+		m.LeaLabel(r0, afterExact)
+		m.Load(r9, rRX, e.offRxRefill)
+		m.JmpReg(r9)
+
+		m.Bind(afterExact)
+		m.LoadU32(r0, rRX, e.offRxSaveOut)
+		m.MovImm(r1, 0)
+		m.Store32(rRX, e.offRxSaveOut, r1)
+		m.Load(r8, rRX, e.offRxPollRegs+8)
+		m.JmpReg(r8)
+	})
 }
 
 // emitPollStep sets up an entry of pattern code: nativePoll steps for the
@@ -828,9 +1417,17 @@ func (e *emitter) emitLoopTick(afterFirst, reloadSubjPtr bool) {
 		m.Jcc(condNE, stopTo)
 		m.Load(r4, rRX, e.offRxSaveSubj)
 		if reloadSubjPtr {
-			m.Load(r2, r4, e.offStrS)
+			m.MovRR(r0, r4)
+			retBytes := m.NewLabel()
+			m.LeaLabel(r8, retBytes)
+			m.Jmp(e.strBytesPtrSub)
+			m.Bind(retBytes)
+			m.MovRR(r2, r0)
+			m.LoadU32(r3, r1, e.offStrHdrLength)
+		} else {
+			e.emitRefToPtr(r1, r4, r8)
+			m.LoadU32(r3, r1, e.offStrHdrLength)
 		}
-		m.Load(r3, r4, e.offStrLen)
 		m.Load(r11, rRX, e.offRxSavePos)
 		m.Jmp(tickDone)
 	})
@@ -890,8 +1487,8 @@ func (e *emitter) emitLoadGroupsLayout(needShape bool) {
 	miss := m.NewLabel()
 	ok := m.NewLabel()
 	check := func(fail label) {
-		m.Load(r2, rRX, e.offRxSaveRec)
-		m.Load(r2, r2, e.offRORdRe)
+		m.Load(r2, rRX, e.offRxSaveRd)
+		m.Load(r2, r2, e.offRdRe)
 		m.Load(r2, r2, 0) // *regexp.core
 		m.Load(r3, r2, e.annexOffset)
 		m.Load(r4, rRX, e.offRxAnnexType)
@@ -910,6 +1507,9 @@ func (e *emitter) emitLoadGroupsLayout(needShape bool) {
 		if needShape {
 			m.Load(r4, r0, e.offGLShape)
 			m.Op(aluTest, r4, r4, true)
+			m.Jcc(condE, fail)
+			m.LoadU32(r4, r4, e.offShapeRecID)
+			m.Op(aluTest, r4, r4, false)
 			m.Jcc(condE, fail)
 		}
 	}
@@ -947,7 +1547,11 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.returnMiss = m.NewLabel()
 	e.returnHit = m.NewLabel()
 	e.giveAndReturn = m.NewLabel()
-	e.storePtrSlow = m.NewLabel()
+	e.rememberObjSlow = m.NewLabel()
+	e.elemBarrierSlow = m.NewLabel()
+	e.strBytesPtrSub = m.NewLabel()
+	e.strUnits16PtrSub = m.NewLabel()
+	e.allocStrSub = m.NewLabel()
 	e.scanLitSub = m.NewLabel()
 	e.scanLitWideSub = m.NewLabel()
 	e.scanLitUnitsSub = m.NewLabel()
@@ -1018,26 +1622,20 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	// Check receiver GoArgs[1] is Object, arg0 GoArgs[2] is flat String.
 	m.Load(r8, r9, e.offCtxGoArgs+16)
-	m.MovImm(r10, e.objectBits)
-	m.Op(aluCmp, r8, r10, true)
-	m.Jcc(condNE, e.bail)
-	m.Load(r3, r9, e.offCtxGoArgs+24) // r3 = o (*Object / *regexpObject)
+	e.emitCheckTagRef(r3, r8, r10, e.objectBits, e.bail) // r3 = o (Object Ref)
 	m.Store(rRX, e.offRxSaveRec, r3)
 
 	m.Load(r8, r9, e.offCtxGoArgs+32)
-	m.MovImm(r10, e.stringBits)
-	m.Op(aluCmp, r8, r10, true)
-	m.Jcc(condNE, e.bail)
-	m.Load(r4, r9, e.offCtxGoArgs+40) // r4 = subj (*String)
+	e.emitCheckTagRef(r4, r8, r10, e.stringBits, e.bail) // r4 = subj (String Ref)
+	e.emitUnwrapThinStr(r4, r8, r10)                     // r8 = subjPtr, r10 = Kind
 	m.Store(rRX, e.offRxSaveSubj, r4)
 	m.Store(rRX, e.offRxSaveFlag, r7)
 
-	// Flatten rope subject in place via refill stub if subj.left != nil.
+	// Flatten rope subject in place via refill stub if Kind == KindConsString.
 	subjFlat := m.NewLabel()
-	m.Load(r8, r4, e.offStrLeft)
-	m.Op(aluTest, r8, r8, true)
+	m.OpImm(aluCmp, r10, e.heapKindConsString, false)
 	subjPrep := m.NewLabel()
-	m.Jcc(condNE, subjPrep)
+	m.Jcc(condE, subjPrep)
 	e.rare(func() {
 		m.Bind(subjPrep)
 		m.MovImm(r1, uint64(e.refillPrepSubj))
@@ -1049,19 +1647,36 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r2, rRX, e.offRxRT)
 		m.Load(r3, rRX, e.offRxSaveRec)
 		m.Load(r4, rRX, e.offRxSaveSubj)
+		e.emitUnwrapThinStr(r4, r8, r10)
+		m.Store(rRX, e.offRxSaveSubj, r4)
+		m.OpImm(aluCmp, r10, e.heapKindConsString, false)
+		m.Jcc(condE, e.bail)
 		m.Load(r5, r2, e.offRTRealm)
 		m.Load(r6, r5, e.offRealmRx)
 		m.Load(r7, rRX, e.offRxSaveFlag)
 		m.Jmp(subjFlat)
 	})
 	m.Bind(subjFlat)
+	// Cache flattened subjPtr in saveStrs (unused until fillLoop) to avoid
+	// recomputing cageBase + (subjRef << 3) across ASCII/Length/BytesPtr checks.
+	m.Store(rRX, e.offRxSaveStrs, r8)
 
-	// Fast RegExp shape check: o.shape == rxRealm.initShape && ro.rd.realm != nil.
-	m.Load(r8, r3, e.offObjShape)
-	m.Load(r10, r6, e.offRxRealmInit)
-	m.Op(aluCmp, r8, r10, true)
+	// Fast RegExp shape check: o.Aux32 == rxRealm.initShapeID && rd.realm != nil.
+	e.emitRefToPtr(r9, r3, r10) // r9 = oPtr (ExoticHeader)
+	m.LoadU32(r10, r6, e.offRxRealmInitID)
+	m.Op(aluTest, r10, r10, false)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r8, r9, e.offHdrAux32)
+	m.Op(aluCmp, r8, r10, false)
 	m.Jcc(condNE, e.bail)
-	m.Load(r8, r3, e.offRORdRealm)
+	// Cache o.Vals PropStore ptr in saveVals and *regexpData in saveRd while
+	// r9 = oPtr is live, avoiding repeat Ref->ptr / externTable lookups.
+	m.LoadU32(r8, r9, e.offObjHdrVals)
+	e.emitRefToPtr(r8, r8, r10)
+	m.Store(rRX, e.offRxSaveVals, r8)
+	e.emitLoadRegExpData(r11, r9, r8, e.bail) // r11 = *regexpData
+	m.Store(rRX, e.offRxSaveRd, r11)
+	m.Load(r8, r11, e.offRdRealm)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
 
@@ -1069,15 +1684,11 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	protoOK := m.NewLabel()
 	m.OpImm(aluTest, r7, flagTest, false)
 	m.Jcc(condE, protoOK)
-	m.Load(r8, r5, e.offRealmProtoR)
-	m.Load(r8, r8, e.offObjShape)
-	m.LoadU8(r8, r8, e.offShapePrist)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
+	e.emitCheckRegexpProtoPristine(r8, r10, e.bail)
 	m.Bind(protoOK)
 
-	// Load re = ro.rd.re, core = *re, fast = core + fastOffset.
-	m.Load(r8, r3, e.offRORdRe)
+	// Load re = rd.re, core = *re, fast = core + fastOffset.
+	m.Load(r8, r11, e.offRdRe)
 	m.Load(r8, r8, 0)
 	m.Lea(r10, r8, e.fastOffset) // r10 = *regexp.NativeFast
 	m.Store(rRX, e.offRxSaveFast, r10)
@@ -1096,21 +1707,30 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.OpImm(aluCmp, r8, 32, false)
 	m.Jcc(condA, e.bail)
 
-	// Check subj.ascii -> flagWide.
+	// Check subj.Aux16 & StrFlagASCII -> flagWide.
 	isASCII := m.NewLabel()
-	m.LoadU8(r8, r4, e.offStrASCII)
-	m.Op(aluTest, r8, r8, false)
+	m.Load(r9, rRX, e.offRxSaveStrs) // cached subjPtr
+	m.LoadU16(r8, r9, e.offHdrAux16)
+	m.OpImm(aluTest, r8, e.strFlagASCII, false)
 	m.Jcc(condNE, isASCII)
 	m.OpImm(aluOr, r7, flagWide, false)
 	m.Store(rRX, e.offRxSaveFlag, r7)
-	// Materialize UTF-16 code units (subj.aux) if not yet cached.
-	m.Load(r8, r4, e.offStrLen)
-	m.Op(aluTest, r8, r8, true)
+	// Materialize UTF-16 code units (Units16) if not yet cached.
+	m.LoadU32(r8, r9, e.offStrHdrLength)
+	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, isASCII)
-	m.Load(r8, r4, e.offStrAux)
-	m.Op(aluTest, r8, r8, true)
+	m.MovRR(r0, r4)
+	retU16Check := m.NewLabel()
+	m.LeaLabel(r8, retU16Check)
+	m.Jmp(e.strUnits16PtrSub)
+	m.Bind(retU16Check)
+	m.Op(aluTest, r0, r0, true)
 	widePrep := m.NewLabel()
 	m.Jcc(condE, widePrep)
+	// Restore r2=rt, r3=recRef, r4=subjRef, r5=realm, r7=flag, r10=fast (r2/r3 clobbered by strUnits16PtrSub).
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Jmp(isASCII)
 	e.rare(func() {
 		m.Bind(widePrep)
 		m.MovImm(r1, uint64(e.refillPrepSubj))
@@ -1119,25 +1739,32 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r8, rRX, e.offRxRefill)
 		m.JmpReg(r8)
 		m.Bind(afterWidePrep)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		e.emitUnwrapThinStr(r4, r8, r10)
+		m.Store(rRX, e.offRxSaveSubj, r4)
+		m.Store(rRX, e.offRxSaveStrs, r8)
+		m.MovRR(r0, r4)
+		retU16After := m.NewLabel()
+		m.LeaLabel(r8, retU16After)
+		m.Jmp(e.strUnits16PtrSub)
+		m.Bind(retU16After)
+		m.Op(aluTest, r0, r0, true)
+		m.Jcc(condE, e.bail)
 		m.Load(r2, rRX, e.offRxRT)
 		m.Load(r3, rRX, e.offRxSaveRec)
-		m.Load(r4, rRX, e.offRxSaveSubj)
 		m.Load(r5, r2, e.offRTRealm)
 		m.Load(r7, rRX, e.offRxSaveFlag)
 		m.Load(r10, rRX, e.offRxSaveFast)
-		m.Load(r8, r4, e.offStrAux)
-		m.Op(aluTest, r8, r8, true)
-		m.Jcc(condE, e.bail)
 		m.Jmp(isASCII)
 	})
 	m.Bind(isASCII)
 
-	// Entry point shared by non-global RoutineMatch (r2=rt, r3=rec, r4=subj,
-	// r5=realm, r7=flag, r10=fast; saveRec/saveSubj/saveFast/saveN stored).
+	// Entry point shared by non-global RoutineMatch (r2=rt, r3=recRef, r4=subjRef,
+	// r5=realm, r7=flag, r10=fast; saveRec/saveSubj/saveFast/saveN/saveStrs/saveRunAt stored).
 	m.Bind(e.execFromMatch)
 
 	// Live exec on /d (hasIndices) bails before matching to avoid double-matching.
-	// Named groups load groupsLayout eagerly (bailing only if gl.shape == nil, e.g. >16 names).
+	// Named groups load groupsLayout eagerly (bailing only if gl.shape == nil or unrecorded).
 	liveShapeOK := m.NewLabel()
 	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
 	m.Jcc(condNE, liveShapeOK)
@@ -1149,7 +1776,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, liveShapeOK)
 	e.emitLoadGroupsLayout(false)
 	// Bound named-group count to 64 (matches jitRxRefillGrpAlloc); for 1..8
-	// names require the shared template gl.shape != nil.
+	// names require the shared template gl.shape != nil with recordID != 0.
 	m.Load(r8, r0, e.offGLRawNames+8)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
@@ -1160,6 +1787,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condA, grpShapeOK)
 	m.Load(r9, r0, e.offGLShape)
 	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r9, r9, e.offShapeRecID)
+	m.Op(aluTest, r9, r9, false)
 	m.Jcc(condE, e.bail)
 	m.Bind(grpShapeOK)
 	// Reload live registers clobbered by emitLoadGroupsLayout.
@@ -1175,9 +1805,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// Go where the runtime is stopped already.
 	e.emitInterruptSetup(true, loopNone)
 
-	// Check lastIndex (o.valp[0]) is a number (num < numberLimit).
-	m.Load(r8, r3, e.offObjValp)
-	m.Load(r11, r8, 0) // r11 = lastIndex num bits
+	// Check lastIndex (o.Vals[0]) is a number (num < numberLimit).
+	m.Load(r8, rRX, e.offRxSaveVals)
+	m.Load(r11, r8, 0) // r11 = lastIndex Value bits
 	m.MovImm(r8, e.numberLimit)
 	m.Op(aluCmp, r11, r8, true)
 	m.Jcc(condAE, e.bail)
@@ -1216,19 +1846,19 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.MovImm(r11, 0)
 
 	m.Bind(haveStart)
-	// r11 = start, r4 = subj, r5 = realm, r7 = saveFlag, r9 = fast.Flags, r10 = fast.
-	m.Load(r8, r4, e.offStrLen) // r8 = subj.length
+	// r11 = start, r4 = subjRef, r5 = realm, r7 = saveFlag, r9 = fast.Flags, r10 = fast.
+	m.Load(r8, rRX, e.offRxSaveStrs)     // cached subjPtr
+	m.LoadU32(r8, r8, e.offStrHdrLength) // r8 = subj.Length
 	m.Op(aluCmp, r11, r8, true)
 	inRange := m.NewLabel()
 	m.Jcc(condBE, inRange)
-	// start > subj.length: reset lastIndex = 0 and return miss!
-	m.Load(r3, rRX, e.offRxSaveRec)
-	m.Load(r3, r3, e.offObjValp)
+	// start > subj.Length: reset lastIndex = 0 and return miss!
+	m.Load(r3, rRX, e.offRxSaveVals) // cached o.Vals ptr
 	m.StoreImm(r3, 0, 0)
 	m.Jmp(e.returnMiss)
 
 	m.Bind(inRange)
-	// KI-39: if wide && (flags & FlagUnicode) && start > 0 && start < subj.length:
+	// KI-39: if wide && (flags & FlagUnicode) && start > 0 && start < subj.Length:
 	// if u16[start] is low surrogate (0xDC00..0xDFFF) && u16[start-1] is high (0xD800..0xDBFF): start--.
 	pairDone := m.NewLabel()
 	m.OpImm(aluTest, r7, flagWide, false)
@@ -1239,8 +1869,13 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, pairDone)
 	m.Op(aluCmp, r11, r8, true)
 	m.Jcc(condAE, pairDone)
-	m.Load(r0, r4, e.offStrAux) // r0 = *uint16
-	m.LoadIdx16(r1, r0, r11)    // u16[start]
+	m.MovRR(r0, r4)
+	retPairU16 := m.NewLabel()
+	m.LeaLabel(r8, retPairU16)
+	m.Jmp(e.strUnits16PtrSub)
+	m.Bind(retPairU16)
+	m.LoadU32(r8, r1, e.offStrHdrLength) // restore r8 = subjLen
+	m.LoadIdx16(r1, r0, r11)             // u16[start]
 	m.OpImm(aluAnd, r1, 0xFC00, false)
 	m.OpImm(aluCmp, r1, 0xDC00, false)
 	m.Jcc(condNE, pairDone)
@@ -1271,7 +1906,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	// ------------------------------------------------------------------
 	// Match dispatch: ASCII vs UTF-16
-	// At this point: r4 = subj, r7 = saveFlag, r8 = subjLen, r9 = fast.Flags,
+	// At this point: r4 = subjRef, r7 = saveFlag, r8 = subjLen, r9 = fast.Flags,
 	// r10 = fast, r11 = start, r0 = capsPtr.
 	// ------------------------------------------------------------------
 	matchHit := m.NewLabel()
@@ -1282,8 +1917,29 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condNE, wideMatch)
 
 	// ==== ASCII match ====
-	m.Load(r2, r4, e.offStrS) // r2 = subjPtr
-	m.MovRR(r3, r8)           // r3 = subjLen
+	// Use cached subjPtr from rx.saveStrs (inline FlatASCII -> subjPtr + 16;
+	// r8 already holds subjLen).
+	m.Load(r1, rRX, e.offRxSaveStrs)
+	m.LoadU8(r2, r1, e.offHdrKind)
+	asciiBytesSlow := m.NewLabel()
+	asciiBytesDone := m.NewLabel()
+	m.OpImm(aluCmp, r2, e.heapKindFlatASCII, false)
+	m.Jcc(condNE, asciiBytesSlow)
+	m.Lea(r2, r1, e.heapStringHdrSize) // r2 = subjBytesPtr
+	m.MovRR(r3, r8)                    // r3 = subjLen
+	m.Bind(asciiBytesDone)
+	e.rare(func() {
+		m.Bind(asciiBytesSlow)
+		m.MovRR(r0, r4)
+		retSlowBytes := m.NewLabel()
+		m.LeaLabel(r8, retSlowBytes)
+		m.Jmp(e.strBytesPtrSub)
+		m.Bind(retSlowBytes)
+		m.MovRR(r2, r0)
+		m.LoadU32(r3, r1, e.offStrHdrLength)
+		m.Load(r0, rRX, e.offRxSaveCaps)
+		m.Jmp(asciiBytesDone)
+	})
 	m.LoadU8(r1, r10, e.offFastKind)
 
 	// Kind == ClassASCII (works for both sticky and non-sticky!)
@@ -1507,9 +2163,10 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.OpImm(aluCmp, r0, e.nativeLit, false)
 	m.Jcc(condNE, e.bail) // nativeLimit / nativeGrow -> fallback to Go!
 	// nativeLit: find next ReqLit from ctx.cur + ReqLitMinOff and resume!
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r2, r4, e.offStrS)
-	m.Load(r3, r4, e.offStrLen)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	e.emitCallStrBytesPtr()
+	m.MovRR(r2, r0)
+	m.LoadU32(r3, r1, e.offStrHdrLength)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r4, rRX, e.offNCCur)
 	m.LoadS32(r1, r10, e.offFastReqMin)
@@ -1529,10 +2186,16 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.JmpReg(r5)
 
 	// ==== UTF-16 match ====
-	// r4 = subj, r8 = subjLen, r9 = fast.Flags, r10 = fast, r11 = start, r0 = capsPtr
+	// r4 = subjRef, r8 = subjLen, r9 = fast.Flags, r10 = fast, r11 = start, r0 = capsPtr
 	m.Bind(wideMatch)
-	m.Load(r2, r4, e.offStrAux) // r2 = *uint16
-	m.MovRR(r3, r8)             // r3 = u16Len
+	m.MovRR(r0, r4)
+	retWideU16 := m.NewLabel()
+	m.LeaLabel(r8, retWideU16)
+	m.Jmp(e.strUnits16PtrSub)
+	m.Bind(retWideU16)
+	m.MovRR(r2, r0)                      // r2 = *uint16
+	m.LoadU32(r3, r1, e.offStrHdrLength) // r3 = u16Len
+	m.Load(r0, rRX, e.offRxSaveCaps)
 	e.emitWideMatchStep(wideMatchCfg{
 		allowSticky: true,
 		preserveIdx: false,
@@ -1548,8 +2211,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.OpImm(aluTest, r7, flagStateful, false)
 	m.Jcc(condE, e.returnMiss)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	m.Load(r3, r3, e.offObjValp)
+	m.Load(r3, rRX, e.offRxSaveVals)
 	m.StoreImm(r3, 0, 0)
 	m.Jmp(e.returnMiss)
 
@@ -1563,15 +2225,15 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// test -> always infallible.
 	m.OpImm(aluTest, r7, flagTest, false)
 	m.Jcc(condNE, commitHit)
-	// unused (dead) -> need rxRealm.dummy != nil.
+	// unused (dead) -> need rxRealm.dummy != 0.
 	notUnused := m.NewLabel()
 	m.OpImm(aluTest, r7, flagUnused, false)
 	m.Jcc(condE, notUnused)
 	m.Load(r2, rRX, e.offRxRT)
 	m.Load(r2, r2, e.offRTRealm)
 	m.Load(r2, r2, e.offRealmRx)
-	m.Load(r3, r2, e.offRxRealmDum)
-	m.Op(aluTest, r3, r3, true)
+	m.LoadU32(r3, r2, e.offRxRealmDum)
+	m.Op(aluTest, r3, r3, false)
 	m.Jcc(condE, e.bail)
 	m.Jmp(commitHit)
 
@@ -1643,7 +2305,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Lea(r10, r10, e.offRTblEntries)
 	m.Op(aluAdd, r10, r0, true) // r10 = *execReuseEntry
 
-	// Verify e.site == site, e.n == n, e.cell == clean, e.arr != nil, e.arr.shape == ml.shape.
+	// Verify e.site == site, e.n == n, e.cell == clean, e.arr != 0, e.arr.Aux32 == ml.recordID.
 	m.Load(r0, r10, e.offREntSite)
 	m.Op(aluCmp, r0, r5, true)
 	m.Jcc(condNE, e.bail)
@@ -1653,57 +2315,44 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r0, r10, e.offREntCell)
 	m.Op(aluCmp, r0, r11, true)
 	m.Jcc(condNE, e.bail)
-	m.Load(r9, r10, e.offREntArr) // r9 = e.arr
-	m.Op(aluTest, r9, r9, true)
+	m.LoadU32(r9, r10, e.offREntArr) // r9 = e.arr (Object Ref)
+	m.Op(aluTest, r9, r9, false)
 	m.Jcc(condE, e.bail)
-	m.Load(r0, r9, e.offObjShape)
-	m.Op(aluCmp, r0, r8, true)
+	m.LoadU32(r1, r8, e.offShapeRecID)
+	m.Op(aluTest, r1, r1, false)
+	m.Jcc(condE, e.bail)
+	e.emitRefToPtr(r4, r9, r0) // r4 = arrPtr
+	m.LoadU32(r0, r4, e.offHdrAux32)
+	m.Op(aluCmp, r0, r1, false)
 	m.Jcc(condNE, e.bail)
+	m.LoadU32(r0, r4, e.offArrHdrElems)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r0, r4, e.offArrHdrLen)
+	m.Op(aluCmp, r0, r6, true)
+	m.Jcc(condB, e.bail)
 
-	// Verify e.held == &locals[site.l] (this frame owns the reused entry).
+	// Verify e.held == &locals[site.l] (8-byte Value stride; this frame owns the reused entry).
 	m.Load(r0, r5, e.offSiteL)
-	m.ShiftImm(shiftLeft, r0, 4, true)
+	m.ShiftImm(shiftLeft, r0, 3, true)
 	m.Op(aluAdd, r0, r3, true) // r0 = held
 	m.Load(r1, r10, e.offREntHeld)
 	m.Op(aluCmp, r0, r1, true)
 	m.Jcc(condNE, e.bail)
 
-	// Verify len(e.strs) >= n and !piecesIn(e.sHeld, e.strs).
-	m.Load(r0, r10, e.offREntStrs+8) // len(e.strs)
-	m.Op(aluCmp, r0, r6, true)
-	m.Jcc(condB, e.bail)
-	m.Load(r4, r10, e.offREntStrs) // r4 = &e.strs[0]
-
-	piecesOK := m.NewLabel()
-	m.Load(r1, r10, e.offREntSHeld) // r1 = e.sHeld
-	m.Op(aluTest, r1, r1, true)
-	m.Jcc(condE, piecesOK)
-	m.Load(r0, r1, 0) // e.sHeld.num
-	m.MovImm(r2, e.stringBits)
-	m.Op(aluCmp, r0, r2, true)
-	m.Jcc(condNE, piecesOK)
-	m.Load(r0, r1, 8) // e.sHeld.ref (*String)
-	m.Op(aluCmp, r0, r4, true)
-	m.Jcc(condB, piecesOK)
-	// last = &e.strs[len-1]
-	m.Load(r2, r10, e.offREntStrs+8)
-	m.OpImm(aluSub, r2, 1, true)
-	m.ImulImm(r2, r2, e.sizeStr)
-	m.Op(aluAdd, r2, r4, true)
-	m.Op(aluCmp, r0, r2, true)
-	m.Jcc(condBE, e.bail) // e.sHeld holds a piece of e.strs -> bail!
-	m.Bind(piecesOK)
-
-	// Reuse entry hit! Save arr and strs, mark flagReuse.
+	// Reuse entry hit! Engine-heap strings are immutable refs, so pieces never
+	// alias mutated String structs. Save arr Ref and mark flagReuse.
 	m.Store(rRX, e.offRxSaveArr, r9)
-	m.Store(rRX, e.offRxSaveStrs, r4)
 	m.OpImm(aluOr, r7, flagReuse, false)
 	m.Store(rRX, e.offRxSaveFlag, r7)
 	m.Jmp(commitHit)
 
 	// Fresh matchBlock pool (n = 1..4) or single-alloc refill (n = 5..32):
+	// Pop immediately into saveArrObj (traced across any refill GC) so a
+	// subsequent groups-pool refill cannot drain matchPools[n-1] before pop.
 	m.Bind(tryPool)
 	ensureGroups := m.NewLabel()
+	popMatchPool := m.NewLabel()
 	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
 	allocLargeMatch := m.NewLabel()
 	m.OpImm(aluCmp, r6, e.poolMax, true)
@@ -1742,7 +2391,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r5, r4, e.offPoolCount)
 		m.Op(aluTest, r5, r5, true)
 		m.Jcc(condE, e.bail)
-		m.Jmp(ensureGroups)
+		m.Jmp(popMatchPool)
 
 		// Large capture count (n = 5..32): allocate via jitRegExpRefillStub BEFORE commitHit.
 		m.Bind(allocLargeMatch)
@@ -1752,15 +2401,28 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r2, rRX, e.offRxRefill)
 		m.JmpReg(r2)
 		m.Bind(afterMatchAlloc)
-		m.Load(r3, rRX, e.offRxSaveArrObj)
-		m.Op(aluTest, r3, r3, true)
+		m.LoadU32(r3, rRX, e.offRxSaveArrObj)
+		m.Op(aluTest, r3, r3, false)
 		m.Jcc(condE, e.bail)
 		m.Jmp(ensureGroups)
 	})
 
-	// If HasNamed != 0, ensure groupsPools[m-1] (m = 1..8) or saveGrpObj (m > 8)
-	// BEFORE commitHit so commitHit remains 100% infallible.
+	m.Bind(popMatchPool)
+	m.OpImm(aluSub, r5, 1, true) // cnt = pool.Count - 1
+	m.Store(r4, e.offPoolCount, r5)
+	m.ShiftImm(shiftLeft, r5, 2, true) // cnt * 4 (ObjectPool.Refs stride)
+	m.Lea(r2, r4, e.offPoolRefs)
+	m.Op(aluAdd, r2, r5, true)
+	m.LoadU32(r3, r2, 0) // r3 = arrRef = pool.Refs[cnt]
+	m.MovImm(r1, 0)
+	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
+	m.Store32(rRX, e.offRxSaveArrObj, r3)
+
+	// If HasNamed != 0, pop from groupsPools[m-1] (m = 1..8) or allocate
+	// (m > 8) into saveGrpObj BEFORE commitHit so commitHit remains 100%
+	// infallible and GC during fillLoop cannot drain groupsPools[m-1].
 	m.Bind(ensureGroups)
+	popGrpPool := m.NewLabel()
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU8(r0, r10, e.offFastHasNamed)
 	m.Op(aluTest, r0, r0, false)
@@ -1801,7 +2463,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r5, r4, e.offPoolCount)
 		m.Op(aluTest, r5, r5, true)
 		m.Jcc(condE, e.bail)
-		m.Jmp(commitHit)
+		m.Jmp(popGrpPool)
 
 		m.Bind(allocLargeGrp)
 		m.MovImm(r1, uint64(e.refillGrpAlloc))
@@ -1810,11 +2472,27 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r2, rRX, e.offRxRefill)
 		m.JmpReg(r2)
 		m.Bind(afterGrpAlloc)
-		m.Load(r3, rRX, e.offRxSaveGrpObj)
-		m.Op(aluTest, r3, r3, true)
+		m.LoadU32(r3, rRX, e.offRxSaveGrpObj)
+		m.Op(aluTest, r3, r3, false)
 		m.Jcc(condE, e.bail)
 		m.Jmp(commitHit)
 	})
+
+	m.Bind(popGrpPool)
+	m.OpImm(aluSub, r5, 1, true)
+	m.Store(r4, e.offPoolCount, r5)
+	m.ShiftImm(shiftLeft, r5, 2, true)
+	m.Lea(r2, r4, e.offPoolRefs)
+	m.Op(aluAdd, r2, r5, true)
+	m.LoadU32(r3, r2, 0) // r3 = grpRef
+	m.MovImm(r1, 0)
+	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
+	// Set grpObj.Aux32 = gl.shape.recordID before fillLoop may trigger GC.
+	e.emitRefToPtr(r4, r3, r0)
+	m.Load(r1, r8, e.offGLShape)
+	m.LoadU32(r1, r1, e.offShapeRecID)
+	m.Store32(r4, e.offHdrAux32, r1)
+	m.Store32(rRX, e.offRxSaveGrpObj, r3)
 
 	// ------------------------------------------------------------------
 	// Commit side effects (100% infallible from here!)
@@ -1829,8 +2507,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r1, r0, 8) // caps[1]
 	m.CvtI64ToF(f0, r1)
 	m.MovFToGPR(r1, f0)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	m.Load(r3, r3, e.offObjValp)
+	m.Load(r3, rRX, e.offRxSaveVals)
 	m.Store(r3, 0, r1)
 	m.Bind(skipLI)
 
@@ -1850,27 +2527,10 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluAdd, r3, r2, true)
 	m.Store(r3, 8, r1) // len(bufs[target]) = 2*n
 
-	// legacyRegExp.input = subj (skip write if unchanged).
+	// legacyRegExp.input = subj, legacyRegExp.subject = subj (4-byte String Refs).
 	m.Load(r4, rRX, e.offRxSaveSubj)
-	skipLegIn := m.NewLabel()
-	m.Load(r2, r5, e.offRealmLegIn)
-	m.Op(aluCmp, r2, r4, true)
-	m.Jcc(condE, skipLegIn)
-	m.Lea(r0, r5, e.offRealmLegIn)
-	e.emitStorePtr(r0, r4)
-	m.Bind(skipLegIn)
-
-	// legacyRegExp.subject = subj (skip write if unchanged).
-	m.Load(r5, rRX, e.offRxRT)
-	m.Load(r5, r5, e.offRTRealm)
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	skipLegSub := m.NewLabel()
-	m.Load(r2, r5, e.offRealmLegSub)
-	m.Op(aluCmp, r2, r4, true)
-	m.Jcc(condE, skipLegSub)
-	m.Lea(r0, r5, e.offRealmLegSub)
-	e.emitStorePtr(r0, r4)
-	m.Bind(skipLegSub)
+	m.Store32(r5, e.offRealmLegIn, r4)
+	m.Store32(r5, e.offRealmLegSub, r4)
 
 	// ------------------------------------------------------------------
 	// Build & store result into the call's keep cell
@@ -1893,9 +2553,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r2, rRX, e.offRxRT)
 	m.Load(r2, r2, e.offRTRealm)
 	m.Load(r2, r2, e.offRealmRx)
-	m.Load(r3, r2, e.offRxRealmDum)
+	m.LoadU32(r3, r2, e.offRxRealmDum)
 	e.emitStoreKeepObj(r3)
-	m.MovImm(r8, e.objectBits)
 	m.Jmp(e.giveAndReturn)
 
 	// Case C: live exec (reuseHit OR pooled fresh matchBlock).
@@ -1905,74 +2564,26 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.OpImm(aluTest, r7, flagReuse, false)
 	m.Jcc(condE, isPool)
 
-	// Reuse path: arr is in saveArr, strs in saveStrs. Root arr in Keep first.
+	// Reuse path: arr Ref is in saveArr. Root arr in Keep first.
 	m.Load(r3, rRX, e.offRxSaveArr)
 	e.emitStoreKeepObj(r3)
 	m.Jmp(fillArr)
 
-	// Fresh pool path (n = 1..4) or pre-allocated large match (n = 5..32):
+	// Fresh match array (popped from matchPools[n-1] or allocated via
+	// jitRxRefillMatchAlloc in tryPool): root saveArrObj in Keep, clear it.
 	m.Bind(isPool)
-	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
-	useLargeMatch := m.NewLabel()
-	m.OpImm(aluCmp, r6, e.poolMax, true)
-	m.Jcc(condA, useLargeMatch)
-
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmPool)
-	m.Op(aluAdd, r4, r3, true) // r4 = pool
-	m.Load(r5, r4, e.offPoolCount)
-	m.OpImm(aluSub, r5, 1, true) // cnt = pool.Count - 1
-	m.Lea(r2, r4, e.offPoolObjects)
-	m.LoadIdx64(r3, r2, r5) // r3 = arr = pool.Objects[cnt]
+	m.LoadU32(r3, rRX, e.offRxSaveArrObj)
 	m.Store(rRX, e.offRxSaveArr, r3)
-	// strs = arr + offMatchInline + n*16
-	m.MovRR(r7, r6)
-	m.ShiftImm(shiftLeft, r7, 4, true)
-	m.Lea(r8, r3, e.offMatchInline)
-	m.Op(aluAdd, r8, r7, true)
-	m.Store(rRX, e.offRxSaveStrs, r8)
-	// FIRST root arr in the call's keep cell before clearing the pool slot.
 	e.emitStoreKeepObj(r3)
-	// SECOND decrement pool.Count and clear pool.Objects[cnt] = nil.
-	m.Load(r6, rRX, e.offRxSaveN)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmPool)
-	m.Op(aluAdd, r4, r3, true)
-	m.Load(r5, r4, e.offPoolCount)
-	m.OpImm(aluSub, r5, 1, true)
-	m.Store(r4, e.offPoolCount, r5)
-	m.ShiftImm(shiftLeft, r5, 3, true)
-	m.Lea(r0, r4, e.offPoolObjects)
-	m.Op(aluAdd, r0, r5, true)
 	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-	m.Jmp(fillArr)
-
-	// Large match path (n = 5..32): root saveArrObj in Keep, clear saveArrObj.
-	// Keep saveStrsObj rooted until fillDone completes.
-	m.Bind(useLargeMatch)
-	m.Load(r3, rRX, e.offRxSaveArrObj)
-	m.Store(rRX, e.offRxSaveArr, r3)
-	m.Load(r8, rRX, e.offRxSaveStrsObj)
-	m.Store(rRX, e.offRxSaveStrs, r8)
-	e.emitStoreKeepObj(r3)
-	m.Lea(r0, rRX, e.offRxSaveArrObj)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	m.Store32(rRX, e.offRxSaveArrObj, r1)
 
 	// Shared fill loop for both reuseHit (n = 1..16) and fresh pool (n = 1..4) / large (5..32).
 	m.Bind(fillArr)
 	m.StoreImm(rRX, e.offRxSaveIdx, 0)
 	m.StoreImm(rRX, e.offRxCurUnit, 0)
 	m.StoreImm(rRX, e.offRxCurByte, 0)
+	e.emitFillLoopSetup()
 	fillLoop := m.NewLabel()
 	fillDone := m.NewLabel()
 	fillNext := m.NewLabel()
@@ -1990,12 +2601,13 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r4, r2, 0) // r4 = lo
 	m.Load(r5, r2, 8) // r5 = hi
 
-	// elemAddr = arr.extAt().elems + i*16.
-	m.Load(r8, rRX, e.offRxSaveArr)
-	m.Load(r8, r8, e.offObjElems)
-	m.Op(aluAdd, r8, r3, true) // r8 = &elems[i]
+	// r8 = &elems[i] from cached elemsPtr (rx.saveRunAt).
+	m.Load(r8, rRX, e.offRxSaveRunAt)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 3, true) // i * 8
+	m.Op(aluAdd, r8, r3, true)         // r8 = &elems[i]
 
-	// Case 1: lo < 0 || hi < 0 -> Undefined.
+	// Case 1: lo < 0 || hi < 0 -> Undefined (no barrier needed).
 	participated := m.NewLabel()
 	m.MovRR(r0, r4)
 	m.Op(aluOr, r0, r5, true)
@@ -2003,105 +2615,47 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condNS, participated)
 	m.MovImm(r0, e.undefBits)
 	m.Store(r8, 0, r0)
-	m.Load(r1, r8, 8)
-	m.Op(aluTest, r1, r1, true)
-	m.Jcc(condE, fillNext)
-	m.Lea(r0, r8, 8)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
 	m.Jmp(fillNext)
 
-	// Case 2: lo == hi -> emptyString.
+	// Case 2: lo == hi -> emptyString (ColorImmortal: no barrier needed).
 	m.Bind(participated)
 	notEmptyCap := m.NewLabel()
 	m.Op(aluCmp, r4, r5, true)
 	m.Jcc(condNE, notEmptyCap)
-	m.MovImm(r0, e.stringBits)
+	m.Load(r0, rRX, e.offRxEmptyStr)
+	m.MovImm(r1, e.stringBits)
+	m.Op(aluOr, r0, r1, true)
 	m.Store(r8, 0, r0)
-	m.Lea(r0, r8, 8)
-	m.Load(r1, rRX, e.offRxEmptyStr)
-	e.emitStorePtr(r0, r1)
 	m.Jmp(fillNext)
 
-	// Case 3: lo == 0 && hi == subj.length -> subj itself.
+	// Case 3: lo == 0 && hi == subj.Length -> subj itself.
 	m.Bind(notEmptyCap)
 	sliceCap := m.NewLabel()
 	m.Op(aluTest, r4, r4, true)
 	m.Jcc(condNE, sliceCap)
-	m.Load(r9, rRX, e.offRxSaveSubj)
-	m.Load(r10, r9, e.offStrLen)
-	m.Op(aluCmp, r5, r10, true)
+	m.Load(r1, rRX, e.offRxSaveOutLen)
+	m.Op(aluCmp, r5, r1, true)
 	m.Jcc(condNE, sliceCap)
-	m.MovImm(r0, e.stringBits)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	m.MovImm(r1, e.stringBits)
+	m.Op(aluOr, r0, r1, true)
 	m.Store(r8, 0, r0)
-	m.Lea(r0, r8, 8)
-	e.emitStorePtr(r0, r9)
+	m.Load(r9, rRX, e.offRxSaveP)
+	m.Load(r10, rRX, e.offRxSaveRunAt)
+	m.OpImm(aluSub, r10, e.heapValArrayHdr, true)
+	e.emitUncardedElemBarrier(r9, r10)
 	m.Jmp(fillNext)
 
-	// Case 4: proper substring [lo, hi) in &strs[i] (or UTF-16 slice).
+	// Case 4: proper substring [lo, hi) -> 1-char / FlatASCIIString (or UTF-16 slice).
 	m.Bind(sliceCap)
 	wideSliceCap := m.NewLabel()
 	m.Load(r0, rRX, e.offRxSaveFlag)
 	m.OpImm(aluTest, r0, flagWide, false)
 	m.Jcc(condNE, wideSliceCap)
-	m.ImulImm(r9, r6, e.sizeStr)
-	m.Load(r10, rRX, e.offRxSaveStrs)
-	m.Op(aluAdd, r9, r10, true) // r9 = &strs[i]
-	m.MovRR(r11, r5)
-	m.Op(aluSub, r11, r4, true) // r11 = hi - lo
-	m.Store(r9, e.offStrS+8, r11)
-	m.Store(r9, e.offStrLen, r11)
-	m.MovImm(r0, 1)
-	m.Store8(r9, e.offStrASCII, r0)
-	m.MovImm(r0, 0)
-	m.Store8(r9, e.offStrEndsH, r0)
-	m.Store8(r9, e.offStrStartsL, r0)
-
-	// Clear strs[i].aux if non-nil (possible on reused String after UTF-16).
-	auxClear := m.NewLabel()
-	m.Load(r0, r9, e.offStrAux)
-	m.Op(aluTest, r0, r0, true)
-	m.Jcc(condE, auxClear)
-	m.Lea(r0, r9, e.offStrAux)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-	// Reload r6=i, r9=&strs[i], r4=lo after storePtr!
-	m.Load(r6, rRX, e.offRxSaveIdx)
-	m.ImulImm(r9, r6, e.sizeStr)
-	m.Load(r10, rRX, e.offRxSaveStrs)
-	m.Op(aluAdd, r9, r10, true)
-	m.Load(r2, rRX, e.offRxSaveCaps)
-	m.MovRR(r3, r6)
-	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Op(aluAdd, r2, r3, true)
-	m.Load(r4, r2, 0) // lo
-	m.Bind(auxClear)
-
-	// strs[i].s.ptr = subj.s.ptr + lo (pointer store through barrier!).
-	m.Load(r10, rRX, e.offRxSaveSubj)
-	m.Load(r1, r10, e.offStrS)
-	m.Op(aluAdd, r1, r4, true) // r1 = subj.s.ptr + lo
-	m.Lea(r0, r9, e.offStrS)
-	e.emitStorePtr(r0, r1)
-
-	// elems[i] = Str(&strs[i]).
-	m.Load(r6, rRX, e.offRxSaveIdx)
-	m.MovRR(r3, r6)
-	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Load(r8, rRX, e.offRxSaveArr)
-	m.Load(r8, r8, e.offObjElems)
-	m.Op(aluAdd, r8, r3, true) // &elems[i]
-	m.MovImm(r0, e.stringBits)
-	m.Store(r8, 0, r0)
-	m.ImulImm(r1, r6, e.sizeStr)
-	m.Load(r10, rRX, e.offRxSaveStrs)
-	m.Op(aluAdd, r1, r10, true) // &strs[i]
-	m.Lea(r0, r8, 8)
-	e.emitStorePtr(r0, r1)
-	m.Jmp(fillNext)
+	e.emitFillASCIIPiece(fillNext)
 
 	m.Bind(wideSliceCap)
-	e.emitFillUTF16Slice(true, fillNext)
+	e.emitFillUTF16Slice(fillNext)
 
 	m.Bind(fillNext)
 	m.Load(r6, rRX, e.offRxSaveIdx)
@@ -2111,105 +2665,44 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	// Finish array fields: vals[0] = Int(caps[0]), vals[1] = Str(subj).
 	m.Bind(fillDone)
-	m.Load(r8, rRX, e.offRxSaveArr)
-	m.Load(r9, r8, e.offObjValp)
+	m.Load(r7, rRX, e.offRxSaveArr) // r7 = arrRef
+	e.emitRefToPtr(r8, r7, r0)      // r8 = arrPtr
+	m.LoadU32(r9, r8, e.offObjHdrVals)
+	e.emitRefToPtr(r9, r9, r0) // r9 = arrValsPtr
 	m.Load(r2, rRX, e.offRxSaveCaps)
 	m.Load(r0, r2, 0) // caps[0]
 	m.CvtI64ToF(f0, r0)
 	m.MovFToGPR(r0, f0)
-	m.Store(r9, 0, r0) // vals[0].num = Int(caps[0]); vals[0].ref already nil
-	m.MovImm(r0, e.stringBits)
-	m.Store(r9, 16, r0) // vals[1].num = stringBits
-	m.Lea(r0, r9, 24)
+	m.Store(r9, 0, r0) // vals[0] = Int(caps[0]) (no barrier)
 	m.Load(r1, rRX, e.offRxSaveSubj)
-	e.emitStorePtr(r0, r1)
-	// Clear saveStrsObj if set (large match path n = 5..32).
-	matchStrsDone := m.NewLabel()
-	m.Load(r0, rRX, e.offRxSaveStrsObj)
-	m.Op(aluTest, r0, r0, true)
-	m.Jcc(condE, matchStrsDone)
-	m.Lea(r0, rRX, e.offRxSaveStrsObj)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-	m.Bind(matchStrsDone)
+	m.MovImm(r0, e.stringBits)
+	m.Op(aluOr, r1, r0, true)
+	m.Store(r9, 8, r1) // vals[1] = Str(subj)
+	e.emitObjBarrier(r7, r8)
 
-	// Populate arr.vals()[2] = Obj(groups) if HasNamed != 0.
+	// Populate arr.Vals[2] = Obj(groups) if HasNamed != 0.
+	// saveGrpObj was already popped (with gl.shape.recordID) or allocated in
+	// ensureGroups so GC during fillLoop cannot drain groupsPools[m-1].
 	namedDone := m.NewLabel()
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU8(r0, r10, e.offFastHasNamed)
 	m.Op(aluTest, r0, r0, false)
 	m.Jcc(condE, namedDone)
 
-	m.Load(r8, rRX, e.offRxSaveGL)
-	m.Load(r6, r8, e.offGLRawNames+8) // r6 = m
-	useLargeGrp := m.NewLabel()
-	haveGrpObj := m.NewLabel()
-	m.OpImm(aluCmp, r6, e.groupsPoolMax, true)
-	m.Jcc(condA, useLargeGrp)
-
-	// Pop blank groups object from rxRealm.groupsPools[m-1].
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmGrpPool)
-	m.Op(aluAdd, r4, r3, true)
-	m.Load(r5, r4, e.offPoolCount)
-	m.OpImm(aluSub, r5, 1, true)
-	m.Lea(r2, r4, e.offPoolObjects)
-	m.LoadIdx64(r3, r2, r5) // r3 = grpObj
+	m.LoadU32(r3, rRX, e.offRxSaveGrpObj)
 	m.Store(rRX, e.offRxSaveGrp, r3)
-	// 1. Set grpObj.shape = gl.shape via storePtr.
-	m.Lea(r0, r3, e.offObjShape)
-	m.Load(r1, r8, e.offGLShape)
-	e.emitStorePtr(r0, r1)
-	// 2. Root grpObj in arr.vals()[2] BEFORE clearing pool slot.
-	m.Load(r2, rRX, e.offRxSaveArr)
-	m.Load(r2, r2, e.offObjValp)
-	m.MovImm(r0, e.objectBits)
-	m.Store(r2, 32, r0)
-	m.Lea(r0, r2, 40)
-	m.Load(r1, rRX, e.offRxSaveGrp)
-	e.emitStorePtr(r0, r1)
-	// 3. Decrement pool.Count and clear pool.Objects[cnt] = nil.
-	m.Load(r8, rRX, e.offRxSaveGL)
-	m.Load(r6, r8, e.offGLRawNames+8)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmGrpPool)
-	m.Op(aluAdd, r4, r3, true)
-	m.Load(r5, r4, e.offPoolCount)
-	m.OpImm(aluSub, r5, 1, true)
-	m.Store(r4, e.offPoolCount, r5)
-	m.ShiftImm(shiftLeft, r5, 3, true)
-	m.Lea(r0, r4, e.offPoolObjects)
-	m.Op(aluAdd, r0, r5, true)
 	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-	m.Jmp(haveGrpObj)
-
-	// Large groups object (m > 8): use pre-allocated saveGrpObj (already carries
-	// its own non-shared shape from jitRxRefillGrpAlloc).
-	m.Bind(useLargeGrp)
-	m.Load(r3, rRX, e.offRxSaveGrpObj)
-	m.Store(rRX, e.offRxSaveGrp, r3)
-	m.Load(r2, rRX, e.offRxSaveArr)
-	m.Load(r2, r2, e.offObjValp)
+	m.Store32(rRX, e.offRxSaveGrpObj, r1)
+	m.Load(r7, rRX, e.offRxSaveArr)
+	e.emitRefToPtr(r4, r7, r0)
+	m.LoadU32(r2, r4, e.offObjHdrVals)
+	e.emitRefToPtr(r2, r2, r0)
 	m.MovImm(r0, e.objectBits)
-	m.Store(r2, 32, r0)
-	m.Lea(r0, r2, 40)
-	m.Load(r1, rRX, e.offRxSaveGrp)
-	e.emitStorePtr(r0, r1)
-	m.Lea(r0, rRX, e.offRxSaveGrpObj)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	m.Op(aluOr, r3, r0, true)
+	m.Store(r2, 16, r3)
+	e.emitObjBarrier(r7, r4)
 
-	// Fill grpObj.valp[j] for j = 0 .. m-1 from arr.elems via gl.groups[j].
-	m.Bind(haveGrpObj)
+	// Fill grpObj.Vals[j] for j = 0 .. m-1 from arr.Elems via gl.groups[j].
 	m.StoreImm(rRX, e.offRxSaveIdx, 0)
 	gFillLoop := m.NewLabel()
 	gFillNext := m.NewLabel()
@@ -2228,7 +2721,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r5, r2, 8) // gsLen
 
 	m.Load(r9, rRX, e.offRxSaveArr)
-	m.Load(r9, r9, e.offObjElems) // r9 = &elems[0]
+	e.emitRefToPtr(r9, r9, r0)
+	m.LoadU32(r9, r9, e.offArrHdrElems)
+	e.emitRefToPtr(r9, r9, r0) // r9 = &elems[0]
 	m.MovImm(r10, e.undefBits)
 
 	gsScan := m.NewLabel()
@@ -2237,9 +2732,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluTest, r5, r5, true)
 	m.Jcc(condE, gsNotFound)
 	m.Load(r3, r4, 0) // k = gs[p]
-	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Op(aluAdd, r3, r9, true) // &elems[k]
-	m.Load(r0, r3, 0)          // elems[k].num
+	m.Load(r0, r3, 0)          // elems[k] (8-byte Value)
 	m.Op(aluCmp, r0, r10, true)
 	gsFound := m.NewLabel()
 	m.Jcc(condNE, gsFound)
@@ -2247,27 +2742,29 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.OpImm(aluSub, r5, 1, true)
 	m.Jmp(gsScan)
 
-	// No group for this name participated -> Undefined (ref is already nil).
+	// No group for this name participated -> Undefined (no barrier needed).
 	m.Bind(gsNotFound)
-	m.Load(r2, rRX, e.offRxSaveGrp)
-	m.Load(r2, r2, e.offObjValp)
+	m.Load(r7, rRX, e.offRxSaveGrp)
+	e.emitRefToPtr(r2, r7, r1)
+	m.LoadU32(r2, r2, e.offObjHdrVals)
+	e.emitRefToPtr(r2, r2, r1)
 	m.MovRR(r3, r6)
-	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Op(aluAdd, r2, r3, true)
 	m.Store(r2, 0, r10)
 	m.Jmp(gFillNext)
 
-	// Group k participated: copy elems[k] into grpObj.valp[j].
+	// Group k participated: copy 8-byte elems[k] into grpObj.Vals[j] + object barrier.
 	m.Bind(gsFound)
-	m.Load(r1, r3, 8) // elems[k].ref (*String)
-	m.Load(r2, rRX, e.offRxSaveGrp)
-	m.Load(r2, r2, e.offObjValp)
+	m.Load(r7, rRX, e.offRxSaveGrp)
+	e.emitRefToPtr(r4, r7, r1) // r4 = grpPtr
+	m.LoadU32(r2, r4, e.offObjHdrVals)
+	e.emitRefToPtr(r2, r2, r1) // r2 = grpValsPtr
 	m.MovRR(r3, r6)
-	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Op(aluAdd, r2, r3, true)
-	m.Store(r2, 0, r0) // num = stringBits
-	m.Lea(r0, r2, 8)
-	e.emitStorePtr(r0, r1)
+	m.Store(r2, 0, r0)
+	e.emitObjBarrier(r7, r4)
 
 	m.Bind(gFillNext)
 	m.Load(r6, rRX, e.offRxSaveIdx)
@@ -2276,7 +2773,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jmp(gFillLoop)
 
 	m.Bind(namedDone)
-	m.MovImm(r8, e.objectBits)
+	m.Load(r8, rRX, e.offRxSaveArr)
+	m.MovImm(r0, e.objectBits)
+	m.Op(aluOr, r8, r0, true)
 	m.Jmp(e.giveAndReturn)
 
 	// ------------------------------------------------------------------
@@ -2297,7 +2796,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	// ------------------------------------------------------------------
 	// giveAndReturn: optional literal pool return (st.Give != 0), then
-	// return to JIT caller with r8 = result num bits, rRX = ctx.
+	// return to JIT caller with r8 = result Value bits, rRX = ctx.
 	// ------------------------------------------------------------------
 	m.Bind(e.giveAndReturn)
 	fastRet := m.NewLabel()
@@ -2307,44 +2806,44 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, fastRet)
 
 	// Slow path: return RegExp literal receiver to its pool (jitRegExpLeafGive).
-	m.Store(rRX, e.offRxSaveIdx, r8) // preserve result num word across storePtr
+	m.Store(rRX, e.offRxSaveIdx, r8) // preserve result Value
 	giveDone := m.NewLabel()
 	m.Load(r3, r2, e.offPoolCount)
 	m.Load(r4, r2, e.offPoolSize)
 	m.Op(aluCmp, r3, r4, true)
 	m.Jcc(condAE, giveDone)
-	// Check r.proto.regexp.shape == r.regexpProtoShape && pristine != 0.
+	m.OpImm(aluCmp, r3, e.poolCapacity, true)
+	m.Jcc(condAE, giveDone)
+	// Check RegExp.prototype still has its cached pristine shape, pool.ProtoRef
+	// matches r.proto.regexp, and cached rd.re == &rd.inlineRe && rd.realm == r.Realm.
 	m.Load(r5, rRX, e.offRxRT)
 	m.Load(r5, r5, e.offRTRealm)
-	m.Load(r6, r5, e.offRealmProtoR)
-	m.Load(r7, r6, e.offObjShape)
-	m.Load(r9, r5, e.offRealmProtoS)
-	m.Op(aluCmp, r7, r9, true)
-	m.Jcc(condNE, giveDone)
-	m.LoadU8(r9, r7, e.offShapePrist)
-	m.Op(aluTest, r9, r9, false)
+	m.Load(r6, r5, e.offRealmRx)
+	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, giveDone)
-	// Check pool.Proto == r.proto.regexp, ro.rd.re == &ro.re, ro.rd.realm == r.Realm.
-	m.Load(r9, r2, e.offPoolProto)
-	m.Op(aluCmp, r9, r6, true)
+	e.emitCheckRegexpProtoPristine(r9, r7, giveDone)
+	m.LoadU32(r0, r5, e.offRealmProtoR)
+	m.LoadU32(r9, r2, e.offPoolProtoRef)
+	m.Op(aluCmp, r9, r0, false)
 	m.Jcc(condNE, giveDone)
-	m.Load(r10, rRX, e.offRxSaveRec) // o (*regexpObject)
-	m.Load(r9, r10, e.offRORdRe)
-	m.Lea(r11, r10, e.offRORe)
+	m.Load(r7, rRX, e.offRxSaveRd)
+	m.Load(r9, r7, e.offRdRe)
+	m.Lea(r11, r7, e.offRdInlineRe)
 	m.Op(aluCmp, r9, r11, true)
 	m.Jcc(condNE, giveDone)
-	m.Load(r9, r10, e.offRORdRealm)
+	m.Load(r9, r7, e.offRdRealm)
 	m.Op(aluCmp, r9, r5, true)
 	m.Jcc(condNE, giveDone)
-	// Reset o.valp[0] = 0.0, push o to pool.Objects[count], increment pool.Count.
-	m.Load(r9, r10, e.offObjValp)
+	// Reset o.Vals[0] = 0.0, push oRef to pool.Refs[count], increment pool.Count.
+	m.Load(r9, rRX, e.offRxSaveVals)
 	m.StoreImm(r9, 0, 0)
+	m.Load(r10, rRX, e.offRxSaveRec)
 	m.Lea(r9, r3, 1)
 	m.Store(r2, e.offPoolCount, r9)
-	m.ShiftImm(shiftLeft, r3, 3, true)
-	m.Lea(r0, r2, e.offPoolObjects)
+	m.ShiftImm(shiftLeft, r3, 2, true)
+	m.Lea(r0, r2, e.offPoolRefs)
 	m.Op(aluAdd, r0, r3, true)
-	e.emitStorePtr(r0, r10)
+	m.Store32(r0, 0, r10)
 	m.Bind(giveDone)
 	m.Load(r8, rRX, e.offRxSaveIdx)
 
@@ -2385,6 +2884,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// ------------------------------------------------------------------
 	e.rare(func() {
 		m.Bind(e.bail)
+		m.MovImm(r1, 0)
+		m.Store32(rRX, e.offRxSaveArrObj, r1)
+		m.Store32(rRX, e.offRxSaveGrpObj, r1)
 		// A call that goes to Go gives back a spans buffer it grew past
 		// spansShrink, as one that returns does.
 		bailShrunk := m.NewLabel()
@@ -2411,22 +2913,57 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	})
 
 	// ------------------------------------------------------------------
-	// Shared out-of-line marking barrier for emitStorePtr:
-	// r0 = slot addr, r1 = new ptr, r8 = return label, rRX = *jitRegExpScratch.
+	// Shared out-of-line StickyImmix write barrier trampoline callers:
+	//   rememberObjSlow: r1 = owner Ref, r8 = ret, rRX = *jitRegExpScratch.
+	//   elemBarrierSlow: r0 = store Ref, r1 = idx, r8 = ret, rRX = *jitRegExpScratch.
 	// ------------------------------------------------------------------
 	e.rare(func() {
-		m.Bind(e.storePtrSlow)
-		m.Load(r2, r0, 0)
-		m.Op(aluCmp, r2, r1, true)
-		skipWB := m.NewLabel()
-		m.Jcc(condE, skipWB)
-		m.Load(r2, rRX, e.offRxRT)
-		m.Load(r2, r2, e.offRTJIT)
-		m.Load(r2, r2, e.offJITEncStore)
-		m.JmpReg(r2) // storeRef(r0=addr, r1=val, r8=ret, rRX=preserved)
-		m.Bind(skipWB)
+		m.Bind(e.rememberObjSlow)
+		m.Load(r2, rRX, e.offRxSaveCtx)
+		m.Load(r3, r2, e.offCtxRememberObj)
+		m.Op(aluTest, r3, r3, true)
+		noRemTramp := m.NewLabel()
+		m.Jcc(condE, noRemTramp)
+		m.Store(rRX, e.offRxPollRegs, r8)
+		m.MovRR(r0, r1)
+		m.MovRR(rRX, r2)
+		afterRem := m.NewLabel()
+		m.LeaLabel(r8, afterRem)
+		m.JmpReg(r3)
+		m.Bind(afterRem)
+		m.Load(rRX, rRX, e.offCtxHost)
+		m.Load(rRX, rRX, e.offRTJIT)
+		m.Load(rRX, rRX, e.offJITRx)
+		m.Load(r8, rRX, e.offRxPollRegs)
+		m.Bind(noRemTramp)
+		m.JmpReg(r8)
+
+		m.Bind(e.elemBarrierSlow)
+		m.Load(r2, rRX, e.offRxSaveCtx)
+		m.Load(r3, r2, e.offCtxElemBarrier)
+		m.Op(aluTest, r3, r3, true)
+		noElemTramp := m.NewLabel()
+		m.Jcc(condE, noElemTramp)
+		m.Store(rRX, e.offRxPollRegs, r8)
+		m.MovRR(rRX, r2)
+		afterElem := m.NewLabel()
+		m.LeaLabel(r8, afterElem)
+		m.JmpReg(r3)
+		m.Bind(afterElem)
+		m.Load(rRX, rRX, e.offCtxHost)
+		m.Load(rRX, rRX, e.offRTJIT)
+		m.Load(rRX, rRX, e.offJITRx)
+		m.Load(r8, rRX, e.offRxPollRegs)
+		m.Bind(noElemTramp)
 		m.JmpReg(r8)
 	})
+
+	// ------------------------------------------------------------------
+	// Shared engine-heap string helpers:
+	// ------------------------------------------------------------------
+	e.emitStrBytesPtr()
+	e.emitStrUnits16Ptr()
+	e.emitAllocStr()
 
 	// ------------------------------------------------------------------
 	// Shared ASCII literal search subroutine (scanLitSub):
@@ -2495,42 +3032,34 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	return code, offs, nil
 }
 
-// emitStoreKeepScalar stores a non-pointer Value (numBits, ref=nil) into
-// the call's keep cell, clearing any previous non-nil ref through storePtr.
+// emitStoreKeepScalar stores a non-pointer 8-byte Value (numBits) into the
+// call's keep cell (ctx.Stack + st.Keep * 8). Preserves rRX; clobbers r0..r3.
 func (e *emitter) emitStoreKeepScalar(numBits uint64) {
 	m := e.m
 	m.Load(r2, rRX, e.offRxSaveCtx)
 	m.Load(r3, rRX, e.offRxSaveSt)
 	m.Load(r3, r3, e.offStKeep)
-	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Load(r0, r2, e.offCtxStack)
 	m.Op(aluAdd, r0, r3, true) // r0 = the keep cell, the frame slot st.Keep past ctx.Stack
 	m.MovImm(r1, numBits)
 	m.Store(r0, 0, r1)
-	done := m.NewLabel()
-	m.Load(r1, r0, 8)
-	m.Op(aluTest, r1, r1, true)
-	m.Jcc(condE, done)
-	m.OpImm(aluAdd, r0, 8, true)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-	m.Bind(done)
 }
 
-// emitStoreKeepObj stores Obj(objReg) into the call's keep cell via storePtr.
+// emitStoreKeepObj stores TagObject | objReg into the call's keep cell and
+// leaves the boxed Value in r8. Preserves rRX; clobbers r0..r3, r8.
 func (e *emitter) emitStoreKeepObj(objReg vreg) {
 	m := e.m
-	m.MovRR(r1, objReg)
+	m.MovRR(r8, objReg)
+	m.MovImm(r1, e.objectBits)
+	m.Op(aluOr, r8, r1, true)
 	m.Load(r2, rRX, e.offRxSaveCtx)
 	m.Load(r3, rRX, e.offRxSaveSt)
 	m.Load(r3, r3, e.offStKeep)
-	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Load(r0, r2, e.offCtxStack)
 	m.Op(aluAdd, r0, r3, true)
-	m.MovImm(r4, e.objectBits)
-	m.Store(r0, 0, r4)
-	m.OpImm(aluAdd, r0, 8, true)
-	e.emitStorePtr(r0, r1)
+	m.Store(r0, 0, r8)
 }
 
 func (e *emitter) emitScanLitASCII() {

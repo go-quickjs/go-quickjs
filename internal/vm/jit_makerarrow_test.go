@@ -56,7 +56,7 @@ func TestJITArrowSuperOfNativeCallee(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got = append(got, v.String().Go())
+				got = append(got, r.strGo(v.String()))
 			}
 			for i, g := range got {
 				if g != want {

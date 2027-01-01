@@ -36,10 +36,10 @@ const poolsSetup = `
 	}
 `
 
-// While the collector marks, native code takes from its pools and writes
-// what it took with Go's write barrier, as V8's code allocates (mir's
-// poolTakeMarking, poolShade, closureTakeMarking, cellsTakeMarking, push,
-// pop): every register native code may keep is given junk across each
+// While Go's collector marks, native code takes from its pools and writes
+// what it took, as V8's code allocates (mir's poolTake, closureTake,
+// cellsTake, push, pop), each pointer of Go's among it through Go's write
+// barrier: every register native code may keep is given junk across each
 // such store (jit.StoreRefClobber), and every answer is the
 // interpreter's. Go had made each while it marked (ssa.GoTake,
 // markingCall), and the closures and cells.
@@ -78,12 +78,10 @@ func TestJITPoolsWhileMarking(t *testing.T) {
 }
 
 // A call in tail position, deep enough in the stack that its frame is given
-// up (mir's tailSelf), while the collector marks: its operands, read into
-// the context's GoArgs before the frame they came from is written, are each
-// shaded first, stored through Go's write barrier (abi.Context's Shade) --
-// here objects swapped between parameters and a receiver -- every register
-// native code may keep given junk across those stores; each answer is the
-// interpreter's. It had left native code at each such call while the
+// up (mir's tailSelf), while Go's collector marks: its operands are read
+// into the context's GoArgs before the frame they came from is written --
+// here objects swapped between parameters and a receiver -- and each answer
+// is the interpreter's. It had left native code at each such call while the
 // collector marked.
 func TestJITTailCallsWhileMarking(t *testing.T) {
 	t.Parallel()

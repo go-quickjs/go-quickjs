@@ -100,10 +100,10 @@ func deepTailRuns(t *testing.T, name string, first int) {
 	calls := after.GoCalls - before.GoCalls
 	t.Logf("%d exits, %d calls of Go, %d compiles, %d deoptimizations", exits, calls, compiles, deopts)
 	if exits > 8 || calls > 8 {
-		t.Errorf("%d exits at the call in tail position and %d calls of Go over 4,000 runs, want few", exits, calls)
+		countErrorf(t, "%d exits at the call in tail position and %d calls of Go over 4,000 runs, want few", exits, calls)
 	}
 	if deopts > 1 || compiles > 2 {
-		t.Errorf("%d deoptimizations and %d compiles, want at most 1 and 2", deopts, compiles)
+		countErrorf(t, "%d deoptimizations and %d compiles, want at most 1 and 2", deopts, compiles)
 	}
 }
 
@@ -279,7 +279,7 @@ func TestJITUnmadeClosureLeftOut(t *testing.T) {
 						if err != nil || werr != nil {
 							t.Fatal(err, werr)
 						}
-						if got, want := got.String().Go(), want.String().Go(); got != want {
+						if got, want := r.StrCopyGo(got.String()), keeps.StrCopyGo(want.String()); got != want {
 							t.Fatalf("%s: got %s, with the closure made %s", src, got, want)
 						}
 					}

@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/wtf8"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/wtf8"
+)
 
 // JSON.parse's objects by their layouts, after parseValueAt: the layout
 // lock's position JO (docs/optimizing.md), so that what changes in the
@@ -18,16 +21,36 @@ func (p *jsonParser) parseObject() (Value, error) {
 	p.skipSpace()
 	if p.pos < len(p.src) && p.src[p.pos] == '}' {
 		p.pos++
-		return Obj(newShapedLiteral(root, ClassObject, 0)), nil
+		return Obj(p.rt.newShapedLiteral(root, ClassObject, 0)), nil
 	}
+	sc := p.rt.heap.OpenHandleScope()
+	defer p.rt.heap.CloseHandleScope(sc)
 	ctx := p.ctx
 	slot := &p.hints[ctx>>(32-jsonHintBits)]
 	hint := *slot
-	if hint != nil && hint.marks&shapeDropped != 0 {
+	if hint != nil && (hint.recordDead || hint.marks&shapeDropped != 0) {
 		// A layout a sweep dropped: no object is given it again.
 		hint, *slot = nil, nil
 	}
+	if hint != nil && hint.recordID != 0 {
+		p.rt.heap.PinRecord(heap.RecordShape, hint.recordID)
+	}
 	cur := root
+	var curHandle heap.Handle
+	hasCurHandle := false
+	pinCur := func(s *shape) {
+		if s == nil || s.recordID == 0 {
+			return
+		}
+		rv := heap.RecordValue(heap.RecordShape, s.recordID)
+		if !hasCurHandle {
+			curHandle = p.rt.heap.PinValue(rv)
+			hasCurHandle = true
+		} else {
+			curHandle.Set(p.rt.heap, rv)
+		}
+	}
+	pinCur(cur)
 	mark := len(p.scratch)
 	n := int32(0)
 	for {
@@ -48,6 +71,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 		// transitions would have come to.
 		if hint != nil && (n >= hint.n || !p.rt.atoms.names(hint.keys[n].key, key)) {
 			cur = hint.ancestorAt(n)
+			pinCur(cur)
 			hint = nil
 			if key != "" && key[0]-'0' <= 9 {
 				// It may be an index, which no hint has.
@@ -66,6 +90,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 				return p.parseEntries(p.objectOf(cur, mark, jsonRoomLeft), nil, key)
 			}
 			cur = c
+			pinCur(cur)
 		}
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -78,6 +103,9 @@ func (p *jsonParser) parseObject() (Value, error) {
 		v, err := p.parseValueAt()
 		if err != nil {
 			return Undefined, err
+		}
+		if v.IsHeapRef() {
+			p.rt.heap.PinValue(v.HeapValue())
 		}
 		p.scratch = append(p.scratch, v)
 		p.skipSpace()
@@ -189,19 +217,21 @@ const jsonRoomLeft = 2
 
 // objectOf makes the object of shape s whose values are those on scratch from
 // mark, and takes them off it, with room for more.
-func (p *jsonParser) objectOf(s *shape, mark, more int) *Object {
+func (p *jsonParser) objectOf(s *shape, mark, more int) Object {
 	vals := p.scratch[mark:]
 	n := len(vals)
-	o := newShapedLiteral(s, ClassObject, n+more)
-	copy(o.vals()[:n], vals)
-	o.valn = uint32(n)
+	o := p.rt.newShapedLiteral(s, ClassObject, n+more)
+	p.rt.heap.ObjSetValn(heap.Ref(o), uint32(n))
+	for i, v := range vals {
+		p.rt.storeProp(o, int32(i), v)
+	}
 	if n > linearScanLimit && s.index == nil {
-		o.buildIndex()
+		p.rt.objBuildIndex(o)
 	}
 	clear(vals)
 	p.scratch = p.scratch[:mark]
 	if verifyShapes {
-		checkShape(o)
+		p.rt.checkShape(o)
 	}
 	return o
 }

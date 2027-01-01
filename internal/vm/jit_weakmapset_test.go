@@ -50,9 +50,9 @@ func TestJITWeakMapSetKeepsKeyValues(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if o := v.Object(); o.valn == o.valc && o.flags&objInlineProps != 0 {
+			if o := v.Object(); r.objValn(o) == r.objValc(o) && r.objFlags(o)&objInlineProps != 0 {
 				inline++
-			} else if o.valn == o.valc {
+			} else if r.objValn(o) == r.objValc(o) {
 				own++
 			}
 		}

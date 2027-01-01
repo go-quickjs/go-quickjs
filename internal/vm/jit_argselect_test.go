@@ -50,8 +50,8 @@ func TestJITInlinedArgumentsByKey(t *testing.T) {
 	}
 	hosts, guards, goCalls := m.ssaStats.hosts, m.ssaStats.guards, m.ssaStats.goCalls
 	interp := r.jit.interpreted
-	if v, err := r.Run(compileForTest(t, `''+run(200)`)); err != nil || v.String().Go() != "108600" {
-		t.Fatalf("run(200) = %s, %v; want 108600", v.String().Go(), err)
+	if v, err := r.Run(compileForTest(t, `''+run(200)`)); err != nil || r.strGo(v.String()) != "108600" {
+		t.Fatalf("run(200) = %s, %v; want 108600", r.strGo(v.String()), err)
 	}
 	if d := m.ssaStats.hosts - hosts; d != 0 {
 		t.Errorf("run left for Go %d times in a round, want none", d)
@@ -67,8 +67,8 @@ func TestJITInlinedArgumentsByKey(t *testing.T) {
 	}
 	// Node's answers.
 	for src, want := range map[string]string{`picks(8)`: "0:b:c:undefined:0:b:c:undefined:", `odd()`: ",,x,,0,"} {
-		if v, err := r.Run(compileForTest(t, src)); err != nil || v.String().Go() != want {
-			t.Errorf("%s = %s, %v; want %s", src, v.String().Go(), err, want)
+		if v, err := r.Run(compileForTest(t, src)); err != nil || r.strGo(v.String()) != want {
+			t.Errorf("%s = %s, %v; want %s", src, r.strGo(v.String()), err, want)
 		}
 	}
 }

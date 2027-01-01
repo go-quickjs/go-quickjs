@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"runtime"
 	"testing"
 )
 
@@ -73,23 +74,30 @@ func TestJITRegExpLiteralCallOfAnother(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s, %s: %v, interpreter's %v", name, src, err, wv)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("%s, %s: got %s, interpreter %s", name, src, got, want)
 			}
 		}
 		for _, realms := range []struct {
 			name   string
-			rw, rr *Realm
-		}{{"the runtime's realm", want.Realm, r.Realm}, {"another realm", want.NewRealm(), r.NewRealm()}} {
-			if _, err := want.RunIn(realms.rw, compileForTest(t, regexpLitCallSetup)); err != nil {
+			newOne bool
+		}{{"the runtime's realm", false}, {"another realm", true}} {
+			rw, rr := want.Realm, r.Realm
+			if realms.newOne {
+				rw, rr = keepRealm(t, want), keepRealm(t, r)
+				rwRoot, rrRoot := want.NewRealmRoot(rw), r.NewRealmRoot(rr)
+				defer runtime.KeepAlive(rwRoot)
+				defer runtime.KeepAlive(rrRoot)
+			}
+			if _, err := want.RunIn(rw, compileForTest(t, regexpLitCallSetup)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.RunIn(realms.rr, compileForTest(t, regexpLitCallSetup)); err != nil {
+			if _, err := r.RunIn(rr, compileForTest(t, regexpLitCallSetup)); err != nil {
 				t.Fatal(err)
 			}
 			for range 4 {
 				for _, src := range regexpLitCallRounds {
-					run(realms.name, realms.rw, realms.rr, "''+("+src+")")
+					run(realms.name, rw, rr, "''+("+src+")")
 				}
 			}
 		}

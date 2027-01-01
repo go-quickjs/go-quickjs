@@ -54,7 +54,7 @@ func TestJITInRebindUnderLoop(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("got %.300s, want %.300s", got, want)
 				}
 				ins, fall, att, ends := r.JITInCounts()

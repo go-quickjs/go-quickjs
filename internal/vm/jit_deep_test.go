@@ -287,7 +287,7 @@ function deep(n) { return n == 0 ? 0 : deep(n - 1) + 1 }
 				r.jit.jitShrinkContexts()
 				return Float(1), nil
 			})
-			rt.global.setOwnRaw(rt.atoms.intern("look"), hook, propDefault)
+			rt.objSetOwnRaw(rt.global, rt.atoms.intern("look"), hook, propDefault)
 		}
 		call := func(name string, n int) string {
 			t.Helper()

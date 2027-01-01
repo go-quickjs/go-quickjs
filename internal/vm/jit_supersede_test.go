@@ -40,7 +40,7 @@ func TestJITSupersededInvalidationKeepsLearning(t *testing.T) {
 	var errs []string
 	var ne *jitRegEntry
 	hooked, armed := false, false
-	r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		if hooked || !armed {
 			return Undefined, nil
 		}

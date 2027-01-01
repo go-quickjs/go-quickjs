@@ -3,8 +3,10 @@ package quickjs_test
 import (
 	"runtime"
 	"testing"
+	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // collect runs the collector enough for what it frees to be finalized, and a
@@ -73,11 +75,16 @@ func TestObjectsKeepNothingTheyLetGoOf(t *testing.T) {
 func TestStaleStackSlotsAreSwept(t *testing.T) {
 	rt := quickjs.New()
 	defer rt.Close()
+	h := hostaccess.VM(rt).Heap()
+	// What both heaps hold, two minutes later: the engine's is not collected
+	// for the question, but as the script runs on.
 	rt.Set("liveMB", func() float64 {
 		runtime.GC()
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		return float64(m.HeapAlloc) / (1 << 20)
+		h.AgeForTest(2 * time.Minute)
+		s := h.MemoryStats()
+		return float64(m.HeapAlloc+s.OccupiedLineBytes+s.LargeObjectBytes) / (1 << 20)
 	})
 	v, err := rt.Eval(`
 		var before = liveMB();
@@ -85,16 +92,13 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 		// The array is the fifth argument, deeper on this frame's operand
 		// stack than anything after it reaches, so nothing writes over it.
 		ignore(0, 0, 0, 0, new Array(2e6).fill(0));
-		// The collector runs, and then this frame runs on long enough for the
-		// interpreter to check in, which is when the slots are swept. The
-		// interpreter learns of the collection from a finalizer, which runs
-		// on a goroutine of its own and, on a loaded machine, can run after
-		// one loop of the frame's has ended: the frame runs on, checking in,
-		// until the array is gone or a hundred collections have passed.
-		liveMB();
+		if (liveMB() - before < 8) throw new Error("the array is in no figure");
+		// This frame runs on, allocating nothing that would have the engine's
+		// heap collected for its size, and checks in, which is when it is
+		// for the time gone by (heap.Heap.Polled).
 		var grown;
-		for (var k = 0; k < 100; k++) {
-			for (var i = 0; i < 20000; i++) {}
+		for (var k = 0; k < 10; k++) {
+			for (var i = 0; i < 100000; i++) {}
 			grown = liveMB() - before;
 			if (grown <= 8) break;
 		}
@@ -102,7 +106,16 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOARCH == "wasm" && v.Float() > 8 {
+		// A function's values lie in memory there, and its frame has words
+		// that an earlier call wrote: such a one may keep the array for as
+		// long as the loop's functions run, and no longer.
+		rt.GC()
+		if v, err = rt.Eval(`liveMB() - before`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if grown := v.Float(); grown > 8 {
-		t.Errorf("%.1f MB is still live after the 32 MB array was let go of", grown)
+		t.Errorf("%.1f MB is still live after the 16 MB array was let go of", grown)
 	}
 }

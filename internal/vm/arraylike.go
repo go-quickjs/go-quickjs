@@ -1,6 +1,10 @@
 package vm
 
-import "math"
+import (
+	"math"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // The array-like view.
 //
@@ -27,7 +31,8 @@ const maxArrayLength = 1<<53 - 1
 
 // arrayLike is a receiver an Array method operates on.
 type arrayLike struct {
-	o *Object
+	r *Runtime
+	o Object
 	// n is the length read once at the start, as the specification requires:
 	// an element the callback appends is not visited, and one it removes is
 	// skipped. Re-reading it each step would also let a callback that pushes
@@ -37,9 +42,9 @@ type arrayLike struct {
 
 // commaString is ",", the runtime's own: join uses it whenever it is given
 // no separator.
-func (r *Runtime) commaString() *String {
-	if r.comma == nil {
-		r.comma = NewString(",")
+func (r *Runtime) commaString() String {
+	if r.comma == 0 {
+		r.comma = r.newString(",")
 	}
 	return r.comma
 }
@@ -50,15 +55,15 @@ func (r *Runtime) commaString() *String {
 // is stored, so it asks nothing a getter or a toString would be asked. A
 // guess too small just means the builder grows; anything it cannot guess,
 // or that could not be a string, is 0.
-func joinSize(a *arrayLike, sep *String) int {
+func joinSize(r *Runtime, a *arrayLike, sep String) int {
 	o := a.o
-	if o.class != ClassArray || a.n == 0 || int64(len(o.elemsOf())) != a.n || a.n > 1<<16 {
+	if r.objClass(o) != ClassArray || a.n == 0 || int64(len(r.objElems(o))) != a.n || a.n > 1<<16 {
 		return 0
 	}
-	size := int64(guessBytes(sep)) * (a.n - 1)
-	for _, v := range o.elemsOf() {
+	size := int64(r.strByteLen(sep)) * (a.n - 1)
+	for _, v := range r.objElems(o) {
 		if v.IsString() {
-			size += int64(guessBytes(v.String()))
+			size += int64(r.strByteLen(v.String()))
 		} else {
 			size += 8
 		}
@@ -67,15 +72,6 @@ func joinSize(a *arrayLike, sep *String) int {
 		return 0
 	}
 	return int(size)
-}
-
-// guessBytes is a string's length in bytes, or for a rope, which would have
-// to be walked, its length in code units, which is no more.
-func guessBytes(s *String) int {
-	if s.left == nil {
-		return len(s.s)
-	}
-	return s.length
 }
 
 // viewArrayLike coerces a receiver and reads its length.
@@ -88,26 +84,32 @@ func (r *Runtime) viewArrayLike(this Value) (*arrayLike, error) {
 	return a, r.readArrayLike(a, this)
 }
 
-// readArrayLike is viewArrayLike's work, into a.
+// readArrayLike is viewArrayLike's work, into a. An object keeps itself, as
+// this: what is made here of anything else is held until the caller's scope
+// is closed.
 func (r *Runtime) readArrayLike(a *arrayLike, this Value) error {
 	o, err := r.toObject(this)
 	if err != nil {
 		return err
 	}
+	if !this.IsObject() {
+		// The object made of a primitive is nobody's but the view's.
+		r.heap.PinRef(heap.Ref(o))
+	}
 	n, err := r.lengthOf(o)
 	if err != nil {
 		return err
 	}
-	a.o, a.n = o, n
+	a.r, a.o, a.n = r, o, n
 	return nil
 }
 
 // lengthOf reads an object's length as the specification's ToLength does:
 // truncated towards zero and clamped to the representable range, so a negative
 // or absent length is simply zero rather than an error.
-func (r *Runtime) lengthOf(o *Object) (int64, error) {
-	if o.class == ClassArray {
-		return int64(o.arrayLength()), nil
+func (r *Runtime) lengthOf(o Object) (int64, error) {
+	if r.objClass(o) == ClassArray {
+		return int64(r.objArrayLen(o)), nil
 	}
 	v, err := r.getProp(o, atomLength, Obj(o))
 	if err != nil {
@@ -145,7 +147,7 @@ func (r *Runtime) indexKey(i int64) Atom {
 // That is only so of objects that hold their properties. A proxy's trap is
 // asked about any key, and an exotic object answers for keys it computes, so
 // a chain with anything else on it is given the key.
-func (r *Runtime) knownIndexKey(o *Object, i int64) (Atom, bool) {
+func (r *Runtime) knownIndexKey(o Object, i int64) (Atom, bool) {
 	if i >= 0 && i < atomIndexTag {
 		return Atom(atomIndexTag | uint32(i)), true
 	}
@@ -153,8 +155,8 @@ func (r *Runtime) knownIndexKey(o *Object, i int64) (Atom, bool) {
 	if a, ok := r.atoms.lookup(name); ok {
 		return a, true
 	}
-	for p := o; p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || p.class == ClassObject && p.dataOf() != nil {
+	for p := o; p != 0; p = r.objProto(p) {
+		if r.objClass(p) != ClassObject && r.objClass(p) != ClassArray || r.objClass(p) == ClassObject && r.objData(p) != nil {
 			return r.atoms.intern(name), true
 		}
 	}
@@ -226,8 +228,11 @@ func (a *arrayLike) get(r *Runtime, i int64) (Value, error) {
 	if err := r.tick(); err != nil {
 		return Undefined, err
 	}
-	if v, fast := a.dense(i); fast {
-		return v, nil
+	// dense, without its call.
+	if h := r.head(a.o); headClass(h) == ClassArray && uint64(i) < uint64(r.refs.ElemsLen(h)) {
+		if v := Value(r.refs.Elem(h, uint32(i))); !isHole(v) {
+			return v, nil
+		}
 	}
 	key, ok := r.knownIndexKey(a.o, i)
 	if !ok {
@@ -281,22 +286,12 @@ func (a *arrayLike) setLength(r *Runtime, n int64) error {
 // accessor has already been moved out of dense storage, so anything still here
 // is a plain data property that shadows whatever the prototype holds.
 func (a *arrayLike) dense(i int64) (Value, bool) {
-	if a.o.class != ClassArray {
+	h := a.r.head(a.o)
+	if headClass(h) != ClassArray || uint64(i) >= uint64(a.r.refs.ElemsLen(h)) {
 		return Undefined, false
 	}
-	// An array's side fields are always there (objHasExt), so their
-	// elements are read without asking elemsOf, which costs an inlined
-	// caller its flag's test twice: so small, the read is inlined where an
-	// array method steps through its receiver, as it was.
-	e := a.o.extAt().elems
-	if i < 0 || i >= int64(len(e)) {
-		return Undefined, false
-	}
-	v := e[i]
-	if isHole(v) {
-		return Undefined, false
-	}
-	return v, true
+	v := Value(a.r.refs.Elem(h, uint32(i)))
+	return v, !isHole(v)
 }
 
 // holeAbsent reports whether index i of an array is a hole in its dense
@@ -306,13 +301,15 @@ func (a *arrayLike) dense(i int64) (Value, bool) {
 // ordinary object or array with no index of its own -- no proxy, no exotic
 // object, nothing a lookup could run code for.
 func (a *arrayLike) holeAbsent(i int64) bool {
-	o := a.o
-	if o.class != ClassArray || i < 0 || i >= int64(len(o.elemsOf())) || !isHole(o.elemsOf()[i]) ||
-		o.flags&(objHasSparseElements|objMappedArguments) != 0 || !o.noIndexKeys() {
+	r, o := a.r, a.o
+	e := r.objElems(o)
+	if r.objClass(o) != ClassArray || i < 0 || i >= int64(len(e)) || !isHole(e[i]) ||
+		r.objFlags(o)&(objHasSparseElements|objMappedArguments) != 0 || !r.objNoIndexKeys(o) {
 		return false
 	}
-	for p := o.proto(); p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || len(p.elemsOf()) != 0 || !p.noIndexKeys() {
+	for p := r.objProto(o); p != 0; p = r.objProto(p) {
+		c := r.objClass(p)
+		if c != ClassObject && c != ClassArray || len(r.objElems(p)) != 0 || !r.objNoIndexKeys(p) {
 			return false
 		}
 	}
@@ -320,20 +317,13 @@ func (a *arrayLike) holeAbsent(i int64) bool {
 }
 
 // newArrayOfLength builds an array to hold a method's result.
-func (r *Runtime) newArrayOfLength(n int64) *Object {
+func (r *Runtime) newArrayOfLength(n int64) Object {
 	if n <= 16 {
-		// A short result has its room in the array's own allocation, as a
-		// literal of that length does.
-		o := newArrayObject(r.proto.array, int(n))
-		o.extOf().elems = o.elemsOf()[:0]
-		return o
+		return r.newArrRoom(r.proto.array, int(n))
 	}
-	o := newObject(r.proto.array, ClassArray)
-	// Only a modest length is preallocated. An array-like may report a length
-	// of 2**53-1 while holding nothing, and reserving for that would exhaust
-	// memory before the first element is read; append grows the rest.
+	o := r.newObj(r.proto.array, ClassArray)
 	if n > 0 && n <= 1<<16 {
-		o.extOf().elems = make([]Value, 0, n)
+		r.objEnsureElemsCap(o, int(n))
 	}
 	return o
 }

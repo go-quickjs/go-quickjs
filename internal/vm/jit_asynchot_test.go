@@ -27,7 +27,7 @@ func jitAsyncAgreesForTest(t *testing.T, setup, src string, rounds int) *Runtime
 			if err != nil {
 				t.Fatal(err)
 			}
-			got += v.String().Go() + ";"
+			got += r.strGo(v.String()) + ";"
 		}
 		return got
 	}

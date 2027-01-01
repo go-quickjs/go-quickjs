@@ -135,7 +135,9 @@ func (p *Program) code(r *Runtime) (*bytecodeFunc, error) {
 // RunProgram runs a compiled program, as Eval runs source, and returns its
 // completion value. A program run again in a realm finds what its last run
 // learned of its object literals' layouts, and makes none of them anew, where
-// Eval of the same source, which compiles it again, does.
+// Eval of the same source, which compiles it again, does. From its second run
+// on it also finds its code as its last run left it, for as long as it goes on
+// being run.
 func (r *Runtime) RunProgram(p *Program) (Value, error) {
 	return r.RunProgramContext(context.Background(), p)
 }
@@ -143,8 +145,8 @@ func (r *Runtime) RunProgram(p *Program) (Value, error) {
 // RunProgramContext is RunProgram with cancellation, as EvalContext is Eval
 // with it.
 func (r *Runtime) RunProgramContext(ctx context.Context, p *Program) (Value, error) {
-	if r.closed {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	if p == nil {
 		return Value{}, errors.New("quickjs: RunProgram of a nil *Program")

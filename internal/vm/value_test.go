@@ -6,8 +6,12 @@ import (
 	"unsafe"
 )
 
+// TestValueKinds verifies that every NaN-boxed Value constructor reports the
+// expected JS language Kind.
 func TestValueKinds(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	tests := []struct {
 		v    Value
 		want Kind
@@ -22,10 +26,10 @@ func TestValueKinds(t *testing.T) {
 		{Null, KindNull},
 		{True, KindBool},
 		{False, KindBool},
-		{Str(NewString("x")), KindString},
-		{Sym(NewSymbol("s", true)), KindSymbol},
-		{Big(NewBigInt(1)), KindBigInt},
-		{Obj(newObject(nil, ClassObject)), KindObject},
+		{Str(r.newString("x")), KindString},
+		{Sym(r.newSymbol("s", true)), KindSymbol},
+		{shortBigConst(1), KindBigInt},
+		{Obj(r.newObj(0, ClassObject)), KindObject},
 		{uninitialized, KindUninitialized},
 	}
 	for _, tt := range tests {
@@ -44,9 +48,9 @@ func TestNaNNeverCollidesWithATag(t *testing.T) {
 	candidates := []float64{
 		math.NaN(),
 		-math.NaN(),
-		math.Float64frombits(0xFFF8000000000000), // exactly tagBase
-		math.Float64frombits(0xFFF8000000000001), // tagBase + KindUndefined
-		math.Float64frombits(0xFFF8000000000007), // tagBase + KindObject
+		math.Float64frombits(0xFFF8000000000000), // tagBase
+		math.Float64frombits(0xFFF8000000000001), // tagBase + 1
+		math.Float64frombits(0xFFF8000000000007), // tagBase + 7
 		math.Float64frombits(0xFFFFFFFFFFFFFFFF), // all ones
 		math.Float64frombits(0x7FF8000000000000),
 		0 / math.Inf(1) * math.Inf(1), // an arithmetic NaN
@@ -66,16 +70,28 @@ func TestNaNNeverCollidesWithATag(t *testing.T) {
 	}
 }
 
+// TestEveryNonNumberTagIsDistinct verifies that every non-number Value tag
+// decodes to a unique Kind without ambiguity.
 func TestEveryNonNumberTagIsDistinct(t *testing.T) {
 	t.Parallel()
-	// Each tagged kind must decode to itself, or values of different types
-	// would be confused for one another.
+	cases := []struct {
+		k Kind
+		v Value
+	}{
+		{KindUndefined, Undefined},
+		{KindNull, Null},
+		{KindBool, False},
+		{KindString, Value(stringBits)},
+		{KindSymbol, Value(symbolBits)},
+		{KindBigInt, Value(heapBigBits)},
+		{KindObject, Value(objectBits)},
+		{KindUninitialized, uninitialized},
+	}
 	seen := map[Kind]bool{}
-	for k := KindUndefined; k <= KindUninitialized; k++ {
-		v := Value{num: mkTag(k, 0)}
-		got := v.Kind()
-		if got != k {
-			t.Errorf("tag for %v decoded as %v", k, got)
+	for _, tc := range cases {
+		got := tc.v.Kind()
+		if got != tc.k {
+			t.Errorf("tag for %v decoded as %v", tc.k, got)
 		}
 		if seen[got] {
 			t.Errorf("duplicate tag for %v", got)
@@ -84,16 +100,18 @@ func TestEveryNonNumberTagIsDistinct(t *testing.T) {
 	}
 }
 
-func TestValueSizeIsAPayloadAndAPointer(t *testing.T) {
+// TestValueSizeIsEightBytes verifies that Value is the compact 8-byte
+// pointer-free NaN-boxed representation required by the engine heap design.
+func TestValueSizeIsEightBytes(t *testing.T) {
 	t.Parallel()
-	// The representation is chosen for size; if it grows, the operand stack and
-	// every property slot grow with it.
-	const want = 8 + unsafe.Sizeof(uintptr(0))
-	if got := unsafe.Sizeof(Value{}); got != want {
+	const want = 8
+	if got := unsafe.Sizeof(Value(0)); got != want {
 		t.Errorf("sizeof(Value) = %d, want %d", got, want)
 	}
 }
 
+// TestBoolPayload verifies BoolValue extraction and canonical True/False
+// constants.
 func TestBoolPayload(t *testing.T) {
 	t.Parallel()
 	if !True.BoolValue() {
@@ -107,8 +125,12 @@ func TestBoolPayload(t *testing.T) {
 	}
 }
 
+// TestTruthy verifies ToBoolean truthiness across all primitive and object
+// value kinds.
 func TestTruthy(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	tests := []struct {
 		v    Value
 		want bool
@@ -121,23 +143,27 @@ func TestTruthy(t *testing.T) {
 		{Null, false},
 		{True, true},
 		{False, false},
-		{Str(NewString("")), false},
-		{Str(NewString("0")), true}, // a non-empty string is truthy
-		{Big(NewBigInt(0)), false},
-		{Big(NewBigInt(1)), true},
-		{Obj(newObject(nil, ClassObject)), true},
+		{Str(r.newString("")), false},
+		{Str(r.newString("0")), true}, // a non-empty string is truthy
+		{shortBigConst(0), false},
+		{shortBigConst(1), true},
+		{Obj(r.newObj(0, ClassObject)), true},
 	}
 	for _, tt := range tests {
-		if got := tt.v.Truthy(); got != tt.want {
+		if got := r.Truthy(tt.v); got != tt.want {
 			t.Errorf("Truthy(%v) = %v, want %v", tt.v.Kind(), got, tt.want)
 		}
 	}
 }
 
+// TestTypeOf verifies Runtime.TypeOf across every primitive kind, ordinary
+// objects, and callable functions.
 func TestTypeOf(t *testing.T) {
 	t.Parallel()
-	fn := newObject(nil, ClassFunction)
-	fn.setData(&funcData{})
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	fn := r.newObj(0, ClassFunction)
+	r.objSetData(fn, &funcData{})
 
 	tests := []struct {
 		v    Value
@@ -147,58 +173,64 @@ func TestTypeOf(t *testing.T) {
 		{Undefined, "undefined"},
 		{Null, "object"}, // the famous mistake, preserved
 		{True, "boolean"},
-		{Str(NewString("x")), "string"},
-		{Sym(NewSymbol("s", true)), "symbol"},
-		{Big(NewBigInt(1)), "bigint"},
-		{Obj(newObject(nil, ClassObject)), "object"},
+		{Str(r.newString("x")), "string"},
+		{Sym(r.newSymbol("s", true)), "symbol"},
+		{shortBigConst(1), "bigint"},
+		{Obj(r.newObj(0, ClassObject)), "object"},
 		{Obj(fn), "function"},
 	}
 	for _, tt := range tests {
-		if got := tt.v.TypeOf(); got != tt.want {
+		if got := r.TypeOf(tt.v); got != tt.want {
 			t.Errorf("TypeOf() = %q, want %q", got, tt.want)
 		}
 	}
 }
 
+// TestStrictEquals verifies JavaScript === semantics across numbers, strings,
+// symbols, objects, null, and undefined.
 func TestStrictEquals(t *testing.T) {
 	t.Parallel()
-	o := newObject(nil, ClassObject)
-	s := NewSymbol("s", true)
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	o := r.newObj(0, ClassObject)
+	s := r.newSymbol("s", true)
 
 	// NaN is not equal to itself, and +0 === -0.
-	if Float(math.NaN()).StrictEquals(Float(math.NaN())) {
+	if r.StrictEquals(Float(math.NaN()), Float(math.NaN())) {
 		t.Error("NaN === NaN should be false")
 	}
-	if !Float(0).StrictEquals(Float(math.Copysign(0, -1))) {
+	if !r.StrictEquals(Float(0), Float(math.Copysign(0, -1))) {
 		t.Error("+0 === -0 should be true")
 	}
-	if !Str(NewString("ab")).StrictEquals(Str(NewString("ab"))) {
+	if !r.StrictEquals(Str(r.newString("ab")), Str(r.newString("ab"))) {
 		t.Error("equal strings should be ===")
 	}
-	if Str(NewString("a")).StrictEquals(Str(NewString("b"))) {
+	if r.StrictEquals(Str(r.newString("a")), Str(r.newString("b"))) {
 		t.Error("different strings should not be ===")
 	}
-	if !Obj(o).StrictEquals(Obj(o)) {
+	if !r.StrictEquals(Obj(o), Obj(o)) {
 		t.Error("an object should be === itself")
 	}
-	if Obj(o).StrictEquals(Obj(newObject(nil, ClassObject))) {
+	if r.StrictEquals(Obj(o), Obj(r.newObj(0, ClassObject))) {
 		t.Error("distinct objects should not be ===")
 	}
-	if !Sym(s).StrictEquals(Sym(s)) {
+	if !r.StrictEquals(Sym(s), Sym(s)) {
 		t.Error("a symbol should be === itself")
 	}
-	if Sym(s).StrictEquals(Sym(NewSymbol("s", true))) {
+	if r.StrictEquals(Sym(s), Sym(r.newSymbol("s", true))) {
 		t.Error("symbols with the same description are still distinct")
 	}
 	// Different types are never strictly equal.
-	if Float(0).StrictEquals(Str(NewString("0"))) {
+	if r.StrictEquals(Float(0), Str(r.newString("0"))) {
 		t.Error("0 === \"0\" should be false")
 	}
-	if Null.StrictEquals(Undefined) {
+	if r.StrictEquals(Null, Undefined) {
 		t.Error("null === undefined should be false")
 	}
 }
 
+// TestSameValueAndSameValueZero verifies SameValueZero and SameValue (Object.is)
+// handling of NaN and signed zeroes.
 func TestSameValueAndSameValueZero(t *testing.T) {
 	t.Parallel()
 	nan, zero, negZero := Float(math.NaN()), Float(0), Float(math.Copysign(0, -1))
@@ -222,9 +254,11 @@ func TestSameValueAndSameValueZero(t *testing.T) {
 // BenchmarkKindDispatch measures the cost of the kind check that every
 // instruction in the interpreter performs.
 func BenchmarkKindDispatch(b *testing.B) {
+	r := newTestRuntime(b, Config{})
+	defer r.Close()
 	vals := []Value{
 		Float(1.5), Undefined, Null, True,
-		Str(NewString("x")), Obj(newObject(nil, ClassObject)),
+		Str(r.newString("x")), Obj(r.newObj(0, ClassObject)),
 	}
 	b.ReportAllocs()
 	var n int
@@ -238,6 +272,7 @@ func BenchmarkKindDispatch(b *testing.B) {
 	}
 }
 
+// BenchmarkFloatConstruction measures NaN-boxing float64 construction overhead.
 func BenchmarkFloatConstruction(b *testing.B) {
 	b.ReportAllocs()
 	var v Value

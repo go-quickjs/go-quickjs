@@ -34,7 +34,7 @@ func TestJITRegExpExecDirect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpExecDirectTestWant {
+		if got := r.strGo(v.String()); got != regexpExecDirectTestWant {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, regexpExecDirectTestWant)
 		}
 		release()

@@ -4,7 +4,6 @@ package vm
 
 import (
 	"slices"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -99,7 +98,7 @@ type jitCallFeed struct {
 // for both live feedback and background snapshots.
 type jitFeedEntry struct {
 	_      [0]func()
-	o      *Object
+	o      Object
 	cl     *closure
 	byCode bool
 	via    bool
@@ -131,7 +130,7 @@ func (s *jitCallFeed) view() jitCallFeedView {
 			continue
 		}
 		o := t.obj.get()
-		if o == nil && !t.byCode {
+		if o == 0 && !t.byCode {
 			continue
 		}
 		v.entries[v.n] = jitFeedEntry{o: o, cl: cl, byCode: t.byCode, via: t.via}
@@ -153,11 +152,10 @@ func (v *jitCallFeedView) byCode(cl *closure) bool {
 
 // addTarget records (o, cl) in s's targets, promoting a second closure of
 // the same template to byCode and marking jitFeedMega past jitCallTargets.
-func (s *jitCallFeed) addTarget(o *Object, cl *closure, via bool) {
-	if s.flags&jitFeedMega != 0 || o == nil || cl == nil {
+func (s *jitCallFeed) addTarget(o Object, cl *closure, via bool) {
+	if s.flags&jitFeedMega != 0 || o == 0 || cl == nil {
 		return
 	}
-	at := uintptr(unsafe.Pointer(o))
 	for i := range s.targets {
 		t := &s.targets[i]
 		if t.via != via {
@@ -169,7 +167,7 @@ func (s *jitCallFeed) addTarget(o *Object, cl *closure, via bool) {
 			}
 			return
 		}
-		if t.obj.at == at && t.obj.is(o) {
+		if t.obj.is(o) {
 			return
 		}
 		if !via && t.cl.sameCode(cl) {
@@ -239,7 +237,7 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 	if !r.jitEnabled || caller == nil || c == nil || c.typed || int(site) >= c.rc.CallSites {
 		return
 	}
-	if uint(site) < uint(len(caller.regCalls)) && caller.regCalls[site].callee != nil {
+	if uint(site) < uint(len(caller.regCalls)) && caller.regCalls[site].callee != 0 {
 		return
 	}
 	cc := caller.closureCode
@@ -260,15 +258,15 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 // of a call that meets a second closure of a code (jitLearnsByCode), but
 // that a construction by its code is Go's: its objects are of each
 // constructor's own prototype.
-func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev *Object) {
-	if prev == nil || !r.jitEnabled || caller == nil || c == nil || c.typed || uint(site) >= uint(len(caller.regCalls)) {
+func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev Object) {
+	if prev == 0 || !r.jitEnabled || caller == nil || c == nil || c.typed || uint(site) >= uint(len(caller.regCalls)) {
 		return
 	}
 	cc := caller.closureCode
 	if int(site) < len(cc.jitCallFB) && cc.jitCallFB[site].flags&jitFeedNewMet != 0 {
 		return
 	}
-	if o := caller.regCalls[site].callee; o == nil || o == prev || !jitSameFunction(o, prev) {
+	if o := caller.regCalls[site].callee; o == 0 || o == prev || !r.jitSameFunction(o, prev) {
 		return
 	}
 	if cc.jitCallFB == nil {
@@ -282,8 +280,8 @@ func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev *Obje
 // jitSameFunction reports whether a and b are closures of one function's
 // code, of one environment and realm -- of a derived class with no
 // constructor of its own, whose construction is its base's, the class's own.
-func jitSameFunction(a, b *Object) bool {
-	x, y := a.fn(), b.fn()
+func (r *Runtime) jitSameFunction(a, b Object) bool {
+	x, y := r.objFn(a), r.objFn(b)
 	return x != nil && y != nil && x.closure != nil && y.closure != nil && jitRegSameClosureCode(x.closure, y.closure)
 }
 
@@ -335,18 +333,25 @@ func jitRegTailCallAt(c *regCode, pc int) bool {
 // jitNoteCallFeed records a callee met by a call's miss (jitNoteCallMet,
 // jitNoteCallKind, jitNoteCallThrough) at call site site of caller's register
 // code c, before prev (if non-nil), the site's cache, is overwritten.
-func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *regCallCache, o *Object, cl *closure, via, generic bool) {
+func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *regCallCache, o Object, cl *closure, via, generic bool) {
 	if !r.jitEnabled || caller == nil || c == nil || c.typed || site < 0 || site >= c.rc.CallSites {
 		return
 	}
 	cc := caller.closureCode
+	if !cc.regCallsYoung {
+		if len(cc.regCalls) != 0 {
+			r.regCallsHold(cc)
+		} else {
+			r.callsListed(cc)
+		}
+	}
 	// Fast path: monomorphic first fill with nothing in jitCallFB.
-	prevObj := (*Object)(nil)
+	var prevObj Object
 	if prev != nil {
 		prevObj = prev.callee
 	}
 	if cc.jitCallFB == nil {
-		if prevObj == nil || prevObj == o {
+		if prevObj == 0 || prevObj == o {
 			if !generic || prev != nil {
 				return
 			}
@@ -359,7 +364,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 	slot := &cc.jitCallFB[site]
 	// Seed from the cache entry about to be overwritten when the slot has
 	// recorded nothing yet.
-	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != nil && prev.callee != o {
+	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != 0 && prev.callee != o {
 		switch {
 		case jitRegCallKind(prev):
 			slot.addTarget(prev.callee, prev.cl, false)
@@ -385,7 +390,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 // so that the interpreter's call path, which the JIT built in must leave
 // as it is without it, carries none of the JIT's notes. A call through
 // Function.prototype.call is jitNoteCallThrough's to note.
-func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int, e *regCallCache, o *Object) {
+func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int, e *regCallCache, o Object) {
 	if o == r.callFn || c.typed {
 		return
 	}
@@ -395,7 +400,7 @@ func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int
 			return
 		}
 	}
-	if fd := o.fn(); fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
+	if fd := r.objFn(o); fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
 		r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, false, true)
 	}
 }
@@ -410,7 +415,7 @@ func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int
 func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState, e *regCallCache) int {
 	f, c, prev := st.f, st.c, *e
 	next := regTable[w.Op()](regs, w, pc, st)
-	if e.callee != nil && e.callee != prev.callee && e.kind&regCallThrough != 0 {
+	if e.callee != 0 && e.callee != prev.callee && e.kind&regCallThrough != 0 {
 		if e.kind&regCallNative != 0 {
 			r.jitNoteCallFeed(f.cl, c, int(w.C()), &prev, e.callee, nil, true, true)
 		} else if e.cl != nil {
@@ -425,11 +430,11 @@ func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc
 // (regCallKind): a target where the call enters it (kind), as the cache
 // takes it, there or in Go's call; generic for a generator or an async
 // function of this realm, whose object the call makes (regCallGen).
-func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regCallCache, o *Object, cl *closure, kind uint8, enter bool) {
+func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regCallCache, o Object, cl *closure, kind uint8, enter bool) {
 	switch {
 	case kind != 0:
 		r.jitNoteCallFeed(caller, c, site, e, o, cl, false, false)
-	case !enter && cl.fn.Generator != cl.fn.Async && o.fn().extra == nil && cl.realm == r.Realm:
+	case !enter && cl.fn.Generator != cl.fn.Async && r.objFn(o).extra == nil && cl.realm == r.Realm:
 		r.jitNoteCallFeed(caller, c, site, e, o, nil, false, true)
 	}
 }
@@ -473,11 +478,11 @@ func jitCallsDied(cl *closure) bool {
 // (regCallsRestored): the site ran (jitFeedRan).
 func jitCallDied(cl *closure, site int) bool {
 	seen := cl.callsSeen()
-	if site < 0 || site >= len(seen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != nil {
+	if site < 0 || site >= len(seen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != 0 {
 		return false
 	}
 	x := &seen[site]
-	return x.kind&regSeenDied != 0 || x.kind != 0 && x.callee.Value() == nil
+	return x.kind&regSeenDied != 0 || x.kind != 0 && x.callee == 0
 }
 
 // jitCallFeedOf returns site's resolved call feedback view on cl, or zero

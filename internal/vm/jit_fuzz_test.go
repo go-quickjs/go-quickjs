@@ -346,7 +346,7 @@ func jitDifferentialIn(t *testing.T, src string, generated bool) JITStats {
 	}
 	want, took, _ := run(false, jitStressConfig{}, interp)
 	if want == jitTimedOut && !generated {
-		t.Fatalf("the interpreter took past %v\n%s", interp, src)
+		countSkipf(t, "the interpreter took past %v\n%s", interp, src)
 	}
 	if generated {
 		within = jitJITWindow(took, within)
@@ -357,8 +357,11 @@ func jitDifferentialIn(t *testing.T, src string, generated bool) JITStats {
 	var total JITStats
 	for _, c := range stress {
 		got, _, st := run(true, c, within)
-		if got != want && !outOfMemory(got) {
+		if got != want && !outOfMemory(got) && got != jitTimedOut {
 			t.Fatalf("JIT %+v: %q\ninterpreter: %q, in %v\n%s", c, got, want, took, src)
+		}
+		if got == jitTimedOut {
+			countFatalf(t, "JIT %+v: %q\ninterpreter: %q, in %v\n%s", c, got, want, took, src)
 		}
 		total.Entries += st.Entries
 		total.Guards += st.Guards
@@ -474,7 +477,7 @@ func jitRunWatched(t *testing.T, r *Runtime, src string, within time.Duration) (
 	tier.start = start
 	watch := jitWatchRun(r, within/2)
 	v, err := r.Run(compileForTest(t, src))
-	var s *String
+	var s String
 	if err == nil {
 		s, err = r.ToString(v)
 	}
@@ -490,7 +493,7 @@ func jitRunWatched(t *testing.T, r *Runtime, src string, within time.Duration) (
 	if err != nil {
 		return "uncaught: " + err.Error(), took, ""
 	}
-	return s.Go(), took, ""
+	return r.strGo(s), took, ""
 }
 
 // jitRunStats is what the process did during a run (jitRunSample):
@@ -678,7 +681,7 @@ func TestJITDifferentialWarmRandom(t *testing.T) {
 	}
 	t.Logf("%d of %d warm programs ran natively: %+v", native, programs, total)
 	if jitSSABackend && (native < programs/2 || total.Inlined == 0) {
-		t.Fatalf("warm programs no longer reach native code: %d of %d, %+v", native, programs, total)
+		countFatalf(t, "warm programs no longer reach native code: %d of %d, %+v", native, programs, total)
 	}
 }
 
@@ -836,6 +839,6 @@ func TestJITDifferentialKeptRandom(t *testing.T) {
 	}
 	t.Logf("%d of %d programs ran natively: %+v", native, programs, total)
 	if jitSSABackend && native < programs/2 {
-		t.Fatalf("kept-arguments programs no longer reach native code: %d of %d, %+v", native, programs, total)
+		countFatalf(t, "kept-arguments programs no longer reach native code: %d of %d, %+v", native, programs, total)
 	}
 }

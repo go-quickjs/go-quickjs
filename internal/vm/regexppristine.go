@@ -25,21 +25,21 @@ func armPristine[_ any](r *Runtime) {
 
 // armObject makes o's layout pristine, if o is as its realm recorded it in
 // lists, every one of them.
-func armObject[_ any](r *Runtime, o *Object, lists ...[]builtinProp) {
-	if o == nil || int(o.valn) <= pristineMinProps || r.shapes.building {
+func armObject[_ any](r *Runtime, o Object, lists ...[]builtinProp) {
+	if o == 0 || int(r.objValn(o)) <= pristineMinProps || r.shapes.building {
 		return
 	}
 	r.ensureProtoShape(o)
-	s := o.shape
+	s := r.objShape(o)
 	if s == nil || s.loose {
 		return
 	}
 	for _, l := range lists {
-		if len(l) == 0 || !propsIntact(o, l) {
+		if len(l) == 0 || !r.propsIntact(o, l) {
 			return
 		}
 		for k := range l {
-			if o.class != ClassObject && !l[k].p.isAccessor() {
+			if r.objClass(o) != ClassObject && !l[k].p.isAccessor() {
 				// A write a function's walk makes in place does not
 				// clear pristine (setProp): only the fast path's, for an
 				// ordinary object, does. An accessor is written by no
@@ -51,8 +51,8 @@ func armObject[_ any](r *Runtime, o *Object, lists ...[]builtinProp) {
 	// A layout of its own that no cache has seen: the old one remembered,
 	// the change is to a new one.
 	s.marks |= shapeSeen
-	o.layoutChanged()
-	ns := o.shape
+	r.objLayoutChanged(o)
+	ns := r.objShape(o)
 	ns.marks |= shapeSeen
 	ns.pristine = true
 	// With a side, by which a write tells it may be pristine (written).

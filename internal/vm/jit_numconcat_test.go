@@ -43,7 +43,7 @@ func TestJITNumberConcat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("marking %v: got %s, want Node's %s", marking, got, want)
 		}
 		if _, err := r.Run(compileForTest(t, "join(200)")); err != nil {

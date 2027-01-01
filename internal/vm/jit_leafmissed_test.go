@@ -114,3 +114,31 @@ func TestJITMeteredLeafGoesToGo(t *testing.T) {
 		t.Errorf("call_method_w: %d host exits, %d calls of Go of %d calls of a leaf a meter refuses, want few exits, the calls Go's", hosts, goCalls, 4*n)
 	}
 }
+
+// A leaf's call from native code lets go of what the built-in held as it
+// returns, as any other call of one does: concat holds the string it makes
+// of a number, and a loop's calls held one a turn, read at every collection.
+func TestJITLeafLetsGoOfWhatItHeld(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	held := r.NewFunction("held", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		n, _ := rt.heap.HandleMarks()
+		return Int(n), nil
+	})
+	if err := r.SetProp(Obj(r.Global()), r.Intern("held"), held); err != nil {
+		t.Fatal(err)
+	}
+	got := stressRun(t, r, `
+		function f(n) { for (var i = 0, s = 0; i < n; i++) s += "a".concat(i, "b").length; return held() }
+		for (var k = 0; k < 20; k++) f(200);
+		f(5) === f(5000)`+" ? 'same' : f(5) + ' and ' + f(5000)")
+	if got != "same" {
+		t.Errorf("handles held after 5 calls and after 5,000: %s", got)
+	}
+	if r.jit.leafFast < 5000 {
+		countErrorf(t, "native code made %d of the calls, want 5,000 at least", r.jit.leafFast)
+	}
+}

@@ -1,5 +1,7 @@
 package ssa
 
+import "slices"
+
 // Loop-invariant code motion.
 //
 // A pure value of a loop -- arithmetic, a conversion or a comparison of
@@ -306,7 +308,7 @@ func numberConst(v *Value) bool {
 // every turn where only the loop's start writes its register: defined
 // before the loop, not a phi of the header's, which then dominates the
 // loop's every step with a guard on every way in, and the step relies on
-// it (mir's iterStep reads the cursor's pointer word unchecked). A phi
+// it (mir's iterStep takes the cursor's reference unchecked). A phi
 // of the header's of the cursor that every back edge brings back as it
 // found it -- a loop entered at its start and by code compiled for it --
 // is one of the values the edges in bring, each checked on its edge.
@@ -316,6 +318,11 @@ func numberConst(v *Value) bool {
 // header's phis, the guard stays where it is, checking every turn. A copy of the loop's
 // body peeled for it (peel.go) had cost the code a turn's size, which the
 // guard on the way in does not.
+//
+// Each edge finds the cursor's state too, past its guard (OpCursorCell's
+// CursorState), a phi of the header's where there are several, and the
+// step takes it: from the cursor's value it is a reference to decode and
+// two loads, which every turn had waited for before its element's.
 func entryGuards(f *Func, dom *domTree, lf *loopForest) {
 	for _, hid := range lf.header {
 		h := f.Blocks[hid]
@@ -329,6 +336,19 @@ func entryGuards(f *Func, dom *domTree, lf *loopForest) {
 			break
 		}
 	}
+}
+
+// cursorStep is the step in h, from h.Values[i] on, of the cursor x that a
+// guard has found, or nil.
+func cursorStep(h *Block, i int, x *Value) *Value {
+	for _, v := range h.Values[i:] {
+		if v.Op == OpCall && len(v.Args) == 1 && v.Args[0] == x {
+			if s := v.Calls()[0]; s.Step && s.Cursor {
+				return v
+			}
+		}
+	}
+	return nil
 }
 
 // entryRemade reports whether v, of a header before its cursor's guard,
@@ -374,6 +394,11 @@ func entryGuard(f *Func, dom *domTree, h *Block, i int, g *Value) {
 		if v != nil && v.Block == h && v.Op != OpPhi && !entryRemade(v) {
 			return
 		}
+	}
+	step := cursorStep(h, i, x)
+	var states []*Value // by edge, nil for one back
+	if step != nil {
+		states = make([]*Value, len(h.Preds))
 	}
 	for k, p := range h.Preds {
 		if backEdge(dom, h, k) {
@@ -422,7 +447,43 @@ func entryGuard(f *Func, dom *domTree, h *Block, i int, g *Value) {
 		}
 		w := f.newValue(p, OpCursorOf, g.Type, at(x))
 		w.Aux, w.State = g.Aux, st
+		if step != nil {
+			states[k] = f.newValue(p, OpCursorCell, Source, w.Args[0])
+			states[k].Index = CursorState
+		}
 	}
 	x.Uses--
 	h.Values = append(h.Values[:i], h.Values[i+1:]...)
+	if step != nil {
+		f.stepState(h, step, states)
+	}
+}
+
+// stepState gives step, in the loop header h, its cursor's state as its
+// second operand: states' only one, whose edge every way to h takes, or a
+// phi of them, itself on the edges back.
+func (f *Func) stepState(h *Block, step *Value, states []*Value) {
+	var one *Value
+	n := 0
+	for _, s := range states {
+		if s != nil {
+			one = s
+			n++
+		}
+	}
+	if n > 1 {
+		one = f.alloc(Value{Op: OpPhi, Type: Source, Args: f.refsOf(len(states)), Block: h})
+		for k, s := range states {
+			if s == nil {
+				s = one
+			}
+			one.Args[k] = s
+			s.Uses++
+		}
+		h.Values = slices.Insert(h.Values, 0, one)
+	}
+	args := f.refsOf(2)
+	args[0], args[1] = step.Args[0], one
+	step.Args = args
+	one.Uses++
 }

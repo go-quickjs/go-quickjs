@@ -59,8 +59,8 @@ var callStateWays = []struct{ name, decl, use string }{
 }
 
 // callStateValues are what y holds, what the callee writes over it -- a
-// value with a pointer word too, which an exit that reads the cell late puts
-// in the frame whole, a wrong answer -- and what is asked of y before the
+// reference too, which an exit that reads the cell late puts in the frame,
+// a wrong answer -- and what is asked of y before the
 // call and again after it, true of the one and not the other. A string's
 // length and a comparison with a symbol are asked again, y read for them:
 // checks of the answer alone.
@@ -153,13 +153,13 @@ func callStateRuntime(t *testing.T, cfg Config) *Runtime {
 		r.SetJITWarmUp(8, 8)
 		r.SetJITBackground(false)
 	}
-	r.global.setOwnRaw(r.atoms.intern("sets"), r.NewFunction("sets", 1, callStateSets), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("leave"), r.NewFunction("leave", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
-		e := args[1].Object().fn().closure.closureCode.jitReg
+	r.objSetOwnRaw(r.global, r.atoms.intern("sets"), r.NewFunction("sets", 1, callStateSets), propDefault)
+	r.objSetOwnRaw(r.global, r.atoms.intern("leave"), r.NewFunction("leave", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+		e := r.objFn(args[1].Object()).closure.closureCode.jitReg
 		if r.jit == nil || e == nil || e.life == nil {
 			return Undefined, nil
 		}
-		switch args[0].String().Go() {
+		switch r.strGo(args[0].String()) {
 		case "due":
 			e.life.reopt = true
 		case "slow":
@@ -171,8 +171,8 @@ func callStateRuntime(t *testing.T, cfg Config) *Runtime {
 	return r
 }
 
-// A value read from a cell, whose pointer word native code reads there when
-// it needs it, is the value read whatever a callee writes to the cell: too
+// A value read from a cell, which an exit's record reads there again, is
+// the value read whatever a callee writes to the cell: too
 // where only the frame's registers still have it after the call -- its last
 // use folded away -- and the code leaves at the call once the callee has
 // run, Go having made it: it threw, it broke what the code depends on, or
@@ -200,7 +200,7 @@ func TestJITCallStateLive(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return strings.Split(v.String().Go(), ",")
+					return strings.Split(r.strGo(v.String()), ",")
 				}
 				want := run(callStateRuntime(t, Config{}))
 				mode, runs := 0, i%4
@@ -240,7 +240,7 @@ func callStateSets(r *Runtime, _ Value, args []Value) (Value, error) {
 	if r.jit == nil {
 		return Undefined, nil
 	}
-	cl := args[0].Object().fn().closure
+	cl := r.objFn(args[0].Object()).closure
 	e := r.jit.regCache[r.jitRegKeyOf(cl)]
 	if e == nil || e.p == nil {
 		return Undefined, fmt.Errorf("%s was not compiled", cl.fn.Name)
@@ -287,7 +287,7 @@ func TestJITCallStateLiveInSets(t *testing.T) {
 			t.Fatal(err)
 		}
 		few, _ := r.GetProp(Obj(r.Global()), r.Intern("few"))
-		return strings.Split(v.String().Go(), ","), few.Number()
+		return strings.Split(r.strGo(v.String()), ","), few.Number()
 	}
 	want, _ := run(t, Config{}, false)
 	for _, noInline := range []bool{false, true} {

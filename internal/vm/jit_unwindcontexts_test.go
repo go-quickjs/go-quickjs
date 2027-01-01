@@ -8,18 +8,6 @@ import (
 	"testing"
 )
 
-// jitTwoContextsAFrame is where a run is begun with more contexts in use
-// below it than two for each frame: one as a level of the run that called it
-// natively, one as the frame of a run of its own begun after Go took it over
-// (jitUnwindContexts). The package's tests' runtimes ask it at each run's
-// start (walkCheck), but those whose test moves ctxTop itself (topMoved).
-func jitTwoContextsAFrame(r *Runtime) error {
-	if n, d := r.jit.ctxTop, r.frameDepth; n > 2*d && !r.jitTest.topMoved {
-		return fmt.Errorf("a run begins with %d contexts in use, %d frames deep", n, d)
-	}
-	return nil
-}
-
 // jitContextsUsed notes, of the runtimes t makes from now on, the most
 // contexts in use where a run began and the most frames one began at.
 func jitContextsUsed(t *testing.T) (most, frames *int) {
@@ -40,9 +28,9 @@ func jitContextsUsed(t *testing.T) (most, frames *int) {
 // TestJITUnwindGivesContextsBack catches what a recursion's end throws in a
 // frame near its start, which recurses again, the next such frame in turn:
 // the contexts of the levels each throw unwinds are free for what runs after
-// it, so that at each run's start no more than two are in use for each
-// frame (jitTwoContextsAFrame), however often it goes round. Each answer is
-// the interpreter's.
+// it, so that at each run's start no more than one is in use for each frame
+// (jitRegStretchBegin asks it of every test's runtime), however often it
+// goes round. Each answer is the interpreter's.
 func TestJITUnwindGivesContextsBack(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -123,7 +111,7 @@ func TestJITUnwindRunsInFreedContexts(t *testing.T) {
 				defer func() { want.Close(); want.ReleaseClosed() }()
 				r := jitRuntimeForTest(t, Config{JIT: true})
 				for _, rt := range []*Runtime{want, r} {
-					rt.global.setOwnRaw(rt.atoms.intern("collect"), Obj(rt.newNativeFunc("collect", 0,
+					rt.objSetOwnRaw(rt.global, rt.atoms.intern("collect"), Obj(rt.newNativeFunc("collect", 0,
 						func(*Runtime, Value, []Value) (Value, error) { runtime.GC(); return Undefined, nil })), propDefault)
 				}
 				compiles := func() uint64 { return uint64(r.JITStats().Compiled) }

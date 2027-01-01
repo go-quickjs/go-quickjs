@@ -73,8 +73,8 @@ func TestJITForwardPastItsTargets(t *testing.T) {
 				if werr != nil || gerr != nil {
 					t.Fatalf("round %d: error %v, interpreter's %v", i, gerr, werr)
 				}
-				if gv.String().Go() != wv.String().Go() {
-					t.Fatalf("round %d: got %s, interpreter %s", i, gv.String().Go(), wv.String().Go())
+				if r.strGo(gv.String()) != want.strGo(wv.String()) {
+					t.Fatalf("round %d: got %s, interpreter %s", i, r.strGo(gv.String()), want.strGo(wv.String()))
 				}
 			}
 			if n := forwards() - warm; n != 0 {
@@ -155,8 +155,8 @@ func jitGenericArgsRun(t *testing.T, callee string, native bool) {
 					if werr != nil || gerr != nil {
 						t.Fatalf("round %d, %s: error %v, interpreter's %v", i, src, gerr, werr)
 					}
-					if gv.String().Go() != wv.String().Go() {
-						t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, gv.String().Go(), wv.String().Go())
+					if r.strGo(gv.String()) != want.strGo(wv.String()) {
+						t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, r.strGo(gv.String()), want.strGo(wv.String()))
 					}
 				}
 			}
@@ -164,14 +164,14 @@ func jitGenericArgsRun(t *testing.T, callee string, native bool) {
 				return
 			}
 			if n := goCalls("apply_args") - forwards; n != 0 {
-				t.Errorf("%d calls of Go at the forward once warm; want none", n)
+				countErrorf(t, "%d calls of Go at the forward once warm; want none", n)
 			}
 			if n := goCalls("call_w") - calls; n != 0 {
-				t.Errorf("%d calls of Go at the call once warm; want none", n)
+				countErrorf(t, "%d calls of Go at the call once warm; want none", n)
 			}
 			for _, fn := range []string{"fwd", "call", "run"} {
 				if e := jitCodeEntryNamedForTest(r, fn); e == nil || e.ssaStats.entries == 0 && e.ssaStats.goCalls == 0 && e.ssaStats.calleeGoCalls == 0 {
-					t.Errorf("%s has no native code", fn)
+					countErrorf(t, "%s has no native code", fn)
 				}
 			}
 		})
@@ -242,7 +242,7 @@ func TestJITGenericCallWritesArguments(t *testing.T) {
 			}
 			for i, src := range []string{"''+callee(1)", "''+callee(1,2)", "''+callee(1,2,3)"} {
 				v, err := want.Run(compileForTest(t, src))
-				if err != nil || v.String().Go() != c.answers[i] {
+				if err != nil || want.strGo(v.String()) != c.answers[i] {
 					t.Fatalf("%s: %v, %v; want %s", src, v, err, c.answers[i])
 				}
 			}

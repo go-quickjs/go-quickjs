@@ -156,9 +156,7 @@ func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
 	}
 	if len(cc.regEpochs) < b.epochs {
 		// Zero, an epoch never current: the sites' handlers fill them.
-		e := make([]uint64, max(b.epochs, len(cc.ic)))
-		copy(e, cc.regEpochs)
-		cc.regEpochs = e
+		r.newRegEpochs(cc, max(b.epochs, len(cc.ic)))
 	}
 	if cc.jitRegOps == nil {
 		cc.jitRegOps = make([]uint8, n+2)
@@ -586,11 +584,11 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 				}
 				fix = append(fix, blFixup{at, pcBit | (pc + 1)})
 			case blHoleA16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.A())*16)
+				binary.LittleEndian.PutUint32(in(at), uint32(w.A())*8)
 			case blHoleB16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.B())*16)
+				binary.LittleEndian.PutUint32(in(at), uint32(w.B())*8)
 			case blHoleC16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.C())*16)
+				binary.LittleEndian.PutUint32(in(at), uint32(w.C())*8)
 			case blHoleSB:
 				binary.LittleEndian.PutUint32(in(at), uint32(int32(int16(w.B()))))
 			case blHoleSC:
@@ -735,8 +733,8 @@ type blTypedUse struct {
 // it, which its pages' cleanup waits on, and so the code itself -- by every
 // way the tier lets code go (the flush, makeRoom's victims, the drops of a
 // typed layout's code and of dead code). A record's return address is the
-// number word of the register two below a window; every such word of the
-// stack in use is looked at, a number that happens to fall in the code's
+// word of the register four below a window (bytecode.RFrameRecRegs); every
+// word of the stack in use is looked at, a number that happens to fall in the code's
 // range keeping it a while longer, which is harmless. A context's is that of
 // the call under way: the code clears it as it goes on, and each run under
 // the call, which may be a script's -- a getter's, a proxy's trap's, a
@@ -838,7 +836,7 @@ func (s *jitState) blReadHeld() {
 	n := s.blStackWords()
 	for i := range n {
 		// A recursion's records mostly hold one address.
-		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi && w != last {
+		if w := uint64(r.stack[i]); w >= lo && w < hi && w != last {
 			addrs, last = append(addrs, w), w
 		}
 	}
@@ -864,7 +862,7 @@ func (s *jitState) blStackWords() int {
 func (s *jitState) blHolds(lo, hi uint64) (held bool, words int) {
 	r, n := s.rt, s.blStackWords()
 	for i := range n {
-		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi {
+		if w := uint64(r.stack[i]); w >= lo && w < hi {
 			return true, i + 1
 		}
 	}

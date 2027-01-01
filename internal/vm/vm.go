@@ -8,6 +8,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/fdlibm"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
 
@@ -25,9 +26,9 @@ import (
 // exceeded".
 
 // defaultStackSize is the number of value slots available to all frames
-// together. At 24 bytes per slot this is about 6 MB, which allows a recursion
-// depth in the tens of thousands for typical functions.
-const defaultStackSize = 256 * 1024
+// together. At 8 bytes per slot this reserves 4 MiB of virtual space
+// (matching the pre-engine-heap 256K x 16-byte stack), committed lazily by the OS.
+const defaultStackSize = 512 * 1024
 
 // callDepthLimit bounds recursion independently of the slot count, so that a
 // function with very few locals still cannot recurse without bound.
@@ -54,16 +55,16 @@ const frameBlockSize = 64
 // A symbol-keyed method is named after the symbol's description in brackets,
 // and one whose symbol has no description is anonymous, which is the only way
 // to name a function that cannot be spelled as an identifier.
-func functionNameFromKey(key Value, kind uint32) string {
+func (r *Runtime) functionNameFromKey(key Value, kind uint32) string {
 	name := ""
 	switch {
 	case key.IsSymbol():
 		sym := key.Symbol()
-		if sym.HasDescription {
-			name = "[" + sym.Description + "]"
+		if r.symbolHasDesc(sym) {
+			name = "[" + r.symbolDesc(sym) + "]"
 		}
 	case key.IsString():
-		name = key.String().Go()
+		name = r.strGo(key.String())
 	}
 	switch kind {
 	case 1:
@@ -79,9 +80,9 @@ func functionNameFromKey(key Value, kind uint32) string {
 //
 // A get/set pair written separately reaches this twice, and the second must not
 // discard the first.
-func (r *Runtime) defineHalfAccessor(o *Object, key Atom, fn *Object, isGetter bool,
+func (r *Runtime) defineHalfAccessor(o Object, key Atom, fn Object, isGetter bool,
 	flags propFlags) {
-	var getter, setter *Object
+	var getter, setter Object
 	if isGetter {
 		getter = fn
 	} else {
@@ -103,35 +104,31 @@ func memberFlags(isClassMember uint32) propFlags {
 // moduleLexProp finds the binding a name has in module code, which is either
 // one of the module's own or a script-level lexical binding: the module
 // environment inherits from the global object, and those sit in front of it.
-func (r *Runtime) moduleLexProp(env *Object, name Atom) ownProp {
-	if p := env.getOwn(name); p.ok() {
+func (r *Runtime) moduleLexProp(env Object, name Atom) ownProp {
+	if p := r.objGetOwn(env, name); p.ok() {
 		return p
 	}
 	if !r.lexShadows(name) {
 		return ownProp{i: -1}
 	}
-	return r.globalLex.getOwn(name)
+	return r.objGetOwn(r.globalLex, name)
 }
 
 // deleteEvalVar removes a binding a direct eval declared, reporting whether
 // there was one.
-func deleteEvalVar(o *Object, name Atom) bool {
-	for ; o != nil; o = o.proto() {
-		if o.getOwn(name).ok() {
-			o.deleteOwn(name)
+func (r *Runtime) deleteEvalVar(o Object, name Atom) bool {
+	for ; o != 0; o = r.objProto(o) {
+		if r.objGetOwn(o, name).ok() {
+			r.objDeleteOwn(o, name)
 			return true
 		}
 	}
 	return false
 }
 
-// evalVarProp finds a binding a direct eval declared in an enclosing function.
-//
-// The objects are chained by prototype, innermost first, so one lookup covers
-// every function between here and the one that declared the name.
-func evalVarProp(o *Object, name Atom) ownProp {
-	for ; o != nil; o = o.proto() {
-		if p := o.getOwn(name); p.ok() {
+func (r *Runtime) evalVarProp(o Object, name Atom) ownProp {
+	for ; o != 0; o = r.objProto(o) {
+		if p := r.objGetOwn(o, name); p.ok() {
 			return p
 		}
 	}
@@ -150,11 +147,11 @@ func evalVarProp(o *Object, name Atom) ownProp {
 // this one from the start, which a site asks (lexShadows) before it
 // caches one of the global object's.
 func (r *Runtime) declareGlobalLex(name Atom, flags propFlags) {
-	r.globalLex.setOwnRaw(name, uninitialized, flags)
-	if g := r.global; g != nil && g.findOwn(name) >= 0 {
+	r.objSetOwnRaw(r.globalLex, name, uninitialized, flags)
+	if g := r.global; g != 0 && r.objFindOwn(g, name) >= 0 {
 		r.shapes.globalEpoch++
 		if jitBuilt {
-			globalShadowed(g, name)
+			r.globalShadowed(g, name)
 		}
 	}
 	i := int(uint32(name) >> 6)
@@ -174,17 +171,17 @@ func (r *Runtime) lexShadows(name Atom) bool {
 // globalLexProp finds a script-level lexical binding, which sits in front of
 // the global object: `let x = 1` at a script's top level is reached by name but
 // is not a property of globalThis.
-func (r *Runtime) globalLexProp(env *Object, name Atom) ownProp {
+func (r *Runtime) globalLexProp(env Object, name Atom) ownProp {
 	if !r.isGlobalScope(env) || !r.lexShadows(name) {
 		return ownProp{i: -1}
 	}
-	return r.globalLex.getOwn(name)
+	return r.objGetOwn(r.globalLex, name)
 }
 
 // checkGlobalVarName rejects a script-level var or function declaration whose
 // name a lexical binding already has.
 func (r *Runtime) checkGlobalVarName(name Atom) error {
-	if r.globalLex.getOwn(name).ok() {
+	if r.objGetOwn(r.globalLex, name).ok() {
 		return r.throwError(errSyntax, "%q has already been declared", r.atoms.name(name))
 	}
 	return nil
@@ -197,9 +194,9 @@ func (r *Runtime) checkGlobalVarName(name Atom) error {
 // already look like what the declaration would create -- a writable, enumerable
 // data property -- or the declaration cannot honour it.
 func (r *Runtime) canDeclareGlobalFunc(name Atom) error {
-	p := r.global.getOwn(name)
+	p := r.objGetOwn(r.global, name)
 	if !p.ok() {
-		if !r.global.IsExtensible() {
+		if !r.objIsExtensible(r.global) {
 			return r.throwTypeError("cannot declare %q on a non-extensible global",
 				r.atoms.name(name))
 		}
@@ -248,10 +245,8 @@ func (r *Runtime) tick() error {
 func (r *Runtime) closeUpvaluesFrom(f *frame, slot int) {
 	kept := f.openUpvalues[:0]
 	for _, u := range f.openUpvalues {
-		// Compare addresses to decide whether the upvalue points into the
-		// region being released.
-		if pointsAtOrAbove(u.slot, f.locals, slot) {
-			u.close()
+		if pointsAtOrAbove(r.upvalSlotPtr(u), f.locals, slot) {
+			r.closeUpval(u)
 			continue
 		}
 		kept = append(kept, u)
@@ -271,56 +266,35 @@ func pointsAtOrAbove(p *Value, locals []Value, slot int) bool {
 
 // newClosure builds a closure from a nested function template, capturing the
 // upvalues its descriptor names (makeClosure).
-func (r *Runtime) newClosure(f *frame, c Value) *Object { return r.newClosureIn(f, c, nil) }
+func (r *Runtime) newClosure(f *frame, c Value) Object { return r.newClosureIn(f, c, nil) }
 
 // newClosureIn is newClosure capturing f's captured locals from cells,
 // where it is not nil: those of native code whose captured locals are in
 // cells of their own, in their locals' order (jitcompile's ir.Program
 // Cells, the JIT's GoCells), not open on f's slots.
-func (r *Runtime) newClosureIn(f *frame, c Value, cells []*upvalue) *Object {
-	tmpl := c.template()
+func (r *Runtime) newClosureIn(f *frame, c Value, cells []upvalue) Object {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
+	tmpl := r.templateOf(c)
 	if tmpl.fn.CapturesByValue && cells == nil {
-		// What it takes by value it copies, into cells of its own, which no
-		// frame keeps open (newClosureByValue). Native code's locals in cells
-		// of their own are shared all the same: what never changes is the
-		// same either way.
 		return newClosureByValue[struct{}](r, f, tmpl, nil, 0)
 	}
 
-	// The object, its function data, its closure and the bindings that closure
-	// captures are one allocation: a closure made in a loop is as common as
-	// any object literal, and each of the four was a separate one.
-	arrow := tmpl.fn.Kind == bytecode.KindArrow
-	o, fd, child, upvalues, extra := newScriptFuncObject(
-		r.funcProtoFor(tmpl.fn), ClassFunction, len(tmpl.fn.Upvalues), arrow)
+	o, fd, upvalues := r.newFunction(f, tmpl)
 
-	// The bindings it is the first to capture share one allocation: a
-	// closure made in a loop often captures several of its maker's, each of
-	// which was one. Like a scope's context in other engines, the room lives
-	// as long as any binding in it does.
-	var room []upvalue
 	for i, desc := range tmpl.fn.Upvalues {
 		if !desc.FromParent {
-			upvalues[i] = f.cl.upvalues[desc.Index]
+			upvalues[i] = r.captures(f.callee)[desc.Index]
 			continue
 		}
 		if cells != nil {
 			upvalues[i] = cells[cellOfLocal(f.cl.fn, int(desc.Index))]
 			continue
 		}
-		u := openUpvalue(f, int(desc.Index))
-		if u == nil {
-			if len(room) == 0 {
-				room = make([]upvalue, uncaptured(f, tmpl.fn.Upvalues[i:]))
-			}
-			u, room = &room[0], room[1:]
-			u.slot = &f.locals[desc.Index]
-			f.openUpvalues = append(f.openUpvalues, u)
-		}
-		upvalues[i] = u
+		upvalues[i] = r.captureLocal(f, int(desc.Index))
 	}
 
-	made := r.finishClosure(f, tmpl, o, fd, child, upvalues, extra)
+	made := r.finishClosure(f, tmpl, o, fd)
 	if verifyShapes {
 		checkScopes(tmpl.fn, fd.extra)
 	}
@@ -336,60 +310,28 @@ func (cl *closure) closureMade() {
 	}
 }
 
-// finishClosure installs the function state after its captures are ready.
-func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData, child *closure, upvalues []*upvalue, extra *funcExtra) *Object {
+// finishClosure gives o, a function of tmpl just made of data fd, with its
+// captures, what else f gives it.
+func (r *Runtime) finishClosure(f *frame, tmpl *closure, o Object, fd *funcData) Object {
 	tmpl.closureMade()
-	*child = closure{
-		fn: tmpl.fn, closureCode: tmpl.closureCode,
-		realm: r.Realm, upvalues: upvalues,
-	}
-	arrow := tmpl.fn.Kind == bytecode.KindArrow
-
-	kind := ctorKindOf(tmpl.fn)
-	// The function data is part of the fresh allocation too: its optional
-	// fields already have their empty values.
-	fd.closure, fd.name, fd.length, fd.ctorKind = child, tmpl.closureCode.name, int32(tmpl.fn.Length), kind
-	// A function created inside a `with` body keeps the objects: the names
-	// in its own body resolve against them too, and the frame that pushed
-	// them is gone by the time it runs. What a direct eval declared in the
-	// enclosing function travels the same way.
-	if f.withScopes != nil || f.evalVars != nil {
-		if extra == nil {
-			extra = &funcExtra{}
-		}
-		extra.rare = f.captureScopes()
-	}
-	fd.extra = extra
-	if arrow {
+	kind := fd.ctorKind
+	if tmpl.fn.Kind == bytecode.KindArrow {
 		// An arrow captures its surroundings rather than receiving them from
 		// the call. Nesting works because an arrow created inside another has
 		// already inherited them, so reading the creating frame is enough.
-		fd.arrow = true
-		fd.extra.lexThis = f.this
-		fd.extra.lexThisRef = f.thisRef
-		if fd.closure != nil && fd.closure.fn.UsesNewTarget {
-			fd.extra.setNewTarget(f.newTarget)
-		}
-		if f.callee != nil {
-			if outer := f.callee.fn(); outer != nil {
-				// super resolves against the enclosing method's home object,
-				// and super() calls its constructor's parent: the arrow shares
-				// the part that says them (funcData's classPart).
-				fd.cls = outer.cls
-			}
-		}
+		r.setArrowThis(o, f.this)
 	}
 
 	// A constructible function carries a fresh .prototype object, which is what
 	// `new` gives the instance and where a class hangs its methods. An arrow or
 	// a method is not constructible and does not get one.
-	if instance := r.instanceProtoFor(tmpl.fn); instance != nil {
+	if instance := r.instanceProtoFor(tmpl.fn); instance != 0 {
 		// A generator function is not constructible, but it still has a
 		// .prototype: it is what the generator objects it produces inherit
 		// from. It carries no constructor back-reference, since nothing
 		// constructs it.
-		proto := newObject(instance, ClassObject)
-		o.setOwnRaw(atomPrototype, Obj(proto), propWritable)
+		proto := r.newObj(instance, ClassObject)
+		r.objSetOwnRaw(o, atomPrototype, Obj(proto), propWritable)
 		return o
 	}
 	if kind != ctorNone {
@@ -397,12 +339,11 @@ func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData
 			// An ordinary function's prototype is built when something first
 			// asks for it. Most functions are called rather than constructed
 			// from, and the object and its back-reference are two allocations
-			// per closure that nothing ever looks at.
-			fd.protoPending = true
+			// per closure that nothing ever looks at (protoPending).
 			return o
 		}
-		proto := newObject(r.proto.object, ClassObject)
-		proto.setOwnRaw(atomConstructor, Obj(o), propWritable|propConfigurable)
+		proto := r.newObjWithRoom(r.proto.object, 4)
+		r.objSetOwnRaw(proto, atomConstructor, Obj(o), propWritable|propConfigurable)
 		flags := propWritable
 		switch tmpl.fn.Kind {
 		case bytecode.KindConstructor, bytecode.KindDerivedConstructor:
@@ -410,12 +351,12 @@ func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData
 			// static member named "prototype" an error.
 			flags = 0
 		}
-		o.setOwnRaw(atomPrototype, Obj(proto), flags)
+		r.objSetOwnRaw(o, atomPrototype, Obj(proto), flags)
 		// A constructor's home object is its own prototype, which is what
 		// makes `super.m()` inside a constructor find the parent's method.
 		// Nothing outside a class can name super, so setting it on every
 		// constructible function is harmless.
-		fd.setHomeObject(proto)
+		r.ownFn(o).setHomeObject(proto)
 	}
 	return o
 }
@@ -430,7 +371,7 @@ func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData
 // a pool (jitFillClosures) are made before there is a frame, and not asked:
 // code that would make one of scopes is not compiled.
 func checkScopes(fn *bytecode.Function, extra *funcExtra) {
-	given := extra != nil && (len(extra.with()) != 0 || extra.evalVars() != nil)
+	given := extra != nil && (len(extra.with()) != 0 || extra.evalVars() != 0)
 	if fn.NeedsScopes {
 		if !given {
 			panic("vm: " + fn.Name + " is made with none of the scopes it needs")
@@ -461,35 +402,36 @@ func checkScopes(fn *bytecode.Function, extra *funcExtra) {
 // It is deferred rather than skipped: the object's identity has to be stable,
 // so the first thing to ask for it is what decides what it is, and everything
 // afterwards sees the same one.
-func (r *Runtime) materializeFunctionProto(o *Object) {
-	fd := o.fn()
-	if fd == nil || !fd.protoPending {
+func (r *Runtime) materializeFunctionProto(o Object) {
+	if fd := r.objFn(o); fd == nil || !fd.protoPending {
 		return
 	}
+	fd := r.ownFn(o)
 	fd.protoPending = false
 	// It is the function's realm's object, whichever realm reads it first.
 	objProto := r.proto.object
 	if fd.closure != nil && fd.closure.realm != nil {
 		objProto = fd.closure.realm.proto.object
 	}
-	proto := newObject(objProto, ClassObject)
-	proto.setOwnRaw(atomConstructor, Obj(o), propWritable|propConfigurable)
+	proto := r.newObj(objProto, ClassObject)
+	r.objSetOwnRaw(proto, atomConstructor, Obj(o), propWritable|propConfigurable)
 	// It goes where it would have been had the function been built with it:
 	// after length and name, which come first whenever they are created, and
 	// before anything a script has added since. An ownKeys walk reports the
 	// table's order, so building it late may not reorder it.
 	at := 0
-	for at < int(o.valn) &&
-		(o.shape.keys[at].key == atomLength || o.shape.keys[at].key == atomName) {
+	for at < int(r.objValn(o)) &&
+		(r.objShape(o).keys[at].key == atomLength || r.objShape(o).keys[at].key == atomName) {
 		at++
 	}
-	o.insertProp(at, Property{
+	r.objInsertProp(o, at, Property{
 		key: atomPrototype, value: Obj(proto), flags: propWritable,
 	})
 	// A constructible function's home object is its own prototype. Nothing
 	// outside a class can name super, so an ordinary function's is never read,
 	// but it costs nothing to keep it the same as an eagerly built one's.
 	fd.setHomeObject(proto)
+	r.heap.ObjectBarrier(heap.Ref(o))
 }
 
 func ctorKindOf(fn *bytecode.Function) ctorKind {
@@ -541,16 +483,16 @@ func (r *Runtime) derivedResult(f *frame, cl *closure, v Value) (Value, error) {
 // deletion can take it away, while a var reaches the sandbox only when it is
 // assigned. A var the context already has is left as it is; a function
 // replaces what is there, and is assigned where it cannot be redefined.
-func (r *Runtime) declareOnScope(env *Object, name Atom, v Value, flags propFlags, replace bool) error {
-	p := proxyOf(env)
+func (r *Runtime) declareOnScope(env Object, name Atom, v Value, flags propFlags, replace bool) error {
+	p := r.proxyOf(env)
 	if !replace {
 		d, err := r.ownDescriptorOf(env, name)
 		if err != nil || !d.IsUndefined() {
 			return err
 		}
 	}
-	if own := p.target.getOwn(name); !own.ok() || own.flags()&propConfigurable != 0 {
-		p.target.setOwnRaw(name, v, flags|propEnumerable)
+	if own := r.objGetOwn(p.target, name); !own.ok() || own.flags()&propConfigurable != 0 {
+		r.objSetOwnRaw(p.target, name, v, flags|propEnumerable)
 	}
 	if !replace {
 		return nil
@@ -575,25 +517,19 @@ var errNoSuper = errors.New("a derived constructor must call super() before retu
 
 // captureLocal returns the upvalue for a local slot, reusing an existing one so
 // that two closures over the same variable share it.
-func (r *Runtime) captureLocal(f *frame, slot int) *upvalue {
-	for _, u := range f.openUpvalues {
-		if u.slot == &f.locals[slot] {
-			return u
-		}
+func (r *Runtime) captureLocal(f *frame, slot int) upvalue {
+	target := &f.locals[slot]
+	if u := r.openOn(f, target); u != 0 {
+		return u
 	}
-	u := &upvalue{slot: &f.locals[slot]}
+	slotRef := r.heap.RefOf(uintptr(unsafe.Pointer(target)))
+	ref, err := r.heap.AllocOpenCell(slotRef)
+	if err != nil {
+		return 0
+	}
+	u := upvalue(ref)
 	f.openUpvalues = append(f.openUpvalues, u)
 	return u
-}
-
-// openUpvalue is the upvalue already open on a local slot, or nil.
-func openUpvalue(f *frame, slot int) *upvalue {
-	for _, u := range f.openUpvalues {
-		if u.slot == &f.locals[slot] {
-			return u
-		}
-	}
-	return nil
 }
 
 // cellOfLocal is captured local slot's index among fn's captured locals,
@@ -609,22 +545,10 @@ func cellOfLocal(fn *bytecode.Function, slot int) int {
 	return n
 }
 
-// uncaptured counts the bindings of a frame's that the upvalues descs name
-// and no upvalue is open on yet.
-func uncaptured(f *frame, descs []bytecode.UpvalueDesc) int {
-	n := 0
-	for _, desc := range descs {
-		if desc.FromParent && openUpvalue(f, int(desc.Index)) == nil {
-			n++
-		}
-	}
-	return n
-}
-
 // newArrayFrom builds an array holding a copy of the given values.
-func (r *Runtime) newArrayFrom(vals []Value) *Object {
-	o := newArrayObject(r.proto.array, len(vals))
-	copy(o.elemsOf(), vals)
+func (r *Runtime) newArrayFrom(vals []Value) Object {
+	o := r.newArrObj(r.proto.array, len(vals))
+	copy(r.objElems(o), vals)
 	return o
 }
 
@@ -639,30 +563,34 @@ func (r *Runtime) newArrayFrom(vals []Value) *Object {
 // storage, read as getIndexed reads one by its number, which names the
 // same property: a[k] in for (k in a), whose keys are an array's indices.
 // It reports false for anything else.
-func (r *Runtime) stringKeyRead(o *Object, s *String) (Value, bool) {
+func (r *Runtime) stringKeyRead(o Object, s String) (Value, bool) {
 	e := r.keyFind(s)
 	if e == nil || e.none {
 		return Undefined, false
 	}
 	key := e.atom
 	if key.IsIndex() {
-		if i := key.Index(); uint(i) < uint(len(o.elemsOf())) && o.flags&objMappedArguments == 0 {
-			if v := o.elemsOf()[i]; !isHole(v) {
+		h := r.head(o)
+		if e := r.headElems(h); uint(key.Index()) < uint(len(e)) && headFlags(h)&objMappedArguments == 0 {
+			if v := e[key.Index()]; !isHole(v) {
 				return v, true
 			}
 		}
 		return Undefined, false
 	}
-	for p := o; p != nil; p = p.proto() {
-		if p.class != ClassObject {
+	for p := o; p != 0; {
+		h := r.head(p)
+		if headClass(h) != ClassObject {
 			return Undefined, false
 		}
-		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		s := r.headShape(h)
+		if i := s.find(int(r.refs.PropsLen(h)), key); i >= 0 {
+			if s.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return Undefined, false
 			}
-			return p.vals()[i], true
+			return r.headVal(h, i), true
 		}
+		p = r.headProto(h, s)
 	}
 	return Undefined, true
 }
@@ -678,39 +606,41 @@ func (r *Runtime) getIndexed(obj, key Value) (Value, error) {
 		return Undefined, r.throwTypeError("cannot read property of %s", r.describe(obj))
 	}
 	if obj.IsObject() && key.IsNumber() {
-		o := obj.Object()
-		// A mapped arguments object's indices are not what its dense storage
-		// says, so it has no fast path.
-		if i := uint32(key.Number()); float64(i) == key.Number() &&
-			uint(i) < uint(len(o.elemsOf())) && o.flags&objMappedArguments == 0 {
-			if v := o.elemsOf()[i]; !isHole(v) {
-				return v, nil
+		o, kn := obj.Object(), key.Number()
+		h, i := r.head(o), uint32(kn)
+		if float64(i) == kn {
+			// A mapped arguments object's indices are not what its dense
+			// storage says, so it has no fast path.
+			if f := headFlags(h); f&(objHasExt|objMappedArguments) == objHasExt && i < r.refs.ElemsLen(h) {
+				if v := Value(r.refs.Elem(h, i)); !isHole(v) {
+					return v, nil
+				}
 			}
-		}
-		if o.class == ClassObject {
-			if i := uint32(key.num); float64(i) == key.num && i < atomIndexTag {
+			if headClass(h) == ClassObject && i < atomIndexTag {
 				if v, ok := r.indexData(o, i); ok {
 					return v, nil
 				}
 				return r.getProp(o, indexAtomOf(i), obj)
 			}
 		}
-		if v, ok := typedRead(obj, key.num); ok {
-			return v, nil
-		}
-		if t, i, ok := typedElemIndex(o, key.num); ok {
-			return t.getElem(i), nil
+		if t := r.headTyped(h); t != nil {
+			if v, ok := t.read(kn); ok {
+				return v, nil
+			}
+			if i, ok := typedElemIndex(kn); ok {
+				return t.getElem(i), nil
+			}
 		}
 	}
-	n, err := r.toPropertyName(key)
-	if err != nil {
+	var n propertyName
+	if err := r.toPropertyName(key, &n); err != nil {
 		return Undefined, err
 	}
 	o := r.protoOfPrimitive(obj)
 	if obj.IsObject() {
 		o = obj.Object()
 	}
-	k, ok := r.keyFor(o, n)
+	k, ok := r.keyFor(o, &n)
 	if !ok {
 		return Undefined, nil
 	}
@@ -725,17 +655,27 @@ func (r *Runtime) setIndexed(obj, key, val Value, strict bool) error {
 		return r.throwTypeError("cannot set property of %s", r.describe(obj))
 	}
 	if obj.IsObject() && key.IsNumber() {
-		// A typed array is its own receiver here, so an integer index is a
-		// write to its buffer -- unless the buffer is immutable, whose refusal
-		// the long way words.
-		if t, i, ok := typedElemIndex(obj.Object(), key.num); ok {
-			if st, _ := t.buffer.dataOf().(*arrayBufferData); st != nil && !st.immutable {
-				return r.setElem(t, i, val)
+		o, kn := obj.Object(), key.Number()
+		h := r.head(o)
+		switch headClass(h) {
+		case ClassObject:
+			if i := uint32(kn); float64(i) == kn && i < atomIndexTag && r.setOrdinaryIndex(o, h, i, val) {
+				return nil
 			}
-		}
-		if appendElem(obj.Object(), key.num, val) || fillHole(obj.Object(), key.num, val) ||
-			setOrdinaryIndex(obj.Object(), key.num, val) {
-			return nil
+		case ClassArray:
+			if r.appendElem(o, kn, val) || r.fillHole(o, kn, val) {
+				return nil
+			}
+		case ClassTypedArray:
+			// A typed array is its own receiver here, so an integer index is a
+			// write to its buffer -- unless the buffer is immutable, whose
+			// refusal the long way words.
+			t := r.headTyped(h)
+			if i, ok := typedElemIndex(kn); ok && t != nil {
+				if st, _ := r.objData(t.buffer).(*arrayBufferData); st != nil && !st.immutable {
+					return r.setElem(t, i, val)
+				}
+			}
 		}
 	}
 	k, err := r.toPropertyKey(key)
@@ -759,107 +699,72 @@ func (r *Runtime) setIndexed(obj, key, val Value, strict bool) error {
 // the array may grow -- extensible, its length writable, dense, no index in
 // its own table to be asked first -- and nothing up the chain has an element
 // or an index in its table, to hold a setter or a read-only one.
-func appendElem(o *Object, n float64, v Value) bool {
+func (r *Runtime) appendElem(o Object, n float64, v Value) bool {
 	const want = objExtensible | objArrayLengthWritable
-	i := uint32(n)
-	if o.class != ClassArray || float64(i) != n || uint(i) != uint(len(o.elemsOf())) ||
-		o.flags&(want|objHasSparseElements|objMappedArguments|objSharedElems|objElemsWatched) != want || !o.noIndexKeys() {
+	h, i := r.head(o), uint32(n)
+	if headClass(h) != ClassArray || float64(i) != n || i != r.refs.ElemsLen(h) ||
+		headFlags(h)&(want|objHasSparseElements|objMappedArguments|objSharedElems|objElemsWatched) != want ||
+		!r.arrayUnindexed(h) {
 		return false
 	}
-	for p := o.proto(); p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || len(p.elemsOf()) != 0 || !p.noIndexKeys() {
-			return false
-		}
-	}
-	// What setElem would do for an index at the length of an array that
-	// is not an arguments object.
-	els := o.elemsOf()
-	end := len(els)
-	if end == cap(els) {
-		appendGrown[struct{}](o, v)
-		return true
-	}
-	els = els[:end+1]
-	els[end] = v
-	o.extOf().elems = els
+	r.objAppendElem(o, v)
 	return true
 }
 
-// fillHole stores v at index n of an array whose element n is a hole, as an
-// assignment would, and reports whether it did: what appendElem asks of
-// the array but a writable length, and of its chain, makes the assignment
-// a new element's -- new Array(n) leaves n holes to be filled.
-func fillHole(o *Object, n float64, v Value) bool {
-	// A length that is not writable does not stop it: the length stays.
+func (r *Runtime) fillHole(o Object, n float64, v Value) bool {
 	const want = objExtensible
-	i := uint32(n)
-	if o.class != ClassArray || float64(i) != n || uint(i) >= uint(len(o.elemsOf())) || !isHole(o.elemsOf()[i]) ||
-		o.flags&(want|objHasSparseElements|objMappedArguments) != want || !o.noIndexKeys() {
+	h, i := r.head(o), uint32(n)
+	if headClass(h) != ClassArray || float64(i) != n || i >= r.refs.ElemsLen(h) || !isHole(Value(r.refs.Elem(h, i))) ||
+		headFlags(h)&(want|objHasSparseElements|objMappedArguments) != want || !r.arrayUnindexed(h) {
 		return false
 	}
-	for p := o.proto(); p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray || len(p.elemsOf()) != 0 || !p.noIndexKeys() {
-			return false
-		}
-	}
-	o.elemsOf()[i] = v
+	r.storeElem(o, i, v)
 	return true
 }
 
-// setOrdinaryIndex stores v at index n of o, an ordinary object, as an
-// assignment would, where that runs nothing and throws nothing, and
-// reports whether it did: o's own writable data property is written, or a
-// new one added to o -- extensible, with no element, nothing up its chain
-// having an element or an index (noneIndexed) -- along its layout's
-// transition, as setProp's walk would have ended by adding it. An object
-// filled in as a table of indices had each of its stores walk there,
-// asking its table twice whether it had the key.
-func setOrdinaryIndex(o *Object, n float64, v Value) bool {
-	i := uint32(n)
-	if o.class != ClassObject || float64(i) != n || i >= atomIndexTag || len(o.elemsOf()) != 0 {
-		return false
-	}
-	// The atom of an index short enough for one to carry, as
-	// numberToAtom makes it; -0 is 0's.
-	key := Atom(atomIndexTag | i)
-	if recordable(o) {
-		// Its record's (ordelems.go), or the table's where it is there.
-		if setRecordOrdinary(o, key, v) {
+// setOrdinaryIndex stores v as the property i, below atomIndexTag, of o, an
+// ordinary object whose header is h, as an assignment would, where that runs
+// nothing, and reports whether it did.
+func (r *Runtime) setOrdinaryIndex(o Object, h *heap.ObjectHeader, i uint32, v Value) bool {
+	s, key := r.headShape(h), indexAtomOf(i)
+	record := headFlags(h)&objHasExt == 0
+	if record {
+		if r.setRecordIndex(o, h, s, i, v) {
 			return true
 		}
-		if !tableMayHaveIndex(o) {
+		if !s.mayHaveIndex() {
 			return false
 		}
-	}
-	if j := o.findOwn(key); j >= 0 {
-		if o.shape.keys[j].flags&(propPrivate|propAccessor|propUninit|propWritable) != propWritable {
-			return false
-		}
-		o.vals()[j] = v
-		return true
-	}
-	if recordable(o) || o.flags&objExtensible == 0 || !noneIndexed(o.proto()) {
+	} else if r.refs.ElemsLen(h) != 0 {
 		return false
 	}
-	o.appendProp(Property{key: key, flags: propDefault, value: v})
+	if j := s.find(int(r.refs.PropsLen(h)), key); j >= 0 {
+		if s.keys[j].flags&(propPrivate|propAccessor|propUninit|propWritable) != propWritable {
+			return false
+		}
+		r.storeProp(o, j, v)
+		return true
+	}
+	if record || headFlags(h)&objExtensible == 0 || !r.noneIndexed(r.headProto(h, s)) {
+		return false
+	}
+	r.objAppendProp(o, Property{key: key, flags: propDefault, value: v})
 	return true
 }
 
-// construct implements the `new` operator.
 func (r *Runtime) construct(callee Value, args []Value) (Value, error) {
 	return r.constructWithTarget(callee, args, callee)
 }
 
-// isConstructor reports whether a value responds to new.
-func isConstructor(v Value) bool {
-	if !v.IsObject() || v.Object() == nil {
+func (r *Runtime) isConstructor(v Value) bool {
+	if !v.IsObject() || v.Object() == 0 {
 		return false
 	}
 	o := v.Object()
-	if p := proxyOf(o); p != nil {
+	if p := r.proxyOf(o); p != nil {
 		return p.constructor
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	return fd != nil && fd.ctorKind != ctorNone
 }
 
@@ -870,15 +775,15 @@ func isConstructor(v Value) bool {
 // from B eventually runs B's constructor, but the object is a D, so the
 // prototype comes from D. Reflect.construct exposes the same split directly.
 func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Value) (Value, error) {
-	if !callee.IsObject() || callee.Object() == nil {
+	if !callee.IsObject() || callee.Object() == 0 {
 		return Undefined, r.throwTypeError("%s is not a constructor", r.describe(callee))
 	}
 	o := callee.Object()
-	if p := proxyOf(o); p != nil {
-		return r.proxyConstruct(p, args, newTarget)
-	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.ctorKind == ctorNone {
+		if p := r.proxyOf(o); p != nil {
+			return r.proxyConstruct(p, args, newTarget)
+		}
 		return Undefined, r.throwTypeError("%s is not a constructor", fd.nameOr("value"))
 	}
 
@@ -906,7 +811,7 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	// cannot change and reading it runs nothing -- every class's -- making
 	// the object now is the same, and is what the rest does.
 	if fd.ctorKind == ctorDerived && target != o {
-		if tfd := target.fn(); tfd == nil || !tfd.fixedPrototype() {
+		if tfd := r.objFn(target); tfd == nil || !tfd.fixedPrototype() {
 			return constructUnmade(r, o, fd, args, newTarget)
 		}
 	}
@@ -916,12 +821,12 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	// made is read the general way.
 	var protoVal Value
 	var err error
-	if p := target.getOwnVisible(atomPrototype); p.ok() && target.class == ClassFunction && p.flags()&propAccessor == 0 {
+	if p := r.objGetOwnVisible(target, atomPrototype); p.ok() && r.objClass(target) == ClassFunction && p.flags()&propAccessor == 0 {
 		protoVal = p.value()
-	} else if protoVal, err = r.getProp(target, atomPrototype, Obj(target)); err != nil {
+	} else if protoVal, err = r.prototypeRead(target, args); err != nil {
 		return Undefined, err
 	}
-	var proto *Object
+	var proto Object
 	if protoVal.IsObject() {
 		proto = protoVal.Object()
 	} else {
@@ -942,9 +847,9 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	var root, own *shape
 	if fd.closure != nil {
 		if target != o {
-			root, own = r.shapes.targetRoot(fd, proto)
+			root, own = r.shapes.targetRoot(o, fd, proto)
 		} else {
-			root = r.shapes.ctorRoot(fd, proto)
+			root = r.shapes.ctorRoot(o, fd, proto)
 			own = root
 		}
 		if fd.ctorKind == ctorDerived {
@@ -952,13 +857,20 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 		}
 		props = targetRoom(root, own, fd)
 	}
-	obj := newOrdinary[struct{}](fd, root, proto, props)
+	obj := r.newOrdinary(fd, root, proto, props)
 	this := Obj(obj)
+	sc := r.openHeld()
+	r.heap.PinValue(this.HeapValue())
+	defer r.closeHeld(sc)
 
 	// A base class gives the instance its private methods and fields before the
 	// constructor body runs, so the body finds them already there. A derived one
 	// has no instance yet: its super() does this once the parent hands one back.
 	if fd.ctorKind != ctorDerived {
+		if fd.fieldInit() != 0 {
+			// No frame has the arguments yet.
+			r.holdValues(args)
+		}
 		if err := r.initInstanceElements(o, this); err != nil {
 			return Undefined, err
 		}
@@ -998,7 +910,7 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	if fd.ctorKind != ctorDerived {
 		// What the object came to have, for the room the constructor's
 		// next ones are made with.
-		own.noteBuilt(fd, int(obj.valn))
+		own.noteBuilt(fd, int(r.objValn(obj)))
 	}
 	// A constructor that returns an object overrides the newly created one;
 	// any other return value is ignored -- except in a derived constructor,
@@ -1014,6 +926,15 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	return this, nil
 }
 
+// prototypeRead reads the prototype property of target, the new.target of a
+// construction with args, which no frame has yet: the read may run a getter.
+func (r *Runtime) prototypeRead(target Object, args []Value) (Value, error) {
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdValues(args)
+	return r.getProp(target, atomPrototype, Obj(target))
+}
+
 // errDerivedReturn is the TypeError a derived constructor's construction
 // throws for a result neither an object nor undefined.
 const errDerivedReturn = "a derived constructor may return only an object or undefined"
@@ -1026,7 +947,7 @@ const errDerivedReturn = "a derived constructor may return only an object or und
 // produce an F. The ones that do know ask through protoFromNewTarget, and the
 // read that answers them is the only one: doing it again here would run a
 // prototype getter twice.
-func (r *Runtime) constructNative(o *Object, args []Value, newTarget Value, derived bool) (Value, error) {
+func (r *Runtime) constructNative(o Object, args []Value, newTarget Value, derived bool) (Value, error) {
 	saved := r.usedNewTargetProto
 	r.usedNewTargetProto = false
 	res, err := r.callObject(o, Undefined, args, newTarget)
@@ -1039,7 +960,7 @@ func (r *Runtime) constructNative(o *Object, args []Value, newTarget Value, deri
 		// Nothing was built, which only a constructor that refuses to be one
 		// reaches. An ordinary object stands in for the `this` a scripted
 		// constructor would have had.
-		return Obj(newObject(r.proto.object, ClassObject)), nil
+		return Obj(r.newObj(r.proto.object, ClassObject)), nil
 	}
 	if !derived || askedItself {
 		return res, nil
@@ -1049,7 +970,7 @@ func (r *Runtime) constructNative(o *Object, args []Value, newTarget Value, deri
 		return Undefined, err
 	}
 	if protoVal.IsObject() {
-		res.Object().setProto(protoVal.Object())
+		r.objSetProto(res.Object(), protoVal.Object())
 		return res, nil
 	}
 	// The constructor chose its own realm's prototype; new.target's realm
@@ -1062,7 +983,7 @@ func (r *Runtime) constructNative(o *Object, args []Value, newTarget Value, deri
 	if err != nil {
 		return Undefined, err
 	}
-	res.Object().setProto(r.counterpart(from, to, res.Object().proto()))
+	r.objSetProto(res.Object(), r.counterpart(from, to, r.objProto(res.Object())))
 	return res, nil
 }
 
@@ -1088,7 +1009,7 @@ func (r *Runtime) call2(fn, this, a, b Value) (Value, error) {
 
 // call1 calls a function object with one argument on the runtime's argument
 // stack. Nested calls reserve their own slots above it, as in call2.
-func (r *Runtime) call1(fn *Object, this, a Value) (Value, error) {
+func (r *Runtime) call1(fn Object, this, a Value) (Value, error) {
 	i := len(r.argStack)
 	r.argStack = append(r.argStack, a)
 	res, err := r.call(Obj(fn), this, r.argStack[i:i+1:i+1])
@@ -1104,24 +1025,24 @@ func (r *Runtime) call1(fn *Object, this, a Value) (Value, error) {
 // prototype -- or an object whose chain is free of proxies, whose traps are
 // code, with c's own prototype a data property holding an object. It
 // reports false in ok for anything else, which has the method called.
-func ordinaryHasInstance(c *Object, v Value) (yes, ok bool) {
-	fd := c.fn()
-	if fd == nil || fd.bound || proxyOf(c) != nil {
+func (r *Runtime) ordinaryHasInstance(c Object, v Value) (yes, ok bool) {
+	fd := r.objFn(c)
+	if fd == nil || fd.bound || r.proxyOf(c) != nil {
 		return false, false
 	}
 	if !v.IsObject() {
 		return false, true
 	}
-	p := c.getOwnVisible(atomPrototype)
+	p := r.objGetOwnVisible(c, atomPrototype)
 	if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
 		return false, false
 	}
 	target := p.value().Object()
 	for o := v.Object(); ; {
-		if proxyOf(o) != nil {
+		if r.proxyOf(o) != nil {
 			return false, false
 		}
-		if o = o.proto(); o == nil {
+		if o = r.objProto(o); o == 0 {
 			return false, true
 		}
 		if o == target {
@@ -1169,7 +1090,7 @@ func (r *Runtime) instanceOfAt(ic *propCache, obj, ctor Value) (bool, error) {
 	if !hasInstance.IsNullish() {
 		var res Value
 		if hasInstance.IsObject() && hasInstance.Object() == r.hasInstanceFn {
-			if yes, ok := ordinaryHasInstance(c, obj); ok {
+			if yes, ok := r.ordinaryHasInstance(c, obj); ok {
 				if obj.IsObject() {
 					r.noteInstanceOf(c)
 					r.noteInstanceOfSite(ic, c)
@@ -1183,10 +1104,10 @@ func (r *Runtime) instanceOfAt(ic *propCache, obj, ctor Value) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		return res.Truthy(), nil
+		return r.Truthy(res), nil
 	}
 
-	if !c.IsCallable() {
+	if !r.objIsCallable(c) {
 		return false, r.throwTypeError("the right operand of \"instanceof\" is not callable")
 	}
 	if !obj.IsObject() {
@@ -1224,11 +1145,11 @@ func (r *Runtime) instanceOfAt(ic *propCache, obj, ctor Value) (bool, error) {
 // add implements the + operator, which is the only arithmetic operator that
 // also concatenates.
 func (r *Runtime) add(a, b Value) (Value, error) {
-	if a.IsNumber() && b.IsString() && b.String().length == 0 && r.meter == nil {
-		return Str(r.numberString(a.num)), nil
+	if a.IsNumber() && b.IsString() && r.strLen(b.String()) == 0 && r.meter == nil {
+		return Str(r.numberString(a.Number())), nil
 	}
 	if a.isShortBig() && b.isShortBig() {
-		if v, ok := shortArith(bytecode.OpAdd, a, b); ok {
+		if v, ok := r.shortArith(bytecode.OpAdd, a, b); ok {
 			return v, nil
 		}
 	}
@@ -1245,26 +1166,18 @@ func (r *Runtime) add(a, b Value) (Value, error) {
 		}
 		return Str(s), nil
 	}
-	// What converts an object b may append to the binding a was read from.
-	if b.IsObject() {
-		strFreeze[struct{}](a)
-	}
-	pa, err := r.toPrimitive(a, hintDefault)
-	if err != nil {
-		return Undefined, err
-	}
-	pb, err := r.toPrimitive(b, hintDefault)
+	pa, pb, err := r.toPrimitives(a, b, hintDefault)
 	if err != nil {
 		return Undefined, err
 	}
 	// If either side is a string after coercion, the result is a string.
 	if pa.IsString() || pb.IsString() {
 		if pa.IsString() && pb.IsNumber() {
-			if s, ok := r.concatInt(pa.String(), pb.num, false); ok {
+			if s, ok := r.concatInt(pa.String(), pb.Number(), false); ok {
 				return Str(s), nil
 			}
 		} else if pb.IsString() && pa.IsNumber() {
-			if s, ok := r.concatInt(pb.String(), pa.num, true); ok {
+			if s, ok := r.concatInt(pb.String(), pa.Number(), true); ok {
 				return Str(s), nil
 			}
 		}
@@ -1310,40 +1223,56 @@ func (r *Runtime) add(a, b Value) (Value, error) {
 //
 // The digits are ASCII, so no surrogate can pair across the join, and only
 // the string's own end carries an unpaired one to the result's.
-func (r *Runtime) concatInt(s *String, f float64, numFirst bool) (*String, bool) {
+func (r *Runtime) concatInt(s String, f float64, numFirst bool) (String, bool) {
 	if r.meter != nil {
-		return nil, false
+		return 0, false
 	}
-	if s.length == 0 {
+	sl, sb, sf := r.heap.StringMeta(heap.Ref(s))
+	if sl == 0 {
 		return r.numberString(f), true
 	}
 	i := int64(f)
-	if float64(i) != f || f <= -1<<53 || f >= 1<<53 || s.left != nil {
-		return nil, false
+	if float64(i) != f || f <= -1<<53 || f >= 1<<53 {
+		return 0, false
+	}
+	view, flat := r.heap.StringFlatView(heap.Ref(s))
+	if !flat {
+		return 0, false
 	}
 	var buf [24]byte
 	d := jsnum.IntDigits(buf[:], i)
-	n := len(s.s) + len(d)
+	n := int(sb) + len(d)
 	if n >= ropeThreshold {
-		return nil, false
+		return 0, false
 	}
-	out, b := newFlatBytes(n)
+	if sf&heap.StrFlagASCII != 0 {
+		out, b := r.newFlatASCII(n)
+		if numFirst {
+			copy(b[copy(b, d):], view)
+		} else {
+			copy(b[copy(b, view):], d)
+		}
+		return out, true
+	}
+	var flags uint16
 	if numFirst {
-		copy(b[copy(b, d):], s.s)
-		out.endsHigh = s.endsHigh
+		flags = sf & heap.StrFlagEndsHigh
 	} else {
-		copy(b[copy(b, s.s):], d)
-		out.startsLow = s.startsLow
+		flags = sf & heap.StrFlagStartsLow
 	}
-	out.s = unsafe.String(unsafe.SliceData(b), n)
-	out.length, out.ascii = s.length+len(d), s.ascii
+	out, b := r.newFlatUTF8(n, int(sl)+len(d), flags)
+	if numFirst {
+		copy(b[copy(b, d):], view)
+	} else {
+		copy(b[copy(b, view):], d)
+	}
 	return out, true
 }
 
 // arith implements the arithmetic operators other than +.
 func (r *Runtime) arith(op bytecode.Op, a, b Value) (Value, error) {
 	if a.isShortBig() && b.isShortBig() {
-		if v, ok := shortArith(op, a, b); ok {
+		if v, ok := r.shortArith(op, a, b); ok {
 			return v, nil
 		}
 	}
@@ -1354,17 +1283,13 @@ func (r *Runtime) arith(op bytecode.Op, a, b Value) (Value, error) {
 	if op != bytecode.OpAdd {
 		// Numbers and strings, as most operands that are no two numbers
 		// are, converted where they are.
-		if x, ok := numericOperand(a); ok {
-			if y, ok := numericOperand(b); ok {
+		if x, ok := r.numericOperand(a); ok {
+			if y, ok := r.numericOperand(b); ok {
 				return Float(numericOp(op, x, y)), nil
 			}
 		}
 	}
-	na, err := r.toNumeric(a)
-	if err != nil {
-		return Undefined, err
-	}
-	nb, err := r.toNumeric(b)
+	na, nb, err := r.toNumerics(a, b)
 	if err != nil {
 		return Undefined, err
 	}
@@ -1382,16 +1307,12 @@ func (r *Runtime) arith(op bytecode.Op, a, b Value) (Value, error) {
 // slow paths (arith, bitwise, regBinImm) take a string operand -- s | 0,
 // n - s, s * 2 -- this way rather than through toNumeric. A rope is
 // flattened where it is, so that it is read once.
-func numericOperand(v Value) (float64, bool) {
+func (r *Runtime) numericOperand(v Value) (float64, bool) {
 	if v.IsNumber() {
-		return v.num, true
+		return v.Number(), true
 	}
 	if v.IsString() {
-		s := v.String()
-		if s.left != nil {
-			s.flatten()
-		}
-		return jsnum.ToNumber(s.s), true
+		return jsnum.ToNumber(r.strFlatView(v.String())), true
 	}
 	return 0, false
 }
@@ -1419,25 +1340,24 @@ func int32Op(op bytecode.Op, x, y float64) Value {
 // numbers. Each is coerced once -- a valueOf runs once, as it does in every
 // engine -- and a pair of BigInts has the BigInt operator.
 func (r *Runtime) bitwise(op bytecode.Op, a, b Value) (Value, error) {
-	if a.isShortBig() && b.isShortBig() && op != bytecode.OpUShr {
-		if v, ok := shortBitwise(op, a, b); ok {
-			return v, nil
-		}
-	}
 	if a.IsBigInt() && b.IsBigInt() && op != bytecode.OpUShr {
 		// Two BigInts, which convert to themselves.
+		if v, ok := r.twosBits(op, a, b); ok {
+			return v, nil
+		}
+		if a.isShortBig() && b.isShortBig() {
+			if v, ok := r.shortBitwise(op, a, b); ok {
+				return v, nil
+			}
+		}
 		return r.bigBits(op, a, b)
 	}
-	if x, ok := numericOperand(a); ok {
-		if y, ok := numericOperand(b); ok {
+	if x, ok := r.numericOperand(a); ok {
+		if y, ok := r.numericOperand(b); ok {
 			return int32Op(op, x, y), nil
 		}
 	}
-	na, err := r.toNumeric(a)
-	if err != nil {
-		return Undefined, err
-	}
-	nb, err := r.toNumeric(b)
+	na, nb, err := r.toNumerics(a, b)
 	if err != nil {
 		return Undefined, err
 	}
@@ -1457,7 +1377,7 @@ func (r *Runtime) bitwise(op bytecode.Op, a, b Value) (Value, error) {
 // operator's own instruction does then.
 func (r *Runtime) binImm(op bytecode.Op, a, b Value) (Value, error) {
 	if a.isShortBig() && b.isShortBig() {
-		if v, ok := shortBinImm(op, a, b); ok {
+		if v, ok := r.shortBinImm(op, a, b); ok {
 			return v, nil
 		}
 	}
@@ -1476,11 +1396,7 @@ func (r *Runtime) binImm(op bytecode.Op, a, b Value) (Value, error) {
 // It reports false when both sides turn out to be numbers, leaving the caller
 // to take its own faster path.
 func (r *Runtime) bigBitwise(op bytecode.Op, a, b Value) (Value, bool, error) {
-	na, err := r.toNumeric(a)
-	if err != nil {
-		return Undefined, false, err
-	}
-	nb, err := r.toNumeric(b)
+	na, nb, err := r.toNumerics(a, b)
 	if err != nil {
 		return Undefined, false, err
 	}
@@ -1491,7 +1407,7 @@ func (r *Runtime) bigBitwise(op bytecode.Op, a, b Value) (Value, bool, error) {
 		return Undefined, false, r.throwTypeError("cannot mix BigInt and other types")
 	}
 	if na.isShortBig() && nb.isShortBig() {
-		if v, ok := shortBitwise(op, na, nb); ok {
+		if v, ok := r.shortBitwise(op, na, nb); ok {
 			return v, true, nil
 		}
 	}
@@ -1508,10 +1424,10 @@ func (r *Runtime) negate(a Value) (Value, error) {
 	}
 	if n.IsBigInt() {
 		if n.isInt64Big() && n.int64Big() != math.MinInt64 {
-			return shortBig(-n.int64Big()), nil
+			return r.shortBig(-n.int64Big()), nil
 		}
 		// The most negative int64's, or one on the heap.
-		return bigNeg(n), nil
+		return r.bigNeg(n), nil
 	}
 	return Float(-n.Number()), nil
 }
@@ -1614,7 +1530,7 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 		return r.throwTypeError("a class constructor must be a function")
 	}
 	ctor := ctorVal.Object()
-	fd := ctor.fn()
+	fd := r.ownFn(ctor)
 	if fd == nil {
 		return r.throwTypeError("a class constructor must be a function")
 	}
@@ -1623,12 +1539,12 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 	// prototype, which is legal.
 	if parent.IsNull() {
 		if p, err := r.getProp(ctor, atomPrototype, ctorVal); err == nil && p.IsObject() {
-			p.Object().setProto(nil)
+			r.objSetProto(p.Object(), 0)
 		}
 		fd.ctorKind = ctorDerived
 		return nil
 	}
-	if !isConstructor(parent) {
+	if !r.isConstructor(parent) {
 		// An arrow, a method and a generator are callable but not
 		// constructable, and a class has to call what it extends.
 		return r.throwTypeError("a class may only extend a constructor or null")
@@ -1650,18 +1566,16 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 	}
 	if protoVal.IsObject() {
 		if parentProtoVal.IsObject() {
-			// The prototype, as the constructor below, takes the layout
-			// the others made so share, rather than one of its own.
-			classProto[struct{}](protoVal.Object(), parentProtoVal.Object())
+			r.classProto(protoVal.Object(), parentProtoVal.Object())
 		} else {
-			protoVal.Object().setProto(nil)
+			r.objSetProto(protoVal.Object(), 0)
 		}
 	}
-	// Static inheritance.
-	classProto[struct{}](ctor, parentObj)
+	r.classProto(ctor, parentObj)
 
 	fd.ctorKind = ctorDerived
 	fd.setSuperCtor(ctor)
+	r.heap.ObjectBarrier(heap.Ref(ctor))
 	return nil
 }
 
@@ -1677,10 +1591,10 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 // (superConstruct).
 func (r *Runtime) superCall(f *frame, args []Value) error {
 	parent := r.parentConstructorOf(f)
-	if parent == nil {
+	if parent == 0 {
 		return r.throwTypeError("\"super\" is only valid in a derived constructor")
 	}
-	if !isConstructor(Obj(parent)) {
+	if !r.isConstructor(Obj(parent)) {
 		// The class's prototype may have been changed to something that cannot
 		// be constructed, which is only visible now.
 		return r.throwTypeError("the superclass is not a constructor")
@@ -1707,7 +1621,7 @@ func (r *Runtime) superCall(f *frame, args []Value) error {
 // superBind is superCall's after the parent's construction gave res: this
 // bound to it, and the fields of the class whose constructor is running
 // put on the instance.
-func (r *Runtime) superBind(f *frame, parent *Object, res Value) error {
+func (r *Runtime) superBind(f *frame, parent Object, res Value) error {
 	// `this` is bound once, and the second super() finds it already bound. The
 	// parent still ran: the check comes after the construction, not before it,
 	// so a second call has the parent's side effects and none of its own.
@@ -1723,8 +1637,8 @@ func (r *Runtime) superBind(f *frame, parent *Object, res Value) error {
 	// super() binds this to whatever the parent's construction gave: class
 	// R extends P, P's constructor returning {}, makes no R.
 	if res.IsObject() && (!f.this.IsObject() || res.Object() != f.this.Object()) {
-		if pfd := parent.fn(); f.this.IsObject() && (pfd == nil || pfd.closure == nil || pfd.bound) {
-			res.Object().setProto(f.this.Object().proto())
+		if pfd := r.objFn(parent); f.this.IsObject() && (pfd == nil || pfd.closure == nil || pfd.bound) {
+			r.objSetProto(res.Object(), r.objProto(f.this.Object()))
 			// Fields the derived constructor set before super() would be lost,
 			// but writing to `this` before super() is already an error, so
 			// there is nothing to carry over.
@@ -1739,7 +1653,7 @@ func (r *Runtime) superBind(f *frame, parent *Object, res Value) error {
 	// put on the instance now: after the parent has finished with it, before
 	// this constructor's body sees it.
 	ctor := f.callee
-	if fd := f.callee.fn(); fd != nil && fd.superCtor() != nil {
+	if fd := r.objFn(f.callee); fd != nil && fd.superCtor() != 0 {
 		ctor = fd.superCtor()
 	}
 	return r.initInstanceElements(ctor, f.this)
@@ -1750,12 +1664,12 @@ func (r *Runtime) superBind(f *frame, parent *Object, res Value) error {
 //
 // A class without either has no initializer, which is the common case and costs
 // nothing.
-func (r *Runtime) initInstanceElements(ctor *Object, this Value) error {
-	if ctor == nil {
+func (r *Runtime) initInstanceElements(ctor Object, this Value) error {
+	if ctor == 0 {
 		return nil
 	}
-	fd := ctor.fn()
-	if fd == nil || fd.fieldInit() == nil {
+	fd := r.objFn(ctor)
+	if fd == nil || fd.fieldInit() == 0 {
 		return nil
 	}
 	_, err := r.callObject(fd.fieldInit(), this, nil, Undefined)
@@ -1763,28 +1677,28 @@ func (r *Runtime) initInstanceElements(ctor *Object, this Value) error {
 }
 
 // parentConstructorOf finds the constructor a frame's super() refers to.
-func (r *Runtime) parentConstructorOf(f *frame) *Object {
-	if f.callee == nil {
-		return nil
+func (r *Runtime) parentConstructorOf(f *frame) Object {
+	if f.callee == 0 {
+		return 0
 	}
-	fd := f.callee.fn()
+	fd := r.objFn(f.callee)
 	if fd == nil {
-		return nil
+		return 0
 	}
-	if fd.superCtor() != nil {
+	if fd.superCtor() != 0 {
 		// GetSuperConstructor reads the running class's prototype now rather
 		// than remembering what it extended.
-		return fd.superCtor().proto()
+		return r.objProto(fd.superCtor())
 	}
 	// A method reaches the parent through its home object rather than through
 	// a stored link.
-	if fd.homeObject() != nil && fd.homeObject().proto() != nil {
-		if ctor := fd.homeObject().proto().getOwn(atomConstructor); ctor.ok() &&
+	if fd.homeObject() != 0 && r.objProto(fd.homeObject()) != 0 {
+		if ctor := r.objGetOwn(r.objProto(fd.homeObject()), atomConstructor); ctor.ok() &&
 			ctor.value().IsObject() {
 			return ctor.value().Object()
 		}
 	}
-	return nil
+	return 0
 }
 
 // superGet reads a property through super, resolving it on the home object's
@@ -1804,16 +1718,16 @@ func (r *Runtime) superGet(f *frame, key Atom) (Value, error) {
 //
 // It is settled before the key is computed, so that changing the home object's
 // prototype while the key runs does not move the reference.
-func (r *Runtime) superBase(f *frame) (*Object, Value, error) {
+func (r *Runtime) superBase(f *frame) (Object, Value, error) {
 	start, this, err := r.superRef(f)
 	if err != nil {
-		return nil, Undefined, err
+		return 0, Undefined, err
 	}
-	if start == nil {
+	if start == 0 {
 		// `class C extends null` leaves the home object with no prototype, so
 		// there is nothing to read from -- which the specification reports
 		// rather than answering undefined.
-		return nil, Undefined, r.throwTypeError("\"super\" has no prototype to read from")
+		return 0, Undefined, r.throwTypeError("\"super\" has no prototype to read from")
 	}
 	return start, this, nil
 }
@@ -1824,20 +1738,20 @@ func (r *Runtime) superBase(f *frame) (*Object, Value, error) {
 // A reference with no base is only an error once something is done with it, and
 // that happens after the rest of the expression has run: `super[k()] = v()`
 // calls both before it complains.
-func (r *Runtime) superRef(f *frame) (*Object, Value, error) {
-	if f.callee == nil {
-		return nil, Undefined, r.throwTypeError("\"super\" is only valid inside a method")
+func (r *Runtime) superRef(f *frame) (Object, Value, error) {
+	if f.callee == 0 {
+		return 0, Undefined, r.throwTypeError("\"super\" is only valid inside a method")
 	}
-	fd := f.callee.fn()
-	if fd == nil || fd.homeObject() == nil {
-		return nil, Undefined, r.throwTypeError("\"super\" is only valid inside a method")
+	fd := r.objFn(f.callee)
+	if fd == nil || fd.homeObject() == 0 {
+		return 0, Undefined, r.throwTypeError("\"super\" is only valid inside a method")
 	}
 	this, bound := f.thisValue()
 	if !bound {
-		return nil, Undefined, r.throwError(errReference,
+		return 0, Undefined, r.throwError(errReference,
 			"\"this\" is not bound until super() has been called")
 	}
-	return fd.homeObject().proto(), this, nil
+	return r.objProto(fd.homeObject()), this, nil
 }
 
 // superSet writes through a super reference.
@@ -1851,7 +1765,7 @@ func (r *Runtime) superSet(f *frame, key Atom, val Value, strict bool) error {
 	if err != nil {
 		return err
 	}
-	if start == nil {
+	if start == 0 {
 		// `class C extends null`, or a home object whose prototype was taken
 		// away: the reference has no base, and assigning through one is a
 		// TypeError rather than a write to the instance.
@@ -1894,11 +1808,11 @@ func (r *Runtime) superSetFrom(f *frame, base Value, key Atom, val Value, strict
 // private flag, so the write has to look for one rather than always installing
 // a data property -- otherwise `set #m(v)` would be shadowed the first time
 // anything assigned to #m.
-func (r *Runtime) setPrivate(o *Object, key, name Atom, val Value) error {
+func (r *Runtime) setPrivate(o Object, key, name Atom, val Value) error {
 	// An own property and nothing else: a private member belongs to the object
 	// that has it, so an object that merely inherits from an instance's
 	// prototype is not one and cannot be written through.
-	p := o.getOwn(key)
+	p := r.objGetOwn(o, key)
 	if !p.ok() {
 		// A private field is added when the object is constructed and never
 		// afterwards, so writing one to an object that does not have it is a
@@ -1907,34 +1821,33 @@ func (r *Runtime) setPrivate(o *Object, key, name Atom, val Value) error {
 			r.atoms.name(name))
 	}
 	if p.isAccessor() {
-		a := p.getterSetter()
-		if a == nil || a.setter == nil {
+		_, setter, ok := r.accessorOf(p.value())
+		if !ok || setter == 0 {
 			return r.throwTypeError("private member %s has no setter", r.atoms.name(name))
 		}
-		_, err := r.call(Obj(a.setter), Obj(o), []Value{val})
+		_, err := r.call(Obj(setter), Obj(o), []Value{val})
 		return err
 	}
 	if p.flags()&propWritable == 0 {
-		// A method is installed read-only, so this is one.
 		return r.throwTypeError("private method %s is read-only", r.atoms.name(name))
 	}
 	p.setValue(val)
 	return nil
 }
 
-func (r *Runtime) getPrivate(o *Object, key, name Atom) (Value, error) {
-	p := o.getOwn(key)
+func (r *Runtime) getPrivate(o Object, key, name Atom) (Value, error) {
+	p := r.objGetOwn(o, key)
 	if !p.ok() {
 		return Undefined, r.throwTypeError(
 			"private member %s is not present on this object", r.atoms.name(name))
 	}
 	if p.isAccessor() {
-		a := p.getterSetter()
-		if a == nil || a.getter == nil {
+		getter, _, ok := r.accessorOf(p.value())
+		if !ok || getter == 0 {
 			return Undefined, r.throwTypeError(
 				"private member %s has no getter", r.atoms.name(name))
 		}
-		return r.call(Obj(a.getter), Obj(o), nil)
+		return r.call(Obj(getter), Obj(o), nil)
 	}
 	return p.value(), nil
 }
@@ -1944,14 +1857,14 @@ func (r *Runtime) getPrivate(o *Object, key, name Atom) (Value, error) {
 // It is built once per site and reused, because a tag is entitled to hang state
 // off the object and to compare it against one from a later call -- which is
 // the usual way a tag caches whatever it derived from the text.
-func (r *Runtime) templateObject(fn *bytecode.Function, idx int) *Object {
+func (r *Runtime) templateObject(fn *bytecode.Function, idx int) Object {
 	table := r.templateCache
 	sites := table[uintptr(unsafe.Pointer(fn))]
 	if sites == nil || sites.fn.Value() != fn {
-		sites = newTemplateSites[struct{}](r.Realm, table, fn, make([]*Object, len(fn.Templates)))
+		sites = newTemplateSites[struct{}](r.Realm, table, fn, make([]Object, len(fn.Templates)))
 	}
 	cache := sites.objects
-	if o := cache[idx]; o != nil {
+	if o := cache[idx]; o != 0 {
 		return o
 	}
 
@@ -1964,13 +1877,13 @@ func (r *Runtime) templateObject(fn *bytecode.Function, idx int) *Object {
 		// own escape conventions can read the raw text instead.
 		cooked[i] = Undefined
 		if t.CookedValid[i] {
-			cooked[i] = Str(NewString(t.Cooked[i]))
+			cooked[i] = Str(r.newString(t.Cooked[i]))
 		}
-		raw[i] = Str(NewString(t.Raw[i]))
+		raw[i] = Str(r.newString(t.Raw[i]))
 	}
 
 	o := r.newArrayFrom(cooked)
-	o.setOwnRaw(atomRaw, Obj(r.freezeArray(r.newArrayFrom(raw))), 0)
+	r.objSetOwnRaw(o, atomRaw, Obj(r.freezeArray(r.newArrayFrom(raw))), 0)
 	r.freezeArray(o)
 	cache[idx] = o
 	return o
@@ -1979,20 +1892,18 @@ func (r *Runtime) templateObject(fn *bytecode.Function, idx int) *Object {
 // freezeArray makes an array's elements read-only, which the strings a tag
 // receives have to be: the same object is handed out again on the next call, so
 // a tag that wrote to it would be writing to every later call's argument.
-func (r *Runtime) freezeArray(o *Object) *Object {
-	for i, el := range o.elemsOf() {
+func (r *Runtime) freezeArray(o Object) Object {
+	for i, el := range r.objElems(o) {
 		if !isHole(el) {
-			o.setOwnRaw(r.atoms.indexAtom(uint32(i)), el, propEnumerable)
+			r.objSetOwnRaw(o, r.atoms.indexAtom(uint32(i)), el, propEnumerable)
 		}
 	}
-	o.markSparse()
-	o.extOf().elems = nil
-	// The length is synthesized rather than stored, so its writability is a
-	// flag rather than a property attribute.
-	o.flags &^= objExtensible | objArrayLengthWritable
-	o.layoutChanged()
-	for i := range o.vals() {
-		o.shape.keys[i].flags &^= propWritable | propConfigurable
+	r.objMarkSparse(o)
+	r.heap.ObjSetElems(heap.Ref(o), heap.RefNull)
+	r.objClearFlags(o, objExtensible|objArrayLengthWritable)
+	r.layoutChanged(o)
+	for i := range r.objVals(o) {
+		r.objShape(o).keys[i].flags &^= propWritable | propConfigurable
 	}
 	return o
 }
@@ -2007,7 +1918,9 @@ func (r *Runtime) freezeArray(o *Object) *Object {
 // stack that was actually used, once per turn.
 func (r *Runtime) endTurn() {
 	if r.stackHigh > r.stackTop {
-		clear(r.stack[r.stackTop:r.stackHigh])
+		for i := r.stackTop; i < r.stackHigh; i++ {
+			r.stack[i] = Undefined
+		}
 		r.stackHigh = r.stackTop
 		if jitStackHighLowered != nil {
 			jitStackHighLowered(r)
@@ -2015,13 +1928,16 @@ func (r *Runtime) endTurn() {
 	}
 	r.clearReturnedFrames()
 	r.releaseKeptValues()
-	r.releaseDeadWeakMaps()
+	turnLeftovers[struct{}](r)
 	if r.frameDepth == 0 {
 		// Nothing runs that read a call cache's entry: the caches let go
 		// of the functions their sites called last (releaseRegCalls).
 		r.releaseRegCalls()
 		r.turnCachesAway()
 		r.idleLook()
+		if r.heap != nil {
+			r.heap.Polled()
+		}
 		if jitReturnedToHost != nil {
 			jitReturnedToHost(r)
 		}

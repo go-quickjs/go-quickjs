@@ -19,20 +19,45 @@ import (
 // at its first call. As the subtest ends its Modules are asked whether they
 // ran so.
 func EachCodeMode(t *testing.T, f func(t *testing.T, native bool, mode func(quickjs.Value))) {
-	for _, native := range []bool{false, true} {
-		t.Run(map[bool]string{false: "interpreter", true: "native"}[native], func(t *testing.T) {
+	eachMode(t, []codeMode{{name: "interpreter"}, {name: "native", native: true}}, f)
+}
+
+// EachTier is EachCodeMode with a subtest for each of the JIT's tiers: every
+// function compiled by the one alone, or by the other at its second call.
+func EachTier(t *testing.T, f func(t *testing.T, native bool, mode func(quickjs.Value))) {
+	baseline, optimizing := -1, 0
+	eachMode(t, []codeMode{{name: "interpreter"}, {name: "baseline", native: true, opt: &baseline}, {name: "optimizing", native: true, opt: &optimizing}}, f)
+}
+
+// codeMode is how a subtest's code runs; opt, if set, is the calls of
+// baseline code before a function is compiled again (SetOptThreshold), on the
+// spot.
+type codeMode struct {
+	name   string
+	native bool
+	opt    *int
+}
+
+func eachMode(t *testing.T, modes []codeMode, f func(t *testing.T, native bool, mode func(quickjs.Value))) {
+	for _, m := range modes {
+		native := m.native
+		t.Run(m.name, func(t *testing.T) {
 			t.Parallel()
 			if native && !engine.JITAvailable() {
 				t.Skip("no native code in this build")
 			}
 			var codes []*engine.Code
 			f(t, native, func(mod quickjs.Value) {
-				code := vm.HostData(hostaccess.Unwrap(mod)).(*moduleData).code
+				code := vm.HostData(hostaccess.ValueVM(mod), hostaccess.Unwrap(mod)).(*moduleData).code
 				threshold := math.MaxInt32
 				if native {
 					threshold = 0
 				}
 				code.EnableJIT(threshold)
+				if m.opt != nil {
+					code.SetOptBackground(false)
+					code.SetOptThreshold(*m.opt)
+				}
 				codes = append(codes, code)
 			})
 			if len(codes) == 0 {

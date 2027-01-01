@@ -17,5 +17,5 @@ func asciiParts[_ any](r *Runtime, t string) (Value, error) {
 	if len(t) > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
-	return Str(&String{s: t, length: len(t), ascii: true}), nil
+	return Str(r.asciiString(textBytes(t))), nil
 }

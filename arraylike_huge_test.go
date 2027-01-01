@@ -7,6 +7,7 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // TestHugeArrayLikesStaySmall pins that walking an array-like whose length
@@ -23,13 +24,14 @@ func TestHugeArrayLikesStaySmall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rt := quickjs.New()
 			defer rt.Close()
-			before := heapInUse()
+			before, made := hostaccess.Live(rt), hostaccess.Made(rt)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			peak := make(chan int64)
 			go func() {
-				// The heap at its largest while the script runs: what it
-				// wrote out may be garbage by the time it is stopped.
+				// Go's heap at its largest while the script runs: what it
+				// wrote out may be garbage by the time it is stopped. The
+				// engine's no other goroutine may ask: all it made counts.
 				var most int64
 				for ctx.Err() == nil {
 					var m runtime.MemStats
@@ -45,16 +47,12 @@ func TestHugeArrayLikesStaySmall(t *testing.T) {
 			if grew := <-peak - before; grew > 256<<20 {
 				t.Errorf("the heap grew by %d MB in a second", grew>>20)
 			}
-			if kept := heapInUse() - before; kept > 64<<20 {
+			if made := hostaccess.Made(rt) - made; made > 1<<30 {
+				t.Errorf("%d MB were allocated in a second", made>>20)
+			}
+			if kept := hostaccess.Live(rt) - before; kept > 64<<20 {
 				t.Errorf("%d MB were kept", kept>>20)
 			}
 		})
 	}
-}
-
-func heapInUse() int64 {
-	runtime.GC()
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	return int64(m.HeapInuse)
 }

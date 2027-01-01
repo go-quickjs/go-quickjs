@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
@@ -57,7 +58,7 @@ func TestCaptureByValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -66,20 +67,19 @@ func TestCaptureByValue(t *testing.T) {
 }
 
 // TestCaptureByValueAllocs pins what a closure over its maker's
-// parameters costs: an arrow over three it takes by value is the function
-// object alone, its copies in the same allocation; a function taking one
-// by value and sharing another, the object and one room for both cells,
-// as when it shared both.
+// parameters costs of Go's heap, and of the engine's: its object, and a
+// cell for each parameter, those it takes by value too.
 func TestCaptureByValueAllocs(t *testing.T) {
 	skipUnlessAllocsOrdinary(t)
 	for _, tt := range []struct {
 		name, src string
 		want      float64
+		this      uint64 // an arrow's
 	}{
-		{name: "by value", src: `'use strict'; function f(a, b, c) { return () => a + b + c }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 1},
-		{name: "sloppy by value", src: `function f(a, b, c) { return () => a + b + c }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 1},
-		{name: "mixed", src: `'use strict'; function f(a, b, c) { b++; return function () { return a + b + c } }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 2},
-		{name: "sloppy mixed", src: `function f(a, b, c) { b++; return function () { return a + b + c } }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 2},
+		{name: "by value", src: `'use strict'; function f(a, b, c) { return () => a + b + c }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 0, this: heap.ValueSize},
+		{name: "sloppy by value", src: `function f(a, b, c) { return () => a + b + c }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 0, this: heap.ValueSize},
+		{name: "mixed", src: `'use strict'; function f(a, b, c) { b++; return function () { return a + b + c } }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 0},
+		{name: "sloppy mixed", src: `function f(a, b, c) { b++; return function () { return a + b + c } }; for (let i = 0; i < 10; i++) f(1, 2, 3); f`, want: 0},
 	} {
 		r := newTestRuntime(t, Config{})
 		v, err := r.Run(compileForTest(t, tt.src))
@@ -87,12 +87,16 @@ func TestCaptureByValueAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []Value{Int(1), Int(2), Int(3)}
+		at := r.heap.TotalAllocatedBytes()
 		if n := testing.AllocsPerRun(100, func() {
 			if _, err := r.Call(v, Undefined, args); err != nil {
 				t.Fatal(err)
 			}
 		}); n != tt.want {
-			t.Errorf("%s: %v allocations a call, want %v", tt.name, n, tt.want)
+			countErrorf(t, "%s: %v allocations a call, want %v", tt.name, n, tt.want)
+		}
+		if n, want := (r.heap.TotalAllocatedBytes()-at)/101, uint64(heap.FunctionHdrSize+4*heap.CaptureRefSize+3*heap.CellSize)+tt.this; n != want {
+			t.Errorf("%s: %d bytes of the engine's heap a call, want %d", tt.name, n, want)
 		}
 		r.Close()
 	}
@@ -284,7 +288,7 @@ func runCaptureCase(t *testing.T, r *Runtime, c captureCase, rounds int) string 
 	if err != nil {
 		t.Fatalf("%s: %v", c.name, err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestCaptureByValueCases runs captureCases, three calls of each case's

@@ -35,7 +35,7 @@ func TestJITRegExpMatchResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.src, got, c.want)
 			}
 		}

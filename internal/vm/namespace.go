@@ -18,8 +18,8 @@ package vm
 // object as its prototype -- the opposite of what a namespace needs.
 
 // namespaceObject returns the module's namespace, building it on first use.
-func (r *Runtime) namespaceObject(m *Module) (*Object, error) {
-	if m.ns != nil {
+func (r *Runtime) namespaceObject(m *Module) (Object, error) {
+	if m.ns != 0 {
 		return m.ns, nil
 	}
 	return r.buildNamespace(m, false)
@@ -27,27 +27,28 @@ func (r *Runtime) namespaceObject(m *Module) (*Object, error) {
 
 // buildNamespace builds a module's namespace, or with deferred its deferred
 // namespace: the same exports, which using runs the module first.
-func (r *Runtime) buildNamespace(m *Module, deferred bool) (*Object, error) {
+func (r *Runtime) buildNamespace(m *Module, deferred bool) (Object, error) {
 	// The object is recorded before it is filled in, because a module may
 	// export its own namespace -- directly or round a cycle -- and building it
 	// twice would never finish.
-	ns := newObject(nil, ClassModuleNamespace)
-	ns.setData(m)
+	ns := r.newObj(0, ClassModuleNamespace)
+	r.objSetData(ns, m)
 	tag := "Module"
 	if deferred {
-		ns.setData(&deferredModule{m})
+		r.objSetData(ns, &deferredModule{m})
 		tag = "Deferred Module"
 		m.deferredNS = ns
 	} else {
 		m.ns = ns
 	}
-	fail := func(err error) (*Object, error) {
+	r.touchModule(m)
+	fail := func(err error) (Object, error) {
 		if deferred {
-			m.deferredNS = nil
+			m.deferredNS = 0
 		} else {
-			m.ns = nil
+			m.ns = 0
 		}
-		return nil, err
+		return 0, err
 	}
 
 	// The names are resolved through the whole graph, since a star re-export
@@ -85,30 +86,41 @@ func (r *Runtime) buildNamespace(m *Module, deferred bool) (*Object, error) {
 				return fail(err)
 			}
 			r.defineAccessor(ns, r.atoms.intern(exported),
-				r.newNativeFunc("get "+exported, 0,
-					func(rt *Runtime, this Value, args []Value) (Value, error) {
-						return Obj(inner), nil
-					}), nil, propEnumerable|propNamespaceExport)
+				r.newNativeFuncWith("get "+exported, 0, nsInnerGetterFn, Obj(inner)),
+				0, propEnumerable|propNamespaceExport)
 			continue
 		}
 		key := r.atoms.intern(b.local)
-		getter := r.newNativeFunc("get "+exported, 0,
-			func(rt *Runtime, this Value, args []Value) (Value, error) {
-				return rt.readModuleBinding(src, key, exported)
-			})
+		bindObj := r.newObjExt(0, ClassObject, 0)
+		r.objSetData(bindObj, &nsBindingGetterData{src: src, key: key, exported: exported})
+		getter := r.newNativeFuncWith("get "+exported, 0, nsBindingGetterFn, Obj(bindObj))
 		// Writable and enumerable, as the specification says, but not
 		// configurable: what a module exports cannot change.
-		r.defineAccessor(ns, r.atoms.intern(exported), getter, nil,
+		r.defineAccessor(ns, r.atoms.intern(exported), getter, 0,
 			propEnumerable|propNamespaceExport)
 	}
 
 	// The tag is the one property that is not an export. It is an ordinary
 	// data property rather than a live binding, fixed in every respect.
-	ns.setOwnRaw(r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString(tag)), 0)
+	r.objSetOwnRaw(ns, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(r.newString(tag)), 0)
 
-	ns.flags &^= objExtensible
+	r.objClearFlags(ns, objExtensible)
 	return ns, nil
+}
+
+type nsBindingGetterData struct {
+	src      *Module
+	key      Atom
+	exported string
+}
+
+func nsInnerGetterFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	return rt.objFn(rt.currentCallee()).capture(0), nil
+}
+
+func nsBindingGetterFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	d := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*nsBindingGetterData)
+	return rt.readModuleBinding(d.src, d.key, d.exported)
 }
 
 // namespaceDefine applies a define to a module namespace's export.
@@ -116,7 +128,7 @@ func (r *Runtime) buildNamespace(m *Module, deferred bool) (*Object, error) {
 // The only define it accepts is one that describes the property already there:
 // a namespace's exports are fixed, so a program can check their shape but not
 // change it.
-func (r *Runtime) namespaceDefine(o *Object, key Atom, d *propDesc) (bool, error) {
+func (r *Runtime) namespaceDefine(o Object, key Atom, d *propDesc) (bool, error) {
 	cur, err := r.namespaceDescriptor(o, key)
 	if err != nil {
 		return false, err
@@ -133,7 +145,7 @@ func (r *Runtime) namespaceDefine(o *Object, key Atom, d *propDesc) (bool, error
 	case d.hasWritable && !d.writable:
 		return false, nil
 	case d.hasValue:
-		return d.value.SameValue(cur.value), nil
+		return r.SameValue(d.value, cur.value), nil
 	}
 	return true, nil
 }
@@ -141,21 +153,23 @@ func (r *Runtime) namespaceDefine(o *Object, key Atom, d *propDesc) (bool, error
 // namespaceDescriptor reports an export as the data property it is, rather than
 // as the accessor it is stored as. It reports nil for anything that is not an
 // export, which the caller then describes in the ordinary way.
-func (r *Runtime) namespaceDescriptor(o *Object, key Atom) (*propDesc, error) {
-	p := o.getOwnVisible(key)
+func (r *Runtime) namespaceDescriptor(o Object, key Atom) (*propDesc, error) {
+	p := r.objGetOwnVisible(o, key)
 	if !p.ok() || p.flags()&propNamespaceExport == 0 {
 		return nil, nil
 	}
 	v := Undefined
-	if a := p.getterSetter(); a != nil && a.getter != nil {
-		// Describing an export reads it, because the value is part of the
-		// description -- so a binding still in its dead zone makes even
-		// getOwnPropertyDescriptor throw.
-		got, err := r.call(Obj(a.getter), Obj(o), nil)
-		if err != nil {
-			return nil, err
+	if a := p.getterSetter(); a != 0 {
+		if getter := r.accessorGetter(a); getter != 0 {
+			// Describing an export reads it, because the value is part of the
+			// description -- so a binding still in its dead zone makes even
+			// getOwnPropertyDescriptor throw.
+			got, err := r.call(Obj(getter), Obj(o), nil)
+			if err != nil {
+				return nil, err
+			}
+			v = got
 		}
-		v = got
 	}
 	return &propDesc{
 		value: v, hasValue: true,

@@ -3,6 +3,8 @@ package vm
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // DataView.
@@ -19,13 +21,20 @@ import (
 
 // dataViewData is a DataView's state.
 type dataViewData struct {
-	buffer     *Object
+	rt         *Runtime
+	buffer     Object
 	byteOffset int
 	// byteLength is the view's length, unless tracking is set: a view made
 	// over a resizable buffer with no length of its own covers whatever the
 	// buffer holds past its offset, however that changes.
 	byteLength int
 	tracking   bool
+}
+
+func (d *dataViewData) TracePayload(v *heap.Visitor) {
+	if d != nil && d.buffer != 0 {
+		v.VisitRef(heap.Ref(d.buffer))
+	}
 }
 
 // outOfBounds reports whether the view no longer fits its buffer, which a
@@ -63,7 +72,7 @@ func (r *Runtime) requireViewInBounds(d *dataViewData) error {
 }
 
 func (d *dataViewData) storage() *arrayBufferData {
-	b, _ := d.buffer.dataOf().(*arrayBufferData)
+	b, _ := d.rt.objData(d.buffer).(*arrayBufferData)
 	if b != nil && b.block != nil {
 		// Another agent may have grown shared memory since it was last
 		// looked at here.
@@ -79,10 +88,10 @@ func (d *dataViewData) storage() *arrayBufferData {
 // checking here would answer about the wrong moment -- and would report a
 // detached buffer where an out-of-range index should have been reported.
 func (r *Runtime) dataViewOf(this Value, name string) (*dataViewData, error) {
-	if !this.IsObject() || this.Object().class != ClassDataView {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassDataView {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	d, ok := this.Object().dataOf().(*dataViewData)
+	d, ok := r.objData(this.Object()).(*dataViewData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized DataView", name)
 	}
@@ -118,18 +127,18 @@ func (r *Runtime) dataViewBounds(this Value, name string) (*dataViewData, bool, 
 }
 
 func (r *Runtime) initDataViewBuiltins() {
-	proto := newObject(r.proto.object, ClassObject)
+	proto := r.newObj(r.proto.object, ClassObject)
 
-	r.newCtor("DataView", 1, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.newCtorWith("DataView", 1, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		if !rt.Constructing() {
 			return Undefined, rt.throwTypeError("DataView requires new")
 		}
 		bufArg := arg(args, 0)
-		if !bufArg.IsObject() || bufArg.Object().class != ClassArrayBuffer {
+		if !bufArg.IsObject() || rt.objClass(bufArg.Object()) != ClassArrayBuffer {
 			return Undefined, rt.throwTypeError("DataView requires an ArrayBuffer")
 		}
 		buf := bufArg.Object()
-		storage := buf.dataOf().(*arrayBufferData)
+		storage := rt.objData(buf).(*arrayBufferData)
 		storage.sharedMemory()
 
 		off, err := rt.toIndex(arg(args, 1))
@@ -166,7 +175,7 @@ func (r *Runtime) initDataViewBuiltins() {
 		// Reading the prototype can run a getter, and that getter can detach
 		// the buffer the view was about to describe -- so the check is made
 		// again afterwards.
-		viewProto, err := rt.protoFromNewTargetErr(proto)
+		viewProto, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
 		if err != nil {
 			return Undefined, err
 		}
@@ -182,18 +191,18 @@ func (r *Runtime) initDataViewBuiltins() {
 		if explicit && off+length > total {
 			return Undefined, rt.throwRangeError("the view extends past the end of the buffer")
 		}
-		o := newObject(viewProto, ClassDataView)
-		o.setData(&dataViewData{buffer: buf, byteOffset: int(off), byteLength: int(length), tracking: tracking})
+		o := rt.newObj(viewProto, ClassDataView)
+		rt.objSetData(o, &dataViewData{rt: rt, buffer: buf, byteOffset: int(off), byteLength: int(length), tracking: tracking})
 		return Obj(o), nil
-	})
+	}, Obj(proto))
 
 	r.defGetter(proto, "buffer", func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// buffer is readable on a detached view, unlike everything else, since
 		// it is how a script observes the detachment.
-		if !this.IsObject() || this.Object().class != ClassDataView {
+		if !this.IsObject() || rt.objClass(this.Object()) != ClassDataView {
 			return Undefined, rt.throwTypeError("DataView.prototype.buffer called on an incompatible receiver")
 		}
-		d, ok := this.Object().dataOf().(*dataViewData)
+		d, ok := rt.objData(this.Object()).(*dataViewData)
 		if !ok {
 			return Undefined, rt.throwTypeError("DataView.prototype.buffer called on an uninitialized DataView")
 		}
@@ -278,7 +287,7 @@ func (r *Runtime) dataViewGetter(spec dataViewType) NativeFunc {
 		if err != nil {
 			return Undefined, err
 		}
-		return decodeView(d.storage().bytes[off:off+spec.size], spec, little), nil
+		return rt.decodeView(d.storage().bytes[off:off+spec.size], spec.kind, little), nil
 	}
 }
 
@@ -302,11 +311,11 @@ func (r *Runtime) dataViewSetter(spec dataViewType) NativeFunc {
 
 		var (
 			num float64
-			big *BigInt
+			big Value
 		)
 		v := arg(args, 1)
 		if spec.kind == elemBigInt64 || spec.kind == elemBigUint64 {
-			bv, err := rt.toBigIntOperand(v)
+			bv, err := rt.toBigIntOperandVal(v)
 			if err != nil {
 				return Undefined, err
 			}
@@ -320,7 +329,7 @@ func (r *Runtime) dataViewSetter(spec dataViewType) NativeFunc {
 
 		little := false
 		if spec.argc == 2 {
-			little = arg(args, 2).Truthy()
+			little = rt.Truthy(arg(args, 2))
 		}
 
 		if err := rt.requireViewInBounds(d); err != nil {
@@ -330,7 +339,7 @@ func (r *Runtime) dataViewSetter(spec dataViewType) NativeFunc {
 			return Undefined, rt.throwRangeError("%s writes past the end of the view", name)
 		}
 		off := d.byteOffset + int(i)
-		encodeView(d.storage().bytes[off:off+spec.size], spec, little, num, big)
+		rt.encodeView(d.storage().bytes[off:off+spec.size], spec.kind, little, num, big)
 		return Undefined, nil
 	}
 }
@@ -345,9 +354,9 @@ func viewEndianness(args []Value, spec dataViewType) bool {
 }
 
 // decodeView reads one value out of a byte range.
-func decodeView(b []byte, spec dataViewType, little bool) Value {
+func (r *Runtime) decodeView(b []byte, kind elemType, little bool) Value {
 	u := readUint(b, little)
-	switch spec.kind {
+	switch kind {
 	case elemInt8:
 		return Int(int(int8(u)))
 	case elemUint8:
@@ -367,17 +376,17 @@ func decodeView(b []byte, spec dataViewType, little bool) Value {
 	case elemFloat64:
 		return Float(math.Float64frombits(u))
 	case elemBigInt64:
-		return shortBig(int64(u))
+		return r.shortBig(int64(u))
 	case elemBigUint64:
-		return bigFromUint64(u)
+		return r.bigFromUint64(u)
 	}
 	return Undefined
 }
 
 // encodeView writes one value into a byte range.
-func encodeView(b []byte, spec dataViewType, little bool, num float64, big *BigInt) {
+func (r *Runtime) encodeView(b []byte, kind elemType, little bool, num float64, big Value) {
 	var u uint64
-	switch spec.kind {
+	switch kind {
 	case elemInt8, elemUint8:
 		u = uint64(uint8(toInt32Wrap(num)))
 	case elemInt16, elemUint16:
@@ -391,7 +400,7 @@ func encodeView(b []byte, spec dataViewType, little bool, num float64, big *BigI
 	case elemFloat64:
 		u = math.Float64bits(num)
 	case elemBigInt64, elemBigUint64:
-		u = bigLowUint64(big)
+		u = r.bigLow64(big)
 	}
 	writeUint(b, u, little)
 }
@@ -442,14 +451,4 @@ func writeUint(b []byte, u uint64, little bool) {
 			binary.BigEndian.PutUint64(b, u)
 		}
 	}
-}
-
-// bigLowUint64 returns a BigInt's low 64 bits in two's complement.
-//
-// big.Int.Uint64 is only meaningful for a value that fits unsigned, and for a
-// negative one returns the magnitude rather than the wrapped representation, so
-// -1n would store as 1 instead of all ones. The specification's ToBigInt64 and
-// ToBigUint64 are both a modulo by 2**64, which is what this does.
-func bigLowUint64(b *BigInt) uint64 {
-	return bigLow64(heapBig(b))
 }

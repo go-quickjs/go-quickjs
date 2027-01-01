@@ -55,7 +55,7 @@ func TestPurePushPop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != pushTestWant {
+	if got := r.strGo(v.String()); got != pushTestWant {
 		t.Errorf("got\n%s\nwant\n%s", got, pushTestWant)
 	}
 }

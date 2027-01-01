@@ -3,9 +3,10 @@ package vm
 import (
 	"math"
 	"strings"
-	"weak"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Materializing a compiled template.
@@ -36,14 +37,16 @@ import (
 
 // prepare converts a compiled template into a closure ready to run.
 func (r *Runtime) prepare(fn *bytecode.Function) *closure {
-	return r.prepareIn(fn, nil)
+	return r.prepareIn(fn, 0)
 }
 
 // prepareIn is prepare for code that resolves its names in env, which its
 // template and those of the functions it makes, at any depth, hold before any
 // closure is made of them. Scripts use nil, modules their module environment,
 // and direct eval the environment of its caller.
-func (r *Runtime) prepareIn(fn *bytecode.Function, env *Object) *closure {
+func (r *Runtime) prepareIn(fn *bytecode.Function, env Object) *closure {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
 	if r.debug != nil && fn.TopLevel && fn.Debug != nil {
 		r.debugLoad(fn)
 	}
@@ -57,8 +60,13 @@ func (r *Runtime) prepareIn(fn *bytecode.Function, env *Object) *closure {
 
 // newTemplate is a template of fn in realm and env with none of its tables,
 // which makeTables makes.
-func newTemplate(fn *bytecode.Function, realm *Realm, env *Object) *closure {
-	return &closure{fn: fn, realm: realm, closureCode: &closureCode{env: env, name: nameOf(fn.Name)}}
+func newTemplate(fn *bytecode.Function, realm *Realm, env Object) *closure {
+	cc := &closureCode{env: env, name: nameOf(fn.Name)}
+	cl := &closure{fn: fn, realm: realm, closureCode: cc}
+	if realm != nil && realm.agent != nil {
+		realm.agent.registerTemplateClosure(cl)
+	}
+	return cl
 }
 
 // makeTables makes what cl's tables lack of names, consts and the caches of
@@ -66,6 +74,9 @@ func newTemplate(fn *bytecode.Function, realm *Realm, env *Object) *closure {
 // has none, and what its register code added for one prepared before the code
 // was compiled (regExtend).
 func (r *Runtime) makeTables(cl *closure, names []string, consts []bytecode.Constant, sites uint32) {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
+	grew := 0
 	// Names and strings the register code added are slices of the source,
 	// which under a limit a value made of them must not hold; the function's
 	// own have been copied already where they must be (ownEvaluator).
@@ -79,6 +90,7 @@ func (r *Runtime) makeTables(cl *closure, names []string, consts []bytecode.Cons
 			made[i] = r.atoms.intern(name)
 		}
 		cl.names = made
+		grew += n * int(unsafe.Sizeof(Atom(0)))
 	}
 	if n := len(consts); len(cl.consts) < n {
 		made := make([]Value, n)
@@ -88,17 +100,29 @@ func (r *Runtime) makeTables(cl *closure, names []string, consts []bytecode.Cons
 				c.Str, c.Flags = r.ownText(c.Str), r.ownText(c.Flags)
 			}
 			made[i] = r.materialize(c, cl)
-			if t := made[i].template(); t != nil {
+			if t := r.templateOf(made[i]); t != nil {
 				t.constAt = uint16(min(i, math.MaxUint16))
 			}
 		}
 		cl.consts = made
+		grew += n * int(unsafe.Sizeof(Value(0)))
+		if cl.recordID != 0 {
+			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
+		}
 	}
 	if len(cl.ic) <= int(sites) {
 		ic := newPropCaches(int(sites))
 		copy(ic, cl.ic)
+		for i := range cl.ic {
+			r.cacheMoved(&ic[i])
+		}
 		cl.ic = ic
+		if cl.recordID != 0 {
+			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
+		}
+		grew += len(ic) * int(unsafe.Sizeof(propCache{}))
 	}
+	r.templateGrew(cl.closureCode, grew)
 }
 
 // materialize converts one entry of the constant pool of cl's function into a
@@ -110,15 +134,15 @@ func (r *Runtime) materialize(c bytecode.Constant, cl *closure) Value {
 	case bytecode.ConstString:
 		return Str(r.constString(c.Str))
 	case bytecode.ConstBigInt:
-		if b, ok := ParseBigInt(c.Str); ok {
-			return Big(b)
+		if v, ok, _ := r.parseBigIntVal(c.Str, nil); ok {
+			return v
 		}
-		return shortBig(0)
+		return shortBigConst(0)
 	case bytecode.ConstFunction:
 		// A closure with no upvalues bound, which closure_w copies and binds
 		// them in, of cl's realm, whichever is current. Its tables are made as it
 		// first runs (regExtend).
-		return templateValue(newTemplate(c.Fn, cl.realm, cl.env))
+		return r.newTemplateValue(newTemplate(c.Fn, cl.realm, cl.env))
 	case bytecode.ConstRegExp:
 		// A regexp literal is built fresh each time it is evaluated, so the
 		// pool entry stays unmaterialized and new_regexp reads it directly.
@@ -133,6 +157,12 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 		return Undefined, ErrUnwound
 	}
 	defer r.hostLeave(r.frameDepth)
+	if r.initErr != nil {
+		return Undefined, r.initErr
+	}
+	if r.frameDepth == 0 && r.noGC == 0 {
+		r.PollGoGC()
+	}
 	cl := prepareRun[struct{}](r, fn)
 	// `this` at the top level of a script is the global object regardless of
 	// strictness. Only a strict function invoked without a receiver, and module
@@ -144,7 +174,7 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 	if r.frameDepth == 0 {
 		r.turnStarts()
 	}
-	v, err := r.run(cl, this, nil, Undefined, nil)
+	v, err := r.run(cl, this, nil, Undefined, 0)
 	r.endTurn()
 	return v, err
 }
@@ -155,6 +185,9 @@ func (r *Runtime) Call(fn Value, this Value, args []Value) (Value, error) {
 		return Undefined, ErrUnwound
 	}
 	defer r.hostLeave(r.frameDepth)
+	if r.initErr != nil {
+		return Undefined, r.initErr
+	}
 	if r.frameDepth != 0 {
 		return r.call(fn, this, args)
 	}
@@ -174,6 +207,9 @@ func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
 		return Undefined, ErrUnwound
 	}
 	defer r.hostLeave(r.frameDepth)
+	if r.initErr != nil {
+		return Undefined, r.initErr
+	}
 	if r.frameDepth != 0 {
 		return r.construct(fn, args)
 	}
@@ -193,12 +229,12 @@ func (r *Runtime) NewFunction(name string, length int, fn NativeFunc) Value {
 }
 
 // NewObject returns an empty object with the standard prototype.
-func (r *Runtime) NewObject() *Object {
-	return newObject(r.proto.object, ClassObject)
+func (r *Runtime) NewObject() Object {
+	return r.newObj(r.proto.object, ClassObject)
 }
 
 // NewArray returns an array holding the given values.
-func (r *Runtime) NewArray(vals []Value) *Object { return r.newArrayFrom(vals) }
+func (r *Runtime) NewArray(vals []Value) Object { return r.newArrayFrom(vals) }
 
 // GetProp reads a property from a value.
 func (r *Runtime) GetProp(v Value, key Atom) (Value, error) {
@@ -238,10 +274,10 @@ const (
 // undefined where no object of the chain has key, or an accessor's getter,
 // not called. It asks at a proxy, a module's namespace, whose read may
 // evaluate the module, and a mapped arguments object.
-func (r *Runtime) plainProp(o *Object, key Atom) (Value, int) {
-	for ; o != nil; o = o.proto() {
-		if o.class != ClassObject {
-			if o.class == ClassProxy || o.class == ClassModuleNamespace || o.flags&objMappedArguments != 0 {
+func (r *Runtime) plainProp(o Object, key Atom) (Value, int) {
+	for ; o != 0; o = r.objProto(o) {
+		if r.objClass(o) != ClassObject {
+			if r.objClass(o) == ClassProxy || r.objClass(o) == ClassModuleNamespace || r.objFlags(o)&objMappedArguments != 0 {
 				return Undefined, propAsk
 			}
 			if !key.IsIndex() {
@@ -253,10 +289,10 @@ func (r *Runtime) plainProp(o *Object, key Atom) (Value, int) {
 			}
 		}
 		if key.IsIndex() {
-			if v, ok := o.getElem(key.Index()); ok {
+			if v, ok := r.objGetElem(o, key.Index()); ok {
 				return v, propPlain
 			}
-			if o.class != ClassObject {
+			if r.objClass(o) != ClassObject {
 				if v, ok, err := r.getExoticIndex(o, key.Index()); err != nil {
 					return Undefined, propAsk
 				} else if ok {
@@ -264,17 +300,17 @@ func (r *Runtime) plainProp(o *Object, key Atom) (Value, int) {
 				}
 			}
 		}
-		i := o.findOwn(key)
+		i := r.objFindOwn(o, key)
 		if i < 0 {
 			continue
 		}
-		switch p := (ownProp{o, i}); {
+		switch p := (ownProp{r, o, i}); {
 		case p.flags()&propPrivate != 0:
 		case p.flags()&propAccessor == 0:
 			return p.value(), propPlain
 		default:
-			if a := p.getterSetter(); a != nil && a.getter != nil {
-				return Obj(a.getter), propGetter
+			if g, _, ok := r.accessorOf(p.value()); ok && g != 0 {
+				return Obj(g), propGetter
 			}
 			return Undefined, propPlain
 		}
@@ -287,15 +323,15 @@ func (r *Runtime) plainProp(o *Object, key Atom) (Value, int) {
 // an ordinary object has, and one of a name (addPlain).
 func (r *Runtime) SetProp(v Value, key Atom, val Value) error {
 	if v.IsObject() && !key.IsIndex() {
-		if o := v.Object(); o.class == ClassObject {
-			i := o.findOwn(key)
+		if o := v.Object(); r.objClass(o) == ClassObject {
+			i := r.objFindOwn(o, key)
 			if i < 0 {
-				if addPlain(o, key, val) {
+				if r.addPlain(o, key, val) {
 					return nil
 				}
-			} else if o.shape.keys[i].flags&(propPrivate|propAccessor|propUninit|propWritable) == propWritable {
-				o.written(i, val)
-				o.vals()[i] = val
+			} else if r.objShape(o).keys[i].flags&(propPrivate|propAccessor|propUninit|propWritable) == propWritable {
+				r.objWritten(o, i, val)
+				r.storeProp(o, i, val)
 				return nil
 			}
 		}
@@ -312,26 +348,30 @@ func (r *Runtime) setGuarded(v Value, key Atom, val Value) error {
 // addPlain is setProp where o is an ordinary object without key, which is
 // no index, and nothing of its chain has key: o gets the property. It
 // reports whether it wrote.
-func addPlain(o *Object, key Atom, val Value) bool {
-	if o.flags&objExtensible == 0 || !noneHas(o.proto(), key) {
+func (r *Runtime) addPlain(o Object, key Atom, val Value) bool {
+	if r.objFlags(o)&objExtensible == 0 || !r.noneHas(r.objProto(o), key) {
 		return false
 	}
-	o.appendProp(Property{key: key, flags: propDefault, value: val})
+	r.objAppendProp(o, Property{key: key, flags: propDefault, value: val})
 	return true
 }
 
 // DefineProp installs an own data property with the default attributes.
-func (r *Runtime) DefineProp(o *Object, key Atom, val Value) error {
+func (r *Runtime) DefineProp(o Object, key Atom, val Value) error {
 	return r.defineOwnProp(o, key, val, propDefault)
 }
 
 // OwnKeys returns an object's own enumerable string keys.
-func (r *Runtime) OwnKeys(o *Object) []Atom {
-	if o.class == ClassProxy || o.class == ClassModuleNamespace {
+func (r *Runtime) OwnKeys(o Object) []Atom {
+	if c := r.objClass(o); c == ClassProxy || c == ClassModuleNamespace {
 		return r.scriptKeys(o)
 	}
 	r.materializeFunctionProto(o)
-	keys := o.ownKeys(false, r.atoms)
+	keys := r.objOwnKeys(o, false, r.atoms)
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinRef(heap.Ref(o))
+	r.pinKeys(keys)
 	out := keys[:0]
 	for _, k := range keys {
 		if yes, err := r.isEnumerable(o, k); err == nil && yes {
@@ -343,9 +383,15 @@ func (r *Runtime) OwnKeys(o *Object) []Atom {
 
 // scriptKeys is OwnKeys of a proxy, whose traps are the script's, or of a
 // module's namespace, which may evaluate the module.
-func (r *Runtime) scriptKeys(o *Object) []Atom {
+func (r *Runtime) scriptKeys(o Object) []Atom {
 	defer r.hostLeave(r.frameDepth)
-	keys := o.ownKeys(false, r.atoms)
+	keys := r.objOwnKeys(o, false, r.atoms)
+	// What is asked of each key may run script, which may leave the names of
+	// the others to the list alone.
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinRef(heap.Ref(o))
+	r.pinKeys(keys)
 	out := keys[:0]
 	for _, k := range keys {
 		// A key whose enumerability cannot be decided without running code
@@ -359,9 +405,9 @@ func (r *Runtime) scriptKeys(o *Object) []Atom {
 }
 
 // ToString converts a value to a string, which may call user code.
-func (r *Runtime) ToString(v Value) (*String, error) {
+func (r *Runtime) ToString(v Value) (String, error) {
 	if v.IsNumber() {
-		return r.numberString(v.num), nil
+		return r.numberString(v.Number()), nil
 	}
 	if v.IsObject() {
 		return r.objectToString(v)
@@ -370,7 +416,7 @@ func (r *Runtime) ToString(v Value) (*String, error) {
 }
 
 // objectToString is ToString of an object, whose conversion may be a script's.
-func (r *Runtime) objectToString(v Value) (*String, error) {
+func (r *Runtime) objectToString(v Value) (String, error) {
 	defer r.hostLeave(r.frameDepth)
 	return r.toString(v)
 }
@@ -388,21 +434,6 @@ func (r *Runtime) objectToNumber(v Value) (float64, error) {
 	defer r.hostLeave(r.frameDepth)
 	return r.toNumber(v)
 }
-
-// Iterate drives the iteration protocol over a value.
-func (r *Runtime) Iterate(v Value, fn func(Value) error) error {
-	defer r.hostLeave(r.frameDepth)
-	return r.iterate(v, fn)
-}
-
-// IsCallable reports whether a value can be called.
-func IsCallable(v Value) bool { return isCallable(v) }
-
-// IsArray reports whether a value is an array.
-func IsArray(v Value) bool { return v.IsObject() && v.Object().IsArray() }
-
-// ArrayElements exposes an array's dense storage for the marshalling layer.
-func ArrayElements(o *Object) []Value { return o.elemsOf() }
 
 // IsHole reports whether an array element is absent.
 func IsHole(v Value) bool { return isHole(v) }
@@ -437,7 +468,7 @@ func (r *Runtime) ThrowError(err error) error {
 		return t
 	}
 	o := r.newError(errError, err.Error())
-	o.dataOf().(*Thrown).cause = err
+	r.objData(o).(*Thrown).cause = err
 	return r.throw(Obj(o))
 }
 
@@ -494,7 +525,7 @@ func (r *Runtime) LooseEquals(a, b Value) (Value, error) {
 // new Boolean(x) produces an object, and nothing else distinguishes the two
 // calls from inside the implementation.
 func (r *Runtime) Constructing() bool {
-	if r.jitTopPutOff() != nil {
+	if r.jitTopPutOff() != 0 {
 		return false
 	}
 	f := r.topFrame()
@@ -507,7 +538,7 @@ func (r *Runtime) Constructing() bool {
 // newTarget returns the new.target of the running native call, which a
 // constructor needs when its behaviour depends on whether it was subclassed.
 func (r *Runtime) newTarget() Value {
-	if r.jitTopPutOff() != nil {
+	if r.jitTopPutOff() != 0 {
 		return Undefined
 	}
 	f := r.topFrame()
@@ -543,7 +574,7 @@ func (r *Runtime) installEval() {
 		// indirect eval, which runs in global scope. A direct call never gets
 		// here: the interpreter recognizes it and evaluates in the caller's
 		// scope instead.
-		return rt.evalIndirect(src.String().Go())
+		return rt.evalIndirect(rt.strGo(src.String()))
 	})
 
 	fnProto := r.proto.function
@@ -553,7 +584,7 @@ func (r *Runtime) installEval() {
 	}
 	_ = fnProto
 	ctor := ctorVal.Object()
-	*ctor.dataSlot() = &funcData{
+	r.objSetData(ctor, &funcData{
 		realm:    r.Realm,
 		name:     nameOf("Function"),
 		length:   1,
@@ -561,7 +592,7 @@ func (r *Runtime) installEval() {
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return rt.evalDynamicFunction("function anonymous(", args)
 		},
-	}
+	})
 
 	// The three function kinds that are not ordinary each have a constructor of
 	// their own. They are not global: the only way to name one is
@@ -575,19 +606,19 @@ func (r *Runtime) installEval() {
 
 // defDerivedFunctionCtor builds one of the intrinsic constructors that sit
 // alongside Function, whose functions' texts begin with head.
-func (r *Runtime) defDerivedFunctionCtor(name string, proto *Object, base *Object, head string) {
-	if proto == nil {
+func (r *Runtime) defDerivedFunctionCtor(name string, proto Object, base Object, head string) {
+	if proto == 0 {
 		return
 	}
-	c := newObject(base, ClassFunction)
-	*c.dataSlot() = &funcData{
+	c := r.newObj(base, ClassFunction)
+	r.objSetData(c, &funcData{
 		name: nameOf(name), length: 1, ctorKind: ctorBase, realm: r.Realm,
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return rt.evalDynamicFunction(head, args)
 		},
-	}
-	c.setOwnRaw(atomPrototype, Obj(proto), 0)
-	proto.setOwnRaw(atomConstructor, Obj(c), propConfigurable)
+	})
+	r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
+	r.objSetOwnRaw(proto, atomConstructor, Obj(c), propConfigurable)
 }
 
 // wrapEvalError turns a compile failure into a thrown SyntaxError.
@@ -612,24 +643,15 @@ func (r *Runtime) wrapEvalError(err error) error {
 // NewString's own allocation, or, for the empty text, the runtime's one
 // empty string (emptyString), static data, whose weak pointer never goes
 // nil.
-func (r *Runtime) constString(s string) *String {
-	if p, ok := r.strConsts[s]; ok {
-		if v := p.Value(); v != nil {
-			return v
-		}
+func (r *Runtime) constString(s string) String {
+	if v, ok := r.strConsts[s]; ok && v != 0 {
+		return v
 	}
-	v := NewString(s)
+	v := r.newString(s)
 	if r.strConsts == nil {
-		r.strConsts = map[string]weak.Pointer[String]{}
+		r.strConsts = map[string]String{}
 	}
-	if len(r.strConsts) >= r.strConstsSweep {
-		for k, p := range r.strConsts {
-			if p.Value() == nil {
-				delete(r.strConsts, k)
-			}
-		}
-		r.strConstsSweep = 2*len(r.strConsts) + 256
-	}
-	r.strConsts[s] = weak.Make(v)
+	r.strConsts[s] = v
+	r.young.consts = append(r.young.consts, s)
 	return v
 }

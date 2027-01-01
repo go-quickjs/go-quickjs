@@ -1,8 +1,9 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Constructions of classes, base and derived, a derived one's super()
@@ -82,7 +83,7 @@ func TestClassConstructionsOnTrees(t *testing.T) {
 		r.Close()
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
 	if len(r.thisCells) <= 300 {
@@ -105,15 +106,14 @@ func TestDerivedConstructionAllocations(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	makeFn := r.global.getOwn(r.atoms.intern("make")).value()
+	makeFn := r.objGetOwn(r.global, r.atoms.intern("make")).value()
 	const n = 10000
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
+	before := figuresOf(r)
 	if _, err := r.Call(makeFn, Undefined, []Value{Int(n)}); err != nil {
 		t.Fatal(err)
 	}
-	runtime.ReadMemStats(&after)
-	if per := float64(after.Mallocs-before.Mallocs) / n; per > 1.05 && allocsOrdinary() {
-		t.Errorf("%.2f allocations a derived construction, want 1", per)
+	after := before.since(t, r, n*(heap.ObjectHdrSize+3*heap.ValueSize)+few)
+	if per := float64(after.mallocs) / n; per > 1.05 && allocsOrdinary() {
+		countErrorf(t, "%.2f allocations a derived construction, want 1", per)
 	}
 }

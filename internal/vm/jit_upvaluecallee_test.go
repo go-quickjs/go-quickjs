@@ -41,7 +41,7 @@ func TestJITCapturedCalleeSeeded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	for i := range 3 {
 		call := `run(50000)`
 		wv, err := want.Run(compileForTest(t, call))

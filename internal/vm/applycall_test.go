@@ -35,11 +35,11 @@ func TestApplyArgumentsCallsDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := v.Object().elemsOf()
-	if got, want := res[0].String().Go(), "601,302,object,true,true,true,true"; got != want {
+	res := r.objElems(v.Object())
+	if got, want := r.strGo(res[0].String()), "601,302,object,true,true,true,true"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
-	if fd := res[1].Object().fn(); fd.regCall == nil {
+	if fd := r.objFn(res[1].Object()); fd.regCall == nil {
 		t.Errorf("initialize, called by apply, was not given its tree's call")
 	}
 	r.Close()
@@ -97,7 +97,7 @@ func TestForwarderMethodsByShape(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("%s:\n got %s\nwant %s", mode, got, want)
 		}
 		r.Close()
@@ -112,7 +112,7 @@ func TestDenseArgumentListPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := pair.Object().elemsOf()
+	args := r.objElems(pair.Object())
 	call := func(counter int) int {
 		r.interruptCounter = counter
 		v, err := r.callArgumentList(args[0], Undefined, args[1])
@@ -159,7 +159,7 @@ func TestDenseApplyAndSpreadSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1,2,3,3,3|1,2,3,3,3|1|8|99|1" {
+	if got := r.strGo(v.String()); got != "1,2,3,3,3|1,2,3,3,3|1|8|99|1" {
 		t.Fatalf("argument snapshot: %s", got)
 	}
 }
@@ -185,7 +185,7 @@ func TestSharedArgumentsStayTheLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1,2,3|1,2,3|15,15,3,3,1|3" {
+	if got := r.strGo(v.String()); got != "1,2,3|1,2,3|15,15,3,3,1|3" {
 		t.Fatalf("shared arguments: %s", got)
 	}
 }

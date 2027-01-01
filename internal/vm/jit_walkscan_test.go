@@ -63,7 +63,7 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 			// are a native callee's of it where one left native code
 			// last, a level of its own, found below.
 			if wb := int(jitLevelOf(run).Base()); wb >= 0 && wb < len(r.stack) && r.stack[wb].IsObject() {
-				if fd := r.stack[wb].object().fn(); fd != nil && fd.closure != nil {
+				if fd := r.objFn(r.stack[wb].object()); fd != nil && fd.closure != nil {
 					out = append(out, jitTestLevel{fn: fd.closure.fn, e: fd.closure.closureCode.jitReg, at: wb, ctx: i})
 				}
 			}
@@ -361,7 +361,7 @@ func TestJITWalkScansPastTheContexts(t *testing.T) {
 		}
 	}
 	if asked == 0 {
-		t.Error("never asked with a level past the contexts")
+		countErrorf(t, "never asked with a level past the contexts")
 	}
 }
 
@@ -443,7 +443,7 @@ function outer(n) { var s = 0; for (var i = 0; i < n; i++) s += mid(i) + work(i)
 			t.Errorf("got %v, want %v", got, want)
 		}
 		if bridged == 0 || found == 0 {
-			t.Errorf("scans under a level the bridge entered: %d, %d of them finding mid and leaf", bridged, found)
+			countErrorf(t, "scans under a level the bridge entered: %d, %d of them finding mid and leaf", bridged, found)
 		}
 		t.Logf("scans under a level the bridge entered: %d, %d finding mid and leaf", bridged, found)
 	})

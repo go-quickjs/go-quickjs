@@ -76,6 +76,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
@@ -144,15 +145,19 @@ type config struct {
 	gcYield      int8
 	randomSeeded bool
 	randomSeed   int64
+	// heapHooks, which only a test sets, refuse the heap its memory.
+	heapHooks *heap.ReserveHooks
 }
 
 // WithJIT enables the experimental JIT: hot functions are compiled to native
 // code, and regular expressions' patterns to machine code after their first
 // match over a kind of subject. It requires a build with the quickjs_jit tag
 // on linux/amd64, windows/amd64, darwin/arm64 or linux/arm64.
-// Unsupported builds, denied executable memory, and unsupported functions
-// run in the interpreter. Native code is owned by this Runtime and bounded
-// by WithJITMemoryLimit; WithMemoryLimit does not count it, but counts some
+// Unsupported builds, denied executable memory and unsupported functions run in
+// the interpreter. So does a program built with a Go newer than the engine knows,
+// if that Go keeps its stacks in another way: it has no JIT then, and may keep
+// garbage longer. Native code is owned by this Runtime and bounded by
+// WithJITMemoryLimit; WithMemoryLimit does not count it, but counts some
 // of what the Runtime keeps beside each function it runs with the JIT on, so
 // a script near that limit may fail with ErrMemoryLimit a little sooner than
 // with the JIT off (docs/sandboxing.md; for WebAssembly, docs/wasm.md).
@@ -276,7 +281,7 @@ func WithJITBackground(on bool) Option {
 // many as compile at once, each as large as the recent compiles needed --
 // usually a megabyte or two, tens of megabytes while a function of
 // thousands of instructions is compiled -- and lets one go once nothing
-// has compiled in it for two of the collector's cycles.
+// has compiled in it for two of Go's collections.
 //
 // The limit is a ceiling, not a reservation: a runtime holds what its
 // program's hot code takes. Code unused for about a second of the
@@ -285,17 +290,17 @@ func WithJITBackground(on bool) Option {
 // runtime that has gone idle, or moved on to other work, gives back what
 // it no longer runs. When the JIT's memory is full, it drops the code that
 // has gone longest unused, once it is old -- not used within the last two
-// collections or 100 ms -- to make room; while all of it is in use, a
+// of Go's collections or 100 ms -- to make room; while all of it is in use, a
 // function newly hot is not compiled, and runs in the interpreter, until
 // some is old.
 //
 // What the JIT learns of a function first run while its memory is full is
 // kept all the same, and counted from the function's compile or from the
 // JIT's next look at what it holds, within 50 ms of the program's running
-// (sooner after a collection). Until then it is held on top of the limit:
-// what one such stretch of running brings up, measured at up to 400 KB --
-// 224 functions' state -- with the Web Tooling benchmark's tools run under
-// a 2 MB limit, and 380 KB under 8 MB.
+// (sooner after one of Go's collections). Until then it is held on top of
+// the limit: what one such stretch of running brings up, measured at up to
+// 400 KB -- 224 functions' state -- with the Web Tooling benchmark's tools
+// run under a 2 MB limit, and 380 KB under 8 MB.
 //
 // A lower limit makes the JIT slower: with less room, hot code is dropped
 // and compiled again more often, or refused and interpreted, so a program
@@ -321,59 +326,51 @@ func WithJITMemoryLimit(bytes int64) Option {
 
 // WithGCYield sets whether the Runtime waits while Go's collector marks, in
 // a process whose GOMAXPROCS is 1, so that the collector marks at full
-// speed and the script runs none of that time under the write barrier: on
-// waits whatever else the process runs, off never waits. Without the
-// option a Runtime waits so only where nothing else wants the P (below).
+// speed: on waits whatever else the process runs, off never waits. Without
+// the option a Runtime waits so only where nothing else wants the P (below).
+//
+// Go's collector marks what the engine and its host keep in Go's memory. A
+// script's objects are not there: the Runtime collects them itself, on its
+// own goroutine, whatever this option says.
 //
 // With one P, Go runs no dedicated mark worker: a quarter of the P marks,
-// so a mark phase lasts four times its work or more, and all that while
-// each pointer the script stores goes through the collector's write
-// barrier. A script that allocates much runs a quarter to a third of its
-// time so: at GOMAXPROCS=1 the V8 benchmark suite took 1.16 times as long
-// as with the collector stopping the world (GODEBUG=gcstoptheworld=1), with
-// WithJIT and without. Waiting, when the runtime finds the
-// collector marking -- at its interrupt checks, which come at least every
-// thousand loop iterations or four thousand calls, in the native
-// interpreter's and the baseline tier's code at their budgets' polls, and
-// where the JIT's code returns to Go or calls it -- it sleeps until the
-// marking ends, its P idle,
-// and Go marks with the idle P at full speed: the suite took 1.02 times as
-// long as with the world stopped, 1.03 with the JIT, 85% of the difference
-// won back.
+// so a mark phase lasts four times its work or more. Waiting, when the
+// runtime finds the collector marking -- at its interrupt checks, which come
+// at least every thousand loop iterations or four thousand calls, in the
+// native interpreter's and the baseline tier's code at their budgets' polls,
+// and where the JIT's code returns to Go or calls it -- it sleeps until the
+// marking ends, its P idle, and Go marks with the idle P at full speed.
 //
-// The cost is a pause: each wait lasts one mark phase, as a stop-the-world
-// collection would -- 20 ms at most in that suite, longer the more the
-// program holds -- and the script does no work meanwhile. It helps only
-// while the P would be idle otherwise. Another goroutine of the process
-// that wants the CPU -- a busy loop, another request's work -- takes the P
-// while the runtime waits, the marking goes on at a quarter of it, and the
-// runtime waits that much longer: beside a goroutine that spins, the suite
-// took 1.12 times as long waiting as not, and a single wait
-// up to 115 ms.
+// The cost is a pause: each wait lasts one mark phase, longer the more the
+// process holds in Go's memory, and the script does no work meanwhile. It
+// helps only while the P would be idle otherwise. Another goroutine of the
+// process that wants the CPU -- a busy loop, another request's work -- takes
+// the P while the runtime waits, the marking goes on at a quarter of it, and
+// the runtime waits that much longer.
 //
 // Without the option, a Runtime waits so unless its waits find that cost,
 // which Go's own accounts prove: Go marks with an idle P, or leaves it
 // idle, only while no goroutine is runnable, so either while the runtime
 // waited proves the P was free, and a goroutine that holds it leaves both
 // at none. Once the process's waits add up to 32 ms, the P free for under
-// an eighth of them found it taken -- alone it was free for a quarter to
-// all of every such window, beside a spinning goroutine for none -- and
-// the process's runtimes stop waiting for the 8 mark phases after, twice
-// as many after each further such finding up to 64, then try again;
-// beside a goroutine that stays, about 32 ms of waiting in 65 phases, and
-// the first 32 ms a process pays before it knows (beside a spinning
-// goroutine, two bundles in a fresh process took 3.7% longer than not
-// waiting, against 15.9% waiting regardless). The backoff is the
-// process's, since another goroutine takes the process's P, so a runtime
-// made beside one takes it up rather than waiting as long again. It does
-// not wait where GODEBUG has the collector stop the world already. WithGCYield(true) waits regardless, for a process that gives
-// its one CPU to one runtime at a time; WithGCYield(false) never waits.
+// an eighth of them found it taken, and the process's runtimes stop waiting
+// for the 8 mark phases after, twice as many after each further such finding
+// up to 64, then try again. The backoff is the process's, since another
+// goroutine takes the process's P, so a runtime made beside one takes it up
+// rather than waiting as long again. It does not wait where GODEBUG has the
+// collector stop the world already. WithGCYield(true) waits regardless, for
+// a process that gives its one CPU to one runtime at a time;
+// WithGCYield(false) never waits.
 //
 // It does nothing while GOMAXPROCS is more than 1: Go then marks on other
 // Ps, or on idle ones, while the script runs. The runtime reads GOMAXPROCS
 // at its first check while the collector marks, after each wait and every
 // 64 checks made while the collector marks, so a change from 1 is seen at
 // the next mark phase and one to 1 within 64 such checks.
+//
+// Deprecated: a script's values are in the engine's own heap, which Go's
+// collector does not mark, so that waiting for it gains 1 to 2% where it had
+// gained more than a tenth. The option goes in v0.52.0, and with it the wait.
 func WithGCYield(on bool) Option {
 	return func(c *config) {
 		c.gcYield = -1
@@ -402,18 +399,30 @@ var gcYieldModes = [3]vm.GCYieldMode{vm.GCYieldOff, vm.GCYieldAuto, vm.GCYieldOn
 // What is limited is what the script holds -- what it can still reach --
 // not what it has allocated over its life, which may be any amount, nor what
 // the process takes from the system. Memory the script has let go of is not
-// counted, though Go has not yet collected it, and Go lets its heap grow
-// past what is live before it collects, so a process running a script near
-// its limit uses more than the limit: about one and a half to two times it
-// with Go's default collector settings. Size a host for that, or bound the
-// process as a whole with GOMEMLIMIT (runtime/debug.SetMemoryLimit).
+// counted, though the runtime has not yet collected it, and the runtime lets
+// its heap grow past what is live before it collects. So a process running a
+// script near its limit uses more than the limit: one and a half to three
+// times it for most scripts, and up to five for one that replaces arrays of
+// some kilobytes at random. Size a host for that. GOMEMLIMIT
+// (runtime/debug.SetMemoryLimit) is no such limit: near it the process's
+// garbage is collected sooner, the runtimes' included, but what is alive may
+// pass it.
 //
-// It is an estimate, within 15% of Go's live heap for each kind of value a
-// script can hold: what a host holds for the script, and what Go closures
-// inside the engine capture, is not counted. A string cut from another shares
-// its bytes only while it is at least half of them, so that it holds at most
-// twice what it is counted at; a shorter one is copied. A runtime with a limit
-// is a little slower to allocate.
+// What the host holds counts too: a Value it keeps counts against the limit,
+// with all that it reaches, until Go finds the host has dropped it, which the
+// engine has Go look for before it stops a script.
+//
+// A script is to leave a 32nd of its limit free. One that does not may be
+// stopped with ErrMemoryLimit though what it asks for would fit: it is once it
+// has met its limit four times in a row with less than that free. Else a
+// script that lives just under its limit would spend its time having its
+// memory measured.
+//
+// It is an estimate, within 15% of the live heap for each kind of value a
+// script can hold; what Go closures inside the engine capture is not counted.
+// A string cut from another shares its bytes where it is at least a quarter of
+// them, and is then counted with the whole of the other; a shorter one is
+// copied. A runtime with a limit is a little slower to allocate.
 func WithMemoryLimit(bytes int64) Option {
 	return func(c *config) { c.memoryLimit = bytes }
 }
@@ -588,6 +597,15 @@ func WithNodeQuirks() Option {
 }
 
 // New creates a Runtime with the standard globals installed.
+//
+// It returns one though the system has no memory for it: no address space for
+// its heap, or no memory for the globals. Such a Runtime runs nothing. Each of
+// its methods that returns an error returns the one that says why, which is
+// ErrMemoryLimit to errors.Is and wraps the system's error, if there is one;
+// but those that only read source (CheckSyntax, CheckModuleSyntax, Compile) do
+// their work, and Close returns nil. Its other methods do nothing or return a
+// zero value. So the first Eval tells. A limit of WithMemoryLimit is never why,
+// however low: it is on what a script holds beyond the globals.
 func New(opts ...Option) *Runtime {
 	var c config
 	for _, o := range opts {
@@ -606,6 +624,7 @@ func New(opts ...Option) *Runtime {
 		GCYieldMode:    gcYieldModes[c.gcYield+1],
 		RandomSeeded:   c.randomSeeded,
 		RandomSeed:     c.randomSeed,
+		HeapHooks:      c.heapHooks,
 	}), nodeQuirks: c.nodeQuirks, noCodeGeneration: c.noCodeGeneration,
 		moduleFetchLimit: c.moduleFetchLimit, debug: c.debug}
 	switch c.jitBackground {
@@ -622,6 +641,9 @@ func New(opts ...Option) *Runtime {
 	// runtime runs no more script (vm.Unwound).
 	r.rt.OnUnwound = r.closeBroken
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	if r.rt.InitErr() != nil {
+		return r
+	}
 	if !c.noCodeGeneration {
 		r.installCodeGeneration()
 	}
@@ -671,16 +693,48 @@ func (r *Runtime) Close() error {
 	}
 	hooks := r.onClose
 	r.onClose = nil
+	defer func() { // though a hook of the host's panics
+		if rt != nil {
+			rt.ReleaseClosed()
+		}
+		r.rt = nil
+	}()
 	for i := len(hooks) - 1; i >= 0; i-- {
 		if hooks[i] != nil {
 			(*hooks[i])()
 		}
 	}
-	if rt != nil {
-		rt.ReleaseClosed()
-	}
-	r.rt = nil
 	return nil
+}
+
+// GC runs a major garbage collection on the runtime's JavaScript heap,
+// reclaiming unreachable JavaScript objects, strings, BigInts, shapes, and
+// released host handles, and gives the memory they lay in back to the system.
+// It takes a few milliseconds for what is alive and for what is given back, and
+// does not wait for Go's collector, but has it run on a goroutine of its own if
+// what the runtime let go of was much of Go's heap.
+//
+// A runtime collects as its scripts run, and keeps memory for what they are to
+// allocate next. A host calls GC where they are to run no more for a while: as
+// it puts a runtime back into a pool or leaves it unused for minutes. A runtime
+// that is only called now and then collects by itself, some two minutes after
+// its last full collection; one that is not called at all does nothing, and
+// keeps what it had. If called inside
+// a non-collecting section (such as a Go callback invoked from JavaScript),
+// collection is deferred to the next safepoint. Calling GC on a nil or closed
+// runtime is a no-op. Like every Runtime method, GC must be called on the
+// runtime's goroutine.
+func (r *Runtime) GC() {
+	if r == nil || r.closed || r.rt == nil {
+		return
+	}
+	g, ok := r.enterHost(true)
+	if !ok {
+		return
+	}
+	defer g.Exit()
+	r.rt.GC()
+	g.Complete()
 }
 
 // OnClose has fn run when the runtime is closed, which is where a host
@@ -724,7 +778,11 @@ func (r *Runtime) Context() context.Context {
 }
 
 // ErrMemoryLimit is returned when a script has exceeded the memory limit
-// WithMemoryLimit set.
+// WithMemoryLimit set, or filled the engine's heap where no limit is set: 32
+// GiB at most, and less where the process's address space is small. A Runtime
+// that New had no memory for returns an error that wraps it. Where no
+// memory at all is left for what the engine was doing, the runtime is closed
+// too, and its other methods return ErrClosed.
 var ErrMemoryLimit = vm.ErrMemoryLimit
 
 // ErrClosed is returned by a Runtime that has been closed.
@@ -823,6 +881,11 @@ func (r *Runtime) guard(err *error, nested bool, depth int, ended *bool) {
 		panic(p)
 	}
 	r.closeBroken()
+	if u.Value == any(ErrMemoryLimit) {
+		// The engine's heap had no memory at all for an allocation.
+		*err = ErrMemoryLimit
+		return
+	}
 	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, u.Value, u.Stack)
 }
 
@@ -875,8 +938,8 @@ func hostReturned(rt *vm.Runtime, depth int) {
 // Try sets no time limit: use CallContext for that. Call it on the runtime's
 // own goroutine, and keep no result of a failed fn.
 func (r *Runtime) Try(fn func() error) (err error) {
-	if r.closed {
-		return ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return err
 	}
 	// An exit of fn's own is none of the runtime's: only frames left tell.
 	ended := true
@@ -934,12 +997,22 @@ func (r *Runtime) EvalFileContext(ctx context.Context, name, src string) (Value,
 	return r.evalIn(ctx, nil, name, src)
 }
 
+func (r *Runtime) closedOrInitErr() error {
+	if r == nil || r.closed || r.rt == nil {
+		return ErrClosed
+	}
+	if err := r.rt.InitErr(); err != nil {
+		return err
+	}
+	return nil
+}
+
 // evalInternal evaluates a script of this module's own -- the standard
 // library's, qjs's -- compiled as though the runtime had no debugger, so
 // that one neither lists it nor stops in it.
 func (r *Runtime) evalInternal(name, src string) (Value, error) {
-	if r.closed {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	return r.guarded(func() (Value, error) {
 		fn, err := compileScript(src, name, compileConfig{}, r.nodeQuirks, false)
@@ -952,8 +1025,16 @@ func (r *Runtime) evalInternal(name, src string) (Value, error) {
 
 func init() {
 	hostaccess.VM = func(rt any) *vm.Runtime { return rt.(*Runtime).rt }
-	hostaccess.Wrap = func(rt any, v vm.Value) any { return Value{v: v, rt: rt.(*Runtime).rt} }
-	hostaccess.Unwrap = func(v any) vm.Value { return v.(Value).v }
+	hostaccess.Usable = func(rt any) error { return rt.(*Runtime).closedOrInitErr() }
+	hostaccess.Wrap = func(rt any, v vm.Value) any { return wrapValue(rt.(*Runtime).rt, v) }
+	hostaccess.Unwrap = func(v any) vm.Value {
+		val := v.(Value)
+		if val.closed() {
+			return vm.Undefined
+		}
+		return val.v
+	}
+	hostaccess.ValueVM = func(v any) *vm.Runtime { return v.(Value).rt }
 	hostaccess.EvalInternal = func(rt any, name, src string) (any, error) {
 		return rt.(*Runtime).evalInternal(name, src)
 	}
@@ -965,8 +1046,8 @@ func init() {
 // evalIn runs a script in a realm, or in the runtime's own when re is nil, and
 // then the jobs it queued.
 func (r *Runtime) evalIn(ctx context.Context, re *vm.Realm, name, src string) (Value, error) {
-	if r.closed {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	return r.guarded(func() (Value, error) {
 		fn, err := r.compile(src, name)
@@ -985,10 +1066,20 @@ func (r *Runtime) runIn(ctx context.Context, re *vm.Realm, fn *bytecodeFunc) (re
 
 // runCode is runIn for fn, as a program a host may run again, if program.
 func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, program bool) (result Value, err error) {
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
+	}
+	g, ok := r.enterHost(true)
+	if !ok {
+		return Value{}, r.closedOrInitErr()
+	}
+	defer g.ExitTo(&err)
+
 	rt := r.rt
+	rt.PollGoGC()
 	outer := rt.Context()
-	nested, leave := r.enter(ctx)
-	defer leave()
+	nested, ctxL := r.enter(ctx)
+	defer ctxL.leave()
 
 	var v vm.Value
 	switch {
@@ -1008,22 +1099,38 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 		if !nested {
 			rt.ReleaseClosed()
 		}
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
 		endNested(rt, nested, ctx, outer)
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
+	// Pin v across DrainJobs (which may collect) until wrapValue installs its HostRoot.
+	sc := rt.Heap().OpenHandleScope()
+	rt.Heap().PinValue(v.HeapValue())
 	// Promise reactions are queued rather than run synchronously, so the queue
 	// is drained before returning; otherwise a then callback registered by the
 	// script would never run. From inside a running script it is left for
 	// that script's turn to drain, as its own reactions are.
 	if !nested {
-		if err := r.rt.DrainJobs(); err != nil {
+		if err := rt.DrainJobs(); err != nil {
+			if !r.closed && !rt.HeapClosed() {
+				rt.Heap().CloseHandleScope(sc)
+			}
+			g.Complete()
 			return Value{}, r.wrapError(err)
 		}
 	}
-	return Value{v: v, rt: r.rt}, nil
+	if r.closed || rt.HeapClosed() {
+		g.Complete()
+		return Value{}, ErrClosed
+	}
+	out := wrapValue(rt, v)
+	rt.Heap().CloseHandleScope(sc)
+	g.Complete()
+	return out, nil
 }
 
 // endNested ends the stop of a call made from inside a running script --
@@ -1038,6 +1145,36 @@ func endNested(rt *vm.Runtime, nested bool, ctx, outer context.Context) {
 	}
 }
 
+// ctxLeave restores a Runtime's execution context and async context without
+// allocating an escaping closure holding a raw vm.Value.
+type ctxLeave struct {
+	r         *Runtime
+	rt        *vm.Runtime
+	nested    bool
+	prev      context.Context
+	prevAsync vm.Value
+	// root keeps prevAsync while script runs.
+	root   *heap.RootCell
+	cancel func()
+}
+
+func (l ctxLeave) leave() {
+	if l.nested {
+		if l.cancel != nil {
+			l.cancel()
+		}
+		l.rt.SetContext(l.prev)
+		l.r.watchStop()
+		return
+	}
+	l.rt.SetContext(l.prev)
+	l.r.watchStop()
+	l.rt.SetAsyncContext(l.prevAsync)
+	if l.root != nil {
+		l.rt.ReleaseHostRoot(l.root)
+	}
+}
+
 // enter sets the context a call runs under, and returns whether the call is
 // made from inside a running script and what restores things after it.
 //
@@ -1045,7 +1182,7 @@ func endNested(rt *vm.Runtime, nested bool, ctx, outer context.Context) {
 // of that script: it runs under the script's context as well as its own, so
 // the script's deadline still bounds it, and the script's is what is in
 // force again after it.
-func (r *Runtime) enter(ctx context.Context) (nested bool, leave func()) {
+func (r *Runtime) enter(ctx context.Context) (nested bool, leave ctxLeave) {
 	// The engine is held here rather than read again on the way out: a Go
 	// function the script called may have closed the Runtime, which lets go
 	// of it.
@@ -1057,14 +1194,15 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave func()) {
 		prev, prevAsync := rt.Context(), rt.AsyncContext()
 		rt.SetContext(ctx)
 		r.watchStop()
-		return false, func() {
-			rt.SetContext(prev)
-			r.watchStop()
-			rt.SetAsyncContext(prevAsync)
+		leave := ctxLeave{r: r, rt: rt, prev: prev, prevAsync: prevAsync}
+		if prevAsync.NeedsHostRoot() {
+			leave.root = rt.NewHostRoot(prevAsync)
 		}
+		return false, leave
 	}
 	outer := rt.Context()
-	run, cancel := ctx, func() {}
+	var run context.Context = ctx
+	var cancel func()
 	switch {
 	case outer == nil:
 	case ctx == nil || ctx.Done() == nil:
@@ -1074,16 +1212,12 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave func()) {
 		c, cancel = context.WithCancel(ctx)
 		stop := context.AfterFunc(outer, cancel)
 		run = c
-		prev := cancel
-		cancel = func() { stop(); prev() }
+		prevCancel := cancel
+		cancel = func() { stop(); prevCancel() }
 	}
 	rt.SetContext(run)
 	r.watchStop()
-	return true, func() {
-		cancel()
-		rt.SetContext(outer)
-		r.watchStop()
-	}
+	return true, ctxLeave{r: r, rt: rt, nested: true, prev: outer, cancel: cancel}
 }
 
 // compile parses and compiles source text.
@@ -1121,37 +1255,64 @@ func compileScript(src, name string, c compileConfig, nodeQuirks, debug bool) (*
 
 // Global returns the global object.
 func (r *Runtime) Global() Value {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
-	return Value{v: vmObj(r.rt.Global()), rt: r.rt}
+	return wrapValue(r.rt, vmObj(r.rt.Global()))
 }
 
 // Get reads a global by name.
-func (r *Runtime) Get(name string) (Value, error) {
+func (r *Runtime) Get(name string) (_ Value, err error) {
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
+	}
+	g, ok := r.enterHost(false)
+	if !ok {
+		return Value{}, r.closedOrInitErr()
+	}
+	defer g.ExitTo(&err)
+	rt := r.rt
+	v, err := rt.GetProp(vmObj(rt.Global()), rt.Intern(name))
 	if r.closed {
+		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
-	v, err := r.rt.GetProp(vmObj(r.rt.Global()), r.rt.Intern(name))
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	return Value{v: v, rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(rt, v), nil
 }
 
 // Set defines a global.
 //
 // The value is converted with the same rules as Encode, so an ordinary Go
 // function, map, slice or struct can be handed to script directly.
-func (r *Runtime) Set(name string, v any) error {
-	if r.closed {
-		return ErrClosed
-	}
-	val, err := r.encode(v)
-	if err != nil {
+func (r *Runtime) Set(name string, v any) (err error) {
+	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
-	return r.wrapError(r.rt.DefineProp(r.rt.Global(), r.rt.Intern(name), val))
+	g, ok := r.enterHost(false)
+	if !ok {
+		return r.closedOrInitErr()
+	}
+	defer g.ExitTo(&err)
+	rt := r.rt
+	val, err := r.encode(v)
+	if err != nil {
+		g.Complete()
+		return err
+	}
+	err = rt.DefineProp(rt.Global(), rt.Intern(name), val)
+	if r.closed {
+		rt.ReleaseClosed()
+		g.Complete()
+		return ErrClosed
+	}
+	g.Complete()
+	return r.wrapError(err)
 }
 
 // DetachArrayBuffer releases an ArrayBuffer's storage, as transferring it to
@@ -1160,14 +1321,22 @@ func (r *Runtime) Set(name string, v any) error {
 // Every view over the buffer then throws on access, which is what makes the
 // transfer safe: the previous owner cannot keep reading through a view it made
 // earlier. A host implementing structured cloning needs exactly this.
-func (r *Runtime) DetachArrayBuffer(v Value) error {
-	if r.closed {
-		return ErrClosed
+func (r *Runtime) DetachArrayBuffer(v Value) (err error) {
+	if err := r.closedOrInitErr(); err != nil {
+		return err
 	}
-	if v.foreign(r.rt) {
-		return ErrForeignValue
+	g, ok := r.enterHost(false)
+	if !ok {
+		return r.closedOrInitErr()
 	}
-	return r.wrapError(r.rt.DetachArrayBuffer(v.v))
+	defer g.ExitTo(&err)
+	if err := v.checkIncoming(r.rt); err != nil {
+		g.Complete()
+		return err
+	}
+	err = r.wrapError(r.rt.DetachArrayBuffer(v.v))
+	g.Complete()
+	return err
 }
 
 // AbstractModuleSource returns %AbstractModuleSource%, the abstract
@@ -1176,10 +1345,10 @@ func (r *Runtime) DetachArrayBuffer(v Value) error {
 // -- WebAssembly, say -- reaches it here to extend it. JavaScript modules have
 // no source: importing one's is a SyntaxError.
 func (r *Runtime) AbstractModuleSource() Value {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
-	return Value{v: vmObj(r.rt.AbstractModuleSource()), rt: r.rt}
+	return wrapValue(r.rt, vmObj(r.rt.AbstractModuleSource()))
 }
 
 // wrapError converts an engine error into the public form.
@@ -1204,7 +1373,7 @@ func (r *Runtime) wrapError(err error) error {
 // never run script or call into the runtime in any other way. The engine calls
 // it in the middle of a built-in and promises nothing about script run from it.
 func (r *Runtime) SetClock(fn func() time.Time) {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return
 	}
 	if fn == nil {
@@ -1228,7 +1397,7 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 // never run script or call into the runtime in any other way. The engine calls
 // it in the middle of a built-in and promises nothing about script run from it.
 func (r *Runtime) SetRandomSource(src rand.Source) {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return
 	}
 	if src != nil {
@@ -1255,7 +1424,7 @@ func (s *hostSource) Uint64() uint64 {
 // than from the host's possibly different copy, and one whose name that data
 // does not know by its offset. Passing nil restores the host's zone.
 func (r *Runtime) SetTimeZone(loc *time.Location) {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return
 	}
 	r.rt.SetTimeZone(loc)
@@ -1265,7 +1434,7 @@ func (r *Runtime) SetTimeZone(loc *time.Location) {
 // without saying which, as WithLocale does. Passing an empty tag restores the
 // language the machine is set to.
 func (r *Runtime) SetLocale(tag string) {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return
 	}
 	r.rt.SetLocale(tag)
@@ -1274,7 +1443,7 @@ func (r *Runtime) SetLocale(tag string) {
 // Locale reports the language this runtime formats in when a script does not
 // say which.
 func (r *Runtime) Locale() string {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return ""
 	}
 	return r.rt.Locale()
@@ -1304,7 +1473,7 @@ type ModuleLoader func(specifier, referrer string) (source string, resolved stri
 
 // SetModuleLoader installs the loader used to resolve imports.
 func (r *Runtime) SetModuleLoader(fn ModuleLoader) {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return
 	}
 	r.rt.SetModuleLoader(vm.ModuleLoader(fn))
@@ -1366,7 +1535,7 @@ type AsyncModuleLoader func(ctx context.Context, req ModuleRequest, done func(Lo
 // a ModuleLoader reads; so does linking a graph whose modules have not been
 // fetched. A nil loader removes it.
 func (r *Runtime) SetAsyncModuleLoader(fn AsyncModuleLoader) {
-	if r.closed {
+	if r.closedOrInitErr() != nil {
 		return
 	}
 	var loader vm.AsyncModuleLoader
@@ -1460,19 +1629,21 @@ func (r *Runtime) EvalModule(specifier, source string) (Value, error) {
 // A module can loop forever just as a script can, so a host running untrusted
 // modules needs the same bound EvalContext gives it.
 func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source string) (Value, error) {
-	if r.closed {
-		return Value{}, ErrClosed
-	}
-	if r.rt == nil {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	return r.guarded(func() (Value, error) { return r.evalModule(ctx, specifier, source) })
 }
 
 // evalModule is EvalModuleContext, unguarded.
-func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (Value, error) {
-	_, leave := r.enter(ctx)
-	defer leave()
+func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (v Value, err error) {
+	g, ok := r.enterHost(true)
+	if !ok {
+		return Value{}, r.closedOrInitErr()
+	}
+	defer g.ExitTo(&err)
+	_, ctxL := r.enter(ctx)
+	defer ctxL.leave()
 
 	// The compiler callback is needed even without a loader, so that the entry
 	// point itself can be compiled.
@@ -1484,19 +1655,23 @@ func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (Val
 	// which lets go of it.
 	rt := r.rt
 	if rt.HasModule(specifier) {
+		g.Complete()
 		return Value{}, fmt.Errorf("%w: %q", ErrModuleExists, specifier)
 	}
 	mod, err := r.compileAndRegisterModule(specifier, source)
 	if err != nil {
+		g.Complete()
 		return Value{}, err
 	}
 	err = rt.Link(mod)
 	if r.closed {
 		// A loader closed the Runtime, which halted the linking.
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	// Evaluation hands back a promise for the graph. The jobs are drained
@@ -1510,29 +1685,36 @@ func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (Val
 		// The module closed the Runtime, which stopped it; the stack it ran
 		// on is free now.
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	release := rt.HoldModuleResult(done)
+	hold := rt.HoldModuleResult(done)
 	err = rt.DrainJobs()
-	release()
+	hold.Release()
 	if r.closed {
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	if err := r.rt.ModuleResult(done); err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	ns, err := r.rt.ModuleNamespace(mod)
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	return Value{v: vmObj(ns), rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(r.rt, vmObj(ns)), nil
 }
 
 // WithoutCodeGeneration disables eval and the Function constructor.

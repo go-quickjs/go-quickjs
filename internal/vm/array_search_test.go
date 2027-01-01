@@ -136,7 +136,7 @@ func TestArraySearches(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", c.src, err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Fatalf("%s, round %d:\n got %s\nwant %s", c.src, round, got, c.want)
 			}
 		}

@@ -22,10 +22,11 @@ function idOf(f) {
 }
 function probe(n) {
 	var old = Error.prepareStackTrace;
-	Error.prepareStackTrace = function (e, sites) { return sites };
+	Error.prepareStackTrace = function (e, sites) { collect(); return sites };
 	var o = {};
 	Error.captureStackTrace(o, until);
 	var sites = o.stack;
+	collect();
 	Error.prepareStackTrace = old;
 	var out = [];
 	for (var i = 0; i < sites.length; i++) {
@@ -101,9 +102,12 @@ class Err extends Error {}
 class Err2 extends Err {}
 cases.error = function (i) {
 	var e = new Err2("q");
+	collect();
 	frames = e.stack.split("\n").slice(0, 2).join(",").replace(/\(.*/, "");
+	collect();
 	return i;
 };
+if (!globalThis.collect) globalThis.collect = () => {};
 `
 
 // frameFunctionsAsm's are linked asm.js functions, which typed code runs
@@ -182,14 +186,23 @@ var frameFunctionsWant = [][2]string{
 
 // TestFrameFunctions pins what a CallSite, a function's caller and an
 // error's stack say of frames that run another function's code, with the
-// native handlers and with the Go table.
+// native handlers and with the Go table. A trace is made old before its text, or
+// the array of its CallSites, is, and must tell of it: collect() looks.
 func TestFrameFunctions(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{true, false} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			t.Parallel()
-			r := newTestRuntime(t, Config{}.withNative(native))
+			checks := heapChecksDefault
+			checks.Poison, checks.Remembered = true, 1
+			c := Config{}.withNative(native)
+			if c.test == nil {
+				c.test = &testConfig{}
+			}
+			c.test.heapChecks = &checks
+			r := newTestRuntime(t, c)
 			defer r.Close()
+			collectToldForTest(t, r)
 			frameFunctionsCheck(t, r, 3)
 		})
 	}
@@ -206,7 +219,7 @@ func frameFunctionsCheck(t *testing.T, r *Runtime, n int) {
 		v, err := r.Run(compileForTest(t, fmt.Sprintf("run(%q, %d)", c[0], n)))
 		if err != nil {
 			t.Errorf("%s: %v", c[0], err)
-		} else if got := v.String().Go(); got != c[1] {
+		} else if got := r.strGo(v.String()); got != c[1] {
 			t.Errorf("%s:\n\t%s, want\n\t%s", c[0], got, c[1])
 		}
 	}

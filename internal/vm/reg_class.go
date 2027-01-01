@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // The register form's classes, private names, super and this
 // (docs/register-interpreter.md, "The operations"): cold operations, each
@@ -19,8 +22,9 @@ func (r *Runtime) regSetFieldInit(f *frame, c *regCode, pc int, w bytecode.RInst
 	a := regs[w.A()]
 	b := regs[w.B()]
 	if a.IsObject() && b.IsObject() {
-		if fd := a.Object().fn(); fd != nil {
+		if fd := r.ownFn(a.Object()); fd != nil {
 			fd.setFieldInit(b.Object())
+			r.heap.ObjectBarrier(heap.Ref(a.Object()))
 		}
 	}
 	return nil
@@ -35,7 +39,7 @@ func (r *Runtime) regDefineMethod(f *frame, c *regCode, pc int, w bytecode.RInst
 		// A static member named after a function's synthesized length
 		// or name replaces it in place, so it has to exist first.
 		r.materializeFunctionProp(a.Object(), key)
-		a.Object().setOwnRaw(key, b, propWritable|propConfigurable)
+		r.objSetOwnRaw(a.Object(), key, b, propWritable|propConfigurable)
 	}
 	return nil
 }
@@ -142,17 +146,17 @@ func (r *Runtime) regDefinePrivateField(f *frame, c *regCode, pc int, w bytecode
 		// A private field can only be added once. A constructor that
 		// returns an object it has already built would otherwise give
 		// it the same field twice.
-		if a.Object().getOwn(key).ok() {
+		if r.objGetOwn(a.Object(), key).ok() {
 			return r.throwTypeError("%s is already present on this object", r.atoms.name(key))
 		}
-		if !a.Object().IsExtensible() {
+		if !r.objIsExtensible(a.Object()) {
 			return r.throwTypeError("cannot add %s to a non-extensible object", r.atoms.name(key))
 		}
 		flags := propFlags(propWritable | propPrivate)
 		if op == bytecode.RDefinePrivateMethod {
 			flags = propPrivate
 		}
-		a.Object().setOwnRaw(key, b, flags)
+		r.objSetOwnRaw(a.Object(), key, b, flags)
 	}
 	return nil
 }
@@ -181,11 +185,11 @@ func (r *Runtime) regPrivateIn(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 	}
 	ob, key := b.Object(), regPrivateKey(f, x)
 	e := &f.cl.ic[c.rc.Aux[pc]]
-	if ob.shape == e.ownShape && ob.shape.keys[e.idx].key == key {
+	if s := r.objShape(ob); s == e.ownShape && s.keys[e.idx].key == key {
 		regs[w.A()] = True
 		return nil
 	}
-	i := ob.findOwn(key)
+	i := r.objFindOwn(ob, key)
 	if i >= 0 {
 		r.privateMet(f.cl, e, ob, i)
 	}
@@ -195,11 +199,12 @@ func (r *Runtime) regPrivateIn(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 
 // privateMet has site e of cl's, a #x in o's, remember the shape of ob,
 // which has the member at index i, unless it does already or has given up.
-func (r *Runtime) privateMet(cl *closure, e *propCache, ob *Object, i int32) {
-	if e.fills >= maxCacheFills || ob.shape == e.ownShape && e.idx == i {
+func (r *Runtime) privateMet(cl *closure, e *propCache, ob Object, i int32) {
+	s := r.objShape(ob)
+	if e.fills >= maxCacheFills || s == e.ownShape && e.idx == i {
 		return
 	}
-	if p, h := e.polyEntry(ob); h == ob && p.idx == i {
+	if p, h := r.polyEntry(e, ob, s); h == ob && p.idx == i {
 		return
 	}
 	learns := r.jitLearnsNow()
@@ -211,13 +216,13 @@ func (r *Runtime) privateMet(cl *closure, e *propCache, ob *Object, i int32) {
 func (r *Runtime) regSuperCallOf(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	b := regs[w.B()]
 	op := w.Op()
-	var args []Value
+	var args []Value // gcroot: a register or the frame has them, or the list in one
 	switch op {
 	case bytecode.RSuperForward:
 		args = f.args
 	case bytecode.RSuperSpread:
 		if b.IsObject() {
-			args = b.Object().elemsOf()
+			args = r.objElems(b.Object())
 		}
 	default:
 		// The arguments in their registers, as a call passes them: the
@@ -276,7 +281,7 @@ func (r *Runtime) regSuperBase(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 	if err != nil {
 		return err
 	}
-	if base == nil {
+	if base == 0 {
 		// No prototype to reach: the reference has a null base, which the
 		// read or the write reports once it gets there.
 		regs[w.A()] = Null
@@ -367,7 +372,7 @@ func (r *Runtime) regDeleteSuper(f *frame, c *regCode, pc int, w bytecode.RInstr
 
 // regCloseRegsOp is close_regs.
 func (r *Runtime) regCloseRegsOp(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	regCloseRegs(f, regs, int(w.A()), int(w.B()))
+	r.regCloseRegs(f, regs, int(w.A()), int(w.B()))
 	return nil
 }
 
@@ -391,32 +396,34 @@ func (r *Runtime) regGetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 	ob, key := b.Object(), regPrivateKey(f, regs[w.C()])
 	if site := aux >> 16; site != 0 {
 		e := &f.cl.ic[site]
-		if ob.shape == e.ownShape && ob.shape.keys[e.idx].key == key {
-			regs[w.A()] = ob.vals()[e.idx]
+		h := r.head(ob)
+		s := r.headShape(h)
+		if s == e.ownShape && s.keys[e.idx].key == key {
+			regs[w.A()] = r.headVal(h, e.idx)
 			return nil
 		}
-		var fn *Object
-		if p, h := e.privateEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
+		var fn Object
+		if p, at := r.privateEntry(e, ob, s); at == ob && s.keys[p.idx].key == key {
 			if !p.getter {
-				regs[w.A()] = ob.vals()[p.idx]
+				regs[w.A()] = r.headVal(h, p.idx)
 				return nil
 			}
-			fn = privateAccessorFn(ob, p.idx, false)
-		} else if i := ob.findOwn(key); i >= 0 {
+			fn = r.privateAccessorFn(ob, p.idx, false)
+		} else if i := s.find(int(r.refs.PropsLen(h)), key); i >= 0 {
 			learns := r.jitLearnsNow()
-			switch ob.shape.keys[i].flags & (propAccessor | propDeleted | propUninit) {
+			switch s.keys[i].flags & (propAccessor | propDeleted | propUninit) {
 			case 0:
 				r.noteOwn(e, ob, i)
 				r.regFilled(f.cl, learns)
-				regs[w.A()] = ob.vals()[i]
+				regs[w.A()] = r.headVal(h, i)
 				return nil
 			case propAccessor:
 				r.notePrivateAccessor(e, ob, i, false)
 				r.regFilled(f.cl, learns)
-				fn = privateAccessorFn(ob, i, false)
+				fn = r.privateAccessorFn(ob, i, false)
 			}
 		}
-		if fn != nil {
+		if fn != 0 {
 			f.pc = uint32(pc) + 1
 			v, err := r.call(Obj(fn), b, nil)
 			if err == nil {
@@ -450,32 +457,34 @@ func (r *Runtime) regSetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 	ob, key, v := a.Object(), regPrivateKey(f, regs[w.C()]), regs[w.B()]
 	if site := aux >> 16; site != 0 {
 		e := &f.cl.ic[site]
-		if ob.shape == e.ownShape && ob.shape.keys[e.idx].key == key {
-			ob.vals()[e.idx] = v
+		h := r.head(ob)
+		s := r.headShape(h)
+		if s == e.ownShape && s.keys[e.idx].key == key {
+			r.storeProp(ob, e.idx, v)
 			return nil
 		}
-		var fn *Object
-		if p, h := e.privateEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
+		var fn Object
+		if p, at := r.privateEntry(e, ob, s); at == ob && s.keys[p.idx].key == key {
 			if !p.getter {
-				ob.vals()[p.idx] = v
+				r.storeProp(ob, p.idx, v)
 				return nil
 			}
-			fn = privateAccessorFn(ob, p.idx, true)
-		} else if i := ob.findOwn(key); i >= 0 {
+			fn = r.privateAccessorFn(ob, p.idx, true)
+		} else if i := s.find(int(r.refs.PropsLen(h)), key); i >= 0 {
 			learns := r.jitLearnsNow()
-			switch flags := ob.shape.keys[i].flags; {
+			switch flags := s.keys[i].flags; {
 			case flags&(propAccessor|propDeleted|propUninit|propWritable) == propWritable:
 				r.noteOwn(e, ob, i)
 				r.regFilled(f.cl, learns)
-				ob.vals()[i] = v
+				r.storeProp(ob, i, v)
 				return nil
 			case flags&(propAccessor|propDeleted|propUninit) == propAccessor:
 				r.notePrivateAccessor(e, ob, i, true)
 				r.regFilled(f.cl, learns)
-				fn = privateAccessorFn(ob, i, true)
+				fn = r.privateAccessorFn(ob, i, true)
 			}
 		}
-		if fn != nil {
+		if fn != 0 {
 			f.pc = uint32(pc) + 1
 			_, err := r.call(Obj(fn), a, []Value{v})
 			return err
@@ -486,46 +495,46 @@ func (r *Runtime) regSetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 }
 
 // privateEntry is the entry of a private member's site, whose cache is c,
-// that remembers a member for objects of o's shape, and o: an accessor's
+// that remembers a member for objects of o's shape, s, and o: an accessor's
 // (notePrivateAccessor) that c itself holds, or one of the site's others.
-// Or nil.
-func (c *propCache) privateEntry(o *Object) (*propCache, *Object) {
-	if c.getter && o.shape == c.shape {
+// Or none.
+func (r *Runtime) privateEntry(c *propCache, o Object, s *shape) (*propCache, Object) {
+	if c.getter && s == c.shape {
 		return c, o
 	}
-	return c.polyEntry(o)
+	return r.polyEntry(c, o, s)
 }
 
 // privateAccessorFn is the getter, or write the setter, of the private
-// accessor o has at index i of its table, or nil where it has none.
-func privateAccessorFn(o *Object, i int32, write bool) *Object {
-	pair := o.vals()[i].accessorPair()
-	if pair == nil {
-		return nil
+// accessor o has at index i of its table, or 0 where it has none.
+func (r *Runtime) privateAccessorFn(o Object, i int32, write bool) Object {
+	pair := r.objVals(o)[i].accessorPair()
+	if pair == 0 {
+		return 0
 	}
 	if write {
-		return pair.setter
+		return r.accessorSetter(pair)
 	}
-	return pair.getter
+	return r.accessorGetter(pair)
 }
 
 // notePrivateAccessor remembers, in the cache c of a private member's read
 // or write, the accessor o has at index i of its table, for objects of
 // o's shape: an entry marked an accessor's, which no fast path takes for
 // a value's, and the function for the JIT's code (jitNoteOwnAccessor).
-func (r *Runtime) notePrivateAccessor(c *propCache, o *Object, i int32, write bool) {
-	o.undrop()
-	if c.fills >= maxCacheFills || o.cacheShape() == nil {
+func (r *Runtime) notePrivateAccessor(c *propCache, o Object, i int32, write bool) {
+	r.undrop(o)
+	if c.fills >= maxCacheFills || r.cacheShape(o) == nil {
 		return
 	}
-	n := propCache{shape: rememberObj(o), idx: i, getter: true, fills: c.fills + 1}
+	n := propCache{shape: r.rememberObj(o), idx: i, getter: true, fills: c.fills + 1}
 	if write {
 		n.next = setterNext
 	}
 	jit := jitBuilt && r.jitOn()
 	r.fillCache(c, n, jit)
 	if jit {
-		jitNoteOwnAccessor(c, o, i, write)
+		r.jitNoteOwnAccessor(c, o, i, write)
 	}
 }
 
@@ -558,16 +567,17 @@ func regSyncThis(f *frame, regs *[1 << 16]Value) {
 
 // regCloseRegs closes the upvalues f's closures keep open on its n
 // registers from first: a scope's bindings, which its next entry makes new.
-func regCloseRegs(f *frame, regs *[1 << 16]Value, first, n int) {
+func (r *Runtime) regCloseRegs(f *frame, regs *[1 << 16]Value, first, n int) {
 	if len(f.openUpvalues) == 0 {
 		return
 	}
 	kept := f.openUpvalues[:0]
 	for _, u := range f.openUpvalues {
 		closed := false
+		slot := r.upvalSlotPtr(u)
 		for i := first; i < first+n; i++ {
-			if u.slot == &regs[i] {
-				u.close()
+			if slot == &regs[i] {
+				r.closeUpval(u)
 				closed = true
 				break
 			}

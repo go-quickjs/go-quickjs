@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -85,7 +84,7 @@ func TestJITNumberString(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", c, err)
 				}
-				if got, w := gv.String().Go(), wv.String().Go(); got != w {
+				if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 					t.Fatalf("%s: got %q, interpreter %q", c, got, w)
 				}
 			}
@@ -175,7 +174,7 @@ func TestJITNumberStringCalls(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%s: %v", c, err)
 						}
-						if got, w := gv.String().Go(), wv.String().Go(); got != w {
+						if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 							t.Fatalf("%s: got %q, interpreter %q", c, got, w)
 						}
 					}
@@ -197,7 +196,9 @@ func TestJITNumberStringCalls(t *testing.T) {
 // The runtime's pool of strings (abi.Encoding's HostNumberPool) runs out
 // and is filled again by a call of Go, as an object pool is, while the
 // collector marks too: every string made of it is its number's, whatever
-// collections run between, and the pool grows to its capacity.
+// collections run between, and the pool grows as it runs out: its
+// strings take a call of Go for each abi.PoolCapacity of them, and a few more
+// after a collection, which takes what no code has taken (drainPool).
 func TestJITNumberStringRefill(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -232,8 +233,24 @@ func TestJITNumberStringRefill(t *testing.T) {
 			if _, ok := jitViewForTest(r, jitClosureOfForTest(t, r, "f")); !ok {
 				t.Fatal("f was not compiled")
 			}
-			if p := r.jitNumbers; p == nil || p.Size != abi.PoolCapacity {
-				t.Fatalf("pool %+v, want one filled to %d", p, abi.PoolCapacity)
+			// With the collections the strings bring, and so the polls, which
+			// jitCountGoCalls keeps away and are taken off here.
+			calls, polls, gcs := 0, r.jit.budgets, r.heap.MemoryStats()
+			jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
+			v, err = r.Run(compileForTest(t, `{ let n = 0; for (let k = 0; k < 40; k++) n += f(5000, 9000000 + k * 50000).length; n }`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Number() != 200000 {
+				t.Fatalf("f made %v strings, want 200,000", v)
+			}
+			// Besides the refills, each array grows 13 times.
+			most := 200000/abi.PoolCapacity + 40*13 + 100
+			calls -= int(r.jit.budgets - polls)
+			now := r.heap.MemoryStats()
+			t.Logf("%d calls of Go, %d minor and %d major collections", calls, now.MinorGCs-gcs.MinorGCs, now.MajorGCs-gcs.MajorGCs)
+			if calls > most {
+				countErrorf(t, "%d calls of Go for 200,000 strings, want at most %d", calls, most)
 			}
 		})
 	}
@@ -270,7 +287,7 @@ func TestJITNumberStringRuntimes(t *testing.T) {
 				}
 				return n
 			}
-			if want := fmt.Sprintf("%d,%d", sum(1), sum(0)); v.String().Go() != want {
+			if want := fmt.Sprintf("%d,%d", sum(1), sum(0)); r.strGo(v.String()) != want {
 				errs <- fmt.Errorf("runtime %d: %v, want %s", g, v, want)
 			}
 		}()
@@ -309,7 +326,6 @@ func TestJITNumberStringAppendKept(t *testing.T) {
 				for i := range x.b {
 					x.b[i] = '#'
 				}
-				x.s, x.length, x.ascii = unsafe.String(&x.b[0], 6), 6, true
 				held = append(held, x)
 			}
 		}
@@ -344,7 +360,7 @@ func TestJITNumberStringAppendKept(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "" {
+		if got := r.strGo(v.String()); got != "" {
 			t.Error(got)
 		}
 		collecting = true

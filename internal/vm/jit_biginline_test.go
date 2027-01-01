@@ -45,7 +45,7 @@ func TestJITBigIntInlined(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "218824755733354:50 300:true:false"; got != want {
+		if got, want := r.strGo(v.String()), "218824755733354:50 300:true:false"; got != want {
 			t.Errorf("marking %v: got %s, want Node's %s", marking, got, want)
 		}
 		if inlined < 3 || e.ssaStats.ended != ended || e.ssaStats.goCalls-calls > 1 {

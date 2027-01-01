@@ -28,7 +28,7 @@ func TestRegNativeCountsPerRuntime(t *testing.T) {
 	prog := compileForTest(t, nativeCountSrc+"String(f(1000))")
 	run := func(r *Runtime) {
 		t.Helper()
-		if v, err := r.Run(prog); err != nil || v.String().Go() != "499500" {
+		if v, err := r.Run(prog); err != nil || r.strGo(v.String()) != "499500" {
 			t.Fatalf("got %v, %v; want 499500", v, err)
 		}
 	}

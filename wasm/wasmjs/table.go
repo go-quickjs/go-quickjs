@@ -12,6 +12,7 @@ import (
 
 // tableData is what a WebAssembly.Table carries.
 type tableData struct {
+	a *api
 	t *engine.Table
 }
 
@@ -48,7 +49,7 @@ func (a *api) newTable(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 	if err != nil {
 		return vm.Undefined, err
 	}
-	typ, ok := tableElementTypes[es.Go()]
+	typ, ok := tableElementTypes[rt.StrCopyGo(es)]
 	if !ok {
 		return vm.Undefined, t.typeError("Descriptor property 'element' must be a WebAssembly reference type")
 	}
@@ -84,11 +85,11 @@ func (a *api) newTable(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 
 // tableObject returns the WebAssembly.Table of tab, made the first time it
 // is asked for.
-func (a *api) tableObject(tab *engine.Table, proto *vm.Object) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(tab)); o != nil {
+func (a *api) tableObject(tab *engine.Table, proto vm.Object) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(tab)); o != 0 {
 		return o
 	}
-	o := vm.HostObject(proto, &tableData{t: tab})
+	o := vm.HostObject(a.rt, proto, &tableData{a: a, t: tab})
 	a.wrappers.put(unsafe.Pointer(tab), o)
 	return o
 }
@@ -96,7 +97,7 @@ func (a *api) tableObject(tab *engine.Table, proto *vm.Object) *vm.Object {
 // tableOf returns the table this is the WebAssembly.Table of, or the error
 // of a receiver that is not one.
 func (a *api) tableOf(t thrower, this vm.Value) (*engine.Table, error) {
-	d, ok := vm.HostData(this).(*tableData)
+	d, ok := vm.HostData(a.rt, this).(*tableData)
 	if !ok {
 		return nil, t.typeError("Receiver is not a WebAssembly.Table")
 	}
@@ -109,7 +110,7 @@ func (a *api) tableLength(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Va
 	if err != nil {
 		return vm.Undefined, err
 	}
-	return addressValue(tab.Size(), tab.Is64), nil
+	return addressValue(rt, tab.Size(), tab.Is64), nil
 }
 
 // tableGrow is WebAssembly.Table.prototype.grow(delta, value).
@@ -144,7 +145,7 @@ func (a *api) tableGrow(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Valu
 	if old < 0 {
 		return vm.Undefined, t.rangeError("failed to grow table by %d", delta)
 	}
-	return addressValue(uint64(old), tab.Is64), nil
+	return addressValue(rt, uint64(old), tab.Is64), nil
 }
 
 // tableIndex reads and bounds-checks a table index.

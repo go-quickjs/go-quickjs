@@ -59,7 +59,7 @@ func (r *Runtime) readBase64Options(v Value, forEncode bool) (base64Options, err
 		if !alphabet.IsString() {
 			return opts, r.throwTypeError("the alphabet must be \"base64\" or \"base64url\"")
 		}
-		switch alphabet.String().Go() {
+		switch r.strFlatView(alphabet.String()) {
 		case "base64":
 		case "base64url":
 			opts.url = true
@@ -73,7 +73,7 @@ func (r *Runtime) readBase64Options(v Value, forEncode bool) (base64Options, err
 		if err != nil {
 			return opts, err
 		}
-		opts.omitPadding = omit.Truthy()
+		opts.omitPadding = r.Truthy(omit)
 		return opts, nil
 	}
 
@@ -86,7 +86,7 @@ func (r *Runtime) readBase64Options(v Value, forEncode bool) (base64Options, err
 			return opts, r.throwTypeError(
 				"lastChunkHandling must be \"loose\", \"strict\" or \"stop-before-partial\"")
 		}
-		switch handling.String().Go() {
+		switch r.strFlatView(handling.String()) {
 		case "loose":
 		case "strict":
 			opts.lastChunk = chunkStrict
@@ -111,7 +111,7 @@ func (o base64Options) encoding() *base64.Encoding {
 	return enc
 }
 
-func (r *Runtime) initBase64Builtins(uint8Ctor, uint8Proto *Object) {
+func (r *Runtime) initBase64Builtins(uint8Ctor, uint8Proto Object) {
 	r.defMethod(uint8Ctor, "fromBase64", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.base64Input(arg(args, 0), "fromBase64")
 		if err != nil {
@@ -154,7 +154,7 @@ func (r *Runtime) initBase64Builtins(uint8Ctor, uint8Proto *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(opts.encoding().EncodeToString(t))), nil
+		return Str(rt.newString(opts.encoding().EncodeToString(t))), nil
 	})
 
 	r.defMethod(uint8Proto, "toHex", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -169,7 +169,7 @@ func (r *Runtime) initBase64Builtins(uint8Ctor, uint8Proto *Object) {
 			b.WriteByte(digits[c>>4])
 			b.WriteByte(digits[c&0xF])
 		}
-		return Str(NewString(b.String())), nil
+		return Str(rt.newString(b.String())), nil
 	})
 
 	// The setFrom variants decode into an existing array, reporting how much of
@@ -230,14 +230,14 @@ func (r *Runtime) base64Input(v Value, name string) (string, error) {
 	if !v.IsString() {
 		return "", r.throwTypeError("%s requires a string", name)
 	}
-	return v.String().Go(), nil
+	return r.strGo(v.String()), nil
 }
 
 // readWritten builds the { read, written } result the setFrom methods return.
-func (r *Runtime) readWritten(read, written int) *Object {
-	o := newObject(r.proto.object, ClassObject)
-	o.setOwnRaw(r.atoms.intern("read"), Int(read), propDefault)
-	o.setOwnRaw(r.atoms.intern("written"), Int(written), propDefault)
+func (r *Runtime) readWritten(read, written int) Object {
+	o := r.newObj(r.proto.object, ClassObject)
+	r.objSetOwnRaw(o, r.atoms.intern("read"), Int(read), propDefault)
+	r.objSetOwnRaw(o, r.atoms.intern("written"), Int(written), propDefault)
 	return o
 }
 
@@ -277,16 +277,13 @@ func (r *Runtime) uint8ArrayWritable(this Value, name string) error {
 	if err := r.uint8ArraySlot(this, name); err != nil {
 		return err
 	}
-	return r.requireMutable(this.Object().dataOf().(*typedArrayData))
+	return r.requireMutable(r.objData(this.Object()).(*typedArrayData))
 }
 
 // newUint8ArrayFrom wraps bytes in a fresh Uint8Array.
-func (r *Runtime) newUint8ArrayFrom(b []byte) *Object {
-	buf := newObject(r.arrayBufferProto, ClassArrayBuffer)
-	buf.setData(&arrayBufferData{bytes: b})
-	o := newObject(r.uint8Proto, ClassTypedArray)
-	o.setData(r.cacheView(&typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(b)}))
-	return o
+func (r *Runtime) newUint8ArrayFrom(b []byte) Object {
+	buf := r.newBufferOf(r.arrayBufferProto, &arrayBufferData{bytes: b})
+	return r.newViewOf(r.uint8Proto, &typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(b)})
 }
 
 // decodeBase64 decodes a whole string.

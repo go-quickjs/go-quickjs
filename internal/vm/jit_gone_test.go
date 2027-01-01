@@ -63,7 +63,7 @@ func goneCodeLetGo(t *testing.T, marking, busy bool) {
 			t.Fatal(res.Err)
 		}
 	}
-	key := r.jitRegKeyOf(fv.Object().fn().closure)
+	key := r.jitRegKeyOf(r.objFn(fv.Object()).closure)
 	e := r.jit.regCache[key]
 	if e == nil || e.code == nil || e.keep == nil {
 		t.Fatalf("marking %v: f has no code", marking)
@@ -171,13 +171,13 @@ func goneCodeLetGoAtABackEdge(t *testing.T, marking bool) {
 			t.Fatal(res.Err)
 		}
 	}
-	key := r.jitRegKeyOf(gv.Object().fn().closure)
+	key := r.jitRegKeyOf(r.objFn(gv.Object()).closure)
 	if e := r.jit.regCache[key]; e == nil || e.code == nil {
 		t.Fatalf("marking %v: g has no code", marking)
 	}
 	gv, ov = Undefined, Undefined
 	set := func(name string, fn func(rt *Runtime, this Value, args []Value) (Value, error)) {
-		r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
 	}
 	set("gone", func(*Runtime, Value, []Value) (Value, error) { return Bool(key.gone()), nil })
 	set("cached", func(*Runtime, Value, []Value) (Value, error) { return Bool(r.jit.regCache[key] != nil), nil })
@@ -220,7 +220,7 @@ func spinClosure(t *testing.T, r *Runtime) *closure {
 	if err != nil || !v.IsObject() {
 		t.Fatalf("spin: %v, %v", v, err)
 	}
-	return v.Object().fn().closure
+	return r.objFn(v.Object()).closure
 }
 
 // jitGoneClocks sets r's JIT's clocks, for a test of what the cache does at

@@ -156,7 +156,7 @@ func (w *Workspace) UsedBytes() int {
 // scratchBytes is what the passes' scratch tables keep.
 func (w *Workspace) scratchBytes() int {
 	s := &w.scratch
-	n := capBytes(s.flags) + capBytes(s.vals) + capBytes(s.phis) + capBytes(s.ordered) + capBytes(s.compact) + capBytes(s.front) +
+	n := capBytes(s.shapeIDs) + capBytes(s.flags) + capBytes(s.vals) + capBytes(s.phis) + capBytes(s.ordered) + capBytes(s.compact) + capBytes(s.front) +
 		capBytes(s.boxes) + capBytes(s.rest) + capBytes(s.work) + capBytes(s.first) + capBytes(s.last) +
 		capBytes(s.guards) + s.liveStores.bytes() + s.liveBuilder.Bytes() +
 		capBytes(s.liveWords) + capBytes(s.liveHeld) + capBytes(s.liveLeft) + capBytes(s.liveNodeWords) + capBytes(s.liveNodeAt) +

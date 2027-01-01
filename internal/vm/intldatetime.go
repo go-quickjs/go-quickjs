@@ -7,6 +7,8 @@ import (
 
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/temporal"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Intl.DateTimeFormat, on go-intl, and the toLocaleString methods of Date and
@@ -22,11 +24,16 @@ type dateTimeFormat struct {
 	f *intl.DateTimeFormat
 	// formatFn is the bound function the format getter hands out, kept so
 	// that every ask answers with the same one.
-	formatFn *Object
+	formatFn Object
+	// self is the object whose data this is, 0 where it is a method's own.
+	self Object
 	// kinds are the formatters ForTemporal made, by kind, made when a value
 	// of the kind is first written.
 	kinds map[intl.TemporalKind]*intl.DateTimeFormat
 }
+
+// TracePayload traces the function the format getter hands out.
+func (d *dateTimeFormat) TracePayload(v *heap.Visitor) { visitObjRef(v, d.formatFn) }
 
 // newDateTimeFormat is ECMA-402's CreateDateTimeFormat: the arguments read in
 // its order, with its errors, and a formatter built from what they settle.
@@ -101,7 +108,7 @@ func (r *Runtime) newDateTimeFormat(service string, args []Value, required, defa
 		if err != nil {
 			return nil, err
 		}
-		opts.TimeZone = name.Go()
+		opts.TimeZone = r.strGo(name)
 		if _, err := intl.ResolveTimeZone(r.intlSource(), opts.TimeZone, opts.Compat); err != nil {
 			return nil, r.throwRangeError("Invalid time zone specified: %s", opts.TimeZone)
 		}
@@ -187,11 +194,11 @@ func (r *Runtime) newDateTimeFormat(service string, args []Value, required, defa
 // temporalKindOf is the kind of Temporal value go-intl writes a value as,
 // and its calendar; false for a value that is none. A ZonedDateTime is not
 // one: only its toLocaleString writes it.
-func temporalKindOf(v Value) (intl.TemporalKind, string, bool) {
+func (r *Runtime) temporalKindOf(v Value) (intl.TemporalKind, string, bool) {
 	if !v.IsObject() {
 		return 0, "", false
 	}
-	switch value := v.Object().dataOf().(type) {
+	switch value := r.objData(v.Object()).(type) {
 	case temporal.PlainDate:
 		return intl.TemporalPlainDate, value.Calendar().ID(), true
 	case temporal.PlainDateTime:
@@ -213,11 +220,11 @@ func temporalKindOf(v Value) (intl.TemporalKind, string, bool) {
 // Temporal value, whose calendar must be the formatter's.
 func (r *Runtime) forValue(d *dateTimeFormat, v Value) (*intl.DateTimeFormat, time.Time, error) {
 	if v.IsObject() {
-		if _, ok := v.Object().dataOf().(temporal.ZonedDateTime); ok {
+		if _, ok := r.objData(v.Object()).(temporal.ZonedDateTime); ok {
 			return nil, time.Time{}, r.throwTypeError("Invalid argument for Temporal %s", r.v8Describe(v))
 		}
 	}
-	kind, calendar, ok := temporalKindOf(v)
+	kind, calendar, ok := r.temporalKindOf(v)
 	if !ok {
 		t, err := r.dateTimeValue(v)
 		return d.f, t, err
@@ -228,7 +235,7 @@ func (r *Runtime) forValue(d *dateTimeFormat, v Value) (*intl.DateTimeFormat, ti
 	// The standard formats a plain date or date-time however far out it
 	// is, as test262 checks; V8 refuses one whose midnight, or whose own
 	// time, is past the instants a Date can hold (KI-55).
-	if r.nodeQuirks && beyondV8Instants(v) {
+	if r.nodeQuirks && r.beyondV8Instants(v) {
 		return nil, time.Time{}, r.throwRangeError(
 			"Temporal error: Instant nanoseconds are not within a valid epoch range.")
 	}
@@ -239,15 +246,15 @@ func (r *Runtime) forValue(d *dateTimeFormat, v Value) (*intl.DateTimeFormat, ti
 	if err != nil {
 		return nil, time.Time{}, r.intlInternal()
 	}
-	return f, d.temporalInstant(v), nil
+	return f, d.temporalInstant(r, v), nil
 }
 
 // beyondV8Instants reports whether V8 refuses to format a plain date, taken
 // at midnight, or a plain date-time: whether it is further from the epoch, as
 // UTC, than the 8.64e15 milliseconds a Date may be.
-func beyondV8Instants(v Value) bool {
+func (r *Runtime) beyondV8Instants(v Value) bool {
 	var at temporal.ISODateTime
-	switch value := v.Object().dataOf().(type) {
+	switch value := r.objData(v.Object()).(type) {
 	case temporal.PlainDate:
 		at.Date = value.ISO()
 	case temporal.PlainDateTime:
@@ -278,9 +285,9 @@ func (d *dateTimeFormat) forKind(kind intl.TemporalKind) (*intl.DateTimeFormat, 
 
 // temporalInstant is the instant a Temporal value is written as: an
 // instant's own, and the one go-intl makes of a plain value's fields.
-func (d *dateTimeFormat) temporalInstant(v Value) time.Time {
+func (d *dateTimeFormat) temporalInstant(r *Runtime, v Value) time.Time {
 	var at temporal.ISODateTime
-	switch value := v.Object().dataOf().(type) {
+	switch value := r.objData(v.Object()).(type) {
 	case temporal.Instant:
 		return temporalTime(value)
 	case temporal.PlainDate:
@@ -351,7 +358,7 @@ func (r *Runtime) temporalToLocaleString(method string, v Value, args []Value, r
 	if err != nil {
 		return Undefined, err
 	}
-	return Str(NewString(text)), nil
+	return Str(r.newString(text)), nil
 }
 
 // zonedToLocaleString is a ZonedDateTime's toLocaleString: its instant,
@@ -369,7 +376,7 @@ func (r *Runtime) zonedToLocaleString(zoned temporal.ZonedDateTime, args []Value
 	if err != nil {
 		return Undefined, r.intlInternal()
 	}
-	return Str(NewString(f.Format(temporalTime(zoned.Instant())))), nil
+	return Str(r.newString(f.Format(temporalTime(zoned.Instant())))), nil
 }
 
 // dateTimeRange writes one value against another, as FormatDateTimeRange
@@ -390,7 +397,7 @@ func (r *Runtime) dateTimeRange(this Value, args []Value, method string) (*range
 	if err != nil {
 		return nil, err
 	}
-	fromKind, toKind := temporalDateTimeKind(fromValue), temporalDateTimeKind(toValue)
+	fromKind, toKind := r.temporalDateTimeKind(fromValue), r.temporalDateTimeKind(toValue)
 	if (fromKind != "" || toKind != "") && fromKind != toKind {
 		return nil, r.throwTypeError("Invalid argument for Temporal %s", r.v8Describe(toValue))
 	}
@@ -418,22 +425,22 @@ func (r *Runtime) dateTimeRange(this Value, args []Value, method string) (*range
 
 func (r *Runtime) dateTimeFormatOf(this Value, method string) (*dateTimeFormat, error) {
 	if this.IsObject() {
-		if d, ok := this.Object().dataOf().(*dateTimeFormat); ok {
+		if d, ok := r.objData(this.Object()).(*dateTimeFormat); ok {
 			return d, nil
 		}
 	}
 	// Only the format getter and resolvedOptions unwrap a formatter made
 	// without new; the rest require one.
 	if method == "UnwrapDateTimeFormat" || method == "get Intl.DateTimeFormat.prototype.format" {
-		v, err := r.unwrapFormatter(this, r.intlProtoOf("DateTimeFormat"), func(o *Object) bool {
-			_, ok := o.dataOf().(*dateTimeFormat)
+		v, err := r.unwrapFormatter(this, r.intlProtoOf("DateTimeFormat"), func(o Object) bool {
+			_, ok := r.objData(o).(*dateTimeFormat)
 			return ok
 		})
 		if err != nil {
 			return nil, err
 		}
 		if v.IsObject() {
-			if d, ok := v.Object().dataOf().(*dateTimeFormat); ok {
+			if d, ok := r.objData(v.Object()).(*dateTimeFormat); ok {
 				return d, nil
 			}
 		}
@@ -448,9 +455,9 @@ func (r *Runtime) dateTimeFormatOf(this Value, method string) (*dateTimeFormat, 
 
 // resolvedDateTimeOptions is resolvedOptions' object, its properties in the
 // order ECMA-402 lists them, which a script can see.
-func (r *Runtime) resolvedDateTimeOptions(d *dateTimeFormat) *Object {
+func (r *Runtime) resolvedDateTimeOptions(d *dateTimeFormat) Object {
 	o := d.f.ResolvedOptions()
-	out := newObject(r.proto.object, ClassObject)
+	out := r.newObj(r.proto.object, ClassObject)
 	r.putString(out, "locale", o.Locale)
 	r.putString(out, "calendar", o.Calendar)
 	r.putString(out, "numberingSystem", o.NumberingSystem)

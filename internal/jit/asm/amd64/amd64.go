@@ -106,7 +106,7 @@ type Asm struct {
 	// aligned says the code has alignments (Align).
 	aligned bool
 	// finished says Finish has made the code: a label's place is then
-	// where movedLabel says.
+	// where movedPast says.
 	finished bool
 	// Long keeps every jump's displacement at 32 bits: Finish shortens
 	// none. Code that another program copies in parts and relocates --
@@ -1499,37 +1499,12 @@ func (a *Asm) removedThrough(i int) int {
 	return int(a.before[i+1])
 }
 
-// movedLabel is where a bound label is in the code Finish returns.
-func (a *Asm) movedLabel(l label) int { return a.movedPast(int(l.pos), int(l.first)) }
-
 // moved is movedPast, the fixup found.
 func (a *Asm) moved(at int) int { return a.movedPast(at, a.after(at)) }
 
 // Moved is where position at, a Len taken before Finish, is in the code
 // Finish returned.
 func (a *Asm) Moved(at int) int { return a.moved(at) }
-
-// Branches calls fn, after Finish, for each displacement to a label in the
-// code Finish returned -- a jump's, a conditional jump's, a lea's or a
-// load's -- with where it is, its size in bytes (1 or 4) and where its
-// label is: what a program that copies the code apart relocates.
-func (a *Asm) Branches(fn func(at, size, to int)) {
-	for i, f := range a.fixups {
-		k := f.kind()
-		if k == fixAlign {
-			continue
-		}
-		to := a.movedLabel(a.labels[f.label])
-		switch {
-		case a.short[i]:
-			fn(a.movedPast(int(f.start), i)+1, 1, to)
-		case k == fixJmp8 || k == fixJcc8:
-			fn(a.movedPast(int(f.at), i), 1, to)
-		default:
-			fn(a.movedPast(int(f.at), i), 4, to)
-		}
-	}
-}
 
 // emit, emit2 and emit3 append one, two and three bytes: appends of a
 // fixed number, which the compiler makes a capacity check and stores, not
@@ -1977,6 +1952,35 @@ func (a *Asm) TestMem8(base Reg, disp int32, imm uint8) {
 	a.noteFuse(n)
 }
 
+// CmpMem8 compares the byte at [base + disp] with imm.
+func (a *Asm) CmpMem8(base Reg, disp int32, imm uint8) {
+	n := len(a.buf)
+	b := a.room()
+	i := 0
+	if base >= 8 {
+		b[0] = 0x41
+		i = 1
+	}
+	b[i] = 0x80
+	i = memAt(b, i+1, 7, base, disp)
+	b[i] = imm
+	a.grown(i + 1)
+	a.noteFuse(n)
+}
+
+// Rorx is dst = src rotated right by n bits, 64 of them, the flags as they
+// were (BMI2: abi.CPU's).
+func (a *Asm) Rorx(dst, src Reg, n uint8) {
+	b := a.room()
+	b[0] = 0xC4
+	b[1] = 0xE3 &^ (byte(dst)&8<<4 | byte(src)&8<<2)
+	b[2] = 0xFB // W, no second source, 128 bits, F2
+	b[3] = 0xF0
+	b[4] = 0xC0 | byte(dst)&7<<3 | byte(src)&7
+	b[5] = n
+	a.grown(6)
+}
+
 // IncMem increments the 64-bit integer at [base + disp].
 func (a *Asm) IncMem(base Reg, disp int32) {
 	n := len(a.buf)
@@ -2074,6 +2078,21 @@ func (a *Asm) Op(op ALU, dst, src Reg, wide bool) {
 	if a.PadJCC && (op == Add || op == Sub || op == And || op == Cmp || op == Test) {
 		a.fuseStart, a.fuseEnd = int32(n), int32(len(a.buf))
 	}
+}
+
+// CmpImm16 compares r's low 16 bits with imm. The operand's size is a prefix
+// that changes the instruction's length, slow to decode: for code that checks
+// itself.
+func (a *Asm) CmpImm16(r Reg, imm uint16) {
+	b := a.room()
+	b[0] = 0x66
+	i := 1
+	if x := rexOf(false, 0, byte(r), false); x != 0 {
+		b[1] = x
+		i = 2
+	}
+	b[i], b[i+1], b[i+2], b[i+3] = 0x81, 0xF8|byte(r)&7, byte(imm), byte(imm>>8)
+	a.grown(i + 4)
 }
 
 // OpImm is dst op= imm, sign-extended to 64 bits if wide: in a byte where

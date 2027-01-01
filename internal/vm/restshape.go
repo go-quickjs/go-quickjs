@@ -3,6 +3,8 @@ package vm
 import (
 	"slices"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // An object pattern's rest -- ({a, ...rest} = src) -- by the layout such a
@@ -18,10 +20,11 @@ import (
 // key by key (CopyDataPropertiesWithExcludedProperties).
 //
 // The keys left out are told by the strings the pattern's registers hold,
-// by address: a pattern's own names are its code's constants, the same
-// strings each time. A string's content is fixed once anything else can see
-// it (String's building), as the keys a string's atom is remembered by
-// (keyAtoms) are told. Keys that meet no entry so -- another script's
+// by reference: a pattern's own names are its code's constants, the same
+// strings each time, and an entry keeps its strings alive, so that none of
+// them can be another key's. A string's content is fixed but for one a loop
+// is building (heap.StrFlagBuilding), of which no entry is made. Keys that
+// meet no entry so -- another script's
 // constants, a computed key made anew -- are told by their atoms, which
 // restShaped has found by then, and the entry takes their strings for the
 // next.
@@ -45,16 +48,17 @@ const (
 )
 
 // restLayout is what a source's layout keeps of a rest of its objects
-// (shapeSide.rest): the n strings of the keys left out, the rest's
-// prototype, the layout it reaches, where the source has its values, in
-// order -- block of them where they are its first, in order, the copy then
-// one block, else 0 -- the keys' atoms, and the next entry, made before it.
+// (shapeSide.rest): the n strings of the keys left out, as values, the
+// rest's prototype, the layout it reaches, where the source has its values,
+// in order -- block of them where they are its first, in order, the copy
+// then one block, else 0 -- the keys' atoms, and the next entry, made before
+// it. The layout's record traces what it refers to (shapeRecord).
 type restLayout struct {
 	_     [0]func()
-	keys  [restKeys]*String
+	keys  [restKeys]Value
 	atoms [restKeys]Atom
 	next  *restLayout
-	proto *Object
+	proto Object
 	to    *shape
 	slots []int32
 	n     int32
@@ -65,21 +69,21 @@ type restLayout struct {
 }
 
 // restByLayout is an object pattern's rest of o but the keys excluded by
-// the layout kept for one (keepRest) of the same strings, or nil where there
+// the layout kept for one (keepRest) of the same strings, or 0 where there
 // is none.
 //
 //go:noinline
-func restByLayout[_ any](r *Runtime, o *Object, excluded []Value) *Object {
+func restByLayout[_ any](r *Runtime, o Object, excluded []Value) Object {
 	if e := restKept[struct{}](r, o, excluded); e != nil {
-		return restOf[struct{}](e, o)
+		return restOf[struct{}](r, e, o)
 	}
-	return nil
+	return 0
 }
 
 // restKept is the entry restByLayout makes a rest of, or nil.
-func restKept[_ any](r *Runtime, o *Object, excluded []Value) *restLayout {
-	s := o.shape
-	if s == nil || s.side == nil || o.class != ClassObject || o.flags&objHasExt != 0 {
+func restKept[_ any](r *Runtime, o Object, excluded []Value) *restLayout {
+	s := r.objShape(o)
+	if s == nil || s.side == nil || r.objClass(o) != ClassObject || r.objFlags(o)&objHasExt != 0 {
 		return nil
 	}
 next:
@@ -88,7 +92,7 @@ next:
 			continue
 		}
 		for i := range excluded {
-			if !excluded[i].IsString() || excluded[i].String() != e.keys[i] {
+			if excluded[i] != e.keys[i] {
 				continue next
 			}
 		}
@@ -102,50 +106,62 @@ next:
 // strings excluded, unless one is being built.
 //
 //go:noinline
-func restByAtoms[_ any](r *Runtime, o *Object, excluded []Value, skip []Atom) *Object {
-	for e := o.shape.side.rest; e != nil; e = e.next {
+func restByAtoms[_ any](r *Runtime, o Object, excluded []Value, skip []Atom) Object {
+	s := r.objShape(o)
+	for e := s.side.rest; e != nil; e = e.next {
 		if int(e.n) != len(skip) || e.proto != r.proto.object || !slices.Equal(e.atoms[:e.n], skip) {
 			continue
 		}
-		var keys [restKeys]*String
-		for i := range excluded {
-			if keys[i] = excluded[i].String(); keys[i].building {
-				return restOf[struct{}](e, o)
-			}
+		if keys, ok := r.restKeyStrings(excluded); ok {
+			e.keys = keys
+			r.heap.TouchRecord(heap.RecordShape, s.recordID)
 		}
-		e.keys = keys
-		return restOf[struct{}](e, o)
+		return restOf[struct{}](r, e, o)
 	}
-	return nil
+	return 0
 }
 
-// restOf is e's rest of o, or nil where o's values are not its layout's.
-func restOf[_ any](e *restLayout, o *Object) *Object {
-	if int(o.valn) != int(o.shape.n) {
-		return nil
+// restKeyStrings is the strings excluded as an entry keeps them, or false
+// where a loop is still building one.
+func (r *Runtime) restKeyStrings(excluded []Value) (keys [restKeys]Value, ok bool) {
+	for i, k := range excluded {
+		if r.heap.Header(heap.Ref(k.String())).Aux16&heap.StrFlagBuilding != 0 {
+			return keys, false
+		}
+		keys[i] = k
 	}
-	out := newRest[struct{}](e)
-	dst := out.vals()
-	if src := o.vals(); e.block != 0 {
-		copy(dst, src[:e.block])
+	return keys, true
+}
+
+// restOf is e's rest of o, or 0 where o's values are not its layout's.
+func restOf[_ any](r *Runtime, e *restLayout, o Object) Object {
+	if int(r.objValn(o)) != int(r.objShape(o).n) {
+		return 0
+	}
+	out := newRest[struct{}](r, e)
+	src := r.objVals(o)
+	if e.block != 0 {
+		for i, v := range src[:e.block] {
+			r.storeProp(out, int32(i), v)
+		}
 	} else {
 		for i, j := range e.slots {
-			dst[i] = src[j]
+			r.storeProp(out, int32(i), src[j])
 		}
 	}
 	if verifyShapes {
-		checkShape(out)
+		r.checkShape(out)
 	}
 	return out
 }
 
 // newRest is a rest object of e's layout, its values not yet given.
-func newRest[_ any](e *restLayout) *Object {
+func newRest[_ any](r *Runtime, e *restLayout) Object {
 	n := len(e.slots)
-	out := newShapedLiteral(e.to, ClassObject, max(n, 1))
-	out.valn = uint32(n)
+	out := r.newShapedLiteral(e.to, ClassObject, max(n, 1))
+	r.heap.ObjSetValn(heap.Ref(out), uint32(n))
 	if e.to.index == nil && n > linearScanLimit {
-		out.buildIndex()
+		r.objBuildIndex(out)
 	}
 	return out
 }
@@ -157,20 +173,20 @@ func newRest[_ any](e *restLayout) *Object {
 // and only where the layout keeps fewer than restsKept.
 //
 //go:noinline
-func keepRest[_ any](r *Runtime, o, out *Object, c *forInKeys, excluded []Value, skip []Atom) {
-	to := out.shape
-	if to == nil || to.unique || to.loose || to.tree == nil || to.tree.building || int(out.valn) != int(to.n) ||
-		int(o.valn) != int(o.shape.n) || o.flags&objHasExt != 0 {
+func keepRest[_ any](r *Runtime, o, out Object, c *forInKeys, excluded []Value, skip []Atom) {
+	to, s := r.objShape(out), r.objShape(o)
+	if to == nil || to.unique || to.loose || to.tree == nil || to.tree.building || int(r.objValn(out)) != int(to.n) ||
+		int(r.objValn(o)) != int(s.n) || r.objFlags(o)&objHasExt != 0 {
 		return
 	}
-	p := o.shape.proto
-	for p != nil && p != r.proto.object {
-		p = p.proto()
+	p := s.proto
+	for p != 0 && p != r.proto.object {
+		p = r.objProto(p)
 	}
-	if p == nil {
+	if p == 0 {
 		return
 	}
-	side := o.shape.side
+	side := s.side
 	kept := 0
 	for e := side.rest; e != nil; e = e.next {
 		kept++
@@ -178,13 +194,12 @@ func keepRest[_ any](r *Runtime, o, out *Object, c *forInKeys, excluded []Value,
 	if kept >= restsKept {
 		return
 	}
-	e := &restLayout{proto: p, n: int32(len(excluded))}
-	copy(e.atoms[:], skip)
-	for i := range excluded {
-		if e.keys[i] = excluded[i].String(); e.keys[i].building {
-			return
-		}
+	keys, ok := r.restKeyStrings(excluded)
+	if !ok {
+		return
 	}
+	e := &restLayout{keys: keys, proto: p, n: int32(len(excluded))}
+	copy(e.atoms[:], skip)
 	block := true
 next:
 	for i, k := range c.atoms {
@@ -201,4 +216,18 @@ next:
 	}
 	e.to = remember(to)
 	e.next, side.rest = side.rest, e
+	r.heap.TouchRecord(heap.RecordShape, s.recordID)
+}
+
+// traceRests visits what the rests kept on the side of a layout refer to:
+// its source layout keeps them.
+func (d *shapeSide) traceRests(v *heap.Visitor) {
+	for e := d.rest; e != nil; e = e.next {
+		for i := range e.keys[:e.n] {
+			v.VisitValue(e.keys[i].HeapValue())
+			v.VisitAtom(uint32(e.atoms[i]))
+		}
+		v.VisitRef(heap.Ref(e.proto))
+		v.VisitRecord(heap.RecordShape, e.to.recordID)
+	}
 }

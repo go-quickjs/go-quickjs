@@ -93,8 +93,8 @@ func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
 	fb := r.jitRegFeedbackFor(cl, p)
 	// A learned addition along a chain of a prototype whose shape is its
 	// own and remembered by none.
-	proto := r.global.getOwn(r.atoms.intern("proto")).value().Object()
-	sh := proto.shape
+	proto := r.objGetOwn(r.global, r.atoms.intern("proto")).value().Object()
+	sh := r.objShape(proto)
 	if sh == nil || !sh.unique {
 		t.Skipf("the prototype's shape is not unique: %+v", sh)
 	}
@@ -107,7 +107,7 @@ func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
 	}
 	from := &shape{}
 	pSite := jitPolySiteAt(fb.fb.e, write)
-	pSite.adds = append(pSite.adds, jitDeepAdd{from: from, next: from, up: [jitAddDepth]*Object{proto}, shapes: [jitAddDepth]*shape{sh}, n: 1})
+	pSite.adds = append(pSite.adds, jitDeepAdd{from: from, next: from, up: [jitAddDepth]Object{proto}, shapes: [jitAddDepth]*shape{sh}, n: 1})
 	snap := jitRegSnapshotOf(fb, p)
 	if !sh.seen() {
 		t.Fatal("the gather left the chain's unique shape unremembered")
@@ -116,7 +116,7 @@ func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `proto.later = 1`)); err != nil {
 		t.Fatal(err)
 	}
-	if proto.shape == sh {
+	if r.objShape(proto) == sh {
 		t.Fatal("the remembered shape was changed in place")
 	}
 	snap.s.derive()

@@ -36,7 +36,7 @@ func (r *Runtime) callBound(fd *funcData, args []Value) (Value, error) {
 // the target constructed with, which is new.target too where o is. Neither's
 // properties are read here: what the target's own construction reads is the
 // first a script sees.
-func (r *Runtime) constructBound(o *Object, fd *funcData, args []Value, newTarget Value) (Value, error) {
+func (r *Runtime) constructBound(o Object, fd *funcData, args []Value, newTarget Value) (Value, error) {
 	if err := r.nest(); err != nil {
 		return Undefined, err
 	}

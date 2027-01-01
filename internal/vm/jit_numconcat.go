@@ -22,12 +22,12 @@ package vm
 func jitAddHook[_ any](r *Runtime, a, b Value) (Value, error) {
 	switch {
 	case a.IsString() && b.IsNumber():
-		if s := a.String(); s.length <= maxStringLength-64 {
-			return Str(s.Concat(r.numberString(b.num))), nil
+		if s := a.String(); r.strLen(s) <= maxStringLength-64 {
+			return Str(r.strConcat(s, r.numberString(b.Number()))), nil
 		}
 	case b.IsString() && a.IsNumber():
-		if s := b.String(); s.length <= maxStringLength-64 {
-			return Str(r.numberString(a.num).Concat(s)), nil
+		if s := b.String(); r.strLen(s) <= maxStringLength-64 {
+			return Str(r.strConcat(r.numberString(a.Number()), s)), nil
 		}
 	}
 	return r.add(a, b)

@@ -163,3 +163,8 @@ func (ar *arch) writeBlock(s *strings.Builder, sym string, b *block, typed bool)
 func tableAddrAMD64(name, sym string) string {
 	return fmt.Sprintf("TEXT ·%s(SB), NOSPLIT, $0-8\n\tLEAQ ·%s(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n", name, sym)
 }
+
+// tableAddrARM64 is arm64's func name() uintptr returning sym's address.
+func tableAddrARM64(name, sym string) string {
+	return fmt.Sprintf("TEXT ·%s(SB), NOSPLIT, $0-8\n\tMOVD $·%s(SB), R0\n\tMOVD R0, ret+0(FP)\n\tRET\n", name, sym)
+}

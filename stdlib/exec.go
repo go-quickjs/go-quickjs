@@ -10,6 +10,7 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Run describes the programs a script may start.
@@ -55,6 +56,9 @@ type Run struct {
 //	const branch = execFileSync("git", ["branch", "--show-current"]).trim()
 //	const {stdout} = await execFile("git", ["status", "--short"])
 func Commands(rt *quickjs.Runtime, cfg *Run) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	if cfg == nil {
 		cfg = &Run{}
 	}

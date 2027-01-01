@@ -29,7 +29,7 @@ func TestJITTypedArrayCallbacksAgreeWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != typedCallbackWant {
+		if got := r.strGo(v.String()); got != typedCallbackWant {
 			diffLinesForTest(t, i, got, typedCallbackWant)
 		}
 	}

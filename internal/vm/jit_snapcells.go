@@ -69,6 +69,7 @@ func deriveCells(s *jitSnapshot) {
 // still has none.
 func finishCells(s *jitSnapshot) {
 	if d := &s.d.cells; d.made != nil && d.e.cellsPool == nil {
+		d.e.took()
 		d.e.cellsPool = d.made
 	}
 }

@@ -67,7 +67,7 @@ func TestJITIntPhiPassedToCall(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", src, err)
 			}
-			got[i] = v.String().Go()
+			got[i] = rt.strGo(v.String())
 		}
 		if got[0] != got[1] {
 			t.Fatalf("%s: %s, interpreter %s", src, got[1], got[0])

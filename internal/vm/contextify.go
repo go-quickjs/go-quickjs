@@ -23,7 +23,7 @@ package vm
 // hold to that (ssa's fixedRefails), and the verifier's build panics where
 // code of re has been prepared to run. A test that makes a context of a
 // realm that has run code says so (contextifyAfterRunning).
-func (r *Runtime) Contextify(re *Realm, sandbox *Object) {
+func (r *Runtime) Contextify(re *Realm, sandbox Object) {
 	if verifyShapes && re.ranCode {
 		panic("vm: a realm made a context after its code has run, which no public path does")
 	}
@@ -32,30 +32,30 @@ func (r *Runtime) Contextify(re *Realm, sandbox *Object) {
 
 // contextify is Contextify's, and that of the tests' contextifyAfterRunning
 // (contextify_warm_test.go).
-func (r *Runtime) contextify(re *Realm, sandbox *Object) {
-	scope := newObject(nil, ClassProxy)
-	scope.setData(&proxyData{target: re.global, sandbox: sandbox})
+func (r *Runtime) contextify(re *Realm, sandbox Object) {
+	scope := r.newObj(0, ClassProxy)
+	r.objSetData(scope, &proxyData{target: re.global, sandbox: sandbox})
 	re.scope = scope
 	r.jitScopeChanged(re)
 	// What sites and code know of re's global object -- where a binding is,
 	// that a name is none of its own -- the sandbox answers from now on.
 	r.shapes.globalEpoch++
 	if jitBuilt {
-		globalsShadowed(re.global)
+		r.globalsShadowed(re.global)
 	}
 	re.globalThis = Obj(scope)
-	re.global.setOwnRaw(r.atoms.intern("globalThis"), Obj(scope), propWritable|propConfigurable)
+	r.objSetOwnRaw(re.global, r.atoms.intern("globalThis"), Obj(scope), propWritable|propConfigurable)
 	re.sandbox = sandbox
 }
 
 // Sandbox returns the object a context's global names are, or nil for a
 // realm that is not a context.
-func (re *Realm) Sandbox() *Object { return re.sandbox }
+func (re *Realm) Sandbox() Object { return re.sandbox }
 
 // globalScope is the object global code resolves names against: the global
 // object, or for a context the proxy that forwards to its sandbox.
-func (re *Realm) globalScope() *Object {
-	if re.scope != nil {
+func (re *Realm) globalScope() Object {
+	if re.scope != 0 {
 		return re.scope
 	}
 	return re.global
@@ -63,8 +63,8 @@ func (re *Realm) globalScope() *Object {
 
 // isGlobalScope reports whether env is the current realm's global scope
 // rather than a module's environment.
-func (r *Runtime) isGlobalScope(env *Object) bool {
-	return env == r.global || (r.scope != nil && env == r.scope)
+func (r *Runtime) isGlobalScope(env Object) bool {
+	return env == r.global || (r.scope != 0 && env == r.scope)
 }
 
 // globalReceiver is the receiver a get or a set of a global name through env
@@ -74,11 +74,11 @@ func (r *Runtime) isGlobalScope(env *Object) bool {
 // leaving the global as it was. The module's own bindings are found before
 // this is asked; an imported one, an accessor with no setter, is refused
 // whatever the receiver.
-func (r *Runtime) globalReceiver(env *Object) Value {
-	if r.isGlobalScope(env) || env.proto() == nil {
+func (r *Runtime) globalReceiver(env Object) Value {
+	if r.isGlobalScope(env) || r.objProto(env) == 0 {
 		return Obj(env)
 	}
-	return Obj(env.proto())
+	return Obj(r.objProto(env))
 }
 
 // sandboxGet reads a name through a context's global: the sandbox's, if it
@@ -98,7 +98,7 @@ func (r *Runtime) sandboxGet(p *proxyData, key Atom, receiver Value) (Value, err
 // sandbox -- unless the realm's global holds the name read-only, as it holds
 // undefined, NaN and Infinity, which no context may shadow by assignment.
 func (r *Runtime) sandboxSet(p *proxyData, key Atom, val Value, strict bool) (bool, error) {
-	if own := p.target.getOwn(key); own.ok() && !own.isAccessor() && own.flags()&propWritable == 0 {
+	if own := r.objGetOwn(p.target, key); own.ok() && !own.isAccessor() && own.flags()&propWritable == 0 {
 		if has, err := r.hasPropErr(p.sandbox, key); err != nil || !has {
 			return false, err
 		}
@@ -138,6 +138,9 @@ func (r *Runtime) sandboxOwnKeys(p *proxyData) ([]Atom, error) {
 	if err != nil {
 		return nil, err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(keys)
 	seen := make(map[Atom]bool, len(keys))
 	for _, k := range keys {
 		seen[k] = true
@@ -167,12 +170,12 @@ func (r *Runtime) sandboxOwnDescriptor(p *proxyData, key Atom) (Value, error) {
 // sandboxDefine defines a name on a context's global, which defines it on the
 // sandbox.
 func (r *Runtime) sandboxDefine(p *proxyData, key Atom, desc Value) (bool, error) {
-	if pp := proxyOf(p.sandbox); pp != nil {
+	if pp := r.proxyOf(p.sandbox); pp != nil {
 		return r.proxyDefineProperty(pp, key, desc)
 	}
 	d, err := r.toDescriptor(desc)
 	if err != nil {
 		return false, err
 	}
-	return r.defineProperty(p.sandbox, key, d)
+	return r.defineHeld(p.sandbox, key, d)
 }

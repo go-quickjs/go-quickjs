@@ -78,7 +78,7 @@ func TestJITCallbackLeafWindow(t *testing.T) {
 		[a, caught, calls, [8, 3].reduce(sub)].join()
 	`
 	v, err := r.Run(compileForTest(t, src))
-	if err != nil || v.String().Go() != "4,17,2,5" {
+	if err != nil || r.strGo(v.String()) != "4,17,2,5" {
 		t.Fatalf("got %v, %v", v, err)
 	}
 	if !r.runNative {

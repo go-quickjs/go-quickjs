@@ -183,6 +183,29 @@ func TestAMD64Moves(t *testing.T) {
 					t.Fatalf("TestMem8 r%d, %d, %#x: % x tests %d bytes", d, disp, imm, code, inst.MemBytes)
 				}
 			}
+			for _, imm := range []int32{0, 9, 127, 128, 0x7ffffff} {
+				expect(t, "CmpMemImm", encode(func(a *amd64.Asm) { a.CmpMemImm(d, disp, imm) }), x86asm.CMP, mem{r64(d), int64(disp)}, int64(imm))
+				code := encode(func(a *amd64.Asm) { a.CmpMem32Imm(d, disp, imm) })
+				expect(t, "CmpMem32Imm", code, x86asm.CMP, mem{r64(d), int64(disp)}, int64(imm))
+				if inst := decodeOne(t, "CmpMem32Imm", code); inst.MemBytes != 4 {
+					t.Fatalf("CmpMem32Imm r%d, %d, %#x: % x compares %d bytes", d, disp, imm, code, inst.MemBytes)
+				}
+			}
+			for _, imm := range []uint8{0, 9, 127} {
+				for _, f := range []struct {
+					name  string
+					bytes int
+					code  []byte
+				}{
+					{"CmpMem8", 1, encode(func(a *amd64.Asm) { a.CmpMem8(d, disp, imm) })},
+					{"CmpMem16Imm8", 2, encode(func(a *amd64.Asm) { a.CmpMem16Imm8(d, disp, int8(imm)) })},
+				} {
+					expect(t, f.name, f.code, x86asm.CMP, mem{r64(d), int64(disp)}, int64(imm))
+					if inst := decodeOne(t, f.name, f.code); inst.MemBytes != f.bytes {
+						t.Fatalf("%s r%d, %d, %#x: % x compares %d bytes", f.name, d, disp, imm, f.code, inst.MemBytes)
+					}
+				}
+			}
 			for _, imm := range []int32{0, 1, -1, 0x7fffffff, -0x80000000} {
 				expect(t, "StoreImm", encode(func(a *amd64.Asm) { a.StoreImm(d, disp, imm) }), x86asm.MOV, mem{r64(d), int64(disp)}, int64(imm))
 			}

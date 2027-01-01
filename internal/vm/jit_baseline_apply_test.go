@@ -34,6 +34,6 @@ func TestBaselineApplyTargetTiers(t *testing.T) {
 		t.Fatalf("baseline %s, want %s", got, want)
 	}
 	if n := after[bytecode.RApplyArgs] - before[bytecode.RApplyArgs]; n > 200 {
-		t.Errorf("apply_args left the code %d times of 20000", n)
+		countErrorf(t, "apply_args left the code %d times of 20000", n)
 	}
 }

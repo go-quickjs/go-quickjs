@@ -1,6 +1,11 @@
 package vm
 
-import "sync"
+import (
+	"runtime"
+	"sync"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // Work from other goroutines.
 //
@@ -121,9 +126,13 @@ func (r *Runtime) runHostJob() (bool, error) {
 		q.mu.Unlock()
 		if j.work != nil {
 			prev := r.asyncCtx
+			sc := r.heap.OpenHandleScope()
+			r.heap.PinValue(prev.HeapValue())
 			r.asyncCtx = j.work.ctx
 			j.run()
+			runtime.KeepAlive(j.work)
 			r.asyncCtx = prev
+			r.heap.CloseHandleScope(sc)
 		} else {
 			j.run()
 		}
@@ -180,8 +189,10 @@ func (r *Runtime) HostBusy() bool {
 type HostWork struct {
 	r *Runtime
 	// ctx is the async context the work was started in, which what is
-	// posted to it runs in.
-	ctx Value
+	// posted to it runs in, and root what keeps it, on any goroutine and
+	// until no one has the work.
+	ctx  Value
+	root *heap.RootCell
 	// ref is whether the work keeps the runtime busy, done whether it has
 	// ended, and queued how many of its jobs wait. The queue's lock guards
 	// them.
@@ -210,6 +221,9 @@ func (q *hostQueue) update(w *HostWork, was bool) {
 // is done and its jobs have run.
 func (r *Runtime) StartHostWork() *HostWork {
 	w := &HostWork{r: r, ref: true, ctx: r.asyncCtx}
+	if w.ctx.IsHeapRef() {
+		w.root = r.NewHostRoot(w.ctx)
+	}
 	q := &r.hostJobs
 	q.mu.Lock()
 	if !q.closed {

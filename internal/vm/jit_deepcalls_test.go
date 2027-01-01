@@ -31,8 +31,8 @@ func TestJITCallsPastDeepestContext(t *testing.T) {
 		t.Fatalf("%d contexts for a recursion 300 deep", n)
 	}
 	unwound, hosts := r.jit.unwound, r.jit.hosts
-	if v, err := r.Run(compileForTest(t, `''+drive(100, 300)`)); err != nil || v.String().Go() != "13545300" {
-		t.Fatalf("drive(100, 300) = %s, %v", v.String().Go(), err)
+	if v, err := r.Run(compileForTest(t, `''+drive(100, 300)`)); err != nil || r.strGo(v.String()) != "13545300" {
+		t.Fatalf("drive(100, 300) = %s, %v", r.strGo(v.String()), err)
 	}
 	if n, h := r.jit.unwound-unwound, r.jit.hosts-hosts; n != 0 || h != 0 {
 		t.Errorf("100 recursions 300 deep: Go finished %d levels, %d exits, want none", n, h)

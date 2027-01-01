@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/decoder"
@@ -32,6 +33,9 @@ func Install(rt *quickjs.Runtime, opts ...Option) error {
 	if r == nil {
 		return errors.New("wasmjs: the runtime is closed")
 	}
+	if err := r.InitErr(); err != nil {
+		return err
+	}
 	var c config
 	for _, o := range opts {
 		o(&c)
@@ -54,19 +58,22 @@ func Install(rt *quickjs.Runtime, opts ...Option) error {
 	if err != nil {
 		return err
 	}
-	var built *api
+	inst := &installation{proxy: proxy, objectProto: objectProto, objectAssign: objectAssign}
+	r.HoldUntil(inst)
 	namespace := func() *api {
-		if built == nil {
-			built = newAPI(r, rt, c, proxy, objectProto.Object())
-			built.objectAssign = objectAssign
+		if inst.built == nil {
+			a := newAPI(r, rt, c, proxy, objectProto.Object())
+			a.objectAssign = objectAssign
+			inst.built = a
 		}
-		return built
+		return inst.built
 	}
-	vm.HostDefineLazyGlobal(r, "WebAssembly", func(*vm.Runtime) *vm.Object { return namespace().ns })
+	inst.get = namespace
+	vm.HostDefineLazyGlobal(r, "WebAssembly", func(*vm.Runtime) vm.Object { return namespace().ns })
 	// A Module or a Memory cloned into the runtime is made by its
 	// namespace, whether or not a script has read the global: the global
 	// object, which lives as long as the runtime, keeps what makes it.
-	vm.HostSetSlot(r, r.Global(), installation(namespace))
+	vm.HostSetSlot(r, r.Global(), inst)
 	vm.HostSetModuleCompiler(r, func(name, source string) (*vm.Module, bool, error) {
 		if !isWasmModule(name, source) {
 			return nil, false, nil
@@ -78,16 +85,22 @@ func Install(rt *quickjs.Runtime, opts ...Option) error {
 }
 
 // installation returns a runtime's namespace, made the first time it is
-// asked for.
-type installation func() *api
+// asked for of what Install found, and has the collector keep both for as
+// long as the runtime lives.
+type installation struct {
+	get   func() *api
+	built *api
+
+	proxy, objectProto, objectAssign vm.Value
+}
 
 // apiOf returns the namespace of r, or nil if it has none.
 func apiOf(r *vm.Runtime) *api {
-	f, ok := vm.HostSlot(r, vm.Obj(r.Global())).(installation)
-	if !ok {
+	inst, ok := vm.HostSlot(r, vm.Obj(r.Global())).(*installation)
+	if !ok || inst == nil {
 		return nil
 	}
-	return f()
+	return inst.get()
 }
 
 // api is a runtime's WebAssembly namespace: its classes and the state that
@@ -97,31 +110,43 @@ type api struct {
 	quirks bool
 	limits *decoder.Limits
 
-	ns *vm.Object
+	ns vm.Object
 
-	moduleProto, instanceProto, memoryProto, tableProto    *vm.Object
-	globalProto, tagProto, exceptionProto, suspendingProto *vm.Object
-	compileErrorProto, linkErrorProto, runtimeErrorProto   *vm.Object
-	suspendErrorProto                                      *vm.Object
+	moduleProto, instanceProto, memoryProto, tableProto    vm.Object
+	globalProto, tagProto, exceptionProto, suspendingProto vm.Object
+	compileErrorProto, linkErrorProto, runtimeErrorProto   vm.Object
+	suspendErrorProto                                      vm.Object
 
 	// jsTag is WebAssembly.JSTag's tag, which a JavaScript exception
 	// crossing wasm is thrown with.
 	jsTag    *engine.Tag
-	jsTagObj *vm.Object
+	jsTagObj vm.Object
 
 	// proxy is the Proxy constructor, which wasm's GC objects are made
 	// opaque with, and opaque the handler they are made with.
 	proxy vm.Value
 	// objectProto is Object.prototype, and objectAssign Object.assign, as
 	// Install found them.
-	objectProto  *vm.Object
+	objectProto  vm.Object
 	objectAssign vm.Value
-	opaque       *vm.Object
+	opaque       vm.Object
 
 	// wrappers maps wasm's objects -- functions, memories, tables, globals,
 	// tags, exceptions, structs and arrays -- to the JavaScript objects that
 	// stand for them, so that one stands for each.
 	wrappers wrapperCache
+	// buffers maps each unshared memory to its present buffer, weakly
+	// (memory.go).
+	buffers wrapperCache
+
+	// calls are the calls of wasm that run or wait, held the references
+	// the bridge has in Go alone (hold), walk the collector's walk of
+	// wasm's objects, and visitor the collection's it is of
+	// (heap_trace.go).
+	calls   *engine.Calls
+	held    []engine.Ref
+	walk    engine.Walker
+	visitor *heap.Visitor
 
 	// jspi is the state of the promising calls that are running, nil
 	// without the JS Promise Integration.
@@ -146,14 +171,14 @@ type api struct {
 	// module, or nil for by its name; esmInstances maps the namespace of
 	// each such module evaluated to its instance's exports (see esm.go).
 	moduleURL    func(name string) string
-	esmInstances map[*vm.Object]*vm.Object
+	esmInstances map[vm.Object]vm.Object
 }
 
 // newAPI builds the WebAssembly namespace of r.
-func newAPI(r *vm.Runtime, qrt any, c config, proxy vm.Value, objectProto *vm.Object) *api {
+func newAPI(r *vm.Runtime, qrt any, c config, proxy vm.Value, objectProto vm.Object) *api {
 	a := &api{rt: r, qrt: qrt, quirks: vm.HostNodeQuirks(r), proxy: proxy, objectProto: objectProto,
 		streamFn: vm.Undefined, streamThen: vm.Undefined, moduleURL: c.moduleURL,
-		esmInstances: map[*vm.Object]*vm.Object{}}
+		esmInstances: map[vm.Object]vm.Object{}}
 	if a.quirks {
 		a.limits = decoder.V8Limits()
 	} else {
@@ -162,7 +187,10 @@ func newAPI(r *vm.Runtime, qrt any, c config, proxy vm.Value, objectProto *vm.Ob
 	if !c.noJSPI {
 		a.jspi = &jspiState{}
 	}
-	a.wrappers.m = map[uintptr]wrapperEntry{}
+	a.wrappers, a.buffers = newWrapperCache(r), newWrapperCache(r)
+	a.calls = new(engine.Calls)
+	a.walk.Host = a.visitHost
+	r.Heap().OnTracedSweep = a.checkWalked
 	if vm.HostMemoryLimited(r) {
 		a.budget = engine.NewOuterBudget(jsMeter{r})
 	}
@@ -220,50 +248,50 @@ func (a *api) build() {
 
 // method defines an operation of an interface: a function that is
 // writable, enumerable and configurable.
-func (a *api) method(o *vm.Object, name string, length int, fn vm.NativeFunc) *vm.Object {
+func (a *api) method(o vm.Object, name string, length int, fn vm.NativeFunc) vm.Object {
 	f := a.rt.NewFunc(name, length, fn)
-	vm.HostDefineOwn(o, a.rt.Intern(name), vm.Obj(f), true, true, true)
+	vm.HostDefineOwn(a.rt, o, a.rt.Intern(name), vm.Obj(f), true, true, true)
 	return f
 }
 
 // getter defines a read-only attribute, enumerable and configurable.
-func (a *api) getter(o *vm.Object, name string, fn vm.NativeFunc) {
+func (a *api) getter(o vm.Object, name string, fn vm.NativeFunc) {
 	g := a.rt.NewFunc("get "+name, 0, fn)
-	vm.HostDefineAccessor(a.rt, o, a.rt.Intern(name), g, nil, true, true)
+	vm.HostDefineAccessor(a.rt, o, a.rt.Intern(name), g, 0, true, true)
 }
 
 // accessor defines a writable attribute.
-func (a *api) accessor(o *vm.Object, name string, get, set vm.NativeFunc) {
+func (a *api) accessor(o vm.Object, name string, get, set vm.NativeFunc) {
 	g := a.rt.NewFunc("get "+name, 0, get)
 	s := a.rt.NewFunc("set "+name, 1, set)
 	vm.HostDefineAccessor(a.rt, o, a.rt.Intern(name), g, s, true, true)
 }
 
 // toStringTag gives o the Symbol.toStringTag tag.
-func (a *api) toStringTag(o *vm.Object, tag string) {
-	vm.HostDefineOwn(o, vm.HostToStringTag(a.rt), vm.Str(vm.NewString(tag)), false, false, true)
+func (a *api) toStringTag(o vm.Object, tag string) {
+	vm.HostDefineOwn(a.rt, o, vm.HostToStringTag(a.rt), vm.Str(a.rt.NewString(tag)), false, false, true)
 }
 
 // class defines the constructor name on ns, of length 1, whose prototype is
 // tagged tag, and returns the prototype.
-func (a *api) class(ns *vm.Object, name, tag string, fn vm.NativeFunc) *vm.Object {
+func (a *api) class(ns vm.Object, name, tag string, fn vm.NativeFunc) vm.Object {
 	return a.classOf(ns, name, tag, 1, fn)
 }
 
 // classOf is class with a constructor of length length.
-func (a *api) classOf(ns *vm.Object, name, tag string, length int, fn vm.NativeFunc) *vm.Object {
+func (a *api) classOf(ns vm.Object, name, tag string, length int, fn vm.NativeFunc) vm.Object {
 	proto := a.rt.NewPlainObject()
 	a.toStringTag(proto, tag)
 	ctor := vm.HostConstructor(a.rt, name, length, proto, fn)
-	vm.HostDefineOwn(ns, a.rt.Intern(name), vm.Obj(ctor), true, false, true)
+	vm.HostDefineOwn(a.rt, ns, a.rt.Intern(name), vm.Obj(ctor), true, false, true)
 	return proto
 }
 
 // errorClass defines one of the namespace's NativeError-like constructors
 // and returns its prototype.
-func (a *api) errorClass(ns *vm.Object, name string) *vm.Object {
+func (a *api) errorClass(ns vm.Object, name string) vm.Object {
 	ctor, proto := vm.HostErrorClass(a.rt, name)
-	vm.HostDefineOwn(ns, a.rt.Intern(name), vm.Obj(ctor), true, false, true)
+	vm.HostDefineOwn(a.rt, ns, a.rt.Intern(name), vm.Obj(ctor), true, false, true)
 	return proto
 }
 
@@ -309,12 +337,12 @@ func (t thrower) runtimeError(format string, args ...any) error {
 }
 
 // newError makes an error of the class of proto.
-func (a *api) newError(proto *vm.Object, msg string) vm.Value {
+func (a *api) newError(proto vm.Object, msg string) vm.Value {
 	return vm.Obj(vm.HostNewError(a.rt, proto, msg))
 }
 
 // throwError throws an error of the class of proto.
-func (a *api) throwError(proto *vm.Object, msg string) error {
+func (a *api) throwError(proto vm.Object, msg string) error {
 	return a.rt.ThrowValue(a.newError(proto, msg))
 }
 
@@ -332,6 +360,6 @@ func thrownValue(err error) (vm.Value, bool) {
 // newTargetProto returns the prototype an object a constructor makes is
 // given: new.target's prototype property, or Object.prototype where that is
 // not an object.
-func (a *api) newTargetProto(rt *vm.Runtime) (*vm.Object, error) {
+func (a *api) newTargetProto(rt *vm.Runtime) (vm.Object, error) {
 	return vm.HostProtoFromNewTarget(rt, a.objectProto)
 }

@@ -48,7 +48,7 @@ func TestRegExpRareUnit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), regexpRareUnitTestWant+" # "+regexpRareUnitTestWant; got != want {
+		if got, want := r.strGo(v.String()), regexpRareUnitTestWant+" # "+regexpRareUnitTestWant; got != want {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, want)
 		}
 	}

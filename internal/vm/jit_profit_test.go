@@ -36,10 +36,10 @@ func regProfitRun(t *testing.T, rts [2]*Runtime, fn string, times int, want stri
 func regProfitEntry(t *testing.T, r *Runtime, name string) (*closure, *jitRegEntry) {
 	t.Helper()
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	e := cl.closureCode.jitReg
 	if e == nil || e.code == nil || e.life == nil {
-		t.Fatalf("%s has no register code: %+v", name, e)
+		countSkipf(t, "%s has no register code: %+v", name, e)
 	}
 	return cl, e
 }
@@ -283,7 +283,7 @@ function runB(n) { return run(new B(2), n) }
 		// check's failure while the read's site is not megamorphic, Go's
 		// own read once it is (jitRegShapeMiss).
 		hv, _ := r.GetProp(Obj(r.Global()), r.Intern("hash"))
-		hcl := hv.Object().fn().closure
+		hcl := r.objFn(hv.Object()).closure
 		read := -1
 		for pc, w := range hcl.reg.rc.Code {
 			if w.Op() == bytecode.RGetMethodW {

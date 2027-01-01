@@ -21,7 +21,7 @@ func TestJITRetiredLooks(t *testing.T) {
 	looks := func(n int) (retired, looks uint64) {
 		most := 0
 		r, run := jitTierRuntimeWithForTest(t, 100, retiredSetup(n), func(rt *Runtime) {
-			rt.global.setOwnRaw(rt.atoms.intern("held"), rt.NewFunction("held", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+			rt.objSetOwnRaw(rt.global, rt.atoms.intern("held"), rt.NewFunction("held", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 				if rt.jit != nil {
 					most = max(most, len(rt.jit.regRetired))
 				}
@@ -83,13 +83,13 @@ func TestJITRetiredUnderOneRun(t *testing.T) {
 function many(n) { let s = 0; for (let i = 0; i < n; i++) for (const k of kinds) for (let j = 0; j < 5; j++) s += call(fs[i], k); return s }
 function idle(f) { let s = 0; for (let i = 0; i < 25; i++) tick(); for (let i = 0; i < 20; i++) s += call(f, i); return s }
 function long(n, m) { let s = 0; for (let q = 0; q < m; q++) { s += many(n); s += idle(fresh[2 * q]); s += idle(fresh[2 * q + 1]); held() } return s }`, func(rt *Runtime) {
-		rt.global.setOwnRaw(rt.atoms.intern("tick"), rt.NewFunction("tick", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("tick"), rt.NewFunction("tick", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			if rt.jit != nil {
 				epoch++
 			}
 			return Undefined, nil
 		}), propDefault)
-		rt.global.setOwnRaw(rt.atoms.intern("held"), rt.NewFunction("held", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("held"), rt.NewFunction("held", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			if s := rt.jit; s != nil {
 				most, end = max(most, len(s.regRetired)), len(s.regRetired)
 				if s.ctxTop != 0 {
@@ -100,6 +100,11 @@ function long(n, m) { let s = 0; for (let q = 0; q < m; q++) { s += many(n); s +
 		}), propDefault)
 	})
 	r.jitTest.clocks = func(*jitState) (uint64, bool) { return epoch, true }
+	// How often a function's code is let go of goes by where the heap's
+	// collections lie, as what they take of its caches has it compiled again.
+	// The first is a major one if Go's collector has run by now, for whatever
+	// test beside this one: here it always is.
+	r.heap.CollectMajor()
 	run(fmt.Sprintf("long(%d, %d)", n, rounds))
 	t.Logf("%d of %d rounds under native code; at most %d codes retired, %d at the last; %d flushed", native, rounds, most, end, r.jit.flushed)
 	if native < rounds/2 || r.jit.flushed < 4*n {
@@ -133,7 +138,7 @@ func TestJITRetiredBelowACall(t *testing.T) {
 			r, run := jitTierRuntimeWithForTest(t, 8, `const gs = [x => x + 1, x => x * 2, x => x - 3];
 function warm() { let s = 0; for (let i = 0; i < 3000; i++) for (const g of gs) s += g(i); return s }
 `+c.src, func(rt *Runtime) {
-				rt.global.setOwnRaw(rt.atoms.intern("drop"), rt.NewFunction("drop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+				rt.objSetOwnRaw(rt.global, rt.atoms.intern("drop"), rt.NewFunction("drop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 					s := rt.jit
 					if !on || s == nil || s.ctxTop == 0 {
 						return Int(1), nil

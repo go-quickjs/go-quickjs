@@ -158,18 +158,18 @@ func runtimeTrap(msg string) error { return &engine.Trap{Msg: msg} }
 
 func illegalCast() error { return &engine.Trap{Code: engine.TrapIllegalCast} }
 
-// stringOf returns the string an externref is, or nil.
-func (a *api) stringOf(r engine.Ref) *vm.String {
+// stringOf returns the string an externref is, or 0.
+func (a *api) stringOf(r engine.Ref) vm.String {
 	if h, ok := r.Host(); ok {
-		if v, ok := h.(vm.Value); ok && v.IsString() {
+		if v := a.hostValue(h); v.IsString() {
 			return v.String()
 		}
 	}
-	return nil
+	return 0
 }
 
 // strRef is the externref of a string.
-func strRef(s *vm.String) engine.Ref { return engine.HostRef(vm.Str(s)) }
+func (a *api) strRef(s vm.String) engine.Ref { return a.hostRef(vm.Str(s)) }
 
 // builtinFunction returns the host function of builtin b, for import index
 // index.
@@ -184,11 +184,11 @@ func (a *api) builtinFunction(b builtin, index uint32) *engine.Function {
 
 // runBuiltin runs builtin b.
 func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
-	str := func(i int) (*vm.String, error) {
-		if s := a.stringOf(args[i].R); s != nil {
+	str := func(i int) (vm.String, error) {
+		if s := a.stringOf(args[i].R); s != 0 {
 			return s, nil
 		}
-		return nil, illegalCast()
+		return 0, illegalCast()
 	}
 	u32 := func(i int) uint32 { return uint32(args[i].N) }
 	switch b {
@@ -198,21 +198,21 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 		}
 		results[0].R = args[0].R
 	case bTest:
-		if a.stringOf(args[0].R) != nil {
+		if a.stringOf(args[0].R) != 0 {
 			results[0].N = 1
 		}
 	case bFromCharCode:
-		results[0].R = strRef(vm.HostStringFromUnits([]uint16{uint16(u32(0))}))
+		results[0].R = a.strRef(vm.HostStringFromUnits(a.rt, []uint16{uint16(u32(0))}))
 	case bFromCodePoint:
 		cp := u32(0)
 		if cp > 0x10FFFF {
 			return runtimeTrap(fmt.Sprintf("Invalid code point %d", cp))
 		}
 		if cp < 0x10000 {
-			results[0].R = strRef(vm.HostStringFromUnits([]uint16{uint16(cp)}))
+			results[0].R = a.strRef(vm.HostStringFromUnits(a.rt, []uint16{uint16(cp)}))
 		} else {
 			cp -= 0x10000
-			results[0].R = strRef(vm.HostStringFromUnits([]uint16{uint16(0xD800 + cp>>10), uint16(0xDC00 + cp&0x3FF)}))
+			results[0].R = a.strRef(vm.HostStringFromUnits(a.rt, []uint16{uint16(0xD800 + cp>>10), uint16(0xDC00 + cp&0x3FF)}))
 		}
 	case bCharCodeAt, bCodePointAt:
 		s, err := str(0)
@@ -220,20 +220,20 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 			return err
 		}
 		i := u32(1)
-		if uint64(i) >= uint64(s.Len()) {
+		if uint64(i) >= uint64(a.rt.StrLen(s)) {
 			return runtimeTrap("string offset out of bounds")
 		}
 		if b == bCharCodeAt {
-			results[0].N = uint64(uint32(s.CharCodeAt(int(i))))
+			results[0].N = uint64(uint32(a.rt.StrCharCodeAt(s, int(i))))
 		} else {
-			results[0].N = uint64(uint32(s.CodePointAt(int(i))))
+			results[0].N = uint64(uint32(a.rt.StrCodePointAt(s, int(i))))
 		}
 	case bLength:
 		s, err := str(0)
 		if err != nil {
 			return err
 		}
-		results[0].N = uint64(uint32(s.Len()))
+		results[0].N = uint64(uint32(a.rt.StrLen(s)))
 	case bConcat:
 		s, err := str(0)
 		if err != nil {
@@ -243,21 +243,21 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 		if err != nil {
 			return err
 		}
-		results[0].R = strRef(s.Concat(t))
+		results[0].R = a.strRef(a.rt.StrConcat(s, t))
 	case bSubstring:
 		s, err := str(0)
 		if err != nil {
 			return err
 		}
-		start, end, n := uint64(u32(1)), uint64(u32(2)), uint64(s.Len())
+		start, end, n := uint64(u32(1)), uint64(u32(2)), uint64(a.rt.StrLen(s))
 		end = min(end, n)
 		if start > n || end < start {
-			results[0].R = strRef(vm.NewString(""))
+			results[0].R = a.strRef(a.rt.NewString(""))
 		} else {
-			results[0].R = strRef(s.Substring(int(start), int(end)))
+			results[0].R = a.strRef(a.rt.StrSubstring(s, int(start), int(end)))
 		}
 	case bEquals:
-		var x, y *vm.String
+		var x, y vm.String
 		if !args[0].R.IsNull() {
 			s, err := str(0)
 			if err != nil {
@@ -272,7 +272,7 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 			}
 			y = s
 		}
-		if (x == nil && y == nil) || (x != nil && y != nil && x.Equals(y)) {
+		if (x == 0 && y == 0) || (x != 0 && y != 0 && a.rt.StrEquals(x, y)) {
 			results[0].N = 1
 		}
 	case bCompare:
@@ -284,7 +284,7 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 		if err != nil {
 			return err
 		}
-		c := s.Compare(t)
+		c := a.rt.StrCompare(s, t)
 		switch {
 		case c < 0:
 			results[0].N = uint64(uint32(0xFFFFFFFF))
@@ -304,7 +304,7 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 		for i := range u {
 			u[i] = binary.LittleEndian.Uint16(elems[2*(int(start)+i):])
 		}
-		results[0].R = strRef(vm.HostStringFromUnits(u))
+		results[0].R = a.strRef(vm.HostStringFromUnits(a.rt, u))
 	case bIntoCharCodeArray:
 		s, err := str(0)
 		if err != nil {
@@ -315,13 +315,14 @@ func (a *api) runBuiltin(b builtin, args, results []engine.Val) error {
 		}
 		elems, n, _ := engine.ArrayNumbers(args[1].R)
 		start := uint64(u32(2))
-		if start+uint64(s.Len()) > uint64(n) {
+		slen := a.rt.StrLen(s)
+		if start+uint64(slen) > uint64(n) {
 			return &engine.Trap{Code: engine.TrapArrayOutOfBounds}
 		}
-		for i := 0; i < s.Len(); i++ {
-			binary.LittleEndian.PutUint16(elems[2*(int(start)+i):], uint16(s.CharCodeAt(i)))
+		for i := 0; i < slen; i++ {
+			binary.LittleEndian.PutUint16(elems[2*(int(start)+i):], uint16(a.rt.StrCharCodeAt(s, i)))
 		}
-		results[0].N = uint64(uint32(s.Len()))
+		results[0].N = uint64(uint32(slen))
 	}
 	return nil
 }

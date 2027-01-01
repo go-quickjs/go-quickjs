@@ -19,6 +19,7 @@ type tagData struct {
 
 // exceptionData is what a WebAssembly.Exception carries.
 type exceptionData struct {
+	a *api
 	e *engine.Exception
 }
 
@@ -31,7 +32,7 @@ func (a *api) makeJSTag() {
 	c := module.CanonicalFunc(&module.FuncType{Params: []module.ValueType{module.ExternRef}})
 	a.jsTag = &engine.Tag{Type: c, Sig: module.Canonical(c).Func}
 	a.jsTagObj = a.tagObject(a.jsTag, a.tagProto)
-	vm.HostDefineOwn(a.ns, a.rt.Intern("JSTag"), vm.Obj(a.jsTagObj), false, false, true)
+	vm.HostDefineOwn(a.rt, a.ns, a.rt.Intern("JSTag"), vm.Obj(a.jsTagObj), false, false, true)
 }
 
 // iterableLength reads the length of a list a descriptor gives, which must
@@ -51,8 +52,9 @@ func (a *api) iterableLength(o vm.Value) (uint32, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	n, err := strconv.ParseUint(s.Go(), 10, 32)
-	if err != nil || n == math.MaxUint32 || strconv.FormatUint(n, 10) != s.Go() {
+	txt := a.rt.StrCopyGo(s)
+	n, err := strconv.ParseUint(txt, 10, 32)
+	if err != nil || n == math.MaxUint32 || strconv.FormatUint(n, 10) != txt {
 		return 0, false, nil
 	}
 	return uint32(n), true, nil
@@ -110,24 +112,24 @@ func (a *api) newTag(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, 
 }
 
 // newTagObject makes a WebAssembly.Tag of a tag of its own.
-func (a *api) newTagObject(tag *engine.Tag) *vm.Object {
+func (a *api) newTagObject(tag *engine.Tag) vm.Object {
 	return a.tagObject(tag, a.tagProto)
 }
 
 // tagObject returns the WebAssembly.Tag of tag, made the first time it is
 // asked for.
-func (a *api) tagObject(tag *engine.Tag, proto *vm.Object) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(tag)); o != nil {
+func (a *api) tagObject(tag *engine.Tag, proto vm.Object) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(tag)); o != 0 {
 		return o
 	}
-	o := vm.HostObject(proto, &tagData{tag: tag})
+	o := vm.HostObject(a.rt, proto, &tagData{tag: tag})
 	a.wrappers.put(unsafe.Pointer(tag), o)
 	return o
 }
 
 // tagOf returns the tag v is the WebAssembly.Tag of, or nil.
-func tagOf(v vm.Value) *engine.Tag {
-	if d, ok := vm.HostData(v).(*tagData); ok {
+func (a *api) tagOf(v vm.Value) *engine.Tag {
+	if d, ok := vm.HostData(a.rt, v).(*tagData); ok {
 		return d.tag
 	}
 	return nil
@@ -135,11 +137,11 @@ func tagOf(v vm.Value) *engine.Tag {
 
 // exceptionObject returns the WebAssembly.Exception of e, made the first
 // time it is asked for.
-func (a *api) exceptionObject(e *engine.Exception) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(e)); o != nil {
+func (a *api) exceptionObject(e *engine.Exception) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(e)); o != 0 {
 		return o
 	}
-	o := vm.HostObject(a.exceptionProto, &exceptionData{e: e})
+	o := vm.HostObject(a.rt, a.exceptionProto, &exceptionData{a: a, e: e})
 	a.wrappers.put(unsafe.Pointer(e), o)
 	return o
 }
@@ -147,7 +149,7 @@ func (a *api) exceptionObject(e *engine.Exception) *vm.Object {
 // exceptionOf returns the exception v is the WebAssembly.Exception of, or
 // nil.
 func (a *api) exceptionOf(v vm.Value) *engine.Exception {
-	if d, ok := vm.HostData(v).(*exceptionData); ok {
+	if d, ok := vm.HostData(a.rt, v).(*exceptionData); ok {
 		return d.e
 	}
 	return nil
@@ -164,7 +166,7 @@ func (a *api) newException(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.V
 	if _, err := a.newTargetProto(rt); err != nil {
 		return vm.Undefined, err
 	}
-	tag := tagOf(arg(args, 0))
+	tag := a.tagOf(arg(args, 0))
 	if tag == nil {
 		return vm.Undefined, t.typeError("Argument 0 must be a WebAssembly tag")
 	}
@@ -189,6 +191,7 @@ func (a *api) newException(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.V
 	if int(n) != len(sig.Params) {
 		return vm.Undefined, t.typeError("Number of exception values does not match signature length")
 	}
+	defer a.unhold(len(a.held))
 	vals := make([]engine.Val, len(sig.Params))
 	for i, pt := range sig.Params {
 		v, err := rt.GetProp(payload, rt.Intern(strconv.Itoa(i)))
@@ -204,6 +207,7 @@ func (a *api) newException(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.V
 				return vm.Undefined, t.typeError("%s", msg)
 			}
 			vals[i] = engine.Val{R: ref}
+			a.hold(ref)
 		case v.IsUndefined():
 		default:
 			n, err := a.toWasmNum(v, pt)
@@ -223,7 +227,7 @@ func (a *api) newException(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.V
 		if err != nil {
 			return vm.Undefined, err
 		}
-		if ts.Truthy() {
+		if rt.Truthy(ts) {
 			vm.HostCaptureStack(rt, o)
 		}
 	}
@@ -237,7 +241,7 @@ func (a *api) exceptionGetArg(rt *vm.Runtime, this vm.Value, args []vm.Value) (v
 	if e == nil {
 		return vm.Undefined, t.typeError("Receiver is not a WebAssembly.Exception")
 	}
-	tag := tagOf(arg(args, 0))
+	tag := a.tagOf(arg(args, 0))
 	if tag == nil {
 		return vm.Undefined, t.typeError("Argument 0 must be a WebAssembly.Tag")
 	}
@@ -269,7 +273,7 @@ func (a *api) exceptionIs(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Va
 	if e == nil {
 		return vm.Undefined, t.typeError("Receiver is not a WebAssembly.Exception")
 	}
-	tag := tagOf(arg(args, 0))
+	tag := a.tagOf(arg(args, 0))
 	if tag == nil {
 		return vm.Undefined, t.typeError("Argument 0 must be a WebAssembly.Tag")
 	}

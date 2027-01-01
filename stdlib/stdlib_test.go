@@ -3071,7 +3071,7 @@ func TestLoopWaitsKeepNoTimers(t *testing.T) {
 			live := func() uint64 {
 				runtime.GC()
 				var ms runtime.MemStats
-				runtime.ReadMemStats(&ms)
+				runtime.ReadMemStats(&ms) // Go's alone: a timer is, and no script runs
 				return ms.HeapAlloc
 			}
 			wake(1000)

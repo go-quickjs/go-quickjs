@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -33,9 +34,56 @@ func init() {
 
 // checkedExit is h after checkLoopsCode, whose context has just left.
 func checkedExit(h regHandler) regHandler {
-	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+	checked := func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		checkLoopsCode(st)
 		return h(regs, w, pc, st)
+	}
+	listHoldsNothing(checked)
+	return checked
+}
+
+// checkLoopsCode panics where the native context whose top frame st is has
+// another code than the frame's for its codeBase, or an ip outside it -- the
+// handlers and Go read an instruction at ip, and take its place by codeBase
+// -- or where the call one of its two topmost frames' records names lies
+// outside the code of the closure it names (checkRecordsCall).
+func checkLoopsCode(st *regState) {
+	if st == nil || st.r == nil || st.c == nil {
+		return
+	}
+	c := st.native
+	if c == nil || c.depth != 0 {
+		if c = nil; loopOf != nil {
+			c = loopOf(st)
+		}
+	}
+	if c == nil {
+		return
+	}
+	base := uintptr(st.c.code)
+	if c.codeBase != base || c.ip < base || c.ip >= base+uintptr(len(st.c.rc.Code))*8 {
+		panic(fmt.Sprintf("vm: the native context's code %#x and ip %#x, the top frame's code at %#x, %d instructions", c.codeBase, c.ip, base, len(st.c.rc.Code)))
+	}
+	for wb, d := st.wb, c.depth; d > max(0, c.depth-2); d-- {
+		checkRecordsCall(st.r, wb)
+		wb = int((uintptr(st.r.stack[wb-1]) - uintptr(unsafe.Pointer(&st.r.stack[0]))) / unsafe.Sizeof(Value(0)))
+	}
+}
+
+// checkRecordsCall panics where the call the frame record of the window at
+// wb names lies outside the code of the closure it names.
+func checkRecordsCall(r *Runtime, wb int) {
+	cl := r.nativeRecordClos(wb)
+	if cl == nil || cl.closureCode == nil {
+		return
+	}
+	at := uintptr(r.stack[wb-2])
+	in := false
+	for _, c := range []*regCode{cl.reg, cl.regTyped} {
+		in = in || c != nil && at >= uintptr(c.code) && at < uintptr(c.code)+uintptr(len(c.rc.Code))*8
+	}
+	if !in {
+		panic(fmt.Sprintf("vm: a frame record's call at %#x, not in the code of %s, which it names", at, cl.fn.Name))
 	}
 }
 
@@ -75,7 +123,7 @@ func TestNativeExitsChecked(t *testing.T) {
 						msg = fmt.Sprint(e)
 					}
 					if deletes != c.turn {
-						t.Errorf("%d deletes' exits called, want %d", deletes, c.turn)
+						countErrorf(t, "%d deletes' exits called, want %d", deletes, c.turn)
 					}
 				}()
 				if _, err := r.Run(compileForTest(t, c.src)); err != nil {
@@ -86,8 +134,10 @@ func TestNativeExitsChecked(t *testing.T) {
 			if msg := run(false); msg != "" {
 				t.Errorf("the checks said %q of code that breaks nothing", msg)
 			}
-			if msg := run(true); !strings.HasPrefix(msg, "vm: the stack's top ") || !strings.HasSuffix(msg, " at "+c.at) {
+			if msg := run(true); !strings.HasPrefix(msg, "vm: the stack's top ") {
 				t.Errorf("the checks said %q, want the stack's top at %s", msg, c.at)
+			} else if !strings.HasSuffix(msg, " at "+c.at) {
+				countErrorf(t, "the checks said %q, want the stack's top at %s", msg, c.at)
 			}
 		})
 	}

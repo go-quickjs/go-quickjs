@@ -5,10 +5,9 @@ package baseline
 // The amd64 compiler's register cache: its loads, write-backs and
 // pointer stores.
 
-// writeBack writes snap's dirty slots to the frame: every number word
-// first, a NaN made the canonical one, then the pointer words that may
-// not be zero cleared, by the barrier's routine while the collector marks,
-// which keeps the registers the cache holds (barrierRoutine).
+// writeBack writes snap's dirty slots to the frame: every 8-byte float64
+// Value, a NaN made the canonical one. ValueStack slots hold no Go pointers,
+// so no write barrier or pointer-word clearing is needed.
 func (c *Compiler) writeBack(snap []centry) {
 	a := &c.a
 	for _, e := range snap {
@@ -28,82 +27,124 @@ func (c *Compiler) writeBack(snap []centry) {
 		a.StoreSD(R12, slotOff(e.slot), e.x)
 		c.stub(stub{kind: stubNaN, at: int32(nan), back: int32(back), x: e.x})
 	}
-	var clear Label = -1
-	for _, e := range snap {
-		if !e.dirty || e.refZero {
-			continue
-		}
-		if clear < 0 {
-			clear = c.clearRoutine()
-		}
-		clr, back := a.NewLabel(), a.NewLabel()
-		off := slotOff(e.slot) + 8
-		a.CmpMemImm8(R12, off, 0)
-		a.Jcc(CondNE, clr)
-		a.Bind(back)
-		c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(clear), imm: uint64(uint32(off))})
-	}
 }
 
-// storePtr stores RCX at [RAX], a pointer word, plainly while the
-// collector does not mark and by the barrier's routine while it does.
-func (c *Compiler) storePtr() {
-	a := &c.a
-	barrier, done := a.NewLabel(), a.NewLabel()
-	TestMarking(a)
-	a.Jcc(CondNE, barrier)
-	a.Store(RAX, 0, RCX)
-	a.Bind(done)
-	routine := c.barrierRoutine()
-	c.stub(stub{kind: stubLink, at: int32(barrier), back: int32(done), to: int32(routine)})
-}
-
-// clearRoutine is the compile's routine that stores zero at [RAX], a
-// pointer word, and goes on at R14.
-func (c *Compiler) clearRoutine() Label {
-	if c.clear >= 0 {
-		return c.clear
-	}
-	if c.sharedRoutine(&c.clear, rClear) {
-		return c.clear
-	}
-	a := &c.a
-	c.clear = a.NewLabel()
-	barrier := c.barrierRoutine()
-	c.laterK(coldItem{f: ckClearRoutine, l: labs(c.clear, barrier)})
-	return c.clear
-}
-
-// layClearRoutine lays clearRoutine's routine at k's label 0, the
-// barrier's routine its label 1.
-func (c *Compiler) layClearRoutine(k *coldItem) {
-	a := &c.a
-	a.Bind(k.lab(0))
-	a.Op(Xor, RCX, RCX, false)
-	TestMarking(a)
-	a.Jcc(CondNE, k.lab(1))
-	a.Store(RAX, 0, RCX)
-	a.JmpReg(R14)
-}
-
-// layBarrier lays the barrier's routine (barrierRoutine).
+// layBarrier lays whichever StickyImmix barrier routines were requested
+// (objBarrier, propBarrier, elemBarrier) and their shared trampoline calls
+// (CtxRememberObj, CtxElemBarrier) that save/restore cacheRegs XMM4..maxX,
+// R11, and R14.
 func (c *Compiler) layBarrier() {
 	a := &c.a
 	l := c.l
-	cont := a.NewLabel()
-	a.Bind(c.barrier)
-	for x := cacheRegs[0]; x <= c.maxX; x++ {
-		a.StoreSD(RDI, l.CtxBLX+8*int32(x-cacheRegs[0]), x)
+	ret := a.NewLabel()
+	callRem, callElem := a.NewLabel(), a.NewLabel()
+	needRem, needElem := false, false
+
+	// rObjBarrier: owner ptr in RSI, return in R14.
+	if c.objBarrier >= 0 {
+		needRem = true
+		a.Bind(c.objBarrier)
+		a.TestMem8(RSI, l.ObjHdrFlags, l.HeapFlagLogged)
+		a.Jcc(CondNE, ret)
+		a.MovRR(RCX, RSI)
+		a.OpMem(Sub, RCX, RDI, l.CtxCageBase, true)
+		a.ShiftImm(Shr, RCX, 3, true)
+		a.Jmp(callRem)
 	}
-	a.Store(RDI, l.CtxScratch+24, R14)
-	a.Store(RDI, l.CtxBudget, R11)
-	StoreCall(a, l.CtxStore, cont)
-	a.Bind(cont)
-	a.Load(R12, RDI, l.CtxRegs)
-	a.Load(R13, RDI, l.CtxTable)
-	a.Load(R15, RDI, l.CtxIC)
+
+	// rPropBarrier: owner ptr in RSI, slot ptr in RAX, return in R14.
+	if c.propBarrier >= 0 {
+		needRem, needElem = true, true
+		ool, carded := a.NewLabel(), a.NewLabel()
+		a.Bind(c.propBarrier)
+		a.LoadU8(RCX, RSI, l.ObjValn)
+		a.OpImm(Cmp, RCX, 255, false)
+		a.Jcc(CondE, ool)
+		a.TestMem8(RSI, l.ObjHdrFlags, l.HeapFlagLogged)
+		a.Jcc(CondNE, ret)
+		a.MovRR(RCX, RSI)
+		a.OpMem(Sub, RCX, RDI, l.CtxCageBase, true)
+		a.ShiftImm(Shr, RCX, 3, true)
+		a.Jmp(callRem)
+
+		a.Bind(ool)
+		a.LoadU32(R8, RSI, l.ObjValp)
+		a.OpImm(Sub, R8, l.VAHdrSize>>3, false)
+		a.Load(R9, RDI, l.CtxCageBase)
+		a.LeaIdx(RCX, R9, R8, 8, 0)
+		a.TestMem8(RCX, l.ObjHdrFlags, l.HeapFlagCarded)
+		a.Jcc(CondNE, carded)
+		a.TestMem8(RSI, l.ObjHdrFlags, l.HeapFlagLogged)
+		a.Jcc(CondNE, ret)
+		a.MovRR(RCX, RSI)
+		a.Op(Sub, RCX, R9, true)
+		a.ShiftImm(Shr, RCX, 3, true)
+		a.Jmp(callRem)
+
+		a.Bind(carded)
+		a.TestMem8(RCX, l.ObjHdrFlags, l.HeapColorMask)
+		a.Jcc(CondE, ret)
+		a.OpImm(Add, RCX, l.VAHdrSize, true)
+		a.Op(Sub, RAX, RCX, true)
+		a.ShiftImm(Shr, RAX, 3, true)
+		a.MovRR32(RCX, RAX)
+		a.MovRR32(RAX, R8)
+		a.Jmp(callElem)
+	}
+
+	// rElemBarrier: array ptr in RSI, slot ptr in RAX, return in R14.
+	if c.elemBarrier >= 0 {
+		needRem, needElem = true, true
+		carded := a.NewLabel()
+		a.Bind(c.elemBarrier)
+		a.LoadU32(R8, RSI, l.ArrElems)
+		a.OpImm(Sub, R8, l.VAHdrSize>>3, false)
+		a.Load(R9, RDI, l.CtxCageBase)
+		a.LeaIdx(RCX, R9, R8, 8, 0)
+		a.TestMem8(RCX, l.ObjHdrFlags, l.HeapFlagCarded)
+		a.Jcc(CondNE, carded)
+		a.TestMem8(RCX, l.ObjHdrFlags, l.HeapFlagLogged)
+		a.Jcc(CondNE, ret)
+		a.MovRR32(RCX, R8)
+		a.Jmp(callRem)
+
+		a.Bind(carded)
+		a.TestMem8(RCX, l.ObjHdrFlags, l.HeapColorMask)
+		a.Jcc(CondE, ret)
+		a.OpImm(Add, RCX, l.VAHdrSize, true)
+		a.Op(Sub, RAX, RCX, true)
+		a.ShiftImm(Shr, RAX, 3, true)
+		a.MovRR32(RCX, RAX)
+		a.MovRR32(RAX, R8)
+		a.Jmp(callElem)
+	}
+
+	a.Bind(ret)
+	a.JmpReg(R14)
+
+	restore := a.NewLabel()
+	if needRem {
+		a.Bind(callRem)
+		for x := cacheRegs[0]; x <= c.maxX; x++ {
+			a.StoreSD(RDI, l.CtxBLX+8*int32(x-cacheRegs[0]), x)
+		}
+		a.Store(RDI, l.CtxScratch+24, R14)
+		a.Store(RDI, l.CtxBudget, R11)
+		a.LeaLabel(R11, restore)
+		a.JmpMem(RDI, l.CtxRememberObj)
+	}
+	if needElem {
+		a.Bind(callElem)
+		for x := cacheRegs[0]; x <= c.maxX; x++ {
+			a.StoreSD(RDI, l.CtxBLX+8*int32(x-cacheRegs[0]), x)
+		}
+		a.Store(RDI, l.CtxScratch+24, R14)
+		a.Store(RDI, l.CtxBudget, R11)
+		a.LeaLabel(R11, restore)
+		a.JmpMem(RDI, l.CtxElemBarrier)
+	}
+	a.Bind(restore)
 	a.Load(R11, RDI, l.CtxBudget)
-	a.Load(R10, RDI, l.CtxTagBase)
 	for x := cacheRegs[0]; x <= c.maxX; x++ {
 		a.LoadSD(x, RDI, l.CtxBLX+8*int32(x-cacheRegs[0]))
 	}

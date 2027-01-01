@@ -4,49 +4,151 @@ import (
 	"math"
 	"math/bits"
 	"strconv"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// BigInt arithmetic on the VM's values by bignum's, math/big not among it:
-// an operand is a sign and a magnitude -- one held in its Value spelled in
-// words of scratch, one on the heap its own block's -- and a result is made
-// in the runtime's scratch, then held in its Value in the int64 range, or a
-// BigInt of its own (bigOf). math/big had cost more than C QuickJS's whole
-// operation, for numbers of a few words.
-//
-// The file sorts after every file of the interpreter's hot code, so that
-// what is here moves none of it.
+// BigInt arithmetic on the VM's values backed by Runtime.heap.
+// Values in [-2^49, 2^49-1] are held inline as 50-bit ShortBigInts in Value.bits
+// with zero allocation; larger values are KindHeapBigInt objects in r.heap.
 
-// bigScratch is where an operand held in its Value is spelled: the words
-// of any int64's magnitude.
 type bigScratch [64 / bits.UintSize]uint
 
-// bigParts is a BigInt's sign and magnitude, one held in its Value spelled
-// in buf.
-func bigParts(v Value, buf *bigScratch) (bool, []uint) {
+func (r *Runtime) shortBig(i int64) Value {
+	if v, ok := tryShortBig(i); ok {
+		return v
+	}
+	return heapBig(r.newBigInt(i))
+}
+
+func (r *Runtime) shortBigMag(neg bool, mag uint64) Value {
+	if v, ok := tryShortBigMag(neg, mag); ok {
+		return v
+	}
+	return r.bigWordMade(neg, mag)
+}
+
+// bigWordMade is a BigInt a value does not hold, of a magnitude of 64 bits.
+func (r *Runtime) bigWordMade(neg bool, mag uint64) Value {
+	var ref heap.Ref
+	var err error
+	if bits.UintSize == 64 {
+		ref, err = r.heap.AllocHeapBigIntWord(neg, mag)
+	} else {
+		var buf bigScratch
+		ref, err = r.heap.AllocHeapBigIntUint(neg, wordsOfUint64(mag, &buf))
+	}
+	if err != nil {
+		panic(err)
+	}
+	return heapBig(BigInt(ref))
+}
+
+// bigWord is the sign and the magnitude of v, a BigInt, on a 64-bit machine
+// where it is of a word at most: one a value holds, or one of the heap's of
+// one word. Programs that compute with 64-bit integers -- hashes, random
+// numbers -- have as many of the second kind as of the first.
+func (r *Runtime) bigWord(v Value) (neg bool, mag uint64, ok bool) {
+	if v.isShortBig() {
+		neg, mag = v.shortBigParts()
+		return neg, mag, true
+	}
+	if v.heapBigInt() == 0 {
+		return false, 0, true
+	}
+	b := r.heap.HeapBigInt(heap.Ref(v.heapBigInt()))
+	return b.Aux16&heap.BigNeg != 0, b.Word(), b.Aux32 == 1
+}
+
+func (r *Runtime) bigParts(v Value, buf *bigScratch) (bool, []uint) {
 	if !v.isShortBig() {
-		return heapParts(v)
+		return r.heapParts(v)
 	}
 	return shortParts(v, buf)
 }
 
-// heapParts is bigParts of a BigInt on the heap, which is never zero:
-// what inlines, where bigParts does not, for the arithmetic's operands.
-func heapParts(v Value) (bool, []uint) {
-	b := (*BigInt)(v.ref)
-	return b.hdr&bigNegBit != 0, unsafe.Slice((*uint)(unsafe.Add(unsafe.Pointer(b), bigWordSize)), b.hdr&bigLenMask)
+// heapParts is the sign and the magnitude of v, a BigInt of the heap's.
+func (r *Runtime) heapParts(v Value) (bool, []uint) {
+	if ref := heap.Ref(v.heapBigInt()); bits.UintSize == 64 && ref != heap.RefNull {
+		b := r.bigObj(ref)
+		return b.Aux16&heap.BigNeg != 0, bigWordsOf(b, int(b.Aux32))
+	}
+	return r.bigIntParts(v.heapBigInt())
 }
 
-// shortParts is bigParts of a BigInt held in its Value.
+// bigIsLong reports whether v, a BigInt, is of more than one word.
+func (r *Runtime) bigIsLong(v Value) bool {
+	return !v.isShortBig() && r.bigObj(heap.Ref(v.heapBigInt())).Aux32 > 1
+}
+
+// bigInt64Val reports whether v is a BigInt in the signed int64 range
+// (either an inline 50-bit ShortBigInt or a single-limb HeapBigInt) and
+// returns its signed 64-bit value.
+func (r *Runtime) bigInt64Val(v Value) (int64, bool) {
+	if v.isShortBig() {
+		return v.int64Big(), true
+	}
+	if !v.isHeapBig() {
+		return 0, false
+	}
+	neg, mag := r.heapParts(v)
+	if len(mag) == 0 {
+		return 0, true
+	}
+	if len(mag) > 64/bits.UintSize {
+		return 0, false
+	}
+	var u uint64
+	for i, w := range mag {
+		u |= uint64(w) << (i * bits.UintSize)
+	}
+	if !neg {
+		if u <= math.MaxInt64 {
+			return int64(u), true
+		}
+		return 0, false
+	}
+	if u <= 1<<63 {
+		return int64(-u), true
+	}
+	return 0, false
+}
+
+// bigUint64Val reports whether v is a BigInt in [0, 2^64-1] (either a
+// non-negative inline 50-bit ShortBigInt or a non-negative single-limb
+// HeapBigInt) and returns its unsigned 64-bit magnitude.
+func (r *Runtime) bigUint64Val(v Value) (uint64, bool) {
+	if v.isShortBig() {
+		neg, mag := v.shortBigParts()
+		if neg && mag != 0 {
+			return 0, false
+		}
+		return mag, true
+	}
+	if !v.isHeapBig() {
+		return 0, false
+	}
+	neg, mag := r.heapParts(v)
+	if len(mag) == 0 {
+		return 0, true
+	}
+	if neg || len(mag) > 64/bits.UintSize {
+		return 0, false
+	}
+	var u uint64
+	for i, w := range mag {
+		u |= uint64(w) << (i * bits.UintSize)
+	}
+	return u, true
+}
+
 func shortParts(v Value, buf *bigScratch) (bool, []uint) {
 	neg, u := v.shortBigParts()
 	return neg, wordsOfUint64(u, buf)
 }
 
-// wordsOfUint64 is a magnitude below 2^64 in the words of buf.
 func wordsOfUint64(u uint64, buf *bigScratch) []uint {
 	if bits.UintSize == 64 {
 		buf[0] = uint(u)
@@ -56,104 +158,63 @@ func wordsOfUint64(u uint64, buf *bigScratch) []uint {
 	return bignum.Norm(buf[:])
 }
 
-// bigOf is a result's value: held in its Value in the int64 range, a BigInt
-// of a copy of its words outside it.
-func bigOf(neg bool, mag []uint) Value {
+func (r *Runtime) bigOf(neg bool, mag []uint) Value {
 	if len(mag) <= 64/bits.UintSize {
-		// Below 2^64: held in its Value.
 		var u uint64
 		for i, w := range mag {
 			u |= uint64(w) << (i * bits.UintSize)
 		}
-		return shortBigMag(neg, u)
+		return r.shortBigMag(neg, u)
 	}
-	b := newBigWords(len(mag), neg)
-	copy(b.words(), mag)
-	return heapBig(b)
-}
-
-// bigBlockFrom is the words from which a result is made in a BigInt of its
-// own from the first, not in scratch to be copied: what no result of fewer
-// words is held in its Value from.
-const bigBlockFrom = 64/bits.UintSize + 2
-
-// bigInPlace is room for a result of n words: a BigInt of its own's digits
-// past bigBlockFrom words, which bigDone gives its length -- one given
-// back of room for n, where there is one -- or the runtime's scratch.
-func (r *Runtime) bigInPlace(n int) (*BigInt, []uint) {
-	if n < bigBlockFrom {
-		return nil, r.bigRoom(n)
+	ref, err := r.heap.AllocHeapBigIntUint(neg, mag)
+	if err != nil {
+		panic(err)
 	}
-	if b := r.bigTake(n); b != nil {
-		return b, b.words()
-	}
-	b := newBigWords(n, false)
-	return b, b.words()
-}
-
-// bigTake is a block given back of room for n words, of n words of
-// digits, or nil where there is none.
-func (r *Runtime) bigTake(n int) *BigInt {
-	f := r.bigFree
-	if f == nil || n < bigBlockFrom || n > bigFreeTop {
-		return nil
-	}
-	i := n - bigBlockFrom
-	k := &f.n[i]
-	if *k == 0 {
-		return nil
-	}
-	*k--
-	b := f.b[i][*k]
-	f.b[i][*k] = nil
-	b.hdr = uint(n) | uint(n)<<bigCapShift
-	return b
-}
-
-// bigOfKept is bigOf, the BigInt made in a block given back of its room
-// where there is one.
-func (r *Runtime) bigOfKept(neg bool, mag []uint) Value {
-	if len(mag) >= bigBlockFrom {
-		if b := r.bigTake(len(mag)); b != nil {
-			copy(b.words(), mag)
-			if neg {
-				b.hdr |= bigNegBit
-			}
-			return heapBig(b)
-		}
-	}
-	return bigOf(neg, mag)
-}
-
-// bigFreeList is the BigInts given back to a runtime, by their room in
-// words, from bigBlockFrom to bigFreeTop, up to bigFreeDepth of each:
-// the results of arithmetic that an operator took and nothing else saw
-// (regBigRelease, bigRelease), whose blocks C QuickJS would
-// free as it goes. A loop of arithmetic on numbers of hundreds of bits
-// makes results the size of the ones before, and in their blocks the
-// collector has a fraction of the bytes to collect -- and scans the
-// runtime's live heap that much less often.
-type bigFreeList struct {
-	n [bigFreeTop - bigBlockFrom + 1]uint8
-	b [bigFreeTop - bigBlockFrom + 1][bigFreeDepth]*BigInt
+	return heapBig(BigInt(ref))
 }
 
 const (
-	bigFreeTop   = 64
-	bigFreeDepth = 4
+	bigBlockFrom   = 64/bits.UintSize + 2
+	bigFreeClasses = 64
+	bigFreeDepth   = 4
 )
 
-// bigGiveable reports whether b's room is one of the list's, which
-// bigGive keeps.
-func bigGiveable(b *BigInt) bool {
-	c := int(uint32(b.hdr>>bigCapShift) & bigLenMask)
-	return c >= bigBlockFrom && c <= bigFreeTop
+// bigFreeList holds recycled engine-heap HeapBigInt Refs by uint-word capacity
+// for in-place reuse by bigInPlace and jitBigLeaf. Cleared at every GC root
+// trace so dead blocks are never retained or left dangling across collections.
+type bigFreeList struct {
+	count [bigFreeClasses]uint8
+	refs  [bigFreeClasses][bigFreeDepth]heap.Ref
 }
 
-// bigGive keeps the block b for bigInPlace, if it has room for a list's.
-func (r *Runtime) bigGive(b *BigInt) {
-	c := int(uint32(b.hdr>>bigCapShift) & bigLenMask)
-	if c < bigBlockFrom || c > bigFreeTop {
+func (f *bigFreeList) clear() {
+	clear(f.count[:])
+	clear(f.refs[:])
+}
+
+// bigGiveable reports whether ref's room is one of the list's that bigInPlace
+// asks for.
+func (r *Runtime) bigGiveable(ref heap.Ref) bool {
+	return bits.UintSize == 64 && r.bigObj(ref).Pad-bigBlockFrom <= bigFreeClasses-bigBlockFrom
+}
+
+// bigObj is where ref, a BigInt of the heap's, lies.
+func (r *Runtime) bigObj(ref heap.Ref) *heap.HeapBigIntObj {
+	return (*heap.HeapBigIntObj)(r.refs.Ptr(ref))
+}
+
+// bigWordsOf is the first n words of b, on a 64-bit machine.
+func bigWordsOf(b *heap.HeapBigIntObj, n int) []uint {
+	return (*[maxBigIntBits / 32]uint)(b.Words())[:n:n]
+}
+
+func (r *Runtime) bigGive(ref heap.Ref) {
+	if bits.UintSize != 64 || ref == heap.RefNull {
+		return
+	}
+	b := r.bigObj(ref)
+	k := b.Pad - 1 // its room in words, less one
+	if k >= bigFreeClasses {
 		return
 	}
 	f := r.bigFree
@@ -161,19 +222,39 @@ func (r *Runtime) bigGive(b *BigInt) {
 		f = new(bigFreeList)
 		r.bigFree = f
 	}
-	if k := &f.n[c-bigBlockFrom]; *k < bigFreeDepth {
-		f.b[c-bigBlockFrom][*k] = b
-		*k++
+	if c := f.count[k]; c < bigFreeDepth {
+		b.Aux16 &^= heap.BigSole
+		f.refs[k][c] = ref
+		f.count[k] = c + 1
 	}
 }
 
-// treeFreshA and treeFreshB mark, in the flags jitBigRelease passes
-// bigRelease for native code's operator, its left and right operands as
-// fresh: results of arithmetic of their own, which nothing else takes,
-// which a BigInt operator of the two may give back (bigRelease).
-// treeOwnRes marks the operator as one whose result is stored to a local
-// that holds its values alone (bigown.go). treeOwnShift and treePCMask
-// are read by nothing.
+// bigInPlace is room for a result of n words: a block of the heap's, which
+// bigFinish makes the BigInt, or, for a result a value may hold, 0 and the
+// runtime's own words.
+func (r *Runtime) bigInPlace(n int) (BigInt, []uint) {
+	if n < bigBlockFrom {
+		return 0, r.bigRoom(n)
+	}
+	if f, k := r.bigFree, uint(n-1); bits.UintSize == 64 && f != nil && k < bigFreeClasses {
+		if c := f.count[k] - 1; c < bigFreeDepth {
+			f.count[k] = c
+			ref := f.refs[k][c]
+			return BigInt(ref), bigWordsOf(r.bigObj(ref), n)
+		}
+	}
+	ref, dst, err := r.heap.AllocHeapBigIntCap(n)
+	if err != nil {
+		panic(err)
+	}
+	return BigInt(ref), dst
+}
+
+func (r *Runtime) bigOfKept(neg bool, mag []uint) Value {
+	return r.bigOf(neg, mag)
+}
+
+// treeFreshA..treeOwnRes are kept for JIT/bytecode flag compatibility.
 const (
 	treePCMask   = 1<<20 - 1
 	treeOwnShift = 20
@@ -182,27 +263,18 @@ const (
 	treeOwnRes   = 1 << 28
 )
 
-// bigDone is a result made in bigInPlace's room as a value: held in its
-// Value in the int64 range, the BigInt, its length the result's, if one was
-// made, and a BigInt of a copy of it if not.
-func bigDone(b *BigInt, neg bool, mag []uint) Value {
-	if b == nil || len(mag) <= 64/bits.UintSize {
-		return bigOf(neg, mag)
+func (r *Runtime) bigDone(b BigInt, neg bool, mag []uint) Value {
+	if b == 0 || len(mag) <= 64/bits.UintSize {
+		return r.bigOf(neg, mag)
 	}
-	return bigFinish(b, neg, mag)
+	return r.bigFinish(b, neg, mag)
 }
 
-// bigFinish sets the sign and length of a result known to need a block.
-func bigFinish(b *BigInt, neg bool, mag []uint) Value {
-	b.hdr = uint(len(mag)) | b.hdr&^(bigNegBit|bigLenMask)
-	if neg {
-		b.hdr |= bigNegBit
-	}
+func (r *Runtime) bigFinish(b BigInt, neg bool, mag []uint) Value {
+	r.heap.FinishHeapBigIntUint(heap.Ref(b), neg, len(mag))
 	return heapBig(b)
 }
 
-// bigRoom is the runtime's scratch for a result of n words, kept for the
-// next while it is small.
 func (r *Runtime) bigRoom(n int) []uint {
 	if cap(r.bigTmp) < n {
 		if n > bigRoomKept {
@@ -213,21 +285,17 @@ func (r *Runtime) bigRoom(n int) []uint {
 	return r.bigTmp[:n]
 }
 
-// bigRoomKept is the most words of scratch the runtime keeps between
-// operations: one of numbers larger allocates its own.
 const bigRoomKept = 1 << 12
-
-// bigWordsNear is the words from which a result's bits are checked against
-// maxBigIntBits, which no smaller one can pass.
 const bigWordsNear = maxBigIntBits/bits.UintSize - 1
 
-// bigOp is the arithmetic operator op of two BigInts, as the interpreter
-// makes it: RangeErrors for a result past maxBigIntBits, a division by
-// zero, a negative power; the memory a meter allows reserved first.
 func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
-	if bits.UintSize == 64 && a.isShortBig() && b.isShortBig() {
-		if v, ok := shortOp(op, a, b); ok {
-			return v, nil
+	if bits.UintSize == 64 && !r.bigIsLong(a) {
+		if an, x, ok := r.bigWord(a); ok {
+			if bn, y, ok := r.bigWord(b); ok {
+				if v, ok := r.wordOp(op, an, x, bn, y); ok {
+					return v, nil
+				}
+			}
 		}
 	}
 	var ba, bb bigScratch
@@ -236,12 +304,12 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 	if a.isShortBig() {
 		an, x = shortParts(a, &ba)
 	} else {
-		an, x = heapParts(a)
+		an, x = r.heapParts(a)
 	}
 	if b.isShortBig() {
 		bn, y = shortParts(b, &bb)
 	} else {
-		bn, y = heapParts(b)
+		bn, y = r.heapParts(b)
 	}
 	switch op {
 	case bytecode.OpAdd, bytecode.OpSub:
@@ -250,29 +318,25 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 		}
 		if bits.UintSize == 64 && len(x) == 2 && len(y) == 1 && an == bn {
 			blk, z := r.bigInPlace(3)
-			return bigFinish(blk, an, bignum.AddTwoWord(z, x, y[0])), nil
+			return r.bigFinish(blk, an, bignum.AddTwoWord(z, x, y[0])), nil
 		}
 		if max(len(x), len(y)) >= bigWordsNear && max(bignum.BitLen(x), bignum.BitLen(y))+1 > maxBigIntBits {
-			// The one case where a sum could exceed the limit.
 			neg, z := bigSum(r.bigRoom(max(len(x), len(y))+1), an, x, bn, y)
 			if bignum.BitLen(z) > maxBigIntBits {
 				return Undefined, r.throwBigIntSize()
 			}
-			return bigOf(neg, z), nil
+			return r.bigOf(neg, z), nil
 		}
 		blk, z := r.bigInPlace(max(len(x), len(y)) + 1)
-		// Like signs can only increase the longer magnitude, so a
-		// sum made in a block stays there.
-		if an == bn && blk != nil {
-			return bigFinish(blk, an, bignum.Add(z, x, y)), nil
+		if an == bn && blk != 0 {
+			return r.bigFinish(blk, an, bignum.Add(z, x, y)), nil
 		}
 		neg, s := bigSum(z, an, x, bn, y)
-		return bigDone(blk, neg, s), nil
+		return r.bigDone(blk, neg, s), nil
 	case bytecode.OpMul:
 		if len(x) == 0 || len(y) == 0 {
-			return shortBig(0), nil
+			return shortBigConst(0), nil
 		}
-		// A product has at least as many bits as its factors' less one.
 		if len(x)+len(y) >= bigWordsNear && bignum.BitLen(x)+bignum.BitLen(y)-1 > maxBigIntBits {
 			return Undefined, r.throwBigIntSize()
 		}
@@ -292,11 +356,10 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 		default:
 			z = bignum.Mul(z, x, y)
 		}
-		// A nonzero product needs at least len(x)+len(y)-1 words.
-		if blk != nil {
-			return bigFinish(blk, an != bn, z), nil
+		if blk != 0 {
+			return r.bigFinish(blk, an != bn, z), nil
 		}
-		return bigOf(an != bn, z), nil
+		return r.bigOf(an != bn, z), nil
 	case bytecode.OpDiv, bytecode.OpMod:
 		if len(y) == 0 {
 			return Undefined, r.throwRangeError("division by zero")
@@ -308,7 +371,6 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 			q, _ := bignum.DivMod(r.bigRoom(bignum.QuoRoom(len(x), len(y))), nil, x, y)
 			return r.bigOfKept(an != bn, q), nil
 		}
-		// The remainder takes the dividend's sign.
 		_, rem := bignum.DivMod(nil, r.bigRoom(len(y)), x, y)
 		return r.bigOfKept(an, rem), nil
 	case bytecode.OpPow:
@@ -317,13 +379,10 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 	return Undefined, r.throwTypeError("unsupported BigInt operation")
 }
 
-// bigSum is x+y of signed magnitudes, into z, of max(len(x), len(y))+1
-// words.
 func bigSum(z []uint, an bool, x []uint, bn bool, y []uint) (bool, []uint) {
 	if an == bn {
 		return an, bignum.Add(z, x, y)
 	}
-	// Of opposite signs: the larger magnitude's sign, the difference.
 	if bignum.Cmp(x, y) < 0 {
 		x, y, an = y, x, bn
 	}
@@ -331,22 +390,18 @@ func bigSum(z []uint, an bool, x []uint, bn bool, y []uint) (bool, []uint) {
 	return an && len(d) != 0, d
 }
 
-// bigPow is x**y, by squaring and multiplying, its size checked first: a
-// base other than 0, 1 and -1 has at least as many bits as the power,
-// times its own less one.
 func (r *Runtime) bigPow(xn bool, x []uint, b Value, yn bool, y []uint) (Value, error) {
 	if yn {
 		return Undefined, r.throwRangeError("a BigInt cannot be raised to a negative power")
 	}
 	if len(y) == 0 {
-		return shortBig(1), nil
+		return shortBigConst(1), nil
 	}
 	if len(x) == 0 {
-		return shortBig(0), nil
+		return shortBigConst(0), nil
 	}
 	if len(x) == 1 && x[0] == 1 {
-		// 1 or -1: the power's parity is all that matters.
-		return bigOf(xn && y[0]&1 != 0, x), nil
+		return r.bigOf(xn && y[0]&1 != 0, x), nil
 	}
 	if !b.isInt64Big() || b.int64Big() > maxBigIntBits || int64(bignum.BitLen(x)-1)*b.int64Big() > maxBigIntBits {
 		return Undefined, r.throwBigIntSize()
@@ -375,16 +430,17 @@ func (r *Runtime) bigPow(xn bool, x []uint, b Value, yn bool, y []uint) (Value, 
 		p := bignum.Sqr(t[:2*len(sq)], sq)
 		sq = append(sq[:0], p...)
 	}
-	return bigOf(neg, acc), nil
+	return r.bigOf(neg, acc), nil
 }
 
-// bigBits is the bitwise operator or shift op of two BigInts: a shift's
-// count taken whole, a negative one shifting the other way; a RangeError
-// for a left shift past maxBigIntBits.
 func (r *Runtime) bigBits(op bytecode.Op, a, b Value) (Value, error) {
-	if bits.UintSize == 64 && a.isShortBig() && b.isShortBig() {
-		if v, ok := shortBits(op, a, b); ok {
-			return v, nil
+	if bits.UintSize == 64 && !r.bigIsLong(a) {
+		if an, x, ok := r.bigWord(a); ok {
+			if bn, y, ok := r.bigWord(b); ok {
+				if v, ok := r.wordBits(op, an, x, bn, y); ok {
+					return v, nil
+				}
+			}
 		}
 	}
 	var ba, bb bigScratch
@@ -393,12 +449,12 @@ func (r *Runtime) bigBits(op bytecode.Op, a, b Value) (Value, error) {
 	if a.isShortBig() {
 		an, x = shortParts(a, &ba)
 	} else {
-		an, x = heapParts(a)
+		an, x = r.heapParts(a)
 	}
 	if b.isShortBig() {
 		bn, y = shortParts(b, &bb)
 	} else {
-		bn, y = heapParts(b)
+		bn, y = r.heapParts(b)
 	}
 	switch op {
 	case bytecode.OpBitAnd:
@@ -413,18 +469,16 @@ func (r *Runtime) bigBits(op bytecode.Op, a, b Value) (Value, error) {
 			left = !left
 		}
 		if !b.isInt64Big() || b.int64Big() > maxBigIntBits || b.int64Big() < -maxBigIntBits {
-			// Past every bit: a left shift of anything but zero is too
-			// large, a right one leaves the sign.
 			if left {
 				if len(x) == 0 {
-					return shortBig(0), nil
+					return shortBigConst(0), nil
 				}
 				return Undefined, r.throwBigIntSize()
 			}
 			if an {
-				return shortBig(-1), nil
+				return shortBigConst(-1), nil
 			}
-			return shortBig(0), nil
+			return shortBigConst(0), nil
 		}
 		s := uint(b.int64Big())
 		if bn {
@@ -432,7 +486,7 @@ func (r *Runtime) bigBits(op bytecode.Op, a, b Value) (Value, error) {
 		}
 		if left {
 			if len(x) == 0 {
-				return shortBig(0), nil
+				return shortBigConst(0), nil
 			}
 			if int64(bignum.BitLen(x))+int64(s) > maxBigIntBits {
 				return Undefined, r.throwBigIntSize()
@@ -447,15 +501,10 @@ func (r *Runtime) bigBits(op bytecode.Op, a, b Value) (Value, error) {
 	return Undefined, r.throwTypeError("unsupported BigInt operation")
 }
 
-// shortOp is the arithmetic operator op of two BigInts held in their
-// Values, on a 64-bit machine: a sign and a magnitude below 2^64 each, the
-// result one too, or two words on the heap -- without bignum's slices of
-// words, for what most BigInts past the int64 range are, a 64-bit hash's
-// or generator's. It reports false where bigOp must answer: a division by
-// zero, a power.
-func shortOp(op bytecode.Op, a, b Value) (Value, bool) {
-	an, x := a.shortBigParts()
-	bn, y := b.shortBigParts()
+// wordOp is the arithmetic of two BigInts of a word at most, by their signs
+// and magnitudes; it reports false for what it leaves to bigOp: a power, and
+// a division by zero.
+func (r *Runtime) wordOp(op bytecode.Op, an bool, x uint64, bn bool, y uint64) (Value, bool) {
 	switch op {
 	case bytecode.OpSub:
 		bn = !bn
@@ -464,44 +513,42 @@ func shortOp(op bytecode.Op, a, b Value) (Value, bool) {
 		if an == bn {
 			s, c := bits.Add64(x, y, 0)
 			if c != 0 {
-				return bigTwoWords(an, s, 1), true
+				return r.bigTwoWords(an, s, 1), true
 			}
-			return shortBigMag(an, s), true
+			return r.shortBigMag(an, s), true
 		}
 		if x >= y {
-			return shortBigMag(an, x-y), true
+			return r.shortBigMag(an, x-y), true
 		}
-		return shortBigMag(bn, y-x), true
+		return r.shortBigMag(bn, y-x), true
 	case bytecode.OpMul:
 		hi, lo := bits.Mul64(x, y)
 		if hi != 0 {
-			return bigTwoWords(an != bn, lo, hi), true
+			return r.bigTwoWords(an != bn, lo, hi), true
 		}
-		return shortBigMag(an != bn, lo), true
+		return r.shortBigMag(an != bn, lo), true
 	case bytecode.OpDiv:
 		if y == 0 {
 			return Undefined, false
 		}
-		return shortBigMag(an != bn, x/y), true
+		return r.shortBigMag(an != bn, x/y), true
 	case bytecode.OpMod:
 		if y == 0 {
 			return Undefined, false
 		}
-		// The remainder takes the dividend's sign.
-		return shortBigMag(an, x%y), true
+		return r.shortBigMag(an, x%y), true
 	}
 	return Undefined, false
 }
 
-// shortBits is the bitwise operator or shift op of two BigInts held in their
-// Values, on a 64-bit machine, as shortOp: the bitwise ones on 128 bits of
-// two's complement, a shift by fewer than 64 on the magnitude. It reports
-// false where bigBits must answer: a longer shift left.
-func shortBits(op bytecode.Op, a, b Value) (Value, bool) {
+// wordBits is the bitwise operator of two BigInts of a word at most, by
+// their signs and magnitudes; it reports false for what it leaves to
+// bigBits.
+func (r *Runtime) wordBits(op bytecode.Op, neg bool, x uint64, bn bool, s uint64) (Value, bool) {
 	switch op {
 	case bytecode.OpBitAnd, bytecode.OpBitOr, bytecode.OpBitXor:
-		xh, xl := shortTwos(a)
-		yh, yl := shortTwos(b)
+		xh, xl := wordTwos(neg, x)
+		yh, yl := wordTwos(bn, s)
 		var h, l uint64
 		switch op {
 		case bytecode.OpBitAnd:
@@ -511,18 +558,9 @@ func shortBits(op bytecode.Op, a, b Value) (Value, bool) {
 		default:
 			h, l = xh^yh, xl^yl
 		}
-		return shortOfTwos(h, l), true
+		return r.shortOfTwos(h, l), true
 	case bytecode.OpShl, bytecode.OpShr:
-		if !b.isInt64Big() {
-			return Undefined, false
-		}
-		// The count's magnitude as a uint64: the most negative int64's too.
-		left, n := op == bytecode.OpShl, b.int64Big()
-		s := uint64(n)
-		if n < 0 {
-			left, s = !left, -s
-		}
-		neg, x := a.shortBigParts()
+		left := (op == bytecode.OpShl) != bn
 		if left {
 			if s >= 64 {
 				return Undefined, false
@@ -532,116 +570,149 @@ func shortBits(op bytecode.Op, a, b Value) (Value, bool) {
 				hi = 0
 			}
 			if hi != 0 {
-				return bigTwoWords(neg, lo, hi), true
+				return r.bigTwoWords(neg, lo, hi), true
 			}
-			return shortBigMag(neg, lo), true
+			return r.shortBigMag(neg, lo), true
 		}
-		// Toward minus infinity: a magnitude below zero less one, shifted,
-		// and one more.
 		if !neg {
 			if s >= 64 {
-				return shortBig(0), true
+				return shortBigConst(0), true
 			}
-			return shortBigMag(false, x>>s), true
+			return r.shortBigMag(false, x>>s), true
 		}
 		if s >= 64 {
-			return shortBig(-1), true
+			return shortBigConst(-1), true
 		}
-		return shortBigMag(true, (x-1)>>s+1), true
+		return r.shortBigMag(true, (x-1)>>s+1), true
 	}
 	return Undefined, false
 }
 
-// shortTwos is a BigInt held in its Value as 128 bits of two's complement,
-// high word and low: the low its 65 bits' low 64, the high their sign's.
-func shortTwos(v Value) (uint64, uint64) {
-	if v.isInt64Big() {
-		x := v.int64Big()
-		return uint64(x >> 63), uint64(x)
+// wordTwos is the two's complement of a sign and a magnitude of 64 bits, in
+// 128.
+func wordTwos(neg bool, x uint64) (h, l uint64) {
+	if neg && x != 0 {
+		return ^uint64(0), -x
 	}
-	off := uint64(uintptr(v.ref) - uintptr(unsafe.Pointer(&shortBigHighX)))
-	lo := off<<shortBigLowBits | math.Float64bits(v.num)&shortBigLowMask
-	return -(off >> (64 - shortBigLowBits)), lo
+	return 0, x
 }
 
-// shortOfTwos is the BigInt of 128 bits of two's complement whose high word
-// is its sign's, 0 or all ones: held in its Value, but for -2^64.
-func shortOfTwos(h, l uint64) Value {
-	if uint64(int64(l)>>63) == h {
-		return shortBig(int64(l))
+// bigTwos is the low word of v, a BigInt, in two's complement, and its sign in
+// every bit of h: false where it has more than one word.
+func (r *Runtime) bigTwos(v Value) (h, l uint64, ok bool) {
+	if v.isShortBig() {
+		i := v.int64Big()
+		return uint64(i >> 63), uint64(i), true
 	}
-	if h != 0 && l == 0 {
-		return bigTwoWords(true, 0, 1)
+	if v.heapBigInt() == 0 {
+		return 0, 0, true
 	}
-	// One past the int64 range: the low 64 bits and the 65th, the sign's.
-	return Value{
-		num: math.Float64frombits(shortBigBase | l&shortBigLowMask),
-		ref: unsafe.Pointer(&shortBigHighX[l>>shortBigLowBits|(h&1)<<(64-shortBigLowBits)]),
+	if bits.UintSize != 64 {
+		return 0, 0, false
 	}
+	b := (*heap.HeapBigIntObj)(r.refs.Ptr(heap.Ref(v.heapBigInt())))
+	l = *(*uint64)(b.Words())
+	if b.Aux16&heap.BigNeg != 0 {
+		h, l = ^uint64(0), -l
+	}
+	return h, l, b.Aux32 == 1
 }
 
-// bigTwoWords is the BigInt of sign neg and magnitude hi*2^64+lo, hi not
-// zero, on a 64-bit machine: two words on the heap.
-func bigTwoWords(neg bool, lo, hi uint64) Value {
-	b := newBigWords(2, neg)
-	w := b.words()
+// twosBits is bitwise's for two BigInts of a word each, as most 64-bit
+// arithmetic has: past 50 bits each is an object of the heap's, and what
+// becomes of it here is made in one step. It leaves a shift to the left, and
+// one by more than the word, to bigBits.
+func (r *Runtime) twosBits(op bytecode.Op, a, b Value) (Value, bool) {
+	ah, al, ok := r.bigTwos(a)
+	bh, bl, ok2 := r.bigTwos(b)
+	if !ok || !ok2 {
+		return Undefined, false
+	}
+	switch op {
+	case bytecode.OpBitAnd:
+		ah, al = ah&bh, al&bl
+	case bytecode.OpBitOr:
+		ah, al = ah|bh, al|bl
+	case bytecode.OpBitXor:
+		ah, al = ah^bh, al^bl
+	case bytecode.OpShr:
+		if bh != 0 || bl >= 64 {
+			return Undefined, false
+		}
+		al = al>>bl | ah<<(64-bl)
+	default:
+		return Undefined, false
+	}
+	return r.shortOfTwos(ah, al), true
+}
+
+// shortOfTwos is the BigInt of two words in two's complement.
+func (r *Runtime) shortOfTwos(h, l uint64) Value {
+	if i := int64(l); uint64(i>>63) == h && i >= shortBigMin && i <= shortBigMax {
+		return shortBigConst(i)
+	}
+	if h != 0 {
+		if l == 0 {
+			return r.bigTwoWords(true, 0, 1)
+		}
+		l = -l
+	}
+	return r.bigWordMade(h != 0, l)
+}
+
+func (r *Runtime) bigTwoWords(neg bool, lo, hi uint64) Value {
+	b, w := r.newBigWords(2, neg)
 	w[0], w[1] = uint(lo), uint(hi)
 	return heapBig(b)
 }
 
-// bigNeg is -v of a BigInt.
-func bigNeg(v Value) Value {
+func (r *Runtime) bigNeg(v Value) Value {
 	var buf bigScratch
-	n, x := bigParts(v, &buf)
-	return bigOf(!n && len(x) != 0, x)
+	n, x := r.bigParts(v, &buf)
+	return r.bigOf(!n && len(x) != 0, x)
 }
 
-// bigString is a BigInt in base, 2 to 36, as a String, its digits in lower
-// case: written into the String's own room, which they are ASCII for.
-func bigString(v Value, base int) *String {
+func (r *Runtime) bigString(v Value, base int) String {
 	var b [128]byte
 	if v.isInt64Big() {
-		return asciiString(strconv.AppendInt(b[:0], v.int64Big(), base))
-	}
-	if v.isShortBig() {
-		neg, mag := v.shortBigParts()
-		d := b[:0]
-		if neg {
-			d = append(d, '-')
-		}
-		return asciiString(strconv.AppendUint(d, mag, base))
+		return r.asciiString(strconv.AppendInt(b[:0], v.int64Big(), base))
 	}
 	var buf bigScratch
-	n, x := bigParts(v, &buf)
-	return asciiString(bignum.Append(b[:0], n, x, base))
+	n, x := r.bigParts(v, &buf)
+	if len(x) == 0 {
+		return r.asciiString(b[:0])
+	}
+	return r.asciiString(bignum.Append(b[:0], n, x, base))
 }
 
-// wrapShort is asIntN, signed, or asUintN of the width w and a op b, two
-// BigInts held in their Values, made of the low 64 bits of their two's
-// complement (wrapLow), as bigAsNCall would make it of a op b. It reports
-// false where the call must be made: a width that is not an integral
-// number of 0 to 64, an operator wrapLow does not make.
-func wrapShort(signed bool, w Value, op bytecode.Op, a, b Value) (Value, bool) {
-	n := w.num
-	if !w.IsNumber() || !(n >= 0 && n <= 64) || n != float64(int(n)) {
+// wrapShort is X.asUintN(w, a op b) or asIntN's (signed) of BigInts of a
+// word at most, or false for what is made as two operations.
+func (r *Runtime) wrapShort(signed bool, w Value, op bytecode.Op, a, b Value) (Value, bool) {
+	if !w.IsNumber() {
 		return Undefined, false
 	}
-	u, ok := wrapLow(op, a, b)
+	n := w.Number()
+	if !(n >= 0 && n <= 64) || n != float64(uint(n)) {
+		return Undefined, false
+	}
+	ah, x, ok := r.bigTwos(a)
+	bh, y, ok2 := r.bigTwos(b)
+	if !ok || !ok2 {
+		return Undefined, false
+	}
+	u, ok := wrapLow(op, ah, x, bh, y)
 	if !ok {
 		return Undefined, false
 	}
 	if n == 0 {
-		return shortBig(0), true
+		return shortBigConst(0), true
 	}
-	return asN64(u, uint(n), signed), true
+	return r.asN64(u, uint(n), signed), true
 }
 
-// wrapLow is the low 64 bits of a op b's two's complement, of two BigInts
-// held in their Values: the operator on their own low 64 bits, but for a
-// right shift, whose bits come from above as well, the sign's. It reports
-// false for a shift of 64 bits or more, either way, which may throw.
-func wrapLow(op bytecode.Op, a, b Value) (uint64, bool) {
-	x, y := a.shortBigLow(), b.shortBigLow()
+// wrapLow is the low 64 bits of the operator op of two BigInts, as bigTwos has
+// them: h and yh their signs, x and y their low words.
+func wrapLow(op bytecode.Op, h, x, yh, y uint64) (uint64, bool) {
 	switch op {
 	case bytecode.OpAdd:
 		return x + y, true
@@ -656,45 +727,30 @@ func wrapLow(op bytecode.Op, a, b Value) (uint64, bool) {
 	case bytecode.OpBitXor:
 		return x ^ y, true
 	case bytecode.OpShl, bytecode.OpShr:
-		if !b.isInt64Big() {
+		if yh != 0 {
+			y = -y
+		}
+		if y >= 64 {
 			return 0, false
 		}
-		left, s := op == bytecode.OpShl, b.int64Big()
-		if s < 0 {
-			// A negative count shifts the other way.
-			left, s = !left, -s
+		if (op == bytecode.OpShl) != (yh != 0) {
+			return x << y, true
 		}
-		if s < 0 || s >= 64 {
-			return 0, false
-		}
-		if left {
-			return x << s, true
-		}
-		if s == 0 {
-			return x, true
-		}
-		h, _ := shortTwos(a)
-		return x>>s | h<<(64-s), true
+		return x>>y | h<<(64-y), true
 	}
 	return 0, false
 }
 
-// asN64 is asIntN, signed, or asUintN to a width of 1 to 64 bits of a
-// BigInt whose two's complement's low 64 bits are u.
-func asN64(u uint64, bits uint, signed bool) Value {
+func (r *Runtime) asN64(u uint64, bits uint, signed bool) Value {
 	if bits < 64 {
 		u &= 1<<bits - 1
 	}
 	if signed {
-		return shortBig(int64(u<<(64-bits)) >> (64 - bits))
+		return r.shortBig(int64(u<<(64-bits)) >> (64 - bits))
 	}
-	return shortBigMag(false, u)
+	return r.shortBigMag(false, u)
 }
 
-// bigMulPair multiplies two two-word magnitudes. Add each cross
-// product one word above the low product, carrying into the high one.
-//
-//go:nosplit
 func bigMulPair(z *[4]uint, x, y *[2]uint) {
 	b, a := bits.Mul(x[0], y[0])
 	d, c := bits.Mul(x[1], y[1])
@@ -708,15 +764,11 @@ func bigMulPair(z *[4]uint, x, y *[2]uint) {
 	z[0], z[1], z[2], z[3] = a, b, c, d+carry
 }
 
-// bigProduct multiplies two normalized two-word magnitudes, whose
-// product needs three words or four. The type parameter keeps it
-// outside the interpreter's hot code in the binary; other products
-// are bignum's, called from bigOp directly, so that their path does
-// not depend on where the generics are laid out.
+//go:noinline
 func bigProduct[_ any](z, x, y []uint) []uint {
-	bigMulPair((*[4]uint)(z), (*[2]uint)(x), (*[2]uint)(y))
-	if z[3] == 0 {
-		return z[:3]
+	if bits.UintSize == 64 {
+		bigMulPair((*[4]uint)(z), (*[2]uint)(x), (*[2]uint)(y))
+		return bignum.Norm(z[:4])
 	}
-	return z[:4]
+	return bignum.Mul(z, x, y)
 }

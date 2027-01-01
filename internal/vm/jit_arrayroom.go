@@ -6,22 +6,16 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
-// jitLiteralArrayRoom is the capacity pool's next arrays are made with, the
-// literal's n elements at least. A pool with a large hint holds one array: a
-// batch would retain unused buffers and delay observing a changed length.
-// A large hint is the interpreter's confirmed room, or two of the pool's
-// own samples in a row that agree, as the interpreter's site's do
-// (jitFillLiteral); native code shrinks it. It is given its sample's
-// length before the sample goes: past the limit, or short, the room falls
-// back to what a small literal learns.
-func jitLiteralArrayRoom[_ any](pool *abi.ObjectPool, n int) int {
+// jitLiteralArrayRoomFor is jitLiteralArrayRoom when r is available to read
+// src.sample's element length directly on r's engine heap.
+func jitLiteralArrayRoomFor[_ any](r *Runtime, pool *abi.ObjectPool, n int) int {
 	src := (*jitPoolSource)(pool.Source)
 	if src == nil {
 		return n
 	}
 	if src.room >= arrayRoomLeast {
-		if a := src.sample; a != nil {
-			length := len(a.elemsOf())
+		if a := src.sample; a != 0 {
+			length := len(r.objElems(a))
 			if length > arrayRoomLimit {
 				length = jitLiteralRoom
 			}
@@ -32,7 +26,7 @@ func jitLiteralArrayRoom[_ any](pool *abi.ObjectPool, n int) int {
 		}
 		// Do not retain the previous result's graph through a collection
 		// triggered by allocating its replacement's element buffer.
-		src.sample = nil
+		src.sample = 0
 		if src.room >= arrayRoomLeast {
 			pool.Size = 1
 		}
@@ -69,7 +63,7 @@ func jitArraySamplesLetGo[_ any](s *jitState) {
 	for _, w := range s.arraySampled {
 		if pool := w.Value(); pool != nil {
 			if src := (*jitPoolSource)(pool.Source); src != nil {
-				src.samples, src.sampled = [jitArraySamples]*Object{}, false
+				src.samples, src.sampled = [jitArraySamples]Object{}, false
 			}
 		}
 	}
@@ -91,7 +85,7 @@ func jitLiteralArraySweep[_ any](s *jitState) {
 			continue
 		}
 		if src.room >= arrayRoomLeast && pool.Count == 0 {
-			jitLiteralArrayRoom[struct{}](pool, src.n)
+			jitLiteralArrayRoomFor[struct{}](s.rt, pool, src.n)
 		}
 		if src.room >= arrayRoomLeast {
 			keep = append(keep, w)

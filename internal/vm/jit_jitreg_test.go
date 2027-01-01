@@ -11,7 +11,7 @@ import (
 // compiled from it, and nil otherwise: its counts -- entries, hosts,
 // guards, deopts -- and what the register code's runs learn.
 func jitRegLifeForTest(r *Runtime, name string) *jitEntry {
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	if r.jit == nil || cl.closureCode == nil {
 		return nil
 	}
@@ -31,7 +31,7 @@ func jitCodeForTest(r *Runtime, name string) *jitEntry {
 // jitSSACodeForTest is the native code of the global function name, nil
 // where it has none: its register code's entry's.
 func jitSSACodeForTest(r *Runtime, name string) *jit.SSACode {
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	if e := r.jit.regCache[r.jitRegKeyOf(cl)]; e != nil {
 		return e.code
 	}
@@ -43,7 +43,7 @@ func jitSSACodeForTest(r *Runtime, name string) *jit.SSACode {
 // after an exit -- and the calls of it native callers made through its
 // link, in either form.
 func jitNativeUsesForTest(r *Runtime, name string) uint64 {
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	e := jitRegLifeForTest(r, name)
 	if e == nil {
 		return 0

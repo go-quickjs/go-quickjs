@@ -7,7 +7,9 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
@@ -22,7 +24,7 @@ func (r *Runtime) initStringBuiltins() {
 			// String(sym) is the only conversion that accepts a symbol; every
 			// implicit one throws. Under new, a symbol is still rejected.
 			if args[0].IsSymbol() && !rt.Constructing() {
-				return Str(NewString(args[0].Symbol().String())), nil
+				return Str(rt.newString(rt.symbolString(args[0].Symbol()))), nil
 			}
 			v, err := rt.toString(args[0])
 			if err != nil {
@@ -33,8 +35,8 @@ func (r *Runtime) initStringBuiltins() {
 		if !rt.Constructing() {
 			return Str(s), nil
 		}
-		o := newObject(rt.proto.str, ClassStringWrapper)
-		o.setData(s)
+		o := rt.newObj(rt.proto.str, ClassStringWrapper)
+		rt.setStringWrapper(o, s)
 		return Obj(o), nil
 	})
 	// Called, of a primitive, applied without a frame, by the interpreter
@@ -49,7 +51,7 @@ func (r *Runtime) initStringBuiltins() {
 		b := buf[:0]
 		units, ascii := 0, true
 		for _, a := range args {
-			n := a.num
+			n := a.Number()
 			if !a.IsNumber() {
 				var err error
 				n, err = rt.toNumber(a)
@@ -75,8 +77,8 @@ func (r *Runtime) initStringBuiltins() {
 		return Str(rt.unitsText(b, units, ascii)), nil
 	})
 
-	setElemOp(r, ctor.getOwn(r.atoms.intern("fromCharCode")).value().Object(), elemStrFromCharCode)
-	setElemOp(r, ctor.getOwn(r.atoms.intern("fromCodePoint")).value().Object(), elemStrFromCodePoint)
+	setElemOp(r, r.objGetOwn(ctor, r.atoms.intern("fromCharCode")).value().Object(), elemStrFromCharCode)
+	setElemOp(r, r.objGetOwn(ctor, r.atoms.intern("fromCodePoint")).value().Object(), elemStrFromCodePoint)
 
 	r.defMethod(ctor, "raw", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		strsVal := arg(args, 0)
@@ -106,13 +108,13 @@ func (r *Runtime) initStringBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			sb.WriteString(s.Go())
+			sb.WriteString(rt.strFlatView(s))
 			if i+1 < raw.n && i+1 < int64(len(args)) {
 				sub, err := rt.toString(args[i+1])
 				if err != nil {
 					return Undefined, err
 				}
-				sb.WriteString(sub.Go())
+				sb.WriteString(rt.strFlatView(sub))
 			}
 			if err := sb.check(); err != nil {
 				return Undefined, err
@@ -127,16 +129,16 @@ func (r *Runtime) initStringBuiltins() {
 	// Unlike the rest, these two are not generic: they hand back the string a
 	// receiver already is or holds, and there is nothing to hand back for a
 	// receiver that is neither.
-	thisStringValue := func(rt *Runtime, this Value) (*String, error) {
+	thisStringValue := func(rt *Runtime, this Value) (String, error) {
 		switch {
 		case this.IsString():
 			return this.String(), nil
-		case this.IsObject() && this.Object().class == ClassStringWrapper:
-			if s, ok := this.Object().dataOf().(*String); ok {
+		case this.IsObject() && rt.objClass(this.Object()) == ClassStringWrapper:
+			if s, ok := rt.stringWrapperOf(this.Object()); ok {
 				return s, nil
 			}
 		}
-		return nil, rt.throwTypeError("not a string")
+		return 0, rt.throwTypeError("not a string")
 	}
 	r.defMethod(p, "toString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStringValue(rt, this)
@@ -162,7 +164,7 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if i < 0 || i >= float64(s.Len()) {
+		if i < 0 || i >= float64(rt.strLen(s)) {
 			return Str(emptyString), nil
 		}
 		return Str(rt.unitString(s, int(i))), nil
@@ -178,8 +180,8 @@ func (r *Runtime) initStringBuiltins() {
 			return Undefined, err
 		}
 		c := -1
-		if i >= 0 && i < float64(s.Len()) {
-			c = s.CharCodeAt(int(i))
+		if i >= 0 && i < float64(rt.strLen(s)) {
+			c = rt.strCharCodeAt(s, int(i))
 		}
 		if c < 0 {
 			return Float(nan()), nil
@@ -198,10 +200,10 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if i < 0 || i >= float64(s.Len()) {
+		if i < 0 || i >= float64(rt.strLen(s)) {
 			return Undefined, nil
 		}
-		return Int(int(s.CodePointAt(int(i)))), nil
+		return Int(int(rt.strCodePointAt(s, int(i)))), nil
 	})
 
 	r.defMethod(p, "at", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -214,9 +216,9 @@ func (r *Runtime) initStringBuiltins() {
 			return Undefined, err
 		}
 		if i < 0 {
-			i += float64(s.Len())
+			i += float64(rt.strLen(s))
 		}
-		if i < 0 || i >= float64(s.Len()) {
+		if i < 0 || i >= float64(rt.strLen(s)) {
 			return Undefined, nil
 		}
 		return Str(rt.unitString(s, int(i))), nil
@@ -230,11 +232,11 @@ func (r *Runtime) initStringBuiltins() {
 		// The position is narrowed while it is still a number: an infinity
 		// has no int to convert to, and converting one wraps rather than
 		// saturates, which put a search past the end back at the start.
-		from, err := rt.clampedPosition(arg(args, 1), s.Len())
+		from, err := rt.clampedPosition(arg(args, 1), rt.strLen(s))
 		if err != nil {
 			return Undefined, err
 		}
-		return Int(s.IndexOf(needle, from)), nil
+		return Int(rt.strIndexOf(s, needle, from)), nil
 	})
 
 	r.defMethod(p, "lastIndexOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -245,7 +247,7 @@ func (r *Runtime) initStringBuiltins() {
 		// The starting point is converted after the search string, and NaN --
 		// which is what undefined becomes -- means the end of the string
 		// rather than the beginning.
-		end := s.Len()
+		end := rt.strLen(s)
 		if len(args) > 1 {
 			n, err := rt.toNumber(args[1])
 			if err != nil {
@@ -260,7 +262,7 @@ func (r *Runtime) initStringBuiltins() {
 				}
 			}
 		}
-		return Int(s.LastIndexOf(needle, end)), nil
+		return Int(rt.strLastIndexOf(s, needle, end)), nil
 	})
 
 	r.defMethod(p, "includes", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -268,20 +270,11 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		from, err := rt.clampedPosition(arg(args, 1), s.Len())
+		from, err := rt.clampedPosition(arg(args, 1), rt.strLen(s))
 		if err != nil {
 			return Undefined, err
 		}
-		if from == 0 && !s.ascii && needle.length > 0 && needle.length <= s.length && needle.byteSearchable() {
-			if needle.length == 1 && s.left != nil {
-				return Bool(s.searchUnit(needle, false) >= 0), nil
-			}
-			if at, ok := s.searchText(needle, false); ok {
-				return Bool(at >= 0), nil
-			}
-			return Bool(indexUnits(s.unitsOrCompare(), needle.unitsOrCompare(), 0) >= 0), nil
-		}
-		return Bool(s.IndexOf(needle, from) >= 0), nil
+		return Bool(rt.strIndexOf(s, needle, from) >= 0), nil
 	})
 
 	r.defMethod(p, "startsWith", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -289,14 +282,14 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		from, err := rt.clampedPosition(arg(args, 1), s.Len())
+		from, err := rt.clampedPosition(arg(args, 1), rt.strLen(s))
 		if err != nil {
 			return Undefined, err
 		}
-		if from+needle.Len() > s.Len() {
+		if from+rt.strLen(needle) > rt.strLen(s) {
 			return False, nil
 		}
-		return Bool(s.hasAt(needle, from)), nil
+		return Bool(rt.strHasAt(s, needle, from)), nil
 	})
 
 	r.defMethod(p, "endsWith", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -306,18 +299,18 @@ func (r *Runtime) initStringBuiltins() {
 		}
 		// The position names where the match must end rather than begin, and
 		// undefined means the end of the string rather than zero.
-		end := s.Len()
+		end := rt.strLen(s)
 		if ev := arg(args, 1); !ev.IsUndefined() {
 			var err error
-			if end, err = rt.clampedPosition(ev, s.Len()); err != nil {
+			if end, err = rt.clampedPosition(ev, rt.strLen(s)); err != nil {
 				return Undefined, err
 			}
 		}
-		start := end - needle.Len()
+		start := end - rt.strLen(needle)
 		if start < 0 {
 			return False, nil
 		}
-		return Bool(s.hasAt(needle, start)), nil
+		return Bool(rt.strHasAt(s, needle, start)), nil
 	})
 
 	r.defMethod(p, "slice", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -325,7 +318,7 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		n := s.Len()
+		n := rt.strLen(s)
 		start, err := rt.relativeIndex(arg(args, 0), n, 0)
 		if err != nil {
 			return Undefined, err
@@ -340,7 +333,7 @@ func (r *Runtime) initStringBuiltins() {
 		if end-start == 1 {
 			return Str(rt.unitString(s, start)), nil
 		}
-		return Str(rt.kept(s, s.Substring(start, end))), nil
+		return Str(rt.kept(s, rt.strSubstring(s, start, end))), nil
 	})
 
 	r.defMethod(p, "substring", 2, stringSubstring)
@@ -350,20 +343,20 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if s.ascii {
+		if rt.strASCII(s) {
 			return Str(rt.asciiCaseMemo(s, true)), nil
 		}
-		return Str(NewString(caseConvert(s.Go(), true))), nil
+		return Str(rt.newString(caseConvert(rt.strFlatView(s), true))), nil
 	})
 	r.defMethod(p, "toLowerCase", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
 		if err != nil {
 			return Undefined, err
 		}
-		if s.ascii {
+		if rt.strASCII(s) {
 			return Str(rt.asciiCaseMemo(s, false)), nil
 		}
-		return Str(NewString(caseConvert(s.Go(), false))), nil
+		return Str(rt.newString(caseConvert(rt.strFlatView(s), false))), nil
 	})
 
 	r.defMethod(p, "trim", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -396,41 +389,39 @@ func (r *Runtime) initStringBuiltins() {
 		if len(args) == 0 {
 			return Str(s), nil
 		}
-		if len(args) >= 8 && rt.meter == nil && s.ascii && s.left == nil {
-			if out := joinASCII(s.s, args, ""); out != nil {
+		if !this.IsString() {
+			rt.heap.PinRef(heap.Ref(s))
+		}
+		if len(args) >= 8 && rt.meter == nil && rt.strASCII(s) {
+			if out := rt.joinASCII(rt.strFlatView(s), args, ""); out != 0 {
 				return Str(out), nil
 			}
 		}
-		// The arguments are converted in order, a length past a string's
-		// refused where it is reached. A short result is written once,
-		// into its own allocation, as Concat writes one of two parts:
-		// joined a pair at a time, each join had made a String. A long one,
-		// or one that joins the halves of a pair, is joined a pair at a
-		// time as + joins them.
-		var buf [8]*String
-		parts := buf[:0]
+		var buf [8]String
+		parts := buf[:0] // gcroot: each is an argument, or pinned as it is made
 		if len(args) >= len(buf) {
-			parts = make([]*String, 0, len(args)+1)
+			parts = make([]String, 0, len(args)+1)
 		}
 		parts = append(parts, s)
-		n, size, pairs := s.length, s.byteLenShallow(), false
-		// The end the next part joins: an empty part has none, and leaves
-		// the one before it to meet the part after.
-		endsHigh := s.endsHigh
+		n, size, pairs := rt.strLen(s), rt.strByteLen(s), false
+		endsHigh := rt.strEndsHigh(s)
 		for _, a := range args {
 			o, err := rt.toString(a)
 			if err != nil {
 				return Undefined, err
 			}
-			if n += o.length; n > maxStringLength {
+			if !a.IsString() {
+				rt.heap.PinRef(heap.Ref(o))
+			}
+			if n += rt.strLen(o); n > maxStringLength {
 				return Undefined, rt.throwStringLength()
 			}
 			if size < ropeThreshold {
-				size += o.byteLenShallow()
+				size += rt.strByteLen(o)
 			}
-			if o.length != 0 {
-				pairs = pairs || endsHigh && o.startsLow
-				endsHigh = o.endsHigh
+			if rt.strLen(o) != 0 {
+				pairs = pairs || endsHigh && rt.strStartsLow(o)
+				endsHigh = rt.strEndsHigh(o)
 			}
 			parts = append(parts, o)
 		}
@@ -446,21 +437,32 @@ func (r *Runtime) initStringBuiltins() {
 			}
 			return Str(out), nil
 		}
-		out, b := newFlatBytes(size)
+		var tmp [ropeThreshold]byte
 		w, ascii := 0, true
+		startsLow, outEndsHigh := false, false
 		for _, o := range parts {
-			if o.length == 0 {
+			if rt.strLen(o) == 0 {
 				continue
 			}
 			if w == 0 {
-				out.startsLow = o.startsLow
+				startsLow = rt.strStartsLow(o)
 			}
-			w += copy(b[w:], o.s)
-			out.endsHigh = o.endsHigh
-			ascii = ascii && o.ascii
+			w += copy(tmp[w:], rt.strFlatView(o))
+			outEndsHigh = rt.strEndsHigh(o)
+			ascii = ascii && rt.strASCII(o)
 		}
-		out.setBytes(b)
-		out.length, out.ascii = n, ascii
+		if ascii {
+			return Str(rt.asciiString(tmp[:w])), nil
+		}
+		var flags uint16
+		if outEndsHigh {
+			flags |= heap.StrFlagEndsHigh
+		}
+		if startsLow {
+			flags |= heap.StrFlagStartsLow
+		}
+		out, b := rt.newFlatUTF8(w, n, flags)
+		copy(b, tmp[:w])
 		return Str(out), nil
 	})
 
@@ -490,7 +492,7 @@ func (r *Runtime) initStringBuiltins() {
 			return Undefined, err
 		}
 		// An ASCII string has no surrogate, and is not flattened to say so.
-		return Bool(s.ascii || wtf8.WellFormed(s.Go())), nil
+		return Bool(rt.strASCII(s) || wtf8.WellFormed(rt.strFlatView(s))), nil
 	})
 	r.defMethod(p, "toWellFormed", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
@@ -499,10 +501,10 @@ func (r *Runtime) initStringBuiltins() {
 		}
 		// A string that has no lone surrogate is its own answer, not one
 		// made of the same text and scanned again.
-		if s.ascii || wtf8.WellFormed(s.Go()) {
+		if rt.strASCII(s) || wtf8.WellFormed(rt.strFlatView(s)) {
 			return Str(s), nil
 		}
-		return Str(NewString(wtf8.ToWellFormed(s.Go()))), nil
+		return Str(rt.newString(wtf8.ToWellFormed(rt.strFlatView(s)))), nil
 	})
 
 	// Every tier calls these without a frame where their checks pass: on a
@@ -516,7 +518,7 @@ func (r *Runtime) initStringBuiltins() {
 		"padStart": elemStrPadStart, "padEnd": elemStrPadEnd, "isWellFormed": elemStrIsWellFormed,
 		"toWellFormed": elemStrToWellFormed,
 	} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	// Strings are iterable by code point, not by code unit, so a surrogate
@@ -556,7 +558,7 @@ func appendUnit(b []byte, c uint16) []byte {
 // ASCII where ascii says so, as appendUnit writes it: the runtime's own
 // string of a character below 256, and otherwise a copy of b in the
 // String's own allocation where it is short.
-func (r *Runtime) unitsText(b []byte, units int, ascii bool) *String {
+func (r *Runtime) unitsText(b []byte, units int, ascii bool) String {
 	switch {
 	case units == 0:
 		return emptyString
@@ -565,29 +567,28 @@ func (r *Runtime) unitsText(b []byte, units int, ascii bool) *String {
 	case units == 1 && len(b) == 2 && b[0] < 0xC4:
 		return r.latin1CharString(b[0]<<6 | b[1]&0x3F)
 	}
-	out, room := newFlatBytes(len(b))
-	copy(room, b)
-	out.setBytes(room)
-	out.length, out.ascii = units, ascii
-	if !ascii {
-		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	if ascii {
+		return r.asciiString(b)
 	}
+	out, room := r.newFlatUTF8(len(b), units, 0)
+	copy(room, b)
+	r.heap.FinishFlatUTF8(heap.Ref(out), uint32(units), textEnds(r.strFlatView(out)))
 	return out
 }
 
 // thisStrFunc is the receiver-unwrapping helper shared by the String methods.
-type thisStrFunc func(*Runtime, Value) (*String, error)
+type thisStrFunc func(*Runtime, Value) (String, error)
 
 // strAndSearch resolves the receiver and the first argument as strings, which
 // the search methods all need.
-func (r *Runtime) strAndSearch(thisStr thisStrFunc, this Value, args []Value) (*String, *String, error) {
+func (r *Runtime) strAndSearch(thisStr thisStrFunc, this Value, args []Value) (String, String, error) {
 	s, err := thisStr(r, this)
 	if err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
 	needle, err := r.toString(arg(args, 0))
 	if err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
 	return s, needle, nil
 }
@@ -599,22 +600,22 @@ func (r *Runtime) strAndSearch(thisStr thisStrFunc, this Value, args []Value) (*
 // three take text, and a pattern given to one is a mistake. What counts as a
 // regular expression is what Symbol.match says, which is a read that may throw.
 func (r *Runtime) strAndPattern(thisStr thisStrFunc, this Value, args []Value,
-	name string) (*String, *String, error) {
+	name string) (String, String, error) {
 	s, err := thisStr(r, this)
 	if err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
 	isRe, err := r.isRegExp(arg(args, 0))
 	if err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
 	if isRe {
-		return nil, nil, r.throwTypeError(
+		return 0, 0, r.throwTypeError(
 			"String.prototype.%s takes a string, not a regular expression", name)
 	}
 	needle, err := r.toString(arg(args, 0))
 	if err != nil {
-		return nil, nil, err
+		return 0, 0, err
 	}
 	return s, needle, nil
 }
@@ -639,18 +640,30 @@ func (r *Runtime) clampIndex(v Value, length, def int) (int, error) {
 }
 
 func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atStart bool) (Value, error) {
+	if n := arg(args, 0); this.IsString() && n.IsNumber() {
+		// Nothing here runs script, so that nothing collects.
+		switch pad := arg(args, 1); {
+		case pad.IsString():
+			return r.padTo(this.String(), pad.String(), jsnum.ToInteger(n.Number()), atStart)
+		case pad.IsUndefined():
+			return r.padTo(this.String(), r.asciiCharString(' '), jsnum.ToInteger(n.Number()), atStart)
+		}
+	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	s, err := thisStr(r, this)
 	if err != nil {
 		return Undefined, err
 	}
+	r.heap.PinValue(Str(s).HeapValue())
 	target, err := r.toInteger(arg(args, 0))
 	if err != nil {
 		return Undefined, err
 	}
-	if target <= float64(s.Len()) {
+	if target <= float64(r.strLen(s)) {
 		return Str(s), nil
 	}
-	var pad *String
+	var pad String
 	switch pv := arg(args, 1); {
 	case pv.IsString():
 		pad = pv.String()
@@ -662,7 +675,14 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 			return Undefined, err
 		}
 	}
-	if pad.Len() == 0 {
+	r.heap.PinValue(Str(pad).HeapValue())
+	return r.padTo(s, pad, target, atStart)
+}
+
+// padTo is s padded with pad at its start or its end to target units, s itself
+// where it has them.
+func (r *Runtime) padTo(s, pad String, target float64, atStart bool) (Value, error) {
+	if target <= float64(r.strLen(s)) || r.strLen(pad) == 0 {
 		return Str(s), nil
 	}
 	// Past a string's length only now, as StringPad has it: the filler
@@ -670,80 +690,81 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 	if target > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
-	need := int(target) - s.Len()
-	if err := r.reserveMemory(need * 3); err != nil {
+	need := int(target) - r.strLen(s)
+	if err := r.reserveInHeap(need * 3); err != nil {
 		return Undefined, err
 	}
-	if pad.ascii {
-		return Str(padASCII(s, pad.Go(), need, atStart)), nil
+	if r.strASCII(pad) {
+		return Str(r.padASCII(s, r.strFlatView(pad), need, atStart)), nil
 	}
 	return Str(r.padWide(s, pad, need, atStart)), nil
 }
 
-// padWide is s with need code units of the filler pad, which is not all
-// ASCII, before it, where atStart, or after it.
-//
-// The filler is counted in code units, as the result is: in runes a lone
-// surrogate is three, and the result came out short. It is built with
-// the halves of a pair joined where one copy meets the next.
-//
-//go:noinline
-func (r *Runtime) padWide(s, pad *String, need int, atStart bool) *String {
-	var filler *String
-	if need <= pad.Len() {
-		if need < pad.length && need+s.Len() < ropeThreshold/3 && !s.startsLow && !s.endsHigh {
-			return padPrefix(s, pad, need, atStart)
+func (r *Runtime) padWide(s, pad String, need int, atStart bool) String {
+	var filler String
+	if need <= r.strLen(pad) {
+		if need < r.strLen(pad) && need+r.strLen(s) < ropeThreshold/3 && !r.strStartsLow(s) && !r.strEndsHigh(s) {
+			return r.padPrefix(s, pad, need, atStart)
 		}
-		filler = r.kept(pad, pad.Substring(0, need))
+		filler = r.kept(pad, r.strSubstring(pad, 0, need))
 	} else {
-		n, tail := need/pad.Len(), need%pad.Len()
-		// Where the whole copies need new storage anyway, write a
-		// short receiver and tail there too. Leave a pair across
-		// the receiver's boundary to Concat.
-		if n > 1 && tail < ropeThreshold && s.byteLenShallow() < ropeThreshold &&
-			!(atStart && s.startsLow || !atStart && s.endsHigh) {
-			return padRepeated(s, pad, n, tail, atStart)
+		n, tail := need/r.strLen(pad), need%r.strLen(pad)
+		if n > 1 && tail < ropeThreshold && r.strByteLen(s) < ropeThreshold &&
+			!(atStart && r.strStartsLow(s) || !atStart && r.strEndsHigh(s)) {
+			return r.padRepeated(s, pad, n, tail, atStart)
 		}
-		filler = repeatFlatString(pad, pad.Go(), n)
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+		filler = r.repeatFlatString(pad, r.strFlatView(pad), n)
+		r.heap.PinValue(Str(filler).HeapValue())
 		if tail != 0 {
-			filler = filler.Concat(r.kept(pad, pad.Substring(0, tail)))
+			filler = r.strConcat(filler, r.kept(pad, r.strSubstring(pad, 0, tail)))
+			r.heap.PinValue(Str(filler).HeapValue())
 		}
 	}
 	if atStart {
-		return filler.Concat(s)
+		return r.strConcat(filler, s)
 	}
-	return s.Concat(filler)
+	return r.strConcat(s, filler)
 }
 
-// padASCII is s with need code units of the ASCII filler f before it, where
-// atStart, or after it: f repeated, the last copy cut short, which is its
-// bytes. A short result is written once, into its own allocation; a long
-// one joins the filler to s as Concat joins them, a rope over s.
-func padASCII(s *String, f string, need int, atStart bool) *String {
-	if n := s.byteLenShallow() + need; n < ropeThreshold {
-		g := s.Go()
-		out, b := newFlatBytes(n)
+func (r *Runtime) padASCII(s String, f string, need int, atStart bool) String {
+	if n := r.strByteLen(s) + need; n < ropeThreshold {
+		g := r.strFlatView(s)
+		if r.strASCII(s) {
+			out, b := r.newFlatASCII(n)
+			if atStart {
+				fillRepeat(b[:need], f)
+				copy(b[need:], g)
+			} else {
+				copy(b, g)
+				fillRepeat(b[len(g):], f)
+			}
+			return out
+		}
+		var flags uint16
+		if atStart && r.strEndsHigh(s) {
+			flags |= heap.StrFlagEndsHigh
+		}
+		if !atStart && r.strStartsLow(s) {
+			flags |= heap.StrFlagStartsLow
+		}
+		out, b := r.newFlatUTF8(n, r.strLen(s)+need, flags)
 		if atStart {
 			fillRepeat(b[:need], f)
 			copy(b[need:], g)
-			out.endsHigh = s.endsHigh
 		} else {
 			copy(b, g)
 			fillRepeat(b[len(g):], f)
-			out.startsLow = s.startsLow
 		}
-		out.setBytes(b)
-		out.length, out.ascii = s.length+need, s.ascii
 		return out
 	}
-	filler, b := newFlatBytes(need)
+	filler, b := r.newFlatASCII(need)
 	fillRepeat(b, f)
-	filler.length, filler.ascii = need, true
-	filler.setBytes(b)
 	if atStart {
-		return filler.Concat(s)
+		return r.strConcat(filler, s)
 	}
-	return s.Concat(filler)
+	return r.strConcat(s, filler)
 }
 
 // stringReplace implements replace and replaceAll for a string pattern.
@@ -757,7 +778,7 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 	// Symbol.match, and read its flags, which, the realm's own, run nothing
 	// and say what the pattern's flags say.
 	if pat := arg(args, 0); this.IsString() && arg(args, 1).IsString() {
-		if fl, ok := r.replaceDirect(pat); ok && (!all || propsIntact(r.proto.regexp, r.regexpSymMatchProps)) {
+		if fl, ok := r.replaceDirect(pat); ok && (!all || r.propsIntact(r.proto.regexp, r.regexpSymMatchProps)) {
 			if all && fl&regexp.FlagGlobal == 0 {
 				return Undefined, r.throwTypeError("replaceAll requires a global regular expression")
 			}
@@ -789,7 +810,7 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 				if err != nil {
 					return Undefined, err
 				}
-				if !strings.Contains(fs.Go(), "g") {
+				if !strings.Contains(r.strFlatView(fs), "g") {
 					return Undefined, r.throwTypeError(
 						"replaceAll requires a global regular expression")
 				}
@@ -804,7 +825,7 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 			}
 		}
 		if !m.IsNullish() {
-			if !isCallable(m) {
+			if !r.isCallable(m) {
 				return Undefined, r.throwTypeError("the pattern's replace method is not callable")
 			}
 			return r.call2(m, pat, this, arg(args, 1))
@@ -823,19 +844,19 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 	// search: a toString that counts its calls sees exactly one, however many
 	// matches there turn out to be -- including none at all.
 	replText := ""
-	if !isCallable(replVal) {
+	if !r.isCallable(replVal) {
 		rs, err := r.toString(replVal)
 		if err != nil {
 			return Undefined, err
 		}
-		replText = rs.Go()
+		replText = r.strFlatView(rs)
 		replVal = Undefined
 	}
 
 	// Everything here counts in code units rather than bytes: the position a
 	// replacement function is given, and the text `$\'` and "$`" stand for,
 	// are indices into the string as a script sees it.
-	patLen := pattern.Len()
+	patLen := r.strLen(pattern)
 	// One list for the replacement function's arguments, refilled per match.
 	var argv [3]Value
 	if patLen == 0 && !all {
@@ -844,7 +865,7 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 		if err != nil {
 			return Undefined, err
 		}
-		out, err := r.concat(NewString(r.ownText(repl)), s)
+		out, err := r.concat(r.newString(r.ownText(repl)), s)
 		if err != nil {
 			return Undefined, err
 		}
@@ -856,11 +877,11 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 	sb := r.newParts()
 	pos := 0
 	for {
-		i := s.IndexOf(pattern, pos)
+		i := r.strIndexOf(s, pattern, pos)
 		if i < 0 {
 			break
 		}
-		sb.WriteString(s.Substring(pos, i).Go())
+		sb.WriteString(r.strFlatView(r.strSubstring(s, pos, i)))
 		repl, err := r.replacementFor(replVal, replText, pattern, i, s, &argv)
 		if err != nil {
 			return Undefined, err
@@ -875,25 +896,25 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 		}
 		if patLen == 0 {
 			// Avoid looping forever on an empty pattern.
-			if pos >= s.Len() {
+			if pos >= r.strLen(s) {
 				break
 			}
-			sb.WriteString(s.Substring(pos, pos+1).Go())
+			sb.WriteString(r.strFlatView(r.strSubstring(s, pos, pos+1)))
 			pos++
 		}
 		if err := r.tick(); err != nil {
 			return Undefined, err
 		}
 	}
-	sb.WriteString(s.Substring(pos, s.Len()).Go())
+	sb.WriteString(r.strFlatView(r.strSubstring(s, pos, r.strLen(s))))
 	return r.builtString(sb.String())
 }
 
 // replacementFor produces the text a single match is replaced with, calling the
 // replacement function when one was supplied.
-func (r *Runtime) replacementFor(replVal Value, replText string, matched *String,
-	offset int, whole *String, argv *[3]Value) (string, error) {
-	if isCallable(replVal) {
+func (r *Runtime) replacementFor(replVal Value, replText string, matched String,
+	offset int, whole String, argv *[3]Value) (string, error) {
+	if r.isCallable(replVal) {
 		argv[0], argv[1], argv[2] = Str(matched), Int(offset), Str(whole)
 		res, err := r.callDirect(replVal, Undefined, argv[:])
 		if err != nil {
@@ -903,24 +924,33 @@ func (r *Runtime) replacementFor(replVal Value, replText string, matched *String
 		if err != nil {
 			return "", err
 		}
-		return s.Go(), nil
+		return r.strGo(s), nil
+	}
+	if !strings.ContainsRune(replText, '$') {
+		return replText, nil
 	}
 	// The replacement may name the match and the text around it, the same way
 	// it may for a regular expression -- there are simply no capture groups.
-	j := subjectOf(whole)
+	var j subject
+	j.read(r, whole)
 	return r.getSubstitution(matched, &j, offset, nil, Undefined, replText)
 }
 
 // newStringIterator iterates a string by code point.
-func (r *Runtime) newStringIterator(s *String) (Value, error) {
-	iter := newObject(r.proto.stringIter, ClassIterator)
-	iter.setData(&stringIterData{s: s})
+func (r *Runtime) newStringIterator(s String) (Value, error) {
+	sc := r.heap.OpenHandleScope()
+	if s != 0 {
+		r.heap.PinRef(heap.Ref(s))
+	}
+	d := &stringIterData{s: s}
+	iter := r.newObjWith(r.proto.stringIter, ClassIterator, objExtensible, d, unsafe.Sizeof(*d))
+	r.heap.CloseHandleScope(sc)
 	return Obj(iter), nil
 }
 
 // stringIterData is where a string iterator is in its string.
 type stringIterData struct {
-	s *String
+	s String
 	i int
 }
 
@@ -931,26 +961,25 @@ func (r *Runtime) initStringIteratorProto() {
 	r.defMethod(p, "next", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		var d *stringIterData
 		if this.IsObject() {
-			d, _ = this.Object().dataOf().(*stringIterData)
+			d, _ = rt.objData(this.Object()).(*stringIterData)
 		}
 		if d == nil {
 			return Undefined, rt.throwTypeError(
 				"String Iterator.prototype.next called on an incompatible receiver")
 		}
-		if d.i >= d.s.Len() {
+		if d.i >= rt.strLen(d.s) {
 			return Obj(rt.iterResult(Undefined, true)), nil
 		}
 		// A surrogate pair is one code point and advances by two units.
 		width := 1
-		if cp := d.s.CodePointAt(d.i); cp > 0xFFFF {
+		if cp := rt.strCodePointAt(d.s, d.i); cp > 0xFFFF {
 			width = 2
 		}
-		v := rt.kept(d.s, d.s.Substring(d.i, d.i+width))
+		v := rt.kept(d.s, rt.strSubstring(d.s, d.i, d.i+width))
 		d.i += width
 		return Obj(rt.iterResult(Str(v), false)), nil
 	})
-	p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString("String Iterator")), propConfigurable)
+	r.objSetOwnRaw(p, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(r.newString("String Iterator")), propConfigurable)
 }
 
 func asciiTrimSpace(c byte) bool {
@@ -960,11 +989,11 @@ func asciiTrimSpace(c byte) bool {
 // trimString is s without the whitespace at its start, where left, and at
 // its end, where right: s itself where there is none, and otherwise the
 // bytes between, which are s's, in one allocation.
-func (r *Runtime) trimString(s *String, left, right bool) *String {
-	g := s.Go()
+func (r *Runtime) trimString(s String, left, right bool) String {
+	g := r.strFlatView(s)
 	t := g
 	from := 0
-	if s.ascii {
+	if r.strASCII(s) {
 		if left {
 			for len(t) > 0 && asciiTrimSpace(t[0]) {
 				t = t[1:]
@@ -991,24 +1020,29 @@ func (r *Runtime) trimString(s *String, left, right bool) *String {
 		return emptyString
 	case len(t) == 1:
 		return r.asciiCharString(t[0])
-	case s.ascii:
-		return &String{s: t, length: len(t), ascii: true}
+	case r.strASCII(s):
+		return r.asciiString(textBytes(t))
 	}
-	// Every non-ASCII character in WTF-8 takes more bytes than
-	// UTF-16 units. Count only the removed ends, even when the
-	// retained text is long.
-	out := &String{s: t}
-	length := s.length
+	length := r.strLen(s)
 	if from != 0 {
 		length -= wtf8.Count(g[:from])
 	}
 	if end := from + len(t); end != len(g) {
 		length -= wtf8.Count(g[end:])
 	}
-	out.length, out.ascii = length, len(t) == length
-	if !out.ascii {
-		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(t)
+	if len(t) == length {
+		return r.asciiString(textBytes(t))
 	}
+	eh, st := wtf8.UnpairedEnds(t)
+	var flags uint16
+	if eh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if st {
+		flags |= heap.StrFlagStartsLow
+	}
+	out, room := r.newFlatUTF8(len(t), length, flags)
+	copy(room, t)
 	return out
 }
 
@@ -1203,7 +1237,7 @@ func withPoint(s string, digits int) string {
 // splitArray makes split's array of the pieces collected in the runtime's
 // buffer, and gives the buffer back for the next split -- unless it grew
 // large, which would keep that much memory for as long as the runtime.
-func (r *Runtime) splitArray(out []Value) *Object {
+func (r *Runtime) splitArray(out []Value) Object {
 	a := r.newArrayFrom(out)
 	clear(out)
 	if cap(out) <= 1024 {
@@ -1238,9 +1272,9 @@ func (r *Runtime) isRegExp(v Value) (bool, error) {
 		return false, err
 	}
 	if !m.IsUndefined() {
-		return m.Truthy(), nil
+		return r.Truthy(m), nil
 	}
-	return v.Object().class == ClassRegExp, nil
+	return r.objClass(v.Object()) == ClassRegExp, nil
 }
 
 // stringReceiver is a String method's receiver as a string: a primitive, or
@@ -1250,12 +1284,12 @@ func (r *Runtime) isRegExp(v Value) (bool, error) {
 // after every function, where nothing the layout lock pins holds them, and
 // a closure added anywhere before them moves them (docs/optimizing.md,
 // "The layout lock").
-func stringReceiver(rt *Runtime, this Value) (*String, error) {
+func stringReceiver(rt *Runtime, this Value) (String, error) {
 	switch {
 	case this.IsString():
 		return this.String(), nil
 	case this.IsNullish():
-		return nil, rt.throwTypeError("String.prototype method called on %s", this.Kind())
+		return 0, rt.throwTypeError("String.prototype method called on %s", this.Kind())
 	}
 	return rt.toString(this)
 }
@@ -1269,19 +1303,22 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	v := arg(args, 0)
 	// All non-number tags are NaNs. A numeric NaN also takes
 	// the coercing path, where ToInteger maps it to zero.
-	if s != nil && !math.IsNaN(v.num) {
-		n = math.Trunc(v.num)
+	if s != 0 && v.IsNumber() && !v.IsNaN() {
+		n = math.Trunc(v.Number())
 	} else {
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
 		var err error
 		s, n, err = repeatOperands[struct{}](rt, this, args)
 		if err != nil {
 			return Undefined, err
 		}
+		rt.heap.PinValue(Str(s).HeapValue())
 	}
 	if n < 0 || math.IsInf(n, 0) {
 		return Undefined, rt.throwRangeError("invalid repeat count")
 	}
-	length := float64(s.Len()) * n
+	length := float64(rt.strLen(s)) * n
 	if length == 0 {
 		return Str(emptyString), nil
 	}
@@ -1291,7 +1328,7 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	}
 	count := int(n)
 	if rt.meter != nil {
-		if err := rt.reserveMemory(stringBytes(s) * count); err != nil {
+		if err := rt.reserveInHeap(rt.stringBytes(s) * count); err != nil {
 			return Undefined, err
 		}
 	}
@@ -1303,61 +1340,71 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 
 // repeatOperands is repeat's receiver as a string and its count as an
 // integer, coerced in that order, either of which may run script.
-func repeatOperands[_ any](r *Runtime, this Value, args []Value) (*String, float64, error) {
+func repeatOperands[_ any](r *Runtime, this Value, args []Value) (String, float64, error) {
 	s, err := stringReceiver(r, this)
 	if err != nil {
-		return nil, 0, err
+		return 0, 0, err
 	}
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
 	n, err := r.toInteger(arg(args, 0))
+	r.heap.CloseHandleScope(sc)
 	return s, n, err
 }
 
-// repeatFlatString writes n complete copies of s from its flat text g.
-func repeatFlatString(s *String, g string, n int) *String {
+func (r *Runtime) repeatFlatString(s String, g string, n int) String {
 	if n == 1 {
 		return s
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(Str(s).HeapValue())
+	sl, _, sf := r.heap.StringMeta(heap.Ref(s))
 	size := len(g) * n
-	joins := s.endsHigh && s.startsLow
+	joins := sf&heap.StrFlagEndsHigh != 0 && sf&heap.StrFlagStartsLow != 0
 	if joins {
-		size -= 2 * (n - 1) // Two three-byte halves become one four-byte rune.
+		size -= 2 * (n - 1)
 	}
-	out, b := newFlatBytes(size)
+	if sf&heap.StrFlagASCII != 0 {
+		out, b := r.newFlatASCII(size)
+		fillFlatRepeat(b, g, false)
+		return out
+	}
+	out, b := r.newFlatUTF8(size, int(sl)*n, sf&(heap.StrFlagEndsHigh|heap.StrFlagStartsLow))
 	fillFlatRepeat(b, g, joins)
-	out.setBytes(b)
-	out.length, out.ascii = s.length*n, s.ascii
-	out.endsHigh, out.startsLow = s.endsHigh, s.startsLow
 	return out
 }
 
-// padRepeated writes n whole copies of a non-ASCII filler and the first
-// tail code units of one more, before or after the flat receiver. The tail
-// joins the last copy wherever two whole copies join. Its other end may
-// split a pair.
-func padRepeated(s, pad *String, n, tail int, start bool) *String {
-	g := pad.Go()
+func (r *Runtime) padRepeated(s, pad String, n, tail int, start bool) String {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(Str(s).HeapValue())
+	r.heap.PinValue(Str(pad).HeapValue())
+	g := r.strFlatView(pad)
+	sv := r.strFlatView(s)
 	full := len(g) * n
-	joins := pad.endsHigh && pad.startsLow
+	joins := r.strEndsHigh(pad) && r.strStartsLow(pad)
 	if joins {
 		full -= 2 * (n - 1)
 	}
-	size := full + len(s.s)
+	size := full + len(sv)
 	to, whole := 0, true
 	if tail != 0 {
-		_, to, _, whole = pad.sharedSubstring(0, tail)
+		_, to, _, whole = r.sharedSubstring(pad, 0, tail)
 		size += to
 		if joins {
 			size -= 2
 		}
 		if !whole {
-			size-- // three bytes for the high half in place of four
+			size--
 			to -= 4
 		}
 	}
-	out, b := newFlatBytes(size)
+	outLen := r.strLen(s) + r.strLen(pad)*n + tail
+	out, b := r.newFlatUTF8(size, outLen, 0)
 	body := b
 	if !start {
-		body = b[copy(b, s.s):]
+		body = b[copy(b, sv):]
 	}
 	fillFlatRepeat(body[:full], g, joins)
 	body = body[:full]
@@ -1370,11 +1417,9 @@ func padRepeated(s, pad *String, n, tail int, start bool) *String {
 		}
 	}
 	if start {
-		copy(b[len(body):], s.s)
+		copy(b[len(body):], sv)
 	}
-	out.setBytes(b)
-	out.length = s.length + pad.length*n + tail
-	out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	r.heap.FinishFlatUTF8(heap.Ref(out), uint32(outLen), textEnds(r.strFlatView(out)))
 	return out
 }
 
@@ -1434,7 +1479,7 @@ func stringSubstring(rt *Runtime, this Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	n := s.Len()
+	n := rt.strLen(s)
 	start, err := rt.clampIndex(arg(args, 0), n, 0)
 	if err != nil {
 		return Undefined, err
@@ -1453,7 +1498,7 @@ func stringSubstring(rt *Runtime, this Value, args []Value) (Value, error) {
 	if end-start == 1 {
 		return Str(rt.unitString(s, start)), nil
 	}
-	return Str(rt.kept(s, s.Substring(start, end))), nil
+	return Str(rt.kept(s, rt.strSubstring(s, start, end))), nil
 }
 
 // stringSplit is String.prototype.split, named as stringFromCharCode is.
@@ -1471,7 +1516,7 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 			return Undefined, err
 		}
 		if !m.IsNullish() {
-			if !isCallable(m) {
+			if !rt.isCallable(m) {
 				return Undefined, rt.throwTypeError(
 					"the separator's split method is not callable")
 			}
@@ -1501,7 +1546,7 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 	// with a limit above zero it yields the whole string rather than
 	// splitting on "undefined".
 	sepVal := arg(args, 0)
-	var sep *String
+	var sep String
 	if !sepVal.IsUndefined() {
 		sep, err = rt.toString(sepVal)
 		if err != nil {
@@ -1516,12 +1561,20 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 	}
 	// The pieces are collected in the runtime's buffer and copied into
 	// the array once there are all of them: nothing in the walk can run
-	// a script, which might split as well.
+	// a script, which might split as well. Pin s, sep, and every piece in
+	// a HandleScope so a minor GC during substring allocation cannot sweep
+	// earlier pieces in out.
+	sc := rt.heap.OpenHandleScope()
+	defer rt.heap.CloseHandleScope(sc)
+	rt.heap.PinValue(Str(s).HeapValue())
+	rt.heap.PinValue(Str(sep).HeapValue())
 	out := rt.splitBuf[:0]
-	if sep.Len() == 0 {
+	if rt.strLen(sep) == 0 {
 		// An empty separator splits into individual code units.
-		for i := 0; i < s.Len() && len(out) < limit; i++ {
-			out = append(out, Str(rt.unitString(s, i)))
+		for i := 0; i < rt.strLen(s) && len(out) < limit; i++ {
+			v := Str(rt.unitString(s, i))
+			rt.heap.PinValue(v.HeapValue())
+			out = append(out, v)
 		}
 		return Obj(rt.splitArray(out)), nil
 	}
@@ -1532,13 +1585,17 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 		if len(out) >= limit {
 			break
 		}
-		i := s.IndexOf(sep, pos)
+		i := rt.strIndexOf(s, sep, pos)
 		if i < 0 {
-			out = append(out, Str(rt.kept(s, s.Substring(pos, s.Len()))))
+			v := Str(rt.kept(s, rt.strSubstring(s, pos, rt.strLen(s))))
+			rt.heap.PinValue(v.HeapValue())
+			out = append(out, v)
 			break
 		}
-		out = append(out, Str(rt.kept(s, s.Substring(pos, i))))
-		pos = i + sep.Len()
+		v := Str(rt.kept(s, rt.strSubstring(s, pos, i)))
+		rt.heap.PinValue(v.HeapValue())
+		out = append(out, v)
+		pos = i + rt.strLen(sep)
 	}
 	return Obj(rt.splitArray(out)), nil
 }

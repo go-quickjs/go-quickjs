@@ -58,8 +58,8 @@ func TestJITAccessorCalledNatively(t *testing.T) {
 			for _, c := range []struct{ loop, run, want string }{{"sums", "sums(2000)", "13000"}, {"others", "others(2000)", "30000"}} {
 				e := jitNativeForTest(t, r, c.loop)
 				before := e.ssaStats
-				if v, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || v.String().Go() != c.want {
-					t.Fatalf("%s = %s, %v; want %s", c.run, v.String().Go(), err, c.want)
+				if v, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || r.strGo(v.String()) != c.want {
+					t.Fatalf("%s = %s, %v; want %s", c.run, r.strGo(v.String()), err, c.want)
 				}
 				st := e.ssaStats
 				if st.goCalls != before.goCalls || st.hosts != before.hosts || st.guards != before.guards {

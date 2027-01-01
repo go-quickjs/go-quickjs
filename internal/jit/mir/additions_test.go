@@ -1,0 +1,105 @@
+package mir
+
+import (
+	"bytes"
+	"testing"
+
+	jscompile "github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
+)
+
+// additionsFeedback has each property's site as site.
+type additionsFeedback struct {
+	arm64BenchFeedback
+	site ssa.PropertySite
+}
+
+func (f additionsFeedback) Property(int) (ssa.PropertySite, bool) { return f.site, true }
+
+// A write that may add the property to objects of several layouts loads the
+// layout's number once for all it compares it with, and once more after an
+// addition whose layout a later one shares: that one is left past the
+// compare too, by the prototypes.
+func TestAdditionsLoadTheLayoutOnce(t *testing.T) {
+	t.Parallel()
+	const aux = 0x14
+	var amd amd64.Asm
+	var arm arm64.Asm
+	amd.LoadU32(scratchB, scratchA, aux)
+	arm.LoadU32(a64B, a64A, aux)
+	loads := map[string][]byte{}
+	for arch, finish := range map[string]func() ([]byte, error){"amd64": amd.Finish, "arm64": arm.Finish} {
+		b, err := finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		loads[arch] = b
+	}
+	add := func(from uintptr) *ssa.PropertyAdd { return &ssa.PropertyAdd{From: from, Next: 0x9000, Slot: 1} }
+	for _, tc := range []struct {
+		name  string
+		from  []uintptr
+		loads int
+	}{
+		{"one", []uintptr{0x1000}, 1},
+		{"four", []uintptr{0x1000, 0x2000, 0x3000, 0x4000}, 1},
+		{"four, the first and third of one layout", []uintptr{0x1000, 0x2000, 0x1000, 0x4000}, 2},
+	} {
+		ast, err := parser.Parse(`function f(o, n) { for (let i = 0; i < n; i++) o.x = i }`, parser.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn, err := jscompile.Compile(ast, jscompile.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := jitcompile.LowerReg(fn.Constants[0].Fn.RegCode(), fn.Constants[0].Fn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		site := ssa.PropertySite{Add: add(tc.from[0])}
+		for _, from := range tc.from[1:] {
+			site.Adds = append(site.Adds, add(from))
+		}
+		f, err := ssa.BuildWith(p, additionsFeedback{site: site})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ssa.Optimize(f)
+		writes := 0
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.Op == ssa.OpPropWrite {
+					writes++
+				}
+			}
+		}
+		if writes == 0 {
+			t.Fatalf("%s: the build made no write", tc.name)
+		}
+		f.ShapeIDRoom(6)
+		for _, id := range []uint32{9, 1, 2, 3, 2, 4} {
+			f.SetShapeID(uintptr(id)*0x1000, id)
+		}
+		for arch, load := range loads {
+			compile := compileAMD64
+			if arch == "arm64" {
+				compile = compileARM64
+			}
+			var w Workspace
+			w.init()
+			code, err := compile(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1, HeaderAux32: aux}, Settings())
+			if err != nil {
+				t.Fatalf("%s, %s: %v", tc.name, arch, err)
+			}
+			if n := bytes.Count(code.Bytes, load); n != tc.loads*writes {
+				t.Errorf("%s, %s: the layout's number is loaded %d times for %d writes, want %d for each", tc.name, arch, n, writes, tc.loads)
+			}
+		}
+	}
+}

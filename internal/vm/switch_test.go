@@ -213,7 +213,7 @@ func TestSwitchLookups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != switchTestWant {
+	if got := r.strGo(v.String()); got != switchTestWant {
 		t.Errorf("got\n%s\nwant\n%s", got, switchTestWant)
 	}
 }

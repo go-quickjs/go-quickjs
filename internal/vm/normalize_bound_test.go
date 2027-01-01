@@ -53,18 +53,20 @@ func TestNormalizedTooLong(t *testing.T) {
 	if testing.Short() {
 		t.Skip("walks a string of thirty million characters")
 	}
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	n, err := intl.NewNormalizer()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewString(strings.Repeat("ﷺ", 30_000_000))
+	s := r.newString(strings.Repeat("ﷺ", 30_000_000))
 	for form, want := range map[intl.NormalizationForm]bool{intl.NFKD: true, intl.NFKC: true, intl.NFD: false, intl.NFC: false} {
-		if got := normalizedTooLong(n, s, form); got != want {
+		if got := r.normalizedTooLong(n, s, form); got != want {
 			t.Errorf("form %v: too long %v, want %v", form, got, want)
 		}
 	}
 	// Short enough that no form can take it past the limit: not walked.
-	if normalizedTooLong(n, NewString(strings.Repeat("ﷺ", maxStringLength/maxDecomposition)), intl.NFKD) {
+	if r.normalizedTooLong(n, r.newString(strings.Repeat("ﷺ", maxStringLength/maxDecomposition)), intl.NFKD) {
 		t.Error("a string no form can take past the limit was too long")
 	}
 }

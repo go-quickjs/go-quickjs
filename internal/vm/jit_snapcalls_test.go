@@ -17,11 +17,11 @@ func init() {
 			restores = append(restores, func() { copy(calls, was) })
 		}
 		realm := r.realmCallees()
-		r.callFn, r.jitParseInt, r.jitBigToString = nil, nil, nil
-		r.randomFn, r.powFn, r.atan2Fn, r.hypotFn = nil, nil, nil, nil
+		r.callFn, r.jitParseInt, r.jitBigToString = 0, 0, 0
+		r.randomFn, r.powFn, r.atan2Fn, r.hypotFn = 0, 0, 0, 0
 		r.jitCharCodeAt, r.jitFromCharCode = Undefined, Undefined
 		r.jitSubstring, r.jitSlice, r.jitSubstr, r.jitCharAt = Undefined, Undefined, Undefined, Undefined
-		r.jitSearches = [jitSearchKinds]*Object{}
+		r.jitSearches = [jitSearchKinds]Object{}
 		restores = append(restores, func() {
 			r.callFn, r.jitParseInt, r.jitBigToString = realm.callFn, realm.parseInt, realm.bigToString
 			r.randomFn, r.powFn, r.atan2Fn, r.hypotFn = realm.randomFn, realm.powFn, realm.atan2Fn, realm.hypotFn

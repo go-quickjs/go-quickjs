@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Proxy and Reflect.
 //
 // A proxy intercepts the internal methods of an object. Every property path in
@@ -14,26 +16,46 @@ package vm
 
 // proxyData holds a proxy's target and handler.
 type proxyData struct {
-	target  *Object
-	handler *Object
+	target  Object
+	handler Object
 	// revoked proxies throw on every operation, which is what the revoke
 	// function produced by Proxy.revocable turns on.
 	revoked bool
 	// sandbox is set for a context's global scope, which forwards to it
 	// rather than to a handler; see contextify.go.
-	sandbox *Object
+	sandbox Object
 	// callable and constructor are whether the target was, when the proxy
 	// was made, which is what decides whether the proxy is: asked of a chain
 	// of proxies it is one question, not one per link.
 	callable, constructor bool
 }
 
+// TracePayload traces every engine-heap reference held by a proxy.
+func (p *proxyData) TracePayload(v *heap.Visitor) {
+	if p == nil {
+		return
+	}
+	if p.target != 0 {
+		v.VisitRef(heap.Ref(p.target))
+	}
+	if p.handler != 0 {
+		v.VisitRef(heap.Ref(p.handler))
+	}
+	if p.sandbox != 0 {
+		v.VisitRef(heap.Ref(p.sandbox))
+	}
+}
+
 // proxyOf returns an object's proxy state, or nil if it is not a proxy.
-func proxyOf(o *Object) *proxyData {
-	if o == nil || o.class != ClassProxy {
+func (r *Runtime) proxyOf(o Object) *proxyData {
+	if o == 0 {
 		return nil
 	}
-	p, _ := o.dataOf().(*proxyData)
+	h := r.head(o)
+	if headClass(h) != ClassProxy {
+		return nil
+	}
+	p, _ := r.refs.Payload(h).(*proxyData)
 	return p
 }
 
@@ -44,7 +66,7 @@ func (r *Runtime) trap(p *proxyData, name string) (Value, bool, error) {
 	}
 	// A context's global has no handler: what it does not forward to its
 	// sandbox is the realm's global object's to answer.
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return Undefined, false, nil
 	}
 	v, err := r.getProp(p.handler, r.atoms.intern(name), Obj(p.handler))
@@ -54,7 +76,7 @@ func (r *Runtime) trap(p *proxyData, name string) (Value, bool, error) {
 	if v.IsNullish() {
 		return Undefined, false, nil
 	}
-	if !isCallable(v) {
+	if !r.isCallable(v) {
 		return Undefined, false, r.throwTypeError("the %q trap is not a function", name)
 	}
 	return v, true, nil
@@ -66,7 +88,7 @@ func (r *Runtime) proxyGet(p *proxyData, key Atom, receiver Value) (Value, error
 		return Undefined, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxGet(p, key, receiver)
 	}
 	fn, ok, err := r.trap(p, "get")
@@ -90,11 +112,11 @@ func (r *Runtime) proxyGet(p *proxyData, key Atom, receiver Value) (Value, error
 		return res, err
 	}
 	switch {
-	case cur.isData() && !cur.writable && !res.SameValue(cur.value):
+	case cur.isData() && !cur.writable && !r.SameValue(res, cur.value):
 		return Undefined, r.throwTypeError(
 			"the proxy \"get\" trap reported a different value for the "+
 				"non-writable, non-configurable property %q", r.atoms.name(key))
-	case cur.isAccessor() && cur.getter == nil && !res.IsUndefined():
+	case cur.isAccessor() && cur.getter == 0 && !res.IsUndefined():
 		return Undefined, r.throwTypeError(
 			"the proxy \"get\" trap reported a value for %q, which has no getter",
 			r.atoms.name(key))
@@ -108,7 +130,7 @@ func (r *Runtime) proxySet(p *proxyData, key Atom, val, receiver Value, strict b
 		return false, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxSet(p, key, val, strict)
 	}
 	fn, ok, err := r.trap(p, "set")
@@ -129,7 +151,7 @@ func (r *Runtime) proxySet(p *proxyData, key Atom, val, receiver Value, strict b
 	}
 	// A set trap that reports failure is a TypeError in strict mode, which is
 	// the only way an assignment learns it did not happen.
-	if !res.Truthy() {
+	if !r.Truthy(res) {
 		if strict {
 			return false, r.throwTypeError("the proxy \"set\" trap returned false for %q",
 				r.atoms.name(key))
@@ -141,11 +163,11 @@ func (r *Runtime) proxySet(p *proxyData, key Atom, val, receiver Value, strict b
 		return err == nil, err
 	}
 	switch {
-	case cur.isData() && !cur.writable && !val.SameValue(cur.value):
+	case cur.isData() && !cur.writable && !r.SameValue(val, cur.value):
 		return false, r.throwTypeError(
 			"the proxy \"set\" trap claimed to write the non-writable, "+
 				"non-configurable property %q", r.atoms.name(key))
-	case cur.isAccessor() && cur.setter == nil:
+	case cur.isAccessor() && cur.setter == 0:
 		return false, r.throwTypeError(
 			"the proxy \"set\" trap claimed to write %q, which has no setter",
 			r.atoms.name(key))
@@ -159,7 +181,7 @@ func (r *Runtime) proxyHas(p *proxyData, key Atom) (bool, error) {
 		return false, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxHas(p, key)
 	}
 	fn, ok, err := r.trap(p, "has")
@@ -175,7 +197,7 @@ func (r *Runtime) proxyHas(p *proxyData, key Atom) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !res.Truthy() {
+	if !r.Truthy(res) {
 		// A property that cannot be deleted cannot be denied either, nor any
 		// of a target that may not change. The target is asked as anything
 		// would ask it -- an array for its length, a string for its
@@ -201,7 +223,7 @@ func (r *Runtime) proxyHas(p *proxyData, key Atom) (bool, error) {
 			}
 		}
 	}
-	return res.Truthy(), nil
+	return r.Truthy(res), nil
 }
 
 // proxyDelete implements the deleteProperty trap.
@@ -210,7 +232,7 @@ func (r *Runtime) proxyDelete(p *proxyData, key Atom, strict bool) (bool, error)
 		return false, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxDelete(p, key)
 	}
 	fn, ok, err := r.trap(p, "deleteProperty")
@@ -224,7 +246,7 @@ func (r *Runtime) proxyDelete(p *proxyData, key Atom, strict bool) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if !res.Truthy() {
+	if !r.Truthy(res) {
 		// A trap that refuses is a delete that failed, which strict mode
 		// reports the same way as any other.
 		return false, r.assignFailed(key, strict, "cannot delete property %q")
@@ -260,7 +282,7 @@ func (r *Runtime) proxyOwnKeys(p *proxyData) ([]Atom, error) {
 		return nil, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxOwnKeys(p)
 	}
 	fn, ok, err := r.trap(p, "ownKeys")
@@ -278,6 +300,9 @@ func (r *Runtime) proxyOwnKeys(p *proxyData) ([]Atom, error) {
 	if err != nil {
 		return nil, err
 	}
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdValues(items)
 	keys := make([]Atom, 0, len(items))
 	seen := make(map[Atom]bool, len(items))
 	for _, it := range items {
@@ -295,6 +320,7 @@ func (r *Runtime) proxyOwnKeys(p *proxyData) ([]Atom, error) {
 			return nil, r.throwTypeError(
 				"the proxy \"ownKeys\" trap returned %q twice", r.atoms.name(k))
 		}
+		r.pinKey(k)
 		seen[k] = true
 		keys = append(keys, k)
 	}
@@ -312,6 +338,7 @@ func (r *Runtime) proxyOwnKeys(p *proxyData) ([]Atom, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.pinKeys(targetKeys)
 	var fixed, loose []Atom
 	for _, k := range targetKeys {
 		desc, err := r.ownPropDesc(p.target, k)
@@ -400,7 +427,7 @@ func (r *Runtime) proxyGetPrototypeOf(p *proxyData) (Value, error) {
 		if err != nil {
 			return Undefined, err
 		}
-		if !res.SameValue(want) {
+		if !r.SameValue(res, want) {
 			return Undefined, r.throwTypeError(
 				"the proxy \"getPrototypeOf\" trap disagrees with a non-extensible target")
 		}
@@ -419,7 +446,7 @@ func (r *Runtime) proxySetPrototypeOf(p *proxyData, proto Value) (bool, error) {
 		return false, err
 	}
 	if !ok {
-		if pp := proxyOf(p.target); pp != nil {
+		if pp := r.proxyOf(p.target); pp != nil {
 			return r.proxySetPrototypeOf(pp, proto)
 		}
 		// The ordinary path, cycle check and all: forwarding to the target is
@@ -430,7 +457,7 @@ func (r *Runtime) proxySetPrototypeOf(p *proxyData, proto Value) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !res.Truthy() {
+	if !r.Truthy(res) {
 		return false, nil
 	}
 	ext, err := r.isExtensibleOf(p.target)
@@ -442,7 +469,7 @@ func (r *Runtime) proxySetPrototypeOf(p *proxyData, proto Value) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if !proto.SameValue(want) {
+		if !r.SameValue(proto, want) {
 			return false, r.throwTypeError(
 				"the proxy \"setPrototypeOf\" trap changed the prototype of a non-extensible target")
 		}
@@ -473,11 +500,11 @@ func (r *Runtime) proxyIsExtensible(p *proxyData) (bool, error) {
 	}
 	// Extensibility is not something a proxy may misreport at all: a caller
 	// that saw an object as sealed must not later see it as open.
-	if res.Truthy() != targetExt {
+	if r.Truthy(res) != targetExt {
 		return false, r.throwTypeError(
 			"the proxy \"isExtensible\" trap disagrees with its target")
 	}
-	return res.Truthy(), nil
+	return r.Truthy(res), nil
 }
 
 // proxyPreventExtensions implements the preventExtensions trap.
@@ -491,13 +518,13 @@ func (r *Runtime) proxyPreventExtensions(p *proxyData) (bool, error) {
 		return false, err
 	}
 	if !ok {
-		if pp := proxyOf(p.target); pp != nil {
+		if pp := r.proxyOf(p.target); pp != nil {
 			return r.proxyPreventExtensions(pp)
 		}
-		if !canPreventExtensions(p.target) {
+		if !r.canPreventExtensions(p.target) {
 			return false, nil
 		}
-		p.target.flags &^= objExtensible
+		r.objClearFlags(p.target, objExtensible)
 		return true, nil
 	}
 	res, err := r.call(fn, Obj(p.handler), []Value{Obj(p.target)})
@@ -508,11 +535,11 @@ func (r *Runtime) proxyPreventExtensions(p *proxyData) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if res.Truthy() && targetExt {
+	if r.Truthy(res) && targetExt {
 		return false, r.throwTypeError(
 			"the proxy \"preventExtensions\" trap reported success on an extensible target")
 	}
-	return res.Truthy(), nil
+	return r.Truthy(res), nil
 }
 
 // proxyGetOwnPropertyDescriptor implements the getOwnPropertyDescriptor trap.
@@ -521,7 +548,7 @@ func (r *Runtime) proxyGetOwnPropertyDescriptor(p *proxyData, key Atom) (Value, 
 		return Undefined, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxOwnDescriptor(p, key)
 	}
 	fn, ok, err := r.trap(p, "getOwnPropertyDescriptor")
@@ -543,6 +570,10 @@ func (r *Runtime) proxyGetOwnPropertyDescriptor(p *proxyData, key Atom) (Value, 
 	if err != nil {
 		return Undefined, err
 	}
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.heap.PinValue(res.HeapValue())
+	r.hold(target)
 	ext, err := r.isExtensibleOf(p.target)
 	if err != nil {
 		return Undefined, err
@@ -601,7 +632,7 @@ func (r *Runtime) proxyDefineProperty(p *proxyData, key Atom, desc Value) (bool,
 		return false, err
 	}
 	defer r.unnest()
-	if p.sandbox != nil {
+	if p.sandbox != 0 {
 		return r.sandboxDefine(p, key, desc)
 	}
 	fn, ok, err := r.trap(p, "defineProperty")
@@ -609,7 +640,7 @@ func (r *Runtime) proxyDefineProperty(p *proxyData, key Atom, desc Value) (bool,
 		return false, err
 	}
 	if !ok {
-		if pp := proxyOf(p.target); pp != nil {
+		if pp := r.proxyOf(p.target); pp != nil {
 			return r.proxyDefineProperty(pp, key, desc)
 		}
 		d, err := r.toDescriptor(desc)
@@ -619,23 +650,27 @@ func (r *Runtime) proxyDefineProperty(p *proxyData, key Atom, desc Value) (bool,
 		// A refusal is reported rather than thrown: what the caller does about
 		// it is the caller's to decide, and Reflect.defineProperty answers
 		// false where Object.defineProperty throws.
-		return r.defineProperty(p.target, key, d)
+		return r.defineHeld(p.target, key, d)
 	}
 	res, err := r.call(fn, Obj(p.handler), []Value{Obj(p.target), r.keyToValue(key), desc})
 	if err != nil {
 		return false, err
 	}
-	if !res.Truthy() {
+	if !r.Truthy(res) {
 		return false, nil
 	}
 	d, err := r.toDescriptor(desc)
 	if err != nil {
 		return false, err
 	}
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.hold(d)
 	target, err := r.ownPropDesc(p.target, key)
 	if err != nil {
 		return false, err
 	}
+	r.hold(target)
 	ext, err := r.isExtensibleOf(p.target)
 	if err != nil {
 		return false, err
@@ -674,10 +709,10 @@ func (r *Runtime) proxyDefineProperty(p *proxyData, key Atom, desc Value) (bool,
 
 // ownPropDesc describes an object's own property, asking a proxy's trap when
 // the object is one.
-func (r *Runtime) ownPropDesc(o *Object, key Atom) (*propDesc, error) {
-	pp := proxyOf(o)
+func (r *Runtime) ownPropDesc(o Object, key Atom) (*propDesc, error) {
+	pp := r.proxyOf(o)
 	if pp == nil {
-		if o.class == ClassModuleNamespace {
+		if r.objClass(o) == ClassModuleNamespace {
 			if err := r.touchDeferred(o, key); err != nil {
 				return nil, err
 			}
@@ -706,11 +741,11 @@ func (r *Runtime) ownPropDesc(o *Object, key Atom) (*propDesc, error) {
 
 // isExtensibleOf reports whether an object is extensible, asking a proxy's trap
 // when the object is one.
-func (r *Runtime) isExtensibleOf(o *Object) (bool, error) {
-	if pp := proxyOf(o); pp != nil {
+func (r *Runtime) isExtensibleOf(o Object) (bool, error) {
+	if pp := r.proxyOf(o); pp != nil {
 		return r.proxyIsExtensible(pp)
 	}
-	return o.IsExtensible(), nil
+	return r.objIsExtensible(o), nil
 }
 
 // completeDescriptor fills in the fields a partial descriptor left out, which
@@ -726,37 +761,37 @@ func completeDescriptor(d *propDesc) {
 
 // protoOf returns an object's prototype, asking a proxy's trap when the object
 // is one.
-func (r *Runtime) protoOf(o *Object) (Value, error) {
-	if pp := proxyOf(o); pp != nil {
+func (r *Runtime) protoOf(o Object) (Value, error) {
+	if pp := r.proxyOf(o); pp != nil {
 		return r.proxyGetPrototypeOf(pp)
 	}
-	return protoValue(o), nil
+	return r.protoValue(o), nil
 }
 
 // protoValue renders an object's prototype as the null-or-object a trap sees.
-func protoValue(o *Object) Value {
-	p := o.proto()
-	if p == nil {
+func (r *Runtime) protoValue(o Object) Value {
+	p := r.objProto(o)
+	if p == 0 {
 		return Null
 	}
 	return Obj(p)
 }
 
 // setProtoOf assigns a prototype, refusing when the object is sealed against it.
-func setProtoOf(o *Object, proto Value) bool {
-	if !o.IsExtensible() {
-		return proto.SameValue(protoValue(o))
+func (r *Runtime) setProtoOf(o Object, proto Value) bool {
+	if !r.objIsExtensible(o) {
+		return r.SameValue(proto, r.protoValue(o))
 	}
-	if info := infoOf[struct{}](o.shape); info != nil {
+	if info := infoOf[struct{}](r.objShape(o)); info != nil {
 		// The chains through o change: their cells are invalid, and o is
 		// registered with its new prototype when next asked (chainCell).
 		info.invalidate()
 	}
 	switch {
 	case proto.IsObject():
-		o.setProto(proto.Object())
+		r.objSetProto(o, proto.Object())
 	case proto.IsNull():
-		o.setProto(nil)
+		r.objSetProto(o, 0)
 	default:
 		return false
 	}
@@ -765,10 +800,10 @@ func setProtoOf(o *Object, proto Value) bool {
 
 // keyToValue converts an atom back to the string or symbol a trap receives.
 func (r *Runtime) keyToValue(key Atom) Value {
-	if sym := r.atoms.symbol(key); sym != nil {
+	if sym := r.atoms.symbol(key); sym != 0 {
 		return Sym(sym)
 	}
-	return Str(NewString(r.atoms.name(key)))
+	return Str(r.newString(r.atoms.name(key)))
 }
 
 // proxyCall implements the apply trap.
@@ -777,6 +812,10 @@ func (r *Runtime) proxyCall(p *proxyData, this Value, args []Value) (Value, erro
 		return Undefined, err
 	}
 	defer r.unnest()
+	// The list may be one that only the caller's Go code has.
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdValues(args)
 	fn, ok, err := r.trap(p, "apply")
 	if err != nil {
 		return Undefined, err
@@ -795,6 +834,9 @@ func (r *Runtime) proxyConstruct(p *proxyData, args []Value, newTarget Value) (V
 		return Undefined, err
 	}
 	defer r.unnest()
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdValues(args)
 	fn, ok, err := r.trap(p, "construct")
 	if err != nil {
 		return Undefined, err
@@ -814,67 +856,72 @@ func (r *Runtime) proxyConstruct(p *proxyData, args []Value, newTarget Value) (V
 	return res, nil
 }
 
-func (r *Runtime) initProxyBuiltins() {
-	proxyProto := newObject(r.proto.object, ClassObject)
-
-	makeProxy := func(rt *Runtime, args []Value) (*Object, error) {
-		target, handler := arg(args, 0), arg(args, 1)
-		if !target.IsObject() || !handler.IsObject() {
-			return nil, rt.throwTypeError("Proxy requires an object target and handler")
-		}
-		o := newObject(proxyProto, ClassProxy)
-		*o.dataSlot() = &proxyData{target: target.Object(), handler: handler.Object(),
-			callable: target.Object().IsCallable(), constructor: isConstructor(target)}
-		// A proxy whose target is callable is itself callable, which is what
-		// makes the apply and construct traps reachable.
-		if target.Object().IsCallable() {
-			o.class = ClassProxy
-		}
-		return o, nil
+func makeProxyWithProto(rt *Runtime, proxyProto Object, args []Value) (Object, error) {
+	target, handler := arg(args, 0), arg(args, 1)
+	if !target.IsObject() || !handler.IsObject() {
+		return 0, rt.throwTypeError("Proxy requires an object target and handler")
 	}
+	o := rt.newObj(proxyProto, ClassProxy)
+	rt.objSetData(o, &proxyData{target: target.Object(), handler: handler.Object(),
+		callable: rt.objIsCallable(target.Object()), constructor: rt.isConstructor(target)})
+	return o, nil
+}
 
-	ctor := r.newCtor("Proxy", 2, proxyProto, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if err := rt.requireNew("Proxy"); err != nil {
-			return Undefined, err
-		}
-		o, err := makeProxy(rt, args)
-		if err != nil {
-			return Undefined, err
-		}
-		// Which is why new.target's prototype is not read, for the proxy to
-		// be given.
-		rt.usedNewTargetProto = true
-		return Obj(o), nil
-	})
+func proxyCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	if err := rt.requireNew("Proxy"); err != nil {
+		return Undefined, err
+	}
+	o, err := makeProxyWithProto(rt, rt.objFn(rt.currentCallee()).capture(0).Object(), args)
+	if err != nil {
+		return Undefined, err
+	}
+	// Which is why new.target's prototype is not read, for the proxy to
+	// be given.
+	rt.usedNewTargetProto = true
+	return Obj(o), nil
+}
+
+func proxyRevokeFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	fd := rt.objFn(rt.currentCallee())
+	v := fd.capture(0)
+	if v.IsObject() {
+		rt.objData(v.Object()).(*proxyData).revoked = true
+		fd.extra.rare.captures[0] = Undefined
+	}
+	return Undefined, nil
+}
+
+func proxyRevocableFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	o, err := makeProxyWithProto(rt, rt.objFn(rt.currentCallee()).capture(0).Object(), args)
+	if err != nil {
+		return Undefined, err
+	}
+	// The revocation function is anonymous, which a script can check.
+	revoke := rt.newNativeFuncWith("", 0, proxyRevokeFn, Obj(o))
+	res := rt.newObj(rt.proto.object, ClassObject)
+	rt.objSetOwnRaw(res, rt.atoms.intern("proxy"), Obj(o), propDefault)
+	rt.objSetOwnRaw(res, rt.atoms.intern("revoke"), Obj(revoke), propDefault)
+	return Obj(res), nil
+}
+
+func (r *Runtime) initProxyBuiltins() {
+	proxyProto := r.newObj(r.proto.object, ClassObject)
+
+	ctor := r.newCtorWith("Proxy", 2, proxyProto, proxyCtorFn, Obj(proxyProto))
 	// A proxy has no prototype of its own -- what `new Proxy(...)` returns is
 	// the proxy, never an instance of anything -- so the constructor has no
 	// prototype property to hand out.
-	if pr := ctor.getOwn(atomPrototype); pr.ok() {
+	if pr := r.objGetOwn(ctor, atomPrototype); pr.ok() {
 		pr.setFlags(pr.flags() | propConfigurable)
 	}
-	ctor.deleteOwn(atomPrototype)
+	r.objDeleteOwn(ctor, atomPrototype)
 
-	r.defMethod(ctor, "revocable", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		o, err := makeProxy(rt, args)
-		if err != nil {
-			return Undefined, err
-		}
-		p := o.dataOf().(*proxyData)
-		// The revocation function is anonymous, which a script can check.
-		revoke := rt.newNativeFunc("", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-			p.revoked = true
-			return Undefined, nil
-		})
-		res := newObject(rt.proto.object, ClassObject)
-		res.setOwnRaw(rt.atoms.intern("proxy"), Obj(o), propDefault)
-		res.setOwnRaw(rt.atoms.intern("revoke"), Obj(revoke), propDefault)
-		return Obj(res), nil
-	})
+	r.defMethodWith(ctor, "revocable", 2, proxyRevocableFn, Obj(proxyProto))
 }
 
 func (r *Runtime) initReflectBuiltins() {
-	rf := newObject(r.proto.object, ClassObject)
-	keyOrder[struct{}](r, rf, nil, "Reflect")
+	rf := r.newObj(r.proto.object, ClassObject)
+	keyOrder[struct{}](r, rf, 0, "Reflect")
 	r.defValue(r.global, "Reflect", Obj(rf))
 	r.defToStringTag(rf, "Reflect")
 
@@ -951,7 +998,7 @@ func (r *Runtime) initReflectBuiltins() {
 			return Undefined, rt.throwTypeError("Reflect.ownKeys requires an object")
 		}
 		var keys []Atom
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			var err error
 			if keys, err = rt.proxyOwnKeys(p); err != nil {
 				return Undefined, err
@@ -974,10 +1021,10 @@ func (r *Runtime) initReflectBuiltins() {
 		if !target.IsObject() {
 			return Undefined, rt.throwTypeError("Reflect.getPrototypeOf requires an object")
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			return rt.proxyGetPrototypeOf(p)
 		}
-		return protoValue(target.Object()), nil
+		return rt.protoValue(target.Object()), nil
 	})
 
 	r.defMethod(rf, "setPrototypeOf", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -989,7 +1036,7 @@ func (r *Runtime) initReflectBuiltins() {
 		if !proto.IsObject() && !proto.IsNull() {
 			return Undefined, rt.throwTypeError("the prototype must be an object or null")
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			ok, err := rt.proxySetPrototypeOf(p, proto)
 			return Bool(ok), err
 		}
@@ -1005,7 +1052,7 @@ func (r *Runtime) initReflectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			ok, err := rt.proxyDefineProperty(p, key, arg(args, 2))
 			return Bool(ok), err
 		}
@@ -1017,7 +1064,7 @@ func (r *Runtime) initReflectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		ok, err := rt.defineProperty(target.Object(), key, d)
+		ok, err := rt.defineHeld(target.Object(), key, d)
 		return Bool(ok), err
 	})
 
@@ -1030,7 +1077,7 @@ func (r *Runtime) initReflectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			return rt.proxyGetOwnPropertyDescriptor(p, key)
 		}
 		return rt.describeProperty(target.Object(), key)
@@ -1041,11 +1088,11 @@ func (r *Runtime) initReflectBuiltins() {
 		if !target.IsObject() {
 			return Undefined, rt.throwTypeError("Reflect.isExtensible requires an object")
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			ok, err := rt.proxyIsExtensible(p)
 			return Bool(ok), err
 		}
-		return Bool(target.Object().IsExtensible()), nil
+		return Bool(rt.objIsExtensible(target.Object())), nil
 	})
 
 	r.defMethod(rf, "preventExtensions", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1053,14 +1100,14 @@ func (r *Runtime) initReflectBuiltins() {
 		if !target.IsObject() {
 			return Undefined, rt.throwTypeError("Reflect.preventExtensions requires an object")
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			ok, err := rt.proxyPreventExtensions(p)
 			return Bool(ok), err
 		}
-		if !canPreventExtensions(target.Object()) {
+		if !rt.canPreventExtensions(target.Object()) {
 			return False, nil
 		}
-		target.Object().flags &^= objExtensible
+		rt.objClearFlags(target.Object(), objExtensible)
 		return True, nil
 	})
 
@@ -1073,7 +1120,7 @@ func (r *Runtime) initReflectBuiltins() {
 
 	r.reflectConstructFn = r.defMethod(rf, "construct", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		target := arg(args, 0)
-		if !isConstructor(target) {
+		if !rt.isConstructor(target) {
 			return Undefined, rt.throwTypeError("Reflect.construct requires a constructor")
 		}
 		// new.target defaults to the constructor being run, which is what makes
@@ -1081,7 +1128,7 @@ func (r *Runtime) initReflectBuiltins() {
 		newTarget := target
 		if len(args) > 2 {
 			newTarget = args[2]
-			if !isConstructor(newTarget) {
+			if !rt.isConstructor(newTarget) {
 				return Undefined, rt.throwTypeError(
 					"the new.target given to Reflect.construct is not a constructor")
 			}
@@ -1090,6 +1137,7 @@ func (r *Runtime) initReflectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		rt.holdValues(callArgs)
 		return rt.constructWithTarget(target, callArgs, newTarget)
 	})
 }
@@ -1101,19 +1149,19 @@ func (r *Runtime) initReflectBuiltins() {
 // reading the property table: a proxy's own table is empty, and what it reports
 // is whatever its trap says -- or, with no trap, whatever its target reports,
 // which may be another proxy.
-func (r *Runtime) ownKeysOf(o *Object, includeSymbols bool) ([]Atom, error) {
-	p := proxyOf(o)
+func (r *Runtime) ownKeysOf(o Object, includeSymbols bool) ([]Atom, error) {
+	p := r.proxyOf(o)
 	if p == nil {
-		if o.class == ClassModuleNamespace {
+		if r.objClass(o) == ClassModuleNamespace {
 			if err := r.touchDeferredKeys(o); err != nil {
 				return nil, err
 			}
 		}
 		r.materializeFunctionProto(o)
-		if o.class == ClassFunction {
+		if r.objClass(o) == ClassFunction {
 			r.materializeCaller(o)
 		}
-		return o.ownKeys(includeSymbols, r.atoms), nil
+		return r.objOwnKeys(o, includeSymbols, r.atoms), nil
 	}
 	keys, err := r.proxyOwnKeys(p)
 	if err != nil {
@@ -1131,10 +1179,22 @@ func (r *Runtime) ownKeysOf(o *Object, includeSymbols bool) ([]Atom, error) {
 	return out, nil
 }
 
+// pinKeys makes the names of keys roots of the handle scope that is open:
+// what lists an object's keys and then runs script -- a getter, a proxy's
+// trap -- before it is done with them holds them in Go's memory, where the
+// collector finds no atom.
+func (r *Runtime) pinKeys(keys []Atom) {
+	for _, k := range keys {
+		if !k.IsIndex() {
+			r.heap.PinAtom(uint32(k))
+		}
+	}
+}
+
 // ownDescriptorOf describes an own property, asking a proxy's trap when the
 // object is one.
-func (r *Runtime) ownDescriptorOf(o *Object, key Atom) (Value, error) {
-	if p := proxyOf(o); p != nil {
+func (r *Runtime) ownDescriptorOf(o Object, key Atom) (Value, error) {
+	if p := r.proxyOf(o); p != nil {
 		return r.proxyGetOwnPropertyDescriptor(p, key)
 	}
 	return r.describeProperty(o, key)
@@ -1142,26 +1202,27 @@ func (r *Runtime) ownDescriptorOf(o *Object, key Atom) (Value, error) {
 
 // hasOwnPropOf reports whether an object has an own property, asking a proxy's
 // getOwnPropertyDescriptor trap when the object is one.
-func (r *Runtime) hasOwnPropOf(o *Object, key Atom) (bool, error) {
-	p := proxyOf(o)
-	if p == nil {
-		if o.class == ClassModuleNamespace {
-			if err := r.touchDeferred(o, key); err != nil {
+func (r *Runtime) hasOwnPropOf(o Object, key Atom) (bool, error) {
+	switch r.objClass(o) {
+	case ClassProxy:
+		if p := r.proxyOf(o); p != nil {
+			desc, err := r.proxyGetOwnPropertyDescriptor(p, key)
+			if err != nil {
 				return false, err
 			}
-			// Asking whether a namespace has an export reads it, since the
-			// answer comes from the module's environment rather than from a
-			// property table.
-			d, err := r.namespaceDescriptor(o, key)
-			if err != nil || d != nil {
-				return d != nil, err
-			}
+			return desc.IsObject(), nil
 		}
-		return r.hasOwnProp(o, key), nil
+	case ClassModuleNamespace:
+		if err := r.touchDeferred(o, key); err != nil {
+			return false, err
+		}
+		// Asking whether a namespace has an export reads it, since the
+		// answer comes from the module's environment rather than from a
+		// property table.
+		d, err := r.namespaceDescriptor(o, key)
+		if err != nil || d != nil {
+			return d != nil, err
+		}
 	}
-	desc, err := r.proxyGetOwnPropertyDescriptor(p, key)
-	if err != nil {
-		return false, err
-	}
-	return desc.IsObject(), nil
+	return r.hasOwnProp(o, key), nil
 }

@@ -216,11 +216,11 @@ func TestJITGivenClosuresAllocate(t *testing.T) {
 	defer holdCollectorNow(t)()
 	stack := Config{StackSize: collectingStack}
 	r := jitAgreesForTestIn(t, stack, jitStressConfig{}, givenSetup, `drive(50, vec, 4)`, `drive(50, vec, 4)`, `drive(50, vec, 4)`)
-	jitCallbackMallocs(t, r, `drive(5000, vec, 4)`)
-	n := jitCallbackMallocs(t, r, `drive(5000, vec, 4)`)
+	jitCallbackMallocs(t, r, `drive(5000, vec, 4)`, anyBytes)
+	n := jitCallbackMallocs(t, r, `drive(5000, vec, 4)`, few)
 	t.Logf("drive(5000): %d allocations", n)
 	if n > 200 {
-		t.Errorf("drive(5000): %d allocations", n)
+		countErrorf(t, "drive(5000): %d allocations", n)
 	}
 	calls, every := 0, jitCollectEvery()
 	jitTestSwitch(t, func(jc *jitTestConfig) {
@@ -232,6 +232,6 @@ func TestJITGivenClosuresAllocate(t *testing.T) {
 	})
 	jitAgreesForTestIn(t, stack, jitStressConfig{threshold: true, budget: 2, deopt: 3}, givenSetup, givenRounds(true)...)
 	if calls == 0 {
-		t.Error("no call of Go")
+		countErrorf(t, "no call of Go")
 	}
 }

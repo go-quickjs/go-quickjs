@@ -50,7 +50,7 @@ func TestJITCellsFromPools(t *testing.T) {
 	// 600 entries; a pool of up to PoolCapacity blocks fills again a few
 	// times a run.
 	if calls-before >= 60 {
-		t.Errorf("cells made by Go: %d calls of Go in 600 entries", calls-before)
+		countErrorf(t, "cells made by Go: %d calls of Go in 600 entries", calls-before)
 	}
 	for _, name := range []string{"mk", "bump"} {
 		var e *jitEntry
@@ -58,7 +58,7 @@ func TestJITCellsFromPools(t *testing.T) {
 		// holds the pool (jitRegFeedback's CellsPool).
 		e = jitCodeEntryNamedForTest(r, name)
 		if e == nil || e.cellsPool == nil || e.cellsPool.Size <= 8 {
-			t.Errorf("%s's cells were not taken from their pool: %+v", name, e)
+			countErrorf(t, "%s's cells were not taken from their pool: %+v", name, e)
 		}
 	}
 }

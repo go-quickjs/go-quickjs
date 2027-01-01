@@ -2,13 +2,13 @@ package vm
 
 import (
 	"errors"
-	"math"
 	"slices"
 	"sort"
 	"strings"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -21,7 +21,8 @@ import (
 
 // regexpData is a RegExp's internal state.
 type regexpData struct {
-	re *regexp.Regexp
+	re       *regexp.Regexp
+	inlineRe regexp.Regexp
 	// realm is the realm a RegExp made by the intrinsic constructor was made
 	// in, which compile has to be called from, and nil for a subclass's
 	// instance: one of the intrinsic constructor's has the legacy features,
@@ -45,10 +46,10 @@ func (r *Runtime) regexpOf(this Value, name string) (*regexp.Regexp, error) {
 
 // regexpDataOf recovers a receiver's RegExp data.
 func (r *Runtime) regexpDataOf(this Value, name string) (*regexpData, error) {
-	if !this.IsObject() || this.Object().class != ClassRegExp {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassRegExp {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	d, ok := this.Object().dataOf().(*regexpData)
+	d, ok := r.objData(this.Object()).(*regexpData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized RegExp", name)
 	}
@@ -106,9 +107,9 @@ func (r *Runtime) newRegExpLiteral(c *bytecode.Constant) (Value, error) {
 		}
 	}
 	if sp := &r.regexpSpares[i]; sp.c == c {
-		ro := sp.ro
+		o := sp.obj
 		*sp = regexpSpare{}
-		return Obj(&ro.Object), nil
+		return Obj(o), nil
 	}
 	return r.newRegExpObject(e.re), nil
 }
@@ -116,25 +117,25 @@ func (r *Runtime) newRegExpLiteral(c *bytecode.Constant) (Value, error) {
 // regexpSpare is a RegExp the literal c made that it may evaluate to next,
 // as new (regexpLiteralDone).
 type regexpSpare struct {
-	c  *bytecode.Constant
-	ro *regexpObject
+	c   *bytecode.Constant
+	obj Object
 }
 
 // regexpLitMethod is RegExp.prototype.test, where test is set, or exec, as
 // the realm made it, when reading it from a RegExp a literal has just made
 // would find it, running nothing to find it: the realm's prototype holds it
 // as it was made. It is nil where it does not.
-func (r *Runtime) regexpLitMethod(test bool) *Object {
+func (r *Runtime) regexpLitMethod(test bool) Object {
 	if test {
-		if r.regexpTestFn != nil && propsIntact(r.proto.regexp, r.regexpTestProps) {
+		if r.regexpTestFn != 0 && r.propsIntact(r.proto.regexp, r.regexpTestProps) {
 			return r.regexpTestFn
 		}
-		return nil
+		return 0
 	}
-	if propsIntact(r.proto.regexp, r.regexpExecProps) {
+	if r.propsIntact(r.proto.regexp, r.regexpExecProps) {
 		return r.regexpExecFn
 	}
-	return nil
+	return 0
 }
 
 // regexpArgCall reports whether f called on recv with args, the first of
@@ -147,7 +148,7 @@ func (r *Runtime) regexpLitMethod(test bool) *Object {
 // searched with the RegExp's pattern without a call of anything a script
 // wrote -- which is the RegExp's Symbol method and exec, found on the
 // prototype as the realm made them, and its flags read from it.
-func (r *Runtime) regexpArgCall(f *Object, recv Value, args []Value) bool {
+func (r *Runtime) regexpArgCall(f Object, recv Value, args []Value) bool {
 	if !recv.IsString() || len(args) == 0 {
 		return false
 	}
@@ -160,18 +161,18 @@ func (r *Runtime) regexpArgCall(f *Object, recv Value, args []Value) bool {
 		_, ok := r.replaceDirect(rx)
 		return ok
 	case r.strSplitFn:
-		if len(args) >= 2 && !args[1].IsUndefined() && !args[1].IsNumber() || recv.String().Len() == 0 ||
-			!propsIntact(r.proto.regexp, r.regexpSymSplitProps) {
+		if len(args) >= 2 && !args[1].IsUndefined() && !args[1].IsNumber() || r.strLen(recv.String()) == 0 ||
+			!r.propsIntact(r.proto.regexp, r.regexpSymSplitProps) {
 			return false
 		}
 		_, ok := r.splitDirect(rx)
 		return ok
 	case r.strMatchFn:
-		if !propsIntact(r.proto.regexp, r.regexpSymMatchProps) {
+		if !r.propsIntact(r.proto.regexp, r.regexpSymMatchProps) {
 			return false
 		}
 		_, ok := r.builtinFlagBits(rx)
-		return ok && r.builtinExecOf(rx) && rx.Object().shape.keys[0].flags&propWritable != 0
+		return ok && r.builtinExecOf(rx) && r.objShape(rx.Object()).keys[0].flags&propWritable != 0
 	}
 	return false
 }
@@ -183,46 +184,47 @@ func (r *Runtime) regexpArgCall(f *Object, recv Value, args []Value) bool {
 // what the literal next evaluates to, its lastIndex 0 again, as a new one
 // would be (newRegExpLiteral). A literal in a loop, /x/.test(s), then makes
 // one RegExp rather than one each time round.
-func (r *Runtime) regexpLiteralDone(c *bytecode.Constant, o *Object) {
+func (r *Runtime) regexpLiteralDone(c *bytecode.Constant, o Object) {
 	i := regexpLitSlot(c)
-	if r.regexpLits[i].c != c || r.regexpSpares[i].c != nil || o.class != ClassRegExp || int(o.valn) != 1 {
+	if r.regexpLits[i].c != c || r.regexpSpares[i].c != nil || o == 0 {
 		return
 	}
-	ro := (*regexpObject)(unsafe.Pointer(o))
-	if ro.rd.re != &ro.re || ro.rd.realm != r.Realm || ro.side.data != any(&ro.rd) {
+	oh := r.heap.ObjectHeader(heap.Ref(o))
+	if oh.Kind != heap.Kind(ClassRegExp) || oh.Valn != 1 {
 		return
 	}
-	o.vals()[0] = Int(0)
-	r.regexpSpares[i] = regexpSpare{c: c, ro: ro}
+	rd := r.objRegExpData(o)
+	if rd == nil || rd.realm != r.Realm {
+		return
+	}
+	*(*Value)(r.heap.Ptr(oh.Vals)) = Int(0)
+	r.regexpSpares[i] = regexpSpare{c: c, obj: o}
 }
 
 // newRegExpObject is a RegExp object of a compiled pattern.
 func (r *Runtime) newRegExpObject(re *regexp.Regexp) Value {
-	// The object, its data, its clone of the pattern and its table are one
-	// allocation: a literal in a loop is a new RegExp each time round.
-	ro := &regexpObject{Object: Object{shape: rootFor(ClassRegExp, r.proto.regexp), class: ClassRegExp, flags: objExtensible | objInlineProps}}
-	ro.setRoom(&ro.inline[0], len(ro.inline))
-	re.CloneInto(&ro.re)
-	ro.rd = regexpData{re: &ro.re, realm: r.Realm}
-	ro.embedExt(&ro.side)
-	ro.side.data = &ro.rd
-	// lastIndex is writable but neither enumerable nor configurable.
-	ro.setOwnRaw(atomLastIndex, Int(0), propWritable)
-	if r.regexpInitShape == nil {
-		r.regexpInitShape = markProgram(ro.shape)
+	s := r.regexpInitShape
+	var o Object
+	if s != nil && s.proto == r.proto.regexp {
+		// Made with the layout it is to have, lastIndex and all, as native
+		// code makes one.
+		o = r.newShapedLiteral(s, ClassRegExp, 1)
+		r.objAppendVal(o, Int(0))
+	} else {
+		o = r.newLiteralObject(r.proto.regexp, ClassRegExp, 1)
 	}
-	return Obj(&ro.Object)
-}
-
-// regexpObject is a RegExp with its data, its clone of the compiled pattern
-// and room for lastIndex, its one own property, in the same allocation:
-// 144 bytes, a size class of its own.
-type regexpObject struct {
-	Object
-	side   objectExt
-	rd     regexpData
-	re     regexp.Regexp
-	inline [1]Value
+	rd := &regexpData{realm: r.Realm}
+	re.CloneInto(&rd.inlineRe)
+	rd.re = &rd.inlineRe
+	r.objSetData(o, rd)
+	if r.objValn(o) == 0 {
+		// lastIndex is writable but neither enumerable nor configurable.
+		r.objSetOwnRaw(o, atomLastIndex, Int(0), propWritable)
+		if s == nil {
+			r.regexpInitShape = markProgram(r.objShape(o))
+		}
+	}
+	return Obj(o)
 }
 
 // regexpKey is a pattern as it was written: its source and its flags.
@@ -279,13 +281,13 @@ func (r *Runtime) isRegExpLike(v Value) (bool, error) {
 		return false, err
 	}
 	if !m.IsUndefined() {
-		return m.Truthy(), nil
+		return r.Truthy(m), nil
 	}
-	return v.Object().class == ClassRegExp, nil
+	return r.objClass(v.Object()) == ClassRegExp, nil
 }
 
 func (r *Runtime) initRegExpBuiltins() {
-	r.proto.regexp = newObject(r.proto.object, ClassObject)
+	r.proto.regexp = r.newObj(r.proto.object, ClassObject)
 	p := r.proto.regexp
 
 	reCtor := r.newCtor("RegExp", 2, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -317,8 +319,8 @@ func (r *Runtime) initRegExpBuiltins() {
 		var source, flags string
 		from, flagsFrom := Undefined, flagsArg
 		switch {
-		case pattern.IsObject() && pattern.Object().class == ClassRegExp:
-			d := pattern.Object().dataOf().(*regexpData)
+		case pattern.IsObject() && rt.objClass(pattern.Object()) == ClassRegExp:
+			d := rt.objData(pattern.Object()).(*regexpData)
 			source = d.re.Source()
 			if flagsArg.IsUndefined() {
 				flags = d.re.Flags().String()
@@ -350,22 +352,22 @@ func (r *Runtime) initRegExpBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			source = s.Go()
+			source = rt.strGo(s)
 		}
 		if !flagsFrom.IsUndefined() {
 			s, err := rt.toString(flagsFrom)
 			if err != nil {
 				return Undefined, err
 			}
-			flags = s.Go()
+			flags = rt.strGo(s)
 		}
 		v, err := rt.newRegExp(source, flags)
 		if err != nil {
 			return Undefined, err
 		}
 		if other {
-			v.Object().setProto(proto)
-			v.Object().dataOf().(*regexpData).realm = nil
+			rt.objSetProto(v.Object(), proto)
+			rt.objData(v.Object()).(*regexpData).realm = nil
 		}
 		return v, nil
 	})
@@ -383,22 +385,24 @@ func (r *Runtime) initRegExpBuiltins() {
 			// RegExp.prototype is itself not a RegExp, and reporting "(?:)"
 			// for it is what keeps String(RegExp.prototype) working.
 			if this.Object() == rt.proto.regexp {
-				return Str(NewString("(?:)")), nil
+				return Str(rt.newString("(?:)")), nil
 			}
 			return Undefined, err
 		}
 		// It is the pattern's, which its RegExps share.
 		a := rt.annexOf(re)
-		if a.source == nil {
-			// An empty pattern reports "(?:)" so that the result can be fed
-			// back to the constructor.
-			text := "(?:)"
-			if re.Source() != "" {
-				text = escapeRegExpSource(re.Source())
-			}
-			a.source = NewString(text)
+		if v, ok := rt.heap.ReadTracedRef(a.source); ok {
+			return Value(v), nil
 		}
-		return Str(a.source), nil
+		// An empty pattern reports "(?:)" so that the result can be fed
+		// back to the constructor.
+		text := "(?:)"
+		if re.Source() != "" {
+			text = escapeRegExpSource(re.Source())
+		}
+		s := Str(rt.newString(text))
+		a.source = rt.heap.AllocTracedRef(s.HeapValue())
+		return s, nil
 	})
 
 	// flags is assembled from the individual getters rather than from the
@@ -414,11 +418,11 @@ func (r *Runtime) initRegExpBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if v.Truthy() {
+			if rt.Truthy(v) {
 				sb.WriteByte(fg.letter)
 			}
 		}
-		return Str(NewString(sb.String())), nil
+		return Str(rt.newString(sb.String())), nil
 	})
 
 	// Each flag is exposed as its own getter. Read on RegExp.prototype itself,
@@ -467,7 +471,7 @@ func (r *Runtime) initRegExpBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString("/" + srcStr.Go() + "/" + flagStr.Go())), nil
+		return Str(rt.newString("/" + rt.strFlatView(srcStr) + "/" + rt.strFlatView(flagStr))), nil
 	})
 
 	r.regexpExecFn = r.defMethod(p, "exec", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -513,16 +517,16 @@ func (r *Runtime) initRegExpBuiltins() {
 	r.regexpFlagProps = r.snapshotProps(p, names...)
 	r.regexpExecProps = r.snapshotProps(p, "exec")
 	r.regexpTestProps = r.snapshotProps(p, "test")
-	match := p.findOwn(r.atoms.internSymbol(r.wellKnown.match))
+	match := r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.match))
 	r.regexpSplitProps = append(r.snapshotProps(p, "constructor"),
-		builtinProp{i: int(match), p: p.propAt(match)})
-	species := reCtor.findOwn(r.atoms.internSymbol(r.wellKnown.species))
-	sp := reCtor.propAt(species)
-	r.regexpSpeciesProps = []builtinProp{{i: int(species), p: sp, getter: sp.getterSetter().getter}}
+		builtinProp{i: int(match), p: r.objPropAt(p, match)})
+	species := r.objFindOwn(reCtor, r.atoms.internSymbol(r.wellKnown.species))
+	sp := r.objPropAt(reCtor, species)
+	r.regexpSpeciesProps = []builtinProp{{i: int(species), p: sp, getter: r.accessorGetter(sp.getterSetter())}}
 }
 
 // regexpExec runs a pattern against a string, honouring and updating lastIndex.
-func (r *Runtime) regexpExec(this Value, s *String) (Value, error) {
+func (r *Runtime) regexpExec(this Value, s String) (Value, error) {
 	caps, re, err := r.regexpMatch(this, s)
 	if err != nil || caps == nil {
 		if err == nil {
@@ -537,7 +541,7 @@ func (r *Runtime) regexpExec(this Value, s *String) (Value, error) {
 // lastIndex and records the legacy statics as exec does, and returns the
 // match's indices, or nil for none. They are the runtime's, good until the
 // next match.
-func (r *Runtime) regexpMatch(this Value, s *String) ([]int, *regexp.Regexp, error) {
+func (r *Runtime) regexpMatch(this Value, s String) ([]int, *regexp.Regexp, error) {
 	d, err := r.regexpDataOf(this, "RegExp.prototype.exec")
 	if err != nil {
 		return nil, nil, err
@@ -547,7 +551,7 @@ func (r *Runtime) regexpMatch(this Value, s *String) ([]int, *regexp.Regexp, err
 	// lastIndex is read whatever the flags say -- its valueOf runs either
 	// way -- but it only decides where the search starts, and is only written
 	// back, when the pattern is global or sticky.
-	li, err := r.toLength(o.vals()[0])
+	li, err := r.toLength(r.objVals(o)[0])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -559,8 +563,10 @@ func (r *Runtime) regexpMatch(this Value, s *String) ([]int, *regexp.Regexp, err
 		start = int(min(li, maxStringLength+1))
 	}
 
-	j := subjectOf(s)
+	var j subject
+	j.enter(r, s)
 	if start < 0 || start > j.len() {
+		r.LeaveNoGC()
 		if stateful {
 			if err := r.setLastIndex(o, Int(0)); err != nil {
 				return nil, nil, err
@@ -586,6 +592,7 @@ func (r *Runtime) regexpMatch(this Value, s *String) ([]int, *regexp.Regexp, err
 	// they take: the caller is done with them -- copies them into the
 	// result -- before anything else can run, and so before the next match.
 	caps, err := j.match(re, r.legacyRegExp.spare(), start, check)
+	r.LeaveNoGC()
 	if errors.Is(err, regexp.ErrComplexity) {
 		return nil, nil, r.throwError(errSyntax, "%s", err.Error())
 	}
@@ -614,9 +621,9 @@ func (r *Runtime) regexpMatch(this Value, s *String) ([]int, *regexp.Regexp, err
 // accessor, so it stays there and stays a value. One that cannot be written
 // is written through the object, for the error a script sees -- the whole
 // point of lastIndex being an ordinary property.
-func (r *Runtime) setLastIndex(o *Object, v Value) error {
-	if o.shape.keys[0].flags&propWritable != 0 {
-		o.vals()[0] = v
+func (r *Runtime) setLastIndex(o Object, v Value) error {
+	if r.objShape(o).keys[0].flags&propWritable != 0 {
+		r.storeProp(o, 0, v)
 		return nil
 	}
 	_, err := r.setProp(o, atomLastIndex, v, Obj(o), true)
@@ -631,8 +638,13 @@ func (r *Runtime) setLastIndex(o *Object, v Value) error {
 // does to what builtinExec answers for.
 func (r *Runtime) execIsBuiltin(rx Value) bool {
 	o := rx.Object()
-	return o.class == ClassRegExp && o.proto() == r.proto.regexp && int(o.valn) == 1 &&
-		o.shape.keys[0].key == atomLastIndex && propsIntact(o.proto(), r.regexpExecProps)
+	if o == 0 {
+		return false
+	}
+	h := r.head(o)
+	s := r.headShape(h)
+	return headClass(h) == ClassRegExp && s != nil && s.proto == r.proto.regexp && h.Valn == 1 &&
+		s.keys[0].key == atomLastIndex && r.propsIntact(s.proto, r.regexpExecProps)
 }
 
 // builtinExec reports whether exec, called on rx, would be the built-in:
@@ -654,11 +666,26 @@ func (r *Runtime) builtinExec(rx Value) bool {
 // its frame could not be seen. It answers with rx's flags, which the call
 // is then given rather than asking again.
 func (r *Runtime) replaceDirect(rx Value) (regexp.Flags, bool) {
-	fl, ok := r.builtinFlagBits(rx)
-	if !ok || !propsIntact(r.proto.regexp, r.regexpReplaceProps) || !r.builtinExecOf(rx) {
+	if !rx.IsObject() {
 		return 0, false
 	}
-	return fl, rx.Object().shape.keys[0].flags&propWritable != 0
+	o := rx.Object()
+	if initS := r.regexpInitShape; initS != nil {
+		oh := r.heap.ObjectHeader(heap.Ref(o))
+		if oh.Aux32 == initS.recordID && oh.Kind == heap.Kind(ClassRegExp) {
+			if ps := r.objShape(r.proto.regexp); ps != nil && ps.pristine {
+				if d := r.objRegExpData(o); d != nil {
+					return d.re.Flags(), true
+				}
+				return 0, false
+			}
+		}
+	}
+	fl, ok := r.builtinFlagBits(rx)
+	if !ok || !r.propsIntact(r.proto.regexp, r.regexpReplaceProps) || !r.builtinExecOf(rx) {
+		return 0, false
+	}
+	return fl, r.objShape(o).keys[0].flags&propWritable != 0
 }
 
 // splitDirect reports whether rx.[Symbol.split] may search with rx's own
@@ -670,8 +697,8 @@ func (r *Runtime) replaceDirect(rx Value) (regexp.Flags, bool) {
 // rx's flags.
 func (r *Runtime) splitDirect(rx Value) (regexp.Flags, bool) {
 	fl, ok := r.builtinFlagBits(rx)
-	if !ok || !propsIntact(r.proto.regexp, r.regexpSplitProps) ||
-		!propsIntact(r.proto.regexpCtor, r.regexpSpeciesProps) || !r.builtinExecOf(rx) {
+	if !ok || !r.propsIntact(r.proto.regexp, r.regexpSplitProps) ||
+		!r.propsIntact(r.proto.regexpCtor, r.regexpSpeciesProps) || !r.builtinExecOf(rx) {
 		return 0, false
 	}
 	return fl, true
@@ -679,11 +706,10 @@ func (r *Runtime) splitDirect(rx Value) (regexp.Flags, bool) {
 
 // builtinExecOf is builtinExec for a RegExp builtinFlagBits has answered for.
 func (r *Runtime) builtinExecOf(rx Value) bool {
-	if !propsIntact(r.proto.regexp, r.regexpExecProps) {
+	if !r.propsIntact(r.proto.regexp, r.regexpExecProps) {
 		return false
 	}
-	_, ok := rx.Object().dataOf().(*regexpData)
-	return ok
+	return r.objRegExpData(rx.Object()) != nil
 }
 
 // execMatchAll is what calling the built-in exec on a global rx, over and
@@ -693,7 +719,7 @@ func (r *Runtime) builtinExecOf(rx Value) bool {
 // run between the calls, so they are made as one: in one frame of exec,
 // with lastIndex written at the end, and the legacy statics for the last
 // match. Where one fails, lastIndex is left where that call found it.
-func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []int, whole bool, batch func([]int)) ([]int, error) {
+func (r *Runtime) execMatchAll(rx Value, s String, fullUnicode bool, spans []int, whole bool, batch func([]int)) ([]int, error) {
 	// The frame is pushed and popped here, and the loop is a function of
 	// its own, rather than the two undone by deferred closures, which are
 	// laid out where the layout lock holds nothing (stringFromCharCode).
@@ -712,8 +738,8 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 // execMatchAllFrom runs the loop in exec's frame or for a JIT leaf.
 // A leaf retries a failed search with a frame to throw its error. An
 // interrupt still commits the last successful match before returning.
-func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int, whole bool, batch func([]int), leaf bool) ([]int, error) {
-	d := o.dataOf().(*regexpData)
+func (r *Runtime) execMatchAllFrom(o Object, s String, fullUnicode bool, spans []int, whole bool, batch func([]int), leaf bool) ([]int, error) {
+	d := r.objData(o).(*regexpData)
 	re := d.re
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
@@ -722,11 +748,16 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 	first, next := len(spans), 0
 	err := r.regexpLoopStop(false)
 	if err == nil {
-		if s.ascii {
-			spans, next, err = regexp.MatchAllASCIIIntoBatches[struct{}](re, spans, s.Go(), check, r.tick, whole, batch)
+		// Neither batch callback (runs.add or captureReplacement.add) allocates
+		// on the engine heap, so borrowing s inside EnterNoGC is always safe.
+		var j subject
+		j.enter(r, s)
+		if j.ascii {
+			spans, next, err = regexp.MatchAllASCIIIntoBatches[struct{}](re, spans, j.bytes, check, r.tick, whole, batch)
 		} else {
-			spans, next, err = regexp.MatchAllIntoBatches[struct{}](re, spans, s.codeUnits(), fullUnicode, check, r.tick, whole, batch)
+			spans, next, err = regexp.MatchAllIntoBatches[struct{}](re, spans, j.units, fullUnicode, check, r.tick, whole, batch)
 		}
+		r.LeaveNoGC()
 	}
 	if leaf && err != nil && r.stopped == nil {
 		return spans, r.leafAgain()
@@ -746,7 +777,7 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 // finishMatches saves the last successful match, including its groups.
 // When only whole matches were requested those groups are the only ones
 // in spans. Remove them to leave a pair of offsets for each match.
-func finishMatches[_ any](r *Runtime, d *regexpData, s *String, spans []int, whole bool) []int {
+func finishMatches[_ any](r *Runtime, d *regexpData, s String, spans []int, whole bool) []int {
 	start := len(spans) - 2*(d.re.GroupCount()+1)
 	r.recordLegacyMatch(d.legacy(), s, spans[start:])
 	if whole {
@@ -762,14 +793,14 @@ func finishMatches[_ any](r *Runtime, d *regexpData, s *String, spans []int, who
 // its match, so each piece is one search rather than a call of exec per
 // position. It runs in exec's frame, and the legacy statics are those of the
 // last match, as they would have been.
-func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, j *subject, limit int64, fullUnicode bool) (Value, error) {
+func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, s String, limit int64, fullUnicode bool) (Value, error) {
 	// The frame is pushed and popped as execMatchAll's is.
 	i := len(r.argStack)
-	r.argStack = append(r.argStack, Str(j.s))
+	r.argStack = append(r.argStack, Str(s))
 	var v Value
 	err := r.pushNativeFrame(r.regexpExecFn, splitter, r.argStack[i:i+1:i+1], Undefined)
 	if err == nil {
-		v, err = r.splitBuiltinFrom(d, j, limit, fullUnicode)
+		v, err = r.splitBuiltinFrom(d, s, limit, fullUnicode)
 		r.frameDepth--
 	}
 	r.argStack[i] = Undefined
@@ -778,10 +809,8 @@ func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, j *subject, limit 
 }
 
 // splitBuiltinFrom is splitBuiltin's loop, in exec's frame.
-func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullUnicode bool) (Value, error) {
+func (r *Runtime) splitBuiltinFrom(d *regexpData, s String, limit int64, fullUnicode bool) (Value, error) {
 	re := d.re
-	s := j.s
-	size := j.len()
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
 		check = r.checkInterruptNow
@@ -796,20 +825,24 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullU
 	if err := r.regexpLoopStop(true); err != nil {
 		return r.splitPieces(d, s, spans, last, err)
 	}
+	var j subject
+	j.enter(r, s)
+	size := j.len()
+	var loopErr error
 	p, q := 0, 0
+	hitLimit := false
 	for q < size {
 		if err := r.tick(); err != nil {
-			return r.splitPieces(d, s, spans, last, err)
+			loopErr = err
+			break
 		}
 		caps, err := j.search(re, r.capsBuf, q, check)
 		if caps != nil {
 			r.capsBuf = caps
 		}
-		if errors.Is(err, regexp.ErrComplexity) {
-			return r.splitPieces(d, s, spans, last, r.throwError(errSyntax, "%s", err.Error()))
-		}
 		if err != nil {
-			return r.splitPieces(d, s, spans, last, err)
+			loopErr = err
+			break
 		}
 		if caps == nil || caps[0] >= size {
 			// No position left before the end matches.
@@ -826,7 +859,8 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullU
 		}
 		spans = append(spans, p, at)
 		if int64(len(spans)/2) == limit {
-			return r.splitPieces(d, s, spans, last, nil)
+			hitLimit = true
+			break
 		}
 		p = e
 		// A capturing separator contributes its groups to the result.
@@ -837,19 +871,32 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullU
 			}
 			spans = append(spans, lo, hi)
 			if int64(len(spans)/2) == limit {
-				return r.splitPieces(d, s, spans, last, nil)
+				hitLimit = true
+				break
 			}
+		}
+		if hitLimit {
+			break
 		}
 		q = p
 	}
-	spans = append(spans, p, size)
+	r.LeaveNoGC()
+	if errors.Is(loopErr, regexp.ErrComplexity) {
+		loopErr = r.throwError(errSyntax, "%s", loopErr.Error())
+	}
+	if loopErr != nil {
+		return r.splitPieces(d, s, spans, last, loopErr)
+	}
+	if !hitLimit {
+		spans = append(spans, p, size)
+	}
 	return r.splitPieces(d, s, spans, last, nil)
 }
 
 // splitPieces ends splitBuiltin's loop: it sets the legacy statics to last,
 // the last match, and makes the array of the pieces whose indices spans
 // holds -- or, where err is not nil, gives spans back and returns err.
-func (r *Runtime) splitPieces(d *regexpData, s *String, spans, last []int, err error) (Value, error) {
+func (r *Runtime) splitPieces(d *regexpData, s String, spans, last []int, err error) (Value, error) {
 	if len(last) > 0 {
 		r.recordLegacyMatch(d.legacy(), s, last)
 	}
@@ -857,19 +904,16 @@ func (r *Runtime) splitPieces(d *regexpData, s *String, spans, last []int, err e
 		r.giveSpans(spans)
 		return Undefined, err
 	}
-	arr := newArrayObject(r.proto.array, len(spans)/2)
-	elems := arr.elemsOf()
-	strs := newPieces(s, spans, 2)
+	arr := r.newArrObj(r.proto.array, len(spans)/2)
+	elems := r.objElems(arr)
+	var j subject
+	j.read(r, s)
 	for k := range elems {
 		lo, hi := spans[2*k], spans[2*k+1]
-		switch {
-		case lo < 0:
+		if lo < 0 {
 			elems[k] = Undefined
-		case strs != nil && ownPiece(s, lo, hi):
-			elems[k] = Str(r.kept(s, s.substringInto(&strs[0], lo, hi)))
-			strs = strs[1:]
-		default:
-			elems[k] = Str(r.kept(s, s.Substring(lo, hi)))
+		} else {
+			elems[k] = Str(r.kept(s, j.cut(r, lo, hi)))
 		}
 	}
 	r.giveSpans(spans)
@@ -878,7 +922,7 @@ func (r *Runtime) splitPieces(d *regexpData, s *String, spans, last []int, err e
 
 // execMatch is what calling the built-in exec on rx does -- its frame, the
 // match, lastIndex, the legacy statics -- but for making the array.
-func (r *Runtime) execMatch(rx Value, s *String) ([]int, error) {
+func (r *Runtime) execMatch(rx Value, s String) ([]int, error) {
 	i := len(r.argStack)
 	r.argStack = append(r.argStack, Str(s))
 	args := r.argStack[i : i+1 : i+1]
@@ -895,35 +939,26 @@ func (r *Runtime) execMatch(rx Value, s *String) ([]int, error) {
 
 // buildMatchResult assembles the array exec returns: the matched text, then
 // each group, with index, input and groups attached as properties.
-func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input *String) *Object {
+func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input String) Object {
 	n := len(caps) / 2
 	// The array is made first and filled in place, rather than built beside
 	// itself and copied in. Each piece is cut from the subject, which for text
 	// that is all ASCII -- most of it -- shares the bytes rather than encoding
 	// them again.
 	hasIndices := re.Flags()&regexp.FlagHasIndices != 0
-	arr, room := newMatchResult(r.proto.array, n, hasIndices)
-	elems := arr.elemsOf()
-	// What matched is always there, and is written in the room the array
-	// has for it.
-	elems[0] = Str(r.kept(input, input.substringInto(room, caps[0], caps[1])))
-	// The groups' Strings, where two or more need one, are one allocation.
-	strs := newPieces(input, caps[2:], 2)
+	arr := r.newMatchResult(r.proto.array, n, hasIndices)
+	r.storeElem(arr, 0, Str(r.kept(input, r.strSubstring(input, caps[0], caps[1]))))
 	for i := 1; i < n; i++ {
 		lo, hi := caps[2*i], caps[2*i+1]
 		if lo < 0 || hi < 0 {
 			// A group that did not participate reads as undefined, which is
 			// distinct from having matched the empty string.
-			elems[i] = Undefined
+			r.storeElem(arr, uint32(i), Undefined)
 			continue
 		}
-		if strs != nil && ownPiece(input, lo, hi) {
-			elems[i] = Str(r.kept(input, input.substringInto(&strs[0], lo, hi)))
-			strs = strs[1:]
-			continue
-		}
-		elems[i] = Str(r.kept(input, input.Substring(lo, hi)))
+		r.storeElem(arr, uint32(i), Str(r.kept(input, r.strSubstring(input, lo, hi))))
 	}
+	elems := r.objElems(arr)
 
 	// index, input and groups, and where the d flag asks for them the indices
 	// as well, go in the room the array was made with. Without the d flag,
@@ -931,19 +966,19 @@ func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input *String)
 	// its input and named captures alive for the life of the realm.
 	gl := r.groupsLayoutOf(re)
 	groups := r.groupsObject(gl, elems)
-	if t := r.matchLayout; t != nil && !hasIndices && t.proto == arr.proto() {
-		arr.setVals(arr.vals()[:3])
-		arr.shape = t
-		arr.vals()[0] = Int(caps[0])
-		arr.vals()[1] = Str(input)
-		arr.vals()[2] = groups
+	if t := r.matchLayout; t != nil && !hasIndices && t.proto == r.objProto(arr) {
+		r.heap.ObjSetValn(heap.Ref(arr), 3)
+		r.objSetShape(arr, t)
+		r.storeProp(arr, 0, Int(caps[0]))
+		r.storeProp(arr, 1, Str(input))
+		r.storeProp(arr, 2, groups)
 		return arr
 	}
-	arr.setOwnRaw(atomIndex, Int(caps[0]), propDefault)
-	arr.setOwnRaw(atomInput, Str(input), propDefault)
-	arr.setOwnRaw(atomGroups, groups, propDefault)
+	r.objSetOwnRaw(arr, atomIndex, Int(caps[0]), propDefault)
+	r.objSetOwnRaw(arr, atomInput, Str(input), propDefault)
+	r.objSetOwnRaw(arr, atomGroups, groups, propDefault)
 	if !hasIndices && r.matchLayout == nil {
-		r.matchLayout = markProgram(layoutShapeOf(arr))
+		r.matchLayout = markProgram(r.layoutShapeOf(arr))
 	}
 
 	// The d flag asks for where each group matched as well as what it matched,
@@ -954,35 +989,10 @@ func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input *String)
 			pairs[i] = r.indexPair(caps[2*i], caps[2*i+1])
 		}
 		indices := r.newArrayFrom(pairs)
-		indices.setOwnRaw(atomGroups, r.groupsObject(gl, pairs), propDefault)
-		arr.setOwnRaw(r.atoms.intern("indices"), Obj(indices), propDefault)
+		r.objSetOwnRaw(indices, atomGroups, r.groupsObject(gl, pairs), propDefault)
+		r.objSetOwnRaw(arr, r.atoms.intern("indices"), Obj(indices), propDefault)
 	}
 	return arr
-}
-
-// newPieces is room for the Strings of the pieces of s that spans, of width
-// indices each, begin with, where two or more need one of their own: what a
-// match's groups or a global match's matches are cut into, which is then one
-// allocation rather than one each, as they are most often made and dropped
-// together. It is nil where fewer than two do.
-func newPieces(s *String, spans []int, width int) []String {
-	k := 0
-	for i := 0; i+1 < len(spans); i += width {
-		if ownPiece(s, spans[i], spans[i+1]) {
-			k++
-		}
-	}
-	if k < 2 {
-		return nil
-	}
-	return make([]String, k)
-}
-
-// ownPiece reports whether s's code units lo to hi are a String of their own
-// when cut: neither empty nor the whole of s, nor a group that did not take
-// part.
-func ownPiece(s *String, lo, hi int) bool {
-	return lo >= 0 && hi > lo && (lo > 0 || hi < s.length)
 }
 
 // indexPair renders where a group matched, or undefined where it did not --
@@ -1003,7 +1013,10 @@ type regexpAnnex struct {
 	r *Runtime
 	// groups is the groups' layout, once groupsLayoutOf has made it.
 	groups *groupsLayout
-	source *String
+	// source is the cached RegExp.prototype.source string, stored as a
+	// TracedRef because multiple old RegExp objects share one regexpAnnex
+	// even after its compiled pattern is evicted from r.regexpCache.
+	source heap.TracedRef
 }
 
 // annexOf is a pattern's regexpAnnex, made if it has none of this runtime's.
@@ -1071,21 +1084,22 @@ func (r *Runtime) groupsObject(g *groupsLayout, vals []Value) Value {
 	if g == nil {
 		return Undefined
 	}
-	o := newLiteralObject(nil, ClassObject, len(g.names))
+	o := r.newLiteralObject(0, ClassObject, len(g.names))
 	if g.shape != nil {
 		for _, gs := range g.groups {
-			o.appendVal(groupValue(gs, vals))
+			r.objAppendVal(o, groupValue(gs, vals))
 		}
-		o.shape = g.shape
+		r.objSetShape(o, g.shape)
 		return Obj(o)
 	}
 	for i, name := range g.names {
-		o.setOwnRaw(name, groupValue(g.groups[i], vals), propDefault)
+		r.objSetOwnRaw(o, name, groupValue(g.groups[i], vals), propDefault)
 	}
 	if !g.made {
 		g.made = true
-		if s := o.shape; s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
+		if s := r.objShape(o); s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
 			g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n])}
+			r.ensureShapeRecord(g.shape)
 		}
 	}
 	return Obj(o)
@@ -1123,7 +1137,7 @@ func (r *Runtime) toRegExp(v Value, extraFlags string) (Value, error) {
 		if err != nil {
 			return Undefined, err
 		}
-		source = s.Go()
+		source = r.strGo(s)
 	}
 	return r.newRegExp(source, extraFlags)
 }
@@ -1158,7 +1172,7 @@ func (r *Runtime) initStringRegExpMethods() {
 				if err != nil {
 					return Undefined, err
 				}
-				if !strings.Contains(fs.Go(), "g") {
+				if !strings.Contains(rt.strFlatView(fs), "g") {
 					return Undefined, rt.throwTypeError(
 						"matchAll requires a global regular expression")
 				}
@@ -1181,7 +1195,7 @@ func (r *Runtime) initStringRegExpMethods() {
 // as a pattern; only when it has none is it coerced to a RegExp and the
 // intrinsic used. extra is appended to the arguments the symbol method
 // receives, which is how replace passes its replacement along.
-func (r *Runtime) dispatchStringRegExp(this Value, args []Value, sym *Symbol,
+func (r *Runtime) dispatchStringRegExp(this Value, args []Value, sym Symbol,
 	addFlags string, extra []Value) (Value, error) {
 	if this.IsNullish() {
 		return Undefined, r.throwTypeError("String.prototype method called on %s", this.Kind())
@@ -1199,7 +1213,7 @@ func (r *Runtime) dispatchStringRegExp(this Value, args []Value, sym *Symbol,
 			return Undefined, err
 		}
 		if !method.IsNullish() {
-			if !isCallable(method) {
+			if !r.isCallable(method) {
 				return Undefined, r.throwTypeError("the pattern's method is not callable")
 			}
 			return r.call(method, pattern, append([]Value{this}, extra...))
@@ -1217,7 +1231,7 @@ func (r *Runtime) dispatchStringRegExp(this Value, args []Value, sym *Symbol,
 	if err != nil {
 		return Undefined, err
 	}
-	if !isCallable(method) {
+	if !r.isCallable(method) {
 		return Undefined, r.throwTypeError("the pattern has no matching method")
 	}
 	return r.call(method, reVal, append([]Value{Str(s)}, extra...))
@@ -1234,9 +1248,9 @@ func (r *Runtime) matchIntrinsic(pattern Value) bool {
 		return false
 	}
 	o := pattern.Object()
-	return o.class == ClassRegExp && o.proto() == r.proto.regexp && int(o.valn) == 1 &&
-		o.shape.keys[0].key == atomLastIndex && o.vals()[0].IsNumber() &&
-		propsIntact(r.proto.regexp, r.regexpSymMatchProps)
+	return r.objClass(o) == ClassRegExp && r.objProto(o) == r.proto.regexp && int(r.objValn(o)) == 1 &&
+		r.objShape(o).keys[0].key == atomLastIndex && r.objVals(o)[0].IsNumber() &&
+		r.propsIntact(r.proto.regexp, r.regexpSymMatchProps)
 }
 
 // initRegExpSymbolMethods defines the five symbol methods that carry the actual
@@ -1245,7 +1259,7 @@ func (r *Runtime) matchIntrinsic(pattern Value) bool {
 // They live on RegExp.prototype rather than inside the String methods because
 // that is where a subclass can override them, and because String.prototype
 // reaches them by lookup rather than by knowing what a RegExp is.
-func (r *Runtime) initRegExpSymbolMethods(p *Object) {
+func (r *Runtime) initRegExpSymbolMethods(p Object) {
 	// Each is its named function itself, with no closure around it
 	// (stringFromCharCode).
 	r.defSymbolMethod(p, r.wellKnown.match, "[Symbol.match]", 1, (*Runtime).regExpSymbolMatch)
@@ -1253,12 +1267,12 @@ func (r *Runtime) initRegExpSymbolMethods(p *Object) {
 	r.defSymbolMethod(p, r.wellKnown.search, "[Symbol.search]", 1, (*Runtime).regExpSymbolSearch)
 	r.defSymbolMethod(p, r.wellKnown.split, "[Symbol.split]", 2, (*Runtime).regExpSymbolSplit)
 	r.defSymbolMethod(p, r.wellKnown.replace, "[Symbol.replace]", 2, (*Runtime).regExpSymbolReplace)
-	i := p.findOwn(r.atoms.internSymbol(r.wellKnown.replace))
-	r.regexpReplaceProps = []builtinProp{{i: int(i), p: p.propAt(i)}}
-	i = p.findOwn(r.atoms.internSymbol(r.wellKnown.split))
-	r.regexpSymSplitProps = []builtinProp{{i: int(i), p: p.propAt(i)}}
-	i = p.findOwn(r.atoms.internSymbol(r.wellKnown.match))
-	r.regexpSymMatchProps = []builtinProp{{i: int(i), p: p.propAt(i)}}
+	i := r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.replace))
+	r.regexpReplaceProps = []builtinProp{{i: int(i), p: r.objPropAt(p, i)}}
+	i = r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.split))
+	r.regexpSymSplitProps = []builtinProp{{i: int(i), p: r.objPropAt(p, i)}}
+	i = r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.match))
+	r.regexpSymMatchProps = []builtinProp{{i: int(i), p: r.objPropAt(p, i)}}
 
 	// The iterator matchAll returns has its own prototype, so that adding a
 	// method to it does not add one to every array iterator.
@@ -1271,17 +1285,17 @@ func (r *Runtime) initRegExpSymbolMethods(p *Object) {
 type builtinProp struct {
 	i              int
 	p              Property
-	getter, setter *Object
+	getter, setter Object
 }
 
 // snapshotProps records properties of o as they are now.
-func (r *Runtime) snapshotProps(o *Object, names ...string) []builtinProp {
+func (r *Runtime) snapshotProps(o Object, names ...string) []builtinProp {
 	out := make([]builtinProp, 0, len(names))
 	for _, name := range names {
-		i := o.findOwn(r.atoms.intern(name))
-		e := builtinProp{i: int(i), p: o.propAt(i)}
-		if a := e.p.getterSetter(); e.p.isAccessor() && a != nil {
-			e.getter, e.setter = a.getter, a.setter
+		i := r.objFindOwn(o, r.atoms.intern(name))
+		e := builtinProp{i: int(i), p: r.objPropAt(o, i)}
+		if a := e.p.getterSetter(); e.p.isAccessor() && a != 0 {
+			e.getter, e.setter = r.accessorGetter(a), r.accessorSetter(a)
 		}
 		out = append(out, e)
 	}
@@ -1291,11 +1305,16 @@ func (r *Runtime) snapshotProps(o *Object, names ...string) []builtinProp {
 // propsIntact reports whether o's properties are still those recorded: o is
 // RegExp.prototype or RegExp, and want one of the lists its realm recorded
 // of it, every one of which a pristine object still has (armPristine).
-func propsIntact(o *Object, want []builtinProp) bool {
-	if s := o.shape; s != nil && s.pristine {
+func (r *Runtime) propsIntact(o Object, want []builtinProp) bool {
+	if s := r.objShape(o); s != nil && s.pristine {
 		return true
 	}
-	keys, vals := o.keys(), o.vals()
+	return r.propsIntactSlow(o, want)
+}
+
+//go:noinline
+func (r *Runtime) propsIntactSlow(o Object, want []builtinProp) bool {
+	keys, vals := r.objKeys(o), r.objVals(o)
 	for k := range want {
 		e := &want[k]
 		// The value is compared by its bits: a boxed value's number is a
@@ -1304,12 +1323,11 @@ func propsIntact(o *Object, want []builtinProp) bool {
 			return false
 		}
 		p, v := keys[e.i], vals[e.i]
-		if p.key != e.p.key || p.flags != e.p.flags || v.ref != e.p.value.ref ||
-			math.Float64bits(v.num) != math.Float64bits(e.p.value.num) {
+		if p.key != e.p.key || p.flags != e.p.flags || !v.sameBits(e.p.value) {
 			return false
 		}
-		if a := e.p.getterSetter(); e.p.isAccessor() && a != nil &&
-			(a.getter != e.getter || a.setter != e.setter) {
+		if a := e.p.getterSetter(); e.p.isAccessor() && a != 0 &&
+			(r.accessorGetter(a) != e.getter || r.accessorSetter(a) != e.setter) {
 			return false
 		}
 	}
@@ -1323,13 +1341,23 @@ func (r *Runtime) builtinFlagBits(rx Value) (regexp.Flags, bool) {
 		return 0, false
 	}
 	o := rx.Object()
-	if o.class != ClassRegExp || o.proto() == nil || o.proto() != r.proto.regexp ||
-		int(o.valn) != 1 || o.shape.keys[0].key != atomLastIndex ||
-		!propsIntact(o.proto(), r.regexpFlagProps) {
+	oh := r.heap.ObjectHeader(heap.Ref(o))
+	if oh.Kind != heap.Kind(ClassRegExp) || oh.Valn != 1 {
 		return 0, false
 	}
-	d, ok := o.dataOf().(*regexpData)
-	if !ok {
+	if initS := r.regexpInitShape; initS != nil && oh.Aux32 == initS.recordID {
+		if !r.propsIntact(r.proto.regexp, r.regexpFlagProps) {
+			return 0, false
+		}
+	} else {
+		sh := r.shapeByID(oh.Aux32)
+		if sh == nil || sh.proto == 0 || sh.proto != r.proto.regexp || sh.keys[0].key != atomLastIndex ||
+			!r.propsIntact(sh.proto, r.regexpFlagProps) {
+			return 0, false
+		}
+	}
+	d := r.objRegExpData(o)
+	if d == nil {
 		return 0, false
 	}
 	return d.re.Flags(), true

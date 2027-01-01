@@ -71,7 +71,7 @@ func TestBaselineHeldAcrossCompiles(t *testing.T) {
 				blClearUsed(r.jit)
 				old := jitGlobalClosure(r, "old").closureCode
 				if old.jitBL == nil {
-					t.Fatal("old has no baseline code")
+					countFatalf(t, "old has no baseline code")
 				}
 				compiles := r.jit.blCompiles
 				for i := range 16 {
@@ -85,7 +85,7 @@ func TestBaselineHeldAcrossCompiles(t *testing.T) {
 					}
 				}
 				if old.jitBL != nil || r.jit.blCompiles-compiles < 200 {
-					t.Errorf("%d baseline compiles under the call, old code kept: %v; want room made for them", r.jit.blCompiles-compiles, old.jitBL != nil)
+					countErrorf(t, "%d baseline compiles under the call, old code kept: %v; want room made for them", r.jit.blCompiles-compiles, old.jitBL != nil)
 				}
 			})
 		})
@@ -141,7 +141,7 @@ func heldCallRun(t *testing.T, c heldCallCase, cfg Config, drop func(r *Runtime,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != c.want {
+	if got := r.strGo(v.String()); got != c.want {
 		t.Errorf("got %s, want %s", got, c.want)
 	}
 	if looks != 1 {
@@ -156,7 +156,7 @@ func heldCallRun(t *testing.T, c heldCallCase, cfg Config, drop func(r *Runtime,
 // heldLook gives r the global look, which script calls while the code
 // under test waits, and which throws what it answers.
 func heldLook(r *Runtime, look func() error) {
-	r.global.setOwnRaw(r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(*Runtime, Value, []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(*Runtime, Value, []Value) (Value, error) {
 		return Undefined, look()
 	})), propDefault)
 }
@@ -256,7 +256,7 @@ func TestBaselineHeldAcrossGoThrow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "43" {
+		if got := r.strGo(v.String()); got != "43" {
 			t.Errorf("got %s, want 43", got)
 		}
 		heldNone(t, r, codes())
@@ -281,7 +281,7 @@ func TestBaselineBigIntCallHoldsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "1461501637330902918203687250567922248914281955329"; got != want {
+	if got, want := r.strGo(v.String()), "1461501637330902918203687250567922248914281955329"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	heldNone(t, r, []*closureCode{jitGlobalClosure(r, "mul").closureCode})
@@ -435,7 +435,7 @@ func heldTailRun(t *testing.T, callee string, throws, room bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	if looks != 1 {

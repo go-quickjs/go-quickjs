@@ -20,56 +20,52 @@ func (g *nativeGen) ownName(name, ret Label) {
 	a.OpImm(Cmp, R8, siteOwnNames, false)
 	a.Jcc(CondNE, g.exit)
 	g.ownPropsFunc(R9, RSI, R8, g.exit, g.exit)
-	a.Load(R8, R9, offFDName)
-	a.CmpMem(R8, RDI, ncStrBits, true)
-	a.Jcc(CondNE, g.exit)
-	a.Lea(RCX, R9, offFDName)
+	a.Load(R8, R9, offFDNameV)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, g.exit)
+	a.Lea(RCX, R9, offFDNameV)
 	a.Jmp(ret)
 }
 
-// ownPropsFunc puts in fd the function data of the object in o, a function
+// ownPropsFunc puts in fd the function data of the object at o, a function
 // that answers its name and length itself; any other object goes to not, and
 // a function that has made them properties to made. t is its scratch.
 func (g *nativeGen) ownPropsFunc(fd, o, t Reg, not, made Label) {
 	a := g.a
-	a.LoadU8(t, o, offObjClass)
+	a.LoadU8(t, o, offHdrKind)
 	a.OpImm(Cmp, t, int32(ClassFunction), false)
 	a.Jcc(CondNE, not)
-	a.LoadU16(t, o, offObjFlags)
-	a.OpImm(And, t, int32(objHasData), false)
-	a.Jcc(CondE, not)
-	a.Load(t, o, sizeObj+offExtData)
-	a.CmpMem(t, RDI, ncFuncT, true)
-	a.Jcc(CondNE, not)
-	a.Load(fd, o, sizeObj+offExtData+8)
+	g.funcDataOf(RDI, fd, o, t, not)
 	a.LoadU8(t, fd, offFDOwnProps)
 	a.Op(Test, t, t, false)
 	a.Jcc(CondNE, made)
 }
 
 // ownLength is get_length's read of a function's length, from fn, the object
-// in R8: on at num with it in RCX, where the function answers it itself; or
+// at RCX: on at num with it in RCX, where the function answers it itself; or
 // at word with a number in X0, where it is a property of its table, which is
 // then the first (vm's materializeFunctionProp). Anything else exits: a
 // length deleted, one that is no number or an accessor, another object's.
-// RCX and R9 are its scratch.
+// R8 and R9 are its scratch.
 func (g *nativeGen) ownLength(fn, num, word Label) {
 	a := g.a
 	made := a.NewLabel()
 	a.Bind(fn)
+	a.MovRR(R8, RCX)
 	g.ownPropsFunc(R9, R8, RCX, g.exit, made)
 	a.LoadS32(RCX, R9, off("funcData.length"))
 	a.Jmp(num)
 	a.Bind(made)
-	a.Load(RCX, R8, offObjShape)
-	a.Load(RCX, RCX, off("shape.keys"))
+	g.loadShape(RCX, R8, R9, g.exit)
+	a.Load(RCX, RCX, offShapeKeys)
 	a.LoadU32(R9, RCX, off("propKey.key"))
 	a.OpImm(Cmp, R9, atomLength, false)
 	a.Jcc(CondNE, g.exit)
 	a.LoadU8(R9, RCX, off("propKey.flags"))
 	a.OpImm(And, R9, propOddKey, false)
 	a.Jcc(CondNE, g.exit)
-	a.Load(R9, R8, off("Object.valp"))
+	a.LoadU32(R9, R8, offObjVals)
+	g.refToPtr(R9, R9, RCX)
 	a.Load(R9, R9, 0)
 	a.Op(Cmp, R9, R10, true)
 	a.Jcc(CondAE, g.exit)

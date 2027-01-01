@@ -43,14 +43,18 @@ const (
 // NewArrayBuffer returns an ArrayBuffer of b's bytes, copied or shared as
 // mode says.
 func (r *Runtime) NewArrayBuffer(b []byte, mode BufferMode) Value {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}
 	}
+	defer g.Exit()
 	shared := mode == ShareMemory || mode == ShareMemoryReadOnly
 	if !shared {
 		b = bytes.Clone(b)
 	}
-	return Value{v: r.rt.NewArrayBufferOf(b, shared, mode == ShareMemoryReadOnly), rt: r.rt}
+	v := wrapValue(r.rt, r.rt.NewArrayBufferOf(b, shared, mode == ShareMemoryReadOnly))
+	g.Complete()
+	return v
 }
 
 // TypedArrayElement is the element type of a slice NewTypedArray makes a
@@ -76,10 +80,12 @@ var littleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
 // A typed array reads its elements little-endian. On a big-endian machine a
 // copy is put in that order, and memory of elements wider than a byte cannot
 // be shared: that is an error.
-func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (Value, error) {
-	if r.closed {
-		return Value{}, ErrClosed
+func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (_ Value, err error) {
+	g, ok := r.enterHost(false)
+	if !ok {
+		return Value{}, r.closedOrInitErr()
 	}
+	defer g.ExitTo(&err)
 	var zero T
 	size := int(unsafe.Sizeof(zero))
 	var b []byte
@@ -89,6 +95,7 @@ func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (Val
 	shared := mode == ShareMemory || mode == ShareMemoryReadOnly
 	switch {
 	case shared && size > 1 && !littleEndian:
+		g.Complete()
 		return Value{}, errSharedBigEndian
 	case !shared:
 		b = bytes.Clone(b)
@@ -101,9 +108,11 @@ func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (Val
 	buf := r.rt.NewArrayBufferOf(b, shared, mode == ShareMemoryReadOnly)
 	v, err := r.rt.NewTypedArrayOf(typedArrayName(reflect.TypeFor[T]().Kind()), buf)
 	if err != nil {
+		g.Complete()
 		return Value{}, err
 	}
-	return Value{v: v, rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(r.rt, v), nil
 }
 
 // typedArrayName is the typed array of an element kind.

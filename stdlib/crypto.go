@@ -40,6 +40,9 @@ import (
 // The primitives are Go's, so they are the ones Go's own users get: constant
 // time where it matters, and no reimplementation of a cipher in script.
 func Crypto(rt *quickjs.Runtime, random io.Reader) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	if random == nil {
 		random = rand.Reader
 	}
@@ -156,7 +159,7 @@ func (c *cryptoHost) bytesOf(v quickjs.Value) ([]byte, error) {
 		return b, nil
 	}
 	why := "the data must be a string, a buffer or a view of one"
-	if isBuffer(hostaccess.Unwrap(v)) {
+	if isBuffer(hostaccess.VM(c.rt), hostaccess.Unwrap(v)) {
 		why = goneBuffer
 	}
 	return nil, c.rt.Throw(c.rt.NewError("TypeError", why))
@@ -278,13 +281,20 @@ func (c *cryptoHost) timingSafeEqual(r *vm.Runtime, _ vm.Value, args []vm.Value)
 	var bytes [2][]byte
 	var length [2]int
 	for i, v := range args[:2] {
-		b, err := c.bytesOf(hostaccess.Wrap(c.rt, v).(quickjs.Value))
-		if err != nil {
-			return vm.Undefined, err
-		}
-		bytes[i], length[i] = b, len(b)
-		if v.IsString() {
-			length[i] = v.String().Len()
+		switch {
+		case v.IsString():
+			b := []byte(r.StrCopyGo(v.String()))
+			bytes[i], length[i] = b, r.StrLen(v.String())
+		default:
+			b, ok := r.Bytes(v)
+			if !ok {
+				why := "the data must be a string, a buffer or a view of one"
+				if isBuffer(r, v) {
+					why = goneBuffer
+				}
+				return vm.Undefined, r.ThrowTypeError("%s", why)
+			}
+			bytes[i], length[i] = b, len(b)
 		}
 	}
 	if length[0] != length[1] {

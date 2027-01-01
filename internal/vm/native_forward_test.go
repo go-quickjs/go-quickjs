@@ -37,9 +37,9 @@ func TestNativeForwardClasses(t *testing.T) {
 				if _, err := r.Run(compileForTest(t, fmt.Sprintf(nativeForwardClasses, tc.src))); err != nil {
 					t.Fatal(err)
 				}
-				cl := globalObject(r, "cs").elemsOf()[0].Object().fn().closure
+				cl := r.objFn(r.objElems(globalObject(r, "cs"))[0].Object()).closure
 				if cl.fwd == nil || cl.ic[int(r.regOf(cl).fwdSites&0xffff)].fills < maxCacheFills {
-					t.Fatal("the classes did not warm the forwarder's table")
+					countFatalf(t, "the classes did not warm the forwarder's table")
 				}
 				fn := compileForTest(t, "run(100)")
 				before := atomic.LoadInt64(&nativeCountsOf(t).calls)
@@ -48,7 +48,7 @@ func TestNativeForwardClasses(t *testing.T) {
 					t.Fatalf("got %v, %v", v, err)
 				}
 				if frames := atomic.LoadInt64(&nativeCountsOf(t).calls) - before; frames != 0 {
-					t.Fatalf("warmed constructions entered %d frames", frames)
+					countFatalf(t, "warmed constructions entered %d frames", frames)
 				}
 			})
 		}

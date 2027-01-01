@@ -35,23 +35,23 @@ func TestExitRecordRoom(t *testing.T) {
 		if arch == "arm64" {
 			compile = CompileARM64In
 		}
-		code, err := compile(new(Workspace), callStateFunc(t, b.String()), abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}, opts)
+		code, err := compile(new(Workspace), callStateFunc(t, b.String()), abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}, opts)
 		if (code == nil) != (err != nil) {
 			t.Fatalf("%s: %d values: code %v and error %v", arch, n, code, err)
 		}
 		return err
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		for _, n := range []int{300, 340} {
+		for _, n := range []int{360, 400} {
 			if err := compile(arch, n, true); err != nil {
 				t.Errorf("%s: %d values, described: %v", arch, n, err)
 			}
 		}
-		if err := compile(arch, 300, false); err != nil {
-			t.Errorf("%s: 300 values, written by the code: %v", arch, err)
+		if err := compile(arch, 360, false); err != nil {
+			t.Errorf("%s: 360 values, written by the code: %v", arch, err)
 		}
-		if err := compile(arch, 340, false); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "more records than the context has room for") {
-			t.Errorf("%s: 340 values, written by the code: %v, want a refusal for its records", arch, err)
+		if err := compile(arch, 400, false); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "more records than the context has room for") {
+			t.Errorf("%s: 400 values, written by the code: %v, want a refusal for its records", arch, err)
 		}
 	}
 }

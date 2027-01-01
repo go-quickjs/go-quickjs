@@ -55,7 +55,7 @@ func TestJITRegForwardPolySettles(t *testing.T) {
 			}
 			fsv, _ := r.GetProp(Obj(r.Global()), r.Intern("fs"))
 			fw, _ := r.GetProp(fsv, r.Intern("0"))
-			cl := fw.Object().fn().closure
+			cl := r.objFn(fw.Object()).closure
 			l := r.jit.regLearned[r.jitRegKeyOf(cl)]
 			rpc := -1
 			for i, w := range cl.reg.rc.Code {

@@ -32,6 +32,7 @@ type jitRegTop struct {
 	e              *jitRegEntry
 	at             int // its context
 	unnamed        bool
+	ctx            *abi.Context
 }
 
 // jitRegLevelTops gives visit the top of each stretch of levels of native
@@ -41,7 +42,7 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 	s := r.jit
 	for i, c := range s.ssaCtxs {
 		lv := jitLevelOf(c)
-		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), at: i}
+		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), ctx: c, at: i}
 		switch lv.Live() {
 		case abi.LiveCall:
 			// Unnamed, a breach (jitRegCodeNamed): the level is visited as
@@ -120,6 +121,11 @@ type jitScanLevel struct {
 // of the runs they are made from, each stretch's from its top down, until
 // visit returns false.
 func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
+	if regRunWalkCheck != nil {
+		prev := r.jit.regCalls.runsSorted
+		regRunWalkCheck(r.jit)
+		defer func() { r.jit.regCalls.runsSorted = prev }()
+	}
 	r.jitRegLevelTops(func(t jitRegTop) bool { return r.jitScanStretch(t, visit) })
 }
 
@@ -132,8 +138,8 @@ func (r *Runtime) jitScanStretch(t jitRegTop, visit func(l jitScanLevel) bool) b
 		wb, in := r.jitScanRecordAt(l)
 		if in {
 			l.root, run = s.regRunDownTo(wb, run)
-			if !l.root && wb >= 2 {
-				// A native call's level, its record the two values
+			if !l.root && wb >= bytecode.RFrameRecRegs {
+				// A native call's level, its record the four values
 				// below its window. A run's own has none there: one
 				// at the stack's first value, an address made below
 				// it, outside the stack, is one checkptr rejects and
@@ -176,7 +182,7 @@ func (r *Runtime) jitScanRecordAt(l jitScanLevel) (int, bool) {
 		return 0, false
 	}
 	f := l.e.code.Frame()
-	if wb := at - int(f.FrameLocals+f.Scratch); wb >= 2 {
+	if wb := at - int(f.FrameLocals+f.Scratch); wb >= bytecode.RFrameRecRegs {
 		return wb, true
 	}
 	return 0, false
@@ -190,7 +196,7 @@ func (r *Runtime) jitStackIndex(addr uintptr) (int, bool) {
 		return 0, false
 	}
 	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
-	const vs = unsafe.Sizeof(Value{})
+	const vs = unsafe.Sizeof(Value(0))
 	off := addr - base
 	if addr < base || off >= uintptr(n)*vs || off%vs != 0 {
 		return 0, false

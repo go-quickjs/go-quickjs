@@ -59,7 +59,7 @@ func TestJITSSADeepChainsSeenByTheInterpreter(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		e := jitCodeForTest(r, "deep")
@@ -124,7 +124,7 @@ func TestJITSSAUnwoundCompiledAgainOnlyForWhatItLearned(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}

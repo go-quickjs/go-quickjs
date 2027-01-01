@@ -54,7 +54,7 @@ const jitGenResumesMax = 16
 
 // GenNext is ssa.GenStepFeedback's: the realm's %GeneratorPrototype%.next,
 // an object as long-lived as the realm.
-func (fb *jitFeedback) GenNext() uintptr { return uintptr(unsafe.Pointer(fb.r.genNextFn)) }
+func (fb *jitFeedback) GenNext() uintptr { return uintptr(fb.r.genNextFn) }
 
 // jitGenLevel is the generator a native call's level in context c, a level
 // of closure cl that left as kind says, runs, where it is a loop's step's
@@ -101,10 +101,10 @@ func (r *Runtime) jitPushGenNext(g *generator) {
 	f := r.pushFrame()
 	gn := r.genNextFn
 	f.cl = nil
-	f.native = gn.fn().name
+	f.native = r.objFn(gn).name.text()
 	f.this, f.newTarget, f.callee, f.args = Obj(g.object()), Undefined, gn, nil
 	f.handlers, f.openUpvalues = f.handlers[:0], f.openUpvalues[:0]
-	f.thisRef, f.withScopes, f.evalVars, f.savedSP = nil, nil, nil, 0
+	f.thisRef, f.withScopes, f.evalVars, f.savedSP = nil, nil, 0, 0
 }
 
 // jitGenMake is a call of a generator function at pc of an entry's code
@@ -113,25 +113,29 @@ func (r *Runtime) jitPushGenNext(g *generator) {
 // makes one with no arguments, the call's own written to them.
 type jitGenMake struct {
 	pc   int32
-	obj  *Object
+	obj  Object
 	pool *abi.ObjectPool
 }
 
 // jitGenMakePool is the pool of e's call at pc of the generator function
 // o, made and filled if it has none, or nil where native code no longer
 // makes them: the function's prototype is not what it was made with.
-func (r *Runtime) jitGenMakePool(e *jitEntry, pc int, o *Object) *abi.ObjectPool {
+func (r *Runtime) jitGenMakePool(e *jitEntry, pc int, o Object) *abi.ObjectPool {
 	for i := range e.genMakes {
 		x := &e.genMakes[i]
 		if int(x.pc) != pc || x.obj != o {
 			continue
 		}
 		if x.pool == nil {
+			e.took()
 			x.pool = &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{gen: o})}
-			r.jitFillGens(x.pool)
 		}
 		if x.pool.Count == 0 {
-			return nil
+			// New, run out, or emptied by a collection that found its
+			// generators dead (sweepObjectPoolMajor).
+			if r.jitFillGens(x.pool); x.pool.Count == 0 {
+				return nil
+			}
 		}
 		return x.pool
 	}
@@ -146,26 +150,31 @@ func (r *Runtime) jitGenMakePool(e *jitEntry, pc int, o *Object) *abi.ObjectPool
 // generator is made so.
 func (r *Runtime) jitFillGens(pool *abi.ObjectPool) {
 	src := (*jitPoolSource)(pool.Source)
-	clear(pool.Objects[:])
-	pool.Count, pool.Proto = 0, nil
+	clear(pool.Refs[:])
+	pool.Count, pool.Proto, pool.ProtoRef = 0, nil, 0
 	if pool.Size == 0 {
 		pool.Size = abi.PoolSize
 	}
 	o := src.gen
-	p := o.getOwn(atomPrototype)
+	p := r.objGetOwn(o, atomPrototype)
 	if !p.ok() || p.flags()&(propAccessor|propPrivate|propDeleted) != 0 || !p.value().IsObject() || r.stopped != nil {
 		return
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
+	}
 	for i := range int(pool.Size) {
 		g, err := r.newGenerator(fd.closure, Undefined, nil, o, false, Undefined)
 		if err != nil {
-			clear(pool.Objects[:i])
+			clear(pool.Refs[:i])
+			pool.Count = 0
 			return
 		}
-		pool.Objects[i] = unsafe.Pointer(g)
+		pool.Refs[i] = uint32(g)
+		pool.Count = uint64(i + 1)
 	}
-	pool.Count, pool.Proto = pool.Size, unsafe.Pointer(p.value().Object())
+	pool.ProtoRef = uint32(p.value().Object())
 }
 
 // jitGenResult is the pool of result objects, { value, done }, a call of
@@ -186,6 +195,7 @@ func (r *Runtime) jitGenResultPool(e *jitEntry, pc int) *abi.ObjectPool {
 	}
 	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{results: true})}
 	r.jitFillResults(pool)
+	e.took()
 	e.genResults = append(e.genResults, jitGenResult{pc: int32(pc), pool: pool})
 	return pool
 }
@@ -198,9 +208,14 @@ func (r *Runtime) jitFillResults(pool *abi.ObjectPool) {
 	if pool.Size == 0 {
 		pool.Size = abi.PoolSize
 	}
-	clear(pool.Objects[:])
-	for i := range int(pool.Size) {
-		pool.Objects[i] = unsafe.Pointer(r.iterResult(Undefined, false))
+	clear(pool.Refs[:])
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
-	pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.object)
+	for i := range int(pool.Size) {
+		pool.Refs[i] = uint32(r.iterResult(Undefined, false))
+		pool.Count = uint64(i + 1)
+	}
+	pool.ProtoRef = uint32(r.proto.object)
 }

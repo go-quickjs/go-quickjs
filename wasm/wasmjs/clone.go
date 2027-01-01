@@ -59,8 +59,10 @@ func (t memoryToken) Revive(r *vm.Runtime) (vm.Value, error) {
 	if a == nil {
 		return vm.Undefined, errNoNamespace
 	}
-	o := vm.HostObject(a.memoryProto, &memoryData{mem: t.mem, buf: vm.Undefined})
-	if a.wrappers.get(unsafe.Pointer(t.mem)) == nil {
+	d := &memoryData{mem: t.mem, buf: vm.Undefined}
+	o := vm.HostObject(a.rt, a.memoryProto, d)
+	d.owner = o
+	if a.wrappers.get(unsafe.Pointer(t.mem)) == 0 {
 		a.wrappers.put(unsafe.Pointer(t.mem), o)
 	}
 	return vm.Obj(o), nil

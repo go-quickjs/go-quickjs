@@ -80,7 +80,7 @@ func TestJITHeldWithinBudgetAfterALook(t *testing.T) {
 	l := grown.life
 	l.resumed = make([]uint32, 0, (spare+4<<10)/4)
 	before := l.bytes
-	cl := r.global.getOwn(r.atoms.intern("fresh")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("fresh")).value().Object()).closure
 	if life := r.jitRegLifeOf(cl); life == nil {
 		t.Fatal("fresh has no state")
 	}

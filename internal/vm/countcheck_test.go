@@ -1,0 +1,50 @@
+package vm
+
+import "testing"
+
+// A check of how much work a run did -- native entries, compiles, exits,
+// calls of Go, a cache's fills, what a site has learned, allocations, the
+// units of an interrupt budget, time, or which path answered -- holds only
+// where the collector runs as often as it does for a script. Under
+// QJS_GC_STRESS every safepoint collects: caches are emptied, sites forget
+// and code is let go of at each, and the count says nothing. Such a check is
+// made by countErrorf, countFatalf or countSkipf, which fail the test as t's
+// own do but under stress only log, so that the test's answers are checked
+// there. A check of an answer, of an error, of what is let go of or of the
+// engine's state is never made by them.
+
+// countsJudged reports whether the tests' runtimes collect at a script's own
+// rate: no stress of the process's (heapChecksDefault), which every runtime
+// has whose test does not choose its heap's checks.
+func countsJudged() bool { return heapChecksDefault.Stress == 0 }
+
+// countErrorf is t.Errorf for a check of a count.
+func countErrorf(t testing.TB, format string, args ...any) {
+	t.Helper()
+	if countsJudged() {
+		t.Errorf(format, args...)
+		return
+	}
+	t.Logf("count, not judged under stress: "+format, args...)
+}
+
+// countFatalf is t.Fatalf for a check of a count. Under stress the test goes
+// on.
+func countFatalf(t testing.TB, format string, args ...any) {
+	t.Helper()
+	if countsJudged() {
+		t.Fatalf(format, args...)
+	}
+	t.Logf("count, not judged under stress: "+format, args...)
+}
+
+// countSkipf is countFatalf where the rest of the test needs what is missing,
+// such as the code of a function never compiled: under stress the test ends
+// there, skipped.
+func countSkipf(t testing.TB, format string, args ...any) {
+	t.Helper()
+	if countsJudged() {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf("count, not judged under stress; the rest of the test needs it: "+format, args...)
+}

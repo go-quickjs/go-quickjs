@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -27,10 +28,16 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[jitTestConfig](),
 		reflect.TypeFor[jitStringScratch](),
 		reflect.TypeFor[Object](),
-		reflect.TypeFor[arrayExt](),
+		reflect.TypeFor[heap.Header](),
+		reflect.TypeFor[heap.ObjectHeader](),
+		reflect.TypeFor[heap.ArrayHeader](),
+		reflect.TypeFor[heap.ExoticHeader](),
+		reflect.TypeFor[heap.ValueArrayHeader](),
+		reflect.TypeFor[heap.StringHeader](),
+		reflect.TypeFor[heap.ConsStringObj](),
+		reflect.TypeFor[heap.SliceStringObj](),
+		reflect.TypeFor[heap.ExternStringObj](),
 		reflect.TypeFor[String](),
-		reflect.TypeFor[strTail](),
-		reflect.TypeFor[strPrefix](),
 		reflect.TypeFor[Value](),
 		reflect.TypeFor[concatMemo](),
 		reflect.TypeFor[joinRecent](),
@@ -42,6 +49,9 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 	for _, t := range types {
 		name := t.Name()
 		sizes[name] = t.Size()
+		if t.Kind() != reflect.Struct {
+			continue
+		}
 		depth := map[string]int{}
 		for _, f := range reflect.VisibleFields(t) {
 			off, in, direct := uintptr(0), t, true
@@ -66,15 +76,15 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 	}
 
 	consts = map[string]uint64{
-		"stringBits":        mathFloatBits(mkTag(KindString, 0)),
-		"objectBits":        mathFloatBits(mkTag(KindObject, 0)),
-		"undefBits":         mathFloatBits(mkTag(KindUndefined, 0)),
-		"nullBits":          mathFloatBits(mkTag(KindNull, 0)),
+		"stringBits":        heap.TagString,
+		"objectBits":        heap.TagObject,
+		"undefBits":         uint64(Undefined),
+		"nullBits":          uint64(Null),
 		"numberLimit":       abi.NumberLimit,
 		"classArray":        uint64(ClassArray),
 		"objHasSparse":      uint64(objHasSparseElements),
 		"objHasExt":         uint64(objHasExt),
-		"offObjExt":         uint64(unsafe.Sizeof(Object{})),
+		"offObjExt":         uint64(heap.ObjectHdrSize),
 		"jitJoinMaxElems":   jitJoinMaxElems,
 		"jitJoinMaxBytes":   jitJoinMaxBytes,
 		"jitStrRefillJoin":  jitStrRefillJoinAlloc,
@@ -83,8 +93,8 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"goOpIndexShift":    abi.GoOpIndexShift,
 		"substringSlice":    abi.SubstringSlice,
 		"substringSubstr":   abi.SubstringSubstr,
-		"trueBits":          mathFloatBits(True.num),
-		"falseBits":         mathFloatBits(False.num),
+		"trueBits":          uint64(True),
+		"falseBits":         uint64(False),
 		"jitSearchIncludes": jitSearchStrings + 2,
 		"indexOfMaxSubject": jitIndexOfMaxSubject,
 		"goOpOwned":         abi.GoOpOwned,
@@ -93,7 +103,6 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"ropeThreshold":     ropeThreshold,
 		"strAppendRopes":    strAppendRopes,
 		"strTailLongest":    strTailLongest,
-		"strPrefixMark":     strPrefixMark,
 		"strJITBuilderMark": strJITBuilderMark,
 		"longJoinPart":      longJoinPart,
 		"concatMemoSlots":   concatMemoSlots,
@@ -109,17 +118,18 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"jitStrMaxRoom":     jitStrRoom5,
 		"jitStrRefill0":     jitStrRefill0,
 		"jitStrRefillRope":  jitStrRefillRope,
+		"jitStrRefillSlice": jitStrRefillSlice,
 		"jitStrRefillMemo":  jitStrRefillEnsureMemo,
 		"jitStrDisableMemo": jitStrRefillDisableMemo,
 		"jitStrRefillPair":  jitStrRefillPairMemo,
-		"sizeString":        uint64(unsafe.Sizeof(String{})),
+		"sizeString":        uint64(heap.StringHdrSize),
 		"sizePairRecent":    uint64(unsafe.Sizeof(pairRecent{})),
 		"offRuntimeYield":   uint64(unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.wait)),
 		"offRuntimeHook":    uint64(unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)),
 		"offCtxMarking":     uint64(unsafe.Offsetof(abi.Context{}.Consts) + 7*8),
 		"offMemoRecent":     uint64(unsafe.Offsetof(concatMemo{}.recent)),
 		"offMemoRecentGate": uint64(unsafe.Offsetof(concatMemo{}.recentGate)),
-		"offRecentAddr":     uint64(unsafe.Offsetof(joinRecent{}.addr)),
+		"offRecentRefs":     uint64(unsafe.Offsetof(joinRecent{}.refs)),
 		"offRecentLens":     uint64(unsafe.Offsetof(joinRecent{}.lens)),
 		"offRecentN":        uint64(unsafe.Offsetof(joinRecent{}.n)),
 		"offRecentS":        uint64(unsafe.Offsetof(joinRecent{}.s)),

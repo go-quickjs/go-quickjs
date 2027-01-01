@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // funcNameKinds makes a function of every kind a read of its name or length
@@ -79,7 +81,7 @@ func funcNameEval(t *testing.T, r *Runtime, src string) string {
 	if err != nil {
 		t.Fatalf("%s: %v", src, err)
 	}
-	return s.Go()
+	return r.strGo(s)
 }
 
 // TestFunctionNameReadsMakeNothing reads each kind of function's name and
@@ -103,15 +105,15 @@ func TestFunctionNameReadsMakeNothing(t *testing.T) {
 					}
 				}
 				once()
-				if s, err := r.ToString(v); err != nil || s.Go() != prop.want {
+				if s, err := r.ToString(v); err != nil || r.strGo(s) != prop.want {
 					t.Errorf("native=%v: %s of %s: %v, %v, want %q", native, prop.fn, c.kind, s, err, prop.want)
 				}
 				if !allocsOrdinary() {
 					continue
 				}
 				// Run itself allocates a little: far less than one a read.
-				if n := testing.AllocsPerRun(10, once); n > 20 {
-					t.Errorf("native=%v: %s of %s: %v allocations in 500 reads", native, prop.fn, c.kind, n)
+				if n := allocsPerRun(t, r, 10, 0, once); n > 20 {
+					countErrorf(t, "native=%v: %s of %s: %v allocations in 500 reads", native, prop.fn, c.kind, n)
 				}
 			}
 		}
@@ -133,9 +135,9 @@ nameOf(a, 1); nameOf(before, 1); nameOf(b, 1); nameOf(c, 1); nameOf(d, 1);
 var after = make();`)
 	defer r.Close()
 	fd := func(name string) *funcData {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn()
+		return r.objFn(globalObject(r, name))
 	}
-	str := func(name string) *String {
+	str := func(name string) String {
 		f := fd(name)
 		if !f.name.made() {
 			t.Fatalf("%s's name is not made", name)
@@ -146,7 +148,7 @@ var after = make();`)
 		t.Error("the functions of one template have a string each for their name")
 	}
 	for name, want := range map[string]string{"a": "made", "b": "one", "c": "two", "d": "one"} {
-		if got := str(name).Go(); got != want {
+		if got := r.strGo(str(name)); got != want {
 			t.Errorf("%s's name is %q, want %q", name, got, want)
 		}
 	}
@@ -269,7 +271,7 @@ func TestFunctionNameAtMegamorphicSite(t *testing.T) {
 				if _, err := r.Run(compileForTest(t, funcNameMega)); err != nil {
 					t.Fatal(err)
 				}
-				cl := r.global.getOwn(r.atoms.intern("gn")).value().Object().fn().closure
+				cl := r.objFn(globalObject(r, "gn")).closure
 				if !slices.ContainsFunc(cl.ic, func(ic propCache) bool { return ic.fills >= maxCacheFills }) {
 					t.Fatal("the site has not given up")
 				}
@@ -303,13 +305,13 @@ func TestDeletedNameHasItsOwnLayout(t *testing.T) {
 var fresh = () => 1, b = plain.bind(null), c = plain.bind(null);
 delete b.name; delete b.length; delete c.length; delete c.name;`)
 	defer r.Close()
-	obj := func(name string) *Object { return r.global.getOwn(r.atoms.intern(name)).value().Object() }
+	obj := func(name string) Object { return r.objGetOwn(r.global, r.atoms.intern(name)).value().Object() }
 	for _, name := range []string{"b", "c"} {
 		o := obj(name)
-		if !o.fn().propsMaterialized {
+		if !r.objFn(o).propsMaterialized {
 			t.Fatalf("%s answers for its name itself", name)
 		}
-		if o.shape == obj("fresh").shape {
+		if r.objShape(o) == r.objShape(obj("fresh")) {
 			t.Errorf("%s, its name deleted, has the layout of a function that has none yet", name)
 		}
 	}
@@ -341,7 +343,7 @@ o[long] = 1;`)
 		return r.meter.walk(r) - before
 	}
 	made := measure(`for (var i = 0; i < 100; i++) names += fs[i].name.length`)
-	if min := int64(unsafe.Sizeof(String{})); made < min || made > 40*min {
+	if min := int64(unsafe.Sizeof(heap.StringHeader{})); made < min || made > 40*min {
 		t.Errorf("a name read of 100 functions of one template: %d bytes counted, want one string's (%d at least)", made, min)
 	}
 	if got := measure(`getter = Object.getOwnPropertyDescriptor({ get [long]() { return 1 } }, long).get`); got < 1<<20 {

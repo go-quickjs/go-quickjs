@@ -30,18 +30,18 @@ func TestObjectCreateRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "1,2,3,4,5,b,c,a,0,20,19,true,7,8,p,1"; got != want {
+	if got, want := r.strGo(v.String()), "1,2,3,4,5,b,c,a,0,20,19,true,7,8,p,1"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	one := globalObject(r, "one")
-	if int(one.valn) != 1 || int(one.valc) != 1 {
-		t.Errorf("Object.create's fifth object: %d properties in room for %d, want 1 in 1", one.valn, one.valc)
+	if int(r.objValn(one)) != 1 || int(r.objValc(one)) != 1 {
+		t.Errorf("Object.create's fifth object: %d properties in room for %d, want 1 in 1", r.objValn(one), r.objValc(one))
 	}
 	// d, given two properties, taught it two.
-	if root := one.shape.root(); !root.generic || root.slack != 2 {
+	if root := r.objShape(one).root(); !root.generic || root.slack != 2 {
 		t.Errorf("the prototype's root notes room for %d (generic %v), want 2", root.slack, root.generic)
 	}
-	if root := globalObject(r, "wide").shape.root(); root.slack != maxSlack {
+	if root := r.objShape(globalObject(r, "wide")).root(); root.slack != maxSlack {
 		t.Errorf("the root of objects of 20 properties notes room for %d, want %d", root.slack, maxSlack)
 	}
 }
@@ -80,15 +80,15 @@ func TestObjectRestShaped(t *testing.T) {
 	}
 	want := "b=2 c=3 d=4 e=5 | b=2 d=4 e=5 | a=1 b=2 c=3 d=4 e=5 | a=1 b=2 c=3 d=4 e=5 | z=2 | b=3 | 2 | " +
 		"g=got b=3 | got | b=2 | own=2 | own=2 extra=1 | false | a=1 c=3 d=4 e=5 f=6"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	o, err := r.Run(compileForTest(t, `({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 })`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rest, ok := r.restShaped(o.Object(), []Value{Str(NewString("a"))})
-	if !ok || int(rest.valn) != 5 || int(rest.valc) != 5 {
-		t.Errorf("restShaped: took it %v, %d properties in room for %d, want 5 in 5", ok, rest.valn, rest.valc)
+	rest, ok := r.restShaped(o.Object(), []Value{Str(r.newString("a"))})
+	if !ok || int(r.objValn(rest)) != 5 || int(r.objValc(rest)) != 5 {
+		t.Errorf("restShaped: took it %v, %d properties in room for %d, want 5 in 5", ok, r.objValn(rest), r.objValc(rest))
 	}
 }

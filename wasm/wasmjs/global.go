@@ -12,6 +12,7 @@ import (
 
 // globalData is what a WebAssembly.Global carries.
 type globalData struct {
+	a *api
 	g *engine.Global
 }
 
@@ -38,7 +39,7 @@ func (a *api) valueType(v vm.Value) (module.ValueType, bool, error) {
 	if err != nil {
 		return module.ValueType{}, false, err
 	}
-	t, ok := valueTypes[s.Go()]
+	t, ok := valueTypes[a.rt.StrCopyGo(s)]
 	return t, ok, nil
 }
 
@@ -71,7 +72,7 @@ func (a *api) newGlobal(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Valu
 	if !ok {
 		return vm.Undefined, t.typeError("Descriptor property 'value' must be a WebAssembly type")
 	}
-	g := &engine.Global{Type: typ, Mutable: mv.Truthy()}
+	g := &engine.Global{Type: typ, Mutable: rt.Truthy(mv)}
 	v := arg(args, 1)
 	switch {
 	case typ.Kind == module.KindV128:
@@ -99,11 +100,11 @@ func (a *api) newGlobal(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Valu
 
 // globalObject returns the WebAssembly.Global of g, made the first time it
 // is asked for.
-func (a *api) globalObject(g *engine.Global, proto *vm.Object) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(g)); o != nil {
+func (a *api) globalObject(g *engine.Global, proto vm.Object) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(g)); o != 0 {
 		return o
 	}
-	o := vm.HostObject(proto, &globalData{g: g})
+	o := vm.HostObject(a.rt, proto, &globalData{a: a, g: g})
 	a.wrappers.put(unsafe.Pointer(g), o)
 	return o
 }
@@ -111,7 +112,7 @@ func (a *api) globalObject(g *engine.Global, proto *vm.Object) *vm.Object {
 // globalGet returns the value of the global this is the WebAssembly.Global
 // of.
 func (a *api) globalGet(t thrower, this vm.Value) (vm.Value, error) {
-	d, ok := vm.HostData(this).(*globalData)
+	d, ok := vm.HostData(a.rt, this).(*globalData)
 	if !ok {
 		return vm.Undefined, t.typeError("Receiver is not a WebAssembly.Global")
 	}
@@ -138,7 +139,7 @@ func (a *api) globalValue(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Va
 // setGlobalValue is the setter of WebAssembly.Global.prototype.value.
 func (a *api) setGlobalValue(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
 	t := a.thrower("set WebAssembly.Global.value)")
-	d, ok := vm.HostData(this).(*globalData)
+	d, ok := vm.HostData(a.rt, this).(*globalData)
 	if !ok {
 		return vm.Undefined, t.typeError("Receiver is not a WebAssembly.Global")
 	}

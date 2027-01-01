@@ -117,7 +117,7 @@ function evens(n) { var s = 0; for (var i = 0; i < n; i++) s += even(40 + (i & 7
 				if err != nil {
 					t.Fatal(err)
 				}
-				if g := got.String().Go(); g != p.want {
+				if g := r.strGo(got.String()); g != p.want {
 					t.Fatalf("program %d, round %d: %s, Node's %s", i, round, g, p.want)
 				}
 			}

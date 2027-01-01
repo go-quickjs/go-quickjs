@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 )
@@ -30,7 +31,8 @@ func (r *Runtime) jitOpPlain(ctx *abi.Context) bool {
 		// does not name.
 		return false
 	}
-	args := jitGoArgsView(ctx, 0, n)
+	var argBuf [abi.MaxGoArgs]Value
+	args := jitGoArgsInto(ctx, argBuf[:], 0, n)
 	v, ok := r.jitOpFrameless(nil, in, args)
 	if !ok {
 		return false
@@ -60,13 +62,13 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			return target, true
 		}
 		t := target.Object()
-		if t.class != ClassObject {
+		if r.objClass(t) != ClassObject {
 			return Undefined, false
 		}
 		if !src.IsObject() {
 			// A string's characters, in t's record of its indices, or
 			// nothing.
-			if jitGrowBreaks(t, 1) {
+			if r.jitGrowBreaks(t, 1) {
 				return Undefined, false
 			}
 			return target, r.copyDataProps(t, src) == nil
@@ -75,10 +77,10 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		if r.jitCopyFast(t, o) {
 			return target, true
 		}
-		if !jitCopyPlain(o) || jitGrowBreaks(t, int(o.valn)+1) {
+		if !r.jitCopyPlain(o) || r.jitGrowBreaks(t, int(r.objValn(o))+1) {
 			return Undefined, false
 		}
-		from, n := t.shape, int(t.valn)
+		from, n := r.objShape(t), int(r.objValn(t))
 		// Nothing such a copy does throws; were it to, the properties it
 		// defined are defined again, the same, with the frame.
 		if r.copyDataProps(t, src) != nil {
@@ -94,34 +96,40 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		}
 		if target.IsObject() {
 			t := target.Object()
-			t.extOf().elems = append(t.elemsOf(), els...)
+			for _, el := range els {
+				r.objAppendElem(t, el)
+			}
 		}
 		return target, true
 	case bytecode.OpArrayPush:
 		if arr := args[0]; arr.IsObject() {
-			o := arr.Object()
-			o.extOf().elems = append(o.elemsOf(), args[1])
+			v := args[1]
+			if v.IsUninitialized() {
+				v = elemHole
+			}
+			r.objAppendElem(arr.Object(), v)
 		}
 		return args[0], true
 	case bytecode.OpSetProtoOf:
 		obj, val := args[0], args[1]
 		if obj.IsObject() {
-			if o := obj.Object(); o.class == ClassObject && (o.valc == 0 || o.flags&objInlineProps == 0) {
+			o := obj.Object()
+			if r.objClass(o) == ClassObject && (r.objValc(o) == 0 || r.objFlags(o)&objInlineProps == 0) {
 				// Its table apart, now or as the prototype goes in it, at a
 				// layout that is not asked here (jitAddApart).
 				return Undefined, false
 			}
 			switch {
 			case val.IsObject():
-				obj.Object().setProto(val.Object())
+				r.objSetProto(o, val.Object())
 			case val.IsNull():
-				obj.Object().setProto(nil)
+				r.objSetProto(o, 0)
 			}
 		}
 		return obj, true
 	case bytecode.OpObjectRest:
-		src, excluded := args[0], args[1:]
-		if src.IsObject() && !jitCopyPlain(src.Object()) {
+		src, excluded := args[0], args[1:] // gcroot: the caller has them
+		if src.IsObject() && !r.jitCopyPlain(src.Object()) {
 			return Undefined, false
 		}
 		for _, k := range excluded {
@@ -131,16 +139,16 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		}
 		if src.IsObject() {
 			o := src.Object()
-			if out := r.jitRestPooled(o, excluded); out != nil {
+			if out := r.jitRestPooled(o, excluded); out != 0 {
 				return Obj(out), true
 			}
-			if int(o.valn) <= maxSlack && !o.hasRecord() {
+			if int(r.objValn(o)) <= maxSlack && !r.objHasRecord(o) {
 				// No more names than an object's own allocation is made for.
 				if out, ok := r.restShaped(o, excluded); ok {
 					return Obj(out), true
 				}
 			}
-			if jitApartBreaks(rootFor(ClassObject, r.proto.object)) {
+			if jitApartBreaks(r.rootFor(ClassObject, r.proto.object)) {
 				// More, a record, or one key after another: values apart, at
 				// a layout code may rely on (jitAddApart).
 				return Undefined, false
@@ -157,15 +165,15 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		if !callee.IsObject() || !list.IsObject() {
 			return Undefined, false
 		}
-		fd := callee.Object().fn()
+		fd := r.objFn(callee.Object())
 		if fd == nil || !jitLeafOp(fd.elemOp) || fd.realm != nil && fd.realm != r.Realm {
 			return Undefined, false
 		}
 		a := list.Object()
-		if a.class != ClassArray || a.flags&objHasSparseElements != 0 {
+		if r.objClass(a) != ClassArray || r.objFlags(a)&objHasSparseElements != 0 {
 			return Undefined, false
 		}
-		return r.jitLeafApply(fd, this, a.elemsOf())
+		return r.jitLeafApply(fd, this, r.objElems(a))
 	case bytecode.OpTemplateObject:
 		return Obj(r.templateObject(cl.fn, int(in.A))), true
 	case bytecode.OpDefineIndex:
@@ -177,7 +185,8 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			return obj, true
 		}
 		o := obj.Object()
-		if o.class != ClassObject && o.class != ClassFunction || jitBreaksCode(o) {
+		cls := r.objClass(o)
+		if cls != ClassObject && cls != ClassFunction || r.jitBreaksCode(o) {
 			// Or of an object code depends on the layout of -- a class's
 			// field defined on the object its base's constructor returned
 			// -- which Go's call with a frame defines (jitBreaksCode).
@@ -188,15 +197,15 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			return Undefined, false
 		}
 		flags := memberFlags(in.A)
-		if o.class == ClassObject && o.flags&objExtensible != 0 && o != r.global {
+		if cls == ClassObject && r.objFlags(o)&objExtensible != 0 && o != r.global {
 			// An ordinary object's, as a literal's: CreateDataProperty of a
 			// key it has not, or has as a property it may redefine, defines
 			// it as defineOwnProp does (defineProperty's installProperty).
-			if i := o.findOwn(k); (i < 0 || o.shape.keys[i].flags&propConfigurable != 0) && !jitGrowBreaks(o, 1) {
+			if i := r.objFindOwn(o, k); (i < 0 || r.objShape(o).keys[i].flags&propConfigurable != 0) && !r.jitGrowBreaks(o, 1) {
 				return obj, r.defineOwnProp(o, k, val, flags) == nil
 			}
 		}
-		if o.class == ClassObject && jitGrowBreaks(o, 1) {
+		if cls == ClassObject && r.jitGrowBreaks(o, 1) {
 			return Undefined, false
 		}
 		ok, err := r.defineProperty(o, k, &propDesc{
@@ -217,25 +226,25 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			return obj, true
 		}
 		o := obj.Object()
-		if o.class != ClassObject || o.flags&objExtensible == 0 {
+		if r.objClass(o) != ClassObject || r.objFlags(o)&objExtensible == 0 {
 			return Undefined, false
 		}
 		// The key's atom, which the call's word has in place of its name's
 		// index (the VM's NativeCalls).
 		key := Atom(in.A)
-		if e := (shapeEdge{key, propDefault}); key.IsIndex() && jitGrowBreaks(o, 1) || !key.IsIndex() && jitAddApart(o, e) {
+		if e := (shapeEdge{key, propDefault}); key.IsIndex() && r.jitGrowBreaks(o, 1) || !key.IsIndex() && r.jitAddApart(o, e) {
 			return Undefined, false
 		}
 		if !key.IsIndex() {
 			// An index is the record's (ordelems.go), which defineOwnProp
 			// gives it.
-			if next := o.transition(key, propDefault); next != nil {
-				o.appendTransition(val, markProgram(next))
+			if next := r.objTransition(o, key, propDefault); next != nil {
+				r.appendTransition(o, val, markProgram(next))
 				return obj, true
 			}
 		}
 		ok := r.defineOwnProp(o, key, val, propDefault) == nil
-		markProgram(o.shape)
+		markProgram(r.objShape(o))
 		return obj, ok
 	case bytecode.OpToPropertyKey:
 		v := args[0]
@@ -266,11 +275,11 @@ func (r *Runtime) jitDenseElems(src Value) ([]Value, bool) {
 		return nil, false
 	}
 	o := src.Object()
-	if o.class != ClassArray || o.proto() != r.proto.array || o.valn != 0 || o.flags&objHasSparseElements != 0 || !r.jitArrayIterates() {
+	if r.objClass(o) != ClassArray || r.objProto(o) != r.proto.array || r.objValn(o) != 0 || r.objFlags(o)&objHasSparseElements != 0 || !r.jitArrayIterates() {
 		return r.plainDenseElems(src)
 	}
-	els := o.elemsOf()
-	if o.flags&objSharedElems == 0 {
+	els := r.objElems(o)
+	if r.objFlags(o)&objSharedElems == 0 {
 		for i := range els {
 			if holeAt(&els[i]) {
 				return nil, false
@@ -287,10 +296,10 @@ func (r *Runtime) jitDenseElems(src Value) ([]Value, bool) {
 // of next.
 type jitArrayIter struct {
 	array, iter       *protoCell
-	valuesAt, nexts   *Object
+	valuesAt, nexts   uintptr
 	values, next      int32
-	proto             *Object
-	valuesFn, nextFns *Object
+	proto             uintptr
+	valuesFn, nextFns uintptr
 }
 
 // Its layout is what native code reads (abi.IterCellArray).
@@ -311,22 +320,22 @@ var _ [0]struct{} = [unsafe.Offsetof(jitArrayIter{}.nextFns) - abi.IterNextFn]st
 // intrinsics still.
 func (r *Runtime) jitArrayIterates() bool {
 	c := &r.jit.arrayIter
-	if c.proto != r.proto.array || c.array == nil || !c.array.valid || !c.iter.valid {
+	if Object(c.proto) != r.proto.array || c.array == nil || !c.array.valid || !c.iter.valid {
 		*c = jitArrayIter{}
 		ap, ip := r.proto.array, r.proto.arrayIter
 		key := r.atoms.internSymbol(r.wellKnown.iterator)
-		values, next := ap.findOwn(key), ip.findOwn(atomNext)
-		if values < 0 || next < 0 || ap.shape.keys[values].flags&propAccessor != 0 || ip.shape.keys[next].flags&propAccessor != 0 {
+		values, next := r.objFindOwn(ap, key), r.objFindOwn(ip, atomNext)
+		if values < 0 || next < 0 || r.objShape(ap).keys[values].flags&propAccessor != 0 || r.objShape(ip).keys[next].flags&propAccessor != 0 {
 			return false
 		}
 		array, iter := r.chainCell(ap), r.chainCell(ip)
 		if array == nil || iter == nil {
 			return false
 		}
-		*c = jitArrayIter{array: array, iter: iter, values: values, next: next, valuesAt: ap, nexts: ip,
-			proto: ap, valuesFn: r.arrayValuesFn, nextFns: r.arrayIterNextFn}
+		*c = jitArrayIter{array: array, iter: iter, values: values, next: next, valuesAt: uintptr(ap), nexts: uintptr(ip),
+			proto: uintptr(ap), valuesFn: uintptr(r.arrayValuesFn), nextFns: uintptr(r.arrayIterNextFn)}
 	}
-	return c.valuesAt.vals()[c.values].ref == unsafe.Pointer(r.arrayValuesFn) && c.nexts.vals()[c.next].ref == unsafe.Pointer(r.arrayIterNextFn)
+	return r.objValAt(Object(c.valuesAt), int(c.values)) == Obj(r.arrayValuesFn) && r.objValAt(Object(c.nexts), int(c.next)) == Obj(r.arrayIterNextFn)
 }
 
 // jitCopyEntries is how many object spreads the runtime remembers how to
@@ -341,8 +350,8 @@ const jitCopyEntries = 1 << abi.CopyBits
 // own keys' (shapeKeys), none of which the target had. A source with a
 // record of its index keys (ordelems.go) has its names' values at slots
 // (recordNames) and its record at rec less one: the target is given a copy
-// of the record after them, in a record taken from pool, made with the
-// room of the source's record.
+// of the record after them, in a record taken from pool, with the most room
+// a copy Go made for the entry had: as many values as its source had.
 type jitCopyEntry struct {
 	src, from, to *shape
 	slots         []int32
@@ -374,102 +383,99 @@ func jitCopySlot(src, from *shape) int {
 // values appended, the target given the layout the copy took it to, with
 // no key looked up -- as V8's CloneObjectIC copies a fast object's
 // properties by its map. It reports whether it made it.
-func (r *Runtime) jitCopyFast(t, o *Object) bool {
+func (r *Runtime) jitCopyFast(t, o Object) bool {
 	c := r.jit.copies
-	s, from := o.shape, t.shape
-	if c == nil || s == nil || from == nil || o.class != ClassObject {
+	s, from := r.objShape(o), r.objShape(t)
+	if c == nil || s == nil || from == nil || r.objClass(o) != ClassObject {
 		return false
 	}
 	e := &c[jitCopySlot(s, from)]
-	if e.src != s || e.from != from || int(t.valn) != int(from.n) || int(o.valn) != int(s.n) {
+	if e.src != s || e.from != from || int(r.objValn(t)) != int(from.n) || int(r.objValn(o)) != int(s.n) {
 		return false
 	}
-	var rec *Value
-	inBlock := false
+	var recRef heap.Ref
 	if e.rec != 0 {
-		// A record of one word: copied into the room the target's own
-		// allocation has for it, where that holds its values, else into
-		// values from the pool, of no less room than the source's.
-		if rec = &o.vals()[e.rec-1]; !recordWord(rec) || t.flags&(objElemRecord|objElemsWatched) != 0 {
+		// A record of one word: copied into one of the pool's, where its
+		// values fit there.
+		recRef = r.objValAt(o, int(e.rec-1)).HeapValue().Ref()
+		if !r.isRecordWordRef(recRef) || r.objFlags(t)&(objElemRecord|objElemsWatched) != 0 {
 			return false
 		}
-		if k := bits.OnesCount64(wordBits(rec)); t.recBlock != 0 && int(t.recBlock) >= k {
-			inBlock = true
-		} else if int(o.recRoom) > int(e.pool.Room) {
+		if bits.OnesCount64(r.heap.RecordWordHeader(recRef).Mask) > int(e.pool.Room) {
 			return false
 		}
 	}
-	n := int(t.valn) + len(e.slots)
-	if rec != nil {
+	n := int(r.objValn(t)) + len(e.slots)
+	if recRef != heap.RefNull {
 		n++
 	}
-	if int(t.valc) < n || t.flags&objInlineProps == 0 {
+	if int(r.objValc(t)) < n || r.objFlags(t)&objInlineProps == 0 {
 		if jitApartBreaks(e.to) {
 			return false
 		}
-		if int(t.valc) < n {
-			t.reserveTable(n)
+		if int(r.objValc(t)) < n {
+			r.reserveTable(t, n)
 		}
 	}
 	for _, i := range e.slots {
-		t.appendVal(o.vals()[i])
+		r.objAppendVal(t, r.objValAt(o, int(i)))
 	}
-	if rec != nil && inBlock {
-		// The source's values, as many as it has indices, to the target's
-		// room, which keeps its size.
-		b := wordBits(rec)
-		k := bits.OnesCount64(b)
-		d := (*Value)(t.recordBlockAt())
-		copy(unsafe.Slice(d, k), wordValues(rec, o.recRoom)[:k])
-		t.recRoom = t.recBlock
-		t.appendVal(wordValue(b, d))
-		t.flags |= objElemRecord
-	} else if rec != nil {
+	if recRef != heap.RefNull {
 		// Values from the pool, which native code takes from too; Go fills
 		// it where it is empty.
 		if e.pool.Count == 0 {
-			jitFillRecords(e.pool)
+			r.jitFillRecords(e.pool)
+			if e.pool.Count == 0 {
+				return false
+			}
 		}
 		e.pool.Count--
-		d := (*Value)(e.pool.Objects[e.pool.Count])
-		e.pool.Objects[e.pool.Count] = nil
-		room := uint8(e.pool.Room)
-		w := wordValue(wordBits(rec), d)
-		copy(wordValues(&w, room), wordValues(rec, o.recRoom))
-		t.recRoom = room
-		t.appendVal(w)
-		t.flags |= objElemRecord
+		dstRef := heap.Ref(e.pool.Refs[e.pool.Count])
+		e.pool.Refs[e.pool.Count] = 0
+		b := r.heap.RecordWordHeader(recRef).Mask
+		k := bits.OnesCount64(b)
+		r.heap.RecordWordHeader(dstRef).Mask = b
+		srcVals := r.recordWordVals(recRef)[:k]
+		for j, sv := range srcVals {
+			r.heap.SetRecordWordSlot(dstRef, j, sv.HeapValue())
+		}
+		r.objAppendVal(t, Value(heap.RefValue(heap.TagElemsRecordSlot, dstRef)))
+		r.objAddFlags(t, objElemRecord)
 	}
-	t.shape = e.to
-	t.noteApart(apartReserved)
-	if e.to.index == nil && int(t.valn) > linearScanLimit {
-		t.buildIndex()
+	r.objSetShape(t, e.to)
+	r.noteApart(t, apartReserved)
+	if e.to.index == nil && int(r.objValn(t)) > linearScanLimit {
+		r.objBuildIndex(t)
 	}
 	if verifyShapes {
-		checkShape(t)
+		r.checkShape(t)
 	}
 	return true
 }
 
 // jitRestPooled is an object pattern's rest of o but the keys excluded, as
-// one made before by o's layout (restByLayout), or nil where there was
-// none. It fills the pool native code takes the next ones from
-// (abi.RestPool), where that is empty or not made yet: this one did not
-// come from it.
-func (r *Runtime) jitRestPooled(o *Object, excluded []Value) *Object {
+// one made before by o's layout (restByLayout), or 0 where there was none.
+// It fills the pool native code takes the next ones from (abi.RestPool),
+// where that is empty or not made yet: this one did not come from it. Only
+// a rest whose values the object holds itself has a pool: native code
+// writes them with no table's cards to mark.
+func (r *Runtime) jitRestPooled(o Object, excluded []Value) Object {
 	e := restKept[struct{}](r, o, excluded)
 	if e == nil {
-		return nil
+		return 0
 	}
-	if len(e.slots) > maxBlockRoom && jitApartBreaks(e.to) {
-		// Its values take a table apart, at a layout code relies on having
-		// none: the caller's code is not to break under it.
-		return nil
+	if len(e.slots) > maxBlockRoom {
+		if jitApartBreaks(e.to) {
+			// Its values take a table apart, at a layout code relies on
+			// having none: the caller's code is not to break under it.
+			return 0
+		}
+		return restOf[struct{}](r, e, o)
 	}
 	if e.to.index == nil && len(e.slots) > linearScanLimit {
 		// Its first object builds the layout's index, which native code
 		// does not.
-		return restOf[struct{}](e, o)
+		return restOf[struct{}](r, e, o)
 	}
 	pool := (*abi.ObjectPool)(e.pool)
 	if pool == nil {
@@ -477,17 +483,27 @@ func (r *Runtime) jitRestPooled(o *Object, excluded []Value) *Object {
 		e.pool = unsafe.Pointer(pool)
 	}
 	if pool.Count == 0 {
-		if pool.Size == 0 {
-			pool.Size = abi.PoolSize
-		} else {
-			pool.Size = min(2*pool.Size, abi.PoolCapacity)
+		pool.Size = poolGrown(pool)
+		r.jitFillObjectPool(pool, e.proto, e.to, max(len(e.slots), 1))
+		for _, p := range pool.Refs[:pool.Count] {
+			r.heap.ObjSetValn(heap.Ref(p), uint32(len(e.slots)))
 		}
-		jitFillObjectPool(pool, e.proto, e.to, max(len(e.slots), 1))
-		for _, p := range pool.Objects[:pool.Count] {
-			(*Object)(p).valn = uint32(len(e.slots))
-		}
+		// The next collection, a minor one too, drains it (jitDrainRest) as
+		// it looks at the layout's record.
+		r.heap.TouchRecord(heap.RecordShape, r.objShape(o).recordID)
 	}
-	return restOf[struct{}](e, o)
+	return restOf[struct{}](r, e, o)
+}
+
+// jitDrainRest empties e's pool at a collection, which keeps no object
+// nothing has taken: the next rest fills it again. A pool being filled is
+// the runtime's to trace (jitState's fillingPool).
+func (r *Runtime) jitDrainRest(e *restLayout) {
+	pool := (*abi.ObjectPool)(e.pool)
+	if r.jit != nil && r.jit.fillingPool == pool {
+		return
+	}
+	drainPool(pool)
 }
 
 // The layout of a rest kept by layout is what native code reads
@@ -509,25 +525,29 @@ var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.pool) - abi.RestPool]struct{}{
 // (shapeKeys), none of which t had -- each appended -- and t's layouts
 // before and after are shared, the second the first's descendant by
 // those keys, in their order, with the default attributes.
-func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
+func (r *Runtime) jitCopyLearn(t, o Object, from *shape, n int) {
 	c := r.shapeKeys(o)
-	to := t.shape
+	tShape := r.objShape(t)
+	oShape := r.objShape(o)
+	to := tShape
 	var rec int32
 	room, extra := 0, 0
-	if o.hasRecord() {
+	if r.objHasRecord(o) {
 		// Its names, then a copy of its record after them, as the spread
 		// of it makes them (copyDataProps), where the record is of one
-		// word: values of its room taken from a pool.
-		if c = r.recordNames(o); c == nil || !recordWord(o.recordSlot()) ||
-			t.flags&objElemRecord == 0 || to == nil || to.key != atomElemsSlot || to.flags != propPrivate || to.unique || to.loose {
+		// word: one of the room this copy's has, taken from a pool.
+		recRef, slotIdx := r.recordRefOf(o)
+		made, _ := r.recordRefOf(t)
+		if c = r.recordNames(o); c == nil || !r.isRecordWordRef(recRef) || !r.isRecordWordRef(made) ||
+			r.objFlags(t)&objElemRecord == 0 || to == nil || to.key != atomElemsSlot || to.flags != propPrivate || to.unique || to.loose {
 			return
 		}
-		rec, room, extra = o.findOwn(atomElemsSlot)+1, max(int(o.recRoom), 1), 1
+		rec, room, extra = slotIdx+1, max(int(r.heap.RecordWordHeader(made).Aux16), 1), 1
 		to = to.parent
 	}
 	if c == nil || !c.copyable || from == nil || to == nil || from.unique || from.loose || to.unique || to.loose ||
-		n != int(from.n) || int(t.valn) != n+len(c.slots)+extra || int(o.valn) != int(o.shape.n) ||
-		t.shape.index == nil && int(t.shape.n) > linearScanLimit {
+		n != int(from.n) || int(r.objValn(t)) != n+len(c.slots)+extra || int(r.objValn(o)) != int(oShape.n) ||
+		tShape.index == nil && int(tShape.n) > linearScanLimit {
 		// Native code makes it as remembered (abi.CopyBits), and builds no
 		// index: one the layout needs it has, made by this copy.
 		return
@@ -545,11 +565,13 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 	if r.jit.copies == nil {
 		r.jit.copies = new([jitCopyEntries]jitCopyEntry)
 	}
-	if to := t.shape; !to.unique {
-		// The layout copies are given: kept, so that no sweep drops it.
-		remember(to)
+	if !tShape.unique {
+		// The layout copies are given: a cache's, so that it does not change
+		// in place. The entry goes with it once a major collection finds no
+		// object of it (sweepJITWeak).
+		remember(tShape)
 	}
-	e := jitCopyEntry{src: o.shape, from: from, to: t.shape, slots: c.slots, rec: rec}
+	e := jitCopyEntry{src: oShape, from: from, to: tShape, slots: c.slots, rec: rec}
 	e.block = int32(len(c.slots))
 	for i, slot := range c.slots {
 		if int(slot) != i {
@@ -558,26 +580,35 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 		}
 	}
 	if rec != 0 {
+		// Where a source had more indices than the last one's pool has room
+		// for, both take from the larger.
+		if old := &r.jit.copies[jitCopySlot(oShape, from)]; old.src == oShape && old.from == from && old.pool != nil {
+			room = max(room, int(old.pool.Room))
+		}
 		e.pool = &abi.ObjectPool{Room: uint64(room)}
-		jitFillRecords(e.pool)
+		r.jitFillRecords(e.pool)
 	}
-	r.jit.copies[jitCopySlot(o.shape, from)] = e
+	r.jit.copies[jitCopySlot(oShape, from)] = e
 }
 
 // jitFillRecords fills pool, a copy's of objects with records of their index
 // keys of one word (jitCopyEntry), with values of its room: twice as many
 // each time it runs out, up to abi.PoolCapacity, as an object pool is
 // filled.
-func jitFillRecords(pool *abi.ObjectPool) {
-	if pool.Size == 0 {
-		pool.Size = abi.PoolSize
-	} else {
-		pool.Size = min(2*pool.Size, abi.PoolCapacity)
+func (r *Runtime) jitFillRecords(pool *abi.ObjectPool) {
+	pool.Size = poolGrown(pool)
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
 	for i := range int(pool.Size) {
-		pool.Objects[i] = unsafe.Pointer(&make([]Value, pool.Room)[0])
+		ref, err := r.heap.AllocRecordWordCap(0, int(pool.Room))
+		if err != nil {
+			return
+		}
+		pool.Refs[i] = uint32(ref)
+		pool.Count = uint64(i + 1)
 	}
-	pool.Count = pool.Size
 }
 
 // jitLeafApply applies fd, a leaf's function of this realm (jitLeafOp),
@@ -589,7 +620,7 @@ func (r *Runtime) jitLeafApply(fd *funcData, this Value, args []Value) (Value, b
 		if !leafChecks[op](r, this, args) {
 			return Undefined, false
 		}
-		v, err := fd.native(r, this, args)
+		v, err := r.callNative(fd, this, args)
 		return v, err == nil
 	case op > elemRandom:
 		return leafOps[op](r, this, args, true)
@@ -607,11 +638,12 @@ func (r *Runtime) jitLeafApply(fd *funcData, this Value, args []Value) (Value, b
 // object spread and rest do, runs no script: an ordinary object or array,
 // none of whose enumerable properties is an accessor -- no proxy, whose
 // traps would run, no module namespace, whose bindings may throw.
-func jitCopyPlain(o *Object) bool {
-	if o.class != ClassObject && o.class != ClassArray {
+func (r *Runtime) jitCopyPlain(o Object) bool {
+	cls := r.objClass(o)
+	if cls != ClassObject && cls != ClassArray {
 		return false
 	}
-	for _, k := range o.keys() {
+	for _, k := range r.objKeys(o) {
 		if k.flags&(propAccessor|propEnumerable|propDeleted) == propAccessor|propEnumerable {
 			return false
 		}

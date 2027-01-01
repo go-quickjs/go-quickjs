@@ -18,6 +18,7 @@ func TestJITParkEmptyCacheAllocatesNothing(t *testing.T) {
 		t.Fatalf("%d entries cached before any compile", len(s.regCache))
 	}
 	before := s.parkings
+	// Go's alone: the JIT's cache is Go's.
 	if n := testing.AllocsPerRun(100, func() { s.jitRegParkSome(1 << 20) }); n != 0 {
 		t.Errorf("a parking with nothing to park allocated %v times", n)
 	}

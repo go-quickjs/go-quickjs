@@ -176,10 +176,10 @@ func TestJITAddNumbersCallNoGo(t *testing.T) {
 						t.Fatalf("got %s, want %s", got, want)
 					}
 					if got := calls - was; got > n/20 {
-						t.Errorf("%d calls of Go in %d turns of two numbers", got, n)
+						countErrorf(t, "%d calls of Go in %d turns of two numbers", got, n)
 					}
 					if r.jit.interpreted != left || e.ssaStats.entries == entries {
-						t.Errorf("%d runs finished in the interpreter, %d entries", r.jit.interpreted-left, e.ssaStats.entries-entries)
+						countErrorf(t, "%d runs finished in the interpreter, %d entries", r.jit.interpreted-left, e.ssaStats.entries-entries)
 					}
 				})
 			}
@@ -187,10 +187,9 @@ func TestJITAddNumbersCallNoGo(t *testing.T) {
 	}
 }
 
-// The routine a sum of two numbers clears its keep cell with
-// (refClearRoutine) is in no loop's count, whichever loop asks for it: a
-// loop that adds on some turns alone goes on counting its budget in a
-// register (mir.CheckBudgets, which the package's tests set).
+// What a sum of two numbers does out of line (mir's addNumbers) is in no
+// loop's count, whichever loop asks for it: a loop that adds on some turns
+// alone goes on counting its budget in a register (mir.CheckBudgets, which the package's tests set).
 func TestJITAddNumbersKeepsTheLoopsBudget(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend || !regNativeDefault {
@@ -303,7 +302,7 @@ func TestJITAddNumbersStopsAtTheInterpretersTurn(t *testing.T) {
 					want, entries := stop(t, interpreter, left), e.ssaStats.entries
 					got := stop(t, r, left)
 					if got != want {
-						t.Errorf("%d back edges left: stopped after turn %s, the interpreter after %s", left, got, want)
+						countErrorf(t, "%d back edges left: stopped after turn %s, the interpreter after %s", left, got, want)
 					}
 					if n, err := strconv.Atoi(want); err != nil || n >= left {
 						t.Errorf("%d back edges left: the interpreter stopped after turn %s", left, want)

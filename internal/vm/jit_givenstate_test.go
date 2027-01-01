@@ -61,7 +61,7 @@ func TestJITLoopStateOfGivenFrames(t *testing.T) {
 	run := func(t *testing.T, setup, call string, refused []string, warm int, jit, background bool) string {
 		r := newTestRuntime(t, Config{JIT: jit}.withNative(jit))
 		defer r.Close()
-		r.global.setOwnRaw(r.atoms.intern("walk"), Obj(r.newNativeFunc("walk", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("walk"), Obj(r.newNativeFunc("walk", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			r.frameAt(0)
 			return Undefined, nil
 		})), propDefault)
@@ -90,7 +90,7 @@ func TestJITLoopStateOfGivenFrames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out = v.String().Go()
+			out = r.strGo(v.String())
 		}
 		if jit && !background && r.jit.jitInEndRuns == 0 {
 			t.Error("no call the handlers made ended in another function")
@@ -157,11 +157,11 @@ func TestJITFrameGivenBetweenLikes(t *testing.T) {
 	}
 	for i, name := range []string{"a call the handlers made", "a level's frame run again", "a level's call in tail position", "a loop at a header", "a loop at a header"} {
 		if ways[i] == 0 {
-			t.Errorf("no frame of %s ended in another function", name)
+			countErrorf(t, "no frame of %s ended in another function", name)
 		}
 	}
 	if ways[4] == 0 {
-		t.Error("no run stopped")
+		countErrorf(t, "no run stopped")
 	}
 	t.Logf("ends in another function, by way: %v; runs stopped: %d", ways[:4], ways[4])
 }
@@ -222,7 +222,7 @@ func givenLikesRun(t *testing.T, src string, refused []string, seed, warm int, j
 	walks, stopAt, halts := 0, -1, 0
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
-	r.global.setOwnRaw(r.atoms.intern("walk"), Obj(r.newNativeFunc("walk", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("walk"), Obj(r.newNativeFunc("walk", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		r.frameAt(0)
 		if walks++; walks == stopAt {
 			r.SetContext(stopped)
@@ -267,7 +267,7 @@ func givenLikesRun(t *testing.T, src string, refused []string, seed, warm int, j
 		if err != nil {
 			t.Fatal(err)
 		}
-		out.WriteString(v.String().Go() + "\n")
+		out.WriteString(r.strGo(v.String()) + "\n")
 	}
 	if !jit {
 		return out.String(), [5]uint64{}

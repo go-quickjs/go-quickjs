@@ -110,7 +110,7 @@ func TestJITPlainLoopAfterGenerators(t *testing.T) {
 				}
 				last = now
 			}
-			t.Fatalf("the plain loop's work does not settle: %+v", last)
+			countFatalf(t, "the plain loop's work does not settle: %+v", last)
 			return last
 		}
 		before := measure()
@@ -118,7 +118,7 @@ func TestJITPlainLoopAfterGenerators(t *testing.T) {
 			t.Fatal("a generator's steps linked before any generator ran")
 		}
 		if before.views == 0 {
-			t.Fatalf("the plain loop views no level: %+v; the test tests nothing", before)
+			countFatalf(t, "the plain loop views no level: %+v; the test tests nothing", before)
 		}
 		for range 30 {
 			if got := run(`gens(1000)`); got != want {
@@ -126,7 +126,7 @@ func TestJITPlainLoopAfterGenerators(t *testing.T) {
 			}
 		}
 		if !jitGensLinkedForTest(r) {
-			t.Fatal("no generator's steps linked to native callers: the test tests nothing")
+			countFatalf(t, "no generator's steps linked to native callers: the test tests nothing")
 		}
 		after := measure()
 		run(`hold(3000)`)
@@ -134,7 +134,7 @@ func TestJITPlainLoopAfterGenerators(t *testing.T) {
 		t.Logf("plain(1000) = %s; before %+v, after a generator %+v, one suspended %+v", want, before, after, live)
 		for _, w := range []jitFrameWork{after, live} {
 			if w.found > before.found || w.views > before.views || w.lazyMade > before.lazyMade || w.records > before.records {
-				t.Errorf("the plain loop's work grew: %+v before any generator, %+v after", before, w)
+				countErrorf(t, "the plain loop's work grew: %+v before any generator, %+v after", before, w)
 			}
 		}
 	})

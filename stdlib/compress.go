@@ -9,6 +9,7 @@ import (
 	"io"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // maxInflated bounds what one decompression may produce, so that a small input
@@ -28,6 +29,9 @@ const maxInflated = 1 << 30
 //
 //	import {gzipSync, gunzipSync} from "zlib"
 func Compression(rt *quickjs.Runtime) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	c := &compressHost{rt: rt}
 	host := rt.NewObject()
 	if err := setAll(host, map[string]any{

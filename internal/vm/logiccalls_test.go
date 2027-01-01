@@ -68,7 +68,7 @@ func TestLogicalCallsAndNullish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	t.Run("strict-null", func(t *testing.T) {
@@ -99,7 +99,7 @@ out.push(n); out.join("|")`))
 			t.Fatal(err)
 		}
 		want := "110010|001110|" + strings.Repeat("001101|", 13) + "true|false|gg|true|false|ReferenceError|1"
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	})

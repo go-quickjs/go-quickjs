@@ -64,12 +64,8 @@ type feedbackHooks struct {
 	// plain goes on in plain's handler of the operation: from the end of
 	// the part's own path where main, from its out-of-line code where not.
 	plain func(main bool)
-	// later lays out-of-line code: at once in the variant's block, after
-	// the stencil's own path in a stencil (amd64_stencil.go).
+	// later lays out-of-line code: at once in the variant's block.
 	later func(func())
-	// stencil says the part is a stencil's, whose frame runs in baseline
-	// code already: a back edge has no table to switch.
-	stencil bool
 }
 
 // feedbackPartAMD64 is the feedback variant's own part of op's handler:
@@ -103,7 +99,7 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 	}()
 	keep := func(f func()) { cold = append(cold, f) }
 	if jumps, bc := feedbackJumps(op); jumps {
-		feedbackEdgeAMD64(a, bc, !h.stencil, keep)
+		feedbackEdgeAMD64(a, bc, true, keep)
 	}
 	if partner, ok := latticeStepPartner(op); ok {
 		// A step-and-branch: its partner's lattice, which plain's
@@ -169,10 +165,8 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 		a.Store8(R9, enters, R8)
 		a.Bind(skip)
 		skip = a.NewLabel()
-		if !h.stencil {
-			// The baseline tier's budget: the run's work, RCX still.
-			blTickAMD64(a, false, keep)
-		}
+		// The baseline tier's budget: the run's work, RCX still.
+		blTickAMD64(a, false, keep)
 		// The lattice's last byte: the function has run to a return.
 		latticeRanAMD64(a, skip)
 		// The caller's tier: the baseline table where its template has
@@ -193,12 +187,10 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 		if op == bytecode.RCallWT || op == bytecode.RCallMWT {
 			feedbackDeepAMD64(a)
 		}
-		if !h.stencil {
-			// The callee's tier, where the site's cache holds it.
-			a.Bind(skip)
-			skip = a.NewLabel()
-			blCalleeAMD64(a, skip)
-		}
+		// The callee's tier, where the site's cache holds it.
+		a.Bind(skip)
+		skip = a.NewLabel()
+		blCalleeAMD64(a, skip)
 	}
 	a.Bind(skip)
 	h.plain(true)
@@ -265,21 +257,11 @@ func blCalleeAMD64(a *Asm, skip Label) {
 // which plain's handlers set before they read them.
 func feedbackEdgeAMD64(a *Asm, bc, up bool, later func(func())) {
 	fwd, toBL := a.NewLabel(), a.NewLabel()
-	if st := latticeStencil; st != nil {
-		// A stencil's offset, a constant of its instruction.
-		kind := uint8(holeSC)
-		if bc {
-			kind = holeBC
-		}
-		a.MovImm(RCX, 0xFFFFFFFF80000000)
-		st.cur.holes = append(st.cur.holes, stencilHolePos{pos: a.Len() - 4, kind: kind})
+	a.MovRR(RCX, RAX)
+	if bc {
+		a.ShiftImm(Sar, RCX, 32, true)
 	} else {
-		a.MovRR(RCX, RAX)
-		if bc {
-			a.ShiftImm(Sar, RCX, 32, true)
-		} else {
-			a.ShiftImm(Sar, RCX, 48, true)
-		}
+		a.ShiftImm(Sar, RCX, 48, true)
 	}
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondNS, fwd)
@@ -318,7 +300,12 @@ func feedbackEdgeAMD64(a *Asm, bc, up bool, later func(func())) {
 func blCallerAMD64(a *Asm, skip Label) {
 	a.CmpMemImm8(RDI, ncDepth, 0)
 	a.Jcc(CondE, skip)
-	a.Load(R8, R12, recClos)
+	a.Load(R9, RDI, ncRC)
+	a.LoadS32(R8, R9, offRCLocals)
+	a.LeaIdx(R8, R12, R8, 8, recClos)
+	a.Load(R8, R8, 0)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, skip)
 	a.Load(R8, R8, offClCode)
 	a.AddMem(R8, RDI, ncCCBase)
 	a.CmpMemImm8(R8, ccRel(off("closureCode.jitBLMap")), 0)
@@ -414,9 +401,9 @@ func blNoteTypedAMD64(a *Asm, back Label) {
 }
 
 // feedbackBigAMD64 is the feedback variant's handler of op, an operator
-// plain's handler makes of two BigInts held in their Values (feedback.go,
+// plain's handler makes of two BigInts (feedback.go,
 // feedbackBigOps), of R[A] and R[B] where ab, else of R[B] and R[C]: where
-// both are such BigInts and the site's marks (regCode's bigSeen) have none
+// both are BigInts and the site's marks (regCode's bigSeen) have none
 // of its register pc, the exit stub, through the table, for Go to make
 // the operation and its mark; plain's handler of op otherwise. Where x is
 // not nil, the lattice's code (latticeAMD64) comes in at its labels: at
@@ -428,10 +415,10 @@ func feedbackBigAMD64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeEx
 	plainOp, exit := a.NewLabel(), a.NewLabel()
 	seen, kinds := feedbackBigSeen(), feedbackBigKinds()
 	// The operands' registers' offsets in the window, as decA, decB and
-	// decC make them: their 16-bit indexes times 16.
-	shifts := [2]uint8{28, 44}
+	// decC make them: their 16-bit indexes times 8.
+	shifts := [2]uint8{29, 45}
 	if ab {
-		shifts = [2]uint8{12, 28}
+		shifts = [2]uint8{13, 29}
 	}
 	if x != nil {
 		a.Bind(x.none)
@@ -439,7 +426,7 @@ func feedbackBigAMD64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeEx
 	for i, sh := range shifts {
 		a.MovRR(RSI, RAX)
 		a.ShiftImm(Shr, RSI, sh, true)
-		a.OpImm(And, RSI, 0xFFFF0, false)
+		a.OpImm(And, RSI, 0x7FFF8, false)
 		a.LoadIdx(latticeWordsAMD64(2)[i], R12, RSI, 1, 0)
 	}
 	if x != nil {
@@ -447,13 +434,20 @@ func feedbackBigAMD64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeEx
 	}
 	a.MovImm(RCX, shortBigBase)
 	for _, w := range latticeWordsAMD64(2) {
+		ok := a.NewLabel()
 		a.Op(Cmp, w, RCX, true)
-		a.Jcc(CondB, plainOp)
+		a.Jcc(CondAE, ok)
+		a.MovRR(R9, w)
+		a.ShiftImm(Shr, R9, 32, true)
+		a.MovImm(RSI, heapBigBits>>32)
+		a.Op(Cmp, R9, RSI, true)
+		a.Jcc(CondNE, plainOp)
+		a.Bind(ok)
 	}
 	if x != nil {
 		a.Bind(x.known)
 	}
-	// Two BigInts held in their Values: the site's marks, none yet.
+	// Two BigInts: the site's marks, none yet.
 	a.Load(R9, RDI, ncRC)
 	a.Load(R9, R9, seen)
 	a.Op(Test, R9, R9, true)

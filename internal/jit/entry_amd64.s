@@ -35,7 +35,7 @@ TEXT ·callGo(SB), NOSPLIT|NOFRAME, $0-0
 	ADJSP $-24
 	JMP AX
 
-// storeRef is where native code stores a pointer word while the collector
+// storeRef is where native code stores a pointer of Go's while Go's collector
 // marks (abi.Encoding's StoreRef): the word's address in AX, the pointer in
 // CX, where to go on in R11, its context in DI. It is a function that the
 // Go function that entered the code called, as callGo is, calling

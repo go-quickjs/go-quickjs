@@ -5,6 +5,7 @@ package vm
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/vm/stringroutines"
 )
@@ -28,6 +29,7 @@ const (
 	jitStrRefillDisableMemo = 8  // turn off r.concatMemo and clear slots/recent
 	jitStrRefillPairMemo    = 9  // allocate r.concats (*pairMemo) if nil
 	jitStrRefillJoinAlloc   = 10 // allocate flat String of ss.saveTotal bytes into ss.joinOut
+	jitStrRefillSlice       = 11 // refill slicePool
 
 	jitJoinMaxElems = 4096
 	jitJoinMaxBytes = 16384
@@ -38,43 +40,10 @@ const (
 	jitIndexOfMaxSubject = 128
 )
 
-// Keep the zero-sized field before the bytes. At the end Go gives
-// it padding, pushing the block into the next size class.
-type jitStr16 struct {
-	String
-	_ [0]func()
-	b [jitStrRoom0]byte
-}
-type jitStr32 struct {
-	String
-	_ [0]func()
-	b [jitStrRoom1]byte
-}
-type jitStr48 struct {
-	String
-	_ [0]func()
-	b [jitStrRoom2]byte
-}
-type jitStr64 struct {
-	String
-	_ [0]func()
-	b [jitStrRoom3]byte
-}
-type jitStr80 struct {
-	String
-	_ [0]func()
-	b [jitStrRoom4]byte
-}
-type jitStr128 struct {
-	String
-	_ [0]func()
-	b [jitStrRoom5]byte
-}
-
 // jitStringScratch is a runtime's scratch workspace and flat/rope string pools
 // for native string routines (internal/vm/stringroutines). Native code holds
 // *jitStringScratch in DI (amd64) / R0 (arm64) throughout a routine body so it
-// is preserved across storeRef and jitStrRefillStub calls.
+// is preserved across jitStrRefillStub calls.
 type jitStringScratch struct {
 	rt *Runtime
 
@@ -87,9 +56,10 @@ type jitStringScratch struct {
 	// RoutineIndexOf goes on for what it does not make.
 	slowIndexOf uintptr
 	refillStub  uintptr
+	cageBase    uintptr
 	emptyStr    uintptr
-	commaStr    *String
-	joinOut     *String
+	commaStr    String
+	joinOut     String
 
 	// Saved caller state and per-call scratch across storeRef / refill calls.
 	saveCtx   uintptr
@@ -110,10 +80,11 @@ type jitStringScratch struct {
 	numBuf  [abi.MaxGoArgs][16]byte
 
 	// Size-classed pooled flat strings (16, 32, 48, 64, 80 and 128 bytes of
-	// room, jitStrRoom0..5) and 48-byte rope nodes, allocated and refilled
-	// lazily by jitStrRefillGo.
-	strPools [jitStrClasses]*abi.ObjectPool
-	ropePool *abi.ObjectPool
+	// room, jitStrRoom0..5), 24-byte rope nodes, and 32-byte slice strings,
+	// allocated and refilled lazily by jitStrRefillGo.
+	strPools  [jitStrClasses]*abi.ObjectPool
+	ropePool  *abi.ObjectPool
+	slicePool *abi.ObjectPool
 
 	_ [0]func()
 }
@@ -130,7 +101,8 @@ func newJITStringScratch(r *Runtime) *jitStringScratch {
 		slowJoin:    jitLeafFastAddr(),
 		slowIndexOf: jitIndexOfStubAddr(),
 		refillStub:  jitStrRefillStubAddr(),
-		emptyStr:    uintptr(unsafe.Pointer(emptyString)),
+		cageBase:    r.heap.Base(),
+		emptyStr:    uintptr(emptyString),
 		commaStr:    r.commaString(),
 	}
 }
@@ -151,6 +123,12 @@ func jitStrRefillStubAddr() uintptr
 // from jitStrRefillStub in jit_leaffast_*.s.
 func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 	r := ss.rt
+	if r.jit != nil && r.jit.bridged != 0 {
+		r.jit.bridgeUntaken++
+		if h := jitBridgeUntakenCheck; h != nil && ss.saveCtx != 0 {
+			h(r, (*abi.Context)(nativePtr(&ss.saveCtx)))
+		}
+	}
 	if r.meter != nil {
 		return
 	}
@@ -159,32 +137,35 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 		if ss.strPools[0] == nil {
 			ss.strPools[0] = new(abi.ObjectPool)
 		}
-		jitFillStrPool16(ss.strPools[0])
+		jitFillStrPool16(r, ss.strPools[0])
 	case jitStrRefill0 + 1:
+		if r.jitTest.noRopeRefill {
+			return
+		}
 		if ss.strPools[1] == nil {
 			ss.strPools[1] = new(abi.ObjectPool)
 		}
-		jitFillStrPool32(ss.strPools[1])
+		jitFillStrPool32(r, ss.strPools[1])
 	case jitStrRefill0 + 2:
 		if ss.strPools[2] == nil {
 			ss.strPools[2] = new(abi.ObjectPool)
 		}
-		jitFillStrPool48(ss.strPools[2])
+		jitFillStrPool48(r, ss.strPools[2])
 	case jitStrRefill0 + 3:
 		if ss.strPools[3] == nil {
 			ss.strPools[3] = new(abi.ObjectPool)
 		}
-		jitFillStrPool64(ss.strPools[3])
+		jitFillStrPool64(r, ss.strPools[3])
 	case jitStrRefill0 + 4:
 		if ss.strPools[4] == nil {
 			ss.strPools[4] = new(abi.ObjectPool)
 		}
-		jitFillStrPool80(ss.strPools[4])
+		jitFillStrPool80(r, ss.strPools[4])
 	case jitStrRefill0 + 5:
 		if ss.strPools[5] == nil {
 			ss.strPools[5] = new(abi.ObjectPool)
 		}
-		jitFillStrPool128(ss.strPools[5])
+		jitFillStrPool128(r, ss.strPools[5])
 	case jitStrRefillRope:
 		if r.jitTest.noRopeRefill {
 			return
@@ -192,7 +173,7 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 		if ss.ropePool == nil {
 			ss.ropePool = new(abi.ObjectPool)
 		}
-		jitFillRopePool(ss.ropePool)
+		jitFillRopePool(r, ss.ropePool)
 	case jitStrRefillEnsureMemo:
 		if r.concatMemo == nil {
 			r.concatMemo = new(concatMemo)
@@ -209,12 +190,27 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 			r.concats = new(pairMemo)
 		}
 	case jitStrRefillJoinAlloc:
+		ss.joinOut = 0
 		n := int(ss.saveTotal)
 		if n > 0 && n <= jitJoinMaxBytes {
-			out, room := newFlatBytes(n)
-			out.s = unsafe.String(unsafe.SliceData(room), n)
-			ss.joinOut = out
+			if ss.saveFlags&uint64(heap.StrFlagASCII) != 0 {
+				out, _ := r.newFlatASCII(n)
+				ss.joinOut = out
+			} else {
+				flags := uint16(ss.saveFlags) & (heap.StrFlagEndsHigh | heap.StrFlagStartsLow)
+				if ref, _, err := r.heap.AllocFlatUTF8Bytes(n, uint32(ss.saveUnits), flags); err == nil {
+					ss.joinOut = String(ref)
+				}
+			}
 		}
+	case jitStrRefillSlice:
+		if r.jitTest.noRopeRefill {
+			return
+		}
+		if ss.slicePool == nil {
+			ss.slicePool = new(abi.ObjectPool)
+		}
+		jitFillSlicePool(r, ss.slicePool)
 	}
 }
 
@@ -243,7 +239,7 @@ func (jitArrayJoinLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	o := this.Object()
-	if o.class != ClassArray || o.flags&objHasSparseElements != 0 {
+	if r.objClass(o) != ClassArray || r.objFlags(o)&objHasSparseElements != 0 {
 		return false
 	}
 	if len(args) > 0 {
@@ -252,7 +248,7 @@ func (jitArrayJoinLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 			return false
 		}
 	}
-	elems := o.elemsOf()
+	elems := r.objElems(o)
 	for _, v := range elems {
 		if !v.IsString() && !v.IsNumber() && !v.IsBool() && !v.IsNullish() && !v.IsBigInt() {
 			return false
@@ -265,94 +261,46 @@ func jitStrPoolGrow(pool *abi.ObjectPool) int {
 	if pool.Count != 0 {
 		return 0
 	}
-	pool.Size = min(2*max(pool.Size, abi.PoolSize), abi.PoolCapacity)
+	pool.Size = poolGrown(pool)
 	return int(pool.Size)
 }
 
-func jitFillStrPool16(pool *abi.ObjectPool) {
+func jitFillStrPool(r *Runtime, pool *abi.ObjectPool, room int) {
 	n := jitStrPoolGrow(pool)
-	for i := range n {
-		x := new(jitStr16)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
+	pool.Count = 0
+	if n == 0 {
+		return
 	}
-	if n > 0 {
-		pool.Count = uint64(n)
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
+	_ = r.heap.AllocFlatASCIIBatch(room, pool.Refs[:n], &pool.Count)
 }
 
-func jitFillStrPool32(pool *abi.ObjectPool) {
+func jitFillStrPool16(r *Runtime, pool *abi.ObjectPool)  { jitFillStrPool(r, pool, jitStrRoom0) }
+func jitFillStrPool32(r *Runtime, pool *abi.ObjectPool)  { jitFillStrPool(r, pool, jitStrRoom1) }
+func jitFillStrPool48(r *Runtime, pool *abi.ObjectPool)  { jitFillStrPool(r, pool, jitStrRoom2) }
+func jitFillStrPool64(r *Runtime, pool *abi.ObjectPool)  { jitFillStrPool(r, pool, jitStrRoom3) }
+func jitFillStrPool80(r *Runtime, pool *abi.ObjectPool)  { jitFillStrPool(r, pool, jitStrRoom4) }
+func jitFillStrPool128(r *Runtime, pool *abi.ObjectPool) { jitFillStrPool(r, pool, jitStrRoom5) }
+
+func jitFillRopePool(r *Runtime, pool *abi.ObjectPool) {
 	n := jitStrPoolGrow(pool)
-	for i := range n {
-		x := new(jitStr32)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
+	pool.Count = 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
-	if n > 0 {
-		pool.Count = uint64(n)
-	}
+	_ = r.heap.AllocStringBatch(heap.KindConsString, heap.ConsStringSize, 0, pool.Refs[:n], &pool.Count)
 }
 
-func jitFillStrPool48(pool *abi.ObjectPool) {
+func jitFillSlicePool(r *Runtime, pool *abi.ObjectPool) {
 	n := jitStrPoolGrow(pool)
-	for i := range n {
-		x := new(jitStr48)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
+	pool.Count = 0
+	if n == 0 {
+		return
 	}
-	if n > 0 {
-		pool.Count = uint64(n)
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
 	}
-}
-
-func jitFillStrPool64(pool *abi.ObjectPool) {
-	n := jitStrPoolGrow(pool)
-	for i := range n {
-		x := new(jitStr64)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
-	}
-	if n > 0 {
-		pool.Count = uint64(n)
-	}
-}
-
-func jitFillStrPool80(pool *abi.ObjectPool) {
-	n := jitStrPoolGrow(pool)
-	for i := range n {
-		x := new(jitStr80)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
-	}
-	if n > 0 {
-		pool.Count = uint64(n)
-	}
-}
-
-func jitFillStrPool128(pool *abi.ObjectPool) {
-	n := jitStrPoolGrow(pool)
-	for i := range n {
-		x := new(jitStr128)
-		x.s = unsafe.String(&x.b[0], len(x.b))
-		x.length, x.ascii = len(x.b), true
-		pool.Objects[i] = unsafe.Pointer(&x.String)
-	}
-	if n > 0 {
-		pool.Count = uint64(n)
-	}
-}
-
-func jitFillRopePool(pool *abi.ObjectPool) {
-	n := jitStrPoolGrow(pool)
-	for i := range n {
-		pool.Objects[i] = unsafe.Pointer(new(String))
-	}
-	if n > 0 {
-		pool.Count = uint64(n)
-	}
+	_ = r.heap.AllocStringBatch(heap.KindSliceString, heap.SliceStringSize, heap.StrFlagASCII, pool.Refs[:n], &pool.Count)
 }

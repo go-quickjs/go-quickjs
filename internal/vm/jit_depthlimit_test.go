@@ -16,8 +16,8 @@ import (
 
 // jitRoundsSrc is a recursion whose first frame catches what its end throws
 // and recurses again, each round's frames past the last's: a frame that
-// caught has its context as a level and its own run's past it, so that the
-// contexts in use outnumber the frames by the rounds. The last round recurses
+// caught goes on in its context as a level, Go having taken it over, its own
+// run's levels past it, once for each round. The last round recurses
 // natively for then frames, whose end does what how says. rounds runs it.
 const jitRoundsSrc = `
 	var how = 0
@@ -76,7 +76,7 @@ func jitLimitRuntimesOf(t *testing.T, cfg Config, bg bool, look func(r *Runtime)
 	r = jitRuntimeForTest(t, cfg)
 	r.SetJITBackground(bg)
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("look"), Obj(rt.newNativeFunc("look", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("look"), Obj(rt.newNativeFunc("look", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			if rt == r && look != nil {
 				look(rt)
 			}
@@ -110,7 +110,7 @@ func jitRoundsWarm(t *testing.T, run func(src string)) {
 }
 
 // jitContextsWhole fails where r's contexts are not whole chunks, linked in
-// order, with an In block each, and runCtxs is not those for runs.
+// order, with an In block each, and runCtxs is not how many there are.
 func jitContextsWhole(t *testing.T, r *Runtime) {
 	t.Helper()
 	s := r.jit
@@ -118,8 +118,8 @@ func jitContextsWhole(t *testing.T, r *Runtime) {
 	for _, b := range s.inBlocks {
 		n += len(b)
 	}
-	if n != len(s.ssaCtxs) || s.runCtxs != min(n, r.jitContextsMost()) || n > r.jitViewsMost() {
-		t.Fatalf("%d contexts, %d in the chunks, %d for runs, frames' limit %d", len(s.ssaCtxs), n, s.runCtxs, r.maxFrames)
+	if n != len(s.ssaCtxs) || s.runCtxs != n || n > r.jitContextsMost() {
+		t.Fatalf("%d contexts, %d in the chunks, runCtxs %d, frames' limit %d", len(s.ssaCtxs), n, s.runCtxs, r.maxFrames)
 	}
 	for i, c := range s.ssaCtxs {
 		if jitLevelOf(c).Index() != uint64(i) || (c.Next == nil) != (i == n-1) {
@@ -129,11 +129,12 @@ func jitContextsWhole(t *testing.T, r *Runtime) {
 }
 
 // TestJITDepthLimitViews recurses to the depth limit, and near it, from
-// frames that hold more contexts than there are frames (jitRoundsSrc), at
-// limits of 100, of 1,000 and the default, compiling on the spot and in the
+// frames Go took over and has go on natively (jitRoundsSrc), at limits of
+// 100, of 1,000 and the default, compiling on the spot and in the
 // background: each answer is the interpreter's, a RangeError its text, and
-// again after it. At a limit of 100 and 1,000 views lie past the contexts
-// for runs (jitContextsMost).
+// again after it. The contexts are never more than one for each frame the
+// limit allows and the one past the last (jitContextsMost), and at limits of
+// 100 and 1,000 the recursions have them all made.
 func TestJITDepthLimitViews(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -146,6 +147,11 @@ func TestJITDepthLimitViews(t *testing.T) {
 					t.Parallel()
 					want, r := jitLimitRuntimes(t, limit, bg, nil)
 					n := r.maxFrames
+					defer func() {
+						if most := r.jit.ctxMost; most > r.jitContextsMost() {
+							t.Errorf("%d contexts at most, %d for the frames", most, r.jitContextsMost())
+						}
+					}()
 					jitRoundsWarm(t, func(src string) { jitLimitRun(t, want, r, src) })
 					if limit == 0 {
 						// The tests' checks read every run at each start: a few
@@ -169,8 +175,8 @@ func TestJITDepthLimitViews(t *testing.T) {
 						jitLimitRun(t, want, r, fmt.Sprintf("rounds(2, %d, 3, 5, 4)", n*9/10))
 					}
 					jitContextsWhole(t, r)
-					if most := r.jit.ctxMost; !bg && r.jitTest.breaks == nil && most <= r.jitContextsMost() {
-						t.Errorf("%d contexts at most, %d for runs: no view past them, the test tests nothing", most, r.jitContextsMost())
+					if most := r.jit.ctxMost; !bg && r.jitTest.breaks == nil && most < r.jitContextsMost() {
+						t.Errorf("%d contexts at most of %d: the test tests nothing", most, r.jitContextsMost())
 					}
 				})
 			}
@@ -347,37 +353,37 @@ func TestJITDepthLimitInlined(t *testing.T) {
 	})
 }
 
-// TestJITDepthLimitNeedsViews is TestJITDepthLimitViews' recursion with no
-// context to be had for a view past those for runs: Go then has none for a
-// level that left, and says so.
+// TestJITDepthLimitNeedsViews is TestJITDepthLimitViews' recursion, to the
+// limit and past it, with no context to be had for a view past one for each
+// frame (jitContextsMost), nor any asked for: every answer is the
+// interpreter's.
 func TestJITDepthLimitNeedsViews(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	_, r := jitLimitRuntimes(t, 100, false, nil)
-	r.jitState().noContextFor = func(r *Runtime, k int) bool { return k >= r.jitContextsMost() }
-	if r.jitTest.breaks != nil {
-		t.Skip("QJS_JIT_STRESS's break has the levels leave elsewhere")
+	want, r := jitLimitRuntimes(t, 100, false, nil)
+	asked, last := 0, 0
+	r.jitState().noContextFor = func(r *Runtime, k int) bool {
+		asked, last = asked+1, max(last, k)
+		return k >= r.jitContextsMost()
 	}
-	defer func() {
-		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "no context for a native level") {
-			t.Errorf("panicked with %v, want no context for a native level", p)
-		}
-	}()
-	run := func(src string) {
-		if _, err := r.Run(compileForTest(t, src)); err != nil {
-			t.Fatal(err)
+	jitRoundsWarm(t, func(src string) { jitLimitRun(t, want, r, src) })
+	for how := range 5 {
+		for _, src := range []string{"rounds(3, 5, 40, 40, %d)", "rounds(3, 5, 40, 400, %d)", "rounds(3, 90, 3, 5, %d)", "rounds(3, 5, 300, 5, %d)"} {
+			jitLimitRun(t, want, r, fmt.Sprintf(src, how))
 		}
 	}
-	jitRoundsWarm(t, run)
-	run("rounds(3, 5, 40, 40, 4)")
+	if r.jitTest.breaks == nil && r.jit.ctxMost < r.jitContextsMost() {
+		t.Errorf("%d contexts at most of %d: the test tests nothing", r.jit.ctxMost, r.jitContextsMost())
+	}
+	t.Logf("asked for %d times, the last %d of %d", asked, last, r.jitContextsMost())
 }
 
-// TestJITDepthLimitContextsGivenBack grows the contexts past those for runs
-// at a limit of 1,000, whose chunks end at 512, 1,002 and 2,002: two looks
-// (jitShrinkContexts) after it, what is left is whole chunks, none of those
-// for views alone, and the recursion takes them again. Looks from the
+// TestJITDepthLimitContextsGivenBack grows the contexts to one for each
+// frame at a limit of 1,000, whose last chunks end at 512 and 1,002, the
+// last cut short by the limit: two looks (jitShrinkContexts) after it, what
+// is left is the first chunk, and the recursion takes them again. Looks from the
 // recursion's end, at depths that have the kept contexts end inside each
 // chunk, cut none, and the recursion goes on.
 func TestJITDepthLimitContextsGivenBack(t *testing.T) {
@@ -401,8 +407,8 @@ func TestJITDepthLimitContextsGivenBack(t *testing.T) {
 		for range 3 {
 			jitLimitRun(t, want, r, past)
 			jitContextsWhole(t, r)
-			if n := len(r.jit.ssaCtxs); n <= 1024 && r.jitTest.breaks == nil {
-				t.Fatalf("%d contexts, want more than 1,024", n)
+			if n := len(r.jit.ssaCtxs); n != r.jitContextsMost() && r.jitTest.breaks == nil {
+				t.Fatalf("%d contexts, want %d", n, r.jitContextsMost())
 			}
 			r.jit.jitShrinkContexts()
 			r.jit.jitShrinkContexts()
@@ -422,10 +428,10 @@ func TestJITDepthLimitContextsGivenBack(t *testing.T) {
 	})
 }
 
-// TestJITRunBeginsPastViews begins runs just after views have grown the
-// contexts past those for runs: Go's begin up to the frames' limit and no
-// further, as the handlers' bridge's do, whatever contexts there are.
-func TestJITRunBeginsPastViews(t *testing.T) {
+// TestJITRunBeginsAtTheLastContext begins runs where every context there may
+// be is made: Go's begin up to the frames' limit and no further, as the
+// handlers' bridge's do.
+func TestJITRunBeginsAtTheLastContext(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -433,16 +439,13 @@ func TestJITRunBeginsPastViews(t *testing.T) {
 	const limit = 100
 	for _, c := range []struct {
 		name          string
-		made          int
 		native, begun bool
 		top           int
 	}{
-		{"Go at the limit", 2 * limit, false, true, limit},
-		{"Go past it", 2 * limit, false, false, limit + 1},
-		{"Go far past it", 2 * limit, false, false, 2*limit - 5},
-		{"bridge at the limit", 2 * limit, true, true, limit},
-		{"bridge past it", 2 * limit, true, false, limit + 1},
-		{"bridge far past it", 2 * limit, true, false, 2*limit - 5},
+		{"Go at the limit", false, true, limit},
+		{"Go past it", false, false, limit + 1},
+		{"bridge at the limit", true, true, limit},
+		{"bridge past it", true, false, limit + 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -469,10 +472,10 @@ func TestJITRunBeginsPastViews(t *testing.T) {
 				}
 			}
 			s := r.jit
-			r.jitContextsFor(c.made)
+			r.jitContextsFor(limit + 1)
 			jitContextsWhole(t, r)
-			if len(s.ssaCtxs) <= c.top+1 {
-				t.Fatalf("%d contexts, want more than %d", len(s.ssaCtxs), c.top+1)
+			if n := r.jitContextsMost(); len(s.ssaCtxs) != n || n != limit+2 {
+				t.Fatalf("%d contexts, %d at most, want %d", len(s.ssaCtxs), n, limit+2)
 			}
 			r.jitTest.topMoved = true
 			s.ctxTop = c.top
@@ -526,9 +529,9 @@ func jitRunDepth(r *Runtime, idx int) (depth int, framed bool) {
 // the innermost throws is caught near the start, and all of it begins again.
 // The contexts such a call passes over are the frames of its run's levels
 // alone: the runtime's depth it counts from is the run's own level's
-// (InDepth0, jitRunDepth), the interpreted frames below it counted there. So no more than
-// two contexts are in use for each frame (jitTwoContextsAFrame, every test's
-// runtime's). Where the run's level has no frame of Go's yet, its depth
+// (InDepth0, jitRunDepth), the interpreted frames below it counted there. So
+// no more than one context is in use for each frame (jitRegStretchBegin,
+// which asks every test's runtime). Where the run's level has no frame of Go's yet, its depth
 // word is what the depth is held against: the same counter's, read before
 // the bridge counted the level and not after, so that a level counted twice
 // or not at all shows there, and a count wrong before the bridge only at the
@@ -672,9 +675,9 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 		r = jitRuntimeForTest(t, Config{JIT: true})
 		r.jitState().noContextFor = func(r *Runtime, k int) bool { return fail(r, jitNoViewKey()) }
 		down := false
-		r.global.setOwnRaw(r.atoms.intern("look"), Obj(r.newNativeFunc("look", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
 			if args[0].IsString() || down {
-				looked = append(looked, args[0].String().Go())
+				looked = append(looked, r.StrCopyGo(args[0].String()))
 			}
 			return args[0], nil
 		})), propDefault)
@@ -685,7 +688,7 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 		call := "drive()"
 		if recovered {
 			call = "recovers(drive); look('went on')"
-			r.global.setOwnRaw(r.atoms.intern("recovers"), Obj(r.newNativeFunc("recovers", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+			r.objSetOwnRaw(r.global, r.atoms.intern("recovers"), Obj(r.newNativeFunc("recovers", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
 				// As the embedding interface has a host's function end.
 				depth := r.FrameDepth()
 				func() {

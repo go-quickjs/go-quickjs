@@ -42,13 +42,13 @@ func TestJITLooseBooleans(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", c, err)
 			}
-			if got, w := gv.String().Go(), wv.String().Go(); got != w {
+			if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 				t.Fatalf("round %d, %s: got %s, interpreter %s", round, c, got, w)
 			}
 		}
 	}
 	// A loop of booleans compared loosely runs natively throughout.
-	cl := r.global.getOwn(r.atoms.intern("count")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("count")).value().Object()).closure
 	e, _ := jitStatsOfForTest(r, cl)
 	if e == nil {
 		t.Fatalf("count was not compiled: %+v", e)

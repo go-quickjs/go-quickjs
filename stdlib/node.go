@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // NodeModules installs the modules a program written for node expects to find
@@ -16,6 +17,9 @@ import (
 // Buffer is also a global, as it is in node, because a great deal of code
 // assumes it is there.
 func NodeModules(rt *quickjs.Runtime) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	_, err := nodeModules(rt)
 	return err
 }

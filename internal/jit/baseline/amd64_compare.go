@@ -5,7 +5,7 @@ package baseline
 import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 
 // bigToHandler runs the comparison w at pc by its handler where R[A] is a
-// BigInt, its number word from ShortIntBase up: the native handlers
+// BigInt held in its Value, its word from ShortIntBase up: the native handlers
 // compare BigInts held in their Values themselves. A comparison with an
 // upvalue whose branch goes forward compares two BigInts held in their
 // Values here (bigUpval), the handler's what it does not.
@@ -23,7 +23,6 @@ func (c *Compiler) bigToHandler(pc int, w bytecode.RInstr) {
 		c.bigOperand(w.A(), R9, R8, true, handler)
 		c.upvalAddr(uint32(w.B()), handler)
 		a.Load(RAX, RSI, 0)
-		a.Load(RDX, RSI, 8)
 		c.bigWords(RAX, RBX, true, handler)
 		hiSame, done := a.NewLabel(), a.NewLabel()
 		a.Op(Cmp, RBX, R8, true)

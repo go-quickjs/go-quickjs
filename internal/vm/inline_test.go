@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,38 +26,35 @@ import (
 // protoValue and ctorRoot, which call it, went over -- and were found only
 // by diffing -gcflags=-m's "can inline" lines between builds.
 var intendedInlining = []string{
-	"(*jsMap).fillEntry",
 	// Inlined, it leaves a typed array's first values on its caller's stack.
 	"(*Runtime).newTypedSource",
-	"asciiHead",
 	"literalPrefix",
-	"(*strPrefix).putPrefix",
 	// What the register interpreter's handlers, callObject and runFD call
-	// for every property, element and call.
-	"(*Object).vals",
-	"(*Object).written",
-	"(*Object).valAt",
-	"(*Object).keys",
-	"(*Object).proto",
-	"(*Object).layoutProto",
-	"(*Object).cacheShape",
-	"(*Object).elemsOf",
-	"(*Object).extAt",
-	"(*Object).dataOf",
-	"(*Object).fn",
-	"(*Object).shapeIndex",
-	"(*Object).transition",
-	"(*Object).noteApart",
+	// for every property, element and call under the engine heap.
+	"(*Runtime).objClass",
+	"(*Runtime).objFlags",
+	"(*Runtime).objShape",
+	"(*Runtime).objWritten",
+	"(*Runtime).objValAt",
+	"(*Runtime).objCacheShape",
+	"(*Runtime).objShapeIndex",
+	"(*Runtime).objNoteApart",
+	// The same of a header its caller has read, for the paths that ask one
+	// object more than one thing.
+	"(*Runtime).head",
+	"(*Runtime).headShape",
+	"(*Runtime).headVal",
+	"(*Runtime).headSlot",
+	"(*Runtime).headKeys",
+	"(*Runtime).headProto",
+	"(*Runtime).headElems",
+	"(*Runtime).headTyped",
 	"(*shape).growRoom",
-	"(*Object).IsExtensible",
-	"plainOwn",
-	"proxyOf",
+	"(*Runtime).objIsExtensible",
 	"isHole",
 	"remember",
 	"ownOf",
 	"megaSet",
-	"(*propCache).own",
-	"(*propCache).holder",
 	"(*Runtime).tick",
 	"(*Runtime).countWalk",
 	"copyJoinPart",
@@ -68,32 +66,19 @@ var intendedInlining = []string{
 	"Obj",
 	"Float",
 	// A construction's root (constructWithTarget, pureConstruct).
-	"(*shapeTree).ctorRoot",
 	"(*shapeTree).siteRoot",
-	"(*shape).orRoot",
+	"(*Runtime).orRoot",
 	"(*shape).roomFor",
 	"(*shape).noteBuilt",
 	"(*funcData).ctorShape",
-	// Literal headers and values initialized together, and the gate of
-	// the first literal's lookup of its shared root.
-	"newLiteralPair",
+	// The gate of the first literal's lookup of its shared root.
 	"(*Runtime).regLiteralKeyedRoot",
-	// The array methods' receiver and element reads, Object.getPrototypeOf,
-	// a global's read past a with or a proxy.
-	"(*Runtime).plainArray",
+	// String keeping and prototype lookup.
 	"(*Runtime).kept",
 	"(*Runtime).ownText",
-	"(*arrayLike).dense",
 	// An ASCII subject's piece, cut where a replace writes it.
 	"(*subject).slice",
-	"protoValue",
-	"chainHasProxy",
-	// A property's value appended where a property is added (appendProp,
-	// appendTransition).
-	"(*Object).putVal",
-	// A WeakMap's key's entries, and an iterator's chain (Iterator.from).
-	"(*Object).weakMapRefsOf",
-	"(*Runtime).inheritsFrom",
+	"(*Runtime).protoValue",
 	// The register loop's typed array elements, in get_index's and
 	// set_index's cases: past the budget, each is a call with the pc
 	// live across it.
@@ -103,7 +88,7 @@ var intendedInlining = []string{
 	// keep a compare-and-branch's handler a leaf, and the state a frame
 	// takes, keeps its pc in and gives back.
 	"regJump",
-	"regTruth",
+	"(*Runtime).regTruthy",
 	"(*regState).at",
 	"(*regState).done",
 	"(*Runtime).regEnter",
@@ -111,6 +96,15 @@ var intendedInlining = []string{
 	// An append's mark, its test of the JIT inline and its call behind
 	// it: inlined, a runtime without the JIT makes no call for it.
 	"(*regState).stringSeen",
+}
+
+// intendedInlining64 are those of a 64-bit machine alone: elsewhere a payload
+// is found by more steps, past the inliner's budget.
+var intendedInlining64 = []string{
+	"(*Runtime).objElems",
+	"(*Runtime).objData",
+	"(*Runtime).objFn",
+	"(*Runtime).proxyOf",
 }
 
 // intendedInliningJIT is intendedInlining's of the build with the JIT:
@@ -292,9 +286,12 @@ func TestIntendedInlining(t *testing.T) {
 			for _, m := range can.FindAllStringSubmatch(string(out), -1) {
 				inlinable[m[1]] = true
 			}
-			fns := intendedInlining
+			fns := slices.Clone(intendedInlining)
+			if strconv.IntSize == 64 {
+				fns = append(fns, intendedInlining64...)
+			}
 			if tags == "quickjs_jit" && jitHostBuilds() {
-				fns = append(fns[:len(fns):len(fns)], intendedInliningJIT...)
+				fns = append(fns, intendedInliningJIT...)
 			}
 			for _, fn := range fns {
 				if !inlinable[fn] {

@@ -56,7 +56,7 @@ func TestJITDeoptNamedBySiteAtCompile(t *testing.T) {
 				// compiled from what its runs inlined in a caller learned,
 				// its own cache never filled: the code, compiled for the
 				// first receiver's shape, misses at another's.
-				g1 := r.global.getOwn(r.atoms.intern("g1")).value().Object().fn().closure
+				g1 := r.objFn(r.objGetOwn(r.global, r.atoms.intern("g1")).value().Object()).closure
 				copy(g1.ic, newPropCaches(len(g1.ic)-1))
 				run(`g1(B)`, 3)
 				for range 8 {

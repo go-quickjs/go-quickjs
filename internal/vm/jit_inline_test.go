@@ -133,7 +133,7 @@ func TestJITRegInline(t *testing.T) {
 				n    int
 			}{{"constructs", 3}, {"accessors", 3}} {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
-				if cl := fn.Object().fn().closure; cl != nil {
+				if cl := r.objFn(fn.Object()).closure; cl != nil {
 					if e := r.jit.regCache[r.jitKeyOf(cl.fn)]; e == nil || e.p == nil {
 						t.Errorf("%s: not compiled", c.name)
 					} else if f, err := ssa.BuildWith(e.p, r.jitRegFeedbackFor(cl, e.p)); err != nil || len(f.Inlined) < c.n {

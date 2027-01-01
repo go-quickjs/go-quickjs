@@ -39,7 +39,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 	}
 	o := callee.Object()
 	kind := r.jitLoopKind(o)
-	var proto *Object
+	var proto Object
 	// The callback's calls the built-in makes, about: one for each
 	// element, which an invalidated callback spends its budget by
 	// (jitRegNativeCalleeN).
@@ -53,15 +53,15 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 		if t == nil || sort && t.info().big {
 			return
 		}
-		proto = recv.Object().proto()
+		proto = r.objProto(recv.Object())
 		calls = int64(t.length)
-	case r.plainArray(recv) == nil:
+	case r.plainArray(recv) == 0:
 		return
 	default:
-		calls = int64(len(recv.Object().elemsOf()))
+		calls = int64(len(r.objElems(recv.Object())))
 	}
 	calls = max(calls, 1)
-	fd := cb.Object().fn()
+	fd := r.objFn(cb.Object())
 	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != r.Realm {
 		return
 	}
@@ -94,6 +94,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 			// its callback's object and code beside the built-in's
 			// (jitInline's forEach), which the rule's search passes over.
 			byCode := x.byCode
+			l.took()
 			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, cb.Object())
 			if !byCode {
 				r.jitRegReopt(f.cl, e)
@@ -102,6 +103,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 		r.jitRegNativeCalleeN(cl, cl.reg, calls, f.cl, -1)
 		return
 	}
+	l.took()
 	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: jitWeakObjOf(o), forEach: true, cb: jitWeakClosureOf(cl), cbObj: jitWeakObjOf(cb.Object()), proto: jitWeakObjOf(proto), tmpl: jitTemplateOf(cl)})
 	// Decided: a loop of its own, marked so in callSites -- left undecided,
 	// its callback's unwinding had the code compiled again (jitRegUnwound)
@@ -232,6 +234,8 @@ func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, c
 	loop := r.jitHeaderWord(ctx, abi.LevelLoop)
 	r.jitSetHeader(ctx, abi.LevelLoop, 0)
 	r.jitRegMaterialize(f, e, wb)
+	// The callbacks Go calls may run in this context (jitRegLeftOn).
+	jitHeaderGone(ctx)
 	after, res := false, Undefined
 	var lerr error
 	if p := s.regPending; p.set && p.pc == exitPC && p.ctx == int(jitLevelOf(ctx).Index()) && !p.whole {
@@ -265,7 +269,7 @@ func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, c
 	}
 	// Left for a callback whose template has no register code yet
 	// (jitCodeWanting), which Go's calls of it give it.
-	wanting := ctx.ExitKind == abi.ExitHost && !after && cb.IsObject() && jitCodeWanting(e, cb.Object())
+	wanting := ctx.ExitKind == abi.ExitHost && !after && cb.IsObject() && r.jitCodeWanting(e, cb.Object())
 	res, lerr = r.jitRegLoopFinish(f, c, e, wb, exitPC, loop, after, res, lerr)
 	s.codePaused = wanting
 	if lerr == nil && r.stopped == nil {
@@ -308,7 +312,7 @@ func jitRegLiveSlotIndex(r *Runtime, ctx *abi.Context, p *ir.Program, wb, i int)
 	if ctx == nil || jitLevelOf(ctx).Stack() == nil || len(r.stack) == 0 {
 		return jitRegSlotIndex(p, wb, i)
 	}
-	return int((uintptr(jitLevelOf(ctx).Stack())-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})) + i - p.Locals
+	return int((uintptr(jitLevelOf(ctx).Stack())-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value(0))) + i - p.Locals
 }
 
 // jitRegSlotIndex is where in the VM's stack slot i of p, past its Locals,
@@ -329,14 +333,14 @@ func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) *frame {
 	kind := int(loop >> 32)
 	fe := r.jitLoopFn(kind)
 	this := Obj(r.proto.array)
-	if t := kind >> abi.LoopTypedShift; kind&abi.LoopTyped != 0 && t < len(r.typedArrayProtos) && r.typedArrayProtos[t] != nil {
+	if t := kind >> abi.LoopTypedShift; kind&abi.LoopTyped != 0 && t < len(r.typedArrayProtos) && r.typedArrayProtos[t] != 0 {
 		this = Obj(r.typedArrayProtos[t])
 	}
 	if arr.IsObject() {
 		this = arr
 	}
 	nf := r.pushFrame()
-	nf.cl, nf.native, nf.this, nf.newTarget, nf.callee, nf.args = nil, fe.fn().name, this, Undefined, fe, nil
+	nf.cl, nf.native, nf.this, nf.newTarget, nf.callee, nf.args = nil, r.objFn(fe).name.text(), this, Undefined, fe, nil
 	if len(nf.handlers) != 0 {
 		nf.handlers = nf.handlers[:0]
 	}
@@ -358,7 +362,7 @@ func (r *Runtime) jitLoopCallsTake(key jitKey, cl *closure, rc *bytecode.RegCode
 	calls := r.regCallsRestored(cl, -1)
 	held := false
 	for i := range calls {
-		if o := calls[i].callee; o != nil && r.jitLoopKind(o) != 0 {
+		if o := calls[i].callee; o != 0 && r.jitLoopKind(o) != 0 {
 			held = true
 			break
 		}
@@ -371,7 +375,7 @@ func (r *Runtime) jitLoopCallsTake(key jitKey, cl *closure, rc *bytecode.RegCode
 		if w.Op() != bytecode.RCallMW || uint(w.C()) >= uint(len(calls)) {
 			continue
 		}
-		if o := calls[w.C()].callee; o != nil && r.jitLoopKind(o) != 0 {
+		if o := calls[w.C()].callee; o != 0 && r.jitLoopKind(o) != 0 {
 			jitHintInsert(&l.regHints.LoopCalls, int32(rpc), &l.hintSteps)
 		}
 	}

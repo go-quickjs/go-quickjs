@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -27,14 +28,14 @@ import (
 // with the template tv, called directly (replaceDirect), where s and tv are
 // ASCII and tv has no $, without a memory limit: lastIndex, the matches,
 // the legacy statics and the errors regExpReplace makes, and its result.
-func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (Value, error) {
+func replaceFlat[_ any](r *Runtime, rx Value, s, tv String, fl regexp.Flags) (Value, error) {
 	o := rx.Object()
-	re := o.dataOf().(*regexpData).re
+	re := r.objData(o).(*regexpData).re
 	if fl&regexp.FlagGlobal != 0 {
 		if lit := re.LiteralASCII(); lit != "" {
 			return replaceLiteral[struct{}](r, rx, s, tv, lit, nil, false, false)
 		}
-		if s.length > literalSpanLimit/2 {
+		if r.strLen(s) > literalSpanLimit/2 {
 			if class := re.ClassASCII(); class != nil {
 				return replaceClass[struct{}](r, rx, s, tv, class, nil, false, false)
 			}
@@ -68,13 +69,13 @@ func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (V
 // longer than a string may be is a RangeError, as V8's is; n is known
 // before anything is written, and the template runs no code, so when the
 // error is thrown cannot be seen.
-func replacedFlat[_ any](r *Runtime, s, tv *String, spans []int, width, count int) (Value, error) {
+func replacedFlat[_ any](r *Runtime, s, tv String, spans []int, width, count int) (Value, error) {
 	if count == 0 {
 		return Str(s), nil
 	}
 	// In int64: count times tv's length is past an int of 32 bits where
 	// either is near a string's longest.
-	n64 := int64(s.length) + int64(count)*int64(tv.length)
+	n64 := int64(r.strLen(s)) + int64(count)*int64(r.strLen(tv))
 	for k := 0; k < count; k++ {
 		n64 -= int64(spans[k*width+1] - spans[k*width])
 	}
@@ -85,32 +86,24 @@ func replacedFlat[_ any](r *Runtime, s, tv *String, spans []int, width, count in
 	if n == 0 {
 		return Str(emptyString), nil
 	}
-	src, t := s.Go(), tv.Go()
-	if n <= 80 {
-		// The String and its bytes in one allocation (newStringBytes).
-		out, b := newFlatBytes(n)
-		w, next := 0, 0
-		for k := 0; k < count; k++ {
-			w += copy(b[w:], src[next:spans[k*width]])
-			w += copy(b[w:], t)
-			next = spans[k*width+1]
-		}
-		copy(b[w:], src[next:])
-		out.setBytes(b)
-		out.length, out.ascii = n, true
-		return Str(out), nil
-	}
-	// A builder's room, which, written in full, is not cleared first.
-	var b strings.Builder
-	b.Grow(n)
-	next := 0
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	r.heap.PinValue(Str(tv).HeapValue())
+	r.prepareBorrowSubject(s)
+	r.prepareBorrowSubject(tv)
+	out, b := r.newFlatASCII(n)
+	r.heap.CloseHandleScope(sc)
+	r.EnterNoGC()
+	src, t := r.strBorrowGo(s), r.strBorrowGo(tv)
+	w, next := 0, 0
 	for k := 0; k < count; k++ {
-		b.WriteString(src[next:spans[k*width]])
-		b.WriteString(t)
+		w += copy(b[w:], src[next:spans[k*width]])
+		w += copy(b[w:], t)
 		next = spans[k*width+1]
 	}
-	b.WriteString(src[next:])
-	return Str(&String{s: b.String(), length: n, ascii: true}), nil
+	copy(b[w:], src[next:])
+	r.LeaveNoGC()
+	return Str(out), nil
 }
 
 // execMatchAllASCII is execMatchAll for an ASCII subject s: its matches by
@@ -120,13 +113,20 @@ func replacedFlat[_ any](r *Runtime, s, tv *String, spans []int, width, count in
 // each -- in exec's frame, ticking before each match after the first, the
 // step budget's error a SyntaxError, and lastIndex and the legacy statics
 // written as execMatchAll writes them.
-func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whole bool) ([]int, error) {
+func execMatchAllASCII[_ any](r *Runtime, rx Value, s String, spans []int, whole bool) ([]int, error) {
 	o := rx.Object()
-	d := o.dataOf().(*regexpData)
+	d := r.objRegExpData(o)
 	re := d.re
 	i := len(r.argStack)
 	r.argStack = append(r.argStack, Str(s))
-	err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined)
+	err := r.tick()
+	if err == nil {
+		fd := r.regexpExecFD
+		if fd == nil {
+			fd = r.objFn(r.regexpExecFn)
+		}
+		err = r.nativeFrame(r.regexpExecFn, fd, rx, r.argStack[i:i+1:i+1], Undefined)
+	}
 	if err == nil {
 		var check func() error
 		if r.abort != nil || r.ctxDone != nil {
@@ -135,7 +135,10 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whol
 		first := len(spans)
 		var next int
 		if err = r.regexpLoopStop(false); err == nil {
-			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick, whole)
+			var j subject
+			j.enter(r, s)
+			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, j.bytes, check, r.tick, whole)
+			r.LeaveNoGC()
 		}
 		if errors.Is(err, regexp.ErrComplexity) {
 			err = r.throwError(errSyntax, "%s", err.Error())
@@ -164,45 +167,54 @@ const literalSpanLimit = 16384
 // longLiteral selects a byte search for a global match (tv nil) or a
 // plain replacement. Keep the compiled literal in its original form so
 // the JIT can ask before preparing the subject without encoding it.
-func longLiteral[_ any](re *regexp.Regexp, s, tv *String) (string, []uint16) {
+func longLiteral[_ any](r *Runtime, re *regexp.Regexp, s, tv String) (string, []uint16) {
 	lit := re.LiteralASCII()
 	var units []uint16
 	if lit != "" {
-		if tv != nil && s.length/len(lit) <= literalSpanLimit/2 {
+		if tv != 0 && r.strLen(s)/len(lit) <= literalSpanLimit/2 {
 			return "", nil
 		}
 	} else {
-		if s.ascii {
+		if r.strASCII(s) {
 			return "", nil
 		}
 		units = re.WideLiteral()
-		if len(units) == 0 || s.length/len(units) <= literalSpanLimit/2 {
+		if len(units) == 0 || r.strLen(s)/len(units) <= literalSpanLimit/2 {
 			return "", nil
 		}
-		// On a miss, don't scan a template longer than the subject.
-		if tv != nil && tv.length > s.length {
+		if tv != 0 && r.strLen(tv) > r.strLen(s) {
 			return "", nil
 		}
 	}
-	if tv != nil && strings.IndexByte(tv.Go(), '$') >= 0 {
-		return "", nil
+	if tv != 0 {
+		r.prepareBorrowSubject(tv)
+		r.EnterNoGC()
+		hasDollar := strings.IndexByte(r.strBorrowGo(tv), '$') >= 0
+		r.LeaveNoGC()
+		if hasDollar {
+			return "", nil
+		}
 	}
 	return lit, units
 }
 
 // replaceLong handles global replacements that could exhaust
 // the native matcher's retained room for offsets.
-func replaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
-	re := rx.Object().dataOf().(*regexpData).re
-	if lit, u := longLiteral[struct{}](re, s, tv); lit != "" || u != nil {
+func replaceLong[_ any](r *Runtime, rx Value, s, tv String, room *[]int, dead, leaf bool) (Value, error) {
+	re := r.objData(rx.Object()).(*regexpData).re
+	if lit, u := longLiteral[struct{}](r, re, s, tv); lit != "" || u != nil {
 		return replaceLiteral[struct{}](r, rx, s, tv, lit, u, dead, leaf)
 	}
-	if s.ascii && tv.ascii {
-		if class := re.ClassASCII(); class != nil && strings.IndexByte(tv.Go(), '$') < 0 {
+	r.prepareBorrowSubject(tv)
+	r.EnterNoGC()
+	noDollar := strings.IndexByte(r.strBorrowGo(tv), '$') < 0
+	r.LeaveNoGC()
+	if r.strASCII(s) && r.strASCII(tv) {
+		if class := re.ClassASCII(); class != nil && noDollar {
 			return replaceClass[struct{}](r, rx, s, tv, class, room, dead, leaf)
 		}
 	}
-	if tv.length <= s.length && strings.IndexByte(tv.Go(), '$') < 0 {
+	if r.strLen(tv) <= r.strLen(s) && noDollar {
 		return replaceMany[struct{}](r, rx, s, tv, room, dead, leaf)
 	}
 	return replaceCaptures[struct{}](r, rx, s, tv, room, dead, leaf)
@@ -212,15 +224,15 @@ func replaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, 
 // native routine's scratch space. A literal gives the same string every
 // time. A single class on ASCII needs only the runtime's character strings.
 // Both use replace's scan, with a nil template to request the matches.
-func matchFixed[_ any](r *Runtime, rx Value, s *String, leaf bool) (Value, bool, error) {
-	re := rx.Object().dataOf().(*regexpData).re
-	if lit, u := longLiteral[struct{}](re, s, nil); lit != "" || u != nil {
-		v, err := replaceLiteral[struct{}](r, rx, s, nil, lit, u, false, leaf)
+func matchFixed[_ any](r *Runtime, rx Value, s String, leaf bool) (Value, bool, error) {
+	re := r.objData(rx.Object()).(*regexpData).re
+	if lit, u := longLiteral[struct{}](r, re, s, 0); lit != "" || u != nil {
+		v, err := replaceLiteral[struct{}](r, rx, s, 0, lit, u, false, leaf)
 		return v, true, err
 	}
-	if s.ascii {
+	if r.strASCII(s) {
 		if class := re.ClassASCII(); class != nil {
-			v, err := replaceClass[struct{}](r, rx, s, nil, class, nil, false, leaf)
+			v, err := replaceClass[struct{}](r, rx, s, 0, class, nil, false, leaf)
 			return v, true, err
 		}
 	}
@@ -234,7 +246,7 @@ func matchFixed[_ any](r *Runtime, rx Value, s *String, leaf bool) (Value, bool,
 // search. Beyond that the count gives the exact output length
 // and the last match gives the statics. The leaf has no exec frame and
 // has ruled out overflow.
-func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, units []uint16, dead, leaf bool) (Value, error) {
+func replaceLiteral[_ any](r *Runtime, rx Value, s, tv String, lit string, units []uint16, dead, leaf bool) (Value, error) {
 	width := len(lit)
 	if units != nil {
 		lit, width = wtf8.FromUTF16(units), len(units)
@@ -252,13 +264,22 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, unit
 			return Undefined, err
 		}
 	}
-	src := s.Go()
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	if tv != 0 {
+		r.heap.PinValue(Str(tv).HeapValue())
+	}
+	defer r.heap.CloseHandleScope(sc)
+	r.prepareBorrowBytes(s)
+	r.EnterNoGC()
+	src := r.strBorrowGo(s)
+	srcByteLen := len(src)
 	var small [16]int
 	last, count := -1, 0
 	err := r.regexpLoopStop(false)
 	// Each code unit takes at most three bytes. The difference
 	// from that bound must cover at least the literal's own difference.
-	if !s.ascii && 3*s.length-len(src) < 3*width-len(lit) {
+	if !r.strASCII(s) && 3*r.strLen(s)-len(src) < 3*width-len(lit) {
 		src = ""
 	}
 	for pos := 0; err == nil && pos <= len(src)-len(lit); {
@@ -275,26 +296,34 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, unit
 		}
 		count++
 		pos = last + len(lit)
-		err = r.tick()
+		r.interruptCounter--
+		if r.interruptCounter <= 0 {
+			r.LeaveNoGC()
+			err = r.checkInterruptNow()
+			r.EnterNoGC()
+			src = r.strBorrowGo(s)
+		}
 	}
-	if count > 0 {
+	index := last
+	if count > 0 && !r.strASCII(s) {
 		// Only the last match needs code unit offsets. Count from the
 		// nearer end so a match at either end costs no extra scan.
-		index := last
-		if !s.ascii {
-			if last < len(src)-last-len(lit) {
-				_, index = scanString(src[:last])
-			} else {
-				_, tail := scanString(src[last+len(lit):])
-				index = s.length - tail - width
-			}
+		if last < len(src)-last-len(lit) {
+			_, index = scanString(src[:last])
+		} else {
+			_, tail := scanString(src[last+len(lit):])
+			index = r.strLen(s) - tail - width
 		}
+	}
+	r.LeaveNoGC()
+	if count > 0 {
 		if err != nil {
+			r.holdThrown(err)
 			if e := r.setLastIndex(o, Int(index+width)); e != nil {
 				err = e
 			}
 		}
-		r.recordLegacyMatch(o.dataOf().(*regexpData).legacy(), s, []int{index, index + width})
+		r.recordLegacyMatch(r.objData(o).(*regexpData).legacy(), s, []int{index, index + width})
 	}
 	if !leaf {
 		r.frameDepth--
@@ -304,21 +333,20 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, unit
 	if err != nil {
 		return Undefined, err
 	}
-	if tv == nil {
+	if tv == 0 {
 		if count == 0 {
 			return Null, nil
 		}
-		arr := newArrayObject(r.proto.array, count)
-		var piece *String
+		arr := r.newArrObj(r.proto.array, count)
+		var piece String
 		if len(lit) == 1 {
 			piece = r.asciiCharString(lit[0])
 		} else if len(lit) == len(src) {
 			piece = s
 		} else {
-			// The literal owns exactly these bytes.
-			piece = &String{s: lit, length: width, ascii: len(lit) == width}
+			piece = r.newString(lit)
 		}
-		elems := arr.elemsOf()
+		elems := r.objElems(arr)
 		v := Str(piece)
 		for i := range elems {
 			elems[i] = v
@@ -328,57 +356,71 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, unit
 	if count == 0 {
 		return Str(s), nil
 	}
-	n := int64(s.length) + int64(count)*int64(tv.length-width)
+	n := int64(r.strLen(s)) + int64(count)*int64(r.strLen(tv)-width)
 	if n > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
 	if n == 0 {
 		return Str(emptyString), nil
 	}
-	t := tv.Go()
+	t := r.strFlatView(tv)
 	if dead || t == lit {
 		return Str(s), nil
 	}
-	// With no gaps, repeat also joins surrogate pairs across copies.
-	if count*len(lit) == len(src) {
-		return Str(repeatFlatString(tv, t, count)), nil
+	if count*len(lit) == srcByteLen {
+		return Str(r.repeatFlatString(tv, t, count)), nil
 	}
-	if !s.ascii || !tv.ascii {
-		return Str(replacedWideLiteral[struct{}](src, lit, t, small[:], count, last, int(n))), nil
+	if !r.strASCII(s) || !r.strASCII(tv) {
+		return Str(replacedWideLiteral[struct{}](r, r.strFlatView(s), lit, t, small[:], count, last, int(n))), nil
 	}
-	out, b := newFlatBytes(int(n))
+	r.prepareBorrowBytes(tv)
+	out, b := r.newFlatASCII(int(n))
+	r.EnterNoGC()
+	src = r.strBorrowGo(s)
+	tb := r.strBorrowGo(tv)
 	// Copy the matches already found, then search only up to the
 	// last match, whose position we know.
 	pos, w := 0, 0
 	known := min(count, len(small)/2)
 	for k := 0; k < 2*known; k += 2 {
 		w += copy(b[w:], src[pos:small[k]])
-		w += copy(b[w:], t)
+		w += copy(b[w:], tb)
 		pos = small[k+1]
 	}
 	for k := len(small) / 2; k < count-1; k++ {
 		at := pos + strings.Index(src[pos:last], lit)
 		w += copy(b[w:], src[pos:at])
-		w += copy(b[w:], t)
+		w += copy(b[w:], tb)
 		pos = at + len(lit)
 	}
 	if count > known {
 		w += copy(b[w:], src[pos:last])
-		w += copy(b[w:], t)
+		w += copy(b[w:], tb)
 		pos = last + len(lit)
 	}
 	copy(b[w:], src[pos:])
-	out.setBytes(b)
-	out.length, out.ascii = int(n), true
+	r.LeaveNoGC()
 	return Str(out), nil
 }
 
-// replacedWideLiteral writes the gaps and the template in their original
-// bytes. Removing a match or inserting an unpaired surrogate may join two
-// halves of a pair, shortening the byte string but keeping its unit count.
-func replacedWideLiteral[_ any](src, lit, t string, small []int, count, last, units int) *String {
-	out, b := newFlatBytes(len(src) - count*len(lit) + count*len(t))
-	b = b[:0]
+// replacedWideLiteral is src with t in place of its count matches of lit, the
+// last at last and the first few in small: units code units, more than none. It
+// is written where the string made lies, whose length nothing needs to count
+// again: a library's text, all but a few characters ASCII, with a word of it
+// changed had been read through once more, and copied twice.
+func replacedWideLiteral[_ any](r *Runtime, src, lit, t string, small []int, count, last, units int) String {
+	size := len(src) - count*len(lit) + count*len(t)
+	var out String
+	var room []byte
+	switch {
+	case units == 1:
+		room = make([]byte, size) // perhaps a character's own string
+	case size == units:
+		out, room = r.newFlatASCII(size)
+	default:
+		out, room = r.newFlatUTF8(size, units, 0)
+	}
+	b := room[:0]
 	pos := 0
 	for i := 0; i < count; i++ {
 		at := last
@@ -392,9 +434,28 @@ func replacedWideLiteral[_ any](src, lit, t string, small []int, count, last, un
 		pos = at + len(lit)
 	}
 	b = wtf8.AppendJoin(b, src[pos:])
-	out.setBytes(b)
-	out.length, out.ascii = units, len(b) == units
-	out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	if units == 1 {
+		return r.newString(string(b))
+	}
+	if size == units {
+		return out
+	}
+	if len(b) != size {
+		// The halves of a pair met and are one character, of fewer bytes.
+		out, room = r.newFlatUTF8(len(b), units, 0)
+		copy(room, b)
+	}
+	endsHigh, startsLow := wtf8.UnpairedEnds(r.strFlatView(out))
+	var flags uint16
+	if endsHigh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if startsLow {
+		flags |= heap.StrFlagStartsLow
+	}
+	if flags != 0 {
+		r.heap.FinishFlatUTF8(heap.Ref(out), uint32(units), flags)
+	}
 	return out
 }
 
@@ -419,7 +480,7 @@ func literalPrefix(src, lit string) bool {
 // (tv nil) or replaces it by plain ASCII text. Each match consumes one
 // byte. Keep a range for each group of nearby matches, so long gaps are
 // searched only once and adjacent hits need no more space than one hit.
-func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, room *[]int, dead, leaf bool) (Value, error) {
+func replaceClass[_ any](r *Runtime, rx Value, s, tv String, class *[2]uint64, room *[]int, dead, leaf bool) (Value, error) {
 	o := rx.Object()
 	if err := r.setLastIndex(o, Int(0)); err != nil {
 		return Undefined, err
@@ -433,8 +494,14 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 			return Undefined, err
 		}
 	}
-	src := s.Go()
-	d := o.dataOf().(*regexpData)
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	if tv != 0 {
+		r.heap.PinValue(Str(tv).HeapValue())
+	}
+	defer r.heap.CloseHandleScope(sc)
+	r.prepareBorrowSubject(s)
+	d := r.objData(o).(*regexpData)
 	// regExpReplaceIn already has the runtime's scratch space.
 	var spans []int
 	if room != nil {
@@ -444,6 +511,9 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 	}
 	last, count := -1, 0
 	err := r.regexpLoopStop(false)
+	r.EnterNoGC()
+	src := r.strBorrowGo(s)
+	srcLen := len(src)
 	for pos := 0; err == nil && pos < len(src); {
 		// The ordinary search skips a long gap. A single class cannot
 		// backtrack or run out of steps.
@@ -465,7 +535,13 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 			last = pos
 			count++
 			pos++
-			err = r.tick()
+			r.interruptCounter--
+			if r.interruptCounter <= 0 {
+				r.LeaveNoGC()
+				err = r.checkInterruptNow()
+				r.EnterNoGC()
+				src = r.strBorrowGo(s)
+			}
 			if err != nil || pos == len(src) {
 				break
 			}
@@ -475,8 +551,10 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 		}
 		spans[len(spans)-1] = pos
 	}
+	r.LeaveNoGC()
 	if count != 0 {
 		if err != nil {
+			r.holdThrown(err)
 			if e := r.setLastIndex(o, Int(last+1)); e != nil {
 				err = e
 			}
@@ -496,16 +574,17 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 	if err != nil {
 		return Undefined, err
 	}
-	if tv == nil {
+	if tv == 0 {
 		if count == 0 {
 			return Null, nil
 		}
-		arr := newArrayObject(r.proto.array, count)
-		elems := arr.elemsOf()
+		arr := r.newArrObj(r.proto.array, count)
+		elems := r.objElems(arr)
+		srcCopy := r.strFlatView(s)
 		w := 0
 		for k := 0; k < len(spans); k += 2 {
 			for j := spans[k]; j < spans[k+1]; j++ {
-				u := src[j]
+				u := srcCopy[j]
 				if class[u>>6]&(1<<(u&63)) != 0 {
 					elems[w] = Str(r.asciiCharString(u))
 					w++
@@ -517,7 +596,7 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 	if count == 0 {
 		return Str(s), nil
 	}
-	n := int64(len(src)) + int64(count)*int64(tv.length-1)
+	n := int64(srcLen) + int64(count)*int64(r.strLen(tv)-1)
 	if n > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
@@ -530,9 +609,12 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 	if len(spans) == count*2 {
 		return replacedFlat[struct{}](r, s, tv, spans, 2, count)
 	}
-	t := tv.Go()
-	out, b := newFlatBytes(int(n))
-	if count == len(src) {
+	r.prepareBorrowBytes(tv)
+	out, b := r.newFlatASCII(int(n))
+	r.EnterNoGC()
+	src = r.strBorrowGo(s)
+	t := r.strBorrowGo(tv)
+	if count == srcLen {
 		fillRepeat(b, t)
 	} else {
 		w, pos := 0, 0
@@ -552,8 +634,7 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 		}
 		copy(b[w:], src[pos:])
 	}
-	out.setBytes(b)
-	out.length, out.ascii = int(n), true
+	r.LeaveNoGC()
 	return Str(out), nil
 }
 
@@ -605,7 +686,7 @@ func (b *replacementRuns) add(pairs []int) {
 // Collect matches in exec's frame or the leaf's own. The last hit
 // stays with exec until it has written the legacy statics. The caller
 // may read the returned offsets until the next use of the span buffer.
-func replacementBatches[_ any](r *Runtime, rx Value, s *String, room *[]int, whole, leaf bool, add func([]int)) ([]int, error) {
+func replacementBatches[_ any](r *Runtime, rx Value, s String, room *[]int, whole, leaf bool, add func([]int)) ([]int, error) {
 	o := rx.Object()
 	if err := r.setLastIndex(o, Int(0)); err != nil {
 		return nil, err
@@ -617,7 +698,7 @@ func replacementBatches[_ any](r *Runtime, rx Value, s *String, room *[]int, who
 		spans = r.takeSpans()
 	}
 
-	unicode := o.dataOf().(*regexpData).re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
+	unicode := r.objData(o).(*regexpData).re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
 	var err error
 	if leaf {
 		spans, err = r.execMatchAllFrom(o, s, unicode, spans, whole, add, true)
@@ -632,7 +713,7 @@ func replacementBatches[_ any](r *Runtime, rx Value, s *String, room *[]int, who
 	return spans, err
 }
 
-func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
+func replaceMany[_ any](r *Runtime, rx Value, s, tv String, room *[]int, dead, leaf bool) (Value, error) {
 	runs := replacementRuns{dead: dead}
 	spans, err := replacementBatches[struct{}](r, rx, s, room, true, leaf, runs.add)
 	if err != nil {
@@ -641,11 +722,11 @@ func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, 
 	if len(spans) == 0 {
 		return Str(s), nil
 	}
-	if runs.count == 0 && !dead && s.ascii && tv.ascii {
+	if runs.count == 0 && !dead && r.strASCII(s) && r.strASCII(tv) {
 		return replacedFlat[struct{}](r, s, tv, spans, 2, len(spans)/2)
 	}
 	runs.add(spans)
-	n := int64(s.length-runs.matched) + int64(runs.count)*int64(tv.length)
+	n := int64(r.strLen(s)-runs.matched) + int64(runs.count)*int64(r.strLen(tv))
 	if n > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
@@ -658,34 +739,25 @@ func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, 
 	return runs.result(r, s, tv, int(n))
 }
 
-func (b *replacementRuns) result(r *Runtime, s, tv *String, n int) (Value, error) {
-	flat := s.ascii && tv.ascii
-	var out *String
-	var buf []byte
-	var j subject
-	sb := r.newParts()
-	if flat {
-		out, buf = newFlatBytes(n)
-	} else {
-		j = subjectOf(s)
-		// A gap takes at most three bytes per unit. For sparse
-		// matches allow for all the original bytes but one per
-		// matched unit. A cut splitting a pair can still grow.
-		gaps := min(3*(s.length-b.matched), len(s.Go())-b.matched)
-		if err := sb.Grow(gaps + b.count*len(tv.Go())); err != nil {
-			return Undefined, err
-		}
-	}
-	src, t := s.Go(), tv.Go()
-	pos, w := 0, 0
-	for _, block := range b.blocks {
-		for len(block) > 0 {
-			gap, i := binary.Uvarint(block)
-			length, k := binary.Uvarint(block[i:])
-			count, l := binary.Uvarint(block[i+k:])
-			block = block[i+k+l:]
-			start := pos + int(gap)
-			if flat {
+func (b *replacementRuns) result(r *Runtime, s, tv String, n int) (Value, error) {
+	if r.strASCII(s) && r.strASCII(tv) {
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinValue(Str(s).HeapValue())
+		r.heap.PinValue(Str(tv).HeapValue())
+		r.prepareBorrowSubject(s)
+		r.prepareBorrowSubject(tv)
+		out, buf := r.newFlatASCII(n)
+		r.heap.CloseHandleScope(sc)
+		r.EnterNoGC()
+		src, t := r.strBorrowGo(s), r.strBorrowGo(tv)
+		pos, w := 0, 0
+		for _, block := range b.blocks {
+			for len(block) > 0 {
+				gap, i := binary.Uvarint(block)
+				length, k := binary.Uvarint(block[i:])
+				count, l := binary.Uvarint(block[i+k:])
+				block = block[i+k+l:]
+				start := pos + int(gap)
 				w += copy(buf[w:], src[pos:start])
 				if count == 1 {
 					w += copy(buf[w:], t)
@@ -694,22 +766,39 @@ func (b *replacementRuns) result(r *Runtime, s, tv *String, n int) (Value, error
 					fillRepeat(buf[w:end], t)
 					w = end
 				}
-			} else {
-				sb.WriteString(j.slice(pos, start))
-				for ; count != 0; count-- {
-					sb.WriteStr(tv)
-				}
+				pos = start + int(length)
+			}
+		}
+		copy(buf[w:], src[pos:])
+		r.LeaveNoGC()
+		return Str(out), nil
+	}
+	sb := r.newParts()
+	var j subject
+	j.read(r, s)
+	// A gap takes at most three bytes per unit. For sparse
+	// matches allow for all the original bytes but one per
+	// matched unit. A cut splitting a pair can still grow.
+	gaps := min(3*(r.strLen(s)-b.matched), r.strByteLen(s)-b.matched)
+	if err := sb.Grow(gaps + b.count*r.strByteLen(tv)); err != nil {
+		return Undefined, err
+	}
+	pos := 0
+	for _, block := range b.blocks {
+		for len(block) > 0 {
+			gap, i := binary.Uvarint(block)
+			length, k := binary.Uvarint(block[i:])
+			count, l := binary.Uvarint(block[i+k:])
+			block = block[i+k+l:]
+			start := pos + int(gap)
+			sb.WriteString(j.slice(pos, start))
+			for ; count != 0; count-- {
+				sb.WriteStr(tv)
 			}
 			pos = start + int(length)
 		}
 	}
-	if flat {
-		copy(buf[w:], src[pos:])
-		out.setBytes(buf)
-		out.length, out.ascii = n, true
-		return Str(out), nil
-	}
-	sb.WriteString(j.slice(pos, s.length))
+	sb.WriteString(j.slice(pos, r.strLen(s)))
 	return r.builtString(sb.String())
 }
 
@@ -792,18 +881,27 @@ func (b *captureReplacement) add(spans []int, pieces []templatePiece) {
 	b.blocks[len(b.blocks)-1] = block
 }
 
-func (b *captureReplacement) result(r *Runtime, s, tv *String, spans []int, pieces []templatePiece) (Value, error) {
+func (b *captureReplacement) result(r *Runtime, s, tv String, spans []int, pieces []templatePiece) (Value, error) {
 	if len(b.blocks) == 0 && !b.dead && b.units == 0 {
-		if out := replacedPieces(&b.j, spans, b.width, pieces, tv.Go(), b.gl); out != nil {
-			return Str(out), nil
+		r.EnterNoGC()
+		var bj subject
+		bj.borrow(r, s)
+		buf, units, ok := replacedPiecesBuf(&bj, spans, b.width, pieces, r.strBorrowGo(tv), b.gl)
+		r.LeaveNoGC()
+		if ok {
+			return Str(r.replacedText(buf, units)), nil
 		}
 	}
+	r.EnterNoGC()
+	b.j.borrow(r, s)
 	if len(b.blocks) == 0 {
 		b.measureHits(spans, pieces)
 	} else {
 		b.add(spans, pieces)
 	}
-	b.measure(b.end, s.length)
+	b.measure(b.end, r.strLen(s))
+	b.j = subject{}
+	r.LeaveNoGC()
 	if b.units > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
@@ -813,6 +911,54 @@ func (b *captureReplacement) result(r *Runtime, s, tv *String, spans []int, piec
 	if b.dead {
 		return Str(s), nil
 	}
+	if r.strASCII(s) && r.strASCII(tv) {
+		out, buf := r.newFlatASCII(int(b.units))
+		r.EnterNoGC()
+		src := r.strBorrowGo(s)
+		template := r.strBorrowGo(tv)
+		sLen := len(src)
+		writeASCII := func(w int, caps []int) int {
+			for _, p := range pieces {
+				if p.kind == pieceText {
+					w += copy(buf[w:], template[p.lo:p.hi])
+				} else if lo, hi := p.span(caps, sLen, b.gl); lo < hi {
+					w += copy(buf[w:], src[lo:hi])
+				}
+			}
+			return w
+		}
+		next, w := 0, 0
+		if len(b.blocks) == 0 {
+			for len(spans) > 0 {
+				w += copy(buf[w:], src[next:spans[0]])
+				w = writeASCII(w, spans[:b.width])
+				next = spans[1]
+				spans = spans[b.width:]
+			}
+		} else {
+			caps := spans[:b.width]
+			i, pos := 0, 0
+			for _, block := range b.blocks {
+				for len(block) > 0 {
+					d, n := captureDelta(block)
+					block = block[n:]
+					pos += int(d)
+					caps[i] = pos
+					i++
+					if i == len(caps) {
+						w += copy(buf[w:], src[next:caps[0]])
+						w = writeASCII(w, caps)
+						next = caps[1]
+						i = 0
+					}
+				}
+			}
+		}
+		copy(buf[w:], src[next:])
+		r.LeaveNoGC()
+		return Str(out), nil
+	}
+	b.j.read(r, s)
 	sb := r.newParts()
 	if err := sb.Grow(int(b.bytes)); err != nil {
 		return Undefined, err
@@ -820,7 +966,7 @@ func (b *captureReplacement) result(r *Runtime, s, tv *String, spans []int, piec
 	// The matcher has saved the statics. Reuse its last batch to decode
 	// one hit at a time, including hits that straddle a block boundary.
 	next := 0
-	template := tv.Go()
+	template := r.strFlatView(tv)
 	if len(b.blocks) == 0 {
 		for len(spans) > 0 {
 			sb.WriteString(b.j.slice(next, spans[0]))
@@ -847,25 +993,38 @@ func (b *captureReplacement) result(r *Runtime, s, tv *String, spans []int, piec
 			}
 		}
 	}
-	sb.WriteString(b.j.slice(next, s.length))
+	sb.WriteString(b.j.slice(next, r.strLen(s)))
 	return r.builtString(sb.String())
 }
 
-func replaceCaptures[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
-	re := rx.Object().dataOf().(*regexpData).re
+func replaceCaptures[_ any](r *Runtime, rx Value, s, tv String, room *[]int, dead, leaf bool) (Value, error) {
+	re := r.objData(rx.Object()).(*regexpData).re
 	var pieces []templatePiece
 	pieceRoom := make([]templatePiece, 0, 16)
 	b := captureReplacement{width: 2 * (re.GroupCount() + 1), dead: dead}
-	// A miss need not parse the template or make a groups layout.
+	// Resolve named-group layout and prepare borrow views before
+	// replacementBatches enters NoGC.
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	r.heap.PinValue(Str(tv).HeapValue())
+	defer r.heap.CloseHandleScope(sc)
+	r.prepareBorrowSubject(s)
+	r.prepareBorrowSubject(tv)
+	var gl *groupsLayout
+	if len(re.GroupNames()) > 0 {
+		gl = r.groupsLayoutOf(re)
+	}
+	// A miss need not parse the template.
 	add := func(hits []int) {
 		if pieces == nil {
-			b.j = subjectOf(s)
-			b.gl = r.groupsLayoutOf(re)
-			pieces = r.templatePieces(pieceRoom, tv.Go(), re.GroupCount(), b.gl)
+			b.j.borrow(r, s)
+			b.gl = gl
+			t := r.strBorrowGo(tv)
+			pieces = r.templatePieces(pieceRoom, t, re.GroupCount(), b.gl)
 			for _, p := range pieces {
 				if p.kind == pieceText {
 					b.textBytes += int64(p.hi - p.lo)
-					b.textUnits += int64(wtf8.Count(tv.Go()[p.lo:p.hi]))
+					b.textUnits += int64(wtf8.Count(t[p.lo:p.hi]))
 				}
 			}
 		}
@@ -874,6 +1033,7 @@ func replaceCaptures[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, de
 		}
 	}
 	spans, err := replacementBatches[struct{}](r, rx, s, room, false, leaf, add)
+	b.j = subject{}
 	if err != nil {
 		return Undefined, err
 	}
@@ -881,7 +1041,10 @@ func replaceCaptures[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, de
 		return Str(s), nil
 	}
 	if pieces == nil {
+		r.EnterNoGC()
 		add(nil)
+		b.j = subject{}
+		r.LeaveNoGC()
 	}
 	return b.result(r, s, tv, spans, pieces)
 }

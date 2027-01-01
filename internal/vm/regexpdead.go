@@ -3,6 +3,7 @@ package vm
 import (
 	"strings"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -57,13 +58,13 @@ var ()
 // with args, where nothing reads the result: the function told so first,
 // at dead, of mark -- exec's receiver, replace's RegExp -- and untold
 // after; told nothing where mark or dead is nil.
-func deadCallRest[_ any](r *Runtime, dead **Object, mark, o *Object, fd *funcData, recv Value, args []Value) (Value, error) {
-	if dead == nil || mark == nil || r.meter != nil || r.debug != nil {
+func deadCallRest[_ any](r *Runtime, dead *Object, mark, o Object, fd *funcData, recv Value, args []Value) (Value, error) {
+	if dead == nil || mark == 0 || r.meter != nil || r.debug != nil {
 		return r.callRest(o, fd, recv, args)
 	}
 	*dead = mark
 	v, err := r.callRest(o, fd, recv, args)
-	*dead = nil
+	*dead = 0
 	return v, err
 }
 
@@ -73,7 +74,7 @@ func deadCallRest[_ any](r *Runtime, dead **Object, mark, o *Object, fd *funcDat
 // file). call takes it as it begins.
 type replaceDead[_ any] struct {
 	slow NativeFunc
-	dead *Object
+	dead Object
 }
 
 // regexpReplaceDead is regExpReplace's replace of s by rx, whose flags are
@@ -84,9 +85,18 @@ type replaceDead[_ any] struct {
 // done nothing, where the replacement could be too long to be a string --
 // each match's at most the template, each $ in it the subject -- which
 // regExpReplace throws for.
-func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (Value, bool, error) {
-	n := int64(s.length)
-	if per := int64(tv.length) + int64(strings.Count(tv.Go(), "$"))*n; per > maxStringLength || n+(n+1)*per > maxStringLength {
+func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv String, fl regexp.Flags) (Value, bool, error) {
+	sLen, _, sFlags := r.heap.StringMeta(heap.Ref(s))
+	n := int64(sLen)
+	tvView, ok := r.heap.StringFlatASCII(heap.Ref(tv))
+	var tvLen int64
+	if ok {
+		tvLen = int64(len(tvView))
+	} else {
+		tvView = r.strFlatView(tv)
+		tvLen = int64(r.strLen(tv))
+	}
+	if per := tvLen + int64(strings.Count(tvView, "$"))*n; per > maxStringLength || n+(n+1)*per > maxStringLength {
 		return Undefined, false, nil
 	}
 	if fl&regexp.FlagGlobal == 0 {
@@ -98,9 +108,9 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 		if err != nil || caps == nil {
 			return Str(s), true, err
 		}
-		return deadReplaced[struct{}](r, rx, s, tv, caps, len(caps)), true, nil
+		return deadReplaced[struct{}](r, rx, s, int(sLen), tv, int(tvLen), tvView, caps, len(caps)), true, nil
 	}
-	if s.length > literalSpanLimit/2 {
+	if int(sLen) > literalSpanLimit/2 {
 		v, err := replaceLong[struct{}](r, rx, s, tv, nil, true, false)
 		return v, true, err
 	}
@@ -108,20 +118,20 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 		return Undefined, true, err
 	}
 	room := r.takeSpans()
-	width := 2 * (rx.Object().dataOf().(*regexpData).re.GroupCount() + 1)
-	whole := width > 2 && strings.IndexByte(tv.Go(), '$') < 0
+	width := 2 * (r.objRegExpData(rx.Object()).re.GroupCount() + 1)
+	whole := width > 2 && strings.IndexByte(tvView, '$') < 0
 	if whole {
 		width = 2
 	}
 	var err error
-	if s.ascii {
+	if sFlags&heap.StrFlagASCII != 0 {
 		room, err = execMatchAllASCII[struct{}](r, rx, s, room, whole)
 	} else {
 		room, err = r.execMatchAll(rx, s, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0, room, whole, nil)
 	}
 	v := Str(s)
 	if err == nil {
-		v = deadReplaced[struct{}](r, rx, s, tv, room, width)
+		v = deadReplaced[struct{}](r, rx, s, int(sLen), tv, int(tvLen), tvView, room, width)
 	}
 	r.giveSpans(room)
 	return v, true, err
@@ -135,29 +145,29 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 // replacement is empty: the template is, or each of its pieces (templatePieces)
 // is for that match. The subject had stood for every result, and
 // if (s.replace(re, "")) taken a replace of all of a string for a string.
-func deadReplaced[_ any](r *Runtime, rx Value, s, tv *String, spans []int, width int) Value {
-	left := s.length
+func deadReplaced[_ any](r *Runtime, rx Value, s String, sLen int, tv String, tvLen int, tvView string, spans []int, width int) Value {
+	left := sLen
 	for k := 0; k+1 < len(spans); k += width {
 		left -= spans[k+1] - spans[k]
 	}
 	if left > 0 || len(spans) == 0 {
 		return Str(s)
 	}
-	empty := tv.length == 0
-	if !empty && strings.IndexByte(tv.Go(), '$') >= 0 {
-		re := rx.Object().dataOf().(*regexpData).re
+	empty := tvLen == 0
+	if !empty && strings.IndexByte(tvView, '$') >= 0 {
+		re := r.objRegExpData(rx.Object()).re
 		gl := r.groupsLayoutOf(re)
 		var room [16]templatePiece
-		pieces := r.templatePieces(room[:0], tv.Go(), width/2-1, gl)
+		pieces := r.templatePieces(room[:0], tvView, width/2-1, gl)
 		empty = true
 		for k := 0; empty && k+1 < len(spans); k += width {
-			empty = templateEmpty[struct{}](pieces, spans[k:k+width], s.length, gl)
+			empty = templateEmpty[struct{}](pieces, spans[k:k+width], sLen, gl)
 		}
 	}
 	switch {
 	case empty:
 		return Str(emptyString)
-	case s.length > 0:
+	case sLen > 0:
 		return Str(s)
 	}
 	return Str(tv)
@@ -202,13 +212,14 @@ func templateEmpty[_ any](pieces []templatePiece, caps []int, n int, gl *groupsL
 // replaceDeadOf wraps the realm's String.prototype.replace (replaceDead),
 // for regexpLeaves.
 func replaceDeadOf[_ any](r *Runtime) {
-	if r.strReplaceFn == nil {
+	if r.strReplaceFn == 0 {
 		return
 	}
-	if fd := r.strReplaceFn.fn(); fd != nil && fd.native != nil {
+	if fd := r.objFn(r.strReplaceFn); fd != nil && fd.native != nil {
 		l := &replaceDead[struct{}]{slow: fd.native}
 		fd.native = l.call
 		r.strReplaceDead = &l.dead
+		r.strReplaceFD = fd
 	}
 }
 
@@ -218,8 +229,8 @@ func replaceDeadOf[_ any](r *Runtime) {
 // (regexpReplaceDead); anything else replace's own.
 func (l *replaceDead[_]) call(r *Runtime, this Value, args []Value) (Value, error) {
 	dead := l.dead
-	l.dead = nil
-	if dead != nil && len(args) >= 2 && this.IsString() && args[1].IsString() && args[0].IsObject() && args[0].Object() == dead && r.meter == nil {
+	l.dead = 0
+	if dead != 0 && len(args) >= 2 && this.IsString() && args[1].IsString() && args[0].IsObject() && args[0].Object() == dead && r.meter == nil {
 		if fl, ok := r.replaceDirect(args[0]); ok {
 			if v, ok, err := regexpReplaceDead[struct{}](r, args[0], this.String(), args[1].String(), fl); ok {
 				return v, err
@@ -229,7 +240,8 @@ func (l *replaceDead[_]) call(r *Runtime, this Value, args []Value) (Value, erro
 	// A string's replace by a template without a $, both ASCII, made in
 	// one pass (replaceFlat).
 	if len(args) >= 2 && this.IsString() && args[1].IsString() && args[0].IsObject() && r.meter == nil {
-		if s, tv := this.String(), args[1].String(); s.ascii && tv.ascii && strings.IndexByte(tv.Go(), '$') < 0 {
+		s, tv := this.String(), args[1].String()
+		if tvView, ok := r.heap.StringFlatASCII(heap.Ref(tv)); ok && r.strASCII(s) && strings.IndexByte(tvView, '$') < 0 {
 			if fl, ok := r.replaceDirect(args[0]); ok {
 				return replaceFlat[struct{}](r, args[0], s, tv, fl)
 			}

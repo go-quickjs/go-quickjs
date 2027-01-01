@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -100,21 +101,21 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i, 2, 3);
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want {
+					if got := r.strGo(v.String()); got != want {
 						t.Errorf("bridged %s, want %s", got, want)
 					}
 					bridgeStackEmptyForTest(t, r, args)
 					if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
-						t.Error("no call entered its code by the bridge")
+						countErrorf(t, "no call entered its code by the bridge")
 					}
 					if tc.takes && s.bridgeTakes[0]+s.bridgeTakes[1] == takes {
-						t.Error("Go took no level over")
+						countErrorf(t, "Go took no level over")
 					}
 					if tc.deopts && s.guards == deopts {
-						t.Error("no deoptimization")
+						countErrorf(t, "no deoptimization")
 					}
 					if tc.invalidates && s.invalidated == invalidated {
-						t.Error("no code invalidated")
+						countErrorf(t, "no code invalidated")
 					}
 				})
 			}
@@ -164,7 +165,7 @@ func bridgeStackReference(t *testing.T, setup, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // bridgeStackEmptyForTest fails where r's bridge stack holds an entry, or
@@ -229,7 +230,7 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += mk(i)(i) + [i, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("bridged %s, want %s", got, want)
 	}
 	bridgeStackEmptyForTest(t, r, args)
@@ -319,7 +320,7 @@ func TestBridgeTailCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			bridgeStackEmptyForTest(t, r, args)
@@ -384,12 +385,12 @@ function drive(n) { return "" + down(n, 0) + "," + down(n, 40) }`
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			bridgeStackEmptyForTest(t, r, args)
 			if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 300 {
-				t.Errorf("%d calls entered by the bridge, want 300 at least", bridged-bridged0)
+				countErrorf(t, "%d calls entered by the bridge, want 300 at least", bridged-bridged0)
 			}
 		})
 	}
@@ -461,7 +462,7 @@ function drive(n) { return "" + down(n, 0) + "," + down(n, 40) }`
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("got %s, want %s", got, want)
 				}
 				bridgeStackEmptyForTest(t, r, args)
@@ -534,11 +535,12 @@ func TestBridgeTailGivenThrows(t *testing.T) {
 		if err == nil {
 			t.Fatal("downU threw nothing")
 		}
+		thrown := err.Error()
 		v, err2 := r.Run(compileForTest(t, `later()`))
 		if err2 != nil {
 			t.Fatal(err2)
 		}
-		return err.Error() + "/" + v.String().Go()
+		return thrown + "/" + r.strGo(v.String())
 	}
 	ref := newTestRuntime(t, Config{}.withNative(false))
 	defer ref.Close()
@@ -549,7 +551,7 @@ func TestBridgeTailGivenThrows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := ref.strGo(v.String())
 	wantU := uncaught(t, ref)
 	for _, baseline := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
@@ -583,7 +585,7 @@ func TestBridgeTailGivenThrows(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("caught: got %.300s, want %.300s", got, want)
 				}
 				bridgeStackEmptyForTest(t, r, args)
@@ -618,7 +620,7 @@ function down(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i); return 
 	ref := func(t *testing.T) string {
 		r := newTestRuntime(t, Config{}.withNative(false))
 		defer r.Close()
-		r.global.setOwnRaw(r.atoms.intern("dropOuter"), r.NewFunction("dropOuter", 1,
+		r.objSetOwnRaw(r.global, r.atoms.intern("dropOuter"), r.NewFunction("dropOuter", 1,
 			func(*Runtime, Value, []Value) (Value, error) { return Int(0), nil }), propWritable|propConfigurable)
 		if _, err := r.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
@@ -627,7 +629,7 @@ function down(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i); return 
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	want := ref(t)
 	for _, baseline := range []bool{false, true} {
@@ -648,7 +650,7 @@ function down(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i); return 
 				r.SetJITBackground(false)
 				var outer *closure
 				armed, retired := false, 0
-				r.global.setOwnRaw(r.atoms.intern("dropOuter"), r.NewFunction("dropOuter", 1,
+				r.objSetOwnRaw(r.global, r.atoms.intern("dropOuter"), r.NewFunction("dropOuter", 1,
 					func(rt *Runtime, _ Value, args []Value) (Value, error) {
 						if !armed || int(args[0].Number())%10 != 9 {
 							return Int(0), nil
@@ -676,15 +678,15 @@ function down(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i); return 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("got %s, want %s", got, want)
 				}
 				bridgeStackEmptyForTest(t, r, args)
 				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 100 {
-					t.Errorf("%d calls entered by the bridge, want 100 at least", bridged-bridged0)
+					countErrorf(t, "%d calls entered by the bridge, want 100 at least", bridged-bridged0)
 				}
 				if retired == 0 {
-					t.Error("no code let go of while a level the bridge entered ran it")
+					countErrorf(t, "no code let go of while a level the bridge entered ran it")
 				}
 			})
 		}
@@ -764,12 +766,12 @@ func TestBridgeTailFramedGeneric(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("got %.300s, want %.300s", got, want)
 				}
 				bridgeStackEmptyForTest(t, r, args)
 				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 200 {
-					t.Errorf("%d calls entered by the bridge, want 200 at least", bridged-bridged0)
+					countErrorf(t, "%d calls entered by the bridge, want 200 at least", bridged-bridged0)
 				}
 			})
 		}
@@ -849,7 +851,7 @@ function drive(n) { return down(n, 0) + "/" + down(n, 40) + "/" + later() }`
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("got %.300s, want %.300s", got, want)
 				}
 				bridgeStackEmptyForTest(t, r, args)
@@ -910,7 +912,7 @@ func TestBridgeStackClosureHeldTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("bridged %s, want %s", got, want)
 	}
 	bridgeStackEmptyForTest(t, r, args)
@@ -1022,7 +1024,7 @@ mk0(1); mk0(1); mk1(1); mk1(1); mk2(1); mk2(1); mk3(1); mk3(1); mk4(1); mk4(1);`
 						got = "throws " + err.Error()
 						break
 					}
-					got = v.String().Go()
+					got = r.strGo(v.String())
 				}
 				close(stop)
 				<-done
@@ -1161,7 +1163,7 @@ mk0(1); mk0(1); mk1(1); mk1(1); mk2(1); mk2(1); mk3(1); mk3(1); mk4(1); mk4(1);`
 						got = "throws " + err.Error()
 						break
 					}
-					got = v.String().Go()
+					got = r.strGo(v.String())
 				}
 				if got != want {
 					t.Errorf("got %s, want %s", got, want)
@@ -1232,14 +1234,14 @@ function drive(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i, i * 2, 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			bridgeStackEmptyForTest(t, r, args)
 			links, _, _ := r.JITLinkCounts()
 			bridged, _, _ := r.JITBridgeCounts()
 			if links-links0 < 500 || bridged-bridged0 < 500 {
-				t.Errorf("calls by linkIn %d, levels entered by the bridge %d: want 500 of each", links-links0, bridged-bridged0)
+				countErrorf(t, "calls by linkIn %d, levels entered by the bridge %d: want 500 of each", links-links0, bridged-bridged0)
 			}
 		})
 	}
@@ -1327,7 +1329,8 @@ function down(n, d, z) { if (d > 0) return 1 + down(n, d - 1, z); var s = 0; for
 	for _, background := range []bool{false, true} {
 		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
 			// Serial: as the test.
-			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			// A call with a collection due is no bridge's: none is asked for.
+			r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{}}}.withNative(true))
 			defer r.Close()
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1, 1)
@@ -1336,7 +1339,7 @@ function down(n, d, z) { if (d > 0) return 1 + down(n, d - 1, z); var s = 0; for
 			var others []*jitRegEntry
 			var collected atomic.Bool
 			done, taken := false, false
-			r.global.setOwnRaw(r.atoms.intern("letGo"), Obj(r.newNativeFunc("letGo", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			r.objSetOwnRaw(r.global, r.atoms.intern("letGo"), Obj(r.newNativeFunc("letGo", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 				s := r.jit
 				if done || s == nil || len(s.bridges) == 0 {
 					return Undefined, nil
@@ -1386,7 +1389,7 @@ function down(n, d, z) { if (d > 0) return 1 + down(n, d - 1, z); var s = 0; for
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "265740" {
+			if got := r.strGo(v.String()); got != "265740" {
 				t.Errorf("got %s, want 265740", got)
 			}
 			if !done {
@@ -1412,8 +1415,8 @@ func bridgeLetGoForTest(t *testing.T, r *Runtime, b *jitBridgeEntry, background 
 	s := r.jit
 	e := (*jitRegEntry)(nativePtr(&b.e))
 	cl := jitClosureOfForTest(t, r, "f")
-	o := (*Object)(r.stack[b.base].ref)
-	if e == nil || cl.closureCode.jitReg != e || o.fn().closure.fn.Name != "h" {
+	o := r.stack[b.base].Object()
+	if e == nil || cl.closureCode.jitReg != e || r.objFn(o).closure.fn.Name != "h" {
 		return false
 	}
 	if s.regInUse(e) {
@@ -1481,11 +1484,11 @@ func TestBridgeStackCheckConversions(t *testing.T) {
 						r.SetJITBackground(false)
 					}
 					on, asked := false, 0
-					r.global.setOwnRaw(r.atoms.intern("on"), r.NewFunction("on", 0, func(*Runtime, Value, []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern("on"), r.NewFunction("on", 0, func(*Runtime, Value, []Value) (Value, error) {
 						on = true
 						return Undefined, nil
 					}), propDefault)
-					r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
 						s := r.jit
 						if !on || s == nil || len(s.inLeft) == 0 {
 							return Undefined, nil
@@ -1528,17 +1531,17 @@ func TestBridgeStackCheckConversions(t *testing.T) {
 					}
 					// The conversion is the handlers' to run, as a function is
 					// till its own code is made.
-					v.Object().fn().closure.closureCode.jitRegRefused = true
+					r.objFn(v.Object()).closure.closureCode.jitRegRefused = true
 					if v, err = r.Run(compileForTest(t, turns)); err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); !cfg.JIT {
+					if got := r.strGo(v.String()); !cfg.JIT {
 						want = got
 					} else if got != want {
 						t.Errorf("compiled: %s, the interpreter: %s", got, want)
 					}
 					if n := map[bool]int{true: 2, false: 1}[first]; cfg.JIT && asked != n {
-						t.Errorf("asked in %d conversions past the break, not %d", asked, n)
+						countErrorf(t, "asked in %d conversions past the break, not %d", asked, n)
 					}
 				}
 			})

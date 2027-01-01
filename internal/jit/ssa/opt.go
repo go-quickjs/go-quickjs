@@ -458,13 +458,13 @@ func simplify(f *Func, v *Value) *Value {
 		}
 		return same
 	case OpElemStore:
-		// A number stored as one: its element's number word alone. Its
+		// A number stored as one, over an element that is a number. Its
 		// checks are made after (storeChecks), as an element write's:
 		// what it leaves to Go may write over a reference's cell.
 		// Keep StoreFresh: a loop defines its result's elements even
 		// past a setter on the prototype.
 		// Nor one at a site whose numbers have gone over other values
-		// (StoreOver), which stays a store of both words.
+		// (StoreOver), which stays a store over any element.
 		if x := arg(2); x.Op == OpBoxF64 && v.Index != StoreOver {
 			array, key := arg(0), arg(1)
 			v.Op, v.Args = OpElemWrite, f.refsOf(3)
@@ -1545,7 +1545,7 @@ func markedLoops(f *Func, ids int) (inner, parent []int) {
 }
 
 // WordConstant returns the operand and primitive constant of a strict
-// word comparison, or of a tagged equality that can compare the tag and number word alone.
+// word comparison, or of a tagged equality that can compare the word alone.
 func (v *Value) WordConstant() (*Value, ir.Value, bool) {
 	if v.Op == OpEqWord {
 		return v.Args[0], v.Const, true
@@ -1587,7 +1587,7 @@ func numberEqualities(f *Func) {
 			}
 			if !number(v.Args[0]) || !number(v.Args[1]) {
 				// Strict equality against a primitive constant reads only
-				// the tag and number word. No conversion can leave here.
+				// the word. No conversion can leave here.
 				if v.Index == 1 {
 					if x, k, ok := v.WordConstant(); ok {
 						if x == v.Args[0] {
@@ -1707,7 +1707,7 @@ func candUsers(f *Func, phis []*Value, cand []bool, n int) (idx []int32, list []
 // where the phi is. Native code's binding is its cell's value throughout:
 // it assigns both, and reads the cell again after a call
 // (builder.reloadUpvalues). Carried through a loop, such a phi held a
-// register and its pointer word another, and its loads at every entry
+// register and its shadow another, and its loads at every entry
 // stayed live; read again, it holds nothing until used, as a slot loaded
 // at an entry does in mir. What unboxPhis made a number is no longer a
 // tagged phi, and stays as it is.

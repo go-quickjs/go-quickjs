@@ -41,7 +41,7 @@ func TestStrictEqualityWithStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != strEqTestWant {
+	if got := r.strGo(v.String()); got != strEqTestWant {
 		t.Errorf("got %s, want %s", got, strEqTestWant)
 	}
 }

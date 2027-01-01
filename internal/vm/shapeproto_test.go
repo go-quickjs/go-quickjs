@@ -3,7 +3,7 @@ package vm
 import "testing"
 
 // shapeProtoRun runs src in r and returns the object it ends with.
-func shapeProtoRun(t *testing.T, r *Runtime, src string) *Object {
+func shapeProtoRun(t *testing.T, r *Runtime, src string) Object {
 	t.Helper()
 	v, err := r.Run(compileForTest(t, src))
 	if err != nil {
@@ -41,31 +41,31 @@ func TestShapeProtoTransition(t *testing.T) {
 		var writable = Object.setPrototypeOf(give({}, true), p)
 		var other = {}; other.y = 2; other.x = 1; Object.setPrototypeOf(other, p)
 		built`)
-	get := func(name string) *Object { return shapeProtoRun(t, r, name) }
+	get := func(name string) Object { return shapeProtoRun(t, r, name) }
 	built, moved, viaProto := get("built"), get("moved"), get("viaProto")
 	writable, other := get("writable"), get("other")
-	if built.shape.unique || built.shape.loose {
+	if r.objShape(built).unique || r.objShape(built).loose {
 		t.Fatal("an object made on a prototype objects were made on has a layout of its own")
 	}
-	for name, o := range map[string]*Object{"moved": moved, "viaProto": viaProto} {
-		if o.shape != built.shape {
-			t.Errorf("%s: layout unique=%v, not the layout of an object made on p with the same keys", name, o.shape.unique)
+	for name, o := range map[string]Object{"moved": moved, "viaProto": viaProto} {
+		if r.objShape(o) != r.objShape(built) {
+			t.Errorf("%s: layout unique=%v, not the layout of an object made on p with the same keys", name, r.objShape(o).unique)
 		}
 	}
-	if writable.shape == built.shape || writable.shape.unique {
-		t.Errorf("a writable y: same layout %v, unique %v; want another shared layout", writable.shape == built.shape, writable.shape.unique)
+	if r.objShape(writable) == r.objShape(built) || r.objShape(writable).unique {
+		t.Errorf("a writable y: same layout %v, unique %v; want another shared layout", r.objShape(writable) == r.objShape(built), r.objShape(writable).unique)
 	}
-	if k := writable.shape.keys[1]; k.flags&propWritable == 0 {
+	if k := r.objShape(writable).keys[1]; k.flags&propWritable == 0 {
 		t.Errorf("a writable y lost its attribute: flags %#x", k.flags)
 	}
-	if k := moved.shape.keys[1]; k.flags&propWritable != 0 {
+	if k := r.objShape(moved).keys[1]; k.flags&propWritable != 0 {
 		t.Errorf("a read-only y became writable: flags %#x", k.flags)
 	}
-	if k := moved.shape.keys[2]; k.flags&propAccessor == 0 {
+	if k := r.objShape(moved).keys[2]; k.flags&propAccessor == 0 {
 		t.Errorf("an accessor z became data: flags %#x", k.flags)
 	}
-	if other.shape == built.shape || other.shape.unique || other.shape.keys[0].key != r.atoms.intern("y") {
-		t.Errorf("keys in another order: same layout %v, unique %v", other.shape == built.shape, other.shape.unique)
+	if r.objShape(other) == r.objShape(built) || r.objShape(other).unique || r.objShape(other).keys[0].key != r.atoms.intern("y") {
+		t.Errorf("keys in another order: same layout %v, unique %v", r.objShape(other) == r.objShape(built), r.objShape(other).unique)
 	}
 	got := shapeProtoRunString(t, r, `
 		function check(o) {
@@ -89,7 +89,7 @@ func shapeProtoRunString(t *testing.T, r *Runtime, src string) string {
 	if err != nil {
 		t.Fatalf("%s: %v", src, err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // Where the tree does not share the layout, an object given a new
@@ -108,7 +108,7 @@ func TestShapeProtoTransitionKeepsOwn(t *testing.T) {
 		var poly = Object.create({g: 1}); poly.a = 1; Object.setPrototypeOf(poly, q)
 		fresh`)
 	for _, name := range []string{"fresh", "deleted", "none"} {
-		if o := shapeProtoRun(t, r, name); !o.shape.unique {
+		if o := shapeProtoRun(t, r, name); !r.objShape(o).unique {
 			t.Errorf("%s: a shared layout", name)
 		}
 	}

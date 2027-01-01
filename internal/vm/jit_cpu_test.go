@@ -54,7 +54,7 @@ func TestJITCPUVariants(t *testing.T) {
 			if v.name == "padjcc" && !r.jit.enc.PadJCC || v.name == "noavx" && r.jit.enc.AVX {
 				t.Fatalf("the runtime's encoding is not the variant's: %+v", r.jit.enc.CPU)
 			}
-			got := strings.Split(res.String().Go(), "\x01")
+			got := strings.Split(r.strGo(res.String()), "\x01")
 			if len(got) != len(names) {
 				t.Fatalf("%d answers for %d tests", len(got), len(names))
 			}

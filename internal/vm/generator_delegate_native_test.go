@@ -32,6 +32,6 @@ func TestDelegateTurnsEnterOnce(t *testing.T) {
 	}
 	enters("sum(1000)", 499500)
 	if n := enters("sum(2000)", 1999000) - enters("sum(1000)", 499500); n != 1000 {
-		t.Errorf("1000 more values of a delegate entered the handlers %d times more, want 1000", n)
+		countErrorf(t, "1000 more values of a delegate entered the handlers %d times more, want 1000", n)
 	}
 }

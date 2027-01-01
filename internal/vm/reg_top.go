@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // Top-level code in the register form (docs/register-interpreter.md, "From
 // the AST"): the declarations a script makes before its first
@@ -11,13 +14,13 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 func (r *Runtime) regCheckGlobalLex(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	cl := f.cl
 	name := regName(cl, c, pc, w.B())
-	if r.globalLex.getOwn(name).ok() {
+	if r.objGetOwn(r.globalLex, name).ok() {
 		return r.throwError(errSyntax, "%q has already been declared", r.atoms.name(name))
 	}
 	// A lexical binding shadows the global object's property of the
 	// same name for good, so one that cannot be deleted may not be
 	// shadowed.
-	if p := r.global.getOwn(name); p.ok() && p.flags()&propConfigurable == 0 {
+	if p := r.objGetOwn(r.global, name); p.ok() && p.flags()&propConfigurable == 0 {
 		return r.throwError(errSyntax,
 			"%q is already a property of the global object that cannot be removed", r.atoms.name(name))
 	}
@@ -38,7 +41,7 @@ func (r *Runtime) regCheckGlobalVar(f *frame, c *regCode, pc int, w bytecode.RIn
 	if flag {
 		return r.canDeclareGlobalFunc(name)
 	}
-	if !r.hasOwnProp(r.global, name) && !r.global.IsExtensible() {
+	if !r.hasOwnProp(r.global, name) && !r.objIsExtensible(r.global) {
 		return r.throwTypeError("cannot declare %q on a non-extensible global", r.atoms.name(name))
 	}
 	return nil
@@ -49,11 +52,11 @@ func (r *Runtime) regDefineGlobalVar(f *frame, c *regCode, pc int, w bytecode.RI
 	cl := f.cl
 	name := regName(cl, c, pc, w.B())
 	flag := w.C() != 0
-	if f.evalVars != nil {
+	if f.evalVars != 0 {
 		// Eval code inside a function: what it declares is that
 		// function's.
-		if !evalVarProp(f.evalVars, name).ok() {
-			f.evalVars.setOwnRaw(name, Undefined, propWritable|propConfigurable)
+		if !r.evalVarProp(f.evalVars, name).ok() {
+			r.objSetOwnRaw(f.evalVars, name, Undefined, propWritable|propConfigurable)
 		}
 		return nil
 	}
@@ -67,15 +70,15 @@ func (r *Runtime) regDefineGlobalVar(f *frame, c *regCode, pc int, w bytecode.RI
 	if flag {
 		flags |= propConfigurable
 	}
-	if proxyOf(env) != nil {
+	if r.proxyOf(env) != nil {
 		// A context's global: the var is its sandbox's.
 		return r.declareOnScope(env, name, Undefined, flags, false)
 	}
 	if !r.hasOwnProp(env, name) {
-		if env == r.global && !env.IsExtensible() {
+		if env == r.global && !r.objIsExtensible(env) {
 			return r.throwTypeError("cannot declare %q on a non-extensible global", r.atoms.name(name))
 		}
-		env.setOwnRaw(name, Undefined, flags)
+		r.objSetOwnRaw(env, name, Undefined, flags)
 	}
 	return nil
 }
@@ -86,8 +89,8 @@ func (r *Runtime) regDefineGlobalFunc(f *frame, c *regCode, pc int, w bytecode.R
 	name := regName(cl, c, pc, w.B())
 	flag := w.C() != 0
 	fn := regs[w.A()]
-	if f.evalVars != nil {
-		f.evalVars.setOwnRaw(name, fn, propWritable|propConfigurable)
+	if f.evalVars != 0 {
+		r.objSetOwnRaw(f.evalVars, name, fn, propWritable|propConfigurable)
 		return nil
 	}
 	flags := propWritable | moduleBindingFlags(r.atoms.name(name))
@@ -95,7 +98,7 @@ func (r *Runtime) regDefineGlobalFunc(f *frame, c *regCode, pc int, w bytecode.R
 		flags |= propConfigurable
 	}
 	env := cl.scope()
-	if proxyOf(env) != nil {
+	if r.proxyOf(env) != nil {
 		return r.declareOnScope(env, name, fn, flags, true)
 	}
 	if env == r.global {
@@ -105,15 +108,15 @@ func (r *Runtime) regDefineGlobalFunc(f *frame, c *regCode, pc int, w bytecode.R
 		if err := r.canDeclareGlobalFunc(name); err != nil {
 			return err
 		}
-		if p := env.getOwn(name); p.ok() && p.flags()&(propConfigurable|propAccessor) == 0 {
+		if p := r.objGetOwn(env, name); p.ok() && p.flags()&(propConfigurable|propAccessor) == 0 {
 			// A property that cannot be redefined is updated in place,
 			// keeping the attributes it was given.
-			env.written(p.i, fn)
+			r.objWritten(env, p.i, fn)
 			p.setValue(fn)
 			return nil
 		}
 	}
-	env.setOwnRaw(name, fn, flags)
+	r.objSetOwnRaw(env, name, fn, flags)
 	return nil
 }
 
@@ -134,7 +137,7 @@ func (r *Runtime) regDeclareGlobalLex(f *frame, c *regCode, pc int, w bytecode.R
 func (r *Runtime) regInitGlobalLex(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	cl := f.cl
 	name := regName(cl, c, pc, w.B())
-	r.globalLex.setOwnRaw(name, regs[w.A()], r.globalLex.getOwn(name).flags())
+	r.objSetOwnRaw(r.globalLex, name, regs[w.A()], r.objGetOwn(r.globalLex, name).flags())
 	return nil
 }
 
@@ -147,7 +150,7 @@ func (r *Runtime) regDeclareModuleLex(f *frame, c *regCode, pc int, w bytecode.R
 	if flag {
 		flags |= propWritable
 	}
-	cl.scope().setOwnRaw(name, uninitialized, flags)
+	r.objSetOwnRaw(cl.scope(), name, uninitialized, flags)
 	return nil
 }
 
@@ -155,7 +158,7 @@ func (r *Runtime) regDeclareModuleLex(f *frame, c *regCode, pc int, w bytecode.R
 func (r *Runtime) regInitModuleLex(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	cl := f.cl
 	name := regName(cl, c, pc, w.B())
-	if p := cl.scope().getOwn(name); p.ok() {
+	if p := r.objGetOwn(cl.scope(), name); p.ok() {
 		// Its attributes change, so its layout does.
 		p.setValue(regs[w.A()])
 		p.setFlags(p.flags() &^ propUninit)
@@ -170,27 +173,28 @@ func (r *Runtime) regNewDispose(w bytecode.RInstr, regs *[1 << 16]Value, suspend
 	// it to a frame that can suspend with resources still on the stack.
 	scope := r.usingFree
 	if scope == nil || suspends {
-		scope = new(usingScope)
-		scope.class, scope.flags = ClassObject, objExtensible
-		scope.embedExt(&scope.side)
-		scope.side.data = scope
+		o := r.newObjExt(0, ClassObject, 0)
+		scope = &usingScope{self: o}
+		r.objSetData(o, scope)
 	} else {
 		r.usingFree = nil
 	}
 	scope.cap.stack = scope.first[:0]
-	regs[w.A()] = Obj(&scope.Object)
+	regs[w.A()] = Obj(scope.self)
 	return nil
 }
 
 // regAddDisposable is add_disposable.
 func (r *Runtime) regAddDisposable(w bytecode.RInstr, regs *[1 << 16]Value) error {
-	scope := regs[w.A()].Object().dataOf().(*usingScope)
-	return r.addDisposableResource(&scope.cap, regs[w.B()], w.C() == 1)
+	scope := r.objData(regs[w.A()].Object()).(*usingScope)
+	err := r.addDisposableResource(&scope.cap, regs[w.B()], w.C() == 1)
+	r.heap.ObjectBarrier(heap.Ref(scope.self))
+	return err
 }
 
 // regDispose is dispose.
 func (r *Runtime) regDispose(w bytecode.RInstr, regs *[1 << 16]Value) error {
-	scope := regs[w.A()].Object().dataOf().(*usingScope)
+	scope := r.objData(regs[w.A()].Object()).(*usingScope)
 	// A throw leaving the scope is folded into what the disposal
 	// throws.
 	var completion error
@@ -222,8 +226,8 @@ func (r *Runtime) regDisposeStep(w bytecode.RInstr, regs *[1 << 16]Value) error 
 // where a lexical binding in its dead zone still throws.
 func (r *Runtime) regGlobalOpt(f *frame, name Atom) (Value, error) {
 	env := f.cl.scope()
-	if f.evalVars != nil {
-		if p := evalVarProp(f.evalVars, name); p.ok() {
+	if f.evalVars != 0 {
+		if p := r.evalVarProp(f.evalVars, name); p.ok() {
 			return p.value(), nil
 		}
 	}
@@ -243,7 +247,7 @@ func (r *Runtime) regGlobalOpt(f *frame, name Atom) (Value, error) {
 			}
 		}
 	}
-	if chainHasProxy(env) {
+	if r.chainHasProxy(env) {
 		// Asked whether it has the name first, as for a read; what is not
 		// there is undefined.
 		has, err := r.hasPropErr(env, name)
@@ -261,11 +265,11 @@ func (r *Runtime) regCheckGlobalRef(f *frame, name Atom, site int) (bool, error)
 	cl := f.cl
 	env := cl.scope()
 	switch {
-	case hasOwnGlobal(env, &cl.ic[site], name):
-	case f.evalVars != nil && evalVarProp(f.evalVars, name).ok():
+	case r.hasOwnGlobal(env, &cl.ic[site], name):
+	case f.evalVars != 0 && r.evalVarProp(f.evalVars, name).ok():
 	case r.globalLexProp(env, name).ok():
 	case !r.isGlobalScope(env) && r.moduleLexProp(env, name).ok():
-	case r.nodeQuirks && chainHasProxy(env):
+	case r.nodeQuirks && r.chainHasProxy(env):
 		// V8 asks a proxy on the global object's chain nothing before the
 		// store, which it counts as finding the name.
 	default:

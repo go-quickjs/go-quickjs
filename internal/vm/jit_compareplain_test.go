@@ -152,7 +152,7 @@ func TestJITComparePlain(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						return v.String().Go()
+						return rt.strGo(v.String())
 					}
 					run := func(src string) {
 						t.Helper()
@@ -299,7 +299,7 @@ func TestJITComparePlainLimits(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				run(src + "\n''")
 				for range 20 {
@@ -333,7 +333,7 @@ func TestJITComparePlainLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		run(src + "\nfunction own(n) { let s = 0; for (let i = 0; i < n; i++) s += le(p, q); return s }\n''")
 		for range 5 {

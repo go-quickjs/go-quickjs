@@ -232,7 +232,7 @@ func jitLegacyArgumentsAssigned(t *testing.T) {
 		const lengths = new Set()
 		for (let k = 0; k < 200; k++) lengths.add(build("", () => build.arguments[0]).length)
 		Array.from(lengths).join()`))
-	if err != nil || v.String().Go() != "90" {
+	if err != nil || r.strGo(v.String()) != "90" {
 		t.Fatalf("lengths read through build.arguments: %v, %v, want 90", v, err)
 	}
 	jitNativeForTest(t, r, "build")

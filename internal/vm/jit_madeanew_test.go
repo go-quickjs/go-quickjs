@@ -158,7 +158,7 @@ func TestJITSitesMadeAnewCompileOnce(t *testing.T) {
 				}
 			}
 			if compiles == 0 || compiles > 2 {
-				t.Errorf("outer compiled %d times, want 1 or 2:\n%s", compiles, jitTierLines(*events))
+				countErrorf(t, "outer compiled %d times, want 1 or 2:\n%s", compiles, jitTierLines(*events))
 			}
 		})
 	}

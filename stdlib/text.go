@@ -31,7 +31,7 @@ func encodeText(r *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
 	if err != nil {
 		return vm.Undefined, err
 	}
-	s := text.Go()
+	s := r.StrCopyGo(text)
 	if err := vm.HostChargeMemory(r, int64(len(s))); err != nil {
 		return vm.Undefined, err
 	}
@@ -49,10 +49,10 @@ func encodeTextInto(r *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error
 	if err != nil {
 		return vm.Undefined, err
 	}
-	s := text.Go()
+	s := r.StrCopyGo(text)
 	// A view that is out of its buffer has no bytes, and no room.
 	dest, _ := r.Bytes(args[1])
-	n, read := len(s), text.Len()
+	n, read := len(s), r.StrLen(text)
 	if n > len(dest) {
 		for n = len(dest); n > 0 && s[n]&0xc0 == 0x80; {
 			n--
@@ -122,16 +122,16 @@ func (b *buffers) decodeText(r *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Val
 		n := len(mem) - cutCharacter(mem)
 		mem, rest = mem[:n], mem[n:]
 	}
-	var text *vm.String
+	var text vm.String
 	switch {
 	case utf8.Valid(mem):
-		text = vm.NewString(string(mem))
+		text = r.NewString(string(mem))
 	case args[4].Truthy():
 		return vm.Undefined, r.ThrowTypeError("the input is not valid utf-8")
 	default:
-		text = vm.NewString(replaceMalformed(mem))
+		text = r.NewString(replaceMalformed(mem))
 	}
-	if text.Len() > maxText {
+	if r.StrLen(text) > maxText {
 		return vm.Undefined, r.ThrowRangeError("Invalid string length")
 	}
 	if len(rest) > 0 {

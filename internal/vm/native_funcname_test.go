@@ -52,7 +52,7 @@ func funcNameExits(t *testing.T, cfg Config, warmed func(r *Runtime, fn string))
 				}
 			}
 			if got := after[op] - before[op]; got != want {
-				t.Errorf("%s of %s: %d exits to Go in %d reads, want %d", fn, c.kind, got, n, want)
+				countErrorf(t, "%s of %s: %d exits to Go in %d reads, want %d", fn, c.kind, got, n, want)
 			}
 			r.Close()
 		}

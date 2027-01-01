@@ -77,14 +77,14 @@ func TestJITHostFunctionNoLeaf(t *testing.T) {
 	calls := map[*Runtime]int{}
 	for _, r := range []*Runtime{both.want, both.jit} {
 		builtin, _ := r.GetProp(Obj(r.proto.str), r.Intern("charCodeAt"))
-		if fd := builtin.Object().fn(); fd == nil || fd.elemOp == 0 {
+		if fd := r.objFn(builtin.Object()); fd == nil || fd.elemOp == 0 {
 			t.Fatalf("String.prototype.charCodeAt has no leaf op")
 		}
 		h := r.NewFunction("charCodeAt", 1, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			calls[rt]++
 			return Int(42), nil
 		})
-		if fd := h.Object().fn(); fd == nil || fd.elemOp != 0 {
+		if fd := r.objFn(h.Object()); fd == nil || fd.elemOp != 0 {
 			t.Fatalf("a host's function has a leaf op: %+v", fd)
 		}
 		if _, ok := r.jitLeafOf(&abi.Context{}, uint64(ssa.GoLeaf), h.Object()); ok {
@@ -105,7 +105,7 @@ func TestJITHostFunctionNoLeaf(t *testing.T) {
 	}
 	jit := calls[both.jit]
 	v, err := both.jit.Run(compileForTest(t, "'' + f('abc', 300)"))
-	if err != nil || v.String().Go() != "12600" || calls[both.jit]-jit != 300 {
+	if err != nil || both.jit.strGo(v.String()) != "12600" || calls[both.jit]-jit != 300 {
 		t.Fatalf("f with the host's charCodeAt: %v %v, its function called %d times; want 12600, 300", v, err, calls[both.jit]-jit)
 	}
 }

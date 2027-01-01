@@ -103,6 +103,8 @@ func TestSeekUnitMatchesDecoding(t *testing.T) {
 
 func TestSubstringCutsMatchUnits(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	rng := rand.New(rand.NewPCG(3, 4))
 	for iter := range 1500 {
 		n := 1 + rng.IntN(70)
@@ -112,12 +114,14 @@ func TestSubstringCutsMatchUnits(t *testing.T) {
 		units := randomUnits(rng, n)
 		n = len(units)
 		at := unitBoundaries(units)
-		s := fromUnits(units)
+		sc := r.heap.OpenHandleScope()
+		s := r.fromUnits(units)
+		r.heap.PinValue(Str(s).HeapValue())
 		for start := 0; start < n; start++ {
 			for end := start + 1; end <= n; end++ {
 
-				if !s.ascii {
-					from, to, ascii, ok := s.sharedSubstring(start, end)
+				if !r.strASCII(s) {
+					from, to, ascii, ok := r.sharedSubstring(s, start, end)
 					switch {
 					case !shareableStart(start, end) || at[start] < 0:
 						if ok || from != 0 || to != 0 {
@@ -137,18 +141,22 @@ func TestSubstringCutsMatchUnits(t *testing.T) {
 						}
 					}
 					if at[start] >= 0 {
-						f, tt, a, k := substringBounds(s.s, 0, 0, start, end)
+						f, tt, a, k := substringBounds(r.strGo(s), 0, 0, start, end)
 						if at[end] >= 0 && (!k || f != at[start] || tt != at[end] || a != (tt-f == end-start)) {
 							t.Fatalf("substringBounds: units %x [%d, %d): got %d, %d, %v, %v", units, start, end, f, tt, a, k)
 						}
 					}
 				}
-				got := s.Substring(start, end)
-				if want := fromUnits(units[start:end]); !got.Equals(want) || got.length != end-start {
-					t.Fatalf("Substring: units %x [%d, %d): got %q, want %q", units, start, end, got.Go(), want.Go())
+				subSc := r.heap.OpenHandleScope()
+				got := r.strSubstring(s, start, end)
+				r.heap.PinValue(Str(got).HeapValue())
+				if want := r.fromUnits(units[start:end]); !r.strEquals(got, want) || r.strLen(got) != end-start {
+					t.Fatalf("Substring: units %x [%d, %d): got %q, want %q", units, start, end, r.strGo(got), r.strGo(want))
 				}
+				r.heap.CloseHandleScope(subSc)
 			}
 		}
+		r.heap.CloseHandleScope(sc)
 	}
 }
 
@@ -182,7 +190,7 @@ func TestCutsNearTheEnds(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, src+")")); err != nil {
 			t.Fatal(err)
 		}
-		eval := func(js string) *String {
+		eval := func(js string) String {
 			t.Helper()
 			v, err := r.Run(compileForTest(t, js))
 			if err != nil {
@@ -195,16 +203,16 @@ func TestCutsNearTheEnds(t *testing.T) {
 				if start > 10 && start+k < n-10 {
 					continue
 				}
-				want := fromUnits(units[start : start+k])
-				if got := eval(fmt.Sprintf("t.slice(%d, %d)", start, start+k)); !got.Equals(want) {
-					t.Errorf("%s: slice(%d, %d) = %q, want %q", name, start, start+k, got.Go(), want.Go())
+				want := keepValue(t, r, Str(r.fromUnits(units[start:start+k]))).String()
+				if got := eval(fmt.Sprintf("t.slice(%d, %d)", start, start+k)); !r.strEquals(got, want) {
+					t.Errorf("%s: slice(%d, %d) = %q, want %q", name, start, start+k, r.strGo(got), r.strGo(want))
 				}
 			}
 		}
 		for k := 2; k <= 12; k++ {
-			want := fromUnits(append(append([]uint16{}, units[:k-1]...), 'x'))
-			if got := eval(fmt.Sprintf(`"x".padStart(%d, t)`, k)); !got.Equals(want) {
-				t.Errorf("%s: padStart(%d) = %q, want %q", name, k, got.Go(), want.Go())
+			want := keepValue(t, r, Str(r.fromUnits(append(append([]uint16{}, units[:k-1]...), 'x')))).String()
+			if got := eval(fmt.Sprintf(`"x".padStart(%d, t)`, k)); !r.strEquals(got, want) {
+				t.Errorf("%s: padStart(%d) = %q, want %q", name, k, r.strGo(got), r.strGo(want))
 			}
 		}
 	}

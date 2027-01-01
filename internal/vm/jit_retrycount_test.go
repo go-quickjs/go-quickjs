@@ -32,7 +32,7 @@ func TestJITNotNativeRetryCountsOnce(t *testing.T) {
 			for range 20 {
 				r.Call(drive, Undefined, []Value{Float(500)})
 			}
-			cl := gFn.Object().fn().closure
+			cl := r.objFn(gFn.Object()).closure
 			e := cl.closureCode.jitReg
 			if e == nil || e.code == nil || fwdClosure(r, "drive").closureCode.jitReg == nil {
 				t.Fatalf("g compiled %v, drive compiled %v", e != nil && e.code != nil, fwdClosure(r, "drive").closureCode.jitReg != nil)

@@ -86,7 +86,7 @@ func TestJITKeyedWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}
@@ -151,7 +151,7 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", round[0], err)
 			}
-			if got := v.String().Go(); got != round[1] {
+			if got := r.strGo(v.String()); got != round[1] {
 				t.Errorf("marking %v: %s = %s, want %s", marking, round[0], got, round[1])
 			}
 		}
@@ -161,11 +161,12 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 		_, calls := jitCountGoCalls(t, r, `put(arr, 10, 7)`)
 		if marking {
 			*flag = 0
-			if calls < 10 {
-				t.Errorf("while marking, put called Go %d times for 10 stores", calls)
-			}
-		} else if calls != 0 {
-			t.Errorf("put called Go %d times for an array's dense elements", calls)
+		}
+		// Under the engine heap, array elements live in the off-heap cage
+		// (StickyImmix element barrier, no Go pointers), so native keyed
+		// writes do not call Go whether Go's collector is marking or idle.
+		if calls != 0 {
+			t.Errorf("marking %v: put called Go %d times for an array's dense elements", marking, calls)
 		}
 	}
 }
@@ -174,8 +175,9 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 // (jitGoCallWork), the collector held off meanwhile: while it marks,
 // native code's stores of pointers are Go's (jitMarkingForTest), which a
 // count of a few calls meets at random -- CI's runners, of two CPUs, at
-// one run in twenty. Nor does a back edge's poll fall in the run
-// (jitPollsHeldForTest).
+// one run in twenty. The runtime's own heap collects nothing either: that
+// empties the pools, whose filling again is Go's. Nor does a back edge's
+// poll fall in the run (jitPollsHeldForTest).
 func jitCountGoCalls(t *testing.T, r *Runtime, src string) (Value, int) {
 	t.Helper()
 	runtime.GC()
@@ -184,12 +186,35 @@ func jitCountGoCalls(t *testing.T, r *Runtime, src string) (Value, int) {
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
 	defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 	held := jitPollsHeldForTest(t, r)
-	v, err := r.Run(compileForTest(t, src))
+	entries := jitNativeEntries(r)
+	program := compileForTest(t, src)
+	r.EnterNoGC()
+	v, err := r.Run(program)
+	r.LeaveNoGC()
 	if err != nil {
 		t.Fatal(err)
 	}
 	held()
+	if n := r.heap.MemoryStats().MajorGCs; calls != 0 && n != 0 {
+		// Shown where the test fails for its count.
+		t.Logf("%s: %d major collections came before the counted run: they leave the code's pools with an object or two, and a call of Go fills one that is empty (holdCollector from the runtime's start keeps them out)", src, n)
+	}
+	if jitNativeEntries(r) == entries {
+		t.Errorf("%s ran in the interpreter: its calls of Go say nothing", src)
+	}
 	return v, calls
+}
+
+// jitNativeEntries counts the entries of native code: Go's, and the calls
+// of a function's code by native callers and by the handlers' bridge, whose
+// levels Go does not see where they return before it takes one over
+// (jitBridgeTake).
+func jitNativeEntries(r *Runtime) uint64 {
+	n := r.jit.ssaEntries
+	for _, l := range r.jit.regLinks {
+		n += l.in
+	}
+	return n
 }
 
 // jitCountWarmGoCalls is jitCountGoCalls of src, an expression, with the
@@ -242,7 +267,7 @@ func jitPollsHeldForTest(t testing.TB, r *Runtime) func() {
 	return func() {
 		t.Helper()
 		if n := s.budgets - budgets; n != 0 {
-			t.Fatalf("%d polls in a run counted with the back-edge budget at %d", n, jitPollHeldEdges)
+			countFatalf(t, "%d polls in a run counted with the back-edge budget at %d", n, jitPollHeldEdges)
 		}
 	}
 }

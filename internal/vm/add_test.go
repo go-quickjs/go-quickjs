@@ -22,7 +22,7 @@ func TestAddCoercedPrimitives(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "2147483648|true|true|1|7|x7|TypeError: cannot mix BigInt and other types|TypeError: cannot convert a symbol to a number|LRLRLRLRLRLRLRLR"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Fatalf("addition after coercion: %s", got)
 	}
 }

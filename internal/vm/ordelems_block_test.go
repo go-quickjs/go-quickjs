@@ -3,24 +3,23 @@ package vm
 import (
 	"fmt"
 	"testing"
-	"unsafe"
 )
 
-// recordInBlock reports whether o's record of one word has its values in
-// the room o's own allocation carries for them (newRecordBlock).
-func recordInBlock(o *Object) bool {
-	if o.recBlock == 0 || !o.hasRecord() {
+// recordInBlock reports whether o's index record is a compact engine-heap
+// KindRecordWord object.
+func recordInBlock(r *Runtime, o Object) bool {
+	if !r.objHasRecord(o) {
 		return false
 	}
-	v := o.recordSlot()
-	return recordWord(v) && v.ref == o.recordBlockAt()
+	ref, _ := r.recordRefOf(o)
+	return r.isRecordWordRef(ref)
 }
 
 // A {} site learns its objects' index keys as it learns their names: once
-// it has, each object is made with the room for its record in its own
-// allocation, which its first index store takes, with no allocation of its
-// own; one sample with no record of one word -- the second object, the
-// first a site samples -- and the site's objects carry none.
+// it has, each object's record of one word is made with the room it learned
+// and never outgrown, where a first store's has room for sixteen; one sample
+// with no record of one word -- the second object, the first a site samples
+// -- and the site's objects have a first store's.
 func TestRecordInObjectBlock(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
@@ -40,22 +39,21 @@ func TestRecordInObjectBlock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "" {
+			if got := r.strGo(v.String()); got != "" {
 				t.Fatalf("values read back wrong: %s", got)
 			}
-			objs := globalObject(r, "objs").elemsOf()
+			objs := r.objElems(globalObject(r, "objs"))
 			for _, k := range []int{8, 39} {
 				o := objs[k].Object()
-				if !recordInBlock(o) || o.valc != 11 || int(o.recRoom) != int(o.recBlock) || o.recBlock < 10 {
-					t.Errorf("object %d: record in its block %v, names' room %d, record's %d of %d", k, recordInBlock(o), o.valc, o.recRoom, o.recBlock)
+				if i := recordInfoOf(r, o); !i.word || i.room != 10 || r.objValc(o) != 11 {
+					countErrorf(t, "object %d: record %+v, names' room %d; want one word's of room 10, and 11", k, i, r.objValc(o))
 				}
 			}
 			if ic := emptySiteOf(t, r, "mk"); siteRecord(ic) != 10 {
-				t.Errorf("prop_create's site learned a record of %d, want 10", siteRecord(ic))
+				countErrorf(t, "prop_create's site learned a record of %d, want 10", siteRecord(ic))
 			}
-			mixed := globalObject(r, "mixed").elemsOf()
-			if o := mixed[39].Object(); o.recBlock != 0 || recordInBlock(o) {
-				t.Errorf("a site one of whose samples had no record made an object with room %d for one", o.recBlock)
+			if i := recordInfoOf(r, r.objElems(globalObject(r, "mixed"))[39].Object()); !i.word || i.room != recordFirstRoom {
+				countErrorf(t, "a site one of whose samples had no record made an object with record %+v, want one word's of room %d", i, recordFirstRoom)
 			}
 			if ic := emptySiteOf(t, r, "some"); siteRecord(ic) != 0 {
 				t.Errorf("the mixed site learned a record of %d, want none", siteRecord(ic))
@@ -64,10 +62,8 @@ func TestRecordInObjectBlock(t *testing.T) {
 	}
 }
 
-// An object made with its record's room in its own allocation outgrows each
-// apart: its names leave the room they had, and its record stays where it
-// is; its record past the room it had moves apart, and the room is
-// cleared, so that it holds no value the object no longer has.
+// An object with an index record outgrows its named properties and its index
+// record independently while preserving every property and index value.
 func TestRecordBlockOutgrown(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
@@ -82,10 +78,9 @@ func TestRecordBlockOutgrown(t *testing.T) {
 				t.Fatal(err)
 			}
 			names, more := globalObject(r, "names"), globalObject(r, "more")
-			if !recordInBlock(names) || !recordInBlock(more) {
-				t.Fatalf("the learned site's objects have no record in their own allocations")
+			if !recordInBlock(r, names) || !recordInBlock(r, more) {
+				t.Fatalf("the learned site's objects have no word record")
 			}
-			at, room := more.recordBlockAt(), int(more.recBlock)
 			v, err := r.Run(compileForTest(t, `
 				for (var k = 0; k < 30; k++) names["n" + k] = k;
 				for (var k = 4; k < 40; k++) more[k] = "v" + k;
@@ -96,20 +91,14 @@ func TestRecordBlockOutgrown(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), "v0,v1,v2,v3,29,35,v3,v39,41"; got != want {
+			if got, want := r.strGo(v.String()), "v0,v1,v2,v3,29,35,v3,v39,41"; got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
-			if !recordInBlock(names) || names.flags&objInlineProps != 0 {
-				t.Errorf("names: record in its block %v, names inline %v; want the record kept, the names moved", recordInBlock(names), names.flags&objInlineProps != 0)
+			if !recordInBlock(r, names) || r.objFlags(names)&objInlineProps != 0 {
+				t.Errorf("names: word record %v, names inline %v; want record kept, names moved", recordInBlock(r, names), r.objFlags(names)&objInlineProps != 0)
 			}
-			if recordInBlock(more) {
-				t.Errorf("more's record is in its block past its room")
-			}
-			for i, w := range unsafe.Slice((*Value)(at), room) {
-				if w != (Value{}) {
-					t.Errorf("more's room left %d holds %v", i, w)
-					break
-				}
+			if info := recordInfoOf(r, more); !info.word || info.n != 40 || info.room < 40 {
+				t.Errorf("more's record = %+v, want word record of 40", info)
 			}
 		})
 	}

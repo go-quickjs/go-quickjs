@@ -100,13 +100,13 @@ func TestFieldNullableEquality(t *testing.T) {
 			}
 			if m.thr {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("cmp"))
-				if !r.jitRegHas(fn.Object().fn().closure) {
+				if !r.jitRegHas(r.objFn(fn.Object()).closure) {
 					t.Fatal("cmp has no optimized code")
 				}
 			}
 			if m.name == "baseline" {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("cmp"))
-				if fn.Object().fn().closure.closureCode.jitBL == nil {
+				if r.objFn(fn.Object()).closure.closureCode.jitBL == nil {
 					t.Fatal("cmp has no baseline code")
 				}
 			}

@@ -889,6 +889,40 @@ seed, `QJS_STRFUZZ` the random string programs'.
 (docs/wasm.md); `QUICKJS_REQUIRE_JIT=1` fails where the JIT does not run,
 and `QUICKJS_EXPECT_JIT_DENIED=1` where the system lets it;
 `QUICKJS_VM_HEAVY` and `QUICKJS_VM_MEMORY` size the heavy tests.
+`QUICKJS_VM_DEADNAMES=1` looks through every runtime of internal/vm's tests
+whose heap poisons (as every stress has it do) as its test ends, for words
+in Go's memory that name what a major collection has freed (`deadNames`);
+`TestNoDeadNames` does so always.
+`QJS_GC_STRESS=major` or `minor` has the engine's heap collect at every
+safepoint (docs/writing-vm-code.md): the root package's and
+internal/vm's tests then judge every answer, but only log their checks of
+how much work a run did, allocated or took in time (`countErrorf`). With `QJS_HEAP_POISON=1`, by
+which the heap overwrites what died, one of the root package's leaves out a
+figure of memory: such a heap lists its objects, in Go's.
+`QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check
+it: two of internal/vm's tests, which count what a collection looks at, stand
+aside then.
+`QJS_TEST_CHECKRUNS=1` has the test programs of the root package,
+internal/vm, conformance and wasm/wasmjs print as they end what they are
+built of ("test program: ...": the commit, where the build sets
+internal/lanetest's `Commit` with `-ldflags -X`, Go, the platform, the tags,
+whether the JIT is built in and the stack scanned) and how often each of the
+heap's checks ran ("checks ran: ..."): forced collections of each kind, the
+poison, the minor collections' verifier and the rest, and how many pieces of
+native code were placed. A run made for a check, or for the JIT, is judged
+only where its count is not 0. It is set by hand, beside the variables that
+turn the checks on.
+`QJS_TEST_VERDICTS=FILE` has each of them add a line to FILE as it ends, those
+that a test starts too: how often the heap looked for stores that no barrier
+told of (docs/writing-vm-code.md), and how many it found. A program that found
+one ends with code 66, whatever its tests made of it, with the variable or
+without. A lane goes by the lines, and a program without one judges nothing.
+It is set by hand. `QUICKJS_TEST_MAJORS_FOR_GO` makes the children of
+`TestMajorsForGo`, and says how many runtimes each has and how long they work.
+`QUICKJS_TEST_EVALUATED_TREES=1` makes the child of
+`TestEvaluatedTreesAreCounted`, in which Go's collector does not run.
+`QUICKJS_TEST_LOST_STORE=1` makes the child of
+`TestLostStoreCannotBeHidden`, which loses one; that test sets it.
 `QJS_TEST_SEED=N` gives internal/heap's `TestStackScanRandom` the seed that a
 failure named; without it each run takes one of the clock. It is set by hand.
 
@@ -912,8 +946,8 @@ the spec scripts to run.
 
 **Set by a test for its own children.** `CPUSET_PINNED_CHILD`,
 `GO_QUICKJS_HEARTBEAT`, `QJS_TEST_CACHE_NUM_CHILD`,
-`QJS_TEST_CACHE_NUM_NATIVE`, `QJS_TEST_GENLEVEL_CHILD`,
-`QJS_TEST_KEPT_ARGS_CHILD`,
+`QJS_TEST_CACHE_NUM_NATIVE`, `QJS_TEST_DROPPED_CHILD`,
+`QJS_TEST_GENLEVEL_CHILD`, `QJS_TEST_KEPT_ARGS_CHILD`,
 `QJS_TEST_NATIVE_CLOBBER_CHILD`, `QJS_TEST_REHOME_CLOBBER_CHILD`,
 `QUICKJS_STOREREF_CHILD`, `QUICKJS_TEST_RELEASED_STACK`,
 `QUICKJS_TEST_UNWOUND_RELEASE`, `QUICKJS_TRY_CHILD`,

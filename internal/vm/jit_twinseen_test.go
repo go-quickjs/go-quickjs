@@ -19,10 +19,10 @@ func twinSeenSetup(t *testing.T) (r *Runtime, cl, tw *closure, filled []regCallC
 	// (releaseRegCallsAtCycle), which native code's calls do not fill again.
 	jitDefaultsForTest(r)
 	t.Cleanup(func() { r.Close() })
-	r.global.setOwnRaw(r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 2, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		cl = args[0].Object().fn().closure
+	r.objSetOwnRaw(r.global, r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 2, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+		cl = rt.objFn(args[0].Object()).closure
 		filled = append([]regCallCache(nil), cl.regCalls...)
-		plain = args[1].Object().fn().closure
+		plain = rt.objFn(args[1].Object()).closure
 		plainFilled = append([]regCallCache(nil), plain.regCalls...)
 		return Undefined, nil
 	})), propDefault)
@@ -76,17 +76,17 @@ func twinRestoredAll(t *testing.T, r *Runtime, what string, ask *closure, filled
 	got := r.regCallsRestored(ask, -1)
 	n := 0
 	for i, want := range filled {
-		if want.callee == nil {
+		if want.callee == 0 {
 			continue
 		}
 		n++
 		if g := got[i]; g.callee != want.callee || g.cl != want.cl || g.rc != want.rc || g.kind != want.kind {
-			t.Errorf("%s: site %d restored as callee %p closure %p code %p kind %#x; filled as %p %p %p %#x",
+			t.Errorf("%s: site %d restored as callee %#x closure %p code %p kind %#x; filled as %#x %p %p %#x",
 				what, i, g.callee, g.cl, g.rc, g.kind, want.callee, want.cl, want.rc, want.kind)
 		}
 	}
 	if n == 0 {
-		t.Fatalf("%s: no site filled", what)
+		countFatalf(t, "%s: no site filled", what)
 	}
 }
 

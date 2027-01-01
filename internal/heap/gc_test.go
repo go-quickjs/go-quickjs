@@ -29,7 +29,7 @@ func TestHeapExternDirectMajor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AllocExotic: %v", err)
 	}
-	h.AttachExtern(ex, make([]byte, 4096), 4096, ExternGoHeap)
+	h.AttachExtern(ex, make([]byte, 4096), 4096)
 	if got := h.MemoryStats().GoExternalBytes; got != 4096 {
 		t.Fatalf("GoExternalBytes = %d, want 4096", got)
 	}
@@ -177,31 +177,29 @@ func TestHeapCollectionTriggers(t *testing.T) {
 
 	t.Run("ExternalBytesTrigger", func(t *testing.T) {
 		t.Parallel()
-		// Payloads of 12 KiB: the third is past the 32 KiB of MinorTrigger, and
-		// the second where they lie on Go's heap, whose bytes count twice.
-		for kind, want := range map[ExternKind]int{ExternNonGo: 3, ExternGoHeap: 2} {
-			h, err := New(Config{MinorTrigger: 32 << 10, MajorMinBytes: 64 << 20})
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-			defer h.Close()
-			asked := 0
-			h.OnDue = func(int) { asked++ }
+		// Payloads of 12 KiB, whose bytes count twice: the second is past the
+		// 32 KiB of MinorTrigger.
+		h, err := New(Config{MinorTrigger: 32 << 10, MajorMinBytes: 64 << 20})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer h.Close()
+		asked := 0
+		h.OnDue = func(int) { asked++ }
 
-			attached := 0
-			for h.MemoryStats().MinorGCs == 0 && attached < 8 {
-				n := collected(h)
-				ex, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
-				if err != nil {
-					t.Fatalf("AllocExotic %d: %v", attached, err)
-				}
-				h.AttachExtern(ex, nil, 12<<10, kind)
-				attached++
-				point(t, h, n, &asked)
+		attached := 0
+		for h.MemoryStats().MinorGCs == 0 && attached < 8 {
+			n := collected(h)
+			ex, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
+			if err != nil {
+				t.Fatalf("AllocExotic %d: %v", attached, err)
 			}
-			if attached != want {
-				t.Errorf("payloads of kind %d: a minor collection after %d, want %d", kind, attached, want)
-			}
+			h.AttachExtern(ex, nil, 12<<10)
+			attached++
+			point(t, h, n, &asked)
+		}
+		if attached != 2 {
+			t.Errorf("a minor collection after %d payloads, want 2", attached)
 		}
 	})
 

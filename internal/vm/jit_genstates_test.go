@@ -99,12 +99,12 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 			do(prelude)
 			for _, sites := range []string{"2", "3"} {
 				for i, step := range []string{"next", "for...of", "destructuring"} {
-					if got := do("checkThrows(" + sites + ", steps[" + string(rune('0'+i)) + "])").String().Go(); got != "" {
+					if got := r.strGo(do("checkThrows(" + sites + ", steps[" + string(rune('0'+i)) + "])").String()); got != "" {
 						t.Errorf("%s of %s functions' generators, one of which throws: %s", step, sites, got)
 					}
 					for j, leave := range []string{"a throw", "a global's second value", "a prototype's new method"} {
 						is, js := string(rune('0'+i)), string(rune('0'+j))
-						if got := do("check(" + sites + ", steps[" + is + "], leaves[" + js + "][0], leaves[" + js + "][1], leaves[" + js + "][2])").String().Go(); got != "" {
+						if got := r.strGo(do("check(" + sites + ", steps[" + is + "], leaves[" + js + "][0], leaves[" + js + "][1], leaves[" + js + "][2])").String()); got != "" {
 							t.Errorf("%s of %s functions' generators, then %s: %s", step, sites, leave, got)
 						}
 					}

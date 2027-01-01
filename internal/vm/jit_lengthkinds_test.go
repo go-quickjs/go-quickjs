@@ -95,19 +95,19 @@ func lengthReadNatively(t *testing.T, both jitBoth, src string) {
 	both.agree(t, src)
 	now := r.RegNativeStats()
 	if n := now.HostOps["get_length"] - was.HostOps["get_length"]; n != 0 {
-		t.Errorf("%s: %d exits at the length", src, n)
+		countErrorf(t, "%s: %d exits at the length", src, n)
 	}
 	if n := now.GoCallOps["get_length"] - was.GoCallOps["get_length"]; n != 0 {
-		t.Errorf("%s: %d calls of Go for the length", src, n)
+		countErrorf(t, "%s: %d calls of Go for the length", src, n)
 	}
 	if jitCodeNamedForTest(t, r, "use").code == nil || jitCodeNamedForTest(t, r, "called").code == nil {
-		t.Errorf("%s: use or called has no code", src)
+		countErrorf(t, "%s: use or called has no code", src)
 	}
 	cl := jitGlobalClosureForTest(r, "len")
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
 	site := slices.IndexFunc(cl.reg.rc.Code, func(w bytecode.RInstr) bool { return w.Op() == bytecode.RGetLength })
 	if jitListHas(l.failed, int32(site)) || jitRegSiteAtTop(l, site) || r.jit.topDeopts != 0 {
-		t.Errorf("%s: the length's site is generic: %+v", src, l.siteDeopts)
+		countErrorf(t, "%s: the length's site is generic: %+v", src, l.siteDeopts)
 	}
 }
 

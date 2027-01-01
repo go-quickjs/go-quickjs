@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/arch/x86/x86asm"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -73,10 +72,7 @@ func floatSlotAccess(mc *mir.Code, in x86asm.Inst) bool {
 // in slots, stored and loaded back each turn, as they live to the return,
 // past the parameters' phis.
 func TestMirSpillsWhatTheLoopDoesNotRead(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	// Ten parameters: register code's carry all four sums as int32s (ssa's
 	// intPhis), so that with eight the parameters' phis and the counter fit
 	// the floating-point registers and nothing was spilled.
@@ -324,10 +320,7 @@ func slotTraffic(f *ssa.Func, mc *mir.Code) (all, edges int) {
 // which load o's properties only before their loops, are held to their
 // slots' 165784 alone; and the edges to 52770, as before.
 func TestMirSlotsOfLoops(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	edges, all, loads, first := 0, 0, 0, 0
 	for k, src := range slotCorpus() {
 		for i, p := range lowered(t, src) {
@@ -387,10 +380,7 @@ func spillClassCorpus() []string {
 // wrote slots 141,610 times, 121,476 of them at its edges, at 8be778b6;
 // with the classes, 56,838 and 36,296.
 func TestMirSpillClassesOfLoops(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	edges, all := 0, 0
 	for _, src := range spillClassCorpus() {
 		for i, p := range lowered(t, src) {
@@ -476,10 +466,7 @@ func reloads(f *ssa.Func, mc *mir.Code, blocks map[*ssa.Block]bool) []string {
 // the global object's properties: the function is read each turn again.
 // Some value of the loop's own blocks is split.
 func TestMirSplitsWhatOnlyStatesRead(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	src := `function f(n,x){for(let i=0;i<n;i++){x^=BigInt.asUintN(64,x<<13n);x^=x>>7n;x^=BigInt.asIntN(64,x<<17n);g=x}return x}`
 	for i, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, bigs{p: p})
@@ -521,10 +508,7 @@ func TestMirSplitsWhatOnlyStatesRead(t *testing.T) {
 // loop, entered at its header, eleven, which spilled four. The header's
 // entry is the code compiled for the loop apart (osrBuilds).
 func TestMirEntryLoadsUnboxed(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	src := `function f(a,b,c,d,n){let s0=0,s1=0,s2=0,s3=0;for(let i=0;i<n;i++){s0=(s0+i)|0;s1=(s1+s0)|0;s2=(s2^s1)|0;s3=(s3+s2)|0}return(a+b+c+d+s0+s1+s2+s3)|0}`
 	checked := 0
 	for i, p := range lowered(t, src) {
@@ -580,12 +564,7 @@ func TestMirEntryLoadsUnboxed(t *testing.T) {
 // slot, n had cost the loop of f(o,n) a slot (TestMirPhisCoalesced's
 // spills 18 where they had been 12).
 func TestMirStartLoadsUnboxed(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
-		// As the VM's: a getter's call may meet a callee with no call entry.
-		CallGo: 0x72000}
+	enc := verifyEnc()
 	checked := map[string]int{}
 	check := func(name, kind string, f *ssa.Func, p *ir.Program) {
 		regShape(f, p)
@@ -719,7 +698,8 @@ func onlyUnboxedIn(f *ssa.Func, v *ssa.Value, b *ssa.Block) bool {
 func TestMirTwoAddressArithmetic(t *testing.T) {
 	t.Parallel()
 	const src = "function f(x,y){return (((+x + +y) - +y) * +y) / +y}"
-	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, CanonicalNaN: 0x7ff8000000000000, StoreRef: 0x70000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier = false, 0
 	ps := lowered(t, src)
 	if len(ps) == 0 {
 		t.Fatal("function was not lowered")
@@ -764,7 +744,8 @@ func TestMirTwoAddressArithmetic(t *testing.T) {
 func TestMirSpilledObjectGuard(t *testing.T) {
 	t.Parallel()
 	const src = "function f(a,b,c,d,e,g,h,k){return a.x+b.x+c.x+d.x+e.x+g.x+h.x+k.x+a.y+b.y+c.y+d.y+e.y+g.y+h.y+k.y}"
-	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xfff8000000000007, StoreRef: 0x70000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier = false, 0
 	n := 0
 	for _, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, props{p: p})
@@ -810,7 +791,8 @@ func TestMirRemakesSpilledInt32(t *testing.T) {
 		return (a&5)+(b&5)+(c&5)+(d&5)+(e&5)+(g&5)+
 			(i+a)+(j+b)+(k+c)+(l+d)+(m+e)+(n+g)
 	}`
-	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, StoreRef: 0x70000, CanonicalNaN: 0x7ff8000000000000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier = false, 0
 	remade := 0
 	for _, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, props{p: p})

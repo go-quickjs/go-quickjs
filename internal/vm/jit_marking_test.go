@@ -28,7 +28,7 @@ func TestJITResumesWhileMarking(t *testing.T) {
 	`
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	host := func(name string, v uint8) {
-		r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			*flag = v
 			return Undefined, nil
 		})), propWritable|propConfigurable)
@@ -37,8 +37,8 @@ func TestJITResumesWhileMarking(t *testing.T) {
 	host("unmark", 0)
 	want := newTestRuntime(t, Config{})
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
-	want.global.setOwnRaw(want.atoms.intern("mark"), Obj(want.newNativeFunc("mark", 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil })), propWritable|propConfigurable)
-	want.global.setOwnRaw(want.atoms.intern("unmark"), Obj(want.newNativeFunc("unmark", 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil })), propWritable|propConfigurable)
+	want.objSetOwnRaw(want.global, want.atoms.intern("mark"), Obj(want.newNativeFunc("mark", 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil })), propWritable|propConfigurable)
+	want.objSetOwnRaw(want.global, want.atoms.intern("unmark"), Obj(want.newNativeFunc("unmark", 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil })), propWritable|propConfigurable)
 	for _, rt := range []*Runtime{want, r} {
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
@@ -63,7 +63,7 @@ func TestJITResumesWhileMarking(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}

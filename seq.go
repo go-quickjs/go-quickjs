@@ -3,7 +3,6 @@ package quickjs
 import (
 	"iter"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -22,7 +21,7 @@ import (
 // for its next value, and stops -- its yield returns false -- when script
 // stops early: a break, a return, a destructuring that takes fewer than it
 // gives, or the iterator's return method. A sequence script drops without
-// stopping is stopped after the garbage collector finds the iterator, on the
+// stopping is stopped after the runtime's collector finds the iterator, on the
 // runtime's goroutine, when the runtime next runs its jobs; one that is still
 // running when the runtime closes is stopped by Close.
 
@@ -105,7 +104,7 @@ func encodeSeq(rt *vm.Runtime, rv reflect.Value, two bool) (vm.Value, error) {
 
 // keepSeq records a sequence handed to script as the iterator o, so that
 // Close can stop it, and has it stopped once o is collected.
-func (r *Runtime) keepSeq(s *seqIter, o *vm.Object) {
+func (r *Runtime) keepSeq(s *seqIter, o vm.Object) {
 	if r.closed {
 		s.end()
 		return
@@ -128,12 +127,12 @@ func (r *Runtime) keepSeq(s *seqIter, o *vm.Object) {
 		r.seqDropped.Unref()
 	}
 	w := r.seqDropped
-	runtime.AddCleanup(o, func(s *seqIter) {
+	r.rt.OnObjectCollected(o, func() {
 		w.Post(func(err error) {
 			s.end()
 			if err == nil {
 				delete(r.seqs, s)
 			}
 		})
-	}, s)
+	})
 }

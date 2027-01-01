@@ -40,7 +40,7 @@ func TestJITChainCellReadsNative(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			e, code := jitStatsOfForTest(r, globalObject(r, name).fn().closure)
+			e, code := jitStatsOfForTest(r, r.objFn(globalObject(r, name)).closure)
 			if e != nil {
 				stats = e.ssaStats
 			}
@@ -51,13 +51,13 @@ func TestJITChainCellReadsNative(t *testing.T) {
 			if e == nil || round < 3 {
 				continue
 			}
-			if _, now := jitStatsOfForTest(r, globalObject(r, name).fn().closure); now != code || e.ssaStats.hosts != stats.hosts || e.ssaStats.guards != stats.guards {
+			if _, now := jitStatsOfForTest(r, r.objFn(globalObject(r, name)).closure); now != code || e.ssaStats.hosts != stats.hosts || e.ssaStats.guards != stats.guards {
 				t.Fatalf("%s round %d: left native code: %d exits, %d guards failed", name, round, e.ssaStats.hosts-stats.hosts, e.ssaStats.guards-stats.guards)
 			}
 		}
 		// Once compiled, compiled again at most once, for the loop's own
 		// speculations: not for what the read meets.
-		e, _ := jitStatsOfForTest(r, globalObject(r, name).fn().closure)
+		e, _ := jitStatsOfForTest(r, r.objFn(globalObject(r, name)).closure)
 		if e == nil {
 			t.Fatalf("%s was not compiled", name)
 		}

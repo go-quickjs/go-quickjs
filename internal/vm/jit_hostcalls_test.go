@@ -146,7 +146,7 @@ func TestJITHostCallsWithNoView(t *testing.T) {
 							if err != nil {
 								t.Fatalf("round %d (%s): %v", i, rd.src, err)
 							}
-							got[k] = v.String().Go()
+							got[k] = rt.strGo(v.String())
 							if rd.drain {
 								if err := rt.DrainJobs(); err != nil {
 									t.Fatalf("round %d (%s): %v", i, rd.src, err)
@@ -155,7 +155,7 @@ func TestJITHostCallsWithNoView(t *testing.T) {
 								if err != nil {
 									t.Fatalf("round %d (%s): %v", i, rd.src, err)
 								}
-								got[k] += "/" + v.String().Go()
+								got[k] += "/" + rt.strGo(v.String())
 							}
 						}
 						if got[1] != got[0] {

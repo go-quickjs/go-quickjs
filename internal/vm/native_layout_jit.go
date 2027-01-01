@@ -17,7 +17,6 @@ func init() {
 		reflect.TypeFor[jitRegRun](),
 		reflect.TypeFor[jitCmpCache](),
 		reflect.TypeFor[jitCmpOperand](),
-		reflect.TypeFor[dateObject](),
 		reflect.TypeFor[jitBridgeEntry](),
 	)
 	nativeLayoutJITConsts = map[string]uint64{

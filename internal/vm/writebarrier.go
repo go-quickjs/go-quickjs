@@ -29,9 +29,9 @@ var nativeWB struct {
 //
 // With one P, Go runs no dedicated mark worker: a fractional one takes a
 // quarter of the P, so a mark phase lasts four times its work or more, and
-// all that while every pointer store of the program goes through the write
-// barrier -- every write of a register by the native handlers, every
-// pointer word native code stores -- and what it shades. Waiting leaves the
+// all that while every store of a pointer of Go's goes through the write
+// barrier -- the engine's own, a script's stores being of values, which are
+// none -- and what it shades. Waiting leaves the
 // P idle, and Go gives an idle P to its idle mark worker, which marks at
 // full speed: the mark phase is over in its own work's time, and the
 // program runs none of it under the barrier, as with

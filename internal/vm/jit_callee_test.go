@@ -65,9 +65,9 @@ func TestJITRegCalleeLeftOut(t *testing.T) {
 							continue
 						}
 						name := "nil"
-						if f.callee != nil {
+						if f.callee != 0 {
 							name = "other"
-							if fd := f.callee.fn(); fd != nil && fd.closure == f.cl {
+							if fd := r.objFn(f.callee); fd != nil && fd.closure == f.cl {
 								name = f.cl.fn.Name
 							}
 						}
@@ -76,7 +76,7 @@ func TestJITRegCalleeLeftOut(t *testing.T) {
 							break
 						}
 					}
-					return Str(NewString(b.String())), nil
+					return Str(r.newString(b.String())), nil
 				})
 				if err := r.SetProp(Obj(r.Global()), r.Intern("probe"), Obj(probe)); err != nil {
 					t.Fatal(err)

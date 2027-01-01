@@ -3,9 +3,7 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -170,16 +168,16 @@ function val(o) { return o.v; }
 				src := setup + sh.setup + ";function put(i) { box.x = box.y = null; const r = (function () {" + sh.put + "})(); hold(r === undefined ? box.x : r); }\n" +
 					"function loop(n) { let s = ''; for (let i = 0; i < n; i++) { apart(put, i); s += '|' + (" + sh.body + ") } return s }\n" +
 					"function one() { return " + sh.body + " } function calls(n) { let s = ''; for (let i = 0; i < n; i++) { apart(put, i); s += '|' + one() } return s } ''"
-				var held weak.Pointer[byte]
+				var held *heapWeakObj
 				lost, met := 0, 0
 				install := func(r *Runtime) {
 					native := func(name string, f func(args []Value)) {
-						r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+						r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 							f(args)
 							return Undefined, nil
 						})), propDefault)
 					}
-					native("hold", func(args []Value) { held = weak.Make((*byte)(args[0].ref)) })
+					native("hold", func(args []Value) { held = watchObject(r, Object(args[0].HeapValue().Ref())) })
 					native("apart", func(args []Value) {
 						if _, err := r.Call(args[0], Undefined, args[1:]); err != nil {
 							t.Error(err)
@@ -191,8 +189,8 @@ function val(o) { return o.v; }
 						}
 					})
 					native("collect", func([]Value) {
-						runtime.GC()
-						if met++; held.Value() == nil {
+						r.heap.CollectMajor()
+						if met++; !held.alive() {
 							lost++
 						}
 					})

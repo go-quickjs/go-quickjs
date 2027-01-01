@@ -42,7 +42,7 @@ func TestUnwoundRuntimeGivesItsMemoryBack(t *testing.T) {
 		for range 4 {
 			runtime.GC()
 		}
-		runtime.ReadMemStats(&m)
+		runtime.ReadMemStats(&m) // Go's alone: the engine's heaps are asked for below
 		return jit.MappedBytes(), int64(m.HeapAlloc)
 	}
 	// run has a runtime's script end under down's levels as end says, and
@@ -99,7 +99,11 @@ func TestUnwoundRuntimeGivesItsMemoryBack(t *testing.T) {
 			fn.Call()
 		}()
 		<-done
+		engine := hostaccess.VM(rt)
 		rt.Close()
+		if engine != nil && !engine.HeapClosed() {
+			t.Errorf("jit %v, %s: the engine's heap is kept", jitted, end)
+		}
 		return fn
 	}
 	for _, jitted := range []bool{false, true} {

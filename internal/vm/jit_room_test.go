@@ -79,11 +79,11 @@ func TestJITRegCallRoom(t *testing.T) {
 			}
 			r := rts[0]
 			if r.RegNativeStats().Entries == 0 {
-				t.Fatal("no native code entered")
+				countFatalf(t, "no native code entered")
 			}
 			s := r.jit
 			if s.regRoom == 0 {
-				t.Errorf("no register code's frame past its window counted: %+v", r.RegNativeStats())
+				countErrorf(t, "no register code's frame past its window counted: %+v", r.RegNativeStats())
 				for _, f := range r.JITReport() {
 					t.Logf("%+v", f)
 				}

@@ -40,11 +40,11 @@ func TestShapeKeysShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `[{"a":1,"c":3},{"a":10,"b":11,"c":12},{"a":100,"b":101,"c":102}] false,true p,q,t|p,r 0,1|0,extra|0,1,2,length ,1,3,7`
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 	for _, name := range []string{"x", "y", "z", "s1", "s2", "a1", "a2", "a3"} {
-		checkShape(r.global.getOwn(r.atoms.intern(name)).value().Object())
+		r.checkShape(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object())
 	}
 }
 
@@ -77,13 +77,13 @@ func TestShapeChainsPastSixtyFour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "99,,,false,100,-1,50,214,q,,50,214,215"; got != want {
+	if got, want := r.strGo(v.String()), "99,,,false,100,-1,50,214,q,,50,214,215"; got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	obj := func(name string) *Object { return r.global.getOwn(r.atoms.intern(name)).value().Object() }
+	obj := func(name string) Object { return r.objGetOwn(r.global, r.atoms.intern(name)).value().Object() }
 	a, b, y, z := obj("a"), obj("b"), obj("y"), obj("z")
-	if a.shape != b.shape || a.shape.unique || a.shape.n != 215 {
-		t.Fatalf("a and b do not share a layout of 215: %p %p unique %v n %d", a.shape, b.shape, a.shape.unique, a.shape.n)
+	if r.objShape(a) != r.objShape(b) || r.objShape(a).unique || r.objShape(a).n != 215 {
+		t.Fatalf("a and b do not share a layout of 215: %p %p unique %v n %d", r.objShape(a), r.objShape(b), r.objShape(a).unique, r.objShape(a).n)
 	}
 	indexes := func(s *shape) int {
 		seen := map[*propIndex]bool{}
@@ -95,16 +95,16 @@ func TestShapeChainsPastSixtyFour(t *testing.T) {
 		return len(seen)
 	}
 	onChain := false
-	for s := a.shape; s != nil; s = s.parent {
-		onChain = onChain || s == y.shape
+	for s := r.objShape(a); s != nil; s = s.parent {
+		onChain = onChain || s == r.objShape(y)
 	}
-	if !onChain || y.shape.unique {
+	if !onChain || r.objShape(y).unique {
 		t.Fatal("an object stopped part way is not on its chain")
 	}
-	if n := indexes(a.shape); n != 1 {
+	if n := indexes(r.objShape(a)); n != 1 {
 		t.Fatalf("a's chain has %d indexes, not one", n)
 	}
-	if n := indexes(z.shape); z.shape.unique || n != 2 {
-		t.Fatalf("the branch has %d indexes along its chain, unique %v: not its own after the chain's", n, z.shape.unique)
+	if n := indexes(r.objShape(z)); r.objShape(z).unique || n != 2 {
+		t.Fatalf("the branch has %d indexes along its chain, unique %v: not its own after the chain's", n, r.objShape(z).unique)
 	}
 }

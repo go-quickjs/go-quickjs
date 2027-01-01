@@ -36,7 +36,37 @@ func init() {
 			panic(fmt.Sprintf("vm: %d levels run code %d by the look's walk, %d now", n, e.self, now))
 		}
 	}
-	regRunCheck = func(s *jitState, wb int, is bool) {
+	regRunWalkCheck = func(s *jitState) {
+		prev := -1
+		for i := range s.regRuns {
+			if run := &s.regRuns[i]; run.f != nil {
+				if run.wb <= prev {
+					panic(fmt.Sprintf("vm: active regRun %d window %d not after previous %d", i, run.wb, prev))
+				}
+				prev = run.wb
+			}
+		}
+		s.regCalls.runsSorted = true
+	}
+	regRunCheck = func(s *jitState, wb, at int, is bool) {
+		if is {
+			return
+		}
+		if s.regCalls.runsSorted {
+			foundLater := false
+			for k := at + 1; k < len(s.regRuns); k++ {
+				if run := &s.regRuns[k]; run.f != nil {
+					if run.wb > wb {
+						return
+					}
+					foundLater = true
+					break
+				}
+			}
+			if !foundLater {
+				return
+			}
+		}
 		read := s.regCalls.read
 		all := s.isRegRunWindow(wb)
 		s.regCalls.read = read // not the walk's

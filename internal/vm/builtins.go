@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 	"github.com/go-quickjs/go-quickjs/internal/ucd"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
@@ -23,7 +25,7 @@ func inf(sign int) float64 { return math.Inf(sign) }
 func (r *Runtime) initObjectBuiltins() {
 	p := r.proto.object
 	// Its keys in V8's order (keyorder.go).
-	keyOrder[struct{}](r, nil, p, "Object")
+	keyOrder[struct{}](r, 0, p, "Object")
 
 	r.defMethod(p, "hasOwnProperty", 1, objectHasOwnProperty)
 
@@ -66,13 +68,13 @@ func (r *Runtime) initObjectBuiltins() {
 			return Undefined, err
 		}
 		// A proxy answers for itself, through the descriptor its trap reports.
-		if pp := proxyOf(o); pp != nil {
+		if pp := rt.proxyOf(o); pp != nil {
 			desc, err := rt.proxyGetOwnPropertyDescriptor(pp, key)
 			if err != nil || !desc.IsObject() {
 				return False, err
 			}
 			v, err := rt.getValueProp(desc, atomEnumerable)
-			return Bool(v.Truthy()), err
+			return Bool(rt.Truthy(v)), err
 		}
 		yes, err := rt.isEnumerable(o, key)
 		return Bool(yes), err
@@ -81,9 +83,9 @@ func (r *Runtime) initObjectBuiltins() {
 	r.objectToStringFn = r.defMethod(p, "toString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		switch {
 		case this.IsUndefined():
-			return Str(NewString("[object Undefined]")), nil
+			return Str(rt.newString("[object Undefined]")), nil
 		case this.IsNull():
-			return Str(NewString("[object Null]")), nil
+			return Str(rt.newString("[object Null]")), nil
 		}
 		o, err := rt.toObject(this)
 		if err != nil {
@@ -93,7 +95,7 @@ func (r *Runtime) initObjectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString("[object " + tag + "]")), nil
+		return Str(rt.newString("[object " + tag + "]")), nil
 	})
 
 	r.defMethod(p, "toLocaleString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -112,21 +114,20 @@ func (r *Runtime) initObjectBuiltins() {
 		return Obj(o), nil
 	}))
 
-	var ctor *Object
-	ctor = r.newCtor("Object", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	ctor := r.newCtor("Object", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// Subclassed, this builds an instance of the subclass and ignores what
 		// it was given: `new O(x)` for `class O extends Object {}` is an O, not
 		// x. Only Object itself, and calling it as a function, convert.
-		if nt := rt.newTarget(); nt.IsObject() && nt.Object() != ctor {
+		if nt := rt.newTarget(); nt.IsObject() && nt.Object() != rt.currentCallee() {
 			proto, err := rt.protoFromNewTargetErr(rt.proto.object)
 			if err != nil {
 				return Undefined, err
 			}
-			return Obj(newObject(proto, ClassObject)), nil
+			return Obj(rt.newObj(proto, ClassObject)), nil
 		}
 		v := arg(args, 0)
 		if v.IsNullish() {
-			return Obj(newObject(rt.proto.object, ClassObject)), nil
+			return Obj(rt.newObj(rt.proto.object, ClassObject)), nil
 		}
 		o, err := rt.toObject(v)
 		if err != nil {
@@ -165,8 +166,8 @@ func (r *Runtime) initObjectBuiltins() {
 			// left are then taken the long way, from the same list.
 			var keys []Atom
 			c := rt.shapeKeys(so)
-			s := so.shape
-			if so.hasRecord() {
+			s := rt.objShape(so)
+			if rt.objHasRecord(so) {
 				// Its record's indices first, as its keys come, then its
 				// names so, from the layout they were taken from.
 				if c = rt.recordNames(so); c != nil && c.copyable {
@@ -177,8 +178,8 @@ func (r *Runtime) initObjectBuiltins() {
 			}
 			if c != nil && c.copyable {
 				i := 0
-				for ; i < len(c.atoms) && so.shape == s; i++ {
-					if _, err := rt.setProp(target, c.atoms[i], so.vals()[c.slots[i]], Obj(target), true); err != nil {
+				for ; i < len(c.atoms) && rt.objShape(so) == s; i++ {
+					if _, err := rt.setProp(target, c.atoms[i], rt.objVals(so)[c.slots[i]], Obj(target), true); err != nil {
 						return Undefined, err
 					}
 				}
@@ -189,21 +190,31 @@ func (r *Runtime) initObjectBuiltins() {
 			} else if keys, err = rt.ownKeysOf(so, true); err != nil {
 				return Undefined, err
 			}
-			for _, k := range keys {
-				enumerable, err := rt.isEnumerable(so, k)
-				if err != nil {
-					return Undefined, err
+			if len(keys) > 0 {
+				asc := rt.heap.OpenHandleScope()
+				for _, k := range keys {
+					rt.heap.PinAtom(uint32(k))
 				}
-				if !enumerable {
-					continue
+				for _, k := range keys {
+					enumerable, err := rt.isEnumerable(so, k)
+					if err != nil {
+						rt.heap.CloseHandleScope(asc)
+						return Undefined, err
+					}
+					if !enumerable {
+						continue
+					}
+					v, err := rt.getProp(so, k, src)
+					if err != nil {
+						rt.heap.CloseHandleScope(asc)
+						return Undefined, err
+					}
+					if _, err := rt.setProp(target, k, v, Obj(target), true); err != nil {
+						rt.heap.CloseHandleScope(asc)
+						return Undefined, err
+					}
 				}
-				v, err := rt.getProp(so, k, src)
-				if err != nil {
-					return Undefined, err
-				}
-				if _, err := rt.setProp(target, k, v, Obj(target), true); err != nil {
-					return Undefined, err
-				}
+				rt.heap.CloseHandleScope(asc)
 			}
 		}
 		return Obj(target), nil
@@ -211,16 +222,16 @@ func (r *Runtime) initObjectBuiltins() {
 
 	r.defMethod(ctor, "create", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		protoArg := arg(args, 0)
-		var proto *Object
+		var proto Object
 		switch {
 		case protoArg.IsObject():
 			proto = protoArg.Object()
 		case protoArg.IsNull():
-			proto = nil
+			proto = 0
 		default:
 			return Undefined, rt.throwTypeError("Object.create requires an object or null")
 		}
-		o := newCreated(proto)
+		o := rt.newCreated(proto)
 		if props := arg(args, 1); !props.IsUndefined() {
 			if err := rt.defineProperties(o, props); err != nil {
 				return Undefined, err
@@ -234,10 +245,10 @@ func (r *Runtime) initObjectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if p := proxyOf(o); p != nil {
+		if p := rt.proxyOf(o); p != nil {
 			return rt.proxyGetPrototypeOf(p)
 		}
-		return protoValue(o), nil
+		return rt.protoValue(o), nil
 	})
 
 	r.defMethod(ctor, "setPrototypeOf", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -256,7 +267,7 @@ func (r *Runtime) initObjectBuiltins() {
 		if !target.IsObject() {
 			return target, nil
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			ok, err := rt.proxySetPrototypeOf(p, proto)
 			if err != nil {
 				return Undefined, err
@@ -281,7 +292,7 @@ func (r *Runtime) initObjectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if p := proxyOf(target.Object()); p != nil {
+		if p := rt.proxyOf(target.Object()); p != nil {
 			ok, err := rt.proxyDefineProperty(p, key, arg(args, 2))
 			if err != nil {
 				return Undefined, err
@@ -318,15 +329,22 @@ func (r *Runtime) initObjectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinValue(Obj(o).HeapValue())
 		keys, err := rt.ownKeysOf(o, false)
 		if err != nil {
 			return Undefined, err
 		}
-		out := make([]Value, len(keys))
-		for i, k := range keys {
-			out[i] = Str(NewString(rt.atoms.name(k)))
+		res := rt.newArrayFrom(nil)
+		rt.heap.PinValue(Obj(res).HeapValue())
+		if len(keys) > 0 {
+			_, _ = rt.heap.ObjEnsureElemsCap(heap.Ref(res), uint32(len(keys)))
 		}
-		return Obj(rt.newArrayFrom(out)), nil
+		for _, k := range keys {
+			rt.objAppendElem(res, Str(rt.newString(rt.atoms.name(k))))
+		}
+		return Obj(res), nil
 	})
 
 	r.defMethod(ctor, "getOwnPropertyDescriptor", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -338,7 +356,7 @@ func (r *Runtime) initObjectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if p := proxyOf(o); p != nil {
+		if p := rt.proxyOf(o); p != nil {
 			return rt.proxyGetOwnPropertyDescriptor(p, key)
 		}
 		return rt.describeProperty(o, key)
@@ -366,7 +384,7 @@ func (r *Runtime) initObjectBuiltins() {
 		if !v.IsObject() {
 			return v, nil
 		}
-		if p := proxyOf(v.Object()); p != nil {
+		if p := rt.proxyOf(v.Object()); p != nil {
 			ok, err := rt.proxyPreventExtensions(p)
 			if err != nil {
 				return Undefined, err
@@ -376,10 +394,10 @@ func (r *Runtime) initObjectBuiltins() {
 			}
 			return v, nil
 		}
-		if !canPreventExtensions(v.Object()) {
+		if !rt.canPreventExtensions(v.Object()) {
 			return Undefined, rt.throwTypeError("cannot prevent extensions on this object")
 		}
-		v.Object().flags &^= objExtensible
+		rt.objClearFlags(v.Object(), objExtensible)
 		return v, nil
 	})
 
@@ -388,19 +406,19 @@ func (r *Runtime) initObjectBuiltins() {
 		if !v.IsObject() {
 			return False, nil
 		}
-		if p := proxyOf(v.Object()); p != nil {
+		if p := rt.proxyOf(v.Object()); p != nil {
 			ok, err := rt.proxyIsExtensible(p)
 			return Bool(ok), err
 		}
-		return Bool(v.Object().IsExtensible()), nil
+		return Bool(rt.objIsExtensible(v.Object())), nil
 	})
 
 	r.defMethod(ctor, "is", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return Bool(arg(args, 0).SameValue(arg(args, 1))), nil
+		return Bool(rt.SameValue(arg(args, 0), arg(args, 1))), nil
 	})
 
 	r.defMethod(ctor, "fromEntries", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		o := newObject(rt.proto.object, ClassObject)
+		o := rt.newObj(rt.proto.object, ClassObject)
 		err := rt.iterate(arg(args, 0), func(entry Value) error {
 			// An entry is a pair, and only an object can be one. A string has
 			// a [0] and a [1] and would otherwise pass for one silently.
@@ -433,7 +451,7 @@ func (r *Runtime) initObjectBuiltins() {
 // It can fail twice over: deciding whether the object is an array asks a proxy
 // for its target, which a revoked one no longer has, and Symbol.toStringTag may
 // be a getter that throws.
-func (r *Runtime) classTag(o *Object) (string, error) {
+func (r *Runtime) classTag(o Object) (string, error) {
 	builtin, err := r.builtinTag(o)
 	if err != nil {
 		return "", err
@@ -445,13 +463,13 @@ func (r *Runtime) classTag(o *Object) (string, error) {
 		return "", err
 	}
 	if v.IsString() {
-		return v.String().Go(), nil
+		return r.strGo(v.String()), nil
 	}
 	return builtin, nil
 }
 
 // builtinTag is the tag an object has before Symbol.toStringTag is consulted.
-func (r *Runtime) builtinTag(o *Object) (string, error) {
+func (r *Runtime) builtinTag(o Object) (string, error) {
 	// A proxy answers for its target: whether something is an array or is
 	// callable is a question about behaviour, and a proxy of an array behaves
 	// like one.
@@ -462,10 +480,10 @@ func (r *Runtime) builtinTag(o *Object) (string, error) {
 	if isArr {
 		return "Array", nil
 	}
-	if o.IsCallable() {
+	if r.objIsCallable(o) {
 		return "Function", nil
 	}
-	switch o.class {
+	switch r.objClass(o) {
 	case ClassError:
 		return "Error", nil
 	case ClassBooleanWrapper:
@@ -489,18 +507,20 @@ func (r *Runtime) builtinTag(o *Object) (string, error) {
 // It can fail, because an object may compute the answer: a proxy runs a trap,
 // and a module namespace reads the binding behind the export -- which is a
 // ReferenceError while that binding is in its dead zone.
-func (r *Runtime) isEnumerable(o *Object, key Atom) (bool, error) {
+func (r *Runtime) isEnumerable(o Object, key Atom) (bool, error) {
 	// A proxy answers through its getOwnPropertyDescriptor trap; reading the
 	// property table would see the proxy object itself, which has none.
-	if p := proxyOf(o); p != nil {
-		desc, err := r.proxyGetOwnPropertyDescriptor(p, key)
-		if err != nil || !desc.IsObject() {
-			return false, err
+	switch r.objClass(o) {
+	case ClassProxy:
+		if p := r.proxyOf(o); p != nil {
+			desc, err := r.proxyGetOwnPropertyDescriptor(p, key)
+			if err != nil || !desc.IsObject() {
+				return false, err
+			}
+			v, err := r.getValueProp(desc, atomEnumerable)
+			return r.Truthy(v), err
 		}
-		v, err := r.getValueProp(desc, atomEnumerable)
-		return v.Truthy(), err
-	}
-	if o.class == ClassModuleNamespace {
+	case ClassModuleNamespace:
 		if err := r.touchDeferred(o, key); err != nil {
 			return false, err
 		}
@@ -510,24 +530,24 @@ func (r *Runtime) isEnumerable(o *Object, key Atom) (bool, error) {
 		}
 	}
 	if key.IsIndex() {
-		if _, ok := o.getElem(key.Index()); ok {
+		if _, ok := r.objGetElem(o, key.Index()); ok {
 			return true, nil
 		}
 		// A typed array's elements live in a buffer rather than in the
 		// property table, but they are enumerable own properties. So are a
 		// String object's characters.
-		if o.class == ClassTypedArray {
-			if t, ok := o.dataOf().(*typedArrayData); ok && int(key.Index()) < t.count() {
+		if r.objClass(o) == ClassTypedArray {
+			if t, ok := r.objData(o).(*typedArrayData); ok && int(key.Index()) < t.count() {
 				return true, nil
 			}
 		}
-		if o.class == ClassStringWrapper {
-			if str, ok := o.dataOf().(*String); ok && int(key.Index()) < str.Len() {
+		if r.objClass(o) == ClassStringWrapper {
+			if str, ok := r.stringWrapperOf(o); ok && int(key.Index()) < r.strLen(str) {
 				return true, nil
 			}
 		}
 	}
-	if p := o.getOwnVisible(key); p.ok() {
+	if p := r.objGetOwnVisible(o, key); p.ok() {
 		return p.flags()&propEnumerable != 0, nil
 	}
 	return false, nil
@@ -551,20 +571,29 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 		if c := r.shapeKeys(o); c != nil {
 			return Obj(r.newArrayFrom(c.keys)), nil
 		}
-		if o.hasRecord() {
+		if r.objHasRecord(o) {
 			if c, _ := r.recordForIn(o); c != nil {
 				return Obj(r.newArrayFrom(c.keys)), nil
 			}
 		}
-	} else if a := r.recordValues(o, mode != valuesOnly); a != nil {
+	} else if a := r.recordValues(o, mode != valuesOnly); a != 0 {
 		return Obj(a), nil
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(Obj(o).HeapValue())
+	r.heap.PinValue(v.HeapValue())
 	keys, err := r.ownKeysOf(o, false)
 	if err != nil {
 		return Undefined, err
 	}
-	proxied := proxyOf(o) != nil
-	var out []Value
+	r.pinKeys(keys)
+	proxied := r.proxyOf(o) != nil
+	res := r.newArrayFrom(nil)
+	r.heap.PinValue(Obj(res).HeapValue())
+	if len(keys) > 0 {
+		_, _ = r.heap.ObjEnsureElemsCap(heap.Ref(res), uint32(len(keys)))
+	}
 	for _, k := range keys {
 		if proxied {
 			// A proxy says whether a key is enumerable through the descriptor
@@ -580,7 +609,7 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 			if err != nil {
 				return Undefined, err
 			}
-			if !e.Truthy() {
+			if !r.Truthy(e) {
 				continue
 			}
 		} else {
@@ -594,39 +623,44 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 		}
 		switch mode {
 		case keysOnly:
-			out = append(out, Str(r.keyString(k)))
+			r.objAppendElem(res, Str(r.keyString(k)))
 		case valuesOnly:
 			val, err := r.getProp(o, k, v)
 			if err != nil {
 				return Undefined, err
 			}
-			out = append(out, val)
+			r.objAppendElem(res, val)
 		default:
 			val, err := r.getProp(o, k, v)
 			if err != nil {
 				return Undefined, err
 			}
-			pair := r.newArrayFrom([]Value{Str(NewString(r.atoms.name(k))), val})
-			out = append(out, Obj(pair))
+			psc := r.heap.OpenHandleScope()
+			r.heap.PinValue(val.HeapValue())
+			ks := Str(r.newString(r.atoms.name(k)))
+			r.heap.PinValue(ks.HeapValue())
+			pair := r.newArrayFrom([]Value{ks, val})
+			r.heap.CloseHandleScope(psc)
+			r.objAppendElem(res, Obj(pair))
 		}
 	}
-	return Obj(r.newArrayFrom(out)), nil
+	return Obj(res), nil
 }
 
 // describeProperty builds a property descriptor object.
-func (r *Runtime) describeProperty(o *Object, key Atom) (Value, error) {
+func (r *Runtime) describeProperty(o Object, key Atom) (Value, error) {
 	r.materializeFunctionProp(o, key)
 	pd, err := r.currentDescriptor(o, key)
 	if err != nil || pd == nil {
 		return Undefined, err
 	}
-	d := newObject(r.proto.object, ClassObject)
+	d := r.newObj(r.proto.object, ClassObject)
 	if pd.isAccessor() {
 		get, set := Undefined, Undefined
-		if pd.getter != nil {
+		if pd.getter != 0 {
 			get = Obj(pd.getter)
 		}
-		if pd.setter != nil {
+		if pd.setter != 0 {
 			set = Obj(pd.setter)
 		}
 		r.setDescField(d, "get", get)
@@ -640,12 +674,12 @@ func (r *Runtime) describeProperty(o *Object, key Atom) (Value, error) {
 	return Obj(d), nil
 }
 
-func (r *Runtime) setDescField(d *Object, name string, v Value) {
-	d.setOwnRaw(r.atoms.intern(name), v, propDefault)
+func (r *Runtime) setDescField(d Object, name string, v Value) {
+	r.objSetOwnRaw(d, r.atoms.intern(name), v, propDefault)
 }
 
 // defineProperties applies a map of descriptors.
-func (r *Runtime) defineProperties(target *Object, props Value) error {
+func (r *Runtime) defineProperties(target Object, props Value) error {
 	src, err := r.toObject(props)
 	if err != nil {
 		return err
@@ -654,6 +688,9 @@ func (r *Runtime) defineProperties(target *Object, props Value) error {
 	if err != nil {
 		return err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(keys)
 	for _, k := range keys {
 		enumerable, err := r.isEnumerable(src, k)
 		if err != nil {
@@ -702,7 +739,7 @@ func (r *Runtime) initFunctionBuiltins() {
 	})
 
 	r.defMethod(p, "bind", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if !isCallable(this) {
+		if !rt.isCallable(this) {
 			return Undefined, rt.throwTypeError("Function.prototype.bind requires a function")
 		}
 		target := this.Object()
@@ -751,7 +788,7 @@ func (r *Runtime) initFunctionBuiltins() {
 		// The name is a rope over the target's, and what the engine shows
 		// in a message or a trace is its start: a chain of binds copied
 		// "bound bound ..." in full at each.
-		boundName, err := rt.concat(NewString("bound "), name)
+		boundName, err := rt.concat(rt.newString("bound "), name)
 		if err != nil {
 			return Undefined, err
 		}
@@ -759,54 +796,54 @@ func (r *Runtime) initFunctionBuiltins() {
 		// It constructs where its target does: a proxy, which has no
 		// function's data of its own, where its target is a constructor.
 		kind := ctorNone
-		if fd := target.fn(); fd != nil {
+		if fd := rt.objFn(target); fd != nil {
 			kind = fd.ctorKind
-		} else if isConstructor(this) {
+		} else if rt.isConstructor(this) {
 			kind = ctorBase
 		}
 
-		var proto *Object
+		var proto Object
 		if protoVal.IsObject() {
 			proto = protoVal.Object()
 		}
-		o := newObject(proto, ClassFunction)
+		o := rt.newObj(proto, ClassFunction)
 		be := &boundExtra{r: funcRare{boundTarget: target, boundThis: arg(args, 0), boundArgs: bound}}
 		be.rare = &be.r
-		*o.dataSlot() = &funcData{
+		rt.objSetData(o, &funcData{
 			bound:    true,
 			extra:    &be.funcExtra,
-			name:     nameOf(boundName.prefix(maxShownName)),
+			name:     nameOf(rt.strPrefix(boundName, maxShownName)),
 			ctorKind: kind,
-		}
+		})
 		// Both are settled here rather than synthesized on demand, because a
 		// length of infinity is not something the synthesized form can hold.
-		o.setOwnRaw(atomLength, length, propConfigurable)
-		o.setOwnRaw(atomName, Str(boundName), propConfigurable)
-		o.fn().propsMaterialized = true
+		rt.objSetOwnRaw(o, atomLength, length, propConfigurable)
+		rt.objSetOwnRaw(o, atomName, Str(boundName), propConfigurable)
+		rt.objFn(o).propsMaterialized = true
 		return Obj(o), nil
 	})
 
 	r.defMethod(p, "toString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if !isCallable(this) {
+		if !rt.isCallable(this) {
 			return Undefined, rt.throwTypeError("Function.prototype.toString requires a function")
 		}
-		fd := this.Object().fn()
+		fd := rt.objFn(this.Object())
 		// A proxy is callable when its target is, but carries no function data
 		// of its own and no source text either. The native form is the answer
 		// the specification requires for anything without source.
 		if fd == nil {
-			return Str(NewString("function () { [native code] }")), nil
+			return Str(rt.newString("function () { [native code] }")), nil
 		}
 		if fd.closure != nil && fd.closure.fn.Text != "" {
 			return Str(ownString[struct{}](rt, fd.closure.fn.Text)), nil
 		}
-		return Str(NewString("function " + nativeFunctionName(fd.nameOr("")) + "() { [native code] }")), nil
+		return Str(rt.newString("function " + nativeFunctionName(fd.nameOr("")) + "() { [native code] }")), nil
 	})
 
 	// The method is neither writable nor configurable, which is what lets a
 	// script rely on `instanceof` meaning what it says.
 	defer func() {
-		if pd := p.getOwn(r.atoms.internSymbol(r.wellKnown.hasInstance)); pd.ok() {
+		if pd := r.objGetOwn(p, r.atoms.internSymbol(r.wellKnown.hasInstance)); pd.ok() {
 			pd.setFlags(pd.flags() &^ (propWritable | propConfigurable))
 		}
 	}()
@@ -815,14 +852,14 @@ func (r *Runtime) initFunctionBuiltins() {
 			// The default implementation is the ordinary prototype-chain walk,
 			// expressed without recursing back through instanceOf.
 			v := arg(args, 0)
-			if !isCallable(this) {
+			if !rt.isCallable(this) {
 				return False, nil
 			}
 			// A bound function has no prototype property of its own, and is
 			// not what its instances were built from: the question is about
 			// the function it was bound from, asked afresh so that a
 			// Symbol.hasInstance there is honoured.
-			if fd := this.Object().fn(); fd != nil && fd.bound {
+			if fd := rt.objFn(this.Object()); fd != nil && fd.bound {
 				yes, err := rt.instanceOf(v, Obj(fd.extra.rare.boundTarget))
 				return Bool(yes), err
 			}
@@ -863,8 +900,8 @@ func (r *Runtime) initFunctionBuiltins() {
 
 // callArgumentList shares the dense argument snapshot path with spread.
 func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
-	if o := r.plainArray(list); o != nil && r.meter == nil {
-		elems := o.elemsOf()
+	if o := r.plainArray(list); o != 0 && r.meter == nil {
+		elems := r.objElems(o) // gcroot: the array has them
 		n := len(elems)
 		if n <= len(r.stack)-r.stackTop &&
 			n <= interruptCheckInterval && !slices.ContainsFunc(elems, isHole) {
@@ -875,7 +912,11 @@ func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	return r.call(target, this, args)
+	sc := r.openHeld()
+	r.holdValues(args)
+	v, err := r.call(target, this, args)
+	r.closeHeld(sc)
+	return v, err
 }
 
 // argumentList reads an array-like as a list of arguments, which requires it to
@@ -923,13 +964,16 @@ func (r *Runtime) arrayLikeToSlice(v Value, limit int64) ([]Value, error) {
 	// A dense list with no holes needs no property reads. Copy it before
 	// the callee can change the array. Only batch reads up to the next
 	// interrupt check, which may give control to a debugger.
-	if o.class == ClassArray && r.meter == nil && n > 0 && n < int64(r.interruptCounter) {
-		if elems := o.elemsOf(); int64(len(elems)) == n && !slices.ContainsFunc(elems, isHole) {
+	if r.objClass(o) == ClassArray && r.meter == nil && n > 0 && n < int64(r.interruptCounter) {
+		if elems := r.objElems(o); int64(len(elems)) == n && !slices.ContainsFunc(elems, isHole) {
 			r.interruptCounter -= int(n)
 			return slices.Clone(elems), nil
 		}
 	}
-	out := make([]Value, 0, int(min(n, 1024)))
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.heap.PinRef(heap.Ref(o))
+	held := r.newHeldList()
 	// The list is in no value the memory meter's walk can reach, so it is
 	// charged as a builder's output is.
 	meter := heldMeter{r: r}
@@ -939,16 +983,19 @@ func (r *Runtime) arrayLikeToSlice(v Value, limit int64) ([]Value, error) {
 		if err := r.tick(); err != nil {
 			return nil, err
 		}
-		if err := meter.charge(cap(out) * int(valueSize)); err != nil {
+		if err := meter.charge(cap(held.values()) * int(valueSize)); err != nil {
 			return nil, err
 		}
 		el, err := r.getProp(o, r.atoms.indexAtom(uint32(i)), v)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, el)
+		held.add(el)
 	}
-	return out, nil
+	if n == 0 {
+		return []Value{}, nil
+	}
+	return held.values(), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -981,15 +1028,15 @@ func (r *Runtime) initArrayBuiltins() {
 				// made for n, in the object's allocation up to sixteen
 				// (newArrayStorage): made empty and grown, Storage's new
 				// Array(1..10) had been two.
-				a := newArrayObject(rt.proto.array, int(n))
-				e := a.elemsOf()
+				a := rt.newArrObj(rt.proto.array, int(n))
+				e := rt.objElems(a)
 				for i := range e {
 					e[i] = elemHole
 				}
 				return Obj(a), nil
 			}
 			a := rt.newArrayFrom(nil)
-			a.setArrayLength(n)
+			rt.objSetArrayLen(a, n)
 			return Obj(a), nil
 		}
 		return Obj(rt.newArrayFrom(args)), nil
@@ -1006,8 +1053,8 @@ func (r *Runtime) initArrayBuiltins() {
 		n := int64(len(args))
 		// Called on a constructor -- which it is on Array itself, and may be on
 		// a subclass -- the result is what that constructor makes.
-		var o *Object
-		if isConstructor(this) {
+		var o Object
+		if rt.isConstructor(this) {
 			v, err := rt.construct(this, []Value{Float(float64(n))})
 			if err != nil {
 				return Undefined, err
@@ -1019,12 +1066,15 @@ func (r *Runtime) initArrayBuiltins() {
 		} else {
 			o = rt.newArrayOfLength(n)
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(o))
 		for i, v := range args {
 			if err := rt.createIndexed(o, int64(i), v); err != nil {
 				return Undefined, err
 			}
 		}
-		a := arrayLike{o: o}
+		a := arrayLike{r: rt, o: o}
 		if err := a.setLength(rt, n); err != nil {
 			return Undefined, err
 		}
@@ -1038,25 +1088,25 @@ func (r *Runtime) initArrayBuiltins() {
 		src, mapFn, thisArg := arg(args, 0), arg(args, 1), arg(args, 2)
 		mapping := false
 		if !mapFn.IsUndefined() {
-			if !isCallable(mapFn) {
+			if !rt.isCallable(mapFn) {
 				return Undefined, rt.throwTypeError("the map function is not callable")
 			}
 			mapping = true
 		}
 		// Called on a constructor -- which it is, on Array itself, and may be
 		// on a subclass -- the result is what that constructor makes.
-		build := func(n int64) (*Object, error) {
-			if isConstructor(this) {
+		build := func(n int64) (Object, error) {
+			if rt.isConstructor(this) {
 				var ctorArgs []Value
 				if n >= 0 {
 					ctorArgs = []Value{Float(float64(n))}
 				}
 				v, err := rt.construct(this, ctorArgs)
 				if err != nil {
-					return nil, err
+					return 0, err
 				}
 				if !v.IsObject() {
-					return nil, rt.throwTypeError("the constructor did not return an object")
+					return 0, rt.throwTypeError("the constructor did not return an object")
 				}
 				return v.Object(), nil
 			}
@@ -1075,7 +1125,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if !m.IsNullish() && !isCallable(m) {
+			if !m.IsNullish() && !rt.isCallable(m) {
 				return Undefined, rt.throwTypeError("%s is not iterable", rt.describe(src))
 			}
 			method = m
@@ -1085,7 +1135,11 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			a := arrayLike{o: o}
+			sc := rt.heap.OpenHandleScope()
+			defer rt.heap.CloseHandleScope(sc)
+			rt.heap.PinRef(heap.Ref(o))
+			rt.heap.PinValue(method.HeapValue())
+			a := arrayLike{r: rt, o: o}
 			k := int64(0)
 			var charged elemsCharged
 			var argv [2]Value
@@ -1124,11 +1178,15 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(from.o))
+		rt.heap.PinRef(heap.Ref(o))
 		// Every index below the length is defined, a hole read as undefined.
 		if err := rt.reserveElems(from.n); err != nil {
 			return Undefined, err
 		}
-		a := arrayLike{o: o}
+		a := arrayLike{r: rt, o: o}
 		// One list for the mapper's arguments, refilled per element.
 		var argv [2]Value
 		for k := int64(0); k < from.n; k++ {
@@ -1160,16 +1218,18 @@ func (r *Runtime) initArrayBuiltins() {
 	// count of what is present; each first takes the dense elements of an
 	// array where nothing the view would ask could tell the difference.
 	r.defMethod(p, "push", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if o := rt.plainArray(this); o != nil && rt.noInheritedIndices(o) &&
-			o.flags&(objExtensible|objArrayLengthWritable) == objExtensible|objArrayLengthWritable &&
-			int64(len(o.elemsOf()))+int64(len(args)) <= maxArrayLength {
+		if o := rt.plainArray(this); o != 0 && rt.noInheritedIndices(o) &&
+			rt.objFlags(o)&(objExtensible|objArrayLengthWritable) == objExtensible|objArrayLengthWritable &&
+			int64(len(rt.objElems(o)))+int64(len(args)) <= maxArrayLength {
 			// A dense array of its own, extensible and with its length
 			// writable, whose prototypes have no element a setter could be
 			// asked about: each value is an element added at the end, and the
 			// length is how many there are.
-			o.ownElems()
-			o.extOf().elems = append(o.elemsOf(), args...)
-			return Float(float64(len(o.elemsOf()))), nil
+			rt.objOwnElems(o)
+			for _, v := range args {
+				rt.objAppendElem(o, v)
+			}
+			return Float(float64(len(rt.objElems(o)))), nil
 		}
 		a, err := rt.viewArrayLike(this)
 		if err != nil {
@@ -1191,8 +1251,8 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "pop", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if o := rt.plainArray(this); o != nil {
-			if v, ok := popDense(o); ok {
+		if o := rt.plainArray(this); o != 0 {
+			if v, ok := rt.popDense(o); ok {
 				return v, nil
 			}
 		}
@@ -1220,7 +1280,7 @@ func (r *Runtime) initArrayBuiltins() {
 
 	// A pure body may call push and pop without a frame.
 	for name, op := range map[string]uint8{"push": elemPush, "pop": elemPop} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	r.defMethod(p, "shift", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1320,6 +1380,10 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out.o))
 		for i := start; i < end; i++ {
 			v, present, err := a.at(rt, i)
 			if err != nil {
@@ -1357,7 +1421,7 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if o := rt.plainArray(this); o != nil && rt.noInheritedIndices(o) {
+		if o := rt.plainArray(this); o != 0 && rt.noInheritedIndices(o) {
 			// Its elements, compared where they are.
 			i, err := rt.searchElems(o, a.n, from, target, false, false)
 			return Float(float64(i)), err
@@ -1368,7 +1432,7 @@ func (r *Runtime) initArrayBuiltins() {
 				return Undefined, err
 			}
 			// indexOf skips holes and compares with ===, so NaN is never found.
-			if present && el.StrictEquals(target) {
+			if present && rt.StrictEquals(el, target) {
 				return Float(float64(i)), nil
 			}
 		}
@@ -1404,7 +1468,7 @@ func (r *Runtime) initArrayBuiltins() {
 				from = int64(n)
 			}
 		}
-		if o := rt.plainArray(this); o != nil && rt.noInheritedIndices(o) {
+		if o := rt.plainArray(this); o != 0 && rt.noInheritedIndices(o) {
 			i, err := rt.searchElems(o, a.n, from, target, true, false)
 			return Float(float64(i)), err
 		}
@@ -1413,7 +1477,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if present && el.StrictEquals(target) {
+			if present && rt.StrictEquals(el, target) {
 				return Float(float64(i)), nil
 			}
 		}
@@ -1435,14 +1499,14 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if o := rt.plainArray(this); o != nil && rt.noInheritedIndices(o) {
+		if o := rt.plainArray(this); o != 0 && rt.noInheritedIndices(o) {
 			i, err := rt.searchElems(o, a.n, from, target, false, true)
 			if err != nil {
 				return Undefined, err
 			}
 			// An index below the length read past the elements, which the
 			// start's conversion removed, reads as undefined.
-			return Bool(i >= 0 || target.IsUndefined() && max(from, int64(len(o.elemsOf()))) < a.n), nil
+			return Bool(i >= 0 || target.IsUndefined() && max(from, int64(len(rt.objElems(o)))) < a.n), nil
 		}
 		for i := from; i < a.n; i++ {
 			// includes compares with SameValueZero, so NaN is found, and it
@@ -1451,7 +1515,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if el.SameValueZero(target) {
+			if rt.SameValueZero(el, target) {
 				return True, nil
 			}
 		}
@@ -1462,39 +1526,38 @@ func (r *Runtime) initArrayBuiltins() {
 	// passes: on an array whose elements are all there is to its indices,
 	// from a start that converts without calling anything.
 	for name, op := range map[string]uint8{"indexOf": elemArrIndexOf, "lastIndexOf": elemArrLastIndexOf, "includes": elemArrIncludes} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	r.arrJoinFn = r.defMethod(p, "join", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		if s := rt.joinStrings(this, arg(args, 0)); s != 0 {
+			return Str(s), nil
+		}
 		a, err := rt.viewArrayLike(this)
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
 		sep := rt.commaString()
 		if s := arg(args, 0); !s.IsUndefined() {
 			if sep, err = rt.toString(s); err != nil {
 				return Undefined, err
 			}
 		}
+		rt.heap.PinRef(heap.Ref(sep))
 		if !rt.joinOnce(a.o) {
-			return Str(NewString("")), nil
+			return Str(rt.newString("")), nil
 		}
 		defer rt.joinDone()
-		if a.o.class == ClassArray && rt.meter == nil && sep.ascii && sep.left == nil && a.n < int64(rt.interruptCounter) {
-			if elems := a.o.elemsOf(); int64(len(elems)) == a.n {
-				if s := joinASCII("", elems, sep.s); s != nil {
-					rt.interruptCounter -= int(a.n)
-					return Str(s), nil
-				}
-			}
-		}
 		// The pieces are joined rather than merely appended: two elements can
 		// end and begin with the halves of one character.
 		sb := rt.newParts()
-		if err := sb.Grow(joinSize(a, sep)); err != nil {
+		if err := sb.Grow(joinSize(rt, a, sep)); err != nil {
 			return Undefined, err
 		}
-		ascii := sep.ascii
+		ascii := rt.strASCII(sep)
 		for i := int64(0); i < a.n; i++ {
 			if i > 0 {
 				sb.WriteStr(sep)
@@ -1516,7 +1579,7 @@ func (r *Runtime) initArrayBuiltins() {
 				return Undefined, err
 			}
 			sb.WriteStr(s)
-			ascii = ascii && s.ascii
+			ascii = ascii && rt.strASCII(s)
 			if err := sb.check(); err != nil {
 				return Undefined, err
 			}
@@ -1528,7 +1591,7 @@ func (r *Runtime) initArrayBuiltins() {
 		}
 		return rt.builtString(sb.String())
 	})
-	r.arrJoinFn.fn().callOp = callOpArrJoin
+	r.objFn(r.arrJoinFn).callOp = callOpArrJoin
 
 	r.defMethod(p, "toString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		o, err := rt.toObject(this)
@@ -1539,7 +1602,7 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if isCallable(fn) {
+		if rt.isCallable(fn) {
 			return rt.call(fn, this, nil)
 		}
 		// Whatever this is has no join to call, so it falls back to the
@@ -1549,7 +1612,7 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString("[object " + tag + "]")), nil
+		return Str(rt.newString("[object " + tag + "]")), nil
 	})
 
 	r.defMethod(p, "concat", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1561,6 +1624,11 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(o))
+		rt.heap.PinRef(heap.Ref(out.o))
+		srcH := rt.heap.PinValue(heap.Value(Undefined))
 		// The receiver counts as the first argument: it is spread when it is an
 		// array and appended whole otherwise, just like the rest: only what is
 		// spread is asked for its length.
@@ -1580,6 +1648,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
+			srcH.Set(rt.heap, heap.Value(Obj(src.o)))
 			if out.n+src.n > maxArrayLength {
 				return Undefined, rt.throwTypeError("the result would be too long")
 			}
@@ -1685,6 +1754,9 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(out.o))
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
@@ -1733,6 +1805,10 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(out.o))
+		elH := rt.heap.PinValue(heap.Value(Undefined))
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
@@ -1751,6 +1827,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if !present {
 				continue
 			}
+			elH.Set(rt.heap, heap.Value(el))
 			var keep Value
 			if ready != nil {
 				argv[0] = el
@@ -1765,7 +1842,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if keep.Truthy() {
+			if rt.Truthy(keep) {
 				if err := out.push(rt, el); err != nil {
 					return Undefined, err
 				}
@@ -1827,7 +1904,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if res.Truthy() {
+			if rt.Truthy(res) {
 				return True, nil
 			}
 		}
@@ -1867,7 +1944,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			if !res.Truthy() {
+			if !rt.Truthy(res) {
 				return False, nil
 			}
 		}
@@ -1882,17 +1959,21 @@ func (r *Runtime) initArrayBuiltins() {
 		cmp := arg(args, 0)
 		// The comparator is checked before the receiver is even coerced, so a
 		// bad one is reported whatever it was going to be applied to.
-		if !cmp.IsUndefined() && !isCallable(cmp) {
+		if !cmp.IsUndefined() && !rt.isCallable(cmp) {
 			return Undefined, rt.throwTypeError("the comparator is not a function")
 		}
 		a, err := rt.viewArrayLike(this)
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
 		sorted, err := rt.sortIndexed(a, cmp)
 		if err != nil {
 			return Undefined, err
 		}
+		rt.holdValues(sorted)
 		// The present elements go back at the front and the rest of the
 		// positions are emptied, which is what moves holes to the end and
 		// keeps them holes.
@@ -1919,7 +2000,7 @@ type iterationFn func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value
 
 // defIterationMethod defines an array method that takes a callback and an
 // optional `this` argument, which is the shape most of them share.
-func (r *Runtime) defIterationMethod(p *Object, name string, body iterationFn) {
+func (r *Runtime) defIterationMethod(p Object, name string, body iterationFn) {
 	r.defMethod(p, name, 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// The receiver is coerced and its length read before the callback is
 		// checked, which is the order the specification observes: a getter on
@@ -1929,10 +2010,16 @@ func (r *Runtime) defIterationMethod(p *Object, name string, body iterationFn) {
 			return Undefined, err
 		}
 		cb := arg(args, 0)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("%s requires a function", name)
 		}
-		return body(rt, a, cb, arg(args, 1))
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinValue(heap.Value(cb))
+		thisArg := arg(args, 1)
+		rt.heap.PinValue(heap.Value(thisArg))
+		return body(rt, a, cb, thisArg)
 	})
 }
 
@@ -1975,7 +2062,7 @@ func (r *Runtime) findIn(a *arrayLike, cb, thisArg Value, backwards bool) (Value
 		if err != nil {
 			return Undefined, -1, err
 		}
-		if ok.Truthy() {
+		if r.Truthy(ok) {
 			return el, i, nil
 		}
 	}
@@ -1993,15 +2080,21 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 		return Undefined, err
 	}
 	cb := arg(args, 0)
-	if !isCallable(cb) {
+	if !r.isCallable(cb) {
 		return Undefined, r.throwTypeError("%s requires a function", name)
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinRef(heap.Ref(a.o))
+	r.heap.PinValue(heap.Value(cb))
+	accH := r.heap.PinValue(heap.Value(Undefined))
 
 	k := int64(0)
 	var acc Value
 	seeded := len(args) > 1
 	if seeded {
 		acc = args[1]
+		accH.Set(r.heap, heap.Value(acc))
 	}
 	// Without an initial value the first present element seeds the
 	// accumulator, and a list with none at all is an error rather than
@@ -2023,6 +2116,7 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 		k++
 		if present {
 			acc, seeded = el, true
+			accH.Set(r.heap, heap.Value(acc))
 		}
 	}
 	if !seeded {
@@ -2063,6 +2157,7 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 		if err != nil {
 			return Undefined, err
 		}
+		accH.Set(r.heap, heap.Value(acc))
 	}
 	return acc, nil
 }
@@ -2095,12 +2190,12 @@ func (r *Runtime) relativeIndex(v Value, length, def int) (int, error) {
 
 // iterate drives the iteration protocol, calling fn for each value.
 func (r *Runtime) iterate(v Value, fn func(Value) error) error {
-	if v.IsObject() && v.Object().class == ClassGenerator {
+	if v.IsObject() && r.objClass(v.Object()) == ClassGenerator {
 		// As startForOf: a generator whose iterator method and next are
 		// this realm's intrinsics, found as data properties of ordinary
 		// objects, is its own iterator, and that next is what is called:
 		// nothing could see them looked up, or the iterator method called.
-		if next := r.generatorIteration(v.Object()); next != nil {
+		if next := r.generatorIteration(v.Object()); next != 0 {
 			return r.iterateSteps(v, Obj(next), fn)
 		}
 	}
@@ -2108,7 +2203,7 @@ func (r *Runtime) iterate(v Value, fn func(Value) error) error {
 	if err != nil {
 		return err
 	}
-	if !isCallable(method) {
+	if !r.isCallable(method) {
 		return r.throwTypeError("%s is not iterable", r.describe(v))
 	}
 	return r.iterateWith(v, method, fn)
@@ -2118,10 +2213,10 @@ func (r *Runtime) iterate(v Value, fn func(Value) error) error {
 // read, which a caller that decides by it -- an iterable or an array-like
 // -- reads once.
 func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
-	if n := r.genIterFn; n != nil && v.IsObject() && method.IsObject() && method.Object() == n && v.Object().class == ClassGenerator {
+	if n := r.genIterFn; n != 0 && v.IsObject() && method.IsObject() && method.Object() == n && r.objClass(v.Object()) == ClassGenerator {
 		// The intrinsic method, which hands back the generator, on one
 		// whose next is the intrinsic one, which is what is called.
-		if next := r.generatorIteration(v.Object()); next != nil {
+		if next := r.generatorIteration(v.Object()); next != 0 {
 			return r.iterateSteps(v, Obj(next), fn)
 		}
 	}
@@ -2129,10 +2224,14 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 	if err != nil {
 		return err
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(iter.HeapValue())
 	next, err := r.getValueProp(iter, atomNext)
 	if err != nil {
 		return err
 	}
+	r.heap.PinValue(next.HeapValue())
 	return iterateArraySteps[struct{}](r, iter, next, fn)
 }
 
@@ -2142,12 +2241,16 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 // stepIter. The type parameter lays it out with the collection adders,
 // apart from the interpreter's hot code.
 func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error) error {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(iter.HeapValue())
+	r.heap.PinValue(next.HeapValue())
 	// The iterator record keeps next throughout the walk. Resolve its
 	// array cursor once, but read the position and elements again after
 	// each callback: it may advance the iterator or change the array.
 	var d *arrayIterData
 	if next.IsObject() && next.Object() == r.arrayIterNextFn && iter.IsObject() {
-		d, _ = iter.Object().dataOf().(*arrayIterData)
+		d, _ = r.objData(iter.Object()).(*arrayIterData)
 	}
 	if d == nil {
 		return r.iterateSteps(iter, next, fn)
@@ -2171,7 +2274,7 @@ func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error
 		if err := fn(val); err != nil {
 			// An error from the body closes the iterator, giving it a chance
 			// to release resources.
-			r.closeIterator(iter)
+			r.closeIterator(iter, err)
 			return err
 		}
 	}
@@ -2180,6 +2283,10 @@ func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error
 // iterateSteps steps iter with next, its next method, to its end, calling
 // fn for each value.
 func (r *Runtime) iterateSteps(iter, next Value, fn func(Value) error) error {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(iter.HeapValue())
+	r.heap.PinValue(next.HeapValue())
 	// The iterator record keeps next, even if fn replaces it. Resolve
 	// a generator once, but let regGenStep check its state each time:
 	// fn can resume it or close it between steps.
@@ -2187,7 +2294,7 @@ func (r *Runtime) iterateSteps(iter, next Value, fn func(Value) error) error {
 	var g *generator
 	if next.IsObject() && next.Object() == r.genNextFn {
 		st.iter, st.next = iter, next
-		g = regGenCursor(&st)
+		g = r.regGenCursor(&st)
 	}
 	for {
 		var val Value
@@ -2204,15 +2311,19 @@ func (r *Runtime) iterateSteps(iter, next Value, fn func(Value) error) error {
 		if err := fn(val); err != nil {
 			// An error from the body closes the iterator, giving it a chance
 			// to release resources.
-			r.closeIterator(iter)
+			r.closeIterator(iter, err)
 			return err
 		}
 	}
 }
 
-// closeIterator calls an iterator's return method, ignoring any error since the
-// original failure is what matters.
-func (r *Runtime) closeIterator(iter Value) {
+// closeIterator calls an iterator's return method because of cause, ignoring
+// any error since the original failure is what matters. Nothing but cause,
+// if it is an exception, may have the value it throws, so it is held.
+func (r *Runtime) closeIterator(iter Value, cause error) {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.holdThrown(cause)
 	// The error is discarded: this form is for closing during an abrupt
 	// completion, where the completion already in flight is the one that
 	// matters.
@@ -2232,7 +2343,7 @@ func (r *Runtime) closeIteratorErr(iter Value) error {
 	if ret.IsUndefined() || ret.IsNull() {
 		return nil
 	}
-	if !isCallable(ret) {
+	if !r.isCallable(ret) {
 		return r.throwTypeError("the iterator's return is not a function")
 	}
 	ok, err := r.iterReturn(ret, iter)
@@ -2272,9 +2383,8 @@ func (r *Runtime) newArrayIteratorKind(target Value, kind arrayIterKind) (Value,
 	if err != nil {
 		return Undefined, err
 	}
-	iter := newObject(r.proto.arrayIter, ClassIterator)
-	iter.setData(&arrayIterData{a: arrayLike{o: o}, kind: kind})
-	return Obj(iter), nil
+	d := &arrayIterData{a: arrayLike{r: r, o: o}, kind: kind}
+	return Obj(r.newObjWith(r.proto.arrayIter, ClassIterator, objExtensible, d, unsafe.Sizeof(*d))), nil
 }
 
 // arrayIterData is where an array iterator is in its array.
@@ -2293,7 +2403,7 @@ type arrayIterData struct {
 func (r *Runtime) initArrayIteratorProto() {
 	p := r.proto.arrayIter
 	r.arrayIterNextFn = r.defMethod(p, "next", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		d, ok := arrayIterOf(this)
+		d, ok := rt.arrayIterOf(this)
 		if !ok {
 			return Undefined, rt.throwTypeError(
 				"Array Iterator.prototype.next called on an incompatible receiver")
@@ -2304,10 +2414,9 @@ func (r *Runtime) initArrayIteratorProto() {
 		}
 		return Obj(rt.iterResult(v, !ok)), nil
 	})
-	r.arrayNextSlot = p.findOwn(atomNext)
-	r.arrayIterNextFn.fn().iterNext = iterNextArray
-	p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString("Array Iterator")), propConfigurable)
+	r.arrayNextSlot = r.objFindOwn(p, atomNext)
+	r.objFn(r.arrayIterNextFn).iterNext = iterNextArray
+	r.objSetOwnRaw(p, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(r.newString("Array Iterator")), propConfigurable)
 }
 
 // arrayIterStep is an array iterator's next, as its value and false once it
@@ -2319,7 +2428,7 @@ func (r *Runtime) arrayIterStep(d *arrayIterData) (Value, bool, error) {
 	}
 	var n int64
 	var err error
-	if d.a.o.class == ClassTypedArray {
+	if r.objClass(d.a.o) == ClassTypedArray {
 		// A typed array's is how many elements its view has, whatever its
 		// length property says. One whose buffer was detached mid-iteration
 		// is a TypeError rather than a silent end: its count is zero, which
@@ -2355,11 +2464,11 @@ func (r *Runtime) arrayIterStep(d *arrayIterData) (Value, bool, error) {
 	return v, true, nil
 }
 
-func arrayIterOf(v Value) (*arrayIterData, bool) {
+func (r *Runtime) arrayIterOf(v Value) (*arrayIterData, bool) {
 	if !v.IsObject() {
 		return nil, false
 	}
-	d, ok := v.Object().dataOf().(*arrayIterData)
+	d, ok := r.objData(v.Object()).(*arrayIterData)
 	return d, ok
 }
 
@@ -2382,7 +2491,7 @@ func (r *Runtime) initNumberBuiltins() {
 				return Undefined, err
 			}
 			if prim.IsBigInt() {
-				n = bigIntToFloat(prim.BigInt())
+				n = rt.bigValFloat(prim)
 			} else {
 				v, err := rt.toNumber(prim)
 				if err != nil {
@@ -2394,8 +2503,8 @@ func (r *Runtime) initNumberBuiltins() {
 		if !rt.Constructing() {
 			return Float(n), nil
 		}
-		o := newObject(rt.proto.number, ClassNumberWrapper)
-		o.setData(n)
+		o := rt.newObj(rt.proto.number, ClassNumberWrapper)
+		rt.objSetData(o, n)
 		return Obj(o), nil
 	})
 
@@ -2430,12 +2539,12 @@ func (r *Runtime) initNumberBuiltins() {
 	})
 	for name, op := range map[string]uint8{"isInteger": elemNumIsInteger, "isSafeInteger": elemNumIsSafeInteger,
 		"isFinite": elemNumIsFinite, "isNaN": elemNumIsNaN} {
-		setElemOp(r, ctor.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(ctor, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	r.defMethod(p, "toString", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		if len(args) == 0 && this.IsNumber() {
-			return Str(rt.numberString(this.num)), nil
+			return Str(rt.numberString(this.Number())), nil
 		}
 		n, err := rt.thisNumber(this)
 		if err != nil {
@@ -2455,7 +2564,7 @@ func (r *Runtime) initNumberBuiltins() {
 		if radix == 10 {
 			return Str(rt.numberString(n)), nil
 		}
-		return Str(NewString(jsnum.FormatRadix(n, radix))), nil
+		return Str(rt.newString(jsnum.FormatRadix(n, radix))), nil
 	})
 
 	r.defMethod(p, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -2479,15 +2588,15 @@ func (r *Runtime) initNumberBuiltins() {
 			return Undefined, rt.throwRangeError("toFixed() digits must be between 0 and 100")
 		}
 		if math.IsNaN(n) || math.IsInf(n, 0) {
-			return Str(NewString(jsnum.FormatFloat(n))), nil
+			return Str(rt.newString(jsnum.FormatFloat(n))), nil
 		}
 		// Below 1e21 the digits are at most 21 before the point and 100
 		// after it.
 		var buf [128]byte
-		return Str(asciiString(appendFixed(buf[:0], n, int(digits)))), nil
+		return Str(rt.asciiString(appendFixed(buf[:0], n, int(digits)))), nil
 	})
 	for name, op := range map[string]uint8{"toString": elemNumToString, "valueOf": elemNumValueOf, "toFixed": elemNumToFixed} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 }
 
@@ -2496,8 +2605,8 @@ func (r *Runtime) thisNumber(this Value) (float64, error) {
 	if this.IsNumber() {
 		return this.Number(), nil
 	}
-	if this.IsObject() && this.Object().class == ClassNumberWrapper {
-		if n, ok := this.Object().dataOf().(float64); ok {
+	if this.IsObject() && r.objClass(this.Object()) == ClassNumberWrapper {
+		if n, ok := r.objData(this.Object()).(float64); ok {
 			return n, nil
 		}
 	}
@@ -2511,14 +2620,14 @@ func isFiniteInteger(f float64) bool {
 func (r *Runtime) initBooleanBuiltins() {
 	p := r.proto.boolean
 	boolCtor := r.newCtor("Boolean", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		b := arg(args, 0).Truthy()
+		b := rt.Truthy(arg(args, 0))
 		if !rt.Constructing() {
 			return Bool(b), nil
 		}
 		// Called with new, the result is a wrapper object whose valueOf gives
 		// the primitive back.
-		o := newObject(rt.proto.boolean, ClassBooleanWrapper)
-		o.setData(b)
+		o := rt.newObj(rt.proto.boolean, ClassBooleanWrapper)
+		rt.objSetData(o, b)
 		return Obj(o), nil
 	})
 	setElemOp(r, boolCtor, elemBooleanOf)
@@ -2528,9 +2637,9 @@ func (r *Runtime) initBooleanBuiltins() {
 			return Undefined, err
 		}
 		if b {
-			return Str(NewString("true")), nil
+			return Str(rt.newString("true")), nil
 		}
-		return Str(NewString("false")), nil
+		return Str(rt.newString("false")), nil
 	})
 	r.defMethod(p, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		b, err := rt.thisBool(this)
@@ -2545,8 +2654,8 @@ func (r *Runtime) thisBool(this Value) (bool, error) {
 	if this.IsBool() {
 		return this.BoolValue(), nil
 	}
-	if this.IsObject() && this.Object().class == ClassBooleanWrapper {
-		if b, ok := this.Object().dataOf().(bool); ok {
+	if this.IsObject() && r.objClass(this.Object()) == ClassBooleanWrapper {
+		if b, ok := r.objData(this.Object()).(bool); ok {
 			return b, nil
 		}
 	}
@@ -2565,13 +2674,13 @@ func (r *Runtime) initSymbolBuiltins() {
 		}
 		d := arg(args, 0)
 		if d.IsUndefined() {
-			return Sym(NewSymbol("", false)), nil
+			return Sym(rt.newSymbol("", false)), nil
 		}
 		s, err := rt.toString(d)
 		if err != nil {
 			return Undefined, err
 		}
-		return Sym(NewSymbol(ownGo[struct{}](rt, s), true)), nil
+		return Sym(rt.newSymbol(ownGo[struct{}](rt, s), true)), nil
 	})
 	r.defMethod(ctor, "for", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.toString(arg(args, 0))
@@ -2582,7 +2691,7 @@ func (r *Runtime) initSymbolBuiltins() {
 		if sym, ok := rt.symbolRegistry[key]; ok {
 			return Sym(sym), nil
 		}
-		sym := &Symbol{Description: key, HasDescription: true, Registered: true}
+		sym := rt.newRegisteredSymbol(key)
 		rt.symbolRegistry[key] = sym
 		return Sym(sym), nil
 	})
@@ -2592,8 +2701,8 @@ func (r *Runtime) initSymbolBuiltins() {
 		if !v.IsSymbol() {
 			return Undefined, rt.throwTypeError("Symbol.keyFor requires a symbol")
 		}
-		if s := v.Symbol(); s.Registered {
-			return Str(NewString(s.Description)), nil
+		if s := v.Symbol(); rt.symbolRegistered(s) {
+			return Str(rt.newString(rt.symbolDesc(s))), nil
 		}
 		return Undefined, nil
 	})
@@ -2603,7 +2712,7 @@ func (r *Runtime) initSymbolBuiltins() {
 	wk := r.wellKnown
 	for _, s := range [...]struct {
 		name string
-		sym  *Symbol
+		sym  Symbol
 	}{
 		{"asyncIterator", wk.asyncIterator}, {"hasInstance", wk.hasInstance},
 		{"isConcatSpreadable", wk.isConcatSpreadable}, {"iterator", wk.iterator},
@@ -2621,7 +2730,7 @@ func (r *Runtime) initSymbolBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(s.String())), nil
+		return Str(rt.newString(rt.symbolString(s))), nil
 	})
 	r.defMethod(p, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.thisSymbol(this)
@@ -2637,10 +2746,10 @@ func (r *Runtime) initSymbolBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if !s.HasDescription {
+		if !rt.symbolHasDesc(s) {
 			return Undefined, nil
 		}
-		return Str(NewString(s.Description)), nil
+		return Str(rt.newString(rt.symbolDesc(s))), nil
 	})
 
 	// A symbol wrapper coerces to the symbol it wraps rather than throwing the
@@ -2657,21 +2766,21 @@ func (r *Runtime) initSymbolBuiltins() {
 		})
 	// The method is not writable, which is how a script can tell it apart from
 	// one a program installed.
-	if pd := p.getOwn(r.atoms.internSymbol(r.wellKnown.toPrimitive)); pd.ok() {
+	if pd := r.objGetOwn(p, r.atoms.internSymbol(r.wellKnown.toPrimitive)); pd.ok() {
 		pd.setFlags(pd.flags() &^ propWritable)
 	}
 }
 
-func (r *Runtime) thisSymbol(this Value) (*Symbol, error) {
+func (r *Runtime) thisSymbol(this Value) (Symbol, error) {
 	if this.IsSymbol() {
 		return this.Symbol(), nil
 	}
-	if this.IsObject() && this.Object().class == ClassSymbolWrapper {
-		if s, ok := this.Object().dataOf().(*Symbol); ok {
-			return s, nil
+	if this.IsObject() && r.objClass(this.Object()) == ClassSymbolWrapper {
+		if sb, ok := r.objData(this.Object()).(*symbolBox); ok {
+			return sb.sym, nil
 		}
 	}
-	return nil, r.throwTypeError("this is not a symbol")
+	return 0, r.throwTypeError("this is not a symbol")
 }
 
 // ---------------------------------------------------------------------------
@@ -2685,9 +2794,9 @@ func (r *Runtime) initErrorBuiltins() {
 		name := errorKindNames[k]
 
 		// The prototype's keys in V8's order (keyorder.go).
-		keyOrder[struct{}](r, nil, proto, name)
-		proto.setOwnRaw(atomName, Str(NewString(name)), propWritable|propConfigurable)
-		proto.setOwnRaw(atomMessage, Str(emptyString), propWritable|propConfigurable)
+		keyOrder[struct{}](r, 0, proto, name)
+		r.objSetOwnRaw(proto, atomName, Str(r.newString(name)), propWritable|propConfigurable)
+		r.objSetOwnRaw(proto, atomMessage, Str(emptyString), propWritable|propConfigurable)
 
 		// AggregateError takes the list of errors before the message, so it has
 		// one more parameter than the rest, and SuppressedError the error and
@@ -2709,12 +2818,12 @@ func (r *Runtime) initErrorBuiltins() {
 			// An error is given its message and its stack, and perhaps a
 			// cause, before anything else sees it: the table is made with room
 			// for them rather than grown twice on the way.
-			o := newErrorObject(made)
+			o := rt.newErrorObject(made)
 			// Under WithNodeQuirks the own stack comes first, as V8 lists an
 			// error's keys. The trace leaves out the constructor itself,
 			// and a subclass's constructors too: everything up to and
 			// including new.target's.
-			var until *Object
+			var until Object
 			if f := rt.topFrame(); f != nil && f.newTarget.IsObject() && f.newTarget.Object() != f.callee {
 				until = f.newTarget.Object()
 			}
@@ -2733,7 +2842,7 @@ func (r *Runtime) initErrorBuiltins() {
 				if err != nil {
 					return Undefined, err
 				}
-				o.setOwnRaw(atomMessage, Str(s), propWritable|propConfigurable)
+				rt.objSetOwnRaw(o, atomMessage, Str(s), propWritable|propConfigurable)
 			}
 			// The cause option, when present, is attached as an own property.
 			if opts := optsArg; opts.IsObject() {
@@ -2750,28 +2859,27 @@ func (r *Runtime) initErrorBuiltins() {
 					if err != nil {
 						return Undefined, err
 					}
-					o.setOwnRaw(causeKey, cause, propWritable|propConfigurable)
+					rt.objSetOwnRaw(o, causeKey, cause, propWritable|propConfigurable)
 				}
 			}
 			// A SuppressedError holds the error and what it suppressed, set
 			// after the message.
 			if kind == errSuppressed {
-				o.setOwnRaw(rt.atoms.intern("error"), arg(args, 0), propWritable|propConfigurable)
-				o.setOwnRaw(rt.atoms.intern("suppressed"), arg(args, 1), propWritable|propConfigurable)
+				rt.objSetOwnRaw(o, rt.atoms.intern("error"), arg(args, 0), propWritable|propConfigurable)
+				rt.objSetOwnRaw(o, rt.atoms.intern("suppressed"), arg(args, 1), propWritable|propConfigurable)
 			}
 			// The list of errors is drained last, after the message and the
 			// options have been read: the iterator may run user code, and it
 			// runs after they do.
 			if kind == errAggregate {
-				var errs []Value
+				errs := rt.newHeldList()
 				if err := rt.iterate(arg(args, 0), func(v Value) error {
-					errs = append(errs, v)
+					errs.add(v)
 					return nil
 				}); err != nil {
 					return Undefined, err
 				}
-				o.setOwnRaw(rt.atoms.intern("errors"), Obj(rt.newArrayFrom(errs)),
-					propWritable|propConfigurable)
+				rt.objSetOwnRaw(o, rt.atoms.intern("errors"), Obj(rt.newArrayFrom(errs.values())), propWritable|propConfigurable)
 			}
 			return Obj(o), nil
 		})
@@ -2779,7 +2887,7 @@ func (r *Runtime) initErrorBuiltins() {
 
 		// The native error constructors inherit from Error itself.
 		if k != errError {
-			ctor.setProto(r.proto.errorCtors[errError])
+			r.objSetProto(ctor, r.proto.errorCtors[errError])
 		}
 	}
 
@@ -2791,7 +2899,7 @@ func (r *Runtime) initErrorBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 }
 
@@ -2800,8 +2908,8 @@ func (r *Runtime) initErrorBuiltins() {
 // ---------------------------------------------------------------------------
 
 func (r *Runtime) initMathBuiltins() {
-	m := newObject(r.proto.object, ClassMathObject)
-	keyOrder[struct{}](r, m, nil, "Math")
+	m := r.newObj(r.proto.object, ClassMathObject)
+	keyOrder[struct{}](r, m, 0, "Math")
 	r.defToStringTag(m, "Math")
 	r.defValue(r.global, "Math", Obj(m))
 
@@ -2825,7 +2933,7 @@ func (r *Runtime) initMathBuiltins() {
 			}
 			return Float(f(n)), nil
 		})
-		fo.fn().mathOp = uint8(i + 1)
+		r.objFn(fo).mathOp = uint8(i + 1)
 	}
 
 	pow := r.defMethod(m, "pow", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -2852,12 +2960,12 @@ func (r *Runtime) initMathBuiltins() {
 		return Float(fdlibm.Atan2(a, b)), nil
 	})
 
-	r.defMethod(m, "max", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objFn(r.defMethod(m, "max", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return rt.mathExtremum(args, true)
-	}).fn().mathOp = mathMax
-	r.defMethod(m, "min", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	})).mathOp = mathMax
+	r.objFn(r.defMethod(m, "min", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return rt.mathExtremum(args, false)
-	}).fn().mathOp = mathMin
+	})).mathOp = mathMin
 
 	hypot := r.defMethod(m, "hypot", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		nums, err := rt.coerceAll(args)
@@ -2867,7 +2975,7 @@ func (r *Runtime) initMathBuiltins() {
 		return Float(jsHypot(nums)), nil
 	})
 
-	pow.fn().mathOp, atan2.fn().mathOp, hypot.fn().mathOp = mathPow, mathAtan2, mathHypot
+	r.objFn(pow).mathOp, r.objFn(atan2).mathOp, r.objFn(hypot).mathOp = mathPow, mathAtan2, mathHypot
 
 	r.randomFn = r.defMethod(m, "random", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return Float(rt.random()), nil
@@ -2932,18 +3040,18 @@ const (
 // it takes without a conversion that could call anything: a number for a
 // function of one, two numbers for max and min. It reports false otherwise,
 // for the function to be called.
-func mathCall(op uint8, args []Value) (Value, bool) {
+func (r *Runtime) mathCall(op uint8, args []Value) (Value, bool) {
 	if op >= mathHypot && op < mathMax {
 		switch op {
 		case mathBigInt:
-			return bigIntCall(args)
+			return r.bigIntCall(args)
 		case mathAsIntN, mathAsUintN:
-			return bigAsNCall(op == mathAsIntN, args)
+			return r.bigAsNCall(op == mathAsIntN, args)
 		}
 		if len(args) != 2 || !args[0].IsNumber() || !args[1].IsNumber() {
 			return Undefined, false
 		}
-		x, y := args[0].num, args[1].num
+		x, y := args[0].Number(), args[1].Number()
 		switch op {
 		case mathImul:
 			return Int32(toInt32(x) * toInt32(y)), true
@@ -2956,12 +3064,12 @@ func mathCall(op uint8, args []Value) (Value, bool) {
 	}
 	if op < mathMax {
 		if len(args) != 0 && args[0].IsNumber() {
-			return Float(unaryMath[op](args[0].num)), true
+			return Float(unaryMath[op](args[0].Number())), true
 		}
 		return Undefined, false
 	}
 	if len(args) == 2 && args[0].IsNumber() && args[1].IsNumber() {
-		return Float(extremum2(args[0].num, args[1].num, op == mathMax)), true
+		return Float(extremum2(args[0].Number(), args[1].Number(), op == mathMax)), true
 	}
 	return Undefined, false
 }
@@ -3101,8 +3209,8 @@ func (r *Runtime) initGlobalFunctions() {
 		}
 		for _, name := range []string{"parseInt", "parseFloat"} {
 			key := r.atoms.intern(name)
-			if p := r.global.getOwn(key); p.ok() {
-				ctor.setOwnRaw(key, p.value(), propWritable|propConfigurable)
+			if p := r.objGetOwn(r.global, key); p.ok() {
+				r.objSetOwnRaw(ctor, key, p.value(), propWritable|propConfigurable)
 			}
 		}
 	}()
@@ -3128,7 +3236,7 @@ func (r *Runtime) initGlobalFunctions() {
 		return Bool(!math.IsNaN(n) && !math.IsInf(n, 0)), nil
 	})
 	for name, op := range map[string]uint8{"parseInt": elemParseInt, "parseFloat": elemParseFloat, "isNaN": elemIsNaN, "isFinite": elemIsFinite} {
-		setElemOp(r, r.global.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(r.global, r.atoms.intern(name)).value().Object(), op)
 	}
 }
 
@@ -3145,7 +3253,7 @@ func (r *Runtime) globalParseInt(args []Value) (Value, error) {
 		}
 		radix = int(n)
 	}
-	return Float(jsnum.ParseIntPrefix(s.Go(), radix)), nil
+	return Float(jsnum.ParseIntPrefix(r.strFlatView(s), radix)), nil
 }
 
 func (r *Runtime) globalParseFloat(args []Value) (Value, error) {
@@ -3153,7 +3261,7 @@ func (r *Runtime) globalParseFloat(args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	return Float(jsnum.ParseFloatPrefix(s.Go())), nil
+	return Float(jsnum.ParseFloatPrefix(r.strFlatView(s))), nil
 }
 
 // wtf8 is used by the string built-ins.
@@ -3366,6 +3474,10 @@ func (r *Runtime) initArrayExtras() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out.o))
 		// Any depth past what Go's stack is allowed is as deep; and an int
 		// may be 32 bits.
 		if err := rt.flatten(a, int(min(depth, math.MaxInt32)), out); err != nil {
@@ -3396,15 +3508,25 @@ func (r *Runtime) flatten(a *arrayLike, depth int, out *arrayOut) error {
 		if !present {
 			continue
 		}
-		if depth > 0 && v.IsObject() && v.Object().IsArray() {
-			inner, err := r.viewArrayLike(v)
+		if depth > 0 {
+			isArr, err := r.isArray(v)
 			if err != nil {
 				return err
 			}
-			if err := r.flatten(inner, depth-1, out); err != nil {
-				return err
+			if isArr {
+				inner, err := r.viewArrayLike(v)
+				if err != nil {
+					return err
+				}
+				sc := r.heap.OpenHandleScope()
+				r.heap.PinValue(v.HeapValue())
+				err = r.flatten(inner, depth-1, out)
+				r.heap.CloseHandleScope(sc)
+				if err != nil {
+					return err
+				}
+				continue
 			}
-			continue
 		}
 		if err := out.push(r, v); err != nil {
 			return err
@@ -3431,6 +3553,9 @@ func (r *Runtime) sortIndexed(a *arrayLike, cmp Value) ([]Value, error) {
 			return nil, err
 		}
 		if present {
+			if v.IsHeapRef() {
+				r.heap.PinValue(v.HeapValue())
+			}
 			items = append(items, v)
 		}
 	}
@@ -3444,53 +3569,66 @@ func (r *Runtime) sortIndexed(a *arrayLike, cmp Value) ([]Value, error) {
 // is undefined, by their string forms. The list must be one the comparator
 // cannot reach.
 func (r *Runtime) sortValues(items []Value, cmp Value) error {
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdValues(items)
 	// A comparator of register code uses its own window. Only a call
 	// through callDirect needs an argument list kept across comparisons.
 	if cb := r.regCallbackOf(cmp, Undefined); cb != nil {
 		defer cb.end()
-		return (&sorter{cb: cb}).run(items)
+		return (&sorter{keep: r, cb: cb}).run(items)
 	}
-	var argv [2]Value
-	return stableSort(items, func(x, y Value) (bool, error) {
-		return r.compareForSort(x, y, cmp, &argv)
-	})
+	return (&sorter{keep: r, r: r, cmp: cmp}).run(items)
 }
 
 // plainArray is this when it is an array in dense storage -- not a proxy, not
 // sparse, not an array subclass's -- and nil otherwise.
-func (r *Runtime) plainArray(this Value) *Object {
+func (r *Runtime) plainArray(this Value) Object {
 	if !this.IsObject() {
-		return nil
+		return 0
 	}
-	o := this.Object()
-	if o.class != ClassArray || o.flags&objHasSparseElements != 0 || o.layoutProto() != r.proto.array {
-		return nil
+	h := r.head(this.object())
+	if headClass(h) != ClassArray || headFlags(h)&objHasSparseElements != 0 {
+		return 0
 	}
-	return o
+	if s := r.headShape(h); s == nil || s.proto != r.proto.array {
+		return 0
+	}
+	return this.object()
 }
 
 // noInheritedIndices reports whether an array's prototypes are the realm's
 // own two, as they came, with no element or indexed property that an
-// assignment to one of the array's indices would have to consult. Every
-// caller has found o's prototype the realm's Array.prototype (plainArray),
-// which is not read again; Array.prototype, an array, and Object.prototype,
-// whose prototype cannot change, have theirs in their layouts
-// (layoutProto). Each read through proto had been three loads and a test,
-// one after the other, where main's was a load of a field: a chain six
-// loads long before the first comparison. A prototype's elements and record
-// are asked of its flags in one test (hasIndexed), its table after.
-func (r *Runtime) noInheritedIndices(o *Object) bool {
-	ap := r.proto.array
-	op := ap.layoutProto()
-	if op != r.proto.object || op.layoutProto() != nil {
-		return false
-	}
-	for _, p := range [2]*Object{ap, op} {
-		if p.hasIndexed() || p.flags&objHasSparseElements != 0 || !p.noTableIndexKeys() {
+// assignment to one of the array's indices would have to consult.
+func (r *Runtime) noInheritedIndices(o Object) bool {
+	for p, up := r.proto.array, r.proto.object; ; p, up = up, 0 {
+		h := r.head(p)
+		if headFlags(h)&objElemsWatched != 0 {
+			return true // nor has what is above it (elemsWatch)
+		}
+		s := r.headShape(h)
+		f := headFlags(h)
+		if f&objHasSparseElements != 0 {
+			return false
+		}
+		if s != nil && s.index != nil {
+			// unindexed, of an object with an index of its keys, as these
+			// two are.
+			if f&objElemRecord != 0 || f&objHasExt != 0 && r.refs.ElemsLen(h) != 0 || s.index.indexKeys {
+				return false
+			}
+		} else if !r.unindexed(h, s) {
+			return false
+		}
+		if s == nil || up == 0 {
+			// The array's prototype's prototype is Object.prototype, and
+			// that has none.
+			return up == 0 && (s == nil || s.proto == 0)
+		}
+		if s.proto != up {
 			return false
 		}
 	}
-	return true
 }
 
 // searchElems is indexOf, lastIndexOf or includes of target in o, an array
@@ -3505,8 +3643,8 @@ func (r *Runtime) noInheritedIndices(o *Object) bool {
 // it as undefined -- as it does an index below n past the elements, which a
 // conversion of the start removed: the caller's to answer. Each element
 // looked at counts towards the next check for an interrupt, as at's do.
-func (r *Runtime) searchElems(o *Object, n, from int64, target Value, back, zero bool) (int64, error) {
-	e := o.elemsOf()
+func (r *Runtime) searchElems(o Object, n, from int64, target Value, back, zero bool) (int64, error) {
+	e := r.objElems(o)
 	lo, hi := from, min(n, int64(len(e)))
 	if back {
 		lo, hi = 0, min(from+1, hi)
@@ -3515,9 +3653,9 @@ func (r *Runtime) searchElems(o *Object, n, from int64, target Value, back, zero
 		k := min(hi-lo, int64(max(r.interruptCounter, 1)))
 		var i int64
 		if back {
-			i = lastElem(e[hi-k:hi], target)
+			i = r.lastElem(e[hi-k:hi], target)
 		} else {
-			i = firstElem(e[lo:lo+k], target, zero)
+			i = r.firstElem(e[lo:lo+k], target, zero)
 		}
 		if i >= 0 {
 			if back {
@@ -3545,14 +3683,14 @@ func (r *Runtime) searchElems(o *Object, n, from int64, target Value, back, zero
 // or, zero, SameValueZero, a hole read as undefined; or -1. A number's
 // comparison is of the floats alone: anything else is a NaN of a tag, which
 // equals nothing, and so is a hole.
-func firstElem(e []Value, target Value, zero bool) int64 {
+func (r *Runtime) firstElem(e []Value, target Value, zero bool) int64 {
 	switch {
 	case target.IsNumber():
-		x := target.num
+		x := target.Number()
 		if x != x {
 			if zero {
 				for i := range e {
-					if v := e[i]; v.num != v.num && v.IsNumber() {
+					if v := e[i]; v.IsNaN() {
 						return int64(i)
 					}
 				}
@@ -3560,20 +3698,32 @@ func firstElem(e []Value, target Value, zero bool) int64 {
 			return -1
 		}
 		for i := range e {
-			if e[i].num == x {
+			if e[i].floatEq(x) {
 				return int64(i)
 			}
 		}
 	case target.IsString():
 		s := target.String()
+		if s == 0 {
+			break
+		}
+		units, bytes, _ := r.heap.StringMeta(heap.Ref(s))
 		for i := range e {
-			if v := e[i]; v.IsString() && (v.ref == target.ref || v.String().Equals(s)) {
+			v := e[i]
+			if v.sameBits(target) {
+				return int64(i)
+			}
+			if !v.IsString() || v.String() == 0 {
+				continue
+			}
+			// Mostly told by its length, with no call.
+			if h := (*heap.StringHeader)(r.refs.Ptr(heap.Ref(v.String()))); h.Length == units && h.ByteLen == bytes && r.strFlatView(v.String()) == r.strFlatView(s) {
 				return int64(i)
 			}
 		}
 	case target.IsBigInt() && !target.isShortBig():
 		for i := range e {
-			if e[i].StrictEquals(target) {
+			if r.StrictEquals(e[i], target) {
 				return int64(i)
 			}
 		}
@@ -3597,18 +3747,18 @@ func firstElem(e []Value, target Value, zero bool) int64 {
 
 // lastElem is the index of the last of e that is target, as === compares,
 // or -1: lastIndexOf's firstElem.
-func lastElem(e []Value, target Value) int64 {
+func (r *Runtime) lastElem(e []Value, target Value) int64 {
 	switch {
 	case target.IsNumber():
-		x := target.num
+		x := target.Number()
 		for i := len(e) - 1; i >= 0; i-- {
-			if e[i].num == x {
+			if e[i].floatEq(x) {
 				return int64(i)
 			}
 		}
 	case target.IsString(), target.IsBigInt() && !target.isShortBig():
 		for i := len(e) - 1; i >= 0; i-- {
-			if e[i].StrictEquals(target) {
+			if r.StrictEquals(e[i], target) {
 				return int64(i)
 			}
 		}
@@ -3634,63 +3784,66 @@ func lastElem(e []Value, target Value) int64 {
 // new Array(100000), past the holes a dense one holds -- whose table has no
 // index, holds nothing past its elements: they are appended, and once they
 // reach its length it is dense again.
-func (r *Runtime) fillArray(o *Object, start, end int64, v Value) (int64, error) {
-	if o.class != ClassArray || o.proto() != r.proto.array || !r.noInheritedIndices(o) || o.flags&objExtensible == 0 {
+func (r *Runtime) fillArray(o Object, start, end int64, v Value) (int64, error) {
+	if r.objClass(o) != ClassArray || r.objProto(o) != r.proto.array || !r.noInheritedIndices(o) || r.objFlags(o)&objExtensible == 0 {
 		return start, nil
 	}
-	sparse := o.flags&objHasSparseElements != 0
-	if sparse && (o.arrayExt().arrayLen >= 1<<31 || !o.noIndexKeys()) {
+	sparse := r.objFlags(o)&objHasSparseElements != 0
+	arrLen := r.objArrayLen(o)
+	if sparse && (arrLen >= 1<<31 || !r.objNoIndexKeys(o)) {
 		// An index past what an atom carries is a key noIndexKeys does
 		// not look for.
 		return start, nil
 	}
-	start, err := r.fillElems(o, start, min(end, int64(len(o.elemsOf()))), v)
-	if err != nil || !sparse || start != int64(len(o.elemsOf())) {
+	start, err := r.fillElems(o, start, min(end, int64(len(r.objElems(o)))), v)
+	if err != nil || !sparse || start != int64(len(r.objElems(o))) {
 		return start, err
 	}
-	if end = min(end, int64(o.arrayExt().arrayLen)); start >= end {
+	if end = min(end, int64(arrLen)); start >= end {
 		return start, nil
 	}
 	// Grown once, to what is filled: appended one at a time, a slice grows
 	// and is copied a dozen times on its way to thousands of elements. As
 	// many as the script's end says, which are reserved first.
+	if !r.heap.Fits(uint64(end * valueSize)) {
+		return start, r.stop(ErrMemoryLimit)
+	}
 	if err := r.reserveElems(end - start); err != nil {
 		return start, err
 	}
-	o.ownElems()
-	o.extOf().elems = slices.Grow(o.elemsOf(), int(end-start))
+	r.objOwnElems(o)
+	r.objEnsureElemsCap(o, int(end))
 	if start, err = r.fillElems(o, start, end, v); err != nil {
 		return start, err
 	}
-	if uint32(len(o.elemsOf())) >= o.arrayExt().arrayLen {
-		o.flags &^= objHasSparseElements
+	if uint32(len(r.objElems(o))) >= r.objArrayLen(o) {
+		r.objClearFlags(o, objHasSparseElements)
 	}
 	return start, nil
 }
 
 // fillElems writes v to the elements of o, an array, from start up to end,
 // which are in its storage or are added to it, in the room it has, as they
-// are written, and returns where it stopped. It writes as many at once as
-// are left to the next check for an interrupt, which each element counts
-// towards, and reads the storage anew after a check, where a debugger may
-// have changed it: one that has not even the elements before start, or no
-// room for a batch, ends the fill.
-func (r *Runtime) fillElems(o *Object, start, end int64, v Value) (int64, error) {
-	side := o.arrayExt()
+// are written, and returns where it stopped.
+func (r *Runtime) fillElems(o Object, start, end int64, v Value) (int64, error) {
 	for start < end {
-		o.ownElems()
-		e := side.elems
+		r.objOwnElems(o)
+		e := r.objElemsRoom(o)
 		k := min(end-start, int64(max(r.interruptCounter, 1)))
 		if start > int64(len(e)) || start+k > int64(cap(e)) {
 			return start, nil
 		}
 		if start+k > int64(len(e)) {
-			// The room past the length is of zero Values or of elements
-			// there were, either of which the collector may read.
-			e = e[:start+k]
-			side.elems = e
+			r.objSetElemsLen(o, int(start+k))
+			e = r.objElems(o)
 		}
-		fillValues(e[start:start+k], v)
+		if v.IsHeapRef() {
+			for i := int64(0); i < k; i++ {
+				r.storeElem(o, uint32(start+i), v)
+			}
+		} else {
+			fillValues(e[start:start+k], v)
+		}
 		start += k
 		if r.interruptCounter -= int(k); r.interruptCounter <= 0 {
 			if err := r.checkInterruptWithin(); err != nil {
@@ -3725,7 +3878,7 @@ func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value) (bool, error) 
 	case y.IsUndefined():
 		return true, nil
 	}
-	if isCallable(cmp) {
+	if r.isCallable(cmp) {
 		argv[0], argv[1] = x, y
 		res, err := r.callDirect(cmp, Undefined, argv[:])
 		if err != nil {
@@ -3749,21 +3902,24 @@ func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	return sx.Compare(sy) < 0, nil
+	return r.strCompare(sx, sy) < 0, nil
 }
 
 // createIndexed defines one element of a result the caller promised to produce,
 // so a define the object refuses is an error rather than something to ignore.
-func (r *Runtime) createIndexed(o *Object, i int64, v Value) error {
-	if o.class == ClassArray && i == int64(len(o.elemsOf())) && i < math.MaxUint32-1 && r.meter == nil &&
-		o.flags&(objExtensible|objArrayLengthWritable|objHasSparseElements|objElemsWatched) == objExtensible|objArrayLengthWritable {
+func (r *Runtime) createIndexed(o Object, i int64, v Value) error {
+	if r.objClass(o) == ClassArray && i == int64(len(r.objElems(o))) && i < math.MaxUint32-1 && r.meter == nil &&
+		r.objFlags(o)&(objExtensible|objArrayLengthWritable|objHasSparseElements|objElemsWatched) == objExtensible|objArrayLengthWritable {
 		// An element defined at the end of an extensible array's dense
 		// storage, whose length is writable, is appended, as the definition
 		// would append it: Array.from's result, built from an iterable, is
 		// made so, element after element.
-		o.extOf().elems = append(o.elemsOf(), v)
-		return nil
+		return r.appendResult(o, v)
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinRef(heap.Ref(o))
+	r.heap.PinValue(v.HeapValue())
 	ok, err := r.defineProperty(o, r.indexKey(i), &propDesc{
 		value: v, hasValue: true,
 		writable: true, hasWritable: true,
@@ -3818,6 +3974,37 @@ func isIdentifierName(name string) bool {
 	return true
 }
 
+// joinStrings is Array.prototype.join of this, an array of the elements it
+// holds alone, all of them flat ASCII strings, with sep, one too or undefined;
+// or 0, having done nothing, for any other, and for one being joined (joinOnce).
+func (r *Runtime) joinStrings(this, sep Value) String {
+	if !this.IsObject() || r.meter != nil || slices.Contains(r.joining, this.object()) {
+		return 0
+	}
+	h := r.head(this.object())
+	if headClass(h) != ClassArray || headFlags(h)&objHasSparseElements != 0 {
+		return 0
+	}
+	by := ","
+	if sep.IsString() {
+		if !r.strASCII(sep.String()) {
+			return 0
+		}
+		by = r.strFlatView(sep.String())
+	} else if !sep.IsUndefined() {
+		return 0
+	}
+	elems := r.headElems(h)
+	if len(elems) >= r.interruptCounter {
+		return 0
+	}
+	s := r.joinASCII("", elems, by)
+	if s != 0 {
+		r.interruptCounter -= len(elems)
+	}
+	return s
+}
+
 // joinOnce begins a join, or a toLocaleString, of o, as V8's
 // CycleProtectedArrayJoin and SpiderMonkey's cycle detector do: it reports
 // false where one of o is under way already, and the join is then "", so
@@ -3825,7 +4012,7 @@ func isIdentifierName(name string) bool {
 // the stack runs out. The standard has no such check, and would write an
 // element whose toString joins the array once more as that join; every
 // engine writes it as "" instead. A join that began is ended with joinDone.
-func (r *Runtime) joinOnce(o *Object) bool {
+func (r *Runtime) joinOnce(o Object) bool {
 	for _, j := range r.joining {
 		if j == o {
 			return false

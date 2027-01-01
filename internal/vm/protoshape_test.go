@@ -10,19 +10,19 @@ func TestProtoShapeOnlyForPrototypes(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	key := r.atoms.intern("k")
-	dict := newObject(nil, ClassObject)
-	dict.setOwnRaw(key, Int(1), propDefault)
+	dict := r.newObj(0, ClassObject)
+	r.objSetOwnRaw(dict, key, Int(1), propDefault)
 	c := propCache{shape: noShape}
 	for i := 0; i < 3; i++ {
 		r.cachedProp(&c, dict, key)
 	}
-	if dict.shape == nil || !dict.shape.loose {
+	if r.objShape(dict) == nil || !r.objShape(dict).loose {
 		t.Errorf("a dictionary read through a cache was given a shape a cache remembers")
 	}
 
-	proto := newObject(nil, ClassObject)
-	proto.setOwnRaw(key, Int(2), propDefault)
-	child := newObject(proto, ClassObject)
+	proto := r.newObj(0, ClassObject)
+	r.objSetOwnRaw(proto, key, Int(2), propDefault)
+	child := r.newObj(proto, ClassObject)
 	c = propCache{shape: noShape}
 	r.cachedProp(&c, child, key)
 	if v, ok := r.cachedProp(&c, child, key); !ok || v.Number() != 2 {

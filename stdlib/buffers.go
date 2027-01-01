@@ -17,8 +17,10 @@ type buffers struct {
 	r *vm.Runtime
 	// typedTag is the getter that names a typed array's class,
 	// %TypedArray%.prototype's own, and typedBuffer and viewBuffer those of a
-	// typed array's and a DataView's buffer.
-	typedTag, typedBuffer, viewBuffer vm.Value
+	// typed array's and a DataView's buffer. Held as public Values so they
+	// remain rooted across engine-heap collections even if detached from the
+	// prototypes.
+	typedTag, typedBuffer, viewBuffer quickjs.Value
 	// host is what a script of the library's asks with; see setBuffers.
 	host map[string]any
 }
@@ -55,13 +57,14 @@ func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 		}
 		return get(d, "get")
 	}
-	typed := vm.Obj(r.NewUint8ArrayOf(nil).Object().Proto().Proto())
-	buffer := vm.Str(vm.NewString("buffer"))
+	typed := vm.Obj(r.ObjProto(r.ObjProto(r.NewUint8ArrayOf(nil).Object())))
+	buffer := vm.Str(r.NewString("buffer"))
+	wrap := func(v vm.Value) quickjs.Value { return hostaccess.Wrap(rt, v).(quickjs.Value) }
 	b := &buffers{
 		r:           r,
-		typedTag:    getter(typed, get(get(global, "Symbol"), "toStringTag")),
-		typedBuffer: getter(typed, buffer),
-		viewBuffer:  getter(get(get(global, "DataView"), "prototype"), buffer),
+		typedTag:    wrap(getter(typed, get(get(global, "Symbol"), "toStringTag"))),
+		typedBuffer: wrap(getter(typed, buffer)),
+		viewBuffer:  wrap(getter(get(get(global, "DataView"), "prototype"), buffer)),
 	}
 	ask := func(f func(v vm.Value) (vm.Value, error)) any {
 		return hostaccess.Wrap(rt, r.NewFunction("", 1, func(_ *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
@@ -91,16 +94,16 @@ func setBuffers(rt *quickjs.Runtime, host quickjs.Value) error {
 // anything else.
 func (b *buffers) kind(v vm.Value) (vm.Value, error) {
 	if v.IsObject() {
-		switch v.Object().Class() {
+		switch b.r.ObjClass(v.Object()) {
 		case vm.ClassArrayBuffer:
-			if _, ok := vm.HostBufferSource(v); !ok {
-				return vm.Str(vm.NewString("SharedArrayBuffer")), nil
+			if _, ok := vm.HostBufferSource(b.r, v); !ok {
+				return vm.Str(b.r.NewString("SharedArrayBuffer")), nil
 			}
-			return vm.Str(vm.NewString("ArrayBuffer")), nil
+			return vm.Str(b.r.NewString("ArrayBuffer")), nil
 		case vm.ClassDataView:
-			return vm.Str(vm.NewString("DataView")), nil
+			return vm.Str(b.r.NewString("DataView")), nil
 		case vm.ClassTypedArray:
-			return b.r.Call(b.typedTag, v, nil)
+			return b.r.Call(hostaccess.Unwrap(b.typedTag), v, nil)
 		}
 	}
 	return vm.Undefined, nil
@@ -112,7 +115,7 @@ func (b *buffers) name(v quickjs.Value) (string, error) {
 	if err != nil || !kind.IsString() {
 		return "", err
 	}
-	return kind.String().Go(), nil
+	return b.r.StrCopyGo(kind.String()), nil
 }
 
 // elementSize is how many bytes an element is of a view or a buffer of the kind
@@ -133,27 +136,27 @@ func elementSize(kind string) float64 {
 func (b *buffers) shared(v vm.Value) (vm.Value, error) {
 	if v.IsObject() {
 		var err error
-		switch v.Object().Class() {
+		switch b.r.ObjClass(v.Object()) {
 		case vm.ClassDataView:
-			v, err = b.r.Call(b.viewBuffer, v, nil)
+			v, err = b.r.Call(hostaccess.Unwrap(b.viewBuffer), v, nil)
 		case vm.ClassTypedArray:
-			v, err = b.r.Call(b.typedBuffer, v, nil)
+			v, err = b.r.Call(hostaccess.Unwrap(b.typedBuffer), v, nil)
 		}
 		if err != nil {
 			return vm.Undefined, err
 		}
 	}
-	if !v.IsObject() || v.Object().Class() != vm.ClassArrayBuffer {
+	if !v.IsObject() || b.r.ObjClass(v.Object()) != vm.ClassArrayBuffer {
 		return vm.Bool(false), nil
 	}
-	_, own := vm.HostBufferSource(v)
+	_, own := vm.HostBufferSource(b.r, v)
 	return vm.Bool(!own), nil
 }
 
 // bytes is a Uint8Array with a copy of the bytes of the buffer or view v, and
 // undefined for anything else. One whose memory is gone has none.
 func (b *buffers) bytes(v vm.Value) (vm.Value, error) {
-	if !isBuffer(v) {
+	if !isBuffer(b.r, v) {
 		return vm.Undefined, nil
 	}
 	mem, _ := b.r.Bytes(v)
@@ -165,7 +168,7 @@ func (b *buffers) bytes(v vm.Value) (vm.Value, error) {
 
 // held is bytes, but a TypeError where v's memory is gone.
 func (b *buffers) held(v vm.Value) (vm.Value, error) {
-	if _, ok := b.r.Bytes(v); !ok && isBuffer(v) {
+	if _, ok := b.r.Bytes(v); !ok && isBuffer(b.r, v) {
 		return vm.Undefined, b.r.ThrowTypeError(goneBuffer)
 	}
 	return b.bytes(v)
@@ -177,7 +180,7 @@ func (b *buffers) held(v vm.Value) (vm.Value, error) {
 func (b *buffers) same(_ *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
 	x, held := b.r.Bytes(args[0])
 	y, also := b.r.Bytes(args[1])
-	view := args[0].Object().Class() != vm.ClassArrayBuffer
+	view := b.r.ObjClass(args[0].Object()) != vm.ClassArrayBuffer
 	if (!held || !also) && (view || len(x) == len(y)) {
 		return vm.Undefined, b.r.ThrowTypeError(goneBuffer)
 	}
@@ -187,7 +190,7 @@ func (b *buffers) same(_ *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, er
 // writable is the bytes of the buffer or view v, those it is looking at, for the
 // host to write, and a TypeError where it has none or they are not to change.
 func (b *buffers) writable(v vm.Value) ([]byte, error) {
-	if !isBuffer(v) {
+	if !isBuffer(b.r, v) {
 		return nil, b.r.ThrowTypeError("a buffer or a view of one is required")
 	}
 	mem, ok := b.r.Bytes(v)
@@ -231,11 +234,11 @@ func (b *buffers) fill(v vm.Value, from, n int, random io.Reader) error {
 const goneBuffer = "the buffer is detached, or no longer holds the view"
 
 // isBuffer is whether v is a buffer or a view of one, of any realm.
-func isBuffer(v vm.Value) bool {
-	if !v.IsObject() {
+func isBuffer(r *vm.Runtime, v vm.Value) bool {
+	if r == nil || !v.IsObject() {
 		return false
 	}
-	switch v.Object().Class() {
+	switch r.ObjClass(v.Object()) {
 	case vm.ClassArrayBuffer, vm.ClassTypedArray, vm.ClassDataView:
 		return true
 	}
@@ -246,5 +249,5 @@ func isBuffer(v vm.Value) bool {
 // a copy, and whether v is one. One whose memory is gone has none.
 func bytesOf(v quickjs.Value) ([]byte, bool) {
 	b, ok := v.Bytes()
-	return b, ok || isBuffer(hostaccess.Unwrap(v))
+	return b, ok || isBuffer(hostaccess.ValueVM(v), hostaccess.Unwrap(v))
 }

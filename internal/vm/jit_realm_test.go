@@ -9,6 +9,7 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // jitRealmProgram makes each kind of value native code makes from a pool or
@@ -65,12 +66,17 @@ func jitRealmsForTest(t *testing.T, r *Runtime, n int) []*Realm {
 	t.Helper()
 	realms := make([]*Realm, n)
 	for i := range realms {
-		realms[i] = r.NewRealm()
-		r.InRealm(realms[i], func() {
-			r.global.setOwnRaw(r.atoms.intern("__tag"), Float(float64(i)), propDefault)
-		})
+		realms[i] = keepRealm(t, r)
+		jitRealmTag(r, realms[i], i)
 	}
 	return realms
+}
+
+// jitRealmTag gives re the global __tag n.
+func jitRealmTag(r *Runtime, re *Realm, n int) {
+	r.InRealm(re, func() {
+		r.objSetOwnRaw(r.global, r.atoms.intern("__tag"), Float(float64(n)), propDefault)
+	})
 }
 
 // jitRealmCheck runs check(n) in re, which must find nothing of another
@@ -81,7 +87,7 @@ func jitRealmCheck(t *testing.T, r *Runtime, re *Realm, fn *bytecode.Function, n
 	if err != nil {
 		t.Fatalf("%s: %v", say, err)
 	}
-	if s := v.String().Go(); s != "" {
+	if s := r.strGo(v.String()); s != "" {
 		t.Errorf("%s: of another realm: %s", say, s)
 	}
 }
@@ -104,6 +110,10 @@ func TestJITRealmsHaveTheirOwnCode(t *testing.T) {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.jitStress = c
 		realms := jitRealmsForTest(t, r, 3)
+		for _, re := range realms {
+			root := r.NewRealmRoot(re)
+			defer r.heap.ReleaseHostRoot(root)
+		}
 		for round := range 12 {
 			for i, re := range realms {
 				jitRealmCheck(t, r, re, fn, 4000, jitRealmSay(c, round, i))
@@ -135,7 +145,7 @@ func TestJITRealmsHaveTheirOwnCode(t *testing.T) {
 			})
 		}
 		if len(seen) != len(realms) {
-			t.Errorf("%d of %d realms ran code of their own", len(seen), len(realms))
+			countErrorf(t, "%d of %d realms ran code of their own", len(seen), len(realms))
 		}
 	}
 }
@@ -154,6 +164,10 @@ func TestJITCallsAcrossRealms(t *testing.T) {
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	realms := jitRealmsForTest(t, r, 2)
+	for _, re := range realms {
+		root := r.NewRealmRoot(re)
+		defer r.heap.ReleaseHostRoot(root)
+	}
 	fn := compileForTest(t, `
 function make(i) { return {a: i, array: [i]}; }
 function drive(f, n) { var o; for (var i = 0; i < n; i++) o = f(i); return o; }
@@ -165,12 +179,12 @@ globalThis.make = make; globalThis.drive = drive;`)
 	}
 	read := func(re *Realm, name string) Value {
 		var v Value
-		r.InRealm(re, func() { v = r.global.getOwn(r.atoms.intern(name)).value() })
+		r.InRealm(re, func() { v = r.objGetOwn(r.global, r.atoms.intern(name)).value() })
 		return v
 	}
-	var protos [2][2]*Object
+	var protos [2][2]Object
 	for i, re := range realms {
-		r.InRealm(re, func() { protos[i] = [2]*Object{r.proto.object, r.proto.array} })
+		r.InRealm(re, func() { protos[i] = [2]Object{r.proto.object, r.proto.array} })
 	}
 	for round := range 40 {
 		for i, re := range realms {
@@ -181,10 +195,10 @@ globalThis.make = make; globalThis.drive = drive;`)
 					t.Fatal(err)
 				}
 				o := v.Object()
-				if o.proto() != protos[j][0] {
+				if r.objProto(o) != protos[j][0] {
 					t.Fatalf("round %d: realm %d's drive of realm %d's make: an object of the wrong realm", round, i, j)
 				}
-				if a := o.getOwn(r.atoms.intern("array")).value().Object(); a.proto() != protos[j][1] {
+				if a := r.objGetOwn(o, r.atoms.intern("array")).value().Object(); r.objProto(a) != protos[j][1] {
 					t.Fatalf("round %d: realm %d's drive of realm %d's make: an array of the wrong realm", round, i, j)
 				}
 			}
@@ -217,7 +231,7 @@ func TestJITRealmsWithinTheBudget(t *testing.T) {
 			}
 		}
 		if s := r.jit; s == nil || len(s.ssaCtxs) == 0 || s.entries == 0 {
-			t.Fatalf("limit %d KB: no native code ran within the budget", limit>>10)
+			countFatalf(t, "limit %d KB: no native code ran within the budget", limit>>10)
 		}
 		r.Close()
 		r.ReleaseClosed()
@@ -274,15 +288,20 @@ func TestJITDroppedRealmsLeaveTheCache(t *testing.T) {
 		setEpoch(1000)
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.jitStress = c
-		r.global.setOwnRaw(r.atoms.intern("__tag"), Int(-1), propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern("__tag"), Int(-1), propDefault)
 		quiet := jitRealmsForTest(t, r, 1)[0]
+		quietRoot := r.NewRealmRoot(quiet)
+		defer r.heap.ReleaseHostRoot(quietRoot)
 		jitRealmCheck(t, r, quiet, fn, 1000, "the quiet realm")
 		var refs []weak.Pointer[Realm]
-		for i, re := range jitRealmsForTest(t, r, 3) {
+		for i := range 3 {
+			re, drop := rootedRealm(r)
+			jitRealmTag(r, re, 0)
 			refs = append(refs, weak.Make(re))
 			for round := range 3 {
 				jitRealmCheck(t, r, re, fn, 1000, jitRealmSay(c, round, i))
 			}
+			drop()
 		}
 		s := r.jit
 		native := 0
@@ -309,7 +328,7 @@ func TestJITDroppedRealmsLeaveTheCache(t *testing.T) {
 		for round := range 3 {
 			jitRealmCheck(t, r, quiet, fn, 1000, jitRealmSay(c, round, 9))
 		}
-		if v, err := r.Run(compileForTest(t, jitRealmProgram+"check(1000);")); err != nil || v.String().Go() != "" {
+		if v, err := r.Run(compileForTest(t, jitRealmProgram+"check(1000);")); err != nil || r.strGo(v.String()) != "" {
 			t.Errorf("%+v: in the first realm: %v, %v", c, v, err)
 		}
 		if t.Failed() {
@@ -341,7 +360,7 @@ func jitRealmCallbacks(t *testing.T, r *Runtime, re *Realm) int {
 	t.Helper()
 	n := 0
 	for reg := range re.finalizing {
-		d := reg.dataOf().(*finalizationData)
+		d := r.objData(reg).(*finalizationData)
 		if _, err := r.call(d.cleanup, Undefined, []Value{Undefined}); err != nil {
 			t.Fatal(err)
 		}
@@ -375,11 +394,12 @@ func TestJITDroppedRealmsAreCollected(t *testing.T) {
 			// callbacks in the finalization case, so that no collection
 			// takes it before them.
 			var held *Realm
+			var dropHeld func()
 			for range 4 {
-				re := r.NewRealm()
+				re, drop := rootedRealm(r)
 				refs = append(refs, weak.Make(re))
 				if p.name == "finalization" && len(refs) == 2 {
-					held = re
+					held, dropHeld = re, drop
 				}
 				for range 3 {
 					if _, err := r.RunIn(re, fn); err != nil {
@@ -388,6 +408,9 @@ func TestJITDroppedRealmsAreCollected(t *testing.T) {
 					if err := r.DrainJobs(); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if held != re {
+					drop()
 				}
 			}
 			if r.jit == nil {
@@ -408,7 +431,8 @@ func TestJITDroppedRealmsAreCollected(t *testing.T) {
 			if n := jitRealmCallbacks(t, r, held); n == 0 {
 				t.Fatal("no finalization callback of the second realm's to run")
 			}
-			held = nil
+			dropHeld()
+			held, dropHeld = nil, nil
 			if n := realmsAliveLooking(r, refs, jitRealmLook(t, r, setEpoch)); n != 0 {
 				t.Errorf("%d of %d realms alive", n, len(refs))
 			}
@@ -429,6 +453,8 @@ func TestJITFlushKeepsTheRunningRealm(t *testing.T) {
 	r.SetJITWarmUp(1<<15, 1<<15)
 	fn := compileForTest(t, "{"+jitHotProgram(4)+"}")
 	re := r.NewRealm()
+	reRoot := r.NewRealmRoot(re)
+	defer r.heap.ReleaseHostRoot(reRoot)
 	for range 3 {
 		if _, err := r.Run(fn); err != nil {
 			t.Fatal(err)
@@ -514,7 +540,7 @@ func TestJITRegRealmsWithinTheBudgetClocked(t *testing.T) {
 				}
 			}
 			if s := r.jit; s == nil || len(s.ssaCtxs) == 0 || s.entries == 0 {
-				t.Fatalf("step %d, limit %d KB: no native code ran within the budget", step, limit>>10)
+				countFatalf(t, "step %d, limit %d KB: no native code ran within the budget", step, limit>>10)
 			}
 			r.Close()
 			r.ReleaseClosed()
@@ -623,7 +649,7 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 		}
 		for i, re := range realms {
 			r.InRealm(re, func() {
-				r.global.setOwnRaw(r.atoms.intern("Other"), Obj(realms[1-i].global), propDefault)
+				r.objSetOwnRaw(r.global, r.atoms.intern("Other"), Obj(realms[1-i].global), propDefault)
 			})
 		}
 		for round := range 4 {
@@ -632,7 +658,7 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s := v.String().Go(); s != "" {
+				if s := r.strGo(v.String()); s != "" {
 					t.Errorf("round %d: realm %d calls realm %d's: of another realm than its maker's: %s", round, i, 1-i, s)
 				}
 			}
@@ -643,7 +669,7 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 		// The code a caller of the other realm had compiled is kept as the
 		// maker's realm's, and as no other's.
 		for i, re := range realms {
-			cl := re.global.getOwn(r.atoms.intern(asked)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(re.global, r.atoms.intern(asked)).value().Object()).closure
 			if cl.realm != re {
 				t.Fatalf("realm %d's %s is of another realm", i, asked)
 			}
@@ -686,5 +712,55 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Realms a host has dropped leave Go's memory too where a collection came at
+// each safepoint of what they ran: such collections let go of code, and of
+// what the JIT learned of functions, that something else of the JIT's names
+// yet, the last call of Go that native code made (regGoMark) among it. What
+// the learning named, the code of the functions called, and by it their
+// realm, was alive until another call of Go.
+func TestJITDroppedRealmsCollectedAmid(t *testing.T) {
+	// Serial: collects, and the flush's clock is set.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	programs := []struct{ name, src string }{{"mutual", `
+		function even(n) { try { return n === 0 ? 1 : odd(n - 1) } catch (e) { return -1 } }
+		function odd(n) { try { return n === 0 ? 0 : even(n - 1) } catch (e) { return -1 } }
+		var s = 0;
+		for (var i = 0; i < 40; i++) s += even(i % 7) + odd(i % 5);`}}
+	for _, p := range realmPrograms {
+		if p.name == "templates" || p.name == "derived" {
+			programs = append(programs, p)
+		}
+	}
+	for _, p := range programs {
+		t.Run(p.name, func(t *testing.T) {
+			// Serial: collects, and the flush's clock is set.
+			setEpoch := jitFlushForTest(t)
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			r.SetJITBackground(false)
+			r.SetJITWarmUp(8, 8)
+			r.heap.SetChecks(heap.Checks{Stress: heap.StressMajor})
+			fn := compileForTest(t, "function hot() { "+p.src+" }\nfor (var i_ = 0; i_ < 20; i_++) hot();")
+			var refs []weak.Pointer[Realm]
+			for range 4 {
+				re, drop := rootedRealm(r)
+				refs = append(refs, weak.Make(re))
+				if _, err := r.RunIn(re, fn); err != nil {
+					t.Fatal(err)
+				}
+				drop()
+			}
+			if r.JITStats().SSAEntries == 0 {
+				t.Fatal("nothing ran natively")
+			}
+			jitRealmFlushed(t, r, setEpoch, nil)
+			if n := realmsAlive(r, refs); n != 0 {
+				t.Errorf("%d of 4 realms dropped are alive", n)
+			}
+		})
 	}
 }

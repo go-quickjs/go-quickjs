@@ -21,7 +21,7 @@ func TestJITRunRecordEnds(t *testing.T) {
 	}
 	r.SetJITWarmUp(1, 1)
 	s := r.jitState()
-	fn := r.global.getOwn(r.atoms.intern("cold")).value()
+	fn := r.objGetOwn(r.global, r.atoms.intern("cold")).value()
 	ops := s.calleeFrameOps
 	for i := range 6 {
 		if _, err := r.Call(fn, Undefined, []Value{Int32(30)}); err != nil {

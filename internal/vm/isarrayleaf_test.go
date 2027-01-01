@@ -29,11 +29,11 @@ func TestIsArrayLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "262000,TypeError"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want Node's %s", got, want)
 	}
-	m := r.proto.arrayCtor.getOwn(r.atoms.intern("isArray"))
-	if fd := m.value().Object().fn(); fd.elemOp != elemArrIsArray {
+	m := r.objGetOwn(r.proto.arrayCtor, r.atoms.intern("isArray"))
+	if fd := r.objFn(m.value().Object()); fd.elemOp != elemArrIsArray {
 		t.Errorf("Array.isArray's op is %d, want elemArrIsArray", fd.elemOp)
 	}
 }

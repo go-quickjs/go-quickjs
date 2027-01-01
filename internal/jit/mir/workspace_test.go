@@ -33,7 +33,7 @@ func TestWorkspaceARM64GoFails(t *testing.T) {
 	w.init()
 	var backing *a64GoFail
 	for range 2 {
-		code, err := compileARM64(&w, f, abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}, Settings())
+		code, err := compileARM64(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}, Settings())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func TestWorkspaceBytesCountsEveryArena(t *testing.T) {
 	ssa.Optimize(f)
 	var w Workspace
 	w.init()
-	if _, err := compileARM64(&w, f, abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}, Settings()); err != nil {
+	if _, err := compileARM64(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}, Settings()); err != nil {
 		t.Fatal(err)
 	}
 	// The arenas grown, the scratch tables are as they were.
@@ -173,8 +173,8 @@ func TestFinishCallsSharedLists(t *testing.T) {
 	c := &core{cs: cs}
 	ranges := [][2]int{{0, 5}, {5, 9}, {5, 9}, {5, 9}, {9, 12}, {12, 12}, {0, 5}}
 	for _, r := range ranges {
-		c.calls = append(c.calls, &abi.CallState{Records: cs.records[r[0]:r[1]:r[1]], Callees: cs.callees[r[0]:r[1]:r[1]]})
-		c.goCalls = append(c.goCalls, &abi.GoCallState{Args: cs.goArgs[r[0]:r[1]:r[1]]})
+		c.calls = append(c.calls, &abi.CallState{Safepoint: new(abi.SafepointMap), Records: cs.records[r[0]:r[1]:r[1]], Callees: cs.callees[r[0]:r[1]:r[1]]})
+		c.goCalls = append(c.goCalls, &abi.GoCallState{Safepoint: new(abi.SafepointMap), Args: cs.goArgs[r[0]:r[1]:r[1]]})
 	}
 	c.finishCalls()
 	for i, r := range ranges {
@@ -214,6 +214,7 @@ func TestFinishCallsOwnArrays(t *testing.T) {
 		var st [3]abi.CallState
 		var gst [2]abi.GoCallState
 		for i := range st {
+			st[i].Safepoint = new(abi.SafepointMap)
 			from := len(cs.records)
 			if filled && i == 1 {
 				cs.records = append(cs.records, abi.CallRecord{}, abi.CallRecord{})
@@ -224,6 +225,7 @@ func TestFinishCallsOwnArrays(t *testing.T) {
 			c.calls = append(c.calls, &st[i])
 		}
 		for i := range gst {
+			gst[i].Safepoint = new(abi.SafepointMap)
 			from := len(cs.goArgs)
 			if filled && i == 0 {
 				cs.goArgs = append(cs.goArgs, abi.GoCallArg{})

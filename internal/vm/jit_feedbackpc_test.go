@@ -14,6 +14,7 @@ import (
 func TestJITRejectedInlineAllocations(t *testing.T) {
 	f := rejectedInlineFeedback()
 	valid := true
+	// Go's alone: the feedback is the compiler's.
 	allocs := testing.AllocsPerRun(100, func() {
 		if len(f.asked) != 0 {
 			f.asked[0].did = 0
@@ -79,7 +80,7 @@ func TestJITFeedbackByPCInlinedCopies(t *testing.T) {
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	rts := []*Runtime{want, r}
-	realms := []*Realm{want.NewRealm(), r.NewRealm()}
+	realms := []*Realm{keepRealm(t, want), keepRealm(t, r)}
 	run := func(inRealm bool, src string) {
 		t.Helper()
 		var got [2]string
@@ -95,7 +96,7 @@ func TestJITFeedbackByPCInlinedCopies(t *testing.T) {
 			if err != nil {
 				got[i] = "error " + err.Error()
 			} else {
-				got[i] = v.String().Go()
+				got[i] = rt.strGo(v.String())
 			}
 		}
 		if got[0] != got[1] {

@@ -140,7 +140,7 @@ func TestJITRegTailCalledClosures(t *testing.T) {
 				}
 				for _, name := range []string{"contains", "relink", "throwsAt"} {
 					if called[name] == 0 {
-						t.Errorf("%s makes the closure it gives on: %v", name, called)
+						countErrorf(t, "%s makes the closure it gives on: %v", name, called)
 					}
 				}
 				if marking {
@@ -152,11 +152,10 @@ func TestJITRegTailCalledClosures(t *testing.T) {
 				// apart.
 				release := holdCollectorNow(t)
 				prog := compileForTest(t, loop1000("has(bag, i % 13)"))
-				var before, after runtime.MemStats
 				runtime.GC()
-				runtime.ReadMemStats(&before)
+				before := figuresOf(r)
 				v, err := r.Run(prog)
-				runtime.ReadMemStats(&after)
+				after := before.since(t, r, few)
 				release()
 				if got := regNativeShow(r, v, err); got != "14" {
 					t.Errorf("has(bag, i %% 13) = %q, want 14", got)
@@ -165,12 +164,12 @@ func TestJITRegTailCalledClosures(t *testing.T) {
 				// checkptr=2 moves to the heap every variable whose address
 				// becomes an unsafe.Pointer, 8,076 for these calls where an
 				// ordinary build makes under 2,000 (allocsOrdinary).
-				if n := after.Mallocs - before.Mallocs; n > 2000 && allocsOrdinary() {
-					t.Errorf("20,000 calls of contains: %d allocations", n)
+				if n := after.mallocs; n > 2000 && allocsOrdinary() {
+					countErrorf(t, "20,000 calls of contains: %d allocations", n)
 				}
 			}
 			if r.jit.materialized == 0 {
-				t.Error("Go made no closure the code did not make")
+				countErrorf(t, "Go made no closure the code did not make")
 			}
 		})
 	}

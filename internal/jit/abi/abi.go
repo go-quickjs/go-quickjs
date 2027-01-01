@@ -17,21 +17,21 @@ import (
 // call's past them are in memory of their own (LongRecords). Inlining,
 // native loops of Array.prototype's methods and escape analysis keep
 // every slot's number below it, and so take no part in such a function.
-// 320, not 256, since every call window has the two registers of its
-// frame record below it (bytecode.RFrameRecRegs): a frame a fifth larger
-// and more, which inlined callee after callee carries, at 256 had a chain
-// of small recursive callees inlined a fifth less deep than before the
-// records (microbench's call_mutual: 60 callees, not 76, 39% slower).
-const MaxRecords = 320
+// 256 slots of what the functions themselves have, and as much again as the
+// frame records take: every call window has its record's four registers
+// (bytecode.RFrameRecRegs) below it, which inlined callee after callee
+// carries, and which are room, not more code to compile. Without the 128 a
+// chain of small callees is inlined a third less deep.
+const MaxRecords = 384
 
 // RecordRoom is how many slots a native level's frame has past what its
 // code's values take -- its registers, scratch slots, loops' slots, homes
 // and the inlined frames native calls are made from -- and its header, for
-// its native calls' frame records: the frame's last two (the interpreter's
-// RFrameRecRegs: continuation and caller's closure, call and caller's
+// its native calls' frame records: the frame's last four (the interpreter's
+// RFrameRecRegs: continuation, caller's closure, call and caller's
 // window), its callee's window past them, as the interpreter's record lies
 // in its caller's register file below the window.
-const RecordRoom = 2
+const RecordRoom = 4
 
 // CallMarker is the call marker a code lays just before each native call's
 // continuation and lazy prefix (abi.CallState's Cont, Lazy): the code's id,
@@ -76,28 +76,27 @@ const NoKeep = ^uint64(0)
 
 // MaxSlot bounds the slots native code names, by number: a function's, an
 // inlined callee's, and the homes of the objects escape analysis leaves
-// unmade (VirtualWord). A record's or a run-time source's word below it is a
-// slot, and one at or above it an address (mir's sourceAddr): no Go heap
-// address is below 64 KiB. And a VirtualWord's home has VirtualHomeShift
-// bits. How many records one exit writes is MaxRecords' bound, not the
-// slots': each state's are counted where the code is made.
+// unmade (VirtualWord), whose home has VirtualHomeShift bits. How many
+// records one exit writes is MaxRecords' bound, not the slots': each
+// state's are counted where the code is made.
 const MaxSlot = 1 << VirtualHomeShift
 
 // An object native code does not make (ssa's escape.go), as V8's escape
 // analysis leaves one unmade, is named in a slot an exit writes by a word
-// no value has, the number word of a slot whose pointer word is none:
-// VirtualBase, a NaN past the VM's tags and below its BigInts, with the
-// first slot of the object's home -- past the frame's own -- shifted
-// VirtualHomeShift bits, and how many properties the object has there in
-// the bits below. At its home, the first slot's number word is the
-// address of the object's shape, which says its prototype, and its
+// no value has: VirtualBase, a prefix of its own beside those of the VM's
+// tags and references, with the first slot of the object's home -- past the
+// frame's own -- shifted VirtualHomeShift bits, and how many properties the
+// object has there in the bits below. At its home, the first slot's word is
+// the address of the object's shape, which says its prototype, and its
 // properties' values follow, VirtualFields on, in its table's order.
 // Go makes the object of them where the exit wrote them, one for
 // each home, which every slot naming it is given (the VM's
 // jitRegMaterialize), as V8's deoptimizer materializes an object escape
 // analysis removed.
 const (
-	VirtualBase      = 0xFFF9000000000000
+	// VirtualBase matches heap.VirtualWordPrefix (0xFFFA << 48), disjoint from
+	// heap.TagBase (0xFFF8) and heap.HeapRefPrefix (0xFFF9).
+	VirtualBase      = 0xFFFA000000000000
 	VirtualHomeShift = 16
 	VirtualFields    = 1
 	// VirtualArray marks a VirtualWord whose unmade object is a dense Array
@@ -131,36 +130,35 @@ func IsVirtualArray(w uint64) bool {
 	return w&VirtualArray != 0
 }
 
-// Record is an exit's instruction to Go for one slot, which native code
-// cannot write. Slot is the slot, and its flags say what to write there:
-//   - none: the value of slot Arg, a reference;
-//   - RecordScalar: the primitive whose number word is Word, over a
-//     reference, whose pointer word only Go may clear;
-//   - RecordMaybe: the value at address Arg, a source (ssa's origin.go), if
-//     that holds a reference, and otherwise -- or if Arg is 0 -- the
-//     primitive Word.
-//   - RecordDirect: the value whose number word is Word and whose pointer
-//     word is the context's RecordRef at the record's index, as a native
-//     call read them before the callee ran (ssa's OpCall).
+// Record is an exit's instruction to Go for one slot, which Go writes.
+// Slot is the slot, and its flags say what to write there:
+//   - RecordScalar: the value whose word is Word;
+//   - RecordDirect: the value whose word is Word, as a native call read it
+//     before the callee ran (ssa's OpCall).
 //
 // RecordVirtual, with RecordDirect, says Word is a VirtualWord the call's
 // description gives: an object escape analysis left unmade, which Go makes
 // (the VM's jitRegMaterialize) of the slots so marked alone, never of a
 // slot whose bits merely look like one's.
 //
-// Every slot a record reads holds its value from entry still, so Go reads
-// them all before it writes any.
+// No record names a slot or an address to read its value from: what a value
+// was read from may hold another by the time the code leaves.
 type Record struct {
-	Slot, Arg, Word, _ uint64
+	Slot, _, Word, _ uint64
 }
 
 // Record flags.
 const (
 	RecordScalar = 1 << 63
-	RecordMaybe  = 1 << 62
 	RecordDirect = 1 << 61
 	// RecordVirtual marks a direct record whose Word is a VirtualWord.
 	RecordVirtual = 1 << 60
+	// RecordBigI64 marks a record whose Word is a signed int64 BigInt to box
+	// into a 50-bit ShortBigInt or 1-limb HeapBigInt when Go applies the record.
+	RecordBigI64 = 1 << 58
+	// RecordBigU64 marks a record whose Word is an unsigned uint64 BigInt to box
+	// into a 50-bit ShortBigInt or 1-limb HeapBigInt when Go applies the record.
+	RecordBigU64 = 1 << 57
 )
 
 // Operands is what an arithmetic, comparison or bitwise site of register
@@ -411,57 +409,70 @@ type HintTable struct {
 // MegaCache is a runtime's megamorphic property cache, as V8's stub cache
 // is: by a hash of a shape and a key (MegaSet), a set of MegaWays entries,
 // an entry naming the data property of that key that objects of that shape
-// have -- their own, with MegaWritable set if it may be written, or, with a
-// Chain, a prototype's -- by its index in the table of the object that has
+// have -- their own, with MegaWritable set if it may be written, or a
+// prototype's (MegaFar) -- by its index in the table of the object that has
 // it -- or a property a write adds, as V8's stub cache holds a store's
 // transition. A property operation whose site met more shapes than it was
 // compiled for, of a receiver whose own table does not have it, or too large
 // to search (MaxScan), looks there before it leaves for Go, which fills the
 // entry when it reads or writes one; a shape it names is remembered (the
-// VM's), so it never changes, and the entry holds it, so its address is
-// never another's. Native code only reads it.
+// VM's), so it never changes, and an entry goes with the shapes it names, so
+// that a number is never another's. Native code only reads it.
 type MegaCache [MegaEntries]MegaEntry
 
-// MegaEntry is an entry of a MegaCache. Chain, for a property a prototype
-// has, is either *MegaChain (the shapes from the receiver's first
-// prototype through the holder) or, with MegaCell set
-// in Index, *protoCell (the validity cell of the receiver's prototype
-// chain, valid while its byte at Encoding.CellValid is non-zero, with Next
-// holding the holder *Object or nil when MegaAbsent is set); nil for the
-// receiver's own. An Index with MegaAbsent set names a property none of
-// them has, the chain all of the receiver's prototypes, the last's
-// prototype none: a read finds undefined (Encoding's UndefinedCell), as
-// V8's loads of a nonexistent property do. Such an entry with MegaWritable
-// set too names an addition: a write adds the property, a plain data
-// property, at the end of the table of an extensible receiver with room
-// for it, which takes the shape Next, the transition the receiver's shape
-// has by the key -- as the VM's appendTransition adds it, and as V8's
-// megamorphic stores take a map's transition. Next is nil on any other
-// entry.
+// MegaEntry is an entry of a MegaCache. Key and Shape, the key and the
+// number of the receiver's shape in its runtime's table of shapes (0, no
+// object's, in an entry of none), are one word, which a probe compares at
+// once. Index says where the property is: with none of the bits above
+// MegaFar's, or MegaWritable alone, in the receiver's own table. With MegaFar
+// set it is elsewhere:
+//
+//   - with MegaNear, in the receiver's prototype's table, Next being the
+//     prototype and its shape (MegaNearNext): the receiver's shape settles
+//     which object that is;
+//   - with MegaCell, on the receiver's prototype chain, whose validity cell
+//     (*protoCell) Chain is, valid while its byte at Encoding.CellValid is
+//     non-zero, Next the holder;
+//   - otherwise on that chain too, found by going along it, each prototype
+//     of the shape that Chain, a *MegaChain, names, the last the holder.
+//
+// An Index with MegaAbsent set names a property none of them has, the chain
+// all of the receiver's prototypes, the last's prototype none: a read finds
+// undefined (Encoding's UndefinedCell), as V8's loads of a nonexistent
+// property do. Such an entry with MegaWritable set too names an addition: a
+// write adds the property, a plain data property, at the end of the table of
+// an extensible receiver with room for it, which takes the shape Next, the
+// transition the receiver's shape has by the key -- as the VM's
+// appendTransition adds it, and as V8's megamorphic stores take a map's
+// transition. Next is 0 on any other entry.
+//
+// The numbers name shapes, and Next an object, that nothing keeps alive for
+// the entry: the VM's sweep empties an entry of one that died.
 type MegaEntry struct {
-	Shape      unsafe.Pointer
+	Key, Shape uint32
 	Chain      unsafe.Pointer
-	Key, Index uint32
-	// The room to 32 bytes, before Next: a last field of none would have
-	// been given room past it.
-	_    [32 - 3*unsafe.Sizeof(uintptr(0)) - 8]byte
-	Next unsafe.Pointer
+	Index      uint32
+	// The room to 24 bytes, whatever a pointer's size.
+	_    [12 - unsafe.Sizeof(uintptr(0))]byte
+	Next uint64
 }
 
-// MegaChain records the shapes from the receiver's first prototype
-// through the holder, or to the end for an absent property. A nil shape
-// ends the list. Native code follows the live objects between Go's fills.
-type MegaChain [MegaDepth + 1]MegaLink
+// MegaNearNext is the Next of an entry of a prototype's property (MegaNear):
+// the reference to the prototype, and the number of its shape above it.
+func MegaNearNext(proto, shape uint32) uint64 { return uint64(shape)<<32 | uint64(proto) }
 
-// MegaLink is the expected shape of one prototype.
-type MegaLink struct{ Shape unsafe.Pointer }
+// MegaChain records the shapes from the receiver's first prototype
+// through the holder, or to the end for an absent property, by their numbers.
+// A 0 ends the list. Native code follows the live objects between Go's fills.
+type MegaChain [MegaDepth + 1]uint32
 
 // MegaEntries is how many entries a MegaCache has, MegaWays to a set, both
 // powers of two: one entry for each hash, as the shapes of a few dozen
 // constructions are, had two of them share one, each displacing the other,
 // in four runs of five; a set is 1<<MegaSetShift bytes. MegaWritable is the
 // bit of an entry's Index set for a writable property, MegaAbsent for none,
-// and MegaDepth how many prototypes a chain may hold.
+// MegaCell, MegaNear and MegaFar for one that is not the receiver's own
+// (MegaEntry), and MegaDepth how many prototypes a chain may hold.
 const (
 	MegaEntries  = 2048
 	MegaWays     = 4
@@ -470,39 +481,48 @@ const (
 	MegaWritable = 1 << 31
 	MegaAbsent   = 1 << 30
 	MegaCell     = 1 << 29
+	MegaNear     = 1 << 28
+	MegaFar      = 1 << 27
 	MegaDepth    = 6
 )
 
-// Offsets of MegaEntry's fields, and its size; of MegaLink's, and its.
+// Offsets of MegaEntry's fields, and its size; and of the shape in a Next of
+// MegaNearNext's.
 const (
-	OffMegaShape = int32(unsafe.Offsetof(MegaEntry{}.Shape))
-	OffMegaChain = int32(unsafe.Offsetof(MegaEntry{}.Chain))
-	OffMegaKey   = int32(unsafe.Offsetof(MegaEntry{}.Key))
-	OffMegaIndex = int32(unsafe.Offsetof(MegaEntry{}.Index))
-	OffMegaNext  = int32(unsafe.Offsetof(MegaEntry{}.Next))
-	MegaSize     = int32(unsafe.Sizeof(MegaEntry{}))
-	OffLinkShape = int32(unsafe.Offsetof(MegaLink{}.Shape))
-	MegaLinkSize = int32(unsafe.Sizeof(MegaLink{}))
+	OffMegaKey       = int32(unsafe.Offsetof(MegaEntry{}.Key))
+	OffMegaChain     = int32(unsafe.Offsetof(MegaEntry{}.Chain))
+	OffMegaIndex     = int32(unsafe.Offsetof(MegaEntry{}.Index))
+	OffMegaNext      = int32(unsafe.Offsetof(MegaEntry{}.Next))
+	OffMegaNearShape = OffMegaNext + 4
+	MegaSize         = int32(unsafe.Sizeof(MegaEntry{}))
+	MegaLinkSize     = int32(unsafe.Sizeof(MegaChain{}[0]))
+)
+
+// Key and Shape are one word, Shape its upper half.
+var (
+	_ = [1]struct{}{}[unsafe.Offsetof(MegaEntry{}.Key)%8]
+	_ = [1]struct{}{}[unsafe.Offsetof(MegaEntry{}.Shape)-unsafe.Offsetof(MegaEntry{}.Key)-4]
 )
 
 // A set is MegaWays entries, 1<<MegaSetShift bytes: native code finds one
 // by a shift.
 var _ = [1]struct{}{}[MegaWays*MegaSize-1<<MegaSetShift]
 
-// MegaKeyHash is key's part of MegaSlot's hash, which native code knows
+// MegaKeyHash is key's part of MegaSet's hash, which native code knows
 // for a site's key as it is compiled.
 func MegaKeyHash(key uint32) uint32 { return key * 0x9E3779B1 }
 
-// MegaSet is the set of a MegaCache's entries for a shape, of number num
-// (Encoding's ShapeNum, 0 for none), and a key, its first entry's index:
-// the number's low bits with the key's hash -- an exclusive or, which
-// native code makes as cheaply. A shape's number, not its address, so
-// that the cache fills and evicts alike from run to run; the number
-// itself, not a hash of it, as shapes made one after another have
-// numbers one apart, which the low bits spread over the sets as well as
-// a multiply would, a multiply's latency less on the probe's path.
-func MegaSet(num uint64, key uint32) uint32 {
-	return (uint32(num) ^ MegaKeyHash(key)) & (MegaSets - 1) * MegaWays
+// MegaSet is the set of a MegaCache's entries for a shape, by its number in
+// the runtime's table of shapes, and a key, its first entry's index: the
+// number's low bits with the key's hash -- an exclusive or, which native
+// code makes as cheaply. The number is what an object's header holds of its
+// shape, so that a probe reads nothing of the shape. The same program's
+// shapes take the same numbers from run to run, unlike addresses, so that the
+// cache fills and evicts alike; and shapes made one after another mostly have
+// numbers one apart, which the low bits spread over the sets as well as a
+// multiply would, a multiply's latency less on the probe's path.
+func MegaSet(shape, key uint32) uint32 {
+	return (shape ^ MegaKeyHash(key)) & (MegaSets - 1) * MegaWays
 }
 
 // Offsets of HintTable's fields.
@@ -582,10 +602,8 @@ type Context struct {
 	// (ExitLazy, ExitJoinLeft) has its kind here until Go has taken it, and
 	// no longer: while the run's levels run on, none is here.
 	ExitKind uint64
-	// Ret is a return's number word. RetFrom is 0 when that is the result,
-	// or the address of the value, a reference, that is: a source (ssa's
-	// origin.go).
-	Ret, RetFrom uint64
+	// Ret is a return's word.
+	Ret uint64
 	// A native call (mir's): a caller's code sets up its callee's frame in
 	// the VM's stack, and its context, the next (Next), and jumps to its
 	// code. ReturnTo is where a
@@ -636,13 +654,16 @@ type Context struct {
 	// records and an exit's fields. Go clears it as it expands it, keeping
 	// it in CallLast.
 	CallState uintptr
-	// The rest of the exit record. ExitSite is the slot IR PC of the
-	// operation whose guard or exit this was, or -1 (all ones) for a
-	// block's entry or loop header state -- an entry's speculation, or a
-	// poll: what a policy that stops speculating where it failed needs,
-	// since ExitPC is where the interpreter resumes, often the start of
-	// the statement.
-	ExitPC    uint64
+	// CageBase is the address the heap's Refs count from (its Base: an
+	// object is at CageBase + ref<<3). Here, within a byte's displacement,
+	// since amd64's code adds it to each Ref it follows.
+	CageBase uintptr
+	// The rest of the exit record, but for ExitPC (below). ExitSite is the
+	// slot IR PC of the operation whose guard or exit this was, or -1 (all
+	// ones) for a block's entry or loop header state -- an entry's
+	// speculation, or a poll: what a policy that stops speculating where it
+	// failed needs, since ExitPC is where the interpreter resumes, often the
+	// start of the statement.
 	ExitDepth uint64
 	ExitSite  uint64
 	// RetValue is the value a call Go finished returns to its native
@@ -652,12 +673,10 @@ type Context struct {
 	// back-edge decrements; at zero or below native code polls.
 	BackEdges *int
 	Live      uint64
-	// The room Closure had, the level's header word now in its frame
-	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go.
-	_     uint64
-	Base  uint64
-	Level uint64
+	// ExitPC is the exit record's.
+	ExitPC uint64
+	Base   uint64
+	Level  uint64
 	// Code names the code a native call runs in the context, while Live
 	// is LiveCall: the word the compile was given for it (ssa.Func's
 	// Self), which the code's every entry that makes a native call's
@@ -682,13 +701,15 @@ type Context struct {
 	// GlobalLex is the object those bindings are, when Global is the
 	// realm's global scope, and nil otherwise. Go sets all three before
 	// every entry; native code only reads them.
-	Global, LexNames, GlobalLex unsafe.Pointer
+	Global    uintptr
+	LexNames  unsafe.Pointer
+	GlobalLex uintptr
 	// StringMethods is the realm's String.prototype, where a string's
 	// methods are read (ssa.OpStringProp). Go sets it before every entry.
-	StringMethods unsafe.Pointer
+	StringMethods uintptr
 	// CharCodeAt is String.prototype.charCodeAt, the intrinsic, when Go has
 	// found it still there before an entry of a function that reads it, and
-	// otherwise nothing (a nil pointer word).
+	// otherwise nothing.
 	CharCodeAt Slot
 	// CharStrings is the runtime's strings of one character below 256, as
 	// values by code unit, 256 of them, which an element read of a string
@@ -702,8 +723,9 @@ type Context struct {
 	// method where it is now, its shape checked, and compares it with
 	// CharCodeAt, so that a method replaced meanwhile -- by a call native
 	// code made -- is found.
-	StringProto, StringShape unsafe.Pointer
-	CharCodeAtOffset         uint64
+	StringProto      uintptr
+	StringShape      unsafe.Pointer
+	CharCodeAtOffset uint64
 	// This is the receiver, laid out as a VM value, which Go sets before
 	// every entry of a function that reads it; uninitialized in a derived
 	// constructor before super() returns.
@@ -748,8 +770,8 @@ type Context struct {
 	// construction made, which its super() gives the parent as its
 	// receiver and binds as its this (This holds the uninitialized value
 	// until then), as the VM makes a derived construction's instance before
-	// its body runs: its only reference once taken from its pool, so a
-	// slot the collector scans. Function is the function object whose
+	// its body runs: its only reference once made, so a slot the engine
+	// heap's collector visits. Function is the function object whose
 	// code runs, whose [[Prototype]] its super() constructs with, which the
 	// caller's code keeps alive: the class constructed, or the class whose
 	// code a class with no constructor of its own runs. A native call of
@@ -764,14 +786,14 @@ type Context struct {
 	_ uintptr
 	// The room CallCallee had, the level's header word now in its frame
 	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go. CallClosure and CallUpvalues are the closure and the
-	// captured bindings' first cell of the function a native call that
-	// checks its function (ssa.CallSite's ByCode) found (LevelCallCallee):
-	// what the call gives its callee's context, kept here between its
-	// checks and its frame, while the callee's operands keep the object
-	// alive.
-	_                         uint64
-	CallClosure, CallUpvalues uintptr
+	// contexts go. CallClosure is the closure of the function a native
+	// call that checks its function (ssa.CallSite's ByCode) found
+	// (LevelCallCallee): what the call gives its callee's context, kept here
+	// between its checks and its frame, while the callee's operands keep the
+	// object alive. The word after it is no longer written: its room is kept
+	// so that no offset past it moves.
+	_              uint64
+	CallClosure, _ uintptr
 	// ExitBack is where an exit's code goes on once the code's routine
 	// that keeps the level's header (mir's keepHeader) has: in the room
 	// CallTarget had, the level's header word now in its frame, so that no
@@ -781,7 +803,7 @@ type Context struct {
 	// (Encoding's Link fields), kept between its checks and its frame.
 	CallLink uintptr
 	// CallThis is the address of the this an arrow that reads it captured
-	// (Encoding's ExtraLexThis), which a native call of it gives it in
+	// (Encoding's ExtraThisAt), which a native call of it gives it in
 	// place of the call's receiver (ssa.CallSite's ArrowThis).
 	CallThis uintptr
 	// Hints is the VM's hint table, shared by every context, which a
@@ -826,10 +848,9 @@ type Context struct {
 	XRegs    [32]uint64
 	// A call of Go from native code (ssa.CallSite's Go), V8's call of a
 	// runtime function: GoOp says what Go does, of GoArgs, the operands'
-	// words -- integers, so that native code stores no pointer: each
-	// operand is also where its source has it, which the collector sees
-	// (ssa's keeps) -- and GoResume is where the code goes on. Go writes
-	// the result to Keep[GoKeep], with its write barrier, and GoStatus 0,
+	// words -- which a collection visits only where Go holds them so (the
+	// VM's jitGoArgsHeld) -- and GoResume is where the code goes on. Go
+	// writes the result to the keep cell GoKeep (KeepAt), and GoStatus 0,
 	// or 1 when it did nothing: the code then leaves for Go to make the
 	// operation; 2 says Go did not make it either, because what the call
 	// threw is the frame's handler's, the code going on there
@@ -851,16 +872,6 @@ type Context struct {
 	GoState uintptr
 	GoArgs  [MaxGoArgs]GoArg
 	Host    unsafe.Pointer
-	// Shade is where native code stores a pointer through Go's write
-	// barrier (Encoding's StoreRef) only to shade it, while the collector
-	// marks: a pointer it holds where the collector does not look -- a
-	// call in tail position's operands, in GoArgs, as it rewrites the
-	// frame they came from, and an exit's records, as it writes them --
-	// is so seen whatever the collector has scanned. Native code clears it
-	// once it has shaded them, so that it keeps none of them alive past
-	// that: the store through the barrier shaded the pointer it holds,
-	// which a plain store of nil over it need not shade again.
-	Shade unsafe.Pointer
 	// TailFrame is 1 when the frame is one the interpreter gives up for a
 	// call in tail position -- no construction's, no arrow's sharing a
 	// derived constructor's this -- and 0 otherwise: Go sets it, with
@@ -917,12 +928,6 @@ type Context struct {
 	// result. The caller's operands keep the value alive. At the end, as
 	// GoLast.
 	GenSent GoArg
-	// RecordAt is the record an exit's records' tail is at while the
-	// collector marks (mir's recordsTail): its stores through Go's write
-	// barrier (Encoding's StoreRef) keep no scratch register, so the count
-	// of those left to shade or to write is kept here. At the end, as
-	// GoLast.
-	RecordAt uint64
 	// GlobalEpoch is the VM's count of changes to the global object's
 	// bindings other than appends, and of the script-level lexical
 	// bindings declared of a name the global object has, which shadow
@@ -991,15 +996,13 @@ type Context struct {
 	// Records counts the Record entries an exit filled. Every other slot of
 	// its state is in the frame already. The records are last, past the
 	// words native code reads and writes at every turn -- Spill, Keep,
-	// the registers' saves: at MaxRecords' 320 they sat 2.5 KB further on
-	// than at 256, and the fresh suite's ProgramBundle ran 11% slower.
+	// the registers' saves: 64 records more put them 2.5 KB further on,
+	// and the fresh suite's ProgramBundle ran 11% slower.
 	Records uint64
 	Record  [MaxRecords]Record
-	// RecordRef are direct records' pointer words (RecordDirect), where
-	// the collector sees them; RecordHigh bounds those written, which Go
-	// clears when native code returns.
-	RecordRef  [MaxRecords]unsafe.Pointer
-	RecordHigh uint64
+	// LongRecords are the records where they are more than Record has room
+	// for (MaxRecords), which only Go makes, nil otherwise.
+	LongRecords []Record
 	// LevelAt is where the VM's native loop enters the code of the level
 	// whose context this is, once Go has handled how it left (the VM's
 	// nativeLevelGoOn): an entry, the code's resume routine or where a call
@@ -1019,6 +1022,23 @@ type Context struct {
 	// for them.
 	LevelAt uintptr
 	In      uintptr
+	// Engine-heap fields:
+	// AllocCursor and AllocLimit are the addresses of the engine heap's bump
+	// cursor and of its limit, of two equal words where native code is to
+	// allocate nothing itself;
+	// RememberObj, ElemBarrier, and AllocSlow are non-collecting StickyImmix
+	// trampolines; ShapeTable is the address of the first element of the runtime's
+	// table of shapes, by their numbers, which Go writes anew where it grows; FrameMap is the description (a *GoCallState) of the call of Go
+	// under way, whose Safepoint says what its code's registers and spills
+	// hold: the routine the call goes through sets it and clears it.
+	AllocCursor    uintptr
+	AllocLimit     uintptr
+	RememberObj    uintptr
+	ElemBarrier    uintptr
+	AllocSlow      uintptr
+	ShapeTable     uintptr
+	FrameMap       uintptr
+	LevelCellsKeep unsafe.Pointer
 }
 
 // Ins is the InWords c's In names.
@@ -1134,8 +1154,9 @@ type InWords struct {
 }
 
 // HeaderKept is a level's header words kept apart from its frame (InWords'
-// Kept): each word w at KeptDisp(w) past the InWords, the pointer words
-// where the collector sees them. Valid says they were kept, of the level
+// Kept): each word w at KeptDisp(w) past the InWords, the pointers into Go's
+// memory (GoRef) where Go's collector sees them. Valid says they were kept,
+// of the level
 // whose window was at Locals and whose code was Code (Context's Locals
 // and Code then, Code marked CodeKept in both), whose frame a native call
 // entered with its parameters alone: they are its header while the
@@ -1209,7 +1230,7 @@ func C2DueAt(base int32, m int) int32 {
 // and Go's (jit.KeepHeader) write and Go reads.
 func KeptDisp(w LevelWord) int32 {
 	base := int32(unsafe.Offsetof(InWords{}.Kept))
-	if w.Ref() {
+	if w.GoRef() {
 		return base + int32(unsafe.Offsetof(HeaderKept{}.Refs)) + int32(w)*8
 	}
 	return base + int32(unsafe.Offsetof(HeaderKept{}.Nums)) + int32(w)*8
@@ -1226,9 +1247,9 @@ var (
 // KeepAt is the keep cell of the level's frame at slot past its operands'
 // first (GoCallState's Keep, Context's GoKeep, ExitFrame's KeepBase): where
 // the code keeps a value past its call of Go, and Go writes the call's
-// result. A slot of the frame in the VM's stack, which the collector sees
-// as it sees the frame's other slots; native code writes it with Go's write
-// barrier while the collector marks (Encoding's StoreRef). The frame's
+// result. A slot of the frame in the VM's stack, which the engine heap's
+// collector visits as it does the frame's other slots, and whose stores
+// need no barrier. The frame's
 // operands' first is the context's Stack while the code runs; Go reads a
 // cell before it readies a frame a native call entered with its parameters
 // alone for the interpreter (the VM's jitRegExpanded).
@@ -1236,38 +1257,22 @@ func (c *Context) KeepAt(slot int) *Slot {
 	return (*Slot)(unsafe.Add(c.Stack, slot*int(unsafe.Sizeof(Slot{}))))
 }
 
-// ClearCallRecords empties the pointer words of the level's first n
-// records Go made (RecordRef: a native call's expanded, an exit's), which
-// keep what they held alive until then.
-func (c *Context) ClearCallRecords(n int) { clear(c.RecordRef[:min(n, len(c.RecordRef))]) }
-
-// LongRecords are a level's records where they are more than the context
-// has room for (MaxRecords): RecordRef's first is their address, which the
-// collector sees, and which Go clears as it does the others.
-type LongRecords struct {
-	Record []Record
-	Ref    []unsafe.Pointer
-}
-
-// CallRecords are the level's Records records and their pointer words.
-func (c *Context) CallRecords() ([]Record, []unsafe.Pointer) {
+// CallRecords are the level's Records records.
+func (c *Context) CallRecords() []Record {
 	if n := c.Records; n <= MaxRecords {
-		return c.Record[:n], c.RecordRef[:n]
+		return c.Record[:n]
 	}
-	l := (*LongRecords)(c.RecordRef[0])
-	return l.Record, l.Ref
+	return c.LongRecords
 }
 
 // MakeCallRecords gives the level n records, for Go to write.
-func (c *Context) MakeCallRecords(n int) ([]Record, []unsafe.Pointer) {
-	c.Records = uint64(n)
+func (c *Context) MakeCallRecords(n int) []Record {
+	c.Records, c.LongRecords = uint64(n), nil
 	if n <= MaxRecords {
-		c.RecordHigh = max(c.RecordHigh, uint64(n))
-		return c.Record[:n], c.RecordRef[:n]
+		return c.Record[:n]
 	}
-	l := &LongRecords{make([]Record, n), make([]unsafe.Pointer, n)}
-	c.RecordRef[0], c.RecordHigh = unsafe.Pointer(l), max(c.RecordHigh, 1)
-	return l.Record, l.Ref
+	c.LongRecords = make([]Record, n)
+	return c.LongRecords
 }
 
 // FrameOffset is where a word of the level's frame off bytes past its
@@ -1286,8 +1291,10 @@ func (c *Context) Word(off int32) unsafe.Pointer {
 	return unsafe.Add(c.Stack, ^off)
 }
 
-// GoArg is an operand of a call of Go: a slot's two words, its pointer word
-// as an integer (Context.GoArgs).
+// GoArg is an operand of a call of Go (Context.GoArgs): Num a value's word,
+// and Ref, for the few calls that take one, the address of what Go has -- a
+// pool, a cell of a cache -- as an integer. Whatever else a call's operand is,
+// its Ref is what the slot had.
 type GoArg struct {
 	Num uint64
 	Ref uintptr
@@ -1309,9 +1316,8 @@ const GoCaught = 2
 // its GoOp and GoKeep; for a call (GoCall), the exit's PC and depth it
 // had written (SetsPC); and its operands, which Go reads into GoArgs as
 // the call starts, where its code keeps them still -- the registers the
-// call's routine saved (Context.Regs, XRegs), spill slots, constants, the
-// sources their pointer words come from, the frame's slots -- but for
-// those Args says the call wrote itself (GoCallArg). If Go does nothing
+// call's routine saved (Context.Regs, XRegs), spill slots, constants --
+// but for those Args says the call wrote itself (GoCallArg). If Go does nothing
 // (GoStatus 1) and Fail is not 0, the call goes on Fail bytes past where
 // it would have (GoSite): at its refusal's code, so that the call tests
 // nothing. Where what the call ran threw and the frame's handler in force
@@ -1320,7 +1326,7 @@ const GoCaught = 2
 // past where it would have: at its code's continuation at the handler
 // (mir's catchStub), which writes the frame, gives the handler's register
 // what was thrown and goes on at the handler's entry, never leaving
-// native code. NumOffset, RefOffset and UpvalueSlot are the encoding's, and
+// native code. NumOffset is the encoding's, and
 // True, False and NaN its words for booleans and the canonical NaN, for
 // Go to read the operands with no more than the description.
 type GoCallState struct {
@@ -1421,6 +1427,9 @@ type GoCallState struct {
 	// built-in, and GoFixedTail where the call is in tail position. 0
 	// until then. The VM's alone, which native code does not read.
 	Fixed uint8
+	// Safepoint describes live engine-heap references in saved registers and
+	// raw-Ref spill slots while this call of Go is active (Context.FrameMap).
+	Safepoint *SafepointMap
 }
 
 // GoCallState's Fixed bits.
@@ -1447,70 +1456,43 @@ const JITInAny = ^uintptr(0)
 // whose code goes on after it (ssa.GoPoll; jit.Rehome): the frame's
 // registers given the values the loop's header has in them, as an exit
 // to the header would write them (Desc, its state's description), where
-// no value native code still reads keeps its reference there. Native
-// code keeps a reference in the slot that held it when it was entered,
-// which it never writes before it exits: a loop that reassigns a
-// register kept the entry's object there, unreachable from anything
-// the loop reads, for as long as it ran natively.
+// native code reads nothing of what that overwrites. Native code writes the
+// frame only at its exits: a loop that reassigns a register kept the
+// entry's object in its slot, unreachable from anything the loop reads, for
+// as long as it ran natively.
 //
-// Marks says, for each of Slots, whether its value's source, known only
-// at run time and held by no value but such sources (a shadow phi, ssa's
-// origin.go), may be made the register's own address once Go has written
-// the register (RehomeRewire), so that the cell it came from -- an
-// object's, which may be collected now -- is read no more; and whether
-// Go leaves the register as it is (RehomePinned), a value live at the
-// poll and named by no register of the state reading its reference, or
-// the object it reads through, from there, or the code writing the
-// register where the loop assigns it, which no value's source may be.
-//
-// Keeps is how many keep cells the frame has whose references Go may
-// empty at the poll, all of the code's, or 0; LiveKeeps are those of them,
-// in order, that a value live at the poll that the state does not name
-// reads a reference from. Go empties every other that no slot of the state
-// reads from: a call's result, made before the loop and dropped, had kept
-// its object in its cell for as long as the loop ran natively. The cells
-// read are listed, not the others, so that a function of many loops and
-// many cells has no list of them all at each.
+// Marks says, for each of Slots, whether Go leaves the register as it is
+// (RehomePinned): a value live at the poll and named by no register of the
+// state reads its word from there, or another register's value is the one
+// it was entered with, or the code writes the register where the loop
+// assigns it.
 type Rehome struct {
-	Desc      *ExitDescriptor
-	Slots     []ExitSlot
-	Marks     []uint8
-	Keeps     uint32
-	LiveKeeps []int32
+	Desc  *ExitDescriptor
+	Slots []ExitSlot
+	Marks []uint8
 }
 
 // Rehome's Marks.
 const (
-	RehomeRewire uint8 = 1 << iota
-	RehomePinned
+	RehomePinned uint8 = 1 << iota
 	// RehomeStored marks, in a quickjs_verify build alone, a register the
-	// code writes, for Go to check that it makes it no value's source.
+	// code writes, for Go to check that it leaves it.
 	RehomeStored
 )
 
 // GoCallArg is a GoCallState's operand, the i'th, laid out for Go to read
-// at once. Its number word is, by Kind: GoArgNone, the one the call wrote
-// to GoArgs[i] itself (its pointer word too); GoArgConst, Word; GoArgWord,
-// the word At bytes into the Context (a saved register, a spill slot;
-// Context.Word, for a slot past Spill's);
-// GoArgF64 and GoArgBool, the double or the boolean there, boxed. Its
-// pointer word, unless Number says a number word below NumberLimit has
-// none, is by Ref: GoRefSource, the reference at the address the word From
-// bytes into the Context holds, if that is not 0; GoRefSlotSource, the one
-// in the frame's slot Base and From say; GoRefOrigin, that slot's if it
-// holds a reference and the value is its load (Load) or has its number
-// word; GoRefKeep, the one in the context's keep cell From; GoRefNone,
-// none. A slot is From bytes past the frame's locals or
-// its operands (ExitInLocals, ExitInStack), the receiver (ExitInThis), or
-// the cell of captured binding From (ExitInCell).
+// at once (jit.ExpandGoCall). Its word is, by Kind: GoArgNone, the one the
+// call wrote to GoArgs[i] itself; GoArgConst, Word; GoArgWord, the word At
+// bytes into the Context (a saved register, a spill slot; Context.Word, for
+// a slot past Spill's); GoArgF64 and GoArgBool, the double or the boolean
+// there, boxed.
 type GoCallArg struct {
-	Word            uint64
-	At, From        int32
-	Kind, Ref, Base uint8
-	Load, Number    bool
+	Word uint64
+	At   int32
+	Kind uint8
 }
 
-// GoCallArg's kinds and its pointer words' sources.
+// GoCallArg's kinds.
 const (
 	GoArgNone uint8 = iota
 	GoArgConst
@@ -1519,27 +1501,17 @@ const (
 	GoArgBool
 )
 
-// GoCallArg's pointer words' sources.
-const (
-	GoRefNone uint8 = iota
-	GoRefSource
-	GoRefSlotSource
-	GoRefOrigin
-	GoRefKeep
-)
-
-// CalleePair, the low bit of a word of CallState's Callees, says the rest
-// is the index of a pair of them, one bit up; no function's address has it.
-const CalleePair = 1
+// CalleePair, the high bit of a word of CallState's Callees, says the rest
+// is the index of a pair of them; no 32-bit engine-heap Object Ref has it.
+const CalleePair = ^(^uintptr(0) >> 1)
 
 // CallState is a native call's state as data, as V8's deoptimization data
 // describes a call's frame where a safepoint table says what is where: the
 // state's PC, depth and site, and the records Go writes the frame with if
 // the callee leaves native code (Context.CallState), each found where the
 // caller's code keeps it still -- a spill slot, a constant of Frame's, a
-// slot of the frame, a keep cell of the context -- or where the call wrote
-// it. The call writes only
-// what is nowhere else; Go expands the rest (ExpandCall) into the
+// slot of the frame, a keep cell -- or where the call wrote it. The call
+// writes only what is nowhere else; Go expands the rest (ExpandCall) into the
 // abi.RecordDirect records and the exit's fields the call had written.
 type CallState struct {
 	PC, Depth uint32
@@ -1549,7 +1521,7 @@ type CallState struct {
 	// write none, and it is the first.
 	Which bool
 	// RecordSlot is where the call's frame record lies, in slots past the
-	// frame's operands' first (Context's Stack): the frame's last two, which
+	// frame's operands' first (Context's Stack): the frame's last four, which
 	// nothing the call's state reads may be (jit.ExpandCall checks); which
 	// lie at the same place in a frame a native call entered and one Go
 	// did, whose registers past the parameters only the latter has
@@ -1582,6 +1554,7 @@ type CallState struct {
 	// (ExitDescriptor's Inlines); the callee runs in the context next to
 	// the caller's, its depth past them.
 	InlineN  uint16
+	RecRefs  uint16 // number of ref call records written at [RecordsBase, RecordsBase+RecRefs)
 	InlineAt uint32
 	// Cont is the offset in the code of where the call returns to, its
 	// continuation, and Lazy of its lazy prefix, the jump to the code's
@@ -1594,6 +1567,9 @@ type CallState struct {
 	// shares with others, besides Records, or 0: a state of more than
 	// MaxRecords slots has the values every call finds in one place there.
 	Shared uint32
+	// Safepoint describes live raw-Ref spill slots while this native call is
+	// suspended on the stack.
+	Safepoint *SafepointMap
 }
 
 // SharesSlot reports whether slot's record is among those st shares.
@@ -1621,35 +1597,26 @@ func (st *CallState) Inlines() []ExitInline {
 	return st.Frame.Inlines[st.InlineAt : st.InlineAt+uint32(st.InlineN)]
 }
 
-// CallRecord is a CallState's record of one slot, its i'th: its value's
-// number word where Num says -- or, for ExitNone, the number word of the
-// frame's slot At, which the call wrote --, both its words where Num is an
-// unboxed BigInt's (ExitLoc's IsBig), and its pointer word that of
-// slot At, which the call wrote, if Ref; else from the source Shadow
-// names (if Shadow is not ExitNone); else that of slot Origin, if Origin
-// is not -1 and that slot holds a reference, and the value is that slot's
-// load (Load) or has its number word; else none. At is a slot past the
-// frame's operands' first (CallRecordAt), -1 where the call writes
-// neither word: one of the call's alone, which only records of a pointer
-// word take where Ref, so that no spill slot holds a record's pointer.
+// CallRecord is a CallState's record of one slot, its i'th: its value's word
+// where Num says -- an unboxed BigInt's where Num is one's (ExitLoc's IsBig)
+// -- or, for ExitNone, the word of the frame's slot At, which the call wrote.
+// At is a slot past the frame's operands' first (CallRecordWordAt), one of
+// the call's alone, -1 where the call writes none.
 type CallRecord struct {
 	// Not comparable: nothing compares records, and an equality function
 	// made for it would move the code after it (the VM's layout lock).
-	_            [0]func()
-	Slot, Origin int32
-	Num, Shadow  ExitLoc
-	Load, Ref    bool
-	At           int32
+	_        [0]func()
+	Slot, At int32
+	Num      ExitLoc
 }
 
 // SnapFloat marks a float register among ExitFrame's Snapshot.
 const SnapFloat = 0x80
 
-// SnapshotWord is the word of register r -- a float register's where
-// float -- that a call of Go of the code saved past the frame's end of the
-// level whose operands' first is stack (ExitFrame's Snapshot), as Go reads
-// and writes it while the call runs (a poll's Rehome, a call's operands):
-// nil where the code saves no such register.
+// SnapshotWord is the word of register r -- a float register's where float --
+// that a call of Go of the code saved past the frame's end of the level whose
+// operands' first is stack (ExitFrame's Snapshot): nil where the code saves no
+// such register.
 func SnapshotWord(stack unsafe.Pointer, f *ExitFrame, r int, float bool) *uint64 {
 	want := uint8(r)
 	if float {
@@ -1663,10 +1630,14 @@ func SnapshotWord(stack unsafe.Pointer, f *ExitFrame, r int, float bool) *uint64
 	return nil
 }
 
-// CallRecordAt is the frame's slot a native call wrote record rec's words
-// to (CallRecord's At), for the level whose operands' first is stack.
-func CallRecordAt(stack unsafe.Pointer, rec *CallRecord) *Slot {
-	return (*Slot)(unsafe.Add(stack, int(rec.At)*int(unsafe.Sizeof(Slot{}))))
+// SnapshotRead reads the 64-bit word of register r from the register snapshot
+// past the frame's end (SnapshotWord).
+func SnapshotRead(stack unsafe.Pointer, f *ExitFrame, r int, float bool) (uint64, bool) {
+	p := SnapshotWord(stack, f, r, float)
+	if p == nil {
+		return 0, false
+	}
+	return *p, true
 }
 
 // ExitDescriptor is an exit's frame state as data (an ExitTable exit): the
@@ -1690,6 +1661,7 @@ type ExitDescriptor struct {
 	// a description is 40 bytes, where a list of its own had made it 64,
 	// and each exit inside a callee had made its list.
 	InlineN  uint16
+	RecRefs  uint16 // number of ref call records written at [RecordsBase, RecordsBase+RecRefs)
 	InlineAt uint32
 }
 
@@ -1753,13 +1725,26 @@ type ExitFrame struct {
 	// past every register (ExitFrame's layout, the VM's jit.ApplyExit).
 	CallRegs, Scratch int32
 	// SpillBase is where the frame's spill slots begin, in slots past its
-	// operands' first: slot n's word is the number word of the slot
-	// SpillBase+n past it (mir's spillDisp; ExitLoc's ExitSpill kinds).
+	// operands' first: slot n's word is the slot SpillBase+n past it
+	// (mir's spillDisp; ExitLoc's ExitSpill kinds).
 	SpillBase int32
 	// KeepBase is where the frame's keep cells begin, in slots past its
 	// operands' first, past its spill slots (mir's keepDisp): keep cell k
 	// is KeepAt(KeepBase+k).
 	KeepBase int32
+	// ValuesEnd, RecordsBase, RecRefs, and HeaderBase partition pastStack for
+	// precise GC stack tracing of active JIT levels: [0, ValuesEnd) holds the
+	// operand and loop slots, then the homes and inlined frames that an exit
+	// writes, or Go where script looks at a callee the code inlined
+	// (mir's valuesEnd); [ValuesEnd, SpillBase)
+	// holds RegHomes; [SpillBase, KeepBase) holds Spills (filtered by
+	// SafepointMap); [KeepBase, RecordsBase) holds Keeps; [RecordsBase, HeaderBase)
+	// holds call records (first RecRefs are ref records, rest are numbers); and
+	// [HeaderBase, SnapAt) holds the level header and frame record.
+	ValuesEnd   int32
+	RecordsBase int32
+	RecRefs     int32
+	HeaderBase  int32
 	// SnapAt and Snapshot are the register snapshot the code's calls of Go
 	// that save every register push past the frame's end while Go runs
 	// (mir's savingCall): its first slot, past the operands' first, and the
@@ -1781,8 +1766,7 @@ type ExitFrame struct {
 	Enc    *Encoding
 	// Kinds is, for typed code, its slots' kinds (ir's SlotValue,
 	// SlotI32, SlotF64): a raw slot is written raw -- an int32's bits in
-	// its number word's low half, a float64's bits -- its pointer word
-	// none (RawWord). Nil otherwise.
+	// its word's low half, a float64's bits (RawWord). Nil otherwise.
 	Kinds []uint8
 	Slots []ExitSlot
 	Tree  []uint32
@@ -1814,53 +1798,50 @@ func (f *ExitFrame) EachCall(off uint32, fn func(*CallRecord)) {
 }
 
 // LevelWord names a word of a level's header, which a level's code keeps
-// in its frame, past its keep cells (internal/jit/README.md, "The
-// frame"). LevelClosure and LevelDepth are its core, the slot below the
-// frame's last two, which its native calls' frame records take: three
-// slots below the frame's end in every code, where generic code -- the
+// in its frame, a slot each, past its keep cells and its native calls'
+// records (internal/jit/README.md, "The frame"). LevelDepth and
+// LevelClosure are its core, the two slots below the frame's last four,
+// which its native calls' frame records take: at the same place below the
+// frame's end in every code (CoreDisp), where generic code -- the
 // handlers, Go's walk -- finds them without the level's code (CoreAt); the
 // rest at the code's constants (ExitFrame's Header), each only where the
 // code uses it.
 type LevelWord int
 
 const (
-	// LevelClosure is the level's closure, the core slot's pointer word.
+	// LevelClosure is the level's closure, of the core.
 	LevelClosure LevelWord = iota
 	// LevelLoop says a loop native code makes of a built-in's call -- a
 	// forEach (ssa.ForEachSite) -- is under way in the frame: its kind<<32
 	// | 1 plus the offset of its slots past the frame's operands' first
 	// (the VM's f.base), where Go finds what it goes on from at an exit;
-	// or 0. A number word of code with such loops (ssa.Func's Loops), its
-	// slot's pointer word LevelLoopRef nil, both cleared at its entries.
+	// or 0. A word of code with such loops (ssa.Func's Loops), cleared at
+	// its entries.
 	LevelLoop
-	// LevelUpvalues is the function's first captured binding's cell: an
-	// array of pointers to cells, each holding at Encoding.UpvalueSlot a
-	// pointer to the binding's value, a pointer word. Native code only
-	// reads them.
+	// LevelUpvalues is the address of the function's captured bindings'
+	// references: an array of references to their cells, each cell holding
+	// the binding's value. Native code only reads them.
 	LevelUpvalues
 	// LevelOpen counts what closures captured of the frame's locals and
 	// is not closed yet, which Go keeps: a scope's end, and a return,
 	// call Go to close them only where one is (ssa.GoClose).
-	// LevelUpvalues' slot's number word.
 	LevelOpen
 	// LevelCells is, for code whose captured locals are in cells of their
-	// own (ir.Program's Cells), the first of them, in their locals' order:
-	// an array of pointers to cells as LevelUpvalues is, which Go makes at
-	// the code's entry (ssa.GoCells), a pointer word. Native code only
-	// reads them.
+	// own (ir.Program's Cells), the address of their references, in their
+	// locals' order, an array as LevelUpvalues' is, which Go makes at
+	// the code's entry (ssa.GoCells). Native code only reads them.
 	LevelCells
 	// LevelCellsKept, nonzero, says something may hold LevelCells' cells
 	// past the code's return, where they would otherwise go back to their
-	// pool as it returns natively (ssa.Func's CellsKept). LevelCells'
-	// slot's number word.
+	// pool as it returns natively (ssa.Func's CellsKept).
 	LevelCellsKept
 	// LevelCallTarget is which of a native call's functions its checks
 	// found, by its index among them, which its frame is made for: past
 	// them, a function none of them is, which the call makes through its
-	// link (CallLink), from the hint table (Hints). A number word.
+	// link (CallLink), from the hint table (Hints).
 	LevelCallTarget
 	// LevelCallCallee is the function object a native call that checks
-	// its function (ssa.CallSite's ByCode) found, its address in a number
+	// its function (ssa.CallSite's ByCode) found, its address as a
 	// word: the caller's operands keep the object alive while the checks
 	// and the call read it, its closure, which the callee's level keeps,
 	// from then on. A callee that has given its frame to another function
@@ -1869,41 +1850,39 @@ const (
 	// LevelAwaitJob is 1 where the frame Go entered an async function's
 	// code with is its await's job resumed, 0 otherwise: Go sets it
 	// before every run of such code, the only code that reads it
-	// (ssa.OpAwaitReady). A number word.
+	// (ssa.OpAwaitReady).
 	LevelAwaitJob
-	// LevelThis and LevelThisNum are a derived constructor's this binding
-	// (ssa.Func's This), a VM value: the uninitialized value until its
-	// super() binds it. Its entries take it from the context's This, which
-	// its native caller, or Go's entry, writes for it; its super()s bind
-	// it, and Go reads it as the frame's binding (the VM's jitBindThis,
+	// LevelThisNum is a derived constructor's this binding (ssa.Func's
+	// This), a VM value: the uninitialized value until its super() binds
+	// it. Its entries take it from the context's This, which its native
+	// caller, or Go's entry, writes for it; its super()s bind it, and Go
+	// reads it as the frame's binding (the VM's jitBindThis,
 	// jitDerivedFrame).
-	LevelThis
 	LevelThisNum
-	// LevelInstance and LevelInstanceNum are a derived constructor's
-	// instance, the object made for its construction, which its super()s
-	// hand on to the parent: from the context's Instance at its entries.
-	LevelInstance
+	// LevelInstanceNum is a derived constructor's instance, the object
+	// made for its construction, which its super()s hand on to the parent:
+	// from the context's Instance at its entries.
 	LevelInstanceNum
 	// LevelNewTarget is a derived constructor's new.target, or that of
-	// any code that reads new.target (ssa.Func's NewTarget), an object's
-	// address in a number word, and LevelFunction, its slot's pointer word,
-	// a derived constructor's function its code runs as: from the
+	// any code that reads new.target (ssa.Func's NewTarget), and
+	// LevelFunction a derived constructor's function its code runs as: from the
 	// context's NewTarget and Function at its entries, read by its super()s
 	// and by Go for the frames it makes of the level.
 	LevelNewTarget
 	LevelFunction
 	// LevelTailFrame, for code with calls of itself in tail position deep
 	// in the stack (ssa.OpTailSelf), is 1 where the frame is one such a
-	// call may give to the call in place, and LevelFrameThis, its slot's
-	// pointer word, the receiver's home of a frame Go entered, which such
+	// call may give to the call in place, and LevelFrameThis the address of
+	// the receiver's home of a frame Go entered, which such
 	// a call writes too, or nil: from the context's TailFrame and
 	// FrameThis at its entries.
 	LevelTailFrame
 	LevelFrameThis
 	// LevelArgc, for code that keeps its call's arguments (ssa.Func's
 	// FrameArgs), is how many it was called with, which its call entry
-	// lays in its frame's argument area past its registers: a number
-	// word, its slot's pointer word nil.
+	// lays in its frame's argument area past its registers. LevelArgcRef
+	// is 0 there, and in a frame Go entered or expanded, which has no such
+	// area, an address that says so (the VM's jitNoArgArea).
 	LevelArgc
 	LevelArgcRef
 	// LevelDepth is the level's depth word (DepthWord): its frame depth
@@ -1912,7 +1891,7 @@ const (
 	// native call's callee -- LevelIndexShift bits up; whether a
 	// generator's resumption is among those levels up to it (DepthGens);
 	// and the low bit set where Go, or the handlers' bridge, entered the
-	// code (a run's level). The core slot's number word, which every entry writes -- a
+	// code (a run's level). Every entry writes it -- a
 	// call entry from the word its caller passes it (mir's depth
 	// register): the caller's, its low bit clear, plus CallDepthAdd, or a
 	// resumption's, DepthGens set; a
@@ -1921,27 +1900,15 @@ const (
 	// level that left native code among its run's by its index, which no
 	// walk of the levels below it then gives (the VM's jitLevelViews).
 	LevelDepth
-	// LevelLoopRef is LevelLoop's slot's pointer word, nil.
-	LevelLoopRef
 	// LevelGenObject and LevelGenCursor are, in the frame of a generator's
 	// level a loop's step or a call of next resumed natively (mir's
 	// genFrame), the generator and the step's cursor (0 for a call of
-	// next): number words, each its slot's, the step's caller's operands
-	// keeping them alive.
+	// next), which the step's caller's operands keep alive.
 	LevelGenObject
 	LevelGenCursor
 	// NumLevelWords counts the words.
 	NumLevelWords
 )
-
-// Ref reports whether w is a pointer word of its slot.
-func (w LevelWord) Ref() bool {
-	switch w {
-	case LevelClosure, LevelUpvalues, LevelCells, LevelThis, LevelInstance, LevelFunction, LevelFrameThis, LevelArgcRef, LevelLoopRef:
-		return true
-	}
-	return false
-}
 
 // HeaderAt is the address of the level's header word w, whose code's
 // frame layout is f, in the frame whose operands' first is c's Stack; nil
@@ -1958,40 +1925,37 @@ func HeaderWord(stack unsafe.Pointer, f *ExitFrame, w LevelWord) *uint64 {
 	if slot < 0 || stack == nil {
 		return nil
 	}
-	off := uintptr(f.Enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(f.Enc.RefOffset)
-	}
-	return (*uint64)(unsafe.Add(stack, uintptr(slot)*uintptr(f.Enc.ValueSize)+off))
+	return (*uint64)(unsafe.Add(stack, uintptr(slot)*uintptr(f.Enc.ValueSize)))
 }
 
 // CoreAt is the address of the core word w (LevelClosure or LevelDepth) of
 // the level whose frame ends at end -- the stack's top while it runs on
-// top, its native callee's window while one runs: the slot below the
-// frame's last two, which its native calls' frame records take.
+// top, its native callee's window while one runs: two 8-byte slots below the
+// frame's last four (32-byte frame record): LevelDepth at -48, LevelClosure
+// at -40.
 func CoreAt(end unsafe.Pointer, enc *Encoding, w LevelWord) *uint64 {
-	off := uintptr(enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(enc.RefOffset)
+	off := -48
+	if w == LevelClosure {
+		off = -40
 	}
-	return (*uint64)(unsafe.Add(end, -3*int(enc.ValueSize)+int(off)))
+	return (*uint64)(unsafe.Add(end, off))
 }
 
-// CoreDisp is the displacement of the core slot from the frame's end: the
-// slot below the frame record's two.
-func CoreDisp(enc *Encoding) int32 { return -3 * enc.ValueSize }
+// CoreDisp is the displacement of the core slot from the frame's end: 48
+// bytes (4-slot 32-byte frame record plus 2-slot 16-byte core).
+func CoreDisp(enc *Encoding) int32 {
+	return -48
+}
 
-// ExitSlot is a slot an exit writes: its value's number word, from Value;
-// and its pointer word -- from Shadow, the source the value's reference
-// was read from, if it has one; from slot Origin's as the code was entered,
-// if that held the reference (Load: the value is that slot's load, so its
-// word need not match); none otherwise. Where a slot is, the description's
-// layout says. It is 28 bytes: a function's descriptions had been as much
-// as its code, at 64 a slot, the addresses of Slot and Origin among them.
+// ExitSlot is a slot an exit writes: its value's word, from Value. Origin is
+// the slot whose value at the code's entry the value is, if it is one's
+// (Load: the value is that slot's load). Where a slot is, the description's
+// layout says. A function's descriptions had been as much as its code, at
+// 64 bytes a slot, the addresses of Slot and Origin among them.
 type ExitSlot struct {
-	Slot, Origin  int32
-	Value, Shadow ExitLoc
-	Load          bool
+	Slot, Origin int32
+	Value        ExitLoc
+	Load         bool
 }
 
 // ExitAddr is where a slot is: Off bytes into the locals or the operands,
@@ -2048,9 +2012,9 @@ const (
 // ExitLoc is where an exit finds a word: in a register or a spill slot as
 // it is, or boxed from a float or a boolean there; a constant, the
 // description's word N (Words), or 0 for an N below 0; a slot's address;
-// or none (ExitNone). A BigInt unboxed in a register or a spill slot, an
-// int64 or a uint64, is a value's both words, which Go makes of it as
-// Encoding says a BigInt is held in its value: as V8's deoptimizer
+// or none (ExitNone). Of a BigInt unboxed in a register or a spill slot, an
+// int64 or a uint64, Go makes the value -- a word of its own, or a BigInt in
+// the engine's heap where that is too short -- as V8's deoptimizer
 // materializes an unboxed BigInt64.
 type ExitLoc struct {
 	N    int32
@@ -2067,16 +2031,6 @@ func (l ExitLoc) IsBig() (big, unsigned bool) {
 		return true, true
 	}
 	return false, false
-}
-
-// BigWords are the words of the BigInt bits are, an int64's, or a
-// uint64's if unsigned, held in its value as enc says.
-func (enc *Encoding) BigWords(bits uint64, unsigned bool) (num, ref uint64) {
-	low := bits & (1<<enc.ShortBigLowBits - 1)
-	if unsigned && bits>>63 != 0 {
-		return enc.ShortBigWideTag | low, enc.ShortBigWideHigh + bits>>enc.ShortBigLowBits
-	}
-	return enc.ShortBigTag | low, enc.ShortBigHigh + bits>>enc.ShortBigLowBits
 }
 
 // ExitLoc's kinds.
@@ -2100,36 +2054,23 @@ const (
 	// its conversion is made, or where it is not made at all.
 	ExitI32Reg
 	ExitI32Spill
-	// ExitSlotWord is the number word frame slot N holds: the value the
+	// ExitSlotWord is the word frame slot N holds: the value the
 	// frame was entered with, in a slot no instruction writes, or what a
 	// call's save wrote there; or, where the code keeps the slot (a
 	// register's home, ExitFrame's RegHomes), a register's own load the
 	// code leaves in its home, needing no location (mir's findLazy), which
-	// an exit writes to the window, its pointer word copied from the same
-	// slot (ExitSlot's Origin). A call's description names it where the
+	// an exit writes to the window. A call's description names it where the
 	// value is there already, and the call stores no record of it.
 	ExitSlotWord
-	// ExitKeepAddr and ExitKeepWord are the address and the number word of
-	// the keep cell at slot N past the frame's operands' first
-	// (Context.KeepAt): a value's source, or its number word, where a keep
-	// or a call other than the one described wrote it there.
-	ExitKeepAddr
+	// ExitKeepWord is the word of the keep cell at slot N past the frame's
+	// operands' first (Context.KeepWord), where a keep or a call other
+	// than the one described wrote the value.
 	ExitKeepWord
-	// ExitObjectReg and ExitObjectSpill are an object's pointer, guarded,
-	// untagged, in register or spill slot N: the value is the object, its
-	// number word the encoding's Object tag, and the slot's shadow keeps
-	// the source the pointer was read from, for a poll that goes on
-	// natively.
+	// ExitObjectReg and ExitObjectSpill are an object's address in the
+	// engine's heap, guarded, untagged, in register or spill slot N: the
+	// value is the encoding's Object tag over the object's reference.
 	ExitObjectReg
 	ExitObjectSpill
-	// ExitTableReg and ExitTableSpill are a source alone (an ExitSlot's
-	// Shadow), never a value: the address of an own property's cell in an
-	// object's property table, whose address is in register or spill slot
-	// N&0xffff, the cell uint32(N)>>16 past it. mir names them only where
-	// no poll's state, edge or call is met (its propTable), so Rehome
-	// never meets one.
-	ExitTableReg
-	ExitTableSpill
 )
 
 // EntryHome is a register an entry Go makes at slot IR PC PC reads from
@@ -2166,15 +2107,15 @@ const NumConsts = 8
 // which every store and keep of a pointer reads before it writes, ten bytes
 // of instruction each as an immediate, among the code's hottest.
 func (e *Encoding) ConstWords() [NumConsts]uint64 {
-	return [NumConsts]uint64{e.Object, e.String, e.Uninitialized, NumberLimit, e.Undefined, e.True, e.False, e.WriteBarrier}
+	return [NumConsts]uint64{e.TagObject, e.TagString, e.Uninitialized, NumberLimit, e.Undefined, e.True, e.False, e.WriteBarrier}
 }
 
 // SetConsts fills c's constants from e, which the code run in c was
 // compiled for (Context.Consts).
 func (c *Context) SetConsts(e *Encoding) { c.Consts = e.ConstWords() }
 
-// Slot is a VM value's layout -- a number word, then a pointer word -- held
-// where the garbage collector sees the pointer.
+// Slot is room for a VM value in a context: its word, Num. Ref is spare, a
+// pointer Go's collector sees.
 type Slot struct {
 	Num uint64
 	Ref unsafe.Pointer
@@ -2207,11 +2148,8 @@ var (
 	OffExitDepth        = int32(unsafe.Offsetof(Context{}.ExitDepth))
 	OffExitSite         = int32(unsafe.Offsetof(Context{}.ExitSite))
 	OffRet              = int32(unsafe.Offsetof(Context{}.Ret))
-	OffRetFrom          = int32(unsafe.Offsetof(Context{}.RetFrom))
 	OffRecords          = int32(unsafe.Offsetof(Context{}.Records))
 	OffRecord           = int32(unsafe.Offsetof(Context{}.Record))
-	OffRecordRef        = int32(unsafe.Offsetof(Context{}.RecordRef))
-	OffRecordHi         = int32(unsafe.Offsetof(Context{}.RecordHigh))
 	OffSpillTemp        = int32(unsafe.Offsetof(Context{}.SpillTemp))
 
 	OffReturnTo    = int32(unsafe.Offsetof(Context{}.ReturnTo))
@@ -2241,22 +2179,21 @@ var (
 	OffRegs     = int32(unsafe.Offsetof(Context{}.Regs))
 	OffXRegs    = int32(unsafe.Offsetof(Context{}.XRegs))
 
-	OffExitInlines  = int32(unsafe.Offsetof(Context{}.ExitInlines))
-	OffInlineFirst  = int32(unsafe.Offsetof(Context{}.ExitInlineFirst))
-	OffResumeBase   = int32(unsafe.Offsetof(Context{}.ResumeBase))
-	OffCallClosure  = int32(unsafe.Offsetof(Context{}.CallClosure))
-	OffCallUpvalues = int32(unsafe.Offsetof(Context{}.CallUpvalues))
-	OffCallLink     = int32(unsafe.Offsetof(Context{}.CallLink))
-	OffCallTable    = int32(unsafe.Offsetof(Context{}.CallTable))
-	OffCallThis     = int32(unsafe.Offsetof(Context{}.CallThis))
-	OffHints        = int32(unsafe.Offsetof(Context{}.Hints))
-	OffMega         = int32(unsafe.Offsetof(Context{}.Mega))
-	OffProbeKey     = int32(unsafe.Offsetof(Context{}.ProbeKey))
-	OffProbeHash    = int32(unsafe.Offsetof(Context{}.ProbeHash))
-	OffProbeBack    = int32(unsafe.Offsetof(Context{}.ProbeBack))
-	OffNewTarget    = int32(unsafe.Offsetof(Context{}.NewTarget))
-	OffInstance     = int32(unsafe.Offsetof(Context{}.Instance))
-	OffFunction     = int32(unsafe.Offsetof(Context{}.Function))
+	OffExitInlines = int32(unsafe.Offsetof(Context{}.ExitInlines))
+	OffInlineFirst = int32(unsafe.Offsetof(Context{}.ExitInlineFirst))
+	OffResumeBase  = int32(unsafe.Offsetof(Context{}.ResumeBase))
+	OffCallClosure = int32(unsafe.Offsetof(Context{}.CallClosure))
+	OffCallLink    = int32(unsafe.Offsetof(Context{}.CallLink))
+	OffCallTable   = int32(unsafe.Offsetof(Context{}.CallTable))
+	OffCallThis    = int32(unsafe.Offsetof(Context{}.CallThis))
+	OffHints       = int32(unsafe.Offsetof(Context{}.Hints))
+	OffMega        = int32(unsafe.Offsetof(Context{}.Mega))
+	OffProbeKey    = int32(unsafe.Offsetof(Context{}.ProbeKey))
+	OffProbeHash   = int32(unsafe.Offsetof(Context{}.ProbeHash))
+	OffProbeBack   = int32(unsafe.Offsetof(Context{}.ProbeBack))
+	OffNewTarget   = int32(unsafe.Offsetof(Context{}.NewTarget))
+	OffInstance    = int32(unsafe.Offsetof(Context{}.Instance))
+	OffFunction    = int32(unsafe.Offsetof(Context{}.Function))
 
 	OffGoOp     = int32(unsafe.Offsetof(Context{}.GoOp))
 	OffGoKeep   = int32(unsafe.Offsetof(Context{}.GoKeep))
@@ -2266,7 +2203,6 @@ var (
 	OffGoArgs   = int32(unsafe.Offsetof(Context{}.GoArgs))
 
 	OffHost      = int32(unsafe.Offsetof(Context{}.Host))
-	OffShade     = int32(unsafe.Offsetof(Context{}.Shade))
 	OffCallState = int32(unsafe.Offsetof(Context{}.CallState))
 	OffGoState   = int32(unsafe.Offsetof(Context{}.GoState))
 	OffGoLast    = int32(unsafe.Offsetof(Context{}.GoLast))
@@ -2312,8 +2248,7 @@ var (
 	OffInRootArgc = int32(unsafe.Offsetof(InWords{}.RootArgc))
 	OffInRootArgs = int32(unsafe.Offsetof(InWords{}.RootArgs))
 
-	OffGenSent  = int32(unsafe.Offsetof(Context{}.GenSent))
-	OffRecordAt = int32(unsafe.Offsetof(Context{}.RecordAt))
+	OffGenSent = int32(unsafe.Offsetof(Context{}.GenSent))
 
 	// OffGoCallBigOff is GoCallState's BigOff.
 	OffGoCallBigOff = int32(unsafe.Offsetof(GoCallState{}.BigOff))
@@ -2339,7 +2274,8 @@ type ObjectPool struct {
 	Proto   unsafe.Pointer
 	// Size is how many objects Go makes when it fills the pool, which
 	// native code does not read: PoolSize at first, twice as many each
-	// time the pool runs out, up to PoolCapacity.
+	// time the pool runs out, up to PoolCapacity, and after a collection as
+	// many as were taken since the one before (the VM's drainPool).
 	Size uint64
 	// Source is what Go fills the pool from, the VM's, which native code
 	// does not read: one that has it is filled by a call of Go when it runs
@@ -2354,14 +2290,34 @@ type ObjectPool struct {
 	// holey array of a length it checks; both are 0 in any other pool.
 	Room, Want uint64
 	// Cells, for a pool of a function's cells (ssa.GoCells), is how many
-	// each block has (Encoding's UpvalueSize); 0 in any other pool.
+	// each block has; 0 in any other pool.
 	Cells uint64
 	// Retargets, for a pool of Object.create's objects, which native code
 	// does not read, is how many times in a row its site gave it another
 	// prototype before it was filled for the last, the site's however
 	// many of its calls the code makes (the VM's jitCreateForm).
 	Retargets uint64
+	// Refs and ProtoRef hold engine-heap object Refs (uint32) when the pool
+	// serves JS objects under the 8-byte engine-heap ABI, avoiding storing
+	// compressed Refs in unsafe.Pointer fields.
+	Refs     [PoolCapacity]uint32
+	ProtoRef uint32
+	// Filled is how many objects Go has put in the pool since the last
+	// collection, and Drained whether that one made Size what it is, for the
+	// next filling (PoolDrained), or for the last (PoolFilledAgain). Native
+	// code reads neither.
+	Filled  uint16
+	Drained uint8
+	// Listed is whether the next minor collection looks at the pool (the VM's
+	// jitYoung), which native code does not read either.
+	Listed bool
 }
+
+// What ObjectPool's Drained says.
+const (
+	PoolDrained = 1 + iota
+	PoolFilledAgain
+)
 
 // IterReleased is the offset of a cursor's released byte from its
 // iteration state's done byte: the next (Encoding's IterDone).
@@ -2381,7 +2337,6 @@ const (
 const (
 	OffPoolObjects = int32(unsafe.Offsetof(ObjectPool{}.Objects))
 	OffPoolCount   = int32(unsafe.Offsetof(ObjectPool{}.Count))
-	OffPoolProto   = int32(unsafe.Offsetof(ObjectPool{}.Proto))
 	OffPoolRoom    = int32(unsafe.Offsetof(ObjectPool{}.Room))
 	OffPoolWant    = int32(unsafe.Offsetof(ObjectPool{}.Want))
 )
@@ -2407,8 +2362,7 @@ const LiveCall = 1
 
 // Exit kinds, written to Context.ExitKind.
 const (
-	// ExitReturn: Ret holds the result's number word, or RetFrom is where
-	// the result is.
+	// ExitReturn: Ret holds the result's word.
 	ExitReturn uint64 = iota
 	// ExitDeopt: a guard failed. The frame holds the state at ExitPC with
 	// ExitDepth operands; the interpreter runs from there.
@@ -2456,88 +2410,105 @@ const (
 	ExitJoinLeft
 )
 
-// Encoding is how the VM represents a value in memory: a number word (a
-// float64, or a NaN-boxed tag) and a pointer word.
+// Encoding is how the VM represents a value in memory: an 8-byte NaN-boxed
+// word (a float64, a tag, a 50-bit ShortBigInt, or a 0xFFF9 heap reference).
 type Encoding struct {
 	// Nothing compares encodings: without the field, the compiler made the
 	// type an equality function, laid out among the code before the layout
 	// lock's anchor XJ, which every field added had grown or moved.
 	_ [0]func()
-	// ValueSize is the bytes per slot; NumOffset and RefOffset locate the
-	// number and pointer words in a slot.
-	ValueSize, NumOffset, RefOffset int32
+	// ValueSize is the bytes per slot (8); NumOffset is 0.
+	ValueSize, NumOffset int32
 	// CodeReg is where a script function's template (ClosureCode, below)
 	// holds the address of its register code, 0 until it has it.
 	CodeReg int32
-	// Number words: a word whose top 13 bits are not all set is a number.
+	// The tags are the high 32 bits of a value, its reference the low
+	// ones: a value is of a kind where its high half is the tag's
+	// (mir's heapCmpTag), never where the word is.
+	HeapRefPrefix uint64
+	TagBase       uint64
+	TagObject     uint64
+	TagString     uint64
+	TagSymbol     uint64
+	TagHeapBigInt uint64
+	TagAccessor   uint64
+	TagCell       uint64
+	ShortBigBase  uint64
+	HeaderKind    int32
+	HeaderFlags   int32
+	HeaderAux16   int32
+	// HeapBigHead is the first word of a new BigInt of one digit on the
+	// engine heap, not negative, and HeapBigSize its bytes; 0 where native
+	// code makes none.
+	HeapBigHead uint64
+	HeapBigSize int32
+	// CheckRefs has the code trap where what it takes for a Ref has more
+	// than one in its register: the code of a heap that checks what is done
+	// to it.
+	CheckRefs bool
+	// PlainStores has no store of the code's tell a barrier, whatever it
+	// stores: a fault a test plants, that the heap's own check of what is
+	// remembered is to find (heap.Checks).
+	PlainStores bool
+	// CageBase is the address the engine heap's Refs count from
+	// (Context.CageBase), which never changes, for the addresses of objects a
+	// compile knows.
+	CageBase          uint64
+	HeaderAux32       int32
+	ObjVals           int32
+	ObjValn           int32
+	ObjInlineCap      int32
+	ArrElems          int32
+	ArrLen            int32
+	ArrArrayLen       int32
+	VAAllocCap        int32
+	VAInitLen         int32
+	ValueArrayHdrSize int32
+	CellValue         int32
+	StrLength         int32
+	StrByteLen        int32
+	StringHdrSize     int32
+	KindFlatASCII     uint8
+	KindRecordWord    uint8
+	RecordWordMask    int32
+	RecordWordHdrSize int32
+	FuncExtern        int32
+	ExternSlotData    int32
+	ShapeRecordID     int32
+	ShapeLen          int32
+	FlagLogged        uint8
+	FlagCarded        uint8
+	FlagHasExtern     uint8
+	CardShift         uint8
+	MaxImmixObjSize   uint32
+	// A value's word below NumberLimit is a number.
 	// These are the words for the primitives that are not numbers.
-	Undefined, Null, True, False, Uninitialized uint64
-	// CanonicalNaN is the one NaN a number word may hold.
+	Undefined, Null, True, False, Uninitialized, Hole uint64
+	// CanonicalNaN is the one NaN a value may hold.
 	CanonicalNaN uint64
 	// UndefinedCell is the address of a value that is undefined, which
 	// nothing writes: the cell of an element a read finds absent, where
 	// nothing up the chain has it (ssa.GoElemCell, GoStringAbsent).
 	UndefinedCell uint64
-	// Object is every object's number word: its pointer word tells objects
-	// apart.
-	Object uint64
-	// A BigInt in the int64 range is held in the value itself: the low
-	// ShortBigLowBits bits of its two's complement in the number word, the
-	// rest of which is ShortBigTag, and the high bits as the pointer word's
-	// distance from ShortBigHigh, an address outside Go's heap, which the
-	// collector passes over. Every such BigInt is held so, and no other.
-	ShortBigTag     uint64
-	ShortBigLowBits uint8
-	ShortBigHigh    uint64
-	// A BigInt above -2^64 and below 2^64 outside the int64 range is held
-	// so too, its number word's tag ShortBigWideTag, ShortBigTag less
-	// 1<<ShortBigLowBits, and the high bits of its 65 of two's
-	// complement the pointer word's distance from ShortBigWideHigh. Below
-	// ShortBigWideTag, the number word HeapBigTag is one's on the heap, whose
-	// pointer word is its block: a header word, the sign its top bit and its
-	// length the low bits BigLenMask has, and the digits' words after it,
-	// least significant first, from BigDigits on.
-	ShortBigWideTag  uint64
-	ShortBigWideHigh uint64
-	HeapBigTag       uint64
-	BigLenMask       uint64
-	BigDigits        int32
+	// BigDigits is the byte offset of a HeapBigInt's limb array past its
+	// HeapBigIntHeader.
+	BigDigits int32
 
 	// What native code reads of an object, at these offsets from the
-	// pointer a slot holds (internal/jit/README.md, "Reading the heap in
-	// place"). It writes
-	// nothing there but the number words of elements that hold numbers.
+	// address a slot's reference names (internal/jit/README.md, "Reading the
+	// heap in place").
 	//
 	// ObjectClass is the class byte, ClassArray an array's. ObjectFlags is
 	// a flags byte, in which FlagSparse marks an array with elements kept as
-	// properties past its dense ones, whose length is then the uint32 at
-	// ObjectArrayLen when that is larger. ObjectElems is an array's dense
-	// elements' slice: a pointer to the first value, then the count.
-	//
-	// What only some objects have is in side fields at ObjectExt from the
-	// object, in its allocation, which the flags byte's FlagExt says it
-	// has: an ordinary object most often has none, and an array and a
-	// function always have.
-	// ExtElems is the elements' slice there, and ObjectData the data, which
-	// the flags byte's FlagData says the side fields have -- an array's have
-	// none, and its length past the elements' slice, ObjectArrayLen, an
-	// offset from the array through them, as ObjectElems is.
-	ObjectClass, ObjectFlags, ObjectArrayLen, ObjectElems int32
-	// ObjectRecRoom is the byte of an object's room for the values of its
-	// record of one word, whose slot's number word has a bit for each
-	// index it has and whose ref points at the values, packed.
-	ObjectRecRoom int32
-	// ObjectRecAt and ObjectRecBlock are the bytes of an object made with
-	// its record's room in its own allocation: where that room starts,
-	// past ObjectRecAt values from ObjectRecordBlock, the end of the
-	// object's header, and how many values it holds; ObjectRecBlock 0 for
-	// an object made without it.
-	ObjectRecAt, ObjectRecBlock, ObjectRecordBlock int32
-	ObjectExt, ExtElems                            int32
-	ClassArray, FlagSparse, FlagExt, FlagData      uint8
+	// properties past its dense ones, FlagExt an object of more fields than
+	// an ordinary one, as an array and a function are, and FlagData one
+	// whose fields have the data ObjectData finds. An array's elements are
+	// ArrElems, its length ArrLen.
+	ObjectClass, ObjectFlags                  int32
+	ClassArray, FlagSparse, FlagExt, FlagData uint8
 	// FlagPoly is the bit, in the byte after the flags byte, of an object
-	// whose prototype is not its shape's but the pointer word of its first
-	// property's value: the first ordinary object made on a prototype (the
+	// whose prototype is not its shape's but its first property's value:
+	// the first ordinary object made on a prototype (the
 	// VM's objPolyProto). 0 for an encoding with no such objects.
 	FlagPoly uint8
 	// ObjectData is the offset of an object's data in its side fields, an
@@ -2557,44 +2528,40 @@ type Encoding struct {
 	// A for...in's cursor has a nonzero byte at IterForIn, and its walk
 	// ForInState bytes past the state: the slice of the keys it hands out
 	// at ForInKeys, values, the object they are the keys of at ForInObj,
-	// that object's shape when the keys are its layout's at ForInShape (nil
+	// the identity of that object's shape (its header's at HeaderAux32) when
+	// the keys are its layout's at ForInShapeID (one no object has
 	// otherwise), and at ForInIndexKeys the int count of the array indices
 	// walked before them, which IterIdx counts too (0 where native code does
 	// not step one). Of an ordinary object with a record of its index keys,
 	// the first ForInRecKeys keys, an int, are the record's indices, the
 	// record at ForInRec, whose dense values are the slice at RecordDense,
 	// holes where it has no index, and nil once it is a dictionary -- or,
-	// for a record of one word, ForInRec nil and the int at ForInRecAt the
-	// offset in the object's table of the value whose number word has a bit
-	// for each index, while the object keeps the shape at ForInShape, and
-	// the uint64 at ForInRecWord that word as the keys were made: each of
-	// its indices is still the object's while the word is still it (of an
-	// ordElems record, ForInRecAt is its slot's place too and ForInRecWord 0,
-	// which the slot, holding a tag, never is). The
-	// int at ForInLayoutEnd is where the keys walked as a layout's names
+	// for a record of one word, ForInRec nil, the record's reference at
+	// ForInRecRef (0 for an ordElems record), whose word at RecordWordMask
+	// has a bit for each index, and the uint64 at ForInRecWord that word as
+	// the keys were made: each of its indices is still the object's while
+	// the word is still it, a record the object has replaced having none.
+	// The int at ForInLayoutEnd is where the keys walked as a layout's names
 	// alone end: the keys' count where none is a record's index (an array's
 	// indices' count where it walks those), so that a step there is the
-	// end, and -1 where some are. The shape of a cursor over a record's
-	// keys is never nil.
-	ObjectData                                  int32
-	IterState                                   int32
-	ClassCursor                                 uint8
-	IterDone, IterArr, IterIdx                  int32
-	IterForIn                                   int32
-	ForInState, ForInKeys, ForInObj, ForInShape int32
-	ForInIndexKeys                              int32
-	ForInRec, ForInRecKeys, RecordDense         int32
-	ForInRecAt, ForInRecWord, ForInLayoutEnd    int32
-	// A record's dictionary, nil while it is dense, is the pointer at
-	// RecordDict, its count of indices the uint32 at RecordN, and the room
-	// its own allocation has for its dense values starts RecordRoom bytes
-	// into it. An object keeps its record in a table slot whose value's
-	// number word is RecordTag; the object's flags' second byte has
+	// end, and -1 where some are.
+	ObjectData                                    int32
+	IterState                                     int32
+	ClassCursor                                   uint8
+	IterDone, IterArr, IterIdx                    int32
+	IterForIn                                     int32
+	ForInState, ForInKeys, ForInObj, ForInShapeID int32
+	ForInIndexKeys                                int32
+	ForInRec, ForInRecKeys, RecordDense           int32
+	ForInRecRef, ForInRecWord, ForInLayoutEnd     int32
+	// The room a record's own allocation has for its dense values starts
+	// RecordRoom bytes into it. An object keeps its record in a table slot whose value's
+	// tag is RecordTag; the object's flags' second byte has
 	// FlagRecord set where it has one, FlagWatched where it is a watched
 	// prototype (the VM's objElemRecord, objElemsWatched).
-	RecordDict, RecordN, RecordRoom int32
-	RecordTag                       uint64
-	FlagRecord, FlagWatched         uint8
+	RecordRoom              int32
+	RecordTag               uint64
+	FlagRecord, FlagWatched uint8
 	// A for...in's start (ssa.CallSite's ForIn) finds the keys it hands
 	// out where the VM keeps them for an ordinary object's layout, as V8's
 	// enum cache is its map's: the layout's side at ShapeSide, nil on most,
@@ -2651,19 +2618,19 @@ type Encoding struct {
 	// at MapIterDone whether it is done, and its place in the collection's
 	// entries, the int at MapIterAt, the uint32 at MapIterGen the
 	// collection's compactions it was found in, the uint64 at MapIterLast
-	// the last entry's number. A collection's entries are a slice at
-	// MapEntries of MapEntrySize bytes each, the key first, the value at
-	// MapEntryValue, the entry's number at MapEntrySeq; a key whose number
-	// word is MapDeleted is a deleted entry's. The uint32 at MapGen counts
-	// the collection's compactions. Native code writes the place alone.
-	IterIter, IterNext                              int32
-	MapIterData                                     uint64
-	MapIterMap, MapIterKind, MapIterDone            int32
-	MapIterAt, MapIterGen, MapIterLast              int32
-	MapEntries, MapGen, MapEntrySize, MapEntryValue int32
-	MapEntrySeq                                     int32
-	MapKeys, MapValues                              uint8
-	MapDeleted                                      uint64
+	// the last entry's number. A collection's entries, a key and a value
+	// each, are in the array the reference at MapEntries names, the int at
+	// MapEntriesLen of them, their numbers, uint64s, at the pointer at
+	// MapSeqs; a key whose word is MapDeleted is a deleted entry's. The
+	// uint32 at MapGen counts the collection's compactions. Native code writes the place alone.
+	IterIter, IterNext                   int32
+	MapIterData                          uint64
+	MapIterMap, MapIterKind, MapIterDone int32
+	MapIterAt, MapIterGen, MapIterLast   int32
+	MapEntries, MapEntriesLen, MapSeqs   int32
+	MapGen                               int32
+	MapKeys, MapValues                   uint8
+	MapDeleted                           uint64
 	// A for...of over a generator has the generator object at IterIter,
 	// an object of class ClassGenerator whose VM generator is GenObject
 	// bytes past it, in its allocation (0 where native code resumes
@@ -2675,17 +2642,18 @@ type Encoding struct {
 	// its suspensions left besides its place, the captures of its
 	// registers, nil where none was ever left: native code resumes only a
 	// generator with none. Its state is the byte at GenState --
-	// GenSuspendedStart, GenSuspendedYield, GenExecuting or GenCompleted
-	// -- the byte at GenStarted is set once its body has begun, and the
+	// GenSuspendedYield, GenExecuting or GenCompleted, or another for one
+	// not begun -- the byte at GenStarted is set once its body has begun, and the
 	// one at GenDelegating while it is suspended in a yield*. Native code
 	// writes its state and its place.
-	GenObject                            int32
-	ClassGenerator                       uint8
-	GenClosure, GenThis, GenVals         int32
-	GenPC, GenRare, GenSaved             int32
-	GenState, GenStarted, GenDelegating  int32
-	GenSuspendedStart, GenSuspendedYield uint8
-	GenExecuting, GenCompleted           uint8
+	GenObject                           int32
+	ClassGenerator                      uint8
+	GenClosure, GenThis, GenVals        int32
+	GenCallee                           int32
+	GenPC, GenRare, GenSaved            int32
+	GenState, GenStarted, GenDelegating int32
+	GenSuspendedYield                   uint8
+	GenExecuting, GenCompleted          uint8
 	// A generator made with room for the cursor of the first loop over it
 	// (the VM's generatorLoop) has the byte at GenRoom set until a loop
 	// takes it, the cursor's object GenRoomCursor bytes past the
@@ -2702,8 +2670,8 @@ type Encoding struct {
 	GenIterNextObj, GenIterNextIdx int32
 	GenIterIterObj, GenIterIterIdx int32
 	// A typed array is an object of class ClassTypedArray, whose data --
-	// which every one has, from before any code sees it -- is its view, the
-	// data's pointer word: as V8's JSTypedArray holds its data pointer and
+	// which every one has, from before any code sees it -- is its view, in
+	// Go's memory: as V8's JSTypedArray holds its data pointer and
 	// its length, the address of its first element is the pointer at
 	// TypedElems and how many elements are there the int at TypedLength,
 	// both of which hold while the uint64 at TypedEpoch is the one the
@@ -2720,28 +2688,30 @@ type Encoding struct {
 	ClassTypedArray                                uint8
 	TypedKind, TypedElems, TypedLength, TypedEpoch int32
 	// An arguments object is an object of class ClassArguments, its
-	// elements an array's, at ObjectElems; FlagMapped is the flags byte's
+	// elements an array's; FlagMapped is the flags byte's
 	// bit for a mapped one, whose elements alias its function's
 	// parameters, which native code does not read. 0 for an encoding
 	// with no arguments objects.
 	ClassArguments, FlagMapped uint8
 	// A function object made from script is one whose data's type word is
 	// FuncData: the pointer at FuncClosure, in the data, is its closure,
-	// whose function's address is at ClosureFn, its captured bindings'
-	// first cell at ClosureUpvalues and its realm at ClosureRealm; its
+	// whose function's address is at ClosureFn and its realm at
+	// ClosureRealm; the references of its captured bindings' cells lie in
+	// the object, from FuncCaptures on, and past them, in an arrow, the this
+	// it captured, at the next multiple of 8 (ExtraThisAt); its
 	// shared template at ClosureCode holds its environment at CodeEnv and
 	// the address of its register code at CodeReg (above) -- what a native
 	// call that checks the function, not the object (ssa.CallSite's
 	// ByCode), reads.
 	// The byte at FuncBound in the data is not 0 for a function
 	// Function.prototype.bind made.
-	FuncBound                                                      uint16
-	FuncData                                                       uint64
-	FuncClosure, ClosureFn, ClosureUpvalues, ClosureRealm, CodeEnv int32
+	FuncBound                                                   uint16
+	FuncData                                                    uint64
+	FuncClosure, ClosureFn, FuncCaptures, ClosureRealm, CodeEnv int32
 	// A function answers its name and length itself, whatever its layout,
 	// while the byte at FuncOwnProps of its data is 0: its length is the
-	// int32 at FuncLength, and its name the value at FuncName, once that is a
-	// string -- before, the VM makes it. Past that they are properties of its
+	// int32 at FuncLength, and its name the value at FuncName, once that is
+	// not 0 -- before, the VM makes it. Past that they are properties of its
 	// table, the length its first unless it was deleted. FuncName is 0 for an
 	// encoding with no such functions.
 	FuncOwnProps, FuncLength, FuncName int32
@@ -2752,19 +2722,19 @@ type Encoding struct {
 	// (CallEntry), 0 for none; the address of its entry at its start,
 	// which a call in tail position goes on at in the frame it gives up, at
 	// LinkBody, 0 with LinkEntry; the count of their calls at LinkIn; the
-	// function's parameters, locals, and locals and stack together at
-	// LinkParams, LinkLocals and LinkFrame; and its flags (LinkCoerce...)
+	// function's parameters, and its locals and stack together, at
+	// LinkParams and LinkFrame; and its flags (LinkCoerce...)
 	// at LinkFlags -- each a uint64.
 	ClosureCode, ClosureHint, HintSlotSize, HintSlotFn, HintSlotLink int32
 	// An arrow's function data has, at FuncExtra, a pointer to what it
-	// captured where it was made: the this at ExtraLexThis, a value, and,
-	// at ExtraLexThisRef, the binding of a derived constructor's this it
+	// captured where it was made: at ExtraThisAt, a uint32, where in the
+	// arrow itself the this lies, a value, and, at ExtraLexThisRef, the binding of a derived constructor's this it
 	// shares, nil for none. That binding holds the value at
 	// ThisBindingValue and, at ThisBindingInit, a byte, 1 once a super()
 	// has bound it, after which it never changes.
-	FuncExtra, ExtraLexThis, ExtraLexThisRef                                  int32
-	ThisBindingValue, ThisBindingInit                                         int32
-	LinkEntry, LinkBody, LinkIn, LinkParams, LinkLocals, LinkFrame, LinkFlags int32
+	FuncExtra, ExtraThisAt, ExtraLexThisRef                       int32
+	ThisBindingValue, ThisBindingInit                             int32
+	LinkEntry, LinkBody, LinkIn, LinkParams, LinkFrame, LinkFlags int32
 	// LinkGen is, in a generator's link, the address of its code's entry
 	// for a loop's step that resumes it natively (mir's Code.GenEntry), a
 	// uint64, 0 for none.
@@ -2787,31 +2757,6 @@ type Encoding struct {
 	// a call of Go does the rest; 0 for none.
 	LengthKey uint32
 
-	// String is every string's number word. A string's UTF-8 form's data
-	// pointer is at StringData, valid only when the pointer at StringLeft is
-	// nil (a rope's halves); StringLength is its length in UTF-16 code
-	// units, an int; a true byte at StringASCII says each byte is a code
-	// unit; and StringU16, when not nil, points to its code units -- a flat
-	// string's: a rope's word there is its right half. A true byte at
-	// StringBuilding marks a string a loop's appends grow in place, which
-	// ssa.OpFreeze clears.
-	String                                                                       uint64
-	StringData, StringLeft, StringLength, StringASCII, StringU16, StringBuilding int32
-	// StringStartsLow and StringEndsHigh are a string's bytes saying it
-	// starts with a low surrogate and ends with a high one, unpaired, which
-	// a short addition native code makes copies (mir's stringAddRoutine).
-	StringStartsLow, StringEndsHigh int32
-	// Symbol is every symbol's number word, its pointer word the symbol.
-	Symbol uint64
-
-	// UpvalueSlot is the offset, in a captured binding's cell, of the
-	// pointer to its value (Context.Upvalues); UpvalueClosed of the value
-	// a cell holds itself, where the pointer of a cell of its own points,
-	// and UpvalueSize a cell's size: a block of n cells native code takes
-	// from a pool (ssa.GoCells) is the n pointers to them, then the n
-	// cells, linked.
-	UpvalueSlot, UpvalueClosed, UpvalueSize int32
-
 	// Math.random's cache (ssa.OpRandomF64): RandomCount is the offset of
 	// how many numbers are left in it, an int64, and RandomNumbers of the
 	// numbers, float64s, the next at that count less one.
@@ -2823,18 +2768,17 @@ type Encoding struct {
 	// MakersNewTarget).
 	ExtraRare int32
 
-	// An accessor property's value (ssa.OpAccessorIs) is a slot whose number
-	// word is Accessor and whose pointer word points to its pair: the
-	// getter's function object at AccessorGetter, the setter's at
-	// AccessorSetter, nil for none.
+	// An accessor property's value (ssa.OpAccessorIs) is a reference of tag
+	// Accessor to its pair: the reference of the getter's function object,
+	// a uint32, at AccessorGetter, the setter's at AccessorSetter, 0 for
+	// none.
 	Accessor                       uint64
 	AccessorGetter, AccessorSetter int32
 
 	// An object's properties: ObjectShape is the offset of its shape
 	// pointer, which says where each property is and what it is, and
 	// ObjectProps of the pointer to their values, a value each, in order:
-	// as many as the uint32 at ObjectPropsLen says, in room for as many as
-	// the uint32 at ObjectPropsCap. An object with properties has a shape,
+	// as many as the uint32 at ObjectPropsLen says. An object with properties has a shape,
 	// and their keys and attributes are its: the slice at ShapeKeys, an
 	// entry of KeySize bytes each, at the values' positions, with the key,
 	// a uint32 atom, at PropertyKey and a flags byte at PropertyFlags.
@@ -2843,14 +2787,14 @@ type Encoding struct {
 	// and one with none and no properties has none, a nil pointer at
 	// ObjectShape.
 	ObjectShape, ObjectProps, ShapeKeys, KeySize, PropertyKey, PropertyFlags int32
-	ObjectPropsLen, ObjectPropsCap                                           int32
+	ObjectPropsLen                                                           int32
 	// ObjectRoom is where the room an ordinary object carries for its
 	// values starts in the object, where ObjectProps points while it holds
 	// them (ssa.Func's Inside); 0 where code never relies on it.
 	ObjectRoom int32
 	ShapeProto int32
 	// ShapeNum is the offset of a shape's number, a uint32, which the
-	// caches hash a shape by (MegaSet).
+	// caches but the megamorphic one hash a shape by.
 	ShapeNum int32
 	// A shared shape's first transition: the pointer at ShapeNext, the
 	// shape a property added makes -- nil for none -- of the key, the
@@ -2864,14 +2808,14 @@ type Encoding struct {
 	CPU
 
 	// WriteBarrier is the address of the byte compiled Go tests before it
-	// stores a pointer: the runtime's write-barrier flag, set while the
-	// collector marks. A store that changes a pointer word exits to Go
-	// while it is set, and otherwise stores, as compiled Go does. It
-	// cannot change between the test and the store: Go sets it only with
-	// the world stopped, which native code, never a preemption point, is
-	// not. A call of Go
-	// (Context.GoOp) is one, so nothing is taken for the flag across it:
-	// every store tests it again.
+	// stores a pointer: the Go runtime's write-barrier flag, set while Go's
+	// collector marks. A store of a pointer of Go's into Go's memory goes
+	// through StoreRef while it is set, and otherwise stores, as compiled Go
+	// does; a store of a value has the engine heap's own barrier instead.
+	// The flag cannot change between the test and the store: Go sets it only
+	// with the world stopped, which native code, never a preemption point,
+	// is not. A call of Go (Context.GoOp) is one, so nothing is taken for
+	// the flag across it: every store tests it again.
 	WriteBarrier uint64
 	// CallGo is where native code jumps to call Go (Context.GoOp): the
 	// address of jit's callGo, an assembly routine that, to the Go
@@ -2893,10 +2837,10 @@ type Encoding struct {
 	// context's register, the call's description (a *GoCallState) in
 	// amd64's RCX and arm64's R17, and where the call goes on in amd64's
 	// RAX and arm64's R15; it comes back there, or Fail bytes past it where
-	// Go did nothing, with the result's number word in amd64's R11 and
-	// arm64's R16 -- its pointer word in the call's keep cell, as any call
-	// of Go leaves it -- and every register but the context's and the
-	// stack's clobbered. 0 sends every such call to CallGo.
+	// Go did nothing, with the result's word in amd64's R11 and arm64's
+	// R16, and in the call's keep cell, as any call of Go leaves it -- and
+	// every register but the context's and the stack's clobbered. 0 sends
+	// every such call to CallGo.
 	LeafFast uint64
 	// GoFast is where native code jumps, as to LeafFast, for any other
 	// call of Go whose live registers its site saves (mir's
@@ -2904,8 +2848,9 @@ type Encoding struct {
 	// and makes the call as CallGo's would, but for the code's own routine
 	// and the dispatch through jit.HostCall, and comes straight back, or
 	// Fail bytes past, with every register but the context's and the
-	// stack's clobbered. Its inputs are LeafFast's. 0 sends every such call
-	// to CallGo.
+	// stack's clobbered. Its inputs are LeafFast's. It sets the context's
+	// FrameMap for the call, as LeafFast and the routines of GoStubs that
+	// take a description do. 0 sends every such call to CallGo.
 	GoFast uint64
 	// JITIn is where a call of Go that saves every register (mir's
 	// savingCall) goes, in place of CallGo, while its level's context has a
@@ -2962,8 +2907,8 @@ type Encoding struct {
 	// arm64's link register kept). What each takes is its GoStub's. 0 sends
 	// its calls the general way, GoFast or CallGo.
 	GoStubs [MaxGoStubs]uint64
-	// StoreRef is where native code jumps to store a pointer word while
-	// the collector marks, as V8's code calls its write barrier: the
+	// StoreRef is where native code jumps to store a pointer of Go's while
+	// Go's collector marks, as V8's code calls its write barrier: the
 	// address of jit's storeRef, which, as callGo, is to the Go runtime a
 	// function the code's Go caller called, and stores with Go's write
 	// barrier. Its inputs are amd64's RAX (the word's address), RCX (the
@@ -3009,7 +2954,7 @@ const (
 	ElemBigUint64
 )
 
-// NumberLimit bounds number words: a word below it holds a number, and
+// NumberLimit bounds numbers: a value's word below it holds a number, and
 // every tag is at or above it.
 const NumberLimit = 0xFFF8000000000000
 
@@ -3050,7 +2995,7 @@ const NumberLimit = 0xFFF8000000000000
 // comparison's.
 // GoClosurePool is the kind of a closure's (ssa.GoClosure) whose native
 // code takes it from a pool, the pool's address the first operand's
-// pointer word: Go makes it, as it makes any, and fills the pool again if
+// Ref: Go makes it, as it makes any, and fills the pool again if
 // it ran out. An entry's cells (ssa.GoCells) taken from a pool are of the
 // same kind.
 //
@@ -3266,8 +3211,8 @@ const (
 // none, each valid while its first byte is set; the objects at
 // IterValuesObj and IterNextObj hold Array.prototype's Symbol.iterator and
 // next at the int32 positions at IterValuesAt and IterNextAt of their
-// values, which are the intrinsics where their pointer words are the
-// pointers at IterValuesFn and IterNextFn; and the pointer at IterProto is
+// values, which are the intrinsics where they are the functions at
+// IterValuesFn and IterNextFn; and the object at IterProto is
 // Array.prototype.
 const (
 	IterCellArray = 0
@@ -3311,27 +3256,25 @@ const (
 // (its keyAtoms), which a for...in's step over an array's indices writes
 // and an element read by a key string reads (ssa.Func's KeyAtoms): 1 <<
 // KeyAtomsBits entries of KeyAtomSize bytes, in sets of 1 <<
-// KeyAtomsWaysLog. A string of pointer word k is in set ((k >>
+// KeyAtomsWaysLog. A string k bytes into the heap is in set ((k >>
 // KeyAtomsAddrShift) * KeyAtomsMul) >> (64 - KeyAtomsBits +
-// KeyAtomsWaysLog), whose entries follow each
-// other, in whichever of them names it: the pointer at KeyAtomString is
-// k. It names an atom where the byte at KeyAtomNone is 0: the uint32 at
-// KeyAtomAtom, an array index i where it is AtomIndexTag|i. A string with
-// no entry in its set is given the way the byte at KeyAtomNext of the
-// set's first entry says, which then moves on to the next way, round: the
-// oldest entry leaves. A key's entry is written in that order, its
-// string's word last, through the write barrier while the collector
-// marks; an entry of the string already only has its atom and none
-// written.
+// KeyAtomsWaysLog), whose entries follow each other, in whichever of them
+// names it: the uint32 at KeyAtomString is its reference. It names an atom
+// where the byte at KeyAtomNone is 0: the uint32 at KeyAtomAtom, an array
+// index i where it is AtomIndexTag|i. A string with no entry in its set is
+// given the way the byte at KeyAtomNext of the set's first entry says,
+// which then moves on to the next way, round: the oldest entry leaves. A
+// key's entry is written in that order, its string's reference last; an
+// entry of the string already only has its atom and none written.
 //
 // The VM's strings of the integers below IntStrings (ssa.Func's
-// IntStrings), each a pointer, nil while none has been made, are those a
+// IntStrings), each a reference, 0 while none has been made, are those a
 // for...in hands out for an array's indices.
 const (
 	KeyAtomsBits    = 8
 	KeyAtomsWaysLog = 2
 	KeyAtomsMul     = 0x9E3779B97F4A7C15
-	// KeyAtomsAddrShift is how far a string's pointer word is shifted
+	// KeyAtomsAddrShift is how far a string's offset in the heap is shifted
 	// down, to its 16-byte granule, before it is multiplied.
 	KeyAtomsAddrShift = 4
 	KeyAtomSize       = 16
@@ -3368,22 +3311,20 @@ type HeapCell struct {
 // TableEntry is a function of a function table of typed code, as a call
 // through the table calls it natively (ssa.CallSite's Table): the
 // function object, the closure whose code the call enters -- the
-// function's typed code's -- its captured bindings' first cell, and the
-// link of that code (Encoding's Link fields). Native code finds the entry
+// function's typed code's -- and the link of that code (Encoding's Link fields). Native code finds the entry
 // by the call's index into the table, which validation masks to the
 // table's length, rather than by comparing the function with each.
 type TableEntry struct {
-	Callee, Closure, Upvalues, Link uintptr
+	Callee, Closure, _, Link uintptr
 }
 
 // The offsets of TableEntry's fields, and its size's log2: four words, of
 // a uintptr's size, 32 bytes where the JIT is built.
 const (
-	OffTableCallee   = int32(unsafe.Offsetof(TableEntry{}.Callee))
-	OffTableClosure  = int32(unsafe.Offsetof(TableEntry{}.Closure))
-	OffTableUpvalues = int32(unsafe.Offsetof(TableEntry{}.Upvalues))
-	OffTableLink     = int32(unsafe.Offsetof(TableEntry{}.Link))
-	TableEntryShift  = 3 + int(unsafe.Sizeof(uintptr(0)))/4
+	OffTableCallee  = int32(unsafe.Offsetof(TableEntry{}.Callee))
+	OffTableClosure = int32(unsafe.Offsetof(TableEntry{}.Closure))
+	OffTableLink    = int32(unsafe.Offsetof(TableEntry{}.Link))
+	TableEntryShift = 3 + int(unsafe.Sizeof(uintptr(0)))/4
 )
 
 var _ [1<<TableEntryShift - unsafe.Sizeof(TableEntry{})]struct{}
@@ -3415,8 +3356,8 @@ const (
 	SlotF64
 )
 
-// RawWord is the number word a typed code's raw slot of kind k is written
-// with, of the value whose number word is num: an int32 slot the low 32
+// RawWord is the word a typed code's raw slot of kind k is written
+// with, of the value whose word is num: an int32 slot the low 32
 // bits of the number's ToInt32 -- a number of a raw int32 is one already
 // -- a float64 slot the number's bits, a NaN canonical as a value's is.
 func RawWord(k uint8, num uint64) uint64 {

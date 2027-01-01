@@ -92,7 +92,7 @@ func TestJITWebToolingChecks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		names := strings.Split(list.Go(), ",")
+		names := strings.Split(r.strGo(list), ",")
 		if !slices.Equal(names, webtoolingTools) {
 			t.Fatalf("the suite's tools are %v, want %v", names, webtoolingTools)
 		}

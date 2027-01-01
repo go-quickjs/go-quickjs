@@ -3,12 +3,12 @@
 package vm
 
 import (
-	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // callbackSetup's functions each make a loop of a built-in's call whose
@@ -241,18 +241,17 @@ func TestJITCallbackEnteredByGo(t *testing.T) {
 // jitCallbackMallocs is how many allocations src makes in r, a run of it.
 // The count is the process's: it begins once the freezing worker, which a
 // collection's aging may start beside the run, is done (AwaitFreezing).
-func jitCallbackMallocs(t *testing.T, r *Runtime, src string) uint64 {
+// It fails t where the run takes more than most bytes of the engine's heap.
+func jitCallbackMallocs(t *testing.T, r *Runtime, src string, most uint64) uint64 {
 	t.Helper()
 	jitCountsTheEngine(t)
 	prog := compileForTest(t, src)
-	var before, after runtime.MemStats
 	regcomp.AwaitFreezing()
-	runtime.ReadMemStats(&before)
+	before := figuresOf(r)
 	if _, err := r.Run(prog); err != nil {
 		t.Fatal(err)
 	}
-	runtime.ReadMemStats(&after)
-	return after.Mallocs - before.Mallocs
+	return before.since(t, r, most).mallocs
 }
 
 // jitCountsTheEngine has the runtimes of t check no walk at its calls of
@@ -308,11 +307,17 @@ func TestJITCallbackNotMade(t *testing.T) {
 		function eachFunction(k) { let s = 0; nums.forEach(function (x, i) { s += x * k + i }); return s }
 		function drive(n) { let r = 0; for (let i = 0; i < n; i++) r += eachArrow(i) + someArrow(i) + reduceArrow(i) + eachFunction(i); return r }`
 	rounds := []string{`drive(60)`, `drive(60)`, `drive_eachKnown(60)`, `drive_eachKnown(60)`}
-	// What a call allocates, 4,000 calls of the callbacks' makers more.
-	perCall := func(r *Runtime) float64 {
-		few := jitCallbackMallocs(t, r, `drive(100)`)
-		many := jitCallbackMallocs(t, r, `drive(1100)`)
-		return (float64(many) - float64(few)) / 4000
+	// What a call allocates, 4,000 calls of the callbacks' makers more: of
+	// Go's heap, whose part of a closure is made many at once, and bytes of
+	// the engine's, the closure's object.
+	perCall := func(r *Runtime) (goAllocs, heapBytes float64) {
+		fewBefore := r.heap.TotalAllocatedBytes()
+		few := jitCallbackMallocs(t, r, `drive(100)`, anyBytes)
+		fewBytes := r.heap.TotalAllocatedBytes() - fewBefore
+		manyBefore := r.heap.TotalAllocatedBytes()
+		many := jitCallbackMallocs(t, r, `drive(1100)`, anyBytes)
+		manyBytes := r.heap.TotalAllocatedBytes() - manyBefore
+		return (float64(many) - float64(few)) / 4000, (float64(manyBytes) - float64(fewBytes)) / 4000
 	}
 	// The callbacks not inlined: called natively, each closure made.
 	jitTestSwitch(t, func(jc *jitTestConfig) {
@@ -320,35 +325,35 @@ func TestJITCallbackNotMade(t *testing.T) {
 	})
 	called := jitAgreesForTest(t, setup, rounds...)
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.noInline = nil })
-	made := perCall(called)
+	made, madeBytes := perCall(called)
 	r := jitAgreesForTest(t, setup, rounds...)
 	for _, name := range []string{"eachArrow", "someArrow", "reduceArrow", "eachFunction", "eachKnown"} {
 		if c := jitCallbackCodeForTest(r, name); !c.code || !c.loops || c.inlined == 0 {
-			t.Fatalf("%s inlines no loop's callback: %+v", name, c.e)
+			countFatalf(t, "%s inlines no loop's callback: %+v", name, c.e)
 		}
 		if c := jitCallbackCodeForTest(called, name); !c.code || !c.loops || c.inlined != 0 {
-			t.Fatalf("%s inlines its loop's callback where it may not: %+v", name, c.e)
+			countFatalf(t, "%s inlines its loop's callback where it may not: %+v", name, c.e)
 		}
 	}
 	callees := func() uint64 { return jitLinkInNamedForTest(r, "", "addTotal") }
 	natives := callees()
 	hosts, goCalls, materialized := r.jit.hosts, r.jit.goCalls, r.jit.materialized
-	inlined := perCall(r)
+	inlined, inlinedBytes := perCall(r)
 	if n := callees() - natives; n != 0 {
-		t.Errorf("the callbacks were called natively %d times", n)
+		countErrorf(t, "the callbacks were called natively %d times", n)
 	}
 	if r.jit.hosts != hosts || r.jit.goCalls != goCalls || r.jit.materialized != materialized {
-		t.Errorf("the loops left native code %d times, called Go %d times, made %d closures", r.jit.hosts-hosts, r.jit.goCalls-goCalls, r.jit.materialized-materialized)
+		countErrorf(t, "the loops left native code %d times, called Go %d times, made %d closures", r.jit.hosts-hosts, r.jit.goCalls-goCalls, r.jit.materialized-materialized)
 	}
-	if made-inlined < 0.9 {
-		t.Errorf("a call of a callback's maker allocates %.2f times, %.2f where the callback is not inlined", inlined, made)
+	if inlined > 0.01 || inlinedBytes > 0.1 || madeBytes < 0.9*heap.FunctionHdrSize {
+		countErrorf(t, "a call of a callback's maker allocates %.2f Go / %.1f heap bytes, %.2f Go / %.1f heap bytes where not inlined", inlined, inlinedBytes, made, madeBytes)
 	}
 	natives = callees()
 	if _, err := r.Run(compileForTest(t, `drive_eachKnown(100)`)); err != nil {
 		t.Fatal(err)
 	}
 	if n := callees() - natives; n != 0 {
-		t.Errorf("addTotal was called natively %d times", n)
+		countErrorf(t, "addTotal was called natively %d times", n)
 	}
 }
 

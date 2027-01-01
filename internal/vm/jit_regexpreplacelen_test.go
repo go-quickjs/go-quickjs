@@ -35,7 +35,7 @@ func TestJITRegExpReplaceLen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), want[0]+" # "+want[1]+" # "+want[2]; got != want {
+		if got, want := r.strGo(v.String()), want[0]+" # "+want[1]+" # "+want[2]; got != want {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, want)
 		}
 		release()

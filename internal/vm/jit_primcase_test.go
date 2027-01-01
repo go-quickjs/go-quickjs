@@ -149,6 +149,7 @@ func TestJITPrimitiveCaseReplaced(t *testing.T) {
 // process's count does not change.
 func jitCollectionsForTest(r *Runtime) [2]uint64 {
 	var m runtime.MemStats
+	// Go's alone: its collector's cycles are counted.
 	runtime.ReadMemStats(&m)
 	return [2]uint64{uint64(m.NumGC), r.jit.flushGC}
 }

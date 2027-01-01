@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -35,9 +36,12 @@ func argsOutAnswers(t *testing.T, r *Runtime, part []string) {
 	run := func(src string) Value {
 		t.Helper()
 		v, err := r.Run(compileForTest(t, src))
+		// The jobs may collect.
+		held := r.NewHostRoot(v)
 		if err == nil {
 			err = r.DrainJobs()
 		}
+		runtime.KeepAlive(held)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,8 +49,8 @@ func argsOutAnswers(t *testing.T, r *Runtime, part []string) {
 	}
 	run(string(js))
 	for i := 0; i+1 < len(part); i += 2 {
-		run("var argsOutAnswer = " + run("argsOutSource("+part[i]+")").String().Go())
-		if got := run("argsOutAnswer() + ''").String().Go(); got != part[i+1] {
+		run("var argsOutAnswer = " + r.strGo(run("argsOutSource("+part[i]+")").String()))
+		if got := r.strGo(run("argsOutAnswer() + ''").String()); got != part[i+1] {
 			t.Errorf("seed %s: %s, want %s", part[i], got, part[i+1])
 		}
 	}

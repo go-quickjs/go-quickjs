@@ -1,19 +1,25 @@
 package stringgen
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // emitRoutineSubstring emits RoutineSubstring for abi.GoStubSubstring: a
 // leaf's call of String.prototype.slice, substring or substr (the method in
-// the call's op's high half), of a flat ASCII string and arguments that are
-// integers or undefined, made as the built-in makes it and with the string
-// it would return -- the empty string, the runtime's string of one
-// character (abi.Context.CharStrings), the string itself where the cut is
-// all of it, and otherwise a view of its bytes, a String of the routines'
-// pool of 48-byte ones (jitStringScratch.ropePool), as String.Substring
-// cuts an ASCII string. An empty pool is filled by Go (jitStrRefillRope);
-// one Go does not fill, any other string or argument, a runtime's hook or
-// meter, goes on to the leaf's call in Go (jitLeafFast), which makes the
-// call as it found it. Every pointer the routine stores goes through
-// emitStorePtr, the write barrier's routine while the collector marks, so
-// that it does the same work then.
+// the call's op's high half), of an ASCII string whose bytes are its own, flat
+// or KindExternString (but one a loop still builds), of a KindSliceString of
+// such a one, or of the rope flattened to either, and arguments that are
+// integers or undefined,
+// made as the built-in makes it and with the string it would return -- the
+// empty string, the runtime's string of one character (abi.Context.CharStrings),
+// the string itself where the cut is all of it, a zero-copy 32-byte
+// KindSliceString from jitStringScratch.slicePool whenever heap.AllocSliceString
+// slices (cutLen >= 64 && rootParentLen <= 4*cutLen, including cutLen > 128),
+// and otherwise a fresh flat ASCII string copied from the routines' flat string
+// pools (jitStringScratch.strPools) whenever cutLen <= 128. Copies exceeding
+// 128 bytes (rootParentLen > 4*cutLen), an empty pool Go does not fill, any
+// other string or argument, a runtime's hook or meter, go on to the leaf's call
+// in Go (jitLeafFast), which makes the call as it found it. Engine-heap Values
+// and strings carry no Go pointers, so the routine runs identically whether
+// Go's collector is marking or not.
 // Entry: rS=ctx, r1=st (*abi.GoCallState), r0=back.
 func (e *emitter) emitRoutineSubstring() {
 	m := e.m
@@ -30,19 +36,49 @@ func (e *emitter) emitRoutineSubstring() {
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condNE, bail)
 
-	// The receiver, GoArgs[1]: a flat ASCII string, r4, of length r5.
-	m.MovImm(r5, e.stringBits)
-	m.Load(r3, rS, e.offCtxGoArgs+16+e.offValNum)
-	m.Op(aluCmp, r3, r5, true)
+	// The receiver, GoArgs[1], r4 (ptr), of length r5: a rope's flattened
+	// string takes its place among the arguments, as a slice's parent is no
+	// rope.
+	m.Load(r3, rS, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitUnboxString(r3, r4, r5, bail) // r4 = sRef
+	m.Load(r3, rS, e.offCtxCageBase)
+	e.emitDerefRef(r4, r4, r3) // r4 = sPtr
+	recvOK, recvAgain, recvNotThin, recvExtern := m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel()
+	m.Bind(recvAgain)
+	m.LoadU8(r2, r4, e.offStrKind)
+	m.OpImm(aluCmp, r2, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condE, recvOK)
+	m.OpImm(aluCmp, r2, int32(heap.KindThinString), false)
+	m.Jcc(condNE, recvNotThin)
+	m.LoadU32(r5, r4, e.offConsLeft)
+	e.emitDerefRef(r4, r5, r3)
+	m.MovImm(r2, e.stringBits)
+	m.Op(aluOr, r5, r2, true)
+	m.Store(rS, e.offCtxGoArgs+16+e.offGoArgNum, r5)
+	m.Jmp(recvAgain)
+	m.Bind(recvNotThin)
+	m.MovRR(r5, r4) // whose bytes they are
+	m.OpImm(aluCmp, r2, int32(heap.KindExternString), false)
+	m.Jcc(condE, recvExtern)
+	m.OpImm(aluCmp, r2, int32(heap.KindSliceString), false)
 	m.Jcc(condNE, bail)
-	m.Load(r4, rS, e.offCtxGoArgs+16+e.offValRef)
-	m.Load(r3, r4, e.offStrLeft)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condNE, bail)
-	m.LoadU8(r3, r4, e.offStrASCII)
-	m.Op(aluTest, r3, r3, false)
+	m.LoadU16(r2, r4, e.offStrAux16)
+	m.OpImm(aluTest, r2, int32(heap.StrFlagASCII), false)
 	m.Jcc(condE, bail)
-	m.Load(r5, r4, e.offStrLength)
+	m.LoadU32(r2, r4, e.offSliceParent)
+	e.emitDerefRef(r5, r2, r3)
+	m.LoadU8(r2, r5, e.offStrKind)
+	m.OpImm(aluCmp, r2, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condE, recvOK)
+	m.OpImm(aluCmp, r2, int32(heap.KindExternString), false)
+	m.Jcc(condNE, bail)
+	m.Bind(recvExtern)
+	m.LoadU16(r2, r5, e.offStrAux16)
+	m.OpImm(aluAnd, r2, int32(heap.StrFlagASCII|heap.StrFlagBuilding), false)
+	m.OpImm(aluCmp, r2, int32(heap.StrFlagASCII), false)
+	m.Jcc(condNE, bail)
+	m.Bind(recvOK)
+	m.LoadU32(r5, r4, e.offStrLength)
 
 	// The arguments' count, r6, and the method, r7.
 	m.Load(r7, r1, e.offStOp)
@@ -54,14 +90,14 @@ func (e *emitter) emitRoutineSubstring() {
 	// The first argument, r9, 0 where undefined; the second, r10, and r11
 	// 1 where it is undefined.
 	startUndef, startDone := m.NewLabel(), m.NewLabel()
-	e.emitSubstringArg(e.offCtxGoArgs+32+e.offValNum, 0, r9, startUndef)
+	e.emitSubstringArg(e.offCtxGoArgs+32+e.offGoArgNum, 0, r9, startUndef)
 	m.Jmp(startDone)
 	m.Bind(startUndef)
 	m.MovImm(r9, 0)
 	m.Bind(startDone)
 	m.MovImm(r11, 0)
 	endUndef, endDone := m.NewLabel(), m.NewLabel()
-	e.emitSubstringArg(e.offCtxGoArgs+48+e.offValNum, 1, r10, endUndef)
+	e.emitSubstringArg(e.offCtxGoArgs+48+e.offGoArgNum, 1, r10, endUndef)
 	m.Jmp(endDone)
 	m.Bind(endUndef)
 	m.MovImm(r11, 1)
@@ -120,102 +156,213 @@ func (e *emitter) emitRoutineSubstring() {
 	m.Op(aluAdd, r10, r9, true)
 
 	// What the cut is, by its length, r11: none, one character, all of
-	// the string, or a view.
+	// the string, or a pooled flat copy (matching AllocSliceString's
+	// retention ratio rule).
 	m.Bind(cut)
 	m.MovRR(r11, r10)
 	m.Op(aluSub, r11, r9, true)
-	empty, one, view, result := m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel()
+	empty, one, copyOut, result := m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel()
 	m.Op(aluTest, r11, r11, true)
 	m.Jcc(condLE, empty)
 	m.OpImm(aluCmp, r11, 1, true)
 	m.Jcc(condE, one)
 	m.Op(aluTest, r9, r9, true)
-	m.Jcc(condNE, view)
+	m.Jcc(condNE, copyOut)
 	m.Op(aluCmp, r10, r5, true)
-	m.Jcc(condNE, view)
-	m.MovRR(r10, r4) // all of it: the string itself
+	m.Jcc(condNE, copyOut)
+	// All of it: the string Ref itself (low 32 bits of GoArgs[1].Num).
+	m.LoadU32(r10, rS, e.offCtxGoArgs+16+e.offGoArgNum)
 	m.Jmp(result)
 
-	// One character, ASCII: the runtime's string of it.
+	// One character, ASCII: the runtime's string of it (8-byte Value array).
 	m.Bind(one)
 	m.Load(r2, rS, e.offCtxCharStrings)
 	m.Op(aluTest, r2, r2, true)
 	m.Jcc(condE, bail)
-	m.Load(r3, r4, e.offStrS)
+	oneFlat := m.NewLabel()
+	m.LoadU8(r3, r4, e.offStrKind)
+	m.OpImm(aluCmp, r3, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condE, oneFlat)
+	m.OpImm(aluCmp, r3, int32(heap.KindSliceString), false)
+	m.Jcc(condNE, oneFlat)
+	m.LoadU32(r7, r4, e.offSliceByteOff)
+	m.Op(aluAdd, r9, r7, true)
+	m.LoadU32(r3, r4, e.offSliceParent)
+	m.Load(r7, rS, e.offCtxCageBase)
+	e.emitDerefRef(r4, r3, r7)
+	m.Bind(oneFlat)
+	e.emitOwnASCII(r3, r4)
 	m.LoadIdx8(r3, r3, r9)
-	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Op(aluAdd, r2, r3, true)
-	m.Load(r10, r2, e.offValRef)
+	m.LoadU32(r10, r2, 0) // String Ref (low 32 bits of 8-byte Value)
 	m.Jmp(result)
 
 	m.Bind(empty)
 	e.emitScratchOf(r2)
 	m.Load(r10, r2, e.offSsEmptyStr)
 
-	// r10, made with nothing allocated, to the keep cell.
+	// r10 (String Ref), made with nothing allocated, to the keep cell.
 	m.Bind(result)
 	e.emitSwitchToScratch()
 	e.emitStoreKeepResult(r10)
 	m.Jmp(e.finishLeafReturn)
 
-	// A view: a String of the pool, its bytes s's from the start, r9, the
-	// cut's length, r11, ASCII.
-	m.Bind(view)
+	// A substring of 2..len-1 bytes: resolve root parent (unwrapping
+	// KindSliceString, so that Parent is flat or external), then follow
+	// heap.AllocSliceString's exact retention ratio rule:
+	//   cutLen >= 64 && rootParentLen <= 4*cutLen -> zero-copy KindSliceString
+	//   otherwise (cutLen <= 128) -> pooled FlatASCIIString copy
+	//   otherwise (cutLen > 128 && rootParentLen > 4*cutLen) -> bail to Go.
+	m.Bind(copyOut)
+	m.LoadU32(r6, rS, e.offCtxGoArgs+16+e.offGoArgNum) // rootParentRef (default: receiver)
+	parentReady := m.NewLabel()
+	m.LoadU8(r2, r4, e.offStrKind)
+	m.OpImm(aluCmp, r2, int32(heap.KindSliceString), false)
+	m.Jcc(condNE, parentReady)
+	// Unwrap KindSliceString: rootParentRef = s.Parent, start += s.ByteOffset,
+	// rootParentLen = parent.ByteLen.
+	m.LoadU32(r6, r4, e.offSliceParent)
+	m.LoadU32(r2, r4, e.offSliceByteOff)
+	m.Op(aluAdd, r9, r2, true)
+	m.Load(r5, rS, e.offCtxCageBase)
+	e.emitDerefRef(r2, r6, r5)
+	m.LoadU32(r5, r2, e.offStrByteLen)
+	m.Bind(parentReady)
+
+	doCopy := m.NewLabel()
+	makeSlice := m.NewLabel()
+	m.OpImm(aluCmp, r11, 64, true)
+	m.Jcc(condB, doCopy)
+	// cutLen >= 64: zero-copy KindSliceString when rootParentLen (r5) <= 4 * cutLen.
+	m.MovRR(r2, r11)
+	m.ShiftImm(shiftLeft, r2, 2, true)
+	m.Op(aluCmp, r5, r2, true)
+	m.Jcc(condBE, makeSlice)
+
+	// Short slice (< 64) or oversized parent (> 4*cutLen): copy if <= jitStrMaxRoom (128).
+	m.Bind(doCopy)
+	m.OpImm(aluCmp, r11, int32(e.jitStrMaxRoom), true)
+	m.Jcc(condA, bail)
 	e.emitSwitchToScratch()
-	m.Store(rS, e.offSsSaveN, r9)
-	m.Store(rS, e.offSsSaveTotal, r11)
+	m.Store(rS, e.offSsSaveN, r9)      // totalByteOff
+	m.Store(rS, e.offSsSaveTotal, r11) // cutLen
+	m.Store(rS, e.offSsSaveSlot, r6)   // rootParentRef
+
+	// Select pool class cls = min((cutLen - 1) >> 4, 5).
+	m.MovRR(r2, r11)
+	m.OpImm(aluSub, r2, 1, true)
+	m.ShiftImm(shiftRight, r2, 4, true)
+	m.OpImm(aluCmp, r2, 5, true)
+	subClsOK := m.NewLabel()
+	m.Jcc(condBE, subClsOK)
+	m.MovImm(r2, 5)
+	m.Bind(subClsOK)
+	m.Store(rS, e.offSsSaveFlags, r2)
+
 	refill, have := m.NewLabel(), m.NewLabel()
-	m.Load(r7, rS, e.offSsRopePool)
+	m.Lea(r3, rS, e.offSsStrPools)
+	m.LoadIdx64(r7, r3, r2)
 	m.Op(aluTest, r7, r7, true)
 	m.Jcc(condE, refill)
-	m.Load(r2, r7, e.offPoolCount)
-	m.Op(aluTest, r2, r2, true)
+	m.Load(r3, r7, e.offPoolCount)
+	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condNE, have)
 	m.Bind(refill)
-	e.emitCallRefillImm(e.jitStrRefillRope)
-	m.Load(r7, rS, e.offSsRopePool)
+	m.OpImm(aluAdd, r2, int32(e.jitStrRefill0), true)
+	e.emitCallRefill(r2)
+	m.Load(r2, rS, e.offSsSaveFlags)
+	m.Lea(r3, rS, e.offSsStrPools)
+	m.LoadIdx64(r7, r3, r2)
 	m.Op(aluTest, r7, r7, true)
 	m.Jcc(condE, e.bailJoin)
-	m.Load(r2, r7, e.offPoolCount)
-	m.Op(aluTest, r2, r2, true)
+	m.Load(r3, r7, e.offPoolCount)
+	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, e.bailJoin)
 	m.Bind(have)
 
-	// The view's bytes, through the barrier: the pool keeps the String
-	// until it is taken.
-	e.emitRopePoolTop(r7)
-	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r3, r2, e.offCtxGoArgs+16+e.offValRef)
-	m.Load(r1, r3, e.offStrS)
-	m.Load(r2, rS, e.offSsSaveN)
-	m.Op(aluAdd, r1, r2, true)
-	m.Lea(r0, r7, e.offStrS)
-	e.emitStorePtr(r0, r1)
+	// Peek outRef = pool.Refs[count-1] and copy cutLen bytes from rootParent[totalByteOff:].
+	e.emitPeekPoolRef(r10, r7) // r10 = outRef
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r7, r10, r2)        // r7 = outPtr
+	m.LoadU32(r5, rS, e.offSsSaveSlot) // rootParentRef
+	e.emitDerefRef(r6, r5, r2)         // rootParentPtr
+	e.emitOwnASCII(r5, r6)
+	m.Load(r2, rS, e.offSsSaveN) // totalByteOff
+	m.Op(aluAdd, r5, r2, true)   // src = rootParentBytes + totalByteOff
+	m.Lea(r4, r7, heap.StringHdrSize)
+	m.Load(r6, rS, e.offSsSaveTotal) // cutLen
+	subCpBack := m.NewLabel()
+	m.LeaLabel(r8, subCpBack)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(subCpBack)
 
-	// Its lengths and ASCII mark; the rest of a pool's String is zero.
-	e.emitRopePoolTop(r7)
+	// Write FlatASCIIString header metadata on outPtr (r7).
 	m.Load(r2, rS, e.offSsSaveTotal)
-	m.Store(r7, e.offStrS+8, r2)
-	m.Store(r7, e.offStrLength, r2)
-	m.MovImm(r2, 1)
-	m.Store8(r7, e.offStrASCII, r2)
+	m.Store32(r7, e.offStrLength, r2)
+	m.Store32(r7, e.offStrByteLen, r2)
+	m.MovImm(r2, uint64(heap.StrFlagASCII))
+	m.Store16(r7, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r7, e.offStrAux32, r2)
 
-	// To the keep cell, then taken from the pool.
-	e.emitStoreKeepResult(r7)
-	m.Load(r9, rS, e.offSsRopePool)
-	m.Load(r2, r9, e.offPoolCount)
-	m.OpImm(aluSub, r2, 1, true)
-	m.Store(r9, e.offPoolCount, r2)
-	m.ShiftImm(shiftLeft, r2, 3, true)
-	m.Op(aluAdd, r2, r9, true)
-	m.Lea(r0, r2, e.offPoolObjects)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+	// Store outRef in the keep cell, then pop strPools[cls].
+	e.emitStoreKeepResult(r10)
+	m.Load(r2, rS, e.offSsSaveFlags)
+	m.Lea(r3, rS, e.offSsStrPools)
+	m.LoadIdx64(r9, r3, r2)
+	e.emitPopPoolRef(r9)
+	m.Jmp(e.finishLeafReturn)
+
+	// Zero-copy 32-byte KindSliceString from ss.slicePool (cutLen >= 64 &&
+	// rootParentLen <= 4*cutLen). emitAcquireSlice ensures the slice node is
+	// ColorYoung or FlagLogged (via StickyImmix RememberObj barrier if old).
+	m.Bind(makeSlice)
+	e.emitSwitchToScratch()
+	m.Store(rS, e.offSsSaveN, r9)      // totalByteOff
+	m.Store(rS, e.offSsSaveTotal, r11) // cutLen
+	m.Store(rS, e.offSsSaveSlot, r6)   // rootParentRef
+	e.emitAcquireSlice(e.bailJoin)     // r3 = sliceRef, r1 = slicePtr
+
+	m.MovImm(r2, uint64(heap.StrFlagASCII))
+	m.Store16(r1, e.offStrAux16, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r1, e.offStrAux32, r2)
+	m.Load(r2, rS, e.offSsSaveTotal) // cutLen
+	m.Store32(r1, e.offStrLength, r2)
+	m.Store32(r1, e.offStrByteLen, r2)
+	m.LoadU32(r2, rS, e.offSsSaveSlot) // rootParentRef
+	m.Store32(r1, e.offSliceParent, r2)
+	m.MovImm(r2, 0)
+	m.Store32(r1, e.offSliceUnits16, r2) // Units16 = RefNull
+	m.Load(r2, rS, e.offSsSaveN)         // totalByteOff (== UnitOffset for ASCII parent)
+	m.Store32(r1, e.offSliceByteOff, r2)
+	m.Store32(r1, e.offSliceUnitOff, r2)
+
+	// Store sliceRef (r3) in the keep cell, then pop slicePool.
+	e.emitStoreKeepResult(r3)
+	m.Load(r9, rS, e.offSsSlicePool)
+	e.emitPopPoolRef(r9)
 	m.Jmp(e.finishLeafReturn)
 }
 
+// emitOwnASCII sets dst to the bytes of the string at ptr, which is flat ASCII
+// or a KindExternString. ptr is kept.
+func (e *emitter) emitOwnASCII(dst, ptr vreg) {
+	m := e.m
+	flat, done := m.NewLabel(), m.NewLabel()
+	m.LoadU8(dst, ptr, e.offStrKind)
+	m.OpImm(aluCmp, dst, int32(heap.KindExternString), false)
+	m.Jcc(condNE, flat)
+	m.Load(dst, ptr, e.offExternData)
+	m.Jmp(done)
+	m.Bind(flat)
+	m.Lea(dst, ptr, heap.StringHdrSize)
+	m.Bind(done)
+}
+
 // emitSubstringArg reads argument idx of RoutineSubstring's call, whose
-// number word is at the context's off, into dst as an integer: undefined,
+// 8-byte Value is at the context's off, into dst as an integer: undefined,
 // or an argument past the call's count (r6), jumps to undef; any other
 // value than an integer's number, NaN, an infinity and -0 among them, to
 // the leaf's call in Go. Clobbers r2 and r3, f0 and f1.
@@ -294,16 +441,4 @@ func (e *emitter) emitSwitchToScratch() {
 	m.Store(r2, e.offSsSaveSt, r1)
 	m.Store(r2, e.offSsSaveBack, r0)
 	m.MovRR(rS, r2)
-}
-
-// emitRopePoolTop loads the String at the top of the routines' pool of
-// them into dst, rS the scratch and the pool not empty. Clobbers r2 and
-// r11.
-func (e *emitter) emitRopePoolTop(dst vreg) {
-	m := e.m
-	m.Load(dst, rS, e.offSsRopePool)
-	m.Load(r11, dst, e.offPoolCount)
-	m.OpImm(aluSub, r11, 1, true)
-	m.Lea(r2, dst, e.offPoolObjects)
-	m.LoadIdx64(dst, r2, r11)
 }

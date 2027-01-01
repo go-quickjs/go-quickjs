@@ -52,7 +52,7 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 	a.JmpLabelMem(c.word(l.OwnedCont))
 	a.Bind(back)
 	a.Load(R9, RDI, l.CtxV0)
-	c.storeValue(k.w.B(), l.CtxV1, RDI)
+	a.Store(R12, slotOff(k.w.B()), R9)
 	a.LoadLabel(R13, c.word(l.BLTable))
 	a.Store(RDI, l.CtxTable, R13)
 	a.Jmp(c.pcLabel(int(k.pc) + 1))

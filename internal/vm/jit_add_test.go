@@ -35,7 +35,7 @@ func TestJITAddConversionOnOperands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "50000|20001|17|2x|7" {
+			if got := r.strGo(v.String()); got != "50000|20001|17|2x|7" {
 				t.Fatalf("coerced additions: %s", got)
 			}
 			if r.RegNativeStats().GoCallOps["whole add"] == 0 {

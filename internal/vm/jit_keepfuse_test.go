@@ -8,7 +8,7 @@ import (
 )
 
 // A value read from a cell a store then overwrites is kept (ssa's
-// keep.go), its keep reading its pointer word itself (fuseKeepRefs) --
+// keep.go), its keep reading the cell itself (fuseKeepRefs) --
 // fused's p, read from o.a before o.a is written -- or, where another keep
 // of the store writes the cell it is read from first, before them all --
 // swapped's p and q, each kept round the loop in the cell the other's keep
@@ -29,7 +29,7 @@ func TestJITKeepsReadTheirPointerWords(t *testing.T) {
 	both := jitBothForTest(t, setup)
 	for i := range 24 {
 		if i >= 12 {
-			// Native code's stores and keeps through Go's write barrier.
+			// As while Go's collector marks.
 			*flag = uint8(i & 1)
 		}
 		both.agree(t, `fused(mk(1), 7)`, `swapped(mk(3), 9)`, `picked(mk(5), 11)`)

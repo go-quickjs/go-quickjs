@@ -65,7 +65,7 @@ func TestDeepStoreFollowsTheChain(t *testing.T) {
 		e := gcEpoch.Load()
 		r = newTestRuntime(t, Config{})
 		v, err = r.Run(compileForTest(t, src))
-		if r.turnCachesBack(); gcEpoch.Load() == e {
+		if r.turnCachesBack(); gcEpoch.Load() == e || !countsJudged() {
 			break
 		}
 		r.Close()
@@ -86,7 +86,9 @@ func TestDeepStoreFollowsTheChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want || counts != "" {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("%s%s\nwant %s", got, counts, want)
+	} else if counts != "" {
+		countErrorf(t, "%s%s\nwant %s", got, counts, want)
 	}
 }

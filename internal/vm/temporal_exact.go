@@ -9,11 +9,11 @@ import (
 
 // ==== Instant ====
 
-func (r *Runtime) initTemporalInstant(ns *Object) {
-	r.temporalInstantProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalInstant(ns Object) {
+	r.temporalInstantProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.Instant]{r, r.temporalInstantProto, "Instant"}
 	value := func(rt *Runtime) func(temporal.Instant) Value {
-		return func(i temporal.Instant) Value { return temporalObject(rt.temporalInstantProto, i) }
+		return func(i temporal.Instant) Value { return rt.temporalObject(rt.temporalInstantProto, i) }
 	}
 	fromBigInt := func(rt *Runtime, v Value) (temporal.Instant, error) {
 		b, err := rt.toBigIntOperand(v)
@@ -62,7 +62,7 @@ func (r *Runtime) initTemporalInstant(ns *Object) {
 		return Float(float64(i.EpochMilliseconds())), nil
 	})
 	k.getter("epochNanoseconds", func(rt *Runtime, i temporal.Instant) (Value, error) {
-		return temporalNanosecondsBigInt(i), nil
+		return rt.temporalNanosecondsBigInt(i), nil
 	})
 	k.method("equals", 1, func(rt *Runtime, i temporal.Instant, args []Value) (Value, error) {
 		o, err := rt.toTemporalInstant(arg(args, 0))
@@ -96,7 +96,7 @@ func (r *Runtime) initTemporalInstant(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalZonedDateTimeProto, z), nil
+		return rt.temporalObject(rt.temporalZonedDateTimeProto, z), nil
 	})
 	k.method("toString", 0, func(rt *Runtime, i temporal.Instant, args []Value) (Value, error) {
 		const method = "Temporal.Instant.prototype.toString"
@@ -134,7 +134,7 @@ func (r *Runtime) initTemporalInstant(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 	for _, sub := range []bool{false, true} {
 		name := "add"
@@ -180,11 +180,11 @@ func (r *Runtime) initTemporalInstant(ns *Object) {
 
 // ==== ZonedDateTime ====
 
-func (r *Runtime) initTemporalZonedDateTime(ns *Object) {
-	r.temporalZonedDateTimeProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalZonedDateTime(ns Object) {
+	r.temporalZonedDateTimeProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.ZonedDateTime]{r, r.temporalZonedDateTimeProto, "ZonedDateTime"}
 	value := func(rt *Runtime) func(temporal.ZonedDateTime) Value {
-		return func(z temporal.ZonedDateTime) Value { return temporalObject(rt.temporalZonedDateTimeProto, z) }
+		return func(z temporal.ZonedDateTime) Value { return rt.temporalObject(rt.temporalZonedDateTimeProto, z) }
 	}
 	ctor := k.ctor(ns, 2, func(rt *Runtime, args []Value) (temporal.ZonedDateTime, error) {
 		b, err := rt.toBigIntOperand(arg(args, 0))
@@ -202,7 +202,7 @@ func (r *Runtime) initTemporalZonedDateTime(ns *Object) {
 		if err != nil {
 			return temporal.ZonedDateTime{}, err
 		}
-		tz, err := d.Zones.TimeZoneFromIdentifier([]byte(temporalStdString(arg(args, 1).String())), rt.intlCompat())
+		tz, err := d.Zones.TimeZoneFromIdentifier([]byte(rt.temporalStdString(arg(args, 1).String())), rt.intlCompat())
 		if err != nil {
 			return temporal.ZonedDateTime{}, rt.temporalErr(err)
 		}
@@ -239,16 +239,16 @@ func (r *Runtime) initTemporalZonedDateTime(ns *Object) {
 		return Float(float64(z.Instant().EpochMilliseconds())), nil
 	})
 	k.getter("epochNanoseconds", func(rt *Runtime, z temporal.ZonedDateTime) (Value, error) {
-		return temporalNanosecondsBigInt(z.Instant()), nil
+		return rt.temporalNanosecondsBigInt(z.Instant()), nil
 	})
 	k.getter("offset", func(rt *Runtime, z temporal.ZonedDateTime) (Value, error) {
-		return Str(NewString(z.Offset())), nil
+		return Str(rt.newString(z.Offset())), nil
 	})
 	k.getter("offsetNanoseconds", func(rt *Runtime, z temporal.ZonedDateTime) (Value, error) {
 		return Float(float64(z.OffsetNanoseconds())), nil
 	})
 	k.getter("timeZoneId", func(rt *Runtime, z temporal.ZonedDateTime) (Value, error) {
-		return Str(NewString(z.TimeZone().Identifier())), nil
+		return Str(rt.newString(z.TimeZone().Identifier())), nil
 	})
 	k.getter("hoursInDay", func(rt *Runtime, z temporal.ZonedDateTime) (Value, error) {
 		h, err := z.HoursInDay()
@@ -359,7 +359,7 @@ func (r *Runtime) initTemporalZonedDateTime(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 	k.method("round", 1, func(rt *Runtime, z temporal.ZonedDateTime, args []Value) (Value, error) {
 		// V8 names ZonedDateTime's round as PlainDateTime's.
@@ -408,13 +408,13 @@ func (r *Runtime) initTemporalZonedDateTime(ns *Object) {
 	k.method("getTimeZoneTransition", 1, func(rt *Runtime, z temporal.ZonedDateTime, args []Value) (Value, error) {
 		const method = "Temporal.ZonedDateTime.prototype.getTimeZoneTransition"
 		v := arg(args, 0)
-		var o *Object
+		var o Object
 		switch {
 		case v.IsUndefined():
 			return Undefined, rt.temporalType("Must specify a direction parameter.")
 		case v.IsString():
-			o = newObject(nil, ClassObject)
-			o.setOwnRaw(rt.atoms.intern("direction"), v, propDefault)
+			o = rt.newObj(0, ClassObject)
+			rt.objSetOwnRaw(o, rt.atoms.intern("direction"), v, propDefault)
 		case v.IsObject():
 			o = v.Object()
 		default:
@@ -434,16 +434,16 @@ func (r *Runtime) initTemporalZonedDateTime(ns *Object) {
 		return value(rt)(out), nil
 	})
 	k.method("toInstant", 0, func(rt *Runtime, z temporal.ZonedDateTime, args []Value) (Value, error) {
-		return temporalObject(rt.temporalInstantProto, z.Instant()), nil
+		return rt.temporalObject(rt.temporalInstantProto, z.Instant()), nil
 	})
 	k.method("toPlainDate", 0, func(rt *Runtime, z temporal.ZonedDateTime, args []Value) (Value, error) {
-		return temporalObject(rt.temporalPlainDateProto, z.ToPlainDate()), nil
+		return rt.temporalObject(rt.temporalPlainDateProto, z.ToPlainDate()), nil
 	})
 	k.method("toPlainTime", 0, func(rt *Runtime, z temporal.ZonedDateTime, args []Value) (Value, error) {
-		return temporalObject(rt.temporalPlainTimeProto, z.ToPlainTime()), nil
+		return rt.temporalObject(rt.temporalPlainTimeProto, z.ToPlainTime()), nil
 	})
 	k.method("toPlainDateTime", 0, func(rt *Runtime, z temporal.ZonedDateTime, args []Value) (Value, error) {
-		return temporalObject(rt.temporalPlainDateTimeProto, z.ToPlainDateTime()), nil
+		return rt.temporalObject(rt.temporalPlainDateTimeProto, z.ToPlainDateTime()), nil
 	})
 	k.toJSON(func(rt *Runtime, z temporal.ZonedDateTime) (string, error) {
 		s, err := z.String(temporal.OffsetAuto, temporal.TimeZoneAuto, temporal.CalendarAuto, temporal.DefaultToStringOptions())
@@ -465,11 +465,11 @@ func temporalDurationFields(d temporal.Duration) intl.Duration {
 		d.Microseconds(), d.Nanoseconds()}
 }
 
-func (r *Runtime) initTemporalDuration(ns *Object) {
-	r.temporalDurationProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalDuration(ns Object) {
+	r.temporalDurationProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.Duration]{r, r.temporalDurationProto, "Duration"}
 	value := func(rt *Runtime) func(temporal.Duration) Value {
-		return func(d temporal.Duration) Value { return temporalObject(rt.temporalDurationProto, d) }
+		return func(d temporal.Duration) Value { return rt.temporalObject(rt.temporalDurationProto, d) }
 	}
 	ctor := k.ctor(ns, 0, func(rt *Runtime, args []Value) (temporal.Duration, error) {
 		var f [10]float64
@@ -603,13 +603,13 @@ func (r *Runtime) initTemporalDuration(ns *Object) {
 	k.method("round", 1, func(rt *Runtime, d temporal.Duration, args []Value) (Value, error) {
 		const method = "Temporal.Duration.prototype.round"
 		v := arg(args, 0)
-		var o *Object
+		var o Object
 		switch {
 		case v.IsUndefined():
 			return Undefined, rt.temporalType("Must specify a roundTo parameter.")
 		case v.IsString():
-			o = newObject(nil, ClassObject)
-			o.setOwnRaw(rt.atoms.intern("smallestUnit"), v, propDefault)
+			o = rt.newObj(0, ClassObject)
+			rt.objSetOwnRaw(o, rt.atoms.intern("smallestUnit"), v, propDefault)
 		case v.IsObject():
 			o = v.Object()
 		default:
@@ -648,13 +648,13 @@ func (r *Runtime) initTemporalDuration(ns *Object) {
 	k.method("total", 1, func(rt *Runtime, d temporal.Duration, args []Value) (Value, error) {
 		const method = "Temporal.Duration.prototype.total"
 		v := arg(args, 0)
-		var o *Object
+		var o Object
 		switch {
 		case v.IsUndefined():
 			return Undefined, rt.temporalType("Must specify a totalOf parameter")
 		case v.IsString():
-			o = newObject(nil, ClassObject)
-			o.setOwnRaw(rt.atoms.intern("unit"), v, propDefault)
+			o = rt.newObj(0, ClassObject)
+			rt.objSetOwnRaw(o, rt.atoms.intern("unit"), v, propDefault)
 		case v.IsObject():
 			o = v.Object()
 		default:
@@ -702,7 +702,7 @@ func (r *Runtime) initTemporalDuration(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 	k.toJSON(func(rt *Runtime, d temporal.Duration) (string, error) {
 		s, err := d.String(temporal.DefaultToStringOptions())
@@ -717,7 +717,7 @@ func (r *Runtime) initTemporalDuration(ns *Object) {
 		if err != nil {
 			return Undefined, rt.intlTemporalRange("Duration was not valid.")
 		}
-		return Str(NewString(text)), nil
+		return Str(rt.newString(text)), nil
 	})
 	k.valueOf()
 }

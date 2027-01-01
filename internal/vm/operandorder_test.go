@@ -92,7 +92,7 @@ func scriptAnswers(t *testing.T, r *Runtime, name, call string, debug bool) {
 	lines := func(s string) []string {
 		return strings.Split(strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")), "\n")
 	}
-	got, wants := lines(run(call).String().Go()), lines(string(want))
+	got, wants := lines(r.strGo(run(call).String())), lines(string(want))
 	if len(got) != len(wants) {
 		t.Fatalf("%d lines, want %d", len(got), len(wants))
 	}
@@ -159,7 +159,7 @@ func TestExpressionKinds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "1,5" {
+		if got := r.strGo(v.String()); got != "1,5" {
 			t.Errorf("x + (%s, \",\") + x: got %s, want 1,5", e, got)
 		}
 	}

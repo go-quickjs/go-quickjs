@@ -54,12 +54,12 @@ func regNoteCross(kind int, fn *bytecode.Function, name string) {
 }
 
 // regCrossOf counts a call from register code of callee, whatever it is.
-func regCrossOf(kind int, callee Value) {
+func (r *Runtime) regCrossOf(kind int, callee Value) {
 	if !callee.IsObject() {
 		regNoteCross(kind, nil, "(not a function)")
 		return
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	switch {
 	case fd == nil:
 		regNoteCross(kind, nil, "(proxy or not a function)")

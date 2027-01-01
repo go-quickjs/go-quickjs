@@ -41,7 +41,7 @@ func init() {
 		// What a direct eval declared can be deleted again, unlike a var the
 		// source named: the evaluated code could have declared it anywhere, so
 		// nothing may rely on it being there.
-		if deleteEvalVar(f.evalVars, name) {
+		if r.deleteEvalVar(f.evalVars, name) {
 			return True, nil
 		}
 		if r.globalLexProp(cl.scope(), name).ok() {
@@ -71,7 +71,7 @@ func init() {
 		total := 0
 		for _, p := range parts {
 			if p.IsString() && total <= maxStringLength {
-				total += p.String().length
+				total += r.strLen(p.String())
 			}
 		}
 		if total > maxStringLength {
@@ -81,7 +81,7 @@ func init() {
 		if err != nil {
 			return Undefined, err
 		}
-		if out.length > maxStringLength {
+		if r.strLen(out) > maxStringLength {
 			return Undefined, r.throwStringLength()
 		}
 		return Str(out), nil

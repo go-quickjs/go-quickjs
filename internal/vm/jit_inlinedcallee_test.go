@@ -119,7 +119,7 @@ func inlinedCalleeAgrees(t *testing.T, c jitStressConfig, quirks bool, body stri
 		if !v.IsString() {
 			return ""
 		}
-		return v.String().Go()
+		return rt.strGo(v.String())
 	}
 	setup := inlinedCalleeSetup + fmt.Sprintf("\nfunction f(a, id) { %s }", body)
 	run(want, setup)

@@ -37,6 +37,17 @@ func firstReg(fn *bytecode.Function) *regCode {
 	return c
 }
 
+// codeSize is about how many bytes fn takes with its register code rc,
+// which the template that first runs it counts as its own (templateGrew):
+// the code an eval compiled goes with its templates, and that of a program
+// the host keeps is counted once.
+func codeSize(fn *bytecode.Function, rc *bytecode.RegCode) int {
+	return int(unsafe.Sizeof(*fn)+unsafe.Sizeof(*rc)+unsafe.Sizeof(regCode{})) +
+		8*len(rc.Code) + int(unsafe.Sizeof(bytecode.SourceLoc{}))*len(rc.Lines) + 4*len(rc.SiteName) + 4*len(rc.Aux) + len(rc.Marks) +
+		int(unsafe.Sizeof(""))*max(len(rc.Names), len(fn.Names)) +
+		int(unsafe.Sizeof(bytecode.Constant{}))*max(len(rc.Constants), len(fn.Constants))
+}
+
 // errNoRegCode is the error of a call of a function the register backend
 // gave no code: none is meant to have any.
 func errNoRegCode(fn *bytecode.Function) error {
@@ -58,6 +69,7 @@ func (r *Runtime) regExtend(cl *closure, c *regCode) {
 	if c.initPlan != nil && cl.ctorInit == nil {
 		// The native initializer's cache, which it fills.
 		cl.ctorInit = newInitCache(c.initPlan)
+		r.young.inits = append(r.young.inits, cl.closureCode)
 	}
 	r.codeTables(cl, c.rc)
 	if jitBuilt {
@@ -88,6 +100,9 @@ func regBindPlan(fd *funcData, c *regCode) {
 	if cl := fd.closure; cl.reg == nil {
 		cl.realm.agent.regExtend(cl, c)
 		cl.reg = c
+		if c != nil && cl.closureCode != nil {
+			cl.realm.agent.attachCodeRecord(cl.closureCode, c)
+		}
 	}
 }
 
@@ -130,6 +145,7 @@ func regBuild(fn *bytecode.Function, rc *bytecode.RegCode) *regCode {
 	c.tailTo = fn.Strict && !c.args && !c.suspends && !isClassConstructorKind(fn.Kind)
 	c.jitIn = !c.args && !c.suspends && !isClassConstructorKind(fn.Kind) && !c.newTarget && !fn.HasDirectEval
 	c.callIn = c.jitIn
+	c.applyFast = !c.suspends && !isClassConstructorKind(fn.Kind) && !fn.HasDirectEval && !fn.HasRegTyped()
 	c.keep = uint16(rc.Params)
 	if !fn.Strict {
 		if !fn.HasSimpleParams {

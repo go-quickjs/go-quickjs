@@ -28,12 +28,11 @@ import (
 //
 // The minute is this engine's own. V8 lets go of a function's bytecode, and
 // with it of its feedback, once it has not run for 180 seconds, added up at
-// the major collections (bytecode_old_time). There the feedback holds
-// layouts weakly, and what stays for so long is small. Here a site's cache
-// holds the layouts it met, and through them whole requests of a server's,
-// for as long as it is kept: a third of the time is the compromise between
-// that and the compiles. Where memory is short it is not kept so long
-// (jitMemoryShort, jitLimitLook).
+// the major collections (bytecode_old_time). A third of the time is the
+// compromise here between what a function's caches, its learning and its
+// code take and the compiles. A site's cache holds what it met weakly, as
+// V8's feedback does (sweepWeakMajor). Where memory is short it is not
+// kept so long (jitMemoryShort).
 //
 // Without the JIT a look comes at each cycle: a site fills its cache again
 // at the next access that misses.
@@ -114,6 +113,9 @@ func (r *Runtime) jitIdleLook(k *idleKeep) {
 		return
 	}
 	k.next = now + idleAge
+	if s != nil && s.inFlight() {
+		r.jitDrain()
+	}
 	live, idle := k.seen[:0], false
 	for _, x := range k.seen {
 		cc := x.cc.Value()
@@ -191,13 +193,12 @@ func (r *Runtime) jitMemoryShort(k *idleKeep) bool {
 		limit.Uint64() < math.MaxInt64 && live.Uint64() > limit.Uint64()/2
 }
 
-// jitLimitLook is a look, whatever the last one's age, where the runtime's
-// own memory limit (Config.MemoryLimit) is about to stop the script: what the
-// functions' sites hold is counted against it, and a script that fits without
-// may not fail for it. Every function without code is let go of, idle or not,
-// but those that run now, which go on with what they learned: the frames say
-// which, in every tier (frameAt makes those native code has put off). It
-// reports whether it let go of any.
+// jitLimitLook is a look at any poll, whatever the last one's age, which
+// QJS_JIT_STRESS's looks asks for: a collection may empty a site's cache at
+// any safepoint, its object dead, and this has each emptied. Every function
+// without code is let go of, idle or not, but those that run now, which go on
+// with what they learned: the frames say which, in every tier (frameAt makes
+// those native code has put off). It reports whether it let go of any.
 //
 // It comes in the middle of a turn. A level that waits for a call may find
 // its sites emptied when it goes on, as it may find them changed by any call:

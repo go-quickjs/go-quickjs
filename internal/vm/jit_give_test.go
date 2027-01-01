@@ -66,19 +66,28 @@ func TestJITRegExpLiteralGivesBack(t *testing.T) {
 	regBothMarking(t, func(t *testing.T) {
 		rts := regNativeRuntimes(t, regGiveSrc)
 		rts[0].SetJITWarmUp(1, 1)
-		call := func(name, want string, args ...Value) {
+		call := func(name, want string, args ...any) {
 			t.Helper()
 			var got [2]string
 			for i, r := range rts {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-				v, err := r.Call(fn, Undefined, args)
+				rargs := make([]Value, len(args))
+				for j, a := range args {
+					switch x := a.(type) {
+					case Value:
+						rargs[j] = x
+					case string:
+						rargs[j] = Str(r.newString(x))
+					}
+				}
+				v, err := r.Call(fn, Undefined, rargs)
 				got[i] = regNativeShow(r, v, err)
 			}
 			if got[0] != want || got[1] != want {
 				t.Fatalf("%s: with the JIT %q, without %q, want %q", name, got[0], got[1], want)
 			}
 		}
-		s := Str(NewString("abccd"))
+		s := "abccd"
 		for range 4 {
 			call("lit", "12000:bcc:abccd", Float(4000), s)
 			call("elem", "3000", Float(4000))

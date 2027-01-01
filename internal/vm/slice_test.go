@@ -97,7 +97,7 @@ func TestSliceDenseMatchesSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.String().Go(); s != "" {
+	if s := r.strGo(v.String()); s != "" {
 		t.Fatalf("slice differs from the spec's:\n%s", s)
 	}
 }
@@ -118,7 +118,7 @@ func TestSliceDenseTakes(t *testing.T) {
 		{`[1, 2, 3]`, []Value{Float(-1.5), Float(9)}, true},
 		{`[1, 2, 3]`, []Value{Undefined, Int(2)}, true},
 		{`[]`, []Value{Int(0)}, true},
-		{`[1, 2, 3]`, []Value{Str(NewString("1"))}, false},
+		{`[1, 2, 3]`, []Value{Str(r.newString("1"))}, false},
 		{`[1, 2, 3]`, []Value{Int(0), Null}, false},
 		{`class S extends Array {}; S.from([1, 2, 3])`, nil, false},
 		{`var a = [1, 2, 3]; a.constructor = Array; a`, nil, false},
@@ -161,7 +161,7 @@ func TestDenseCopiesCountTowardsTheCheck(t *testing.T) {
 	for _, op := range []string{"big.slice()", "big.slice(1, -1)", "big.splice(0, 0, 1)", "big.splice(1, 1)"} {
 		r := newTestRuntime(t, Config{})
 		ctx, cancel := context.WithCancel(context.Background())
-		r.global.setOwnRaw(r.atoms.intern("stop"), r.NewFunction("stop", 0, func(*Runtime, Value, []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("stop"), r.NewFunction("stop", 0, func(*Runtime, Value, []Value) (Value, error) {
 			cancel()
 			return Undefined, nil
 		}), propWritable|propConfigurable)
@@ -171,7 +171,7 @@ func TestDenseCopiesCountTowardsTheCheck(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("%s: %v, want the stop", op, err)
 		}
-		if n := r.global.getOwn(r.atoms.intern("n")).value().Number(); n != 3 {
+		if n := r.objGetOwn(r.global, r.atoms.intern("n")).value().Number(); n != 3 {
 			t.Errorf("%s: %v calls made, want 3: the stop came %v calls late", op, n, n-3)
 		}
 		r.Close()
@@ -190,14 +190,14 @@ func TestSliceSharedStorage(t *testing.T) {
 		t.Fatalf("sliceDense: %v, %v", ok, err)
 	}
 	o := clone.Object()
-	if o == src || o.flags&objSharedElems == 0 || &o.elemsOf()[0] != &src.elemsOf()[0] {
+	if o == src || r.objFlags(o)&objSharedElems == 0 || &r.objElems(o)[0] != &r.objElems(src)[0] {
 		t.Fatal("whole slice should share the store with a distinct array")
 	}
 	v, err := r.Run(compileForTest(t, `function make() { return [1,2,3,4,5,6,7,8] }
 		let a = make(), b = a.slice(), c = b.slice(), d = c.slice(1,4);
 		a[0] = 9; b.reverse(); c.pop(); d[0] = 0;
 		[a.join(''), b.join(''), c.join(''), d.join('')].join('|')`))
-	if err != nil || v.String().Go() != "92345678|87654321|1234567|034" {
+	if err != nil || r.strGo(v.String()) != "92345678|87654321|1234567|034" {
 		t.Fatalf("independent arrays: %v, %v", v, err)
 	}
 }

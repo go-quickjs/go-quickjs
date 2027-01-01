@@ -5,10 +5,8 @@ package vm
 import (
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -89,7 +87,7 @@ const rehomeSetup = `
 // while *check is set, when they count in *kept those where an array of
 // the last pool fill took is still alive after one it took later has
 // been collected: the entry's, kept in a's slot.
-func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]weak.Pointer[Object], check *bool, kept *int) *Runtime {
+func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]*heapWeakObj, check *bool, kept *int) *Runtime {
 	t.Helper()
 	pool := new(int)
 	// A stack of collectingStack's size, which each collection marks.
@@ -114,7 +112,7 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]weak.Poi
 			if polls++; polls%8 != 0 && !*check {
 				return
 			}
-			runtime.GC()
+			r.heap.CollectMajor()
 			if !*check {
 				return
 			}
@@ -122,7 +120,7 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]weak.Poi
 			// and the turn's own; one alive before one collected is kept.
 			gone := false
 			for i := len(*made) - 1; i >= *pool; i-- {
-				if (*made)[i].Value() == nil {
+				if !(*made)[i].alive() {
 					gone = true
 				} else if gone {
 					*kept++
@@ -132,13 +130,13 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]weak.Poi
 		}
 	}
 	def := func(name string, n int, fn func(rt *Runtime, args []Value) Value) {
-		r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, n, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, n, func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return fn(rt, args), nil
 		})), propDefault)
 	}
 	def("mk", 0, func(rt *Runtime, args []Value) Value {
 		a := rt.newArrayFrom(make([]Value, 1<<14))
-		*made = append(*made, weak.Make(a))
+		*made = append(*made, watchObject(rt, a))
 		return Obj(a)
 	})
 	def("mkpool", 1, func(rt *Runtime, args []Value) Value {
@@ -148,12 +146,12 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]weak.Poi
 		*pool = len(*made)
 		for i := range arrays {
 			a := rt.newArrayFrom(make([]Value, 1<<14))
-			*made = append(*made, weak.Make(a))
+			*made = append(*made, watchObject(rt, a))
 			arrays[i] = Obj(a)
 		}
 		return Obj(rt.newArrayFrom(arrays))
 	})
-	obj := func(rt *Runtime, v, next Value) *Object {
+	obj := func(rt *Runtime, v, next Value) Object {
 		o := rt.NewObject()
 		if err := rt.DefineProp(o, rt.atoms.intern("v"), v); err != nil {
 			t.Fatal(err)
@@ -238,7 +236,7 @@ func rehomeCases(t *testing.T) {
 			}
 		}
 	})
-	var made, wantMade, offMade []weak.Pointer[Object]
+	var made, wantMade, offMade []*heapWeakObj
 	var check bool
 	var kept, offKept int
 	r := rehomeRuntime(t, true, false, 1, &made, &check, &kept)
@@ -250,7 +248,7 @@ func rehomeCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		return v.String().Go()
+		return rt.strGo(v.String())
 	}
 	// The array a turn of fill took is collected during the next turn's
 	// loop -- at each poll, once a is the next array -- as the
@@ -286,18 +284,18 @@ func rehomeCases(t *testing.T) {
 	}
 	for _, name := range []string{"fill", "swap", "walk", "kept", "hold"} {
 		if e := jitRegLifeForTest(r, name); e == nil || e.ssaStats.entries == 0 {
-			t.Errorf("%s never ran natively", name)
+			countErrorf(t, "%s never ran natively", name)
 		}
 		if described[name] == 0 {
-			t.Errorf("%s's code has no poll that may write the frame", name)
+			countErrorf(t, "%s's code has no poll that may write the frame", name)
 		}
 	}
 	if r.jit.rehomed == 0 {
-		t.Error("no register written at a poll")
+		countErrorf(t, "no register written at a poll")
 	}
 	// At the runtime's own rate, one poll in jitRehomeEvery: the same
 	// answers, registers written.
-	var ownMade []weak.Pointer[Object]
+	var ownMade []*heapWeakObj
 	var ownKept int
 	own := rehomeRuntime(t, true, false, -1, &ownMade, new(bool), &ownKept)
 	for _, src := range append(srcs, `fill(5, 3000)`) {
@@ -306,7 +304,7 @@ func rehomeCases(t *testing.T) {
 		}
 	}
 	if own.jit.rehomed == 0 {
-		t.Error("no register written at a poll at the runtime's own rate")
+		countErrorf(t, "no register written at a poll at the runtime's own rate")
 	}
 	if off.jit.rehomed != 0 {
 		t.Errorf("%d registers written at polls told to write none", off.jit.rehomed)

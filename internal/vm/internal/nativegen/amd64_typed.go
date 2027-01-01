@@ -5,22 +5,14 @@ import (
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
 
-// typedAMD64 is the typed variant's own handlers on amd64: the typed
-// operations' (typedNativeOps). An I register's low 32 bits are its
-// int32, which an int operation reads and writes, the 32 above them
-// unread; an F register is a float64's bits. No typed handler writes a
-// register's pointer word: a box into a Value register that holds a
-// pointer exits, as does anything a handler does not answer -- a
-// conversion of what is no number, a module variable's cell of no
-// number, a backward branch whose budget is spent -- to the typed table's
-// Go handler. The heap is the context's (heapBase, heapLen), which Go
-// keeps current across every exit.
+// typedAMD64 emits all typed (asm.js) operations on amd64 for the 8-byte
+// engine heap.
 func typedAMD64(v *variant) (*block, error) {
 	loadTypedOffsets()
 	g := &nativeGen{a: &Asm{}, v: v}
 	a := g.a
 	g.exit, g.exitRet, g.exitAfter = a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.genRet, g.genObj = g.exit, g.exit
+
 	labels := map[bytecode.ROp]Label{}
 	var order []bytecode.ROp
 	h := func(op bytecode.ROp, body func()) {
@@ -34,25 +26,23 @@ func typedAMD64(v *variant) (*block, error) {
 		order = append(order, op)
 		body()
 	}
-	// The operands' registers' offsets in the window: A's in RDX, B's in
-	// RSI, C's in R8.
-	ldI := func(dst Reg, which byte) {
-		off := map[byte]Reg{'A': RDX, 'B': RSI, 'C': R8}[which]
+
+	reg := func(which byte) (off Reg) {
 		switch which {
 		case 'A':
+			off = RDX
 			g.decA(off)
 		case 'B':
+			off = RSI
 			g.decB(off)
 		default:
+			off = R8
 			g.decC(off)
 		}
-		a.LoadIdx(dst, R12, off, 1, 0)
+		return off
 	}
-	ldF := func(dst XReg, which byte) {
-		ldI(R9, which)
-		a.MovQToX(dst, R9)
-	}
-	// stI stores src's low half, an int32, to I register A.
+	ldI := func(dst Reg, which byte) { a.LoadIdx(dst, R12, reg(which), 1, 0) }
+	ldF := func(dst XReg, which byte) { a.LoadSDIdx(dst, R12, reg(which), 0) }
 	stI := func(src Reg) {
 		g.decA(RDX)
 		a.StoreIdx(R12, RDX, 1, 0, src)
@@ -63,13 +53,12 @@ func typedAMD64(v *variant) (*block, error) {
 		a.StoreSDIdx(R12, RDX, 1, 0, src)
 		g.next()
 	}
-	// Value A, where it holds no pointer, takes the number in x.
 	box := func(x XReg) {
 		g.decA(RDX)
-		g.noRef(RDX)
 		a.StoreSDIdx(R12, RDX, 1, 0, x)
 		g.next()
 	}
+
 	intOp := func(op ALU, imm bool) {
 		ldI(R9, 'B')
 		if imm {
@@ -98,7 +87,6 @@ func typedAMD64(v *variant) (*block, error) {
 		a.MovZX8(R9, R9)
 		stI(R9)
 	}
-	// jump: the branch taken where the flags say c.
 	jump := func(c Cond) {
 		tk := a.NewLabel()
 		a.Jcc(c, tk)
@@ -119,7 +107,6 @@ func typedAMD64(v *variant) (*block, error) {
 		a.Op(Cmp, R9, RCX, false)
 		jump(c)
 	}
-	// fcmp compares F registers: y with x where swap, x with y else.
 	fcmp := func(x, y byte) {
 		ldF(0, x)
 		ldF(1, y)
@@ -131,10 +118,6 @@ func typedAMD64(v *variant) (*block, error) {
 		a.SSEOp(op, 0, 1)
 		stF(0)
 	}
-	// addr puts in R9 the heap access's byte address, int32(R[B] + SC)
-	// with its low bits of the element size cleared, sign-extended: a
-	// negative one past heapLen as unsigned. Out of the heap it jumps to
-	// out; else RSI is the element's address.
 	addr := func(shift uint8, out Label) {
 		ldI(R9, 'B')
 		g.immSC(RCX)
@@ -165,17 +148,13 @@ func typedAMD64(v *variant) (*block, error) {
 		a.Bind(out)
 		g.next()
 	}
-	// cell puts in RSI the address of the Value of upvalue BC.
 	cell := func() {
 		a.MovRR(RCX, RAX)
 		a.ShiftImm(Shr, RCX, 32, true)
-		g.upval(RSI, RCX)
+		g.upvalSlot(RSI, R8, R9, RCX)
 	}
 
-	h(bytecode.TMov, func() {
-		ldI(R9, 'B')
-		stI(R9)
-	})
+	h(bytecode.TMov, func() { ldI(R9, 'B'); stI(R9) })
 	h(bytecode.TIConst, func() {
 		a.MovRR(R9, RAX)
 		a.ShiftImm(Shr, R9, 32, true)
@@ -190,10 +169,8 @@ func typedAMD64(v *variant) (*block, error) {
 		stI(R9)
 	})
 	h(bytecode.TConvI, func() {
-		ldI(R9, 'B')
-		a.Op(Cmp, R9, R10, true)
-		a.Jcc(CondAE, g.exit)
-		a.MovQToX(0, R9)
+		g.decB(RSI)
+		g.num(0, RSI)
 		g.toInt32(R8, 0)
 		stI(R8)
 	})
@@ -240,8 +217,6 @@ func typedAMD64(v *variant) (*block, error) {
 		}
 		a.Op(Test, RCX, RCX, true)
 		a.Jcc(CondE, zero)
-		// RAX and RDX the dividend; 64 bits, so that MinInt32 / -1 does
-		// not trap and is MinInt32's bits; RAX is read again at dispatch.
 		a.MovRR(RAX, R9)
 		if signed {
 			a.Cqo()
@@ -284,11 +259,7 @@ func typedAMD64(v *variant) (*block, error) {
 		a.Op(Sub, RCX, R9, false)
 		stI(RCX)
 	})
-	h(bytecode.TNot, func() {
-		ldI(R9, 'B')
-		a.Not32(R9)
-		stI(R9)
-	})
+	h(bytecode.TNot, func() { ldI(R9, 'B'); a.Not32(R9); stI(R9) })
 	h(bytecode.TLNot, func() {
 		ldI(R9, 'B')
 		a.Op(Test, R9, R9, false)
@@ -314,45 +285,16 @@ func typedAMD64(v *variant) (*block, error) {
 	h(bytecode.TJGeSI, func() { jImm(CondGE) })
 	h(bytecode.TJEqI, func() { jImm(CondE) })
 	h(bytecode.TJNeI, func() { jImm(CondNE) })
-	h(bytecode.TJZ, func() {
-		ldI(R9, 'A')
-		a.Op(Test, R9, R9, false)
-		jump(CondE)
-	})
-	h(bytecode.TJNZ, func() {
-		ldI(R9, 'A')
-		a.Op(Test, R9, R9, false)
-		jump(CondNE)
-	})
+	h(bytecode.TJZ, func() { ldI(R9, 'A'); a.Op(Test, R9, R9, false); jump(CondE) })
+	h(bytecode.TJNZ, func() { ldI(R9, 'A'); a.Op(Test, R9, R9, false); jump(CondNE) })
 	h(bytecode.TFAdd, func() { fOp(AddSD) })
 	h(bytecode.TFSub, func() { fOp(SubSD) })
 	h(bytecode.TFMul, func() { fOp(MulSD) })
 	h(bytecode.TFDiv, func() { fOp(DivSD) })
-	h(bytecode.TFNeg, func() {
-		ldI(R9, 'B')
-		a.MovImm(RCX, 1<<63)
-		a.Op(Xor, R9, RCX, true)
-		stI(R9)
-	})
-	h(bytecode.TFAbs, func() {
-		ldI(R9, 'B')
-		a.MovImm(RCX, 1<<63-1)
-		a.Op(And, R9, RCX, true)
-		stI(R9)
-	})
-	h(bytecode.TFSqrt, func() {
-		ldF(0, 'B')
-		a.SSEOp(SqrtSD, 0, 0)
-		stF(0)
-	})
-	h(bytecode.TFRound, func() {
-		ldF(0, 'B')
-		a.Cvtsd2ss(1, 0)
-		a.Cvtss2sd(0, 1)
-		stF(0)
-	})
-	// The float compares as values: x < y is y > x, false of a NaN as
-	// CondA is; x == y is ZF without PF.
+	h(bytecode.TFNeg, func() { ldI(R9, 'B'); a.MovImm(RCX, 1<<63); a.Op(Xor, R9, RCX, true); stI(R9) })
+	h(bytecode.TFAbs, func() { ldI(R9, 'B'); a.MovImm(RCX, 1<<63-1); a.Op(And, R9, RCX, true); stI(R9) })
+	h(bytecode.TFSqrt, func() { ldF(0, 'B'); a.SSEOp(SqrtSD, 0, 0); stF(0) })
+	h(bytecode.TFRound, func() { ldF(0, 'B'); a.Cvtsd2ss(1, 0); a.Cvtss2sd(0, 1); stF(0) })
 	fset := func(x, y byte, c Cond) {
 		fcmp(x, y)
 		a.Setcc(c, R9)
@@ -377,17 +319,14 @@ func typedAMD64(v *variant) (*block, error) {
 		a.MovZX8(R9, R9)
 		stI(R9)
 	})
-	// The float branches, A with B: x < y as y > x, its negation taken
-	// on a NaN too; x == y taken with ZF and no PF, x != y on either.
 	h(bytecode.TJFLt, func() { fcmp('B', 'A'); jump(CondA) })
 	h(bytecode.TJFNLt, func() { fcmp('B', 'A'); jump(CondBE) })
 	h(bytecode.TJFLe, func() { fcmp('B', 'A'); jump(CondAE) })
 	h(bytecode.TJFNLe, func() { fcmp('B', 'A'); jump(CondB) })
 	h(bytecode.TJFEq, func() {
 		fcmp('A', 'B')
-		no := a.NewLabel()
+		no, tk := a.NewLabel(), a.NewLabel()
 		a.Jcc(CondP, no)
-		tk := a.NewLabel()
 		a.Jcc(CondE, tk)
 		a.Bind(no)
 		g.next()
@@ -405,22 +344,9 @@ func typedAMD64(v *variant) (*block, error) {
 		g.immSC(RCX)
 		g.taken(RCX)
 	})
-	h(bytecode.TI2FS, func() {
-		ldI(R9, 'B')
-		a.Cvtsi2sd(0, R9, false)
-		stF(0)
-	})
-	h(bytecode.TI2FU, func() {
-		ldI(R9, 'B')
-		a.MovRR32(R9, R9)
-		a.Cvtsi2sd(0, R9, true)
-		stF(0)
-	})
-	h(bytecode.TF2I, func() {
-		ldF(0, 'B')
-		g.toInt32(R8, 0)
-		stI(R8)
-	})
+	h(bytecode.TI2FS, func() { ldI(R9, 'B'); a.Cvtsi2sd(0, R9, false); stF(0) })
+	h(bytecode.TI2FU, func() { ldI(R9, 'B'); a.MovRR32(R9, R9); a.Cvtsi2sd(0, R9, true); stF(0) })
+	h(bytecode.TF2I, func() { ldF(0, 'B'); g.toInt32(R8, 0); stI(R8) })
 	h(bytecode.TLd8S, func() { loadI(0, a.LoadS8) })
 	h(bytecode.TLd8U, func() { loadI(0, a.LoadU8) })
 	h(bytecode.TLd16S, func() { loadI(1, a.LoadS16) })
@@ -430,12 +356,14 @@ func typedAMD64(v *variant) (*block, error) {
 		out := a.NewLabel()
 		addr(shift, out)
 		if f32 {
-			a.LoadU32(R8, RSI, 0)
-			a.MovQToX(1, R8)
+			a.LoadSS(1, RSI, 0)
 			a.Cvtss2sd(0, 1)
 		} else {
 			a.LoadSD(0, RSI, 0)
 		}
+		// A NaN of the heap's may have a reference's tag for its bits.
+		a.SSEOp(UcomiSD, 0, 0)
+		a.Jcc(CondP, out)
 		stF(0)
 		a.Bind(out)
 		a.Load(R8, RDI, ncNaN)
@@ -457,14 +385,12 @@ func typedAMD64(v *variant) (*block, error) {
 		g.next()
 	})
 	h(bytecode.TStF64, func() { storeI(3, a.Store) })
-	// The module's variables: a cell's number word, while it holds a
-	// number (TGGet*) or no pointer (TGSet*).
 	h(bytecode.TGGetI, func() {
 		cell()
 		a.Load(R9, RSI, 0)
 		a.Op(Cmp, R9, R10, true)
 		a.Jcc(CondAE, g.exit)
-		a.MovQToX(0, R9)
+		a.LoadSD(0, RSI, 0)
 		g.toInt32(R8, 0)
 		stI(R8)
 	})
@@ -477,8 +403,6 @@ func typedAMD64(v *variant) (*block, error) {
 	})
 	h(bytecode.TGSetI, func() {
 		cell()
-		a.CmpMemImm8(RSI, 8, 0)
-		a.Jcc(CondNE, g.exit)
 		ldI(R9, 'A')
 		a.Cvtsi2sd(0, R9, false)
 		a.StoreSD(RSI, 0, 0)
@@ -486,8 +410,6 @@ func typedAMD64(v *variant) (*block, error) {
 	})
 	h(bytecode.TGSetF, func() {
 		cell()
-		a.CmpMemImm8(RSI, 8, 0)
-		a.Jcc(CondNE, g.exit)
 		ldF(0, 'A')
 		g.canon(0)
 		a.StoreSD(RSI, 0, 0)
@@ -497,29 +419,27 @@ func typedAMD64(v *variant) (*block, error) {
 	for i := 0; i < len(g.late); i++ {
 		g.late[i]()
 	}
-	for n, l := range g.exits {
-		if n == 0 {
-			continue
-		}
-		a.Bind(l)
-		a.StoreImm(RDI, scr(15), int32(n))
-		a.Jmp(g.exit)
-	}
-	b := &block{at: map[bytecode.ROp]int{}, order: order}
-	if len(order) == 0 {
-		return b, nil
-	}
 	a.Bind(g.exit)
 	a.JmpMem(R13, 8*slotExit)
 	a.Bind(g.exitRet)
 	a.JmpMem(R13, 8*slotExitRet)
+
 	code, err := a.Finish()
 	if err != nil {
 		return nil, err
 	}
-	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
-	for _, op := range order {
-		b.at[op] = a.Offset(labels[op])
+	b := &block{
+		code:        code,
+		exit:        a.Offset(g.exit),
+		exitRet:     a.Offset(g.exitRet),
+		at:          make(map[bytecode.ROp]int, len(labels)),
+		order:       order,
+		resume:      -1,
+		typedResume: -1,
+		megaEntries: [3]int{-1, -1, -1},
+	}
+	for op, l := range labels {
+		b.at[op] = a.Offset(l)
 	}
 	return b, nil
 }

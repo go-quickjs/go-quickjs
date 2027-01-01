@@ -34,13 +34,13 @@ func TestPureByTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := v.Object().elemsOf()
+	res := r.objElems(v.Object())
 	if got := res[0].Number(); got != 300+149*3 {
 		t.Errorf("n = %v, want %v", got, 300+149*3)
 	}
 	// Which of them are given their register code's call.
 	for i, want := range []bool{true, true, true, true} {
-		fd := res[i+1].Object().fn()
+		fd := r.objFn(res[i+1].Object())
 		name := []string{"held", "mark", "one", "viaHeld"}[i]
 		if fd.closure.fn.RegCompiled().Leaf != bytecode.LeafPure {
 			t.Fatalf("%s is not a pure body", name)
@@ -112,13 +112,13 @@ func TestPureInt32Forms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := v.Object().elemsOf()
+	res := r.objElems(v.Object())
 	const once = "-2147483648,51,2147483647,-2147483647,57,4,2147483647,TypeError,5050"
-	if got := res[0].String().Go(); got != once+","+once+","+once {
+	if got := r.strGo(res[0].String()); got != once+","+once+","+once {
 		t.Errorf("got %s", got)
 	}
 	for i, name := range []string{"add", "sub", "addK", "subK", "loop"} {
-		rc := res[i+1].Object().fn().closure.fn.RegCompiled()
+		rc := r.objFn(res[i+1].Object()).closure.fn.RegCompiled()
 		if rc == nil || rc.Leaf != bytecode.LeafPure {
 			t.Errorf("%s is not a pure body: %v", name, rc)
 		}

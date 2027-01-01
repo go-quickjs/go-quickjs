@@ -69,7 +69,7 @@ func TestCallOpMarks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.expr, err)
 		}
-		if got := v.Object().fn().callOp; got != tc.want {
+		if got := r.objFn(v.Object()).callOp; got != tc.want {
 			t.Errorf("%s: callOp %d, want %d", tc.expr, got, tc.want)
 		}
 	}
@@ -94,7 +94,7 @@ func strMethodRun(t *testing.T, src string, native bool, name string, op uint8) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd := m.Object().fn()
+	fd := r.objFn(m.Object())
 	if fd.elemOp != op {
 		t.Fatalf("%s's elemOp %d", name, fd.elemOp)
 	}
@@ -110,7 +110,7 @@ func strMethodRun(t *testing.T, src string, native bool, name string, op uint8) 
 	if r.frameDepth != 0 {
 		t.Fatalf("frame depth %d left", r.frameDepth)
 	}
-	return v.String().Go(), calls
+	return r.strGo(v.String()), calls
 }
 
 // call_method_w of String.prototype.charCodeAt, its site's cached
@@ -561,7 +561,7 @@ func TestRegNativeStrRegExpNoGoCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				fd := m.Object().fn()
+				fd := r.objFn(m.Object())
 				n, orig := 0, fd.native
 				fd.native = func(rt *Runtime, this Value, args []Value) (Value, error) {
 					n++
@@ -619,7 +619,7 @@ func TestRegNativeStrRegExpNoGoCalls(t *testing.T) {
 			// search(16)+search(-1)+search(-1)+
 			// /jumps/(1)+/^[0-9]+/(0)+/target=\d+/(0)+/café\d+/(0)+
 			// a0(1)+a1(1) = 38; 38*500 = 19000.
-			if got := v.String().Go(); got != "19000|jumps" {
+			if got := r.strGo(v.String()); got != "19000|jumps" {
 				t.Fatalf("got %q, want 19000|jumps", got)
 			}
 			// Allow 1 warmup call per call site (site cache fill + initial
@@ -638,12 +638,12 @@ func TestRegNativeStrRegExpNoGoCalls(t *testing.T) {
 			}
 			for name, lim := range limits {
 				if *lim.got > lim.max {
-					t.Errorf("%s called Go built-in %d times in 500-iter loop (want <= %d)", name, *lim.got, lim.max)
+					countErrorf(t, "%s called Go built-in %d times in 500-iter loop (want <= %d)", name, *lim.got, lim.max)
 				}
 			}
 			after := nativeExitOps(t)
 			if n := after[bytecode.RLit] - before[bytecode.RLit]; n > 4 {
-				t.Errorf("RLit exited native code %d times in 500-iter loop (want <= 4)", n)
+				countErrorf(t, "RLit exited native code %d times in 500-iter loop (want <= 4)", n)
 			}
 		})
 	}
@@ -670,16 +670,15 @@ for (var i = 0; i < 4; i++) {
 out.join()`
 	for _, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
-		re := r.NewRealm()
-		ro := &regexpObject{Object: Object{class: ClassObject, flags: objExtensible}}
-		ro.rd.realm = re
-		re.global.setOwnRaw(r.atoms.intern("o"), Obj(&ro.Object), propWritable|propConfigurable)
+		re := keepRealm(t, r)
+		ro := r.newObj(0, ClassObject)
+		r.objSetOwnRaw(re.global, r.atoms.intern("o"), Obj(ro), propWritable|propConfigurable)
 		v, err := r.RunIn(re, compileForTest(t, src))
 		if err != nil {
 			t.Fatalf("native=%v: %v", native, err)
 		}
 		const want = "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError"
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("native=%v: %s, want %s", native, got, want)
 		}
 		if re.regexpInitShape != nil {
@@ -711,23 +710,27 @@ out.join()`
 	var got [2]string
 	for i, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
-		a, b := r.NewRealm(), r.NewRealm()
+		a, b := keepRealm(t, r), keepRealm(t, r)
+		aRoot, bRoot := r.NewRealmRoot(a), r.NewRealmRoot(b)
 		if _, err := r.RunIn(a, compileForTest(t, own)); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"ra", "rn", "searchA"} {
 			atom := r.atoms.intern(name)
-			b.global.setOwnRaw(atom, a.global.getOwn(atom).value(), propWritable|propConfigurable)
+			r.objSetOwnRaw(b.global, atom, r.objGetOwn(a.global, atom).value(), propWritable|propConfigurable)
 		}
 		v, err := r.RunIn(b, compileForTest(t, src))
 		if err != nil {
 			t.Fatalf("native=%v: %v", native, err)
 		}
+		out := r.strGo(v.String())
 		st, err := r.RunIn(a, compileForTest(t, `RegExp.lastMatch + ":" + RegExp.input`))
 		if err != nil {
 			t.Fatalf("native=%v: %v", native, err)
 		}
-		got[i] = v.String().Go() + " / " + st.String().Go()
+		got[i] = out + " / " + r.strGo(st.String())
+		r.heap.ReleaseHostRoot(aRoot)
+		r.heap.ReleaseHostRoot(bRoot)
 		r.Close()
 	}
 	if got[0] != got[1] {
@@ -758,6 +761,7 @@ func TestRegNativeIntrinsicsSpendAsGo(t *testing.T) {
 	t.Parallel()
 	for _, c := range regNativeIntrinsicCalls {
 		var got [2]string
+		var values [2]float64
 		for i, native := range []bool{false, true} {
 			r := newTestRuntime(t, nativeConfig(native))
 			src := regNativeIntrinsicSrc + `function loop(n) { var h = 0; for (var i = 0; i < n; i++) { if (` + c + `) h++; } return h; }
@@ -772,11 +776,14 @@ loop(10);`
 			if err != nil {
 				t.Fatal(err)
 			}
+			values[i] = v.Number()
 			got[i] = fmt.Sprintf("%v: back edges %d, ticks %d", v.Number(), full-r.backEdges, full-r.interruptCounter)
 			r.Close()
 		}
-		if got[0] != got[1] {
+		if values[0] != values[1] {
 			t.Errorf("%s: native %s, Go table %s", c, got[1], got[0])
+		} else if got[0] != got[1] {
+			countErrorf(t, "%s: native %s, Go table %s", c, got[1], got[0])
 		}
 	}
 }
@@ -799,7 +806,7 @@ out.join()`
 			if err != nil {
 				t.Fatalf("%s/native=%v: %v", c, native, err)
 			}
-			got[i] = v.String().Go()
+			got[i] = r.strGo(v.String())
 			r.Close()
 		}
 		if got[0] != got[1] {
@@ -875,7 +882,7 @@ func TestRegNativeIntrinsicLoopsStop(t *testing.T) {
 			bound := regNativeLoopTurns(t, newTestRuntime(t, nativeConfig(native)), loop.src, regNativeGoCall, 0)
 			for _, call := range regNativeIntrinsicCalls {
 				if n := regNativeLoopTurns(t, newTestRuntime(t, nativeConfig(native)), loop.src, call, 0); n > bound {
-					t.Errorf("native=%v/%s/%s: %d turns after the stop, %d calling Go", native, loop.name, call, n, bound)
+					countErrorf(t, "native=%v/%s/%s: %d turns after the stop, %d calling Go", native, loop.name, call, n, bound)
 				}
 			}
 		}

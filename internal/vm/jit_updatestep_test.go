@@ -78,7 +78,7 @@ func TestJITStepsOfStrings(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != c.want {
+					if got := r.strGo(v.String()); got != c.want {
 						t.Errorf("%s of each value: %s\nwant %s", name, got, c.want)
 					}
 				})

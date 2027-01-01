@@ -29,7 +29,7 @@ func (r *Runtime) v8Describe(v Value) string {
 	case KindNull:
 		return "null"
 	case KindString:
-		return v.String().Go()
+		return r.strGo(v.String())
 	case KindNumber:
 		return jsnum.FormatFloat(v.Number())
 	case KindBool:
@@ -38,15 +38,15 @@ func (r *Runtime) v8Describe(v Value) string {
 		}
 		return "false"
 	case KindSymbol:
-		return v.Symbol().String()
+		return r.symbolString(v.Symbol())
 	}
-	if o := v.Object(); o != nil {
+	if o := v.Object(); o != 0 {
 		// A Temporal value, whose tag names it, V8 prints as
 		// Object.prototype.toString would: "[object Temporal.PlainDate]".
-		for p := o.proto(); p != nil; p = p.proto() {
-			if t := p.getOwnVisible(r.atoms.internSymbol(r.wellKnown.toStringTag)); t.ok() {
-				if !t.isAccessor() && t.value().IsString() && strings.HasPrefix(t.value().String().Go(), "Temporal.") {
-					return "[object " + t.value().String().Go() + "]"
+		for p := r.objProto(o); p != 0; p = r.objProto(p) {
+			if t := r.objGetOwnVisible(p, r.atoms.internSymbol(r.wellKnown.toStringTag)); t.ok() {
+				if !t.isAccessor() && t.value().IsString() && strings.HasPrefix(r.strGo(t.value().String()), "Temporal.") {
+					return "[object " + r.strGo(t.value().String()) + "]"
 				}
 				break
 			}
@@ -54,16 +54,16 @@ func (r *Runtime) v8Describe(v Value) string {
 		name := "Object"
 		// The constructor named by the nearest prototype that has one, read
 		// as data only, so that no getter runs.
-		for p := o.proto(); p != nil; p = p.proto() {
-			c := p.getOwnVisible(r.atoms.intern("constructor"))
+		for p := r.objProto(o); p != 0; p = r.objProto(p) {
+			c := r.objGetOwnVisible(p, r.atoms.intern("constructor"))
 			if !c.ok() {
 				continue
 			}
-			if fn := c.value().Object(); fn != nil && !c.isAccessor() {
-				if n := fn.getOwnVisible(r.atoms.intern("name")); n.ok() && !n.isAccessor() &&
-					n.value().IsString() && n.value().String().Go() != "" {
-					name = n.value().String().Go()
-				} else if fd := fn.fn(); !n.ok() && fd != nil && fd.name.text() != "" && !fd.propsMaterialized {
+			if fn := c.value().Object(); fn != 0 && !c.isAccessor() {
+				if n := r.objGetOwnVisible(fn, r.atoms.intern("name")); n.ok() && !n.isAccessor() &&
+					n.value().IsString() && r.strGo(n.value().String()) != "" {
+					name = r.strGo(n.value().String())
+				} else if fd := r.objFn(fn); !n.ok() && fd != nil && fd.name.text() != "" && !fd.propsMaterialized {
 					// A built-in's name is made when first asked for, and
 					// is the one it was made with until then.
 					name = fd.name.text()

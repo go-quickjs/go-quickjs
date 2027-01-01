@@ -31,7 +31,7 @@ func TestSortIndexedKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "50000:2:149999:true|50001:1:99999:x|10:2,5,8|100:2,5,8,11,14,17,20,23,26,29,32,35,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98|149999:49999|10007:true:1:10007|5000:true:4000:19006:19007"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

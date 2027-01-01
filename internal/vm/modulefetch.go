@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Fetching modules through an asynchronous loader.
@@ -33,11 +34,56 @@ import (
 // is no longer wanted, after which done need not be called.
 type AsyncModuleLoader func(ctx context.Context, specifier, referrer string, done func(source, resolved string, err error))
 
+// fetchLimiter holds the concurrency limit and slot notification channel for
+// moduleFetch without referencing any VM types, so cross-goroutine loader
+// completion callbacks can release slots without capturing VM references.
+type fetchLimiter struct {
+	mu       sync.Mutex
+	inFlight int
+	limit    int
+	slot     chan struct{}
+}
+
+func (l *fetchLimiter) release() {
+	l.mu.Lock()
+	l.inFlight--
+	l.mu.Unlock()
+	select {
+	case l.slot <- struct{}{}:
+	default:
+	}
+}
+
+type fetchContKind uint8
+
+const (
+	fetchContEvaluated fetchContKind = iota + 1
+	fetchContDeferred
+	fetchContSource
+)
+
+type fetchContinuation struct {
+	kind     fetchContKind
+	request  string
+	referrer string
+	result   Object
+}
+
+func (c fetchContinuation) run(r *Runtime, err error) {
+	switch c.kind {
+	case fetchContEvaluated:
+		r.runImportEvaluatedFetched(c.request, c.referrer, c.result, err)
+	case fetchContDeferred:
+		r.runImportDeferredFetched(c.request, c.referrer, c.result, err)
+	case fetchContSource:
+		r.runImportSourceFetched(c.request, c.referrer, c.result, err)
+	}
+}
+
 // moduleFetch is a runtime's asynchronous loader, the calls of it in flight,
 // and the hook that makes a loader's error the exception it stands for.
 type moduleFetch struct {
 	loader AsyncModuleLoader
-	limit  int
 	// ctx is the runtime's lifetime, which every fetch's context is cut
 	// from: a fetch for an import() outlives the call that started it.
 	ctx context.Context
@@ -49,17 +95,22 @@ type moduleFetch struct {
 	// queue holds the calls waiting for one in flight to come back, in the
 	// order they were asked for. Only the runtime's goroutine touches it.
 	queue []*fetchCall
-	// mu guards inFlight, which done changes from any goroutine.
-	mu       sync.Mutex
-	inFlight int
-	// slot has a value when a call has come back, for a fetch waiting on the
-	// runtime's goroutine to start the next one queued.
-	slot chan struct{}
+
+	limiter *fetchLimiter
+
+	// fetches holds active async graphFetches by numeric ID on the runtime's
+	// goroutine (slot 0 unused), while activeWork lets any goroutine post
+	// completions using only the numeric fetchID.
+	fetches      []*graphFetch
+	freeFetchIDs []uint32
+	workMu       sync.Mutex
+	activeWork   map[uint32]*HostWork
 }
 
 // fetchCall is one call of the loader: a request of a referrer, for a graph.
 type fetchCall struct {
 	g                   *graphFetch
+	id                  uint32
 	key                 [2]string
 	specifier, referrer string
 	typ                 string
@@ -69,9 +120,9 @@ type fetchCall struct {
 	source, visit bool
 }
 
-// fetchResult is what a call came back with.
+// fetchResult is what a call came back with (pointer-free of VM types).
 type fetchResult struct {
-	call             *fetchCall
+	callID           uint32
 	source, resolved string
 	err              error
 }
@@ -79,7 +130,9 @@ type fetchResult struct {
 // moduleFetching returns the runtime's moduleFetch, made when first wanted.
 func (r *Runtime) moduleFetching() *moduleFetch {
 	if r.modfetch == nil {
-		r.modfetch = &moduleFetch{limit: 1, slot: make(chan struct{}, 1)}
+		r.modfetch = &moduleFetch{
+			limiter: &fetchLimiter{limit: 1, slot: make(chan struct{}, 1)},
+		}
 	}
 	return r.modfetch
 }
@@ -90,7 +143,7 @@ func (r *Runtime) moduleFetching() *moduleFetch {
 // loader removes it.
 func (r *Runtime) SetAsyncModuleLoader(fn AsyncModuleLoader, limit int, lifetime context.Context) {
 	f := r.moduleFetching()
-	f.loader, f.limit, f.ctx = fn, max(limit, 1), lifetime
+	f.loader, f.limiter.limit, f.ctx = fn, max(limit, 1), lifetime
 	r.moduleLoader = nil
 	// What the old loader resolved requests to is the old loader's.
 	r.requested = nil
@@ -112,7 +165,8 @@ func (r *Runtime) asyncLoader() AsyncModuleLoader {
 
 // graphFetch is the fetching of what one module graph needs.
 type graphFetch struct {
-	r *Runtime
+	r  *Runtime
+	id uint32
 	// ctx is the calls' context, which cancel ends when the fetch finishes:
 	// a call still out then is no longer wanted.
 	ctx    context.Context
@@ -124,12 +178,33 @@ type graphFetch struct {
 	err  error
 	done bool
 	// seen are the modules whose requests have been asked for, asked the
-	// requests asked for.
+	// requests asked for, and calls indexes each fetchCall by its uint32 id.
 	seen  map[*Module]bool
 	asked map[[2]string]*fetchCall
-	// deliver hands what a call came back with to the runtime's goroutine,
-	// where receive takes it. It may be called on any goroutine.
-	deliver func(fetchResult)
+	calls []*fetchCall
+	// syncResults receives completions for synchronous fetchNow calls; for
+	// asynchronous fetchThen calls it is nil and completions post via id.
+	syncResults *resultQueue
+	// Async fetchThen state (kept on graphFetch, never captured in closures).
+	work  *HostWork
+	realm *Realm
+	cont  fetchContinuation
+}
+
+// traceHeld visits what the fetch holds: the first failure, which may be an
+// exception a loader threw or a module's syntax error, stays with the fetch
+// while the loader is called for others.
+func (g *graphFetch) traceHeld(v *heap.Visitor) {
+	visitObjRef(v, g.cont.result)
+	if g.realm != nil && g.realm.recordID != 0 {
+		v.VisitRecord(heap.RecordRealm, g.realm.recordID)
+	}
+	for m := range g.seen {
+		if m != nil && m.recordID != 0 {
+			v.VisitRecord(heap.RecordModule, m.recordID)
+		}
+	}
+	visitThrown(v, g.err)
 }
 
 func (r *Runtime) newGraphFetch() *graphFetch {
@@ -165,7 +240,9 @@ func (g *graphFetch) want(request, referrer string) {
 		}
 		return
 	}
-	c := &fetchCall{g: g, key: key, specifier: specifier, referrer: referrer, typ: typ, source: source, visit: !source}
+	callID := uint32(len(g.calls))
+	c := &fetchCall{g: g, id: callID, key: key, specifier: specifier, referrer: referrer, typ: typ, source: source, visit: !source}
+	g.calls = append(g.calls, c)
 	g.asked[key] = c
 	g.pending++
 	f := r.modfetch
@@ -185,11 +262,87 @@ func (g *graphFetch) visit(m *Module) {
 	}
 }
 
+func (f *moduleFetch) registerAsyncFetch(g *graphFetch, w *HostWork) uint32 {
+	if len(f.fetches) == 0 {
+		f.fetches = append(f.fetches, nil) // reserve slot 0
+	}
+	var id uint32
+	if n := len(f.freeFetchIDs); n > 0 {
+		id = f.freeFetchIDs[n-1]
+		f.freeFetchIDs = f.freeFetchIDs[:n-1]
+		f.fetches[id] = g
+	} else {
+		id = uint32(len(f.fetches))
+		f.fetches = append(f.fetches, g)
+	}
+	g.id = id
+	f.workMu.Lock()
+	if f.activeWork == nil {
+		f.activeWork = make(map[uint32]*HostWork)
+	}
+	f.activeWork[id] = w
+	f.workMu.Unlock()
+	return id
+}
+
+func (f *moduleFetch) unregisterAsyncFetch(id uint32) {
+	if id == 0 || int(id) >= len(f.fetches) {
+		return
+	}
+	f.workMu.Lock()
+	delete(f.activeWork, id)
+	f.workMu.Unlock()
+	if f.fetches[id] != nil {
+		f.fetches[id] = nil
+		f.freeFetchIDs = append(f.freeFetchIDs, id)
+	}
+}
+
+func (r *Runtime) postAsyncFetchResult(fetchID uint32, res fetchResult) {
+	f := r.modfetch
+	if f == nil {
+		return
+	}
+	f.workMu.Lock()
+	w := f.activeWork[fetchID]
+	f.workMu.Unlock()
+	if w == nil {
+		return
+	}
+	w.Post(func() { r.deliverAsyncFetchResult(fetchID, res) }, nil) // gcroot: the loader's error, of no script's value
+}
+
+func (r *Runtime) deliverAsyncFetchResult(fetchID uint32, res fetchResult) {
+	f := r.modfetch
+	if f == nil || fetchID == 0 || int(fetchID) >= len(f.fetches) {
+		return
+	}
+	g := f.fetches[fetchID]
+	if g == nil || g.done {
+		return
+	}
+	r.InRealm(g.realm, func() {
+		g.receive(res)
+		if g.pending == 0 || g.err != nil {
+			g.finishAsync()
+		}
+	})
+}
+
+func (g *graphFetch) finishAsync() {
+	g.done = true
+	g.cancel()
+	g.r.modfetch.unregisterAsyncFetch(g.id)
+	g.work.Done()
+	g.cont.run(g.r, g.err)
+}
+
 // pumpFetches calls the loader for the calls queued, while fewer than the
 // limit are in flight. A call for a fetch that has finished -- failed -- is
 // dropped. It runs on the runtime's goroutine.
 func (r *Runtime) pumpFetches() {
 	f := r.modfetch
+	limiter := f.limiter
 	for len(f.queue) > 0 {
 		c := f.queue[0]
 		if c.g.done {
@@ -197,38 +350,43 @@ func (r *Runtime) pumpFetches() {
 			f.queue = f.queue[1:]
 			continue
 		}
-		f.mu.Lock()
-		if f.inFlight >= f.limit {
-			f.mu.Unlock()
+		limiter.mu.Lock()
+		if limiter.inFlight >= limiter.limit {
+			limiter.mu.Unlock()
 			return
 		}
-		f.inFlight++
-		f.mu.Unlock()
+		limiter.inFlight++
+		limiter.mu.Unlock()
 		f.queue[0] = nil
 		f.queue = f.queue[1:]
 		// The call's place is given back when done is called, or when its
 		// context ends first: a loader that stops then need not answer.
+		// Extract plain values so none of the escaping callbacks capture c, g,
+		// or f (which reference *Module / *Realm).
 		var once sync.Once
-		release := func() {
-			f.mu.Lock()
-			f.inFlight--
-			f.mu.Unlock()
-			select {
-			case f.slot <- struct{}{}:
-			default:
-			}
-		}
-		stop := context.AfterFunc(c.g.ctx, func() { once.Do(release) })
+		stop := context.AfterFunc(c.g.ctx, func() { once.Do(limiter.release) })
+		fetchID := c.g.id
+		callID := c.id
+		syncQ := c.g.syncResults
+		loader := f.loader
+		callCtx := c.g.ctx
+		spec := c.specifier
+		ref := c.referrer
 		r.hostCall(func() {
-			f.loader(c.g.ctx, c.specifier, c.referrer, func(source, resolved string, err error) {
+			loader(callCtx, spec, ref, func(source, resolved string, err error) {
 				stop()
 				answered := false
 				once.Do(func() {
-					release()
+					limiter.release()
 					answered = true
 				})
 				if answered {
-					c.g.deliver(fetchResult{call: c, source: source, resolved: resolved, err: err})
+					res := fetchResult{callID: callID, source: source, resolved: resolved, err: err}
+					if syncQ != nil {
+						syncQ.push(res)
+					} else {
+						r.postAsyncFetchResult(fetchID, res)
+					}
 				}
 			})
 		})
@@ -254,7 +412,7 @@ func (g *graphFetch) receive(res fetchResult) {
 	if g.err != nil {
 		return
 	}
-	c := res.call
+	c := g.calls[res.callID]
 	if res.err != nil {
 		g.err = r.loaderError(c.specifier, res.err)
 		return
@@ -288,9 +446,11 @@ func (g *graphFetch) receive(res fetchResult) {
 // the loader's calls as earlier ones come back. It stops early if the
 // runtime's context ends.
 func (r *Runtime) fetchNow(start func(g *graphFetch)) error {
+	defer r.closeHeld(r.openHeld())
 	results := &resultQueue{ready: make(chan struct{}, 1)}
 	g := r.newGraphFetch()
-	g.deliver = results.push
+	r.hold(g)
+	g.syncResults = results
 	start(g)
 	ctx := r.Context()
 	if ctx == nil {
@@ -302,13 +462,13 @@ func (r *Runtime) fetchNow(start func(g *graphFetch)) error {
 			g.err = r.stopped
 			break
 		}
-		if res, ok := results.pop(); ok {
+		if res, ok := results.pop(); ok { // gcroot: text, and a host's error, which has a root for its value
 			g.receive(res)
 			continue
 		}
 		select {
 		case <-results.ready:
-		case <-r.modfetch.slot:
+		case <-r.modfetch.limiter.slot:
 			r.pumpFetches()
 		case <-ctx.Done():
 			g.err = ctx.Err()
@@ -323,47 +483,31 @@ func (r *Runtime) fetchNow(start func(g *graphFetch)) error {
 }
 
 // fetchThen fetches what a request's graph needs from referrer without
-// waiting for it, and calls then on the runtime's goroutine, in the realm it
+// waiting for it, and runs cont on the runtime's goroutine, in the realm it
 // was asked in, once all of it is in hand -- at once, if it is -- or once a
 // call has failed. The fetch keeps the runtime busy until then.
-func (r *Runtime) fetchThen(request, referrer string, then func(error)) {
+func (r *Runtime) fetchThen(request, referrer string, cont fetchContinuation) {
 	w := r.StartHostWork()
-	realm := r.Realm
-	g := r.newGraphFetch()
-	finish := func() {
-		g.done = true
-		g.cancel()
-		w.Done()
-		then(g.err)
-	}
-	g.deliver = func(res fetchResult) {
-		w.Post(func() {
-			if g.done {
-				return
-			}
-			r.InRealm(realm, func() {
-				g.receive(res)
-				if g.pending == 0 || g.err != nil {
-					finish()
-				}
-			})
-		}, nil)
-	}
+	g := r.newGraphFetch() // gcroot: registered below, before anything is asked for
+	g.work = w
+	g.realm = r.Realm
+	g.cont = cont
+	r.modfetch.registerAsyncFetch(g, w)
 	g.want(request, referrer)
 	if g.pending == 0 || g.err != nil {
-		finish()
+		g.finishAsync()
 	}
 }
 
-// whenFetched calls then once what a request's graph needs from referrer is
+// whenFetched runs cont once what a request's graph needs from referrer is
 // in hand: at once with a ModuleLoader, which loads as it links, and once the
 // asynchronous loader has fetched it with one.
-func (r *Runtime) whenFetched(request, referrer string, then func(error)) {
+func (r *Runtime) whenFetched(request, referrer string, cont fetchContinuation) {
 	if r.asyncLoader() == nil {
-		then(nil)
+		cont.run(r, nil)
 		return
 	}
-	r.fetchThen(request, referrer, then)
+	r.fetchThen(request, referrer, cont)
 }
 
 // fetchedDependency is loadDependency with an asynchronous loader: what the

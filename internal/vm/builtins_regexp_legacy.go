@@ -21,10 +21,10 @@ type legacyRegExpStatics struct {
 	invalid bool
 	// input is what RegExp.input answers: the last match's subject, or what
 	// a script has set it to since.
-	input *String
+	input String
 	// subject is the last match's subject, which the rest are cut from:
 	// setting RegExp.input leaves them as they were.
-	subject *String
+	subject String
 	// bufs[which] holds the last match's capture positions, n of them, and
 	// the other is where exec reads the next match's (spare): taking that
 	// match is turning which over, not a copy. Neither is written in place
@@ -42,7 +42,7 @@ func (st *legacyRegExpStatics) spare() []int { return st.bufs[st.which^1] }
 
 // setSubject makes s the last match's subject and the input, storing only
 // what changes: a loop's matches are mostly of one string.
-func (st *legacyRegExpStatics) setSubject(s *String) {
+func (st *legacyRegExpStatics) setSubject(s String) {
 	if st.input != s {
 		st.input = s
 	}
@@ -53,7 +53,7 @@ func (st *legacyRegExpStatics) setSubject(s *String) {
 
 // recordLegacyMatch updates the statics after a successful match, or
 // invalidates them when the RegExp's legacy features are off.
-func (r *Runtime) recordLegacyMatch(legacy bool, input *String, caps []int) {
+func (r *Runtime) recordLegacyMatch(legacy bool, input String, caps []int) {
 	st := &r.legacyRegExp
 	r.takeLegacyMatch(legacy, input, append(st.spare()[:0], caps...))
 }
@@ -62,7 +62,7 @@ func (r *Runtime) recordLegacyMatch(legacy bool, input *String, caps []int) {
 // statics' spare buffer, caps, which they take: from now until the match
 // after the next, which is read where they had been, the indices are
 // theirs.
-func (r *Runtime) takeLegacyMatch(legacy bool, input *String, caps []int) {
+func (r *Runtime) takeLegacyMatch(legacy bool, input String, caps []int) {
 	st := &r.legacyRegExp
 	w := st.which ^ 1
 	if unsafe.SliceData(caps) != unsafe.SliceData(st.bufs[w]) {
@@ -71,8 +71,8 @@ func (r *Runtime) takeLegacyMatch(legacy bool, input *String, caps []int) {
 	}
 	if !legacy {
 		st.invalid, st.n = true, 0
-		if st.input != nil || st.subject != nil {
-			st.input, st.subject = nil, nil
+		if st.input != 0 || st.subject != 0 {
+			st.input, st.subject = 0, 0
 		}
 		return
 	}
@@ -81,19 +81,19 @@ func (r *Runtime) takeLegacyMatch(legacy bool, input *String, caps []int) {
 }
 
 // piece cuts one of the statics from the last match.
-func (st *legacyRegExpStatics) piece(r *Runtime, which string) *String {
-	if which == "input" && st.input != nil {
+func (st *legacyRegExpStatics) piece(r *Runtime, which string) String {
+	if which == "input" && st.input != 0 {
 		return st.input
 	}
-	if st.subject == nil || st.n < 2 {
+	if st.subject == 0 || st.n < 2 {
 		return emptyString
 	}
 	s, caps := st.subject, st.bufs[st.which][:st.n]
-	group := func(i int) *String {
+	group := func(i int) String {
 		if 2*i+1 >= len(caps) || caps[2*i] < 0 || caps[2*i+1] < 0 {
 			return emptyString
 		}
-		return r.kept(s, s.Substring(caps[2*i], caps[2*i+1]))
+		return r.kept(s, r.strSubstring(s, caps[2*i], caps[2*i+1]))
 	}
 	switch which {
 	case "input":
@@ -106,32 +106,32 @@ func (st *legacyRegExpStatics) piece(r *Runtime, which string) *String {
 		}
 		return emptyString
 	case "leftContext":
-		return r.kept(s, s.Substring(0, caps[0]))
+		return r.kept(s, r.strSubstring(s, 0, caps[0]))
 	case "rightContext":
-		return r.kept(s, s.Substring(caps[1], s.Len()))
+		return r.kept(s, r.strSubstring(s, caps[1], r.strLen(s)))
 	}
 	// $1 to $9.
 	return group(int(which[1] - '0'))
 }
 
-func (r *Runtime) initRegExpLegacyStatics(ctor *Object) {
+func (r *Runtime) initRegExpLegacyStatics(ctor Object) {
 	r.legacyRegExp.input = emptyString
-	getter := func(prop, which string) *Object {
-		return r.newNativeFunc("get "+prop, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-			if !this.IsObject() || this.Object() != ctor {
+	getter := func(prop, which string) Object {
+		return r.newNativeFuncWith("get "+prop, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+			if !this.IsObject() || this.Object() != rt.objFn(rt.currentCallee()).capture(0).Object() {
 				return Undefined, rt.throwTypeError("RegExp.%s is only readable through RegExp itself", prop)
 			}
 			if rt.legacyRegExp.invalid {
 				return Undefined, rt.throwTypeError("RegExp.%s is not available after a subclass's match", prop)
 			}
 			return Str(rt.legacyRegExp.piece(rt, which)), nil
-		})
+		}, Obj(ctor))
 	}
 	define := func(prop, which string, settable bool) {
-		var set *Object
+		var set Object
 		if settable {
-			set = r.newNativeFunc("set "+prop, 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-				if !this.IsObject() || this.Object() != ctor {
+			set = r.newNativeFuncWith("set "+prop, 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+				if !this.IsObject() || this.Object() != rt.objFn(rt.currentCallee()).capture(0).Object() {
 					return Undefined, rt.throwTypeError("RegExp.%s is only writable through RegExp itself", prop)
 				}
 				s, err := rt.toString(arg(args, 0))
@@ -141,12 +141,12 @@ func (r *Runtime) initRegExpLegacyStatics(ctor *Object) {
 				// Setting the input changes only the input: the rest still
 				// describe the last match.
 				st := &rt.legacyRegExp
-				if st.invalid || st.input == nil {
+				if st.invalid || st.input == 0 {
 					st.invalid, st.n = false, 0
 				}
 				st.input = s
 				return Undefined, nil
-			})
+			}, Obj(ctor))
 		}
 		r.defineAccessor(ctor, r.atoms.intern(prop), getter(prop, which), set, propConfigurable)
 	}
@@ -168,10 +168,10 @@ func (r *Runtime) initRegExpLegacyStatics(ctor *Object) {
 	// compile reinitializes a RegExp in place with a new pattern and flags,
 	// which only one of the intrinsic constructor's may be.
 	r.defMethod(r.proto.regexp, "compile", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if !this.IsObject() || this.Object().class != ClassRegExp {
+		if !this.IsObject() || rt.objClass(this.Object()) != ClassRegExp {
 			return Undefined, rt.throwTypeError("RegExp.prototype.compile called on an incompatible receiver")
 		}
-		d, ok := this.Object().dataOf().(*regexpData)
+		d, ok := rt.objData(this.Object()).(*regexpData)
 		if !ok {
 			return Undefined, rt.throwTypeError("RegExp.prototype.compile called on an uninitialized RegExp")
 		}
@@ -183,11 +183,11 @@ func (r *Runtime) initRegExpLegacyStatics(ctor *Object) {
 		}
 		pattern, flagsArg := arg(args, 0), arg(args, 1)
 		var source, flags string
-		if pattern.IsObject() && pattern.Object().class == ClassRegExp {
+		if pattern.IsObject() && rt.objClass(pattern.Object()) == ClassRegExp {
 			if !flagsArg.IsUndefined() {
 				return Undefined, rt.throwTypeError("flags cannot be given with a RegExp to compile")
 			}
-			pd := pattern.Object().dataOf().(*regexpData)
+			pd := rt.objData(pattern.Object()).(*regexpData)
 			source, flags = pd.re.Source(), pd.re.Flags().String()
 		} else {
 			if !pattern.IsUndefined() {
@@ -195,21 +195,21 @@ func (r *Runtime) initRegExpLegacyStatics(ctor *Object) {
 				if err != nil {
 					return Undefined, err
 				}
-				source = s.Go()
+				source = rt.strGo(s)
 			}
 			if !flagsArg.IsUndefined() {
 				f, err := rt.toString(flagsArg)
 				if err != nil {
 					return Undefined, err
 				}
-				flags = f.Go()
+				flags = rt.strGo(f)
 			}
 		}
 		fresh, err := rt.newRegExp(source, flags)
 		if err != nil {
 			return Undefined, err
 		}
-		d.re = fresh.Object().dataOf().(*regexpData).re
+		d.re = rt.objData(fresh.Object()).(*regexpData).re
 		if _, err := rt.setProp(this.Object(), atomLastIndex, Int(0), this, true); err != nil {
 			return Undefined, err
 		}

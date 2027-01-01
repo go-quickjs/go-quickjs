@@ -312,7 +312,7 @@ func TestJITEscapeRandom(t *testing.T) {
 		return
 	}
 	if programs >= 60 && (virtuals == 0 || materialized == 0 || learned == 0) {
-		t.Errorf("the programs no longer reach escape analysis: %d objects left unmade, %d made by Go, %d loops' entries compiled apart", virtuals, materialized, learned)
+		countErrorf(t, "the programs no longer reach escape analysis: %d objects left unmade, %d made by Go, %d loops' entries compiled apart", virtuals, materialized, learned)
 	}
 }
 
@@ -591,10 +591,10 @@ func TestJITEscapeProtoAtMaking(t *testing.T) {
 		}
 		return v
 	}
-	global := func(name string) Value { return r.global.getOwn(r.atoms.intern(name)).value() }
+	global := func(name string) Value { return r.objGetOwn(r.global, r.atoms.intern(name)).value() }
 	drained := 0
-	r.global.setOwnRaw(r.atoms.intern("swap"), Obj(r.newNativeFunc("swap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		if args[0].num != global("when").num {
+	r.objSetOwnRaw(r.global, r.atoms.intern("swap"), Obj(r.newNativeFunc("swap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		if args[0].Number() != global("when").Number() {
 			run("E.prototype = mine")
 			return Undefined, nil
 		}
@@ -633,7 +633,7 @@ func TestJITEscapeProtoAtMaking(t *testing.T) {
 	for range 40 {
 		run(`loop(40, -1)`)
 	}
-	if got := run(`loop(40, 21)`).String().Go(); got != "" {
+	if got := r.strGo(run(`loop(40, 21)`).String()); got != "" {
 		t.Errorf("objects of another prototype, at %s", got)
 	}
 	if drained == 0 {

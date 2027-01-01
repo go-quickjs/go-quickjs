@@ -63,8 +63,8 @@ func TestJITSuperReferences(t *testing.T) {
 	r := both.jit
 	for _, src := range []string{`B.prototype.m`, `B.prototype.k`, `B.prototype.w`, `B.st`, `lit.f`} {
 		cl := (*closure)(nil)
-		if v, err := r.Run(compileForTest(t, src)); err == nil && v.IsObject() && v.Object().fn() != nil {
-			cl = v.Object().fn().closure
+		if v, err := r.Run(compileForTest(t, src)); err == nil && v.IsObject() && r.objFn(v.Object()) != nil {
+			cl = r.objFn(v.Object()).closure
 		}
 		cv, ok := jitViewByFnForTest(r, cl)
 		e := cv.e
@@ -201,10 +201,10 @@ func TestJITSuperReferencesCalledNatively(t *testing.T) {
 	var callees []*jitLink
 	for _, src := range []string{`B.prototype.m`, `B.st`, `lit.f`, `B.prototype.n`} {
 		v, err := r.Run(compileForTest(t, src))
-		if err != nil || !v.IsObject() || v.Object().fn() == nil {
+		if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 			t.Fatalf("%s: %v, %v", src, v, err)
 		}
-		cl := v.Object().fn().closure
+		cl := r.objFn(v.Object()).closure
 		cv, ok := jitViewByFnForTest(r, cl)
 		if !ok || cv.code.CallEntry() == 0 || cv.link(r, cl) == nil {
 			t.Fatalf("%s has no code native callers call: %+v", src, cv.e)
@@ -216,8 +216,8 @@ func TestJITSuperReferencesCalledNatively(t *testing.T) {
 		ins[i] = e.in
 	}
 	goCalls := m.ssaStats.goCalls
-	if v, err := r.Run(compileForTest(t, `''+loop(100)`)); err != nil || v.String().Go() != "195753851" {
-		t.Fatalf("loop(100) = %s, %v; want 195753851", v.String().Go(), err)
+	if v, err := r.Run(compileForTest(t, `''+loop(100)`)); err != nil || r.strGo(v.String()) != "195753851" {
+		t.Fatalf("loop(100) = %s, %v; want 195753851", r.strGo(v.String()), err)
 	}
 	for i, e := range callees {
 		if d := e.in - ins[i]; d != 100 {
@@ -269,10 +269,10 @@ func TestJITSuperSetIndexWhole(t *testing.T) {
 	r := both.jit
 	for _, src := range []string{`B.prototype.w`, `B.prototype.s`} {
 		v, err := r.Run(compileForTest(t, src))
-		if err != nil || !v.IsObject() || v.Object().fn() == nil {
+		if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 			t.Fatalf("%s: %v, %v", src, v, err)
 		}
-		cl := v.Object().fn().closure
+		cl := r.objFn(v.Object()).closure
 		cv, ok := jitViewByFnForTest(r, cl)
 		if !ok || cv.e.ssaStats.entries == 0 && jitLinkInForTest(r, cl) == 0 {
 			t.Fatalf("%s never ran natively: %+v", src, cv.e)

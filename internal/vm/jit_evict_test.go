@@ -29,7 +29,7 @@ func TestJITWorkspacesConcurrentRuntimes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want[k] = v.String().Go()
+		want[k] = r.strGo(v.String())
 	}
 	errs := make(chan error, len(want))
 	for k := range want {
@@ -44,7 +44,7 @@ func TestJITWorkspacesConcurrentRuntimes(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if got := v.String().Go(); got != want[k] {
+				if got := r.strGo(v.String()); got != want[k] {
 					return fmt.Errorf("all(%d) = %s, the interpreter's %s", k+3, got, want[k])
 				}
 			}
@@ -95,7 +95,7 @@ func TestJITEvictionKeepsRunningCode(t *testing.T) {
 	fmt.Fprintf(&b, "let r = 0; for (let k = 0; k < 30; k++) { for (let i = 0; i < %d; i++) r = (r + this[\"c\" + i](os, 2)) %% 1000003; check() } r", callers)
 	src := b.String()
 	plain := newTestRuntime(t, Config{})
-	plain.global.setOwnRaw(plain.atoms.intern("check"), Obj(plain.newNativeFunc("check", 0, func(*Runtime, Value, []Value) (Value, error) {
+	plain.objSetOwnRaw(plain.global, plain.atoms.intern("check"), Obj(plain.newNativeFunc("check", 0, func(*Runtime, Value, []Value) (Value, error) {
 		return Undefined, nil
 	})), propDefault)
 	want, err := plain.Run(compileForTest(t, src))
@@ -111,7 +111,7 @@ func TestJITEvictionKeepsRunningCode(t *testing.T) {
 	// Between rounds, every link holds, and the collector runs, releasing
 	// the code nothing holds -- which native code then must not run.
 	var broken error
-	r.global.setOwnRaw(r.atoms.intern("check"), Obj(r.newNativeFunc("check", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("check"), Obj(r.newNativeFunc("check", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		if err := regLinksHeldForTest(rt.jit); err != nil && broken == nil {
 			broken = err
 		}

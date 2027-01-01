@@ -8,8 +8,8 @@ import "testing"
 // makes the generator natively, from its call's pool, and takes the loop's
 // cursor from the generator's room, where each had been a call of Go: a
 // few calls of Go in all -- the pool's fillings, the polls -- and every
-// step resumes its generator natively. So too while the collector marks
-// (jitMarkingForTest), its pointer words stored through the write barrier:
+// step resumes its generator natively. So too while Go's collector marks
+// (jitMarkingForTest), its pointers of Go's stored through Go's barrier:
 // a making or a cursor left to Go while it marked had the loop judged
 // slow, left to the interpreter, which makes no native step.
 func TestJITGenMakeCallsNoGo(t *testing.T) {
@@ -27,13 +27,13 @@ func TestJITGenMakeCallsNoGo(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 8 {
-				if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != "5050" {
+				if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || r.strGo(v.String()) != "5050" {
 					t.Fatalf("f(100) = %v, %v", v, err)
 				}
 			}
 			in := jitGenInForTest(r, "pair")
 			v, calls := jitCountGoCalls(t, r, "''+f(10000)")
-			if v.String().Go() != "50005000" {
+			if r.strGo(v.String()) != "50005000" {
 				t.Fatalf("f(10000) = %v", v)
 			}
 			if calls > 10000/50 {
@@ -67,15 +67,15 @@ func TestJITGenMakeByMethodInBackground(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 12 {
-		if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != "5050" {
+		if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || r.strGo(v.String()) != "5050" {
 			t.Fatalf("f(100) = %v, %v", v, err)
 		}
 	}
 	v, calls := jitCountGoCalls(t, r, "''+f(10000)")
-	if v.String().Go() != "50005000" {
+	if r.strGo(v.String()) != "50005000" {
 		t.Fatalf("f(10000) = %v", v)
 	}
 	if calls > 20000/50 {
-		t.Errorf("a loop making 20000 generators by method calls made %d calls of Go", calls)
+		countErrorf(t, "a loop making 20000 generators by method calls made %d calls of Go", calls)
 	}
 }

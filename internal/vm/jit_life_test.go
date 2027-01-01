@@ -100,7 +100,7 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s = target(s, i) | 0
 		t.Fatalf("with the JIT %q, without %q", a, b)
 	}
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("caller"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	e := cl.closureCode.jitReg
 	if e == nil {
 		t.Fatalf("caller not compiled")
@@ -213,7 +213,7 @@ function g(n) { return f(n) }
 	r.jitStress = jitStressConfig{}
 	r.jitBackground = jitInWorkers
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	c := cl.reg
 	if c == nil {
 		c = r.regOf(cl)
@@ -267,7 +267,7 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 				t.Fatalf("sum(10) = %q", regNativeShow(r, v, err))
 			}
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		c := cl.reg
 		bl := c.rc.BackLive
 		if len(bl) != 2 {
@@ -334,7 +334,7 @@ function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 
 			t.Fatalf("grid(3) = %q", regNativeShow(r, v, err))
 		}
 	}
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	c := cl.reg
 	bl := c.rc.BackLive
 	if len(bl) != 4 {
@@ -599,12 +599,12 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 					if asked && !answered && re != nil && re.code != nil && !re.frameOnly && !re.invalid {
 						answered = true
 						if set := cl.closureCode.jitRegEdgesSet; set != jitRegCounted {
-							t.Errorf("H's back edges armed with %d once its code answered the request, want %d (counted)", set, int64(jitRegCounted))
+							countErrorf(t, "H's back edges armed with %d once its code answered the request, want %d (counted)", set, int64(jitRegCounted))
 						}
 					}
 				}
 				if native && !answered {
-					t.Fatalf("H's code not compiled at its call after a request (asked %v):\n%s", asked, jitTierLines(*events))
+					countFatalf(t, "H's code not compiled at its call after a request (asked %v):\n%s", asked, jitTierLines(*events))
 				}
 				run(`late = true`)
 				for range 120 {
@@ -622,7 +622,7 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 					slow++
 					for _, e := range (*events)[n:] {
 						if !e.Deopt && e.Func.Name == "H" && strings.HasSuffix(e.Reason, "+osr") {
-							t.Errorf("code for H's loop compiled for a call the interpreter ran:\n%s", jitTierLines((*events)[seen:]))
+							countErrorf(t, "code for H's loop compiled for a call the interpreter ran:\n%s", jitTierLines((*events)[seen:]))
 						}
 					}
 				}
@@ -635,18 +635,18 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 						wantCalls = c.calls[1]
 					}
 					if _, calls := jitCountGoCalls(t, r, c.last); calls != wantCalls {
-						t.Errorf("%s made %d calls of Go, want %d", c.last, calls, wantCalls)
+						countErrorf(t, "%s made %d calls of Go, want %d", c.last, calls, wantCalls)
 					}
 					if slow != 0 || life.slowCalls != 0 {
-						t.Errorf("%d of H's calls left to the interpreter (%d slow calls), want none", slow, life.slowCalls)
+						countErrorf(t, "%d of H's calls left to the interpreter (%d slow calls), want none", slow, life.slowCalls)
 					}
 					if set := cl.closureCode.jitRegEdgesSet; set != jitRegCounted {
-						t.Errorf("H's back edges armed with %d, want %d (counted)", set, int64(jitRegCounted))
+						countErrorf(t, "H's back edges armed with %d, want %d (counted)", set, int64(jitRegCounted))
 					}
 					return
 				}
 				if slow == 0 || life.slowCalls == 0 {
-					t.Fatalf("H's calls never left to the interpreter (%d slow calls): the test tests nothing", life.slowCalls)
+					countFatalf(t, "H's calls never left to the interpreter (%d slow calls): the test tests nothing", life.slowCalls)
 				}
 			})
 		}

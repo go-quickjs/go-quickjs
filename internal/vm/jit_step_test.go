@@ -117,7 +117,7 @@ func TestJITRegStepLoopTiersUp(t *testing.T) {
 				rts := regNativeRuntimes(t, src)
 				r := rts[0]
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("count"))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				v, err := r.Call(fn, Undefined, []Value{Float(1 << 20)})
 				// Node: count(1 << 20).
 				if got := regNativeShow(r, v, err); got != "-524288" {
@@ -175,7 +175,7 @@ func TestJITRegFusedBranchLoopTiersUp(t *testing.T) {
 					rts := regNativeRuntimes(t, c.src)
 					r := rts[0]
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("count"))
-					cl := fn.Object().fn().closure
+					cl := r.objFn(fn.Object()).closure
 					v, err := r.Call(fn, Undefined, []Value{Float(20000)})
 					// Node: count(20000).
 					if got := regNativeShow(r, v, err); got != "199990000" {

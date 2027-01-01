@@ -246,7 +246,7 @@ func TestPrivateMembersAgreeWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != privateMemberWant {
+		if got := r.strGo(v.String()); got != privateMemberWant {
 			diffLinesForTest(t, round, got, privateMemberWant)
 		}
 		r.Close()
@@ -275,8 +275,8 @@ func TestPrivateSitesCached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := r.global.getOwn(r.atoms.intern("c")).value().Object()
-	cl := r.global.getOwn(r.atoms.intern("add")).value().Object().fn().closure
+	c := r.objGetOwn(r.global, r.atoms.intern("c")).value().Object()
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("add")).value().Object()).closure
 	fn := cl.fn
 	want := int(fn.PropSites) + 1
 	if rc := fn.RegCompiled(); rc != nil && rc.Names != nil {
@@ -288,7 +288,7 @@ func TestPrivateSitesCached(t *testing.T) {
 		t.Fatalf("%d caches for %d sites", len(cl.ic), want-1)
 	}
 	// The getter is installed first, then the fields in their order.
-	keys := c.keys()
+	keys := r.objKeys(c)
 	if len(keys) != 3 || keys[0].flags&propAccessor == 0 || keys[1].flags&propAccessor != 0 || keys[2].flags&propAccessor != 0 {
 		t.Fatalf("keys %v", keys)
 	}
@@ -316,8 +316,8 @@ func TestPrivateSitesCached(t *testing.T) {
 			if e.ownShape != noShape {
 				t.Errorf("private site %d: the getter's member is cached", i)
 			}
-		} else if e.ownShape != c.shape || e.idx != want {
-			t.Errorf("private site %d: cached %v at %d, want %d", i, e.ownShape == c.shape, e.idx, want)
+		} else if e.ownShape != r.objShape(c) || e.idx != want {
+			t.Errorf("private site %d: cached %v at %d, want %d", i, e.ownShape == r.objShape(c), e.idx, want)
 		}
 	}
 }

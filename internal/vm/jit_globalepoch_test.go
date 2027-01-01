@@ -51,7 +51,7 @@ func TestJITGlobalEpoch(t *testing.T) {
 				both.agree(t, `hot(300)`)
 			}
 			r := both.jit
-			e := jitHintForTest(r, r.global.getOwn(r.atoms.intern("hot")).value().Object().fn().closure)
+			e := jitHintForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("hot")).value().Object()).closure)
 			if !jitEntryCodeForTest(r, e) {
 				t.Fatalf("hot is not native: %+v", e)
 			}
@@ -63,12 +63,70 @@ func TestJITGlobalEpoch(t *testing.T) {
 			for range 3 {
 				lex.agree(t, `hot(300)`)
 			}
-			if e := jitHintForTest(lex.jit, lex.jit.global.getOwn(lex.jit.atoms.intern("hot")).value().Object().fn().closure); !jitEntryCodeForTest(lex.jit, e) || e.entrySlow {
+			if e := jitHintForTest(lex.jit, lex.jit.objFn(lex.jit.objGetOwn(lex.jit.global, lex.jit.atoms.intern("hot")).value().Object()).closure); !jitEntryCodeForTest(lex.jit, e) || e.entrySlow {
 				t.Fatalf("hot is not entered natively: %+v", e)
 			}
 			lex.script(t, `let k = 11;`)
 			lex.agree(t, `hot(300)`, `hot(300)`, `k = 13, hot(300)`)
 		})
+	}
+}
+
+// A global's write checks the count of changes as its read does, and neither
+// the binding nor its attributes: what a function the loop calls does to them
+// between two writes -- a write of a number and one of an object -- is what
+// the next write meets, as the interpreter's does.
+func TestJITGlobalEpochWrites(t *testing.T) {
+	// Serial: it holds the collector and sets the write-barrier flag.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	holdCollector(t)
+	const setup = `
+		globalThis.k = 3; globalThis.o = null;
+		var at = -1, change = function () {}, seen = [], two = [{ v: 1 }, { v: 2 }];
+		function maybe(i) { if (i === at) change(); }
+		function hot(n) {
+			var s = 0;
+			for (var i = 0; i < n; i++) { k = i; o = two[i & 1]; maybe(i); k = k + 1; o = two[i & 1]; s = (s + k + o.v) | 0; }
+			return s;
+		}
+		function run(f) {
+			change = f; at = 150;
+			var r = [];
+			for (var j = 0; j < 3; j++) { try { r.push(hot(300)) } catch (e) { r.push(e.name) } }
+			at = -1;
+			return r.concat(typeof k, String(Object.getOwnPropertyDescriptor(globalThis, 'k') && Object.getOwnPropertyDescriptor(globalThis, 'k').writable), seen.length).join();
+		}`
+	data := "Object.defineProperty(globalThis, 'k', { value: 1, writable: true, configurable: true })"
+	rounds := []string{
+		`run(function () { Object.defineProperty(globalThis, 'k', { writable: false }) })`,
+		data + `, run(function () {})`,
+		`run(function () { Object.defineProperty(globalThis, 'k', { set(v) { seen.push(v) }, get() { return 7 }, configurable: true }) })`,
+		data + `, run(function () { delete globalThis.k })`,
+		data + `, run(function () { delete globalThis.o; globalThis.later = 1 })`,
+		`run(function () { globalThis['added' + seen.length] = 1 })`,
+		`run(function () { Object.freeze(globalThis) })`,
+	}
+	for _, marking := range []bool{false, true} {
+		for i := range rounds {
+			t.Run(fmt.Sprint(marking, i), func(t *testing.T) {
+				// Serial: the write-barrier flag.
+				if marking {
+					jitMarkingForTest(t)
+				}
+				both := jitBothForTest(t, setup)
+				for range 3 {
+					both.agree(t, `hot(300)`)
+				}
+				r := both.jit
+				e := jitHintForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("hot")).value().Object()).closure)
+				if !jitEntryCodeForTest(r, e) {
+					t.Fatalf("hot is not native: %+v", e)
+				}
+				both.agree(t, rounds[i:]...)
+			})
+		}
 	}
 }
 
@@ -133,7 +191,7 @@ func TestJITGlobalEpochPaths(t *testing.T) {
 					both.agree(t, `hot(300)`)
 				}
 				r := both.jit
-				if e := jitHintForTest(r, r.global.getOwn(r.atoms.intern("hot")).value().Object().fn().closure); !jitEntryCodeForTest(r, e) {
+				if e := jitHintForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("hot")).value().Object()).closure); !jitEntryCodeForTest(r, e) {
 					t.Fatalf("hot is not native: %+v", e)
 				}
 			}
@@ -171,7 +229,7 @@ func TestJITGlobalEpochWhole(t *testing.T) {
 		both.agree(t, `hot(300)`)
 	}
 	r := both.jit
-	if e := jitHintForTest(r, r.global.getOwn(r.atoms.intern("hot")).value().Object().fn().closure); !jitEntryCodeForTest(r, e) {
+	if e := jitHintForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("hot")).value().Object()).closure); !jitEntryCodeForTest(r, e) {
 		t.Fatalf("hot is not native: %+v", e)
 	}
 	compiled := r.shapes.globalEpoch
@@ -196,7 +254,7 @@ func TestJITGlobalEpochRealms(t *testing.T) {
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	rts := []*Runtime{want, r}
-	realms := []*Realm{want.NewRealm(), r.NewRealm()}
+	realms := []*Realm{keepRealm(t, want), keepRealm(t, r)}
 	agree := func(inRealm bool, srcs ...string) {
 		t.Helper()
 		for _, src := range srcs {
@@ -213,7 +271,7 @@ func TestJITGlobalEpochRealms(t *testing.T) {
 				if err != nil {
 					got[i] = "error " + err.Error()
 				} else {
-					got[i] = v.String().Go()
+					got[i] = rt.strGo(v.String())
 				}
 			}
 			if got[0] != got[1] {
@@ -235,8 +293,8 @@ func TestJITGlobalEpochRealms(t *testing.T) {
 			agree(false, `hot(300)`)
 			agree(true, `hot(300)`)
 		}
-		for _, g := range []*Object{r.global, realms[1].global} {
-			if e := jitHintForTest(r, g.getOwn(r.atoms.intern("hot")).value().Object().fn().closure); !jitEntryCodeForTest(r, e) {
+		for _, g := range []Object{r.global, realms[1].global} {
+			if e := jitHintForTest(r, r.objFn(r.objGetOwn(g, r.atoms.intern("hot")).value().Object()).closure); !jitEntryCodeForTest(r, e) {
 				t.Fatalf("hot is not native: %+v", e)
 			}
 		}

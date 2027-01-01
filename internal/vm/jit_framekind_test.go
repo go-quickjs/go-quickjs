@@ -31,11 +31,11 @@ func frameKindRun(t *testing.T, r *Runtime, f string, n, y int) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := r.Call(fn, Undefined, []Value{Str(NewString(f)), Float(float64(n)), Float(float64(y))})
+	v, err := r.Call(fn, Undefined, []Value{Str(r.newString(f)), Float(float64(n)), Float(float64(y))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Split(v.String().Go(), "\x01")
+	return strings.Split(r.StrCopyGo(v.String()), "\x01")
 }
 
 // TestJITBuiltinFrameHasNoKind has a stack trace name the receiver of a
@@ -85,13 +85,12 @@ func TestTraceReceiverHasPointer(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	raw := Obj(r.global)
-	raw.ref = nil
+	raw := Obj(0)
 	each, err := r.GetProp(Obj(r.proto.array), r.Intern("forEach"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.nativeFrame(each.Object(), each.Object().fn(), raw, nil, Undefined); err != nil {
+	if err := r.nativeFrame(each.Object(), r.objFn(each.Object()), raw, nil, Undefined); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -100,7 +99,7 @@ func TestTraceReceiverHasPointer(t *testing.T) {
 			t.Errorf("the trace: %v", e)
 		}
 	}()
-	r.captureTrace(nil, false)
+	r.captureTrace(0, false)
 }
 
 // TestJITContextFrameKinds reads stacks in the callbacks of built-ins after
@@ -116,7 +115,7 @@ func TestJITContextFrameKinds(t *testing.T) {
 			for i := range got {
 				r := newTestRuntime(t, Config{JIT: i == 0})
 				defer r.Close()
-				r.contextify(r.Realm, newObject(r.proto.object, ClassObject))
+				r.contextify(r.Realm, r.newObj(r.proto.object, ClassObject))
 				if _, err := r.Run(prog); err != nil {
 					t.Fatal(err)
 				}
@@ -124,7 +123,7 @@ func TestJITContextFrameKinds(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got[i] = v.String().Go()
+				got[i] = r.StrCopyGo(v.String())
 			}
 			if got[0] != got[1] {
 				t.Errorf("got %.400s, want %.400s", got[0], got[1])

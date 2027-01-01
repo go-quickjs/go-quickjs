@@ -51,7 +51,7 @@ func TestBaselineSharedTemplates(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := r.Run(prog)
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("run %d: %v, %v, want %s", mode, v, err, want)
 		}
 		return jitGlobalClosure(r, "f").closureCode
@@ -171,7 +171,7 @@ func TestBaselineEpochsAfterCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wants = append(wants, v.String().Go())
+		wants = append(wants, plain.strGo(v.String()))
 	}
 	baselineTierForTest(t)
 	setTestSwitch(t, func(c *testConfig) { c.jit.blBatch, c.jit.blCount, c.jit.blStress = -1, true, -1 })
@@ -187,7 +187,7 @@ func TestBaselineEpochsAfterCalls(t *testing.T) {
 		}
 		missed := r.jitState().blMisses[bytecode.RGetGlobal]
 		v, err := r.Run(prog)
-		if err != nil || v.String().Go() != wants[run] {
+		if err != nil || r.strGo(v.String()) != wants[run] {
 			t.Fatalf("run %d: %v, %v, want %v", run, v, err, wants[run])
 		}
 		cc := jitGlobalClosure(r, "f").closureCode

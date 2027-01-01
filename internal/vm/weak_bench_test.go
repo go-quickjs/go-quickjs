@@ -1,28 +1,34 @@
 package vm
 
-import "testing"
+import (
+	"testing"
 
-// The weak collections' costs, against a Map's and against making the keys
-// themselves. A WeakMap's values live on its keys (weakmap.go), so what these
-// measure is that bookkeeping: an existing key's value is a field of the key,
-// a new key costs its weakMapRefs and a weak pointer to it, and a new map its
-// cleanup.
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// The weak collections' costs on the engine heap's ephemeron tables, against a
+// Map's and against making the keys themselves.
 
 // Sinks, so that what a benchmark makes is used.
 var (
 	weakBenchValue  Value
-	weakBenchObject *Object
-	weakBenchSymbol *Symbol
+	weakBenchObject Object
+	weakBenchSymbol Symbol
 )
 
 // BenchmarkWeakMapHot sets and gets keys that already have entries: the
 // steady state of a cache keyed by objects.
 func BenchmarkWeakMapHot(b *testing.B) {
 	r := newTestRuntime(b, Config{})
-	m := newWeakMap()
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	mo, m := newTestWeakMap(r)
+	r.heap.PinRef(heap.Ref(mo))
 	keys := make([]Value, 256)
 	for i := range keys {
-		keys[i] = Obj(newObject(nil, ClassObject))
+		keys[i] = Obj(r.newObj(0, ClassObject))
+		r.heap.PinValue(keys[i].HeapValue())
 		m.set(r, keys[i], Int(i))
 	}
 	b.ReportAllocs()
@@ -39,45 +45,52 @@ func BenchmarkWeakMapHot(b *testing.B) {
 // too: what tagging fresh objects costs.
 func BenchmarkWeakMapInsert(b *testing.B) {
 	r := newTestRuntime(b, Config{})
-	m := newWeakMap()
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	mo, m := newTestWeakMap(r)
+	r.heap.PinRef(heap.Ref(mo))
 	b.ReportAllocs()
 	i := 0
 	for b.Loop() {
-		m.set(r, Obj(newObject(nil, ClassObject)), Int(i))
+		m.set(r, Obj(r.newObj(0, ClassObject)), Int(i))
 		i++
 	}
 }
 
-// BenchmarkWeakMapFirstSet makes a map and gives it its first key, each
-// time: what a map that holds one entry costs, its cleanup included. The
-// maps that have gone are released as the interpreter would, once per
-// collection, so that their queue does not grow with b.N.
+// BenchmarkWeakMapFirstSet makes a map and gives it its first key each time.
 func BenchmarkWeakMapFirstSet(b *testing.B) {
 	r := newTestRuntime(b, Config{})
+	defer r.Close()
 	b.ReportAllocs()
 	i := 0
 	for b.Loop() {
-		m := newWeakMap()
-		m.set(r, Obj(newObject(nil, ClassObject)), Int(i))
-		r.sweepStaleSlots(0)
+		_, m := newTestWeakMap(r)
+		m.set(r, Obj(r.newObj(0, ClassObject)), Int(i))
 		i++
 	}
 }
 
 // BenchmarkWeakSetHot adds and asks about members already in the set.
 func BenchmarkWeakSetHot(b *testing.B) {
-	s := newWeakSet()
+	r := newTestRuntime(b, Config{})
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	so, s := newTestWeakSet(r)
+	r.heap.PinRef(heap.Ref(so))
 	keys := make([]Value, 256)
 	for i := range keys {
-		keys[i] = Obj(newObject(nil, ClassObject))
-		s.add(keys[i])
+		keys[i] = Obj(r.newObj(0, ClassObject))
+		r.heap.PinValue(keys[i].HeapValue())
+		s.add(r, keys[i])
 	}
 	b.ReportAllocs()
 	i := 0
 	for b.Loop() {
 		key := keys[i&255]
-		s.add(key)
-		if !s.has(key) {
+		s.add(r, key)
+		if !s.has(r, key) {
 			b.Fatal("lost member")
 		}
 		i++
@@ -86,20 +99,26 @@ func BenchmarkWeakSetHot(b *testing.B) {
 
 // BenchmarkWeakSetInsert adds a new member each time, the member made too.
 func BenchmarkWeakSetInsert(b *testing.B) {
-	s := newWeakSet()
+	r := newTestRuntime(b, Config{})
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	so, s := newTestWeakSet(r)
+	r.heap.PinRef(heap.Ref(so))
 	b.ReportAllocs()
 	for b.Loop() {
-		s.add(Obj(newObject(nil, ClassObject)))
+		s.add(r, Obj(r.newObj(0, ClassObject)))
 	}
 }
 
 // BenchmarkMapHot is BenchmarkWeakMapHot for a Map, to compare with.
 func BenchmarkMapHot(b *testing.B) {
 	r := newTestRuntime(b, Config{})
-	m := newJSMap()
+	defer r.Close()
+	m := newJSMap(r)
 	keys := make([]Value, 256)
 	for i := range keys {
-		keys[i] = Obj(newObject(nil, ClassObject))
+		keys[i] = Obj(r.newObj(0, ClassObject))
 		m.set(r, keys[i], Int(i))
 	}
 	b.ReportAllocs()
@@ -115,17 +134,20 @@ func BenchmarkMapHot(b *testing.B) {
 // BenchmarkNewObject is what making a key costs, which the insert benchmarks
 // include: subtract it to see their own.
 func BenchmarkNewObject(b *testing.B) {
+	r := newTestRuntime(b, Config{})
+	defer r.Close()
 	b.ReportAllocs()
 	for b.Loop() {
-		weakBenchObject = newObject(nil, ClassObject)
+		weakBenchObject = r.newObj(0, ClassObject)
 	}
 }
 
-// BenchmarkNewSymbol is what making a symbol costs, whose struct the
-// weakMapRefs field grew from 24 bytes to 32.
+// BenchmarkNewSymbol is what making a symbol costs on the engine heap.
 func BenchmarkNewSymbol(b *testing.B) {
+	r := newTestRuntime(b, Config{})
+	defer r.Close()
 	b.ReportAllocs()
 	for b.Loop() {
-		weakBenchSymbol = NewSymbol("key", true)
+		weakBenchSymbol = r.newSymbol("key", true)
 	}
 }

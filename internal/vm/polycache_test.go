@@ -39,13 +39,13 @@ func TestPolymorphicSites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "5,500,510,40,50,150"; got != want {
+	if got, want := r.strGo(v.String()), "5,500,510,40,50,150"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// A fill for each of the read's four shapes, for D's again once its
 	// prototype changed, and for E's getter; for each of the write's.
 	for fn, most := range map[string]uint8{"read": 6, "write": 4} {
-		cl := globalObject(r, fn).fn().closure
+		cl := r.objFn(globalObject(r, fn)).closure
 		for i := range cl.ic {
 			if c := &cl.ic[i]; c.shape != noShape && c.fills > most {
 				t.Errorf("%s: a site of four shapes filled %d times, not %d", fn, c.fills, most)

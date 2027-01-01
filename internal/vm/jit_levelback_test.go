@@ -59,7 +59,7 @@ func levelBackRun(t *testing.T, cfg Config, c jitStressConfig) ([]string, int) {
 		if err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
-		out = append(out, v.String().Go())
+		out = append(out, r.strGo(v.String()))
 	}
 	unwound := 0
 	if cfg.JIT && r.jitInOn() {

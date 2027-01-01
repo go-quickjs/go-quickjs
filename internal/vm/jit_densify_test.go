@@ -33,7 +33,7 @@ func TestJITDensify(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != densifyWant {
+			if got := r.strGo(v.String()); got != densifyWant {
 				t.Errorf("marking %v, run %d:\ngot  %s\nwant %s", marking, i, got, densifyWant)
 			}
 		}

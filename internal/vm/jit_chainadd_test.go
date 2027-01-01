@@ -124,7 +124,7 @@ func TestJITChainAdditionFollowsTheChain(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != s.want {
+					if got := both.jit.strGo(v.String()); got != s.want {
 						t.Errorf("after %q: %s, want %s", s.change, got, s.want)
 					}
 					both.agree(t, `out`, `make(1000)`, `make(1000)`)
@@ -192,6 +192,10 @@ func TestJITAdditionsToOneLayout(t *testing.T) {
 		function add(o, v) { for (let i = 0; i < 2; i++) v += i; o.x = v; return o }
 		function run(k, n) { let s = 0; for (let i = 0; i < n; i++) s += add(new K[k](), i).x; return s }`)
 	r := both.jit
+	// The first chain is A's no more once its prototype has another: a
+	// cycle of Go's, which this process's compiles may bring on, has the
+	// next turn collect a small heap, and the site lets its addition go.
+	noGoCycles(t, r)
 	call := func(k int) {
 		t.Helper()
 		o, err := r.Run(compileForTest(t, fmt.Sprintf(`new K[%d]()`, k)))
@@ -217,7 +221,7 @@ func TestJITAdditionsToOneLayout(t *testing.T) {
 		}
 	}
 	if same != 1 || site.Megamorphic {
-		t.Fatalf("%d pairs of the site's %d further additions are to one layout, want 1 (megamorphic %v)", same, len(site.Adds), site.Megamorphic)
+		countFatalf(t, "%d pairs of the site's %d further additions are to one layout, want 1 (megamorphic %v)", same, len(site.Adds), site.Megamorphic)
 	}
 	e := jitNativeForTest(t, r, "add")
 	stats := e.ssaStats
@@ -227,7 +231,7 @@ func TestJITAdditionsToOneLayout(t *testing.T) {
 		}
 	}
 	if e.ssaStats.entries-stats.entries != 30 || e.ssaStats.guards != stats.guards {
-		t.Errorf("%d entries, want 30; %d guards failed, want 0", e.ssaStats.entries-stats.entries, e.ssaStats.guards-stats.guards)
+		countErrorf(t, "%d entries, want 30; %d guards failed, want 0", e.ssaStats.entries-stats.entries, e.ssaStats.guards-stats.guards)
 	}
 }
 
@@ -268,7 +272,7 @@ func TestJITMegamorphicAdditionFirst(t *testing.T) {
 		t.Fatal(res.Skipped)
 	}
 	if site := regLearnSite(t, both.jit, "put", ir.PropertyWrite); site.Add == nil || site.Shape != 0 || len(site.Cases) != 0 || !site.Megamorphic || site.Add.Slot <= 7 {
-		t.Fatalf("the site has addition %+v, %d cases, megamorphic %v: want additions alone, to objects of more than 6 properties", site.Add, len(site.Cases), site.Megamorphic)
+		countFatalf(t, "the site has addition %+v, %d cases, megamorphic %v: want additions alone, to objects of more than 6 properties", site.Add, len(site.Cases), site.Megamorphic)
 	}
 	for _, s := range []struct{ src, want string }{
 		{`show(put(made(6), 1))`, "a0,a1,a2,a3,a4,a5,x 2truetruetrue 0"},
@@ -290,7 +294,7 @@ func TestJITMegamorphicAdditionFirst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != s.want {
+			if got := r.strGo(v.String()); got != s.want {
 				t.Errorf("JIT %v: %s: %s, want %s", i == 1, s.src, got, s.want)
 			}
 		}

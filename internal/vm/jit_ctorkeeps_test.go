@@ -120,7 +120,7 @@ func TestJITConstructionKeepsWhatItOverwrites(t *testing.T) {
 							if err != nil {
 								t.Fatalf("%s, %s: %v", name, form, err)
 							}
-							if got := v.String().Go(); got != "ok" {
+							if got := r.strGo(v.String()); got != "ok" {
 								t.Errorf("%s, %s: %s", name, form, got)
 							}
 						}

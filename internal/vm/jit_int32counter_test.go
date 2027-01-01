@@ -84,7 +84,7 @@ func TestJITInt32CounterOverflow(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", code, err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				show(ref, int32CounterSrc)
 				want := show(ref, "'' + "+c.cross)
@@ -183,8 +183,8 @@ function up2(n) { var s = 0; for (var i = 0; i < n; i += 2) s += i & 3; return s
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.String().Go() != want.String().Go() {
-					t.Fatalf("%s: %s, want %s", loop, got.String().Go(), want.String().Go())
+				if r.strGo(got.String()) != ref.strGo(want.String()) {
+					t.Fatalf("%s: %s, want %s", loop, r.strGo(got.String()), ref.strGo(want.String()))
 				}
 			}
 			listing, _ := l.of(c.fn)
@@ -365,9 +365,9 @@ function sum(n) { var s = 0; for (var j = 0; j < n; j++) s += j & 7; return s }
 				t.Fatal(err)
 			}
 			if rt == ref {
-				want = v.String().Go()
-			} else if v.String().Go() != want {
-				t.Fatalf("%s: %s, want %s", loop, v.String().Go(), want)
+				want = rt.strGo(v.String())
+			} else if rt.strGo(v.String()) != want {
+				t.Fatalf("%s: %s, want %s", loop, rt.strGo(v.String()), want)
 			}
 		}
 	}
@@ -388,8 +388,8 @@ function sum(n) { var s = 0; for (var j = 0; j < n; j++) s += j & 7; return s }
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := r.Run(compileForTest(t, code)); err != nil || got.String().Go() != want.String().Go() {
-			t.Errorf("%s: %v %v, want %s", code, got, err, want.String().Go())
+		if got, err := r.Run(compileForTest(t, code)); err != nil || r.strGo(got.String()) != ref.strGo(want.String()) {
+			t.Errorf("%s: %v %v, want %s", code, got, err, ref.strGo(want.String()))
 		}
 	}
 }
@@ -416,7 +416,7 @@ var a = []; for (var k = 0; k < 100; k++) a[k] = k * 7 & 63;
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "8100" {
+		if got := r.strGo(v.String()); got != "8100" {
 			t.Fatalf("%s, want 8100", got)
 		}
 	}
@@ -433,7 +433,7 @@ var a = []; for (var k = 0; k < 100; k++) a[k] = k * 7 & 63;
 	for code, want := range map[string]string{
 		"'' + down(a, 0)": "0", "'' + down(a, -2147483648)": "0", "'' + down(a, 2.5)": "0", "'' + down(a, 3)": "9",
 	} {
-		if v, err := r.Run(compileForTest(t, code)); err != nil || v.String().Go() != want {
+		if v, err := r.Run(compileForTest(t, code)); err != nil || r.strGo(v.String()) != want {
 			t.Errorf("%s: %v %v, want %s", code, v, err, want)
 		}
 	}
@@ -480,9 +480,9 @@ function two(s) {
 				t.Fatal(err)
 			}
 			if rt == ref {
-				want = v.String().Go()
-			} else if v.String().Go() != want {
-				t.Fatalf("%s: %s, want %s", loop, v.String().Go(), want)
+				want = rt.strGo(v.String())
+			} else if rt.strGo(v.String()) != want {
+				t.Fatalf("%s: %s, want %s", loop, rt.strGo(v.String()), want)
 			}
 		}
 	}
@@ -517,7 +517,7 @@ func TestJITInt32CounterWidened(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	show(ref, int32CounterSrc)
 	want := show(ref, "'' + up(0.5, 40)")
@@ -562,7 +562,7 @@ function run(n) { var s = 0; for (var i = 0; i < n; i++) s += arr[i & 63] + (i &
 		if err != nil {
 			t.Fatalf("%s: %v", code, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	show(ref, src+"''")
 	want := show(ref, "'' + run(3000000)")

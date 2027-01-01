@@ -12,11 +12,10 @@ import (
 
 // The typed operations' Go handlers (bytecode's regtypedops.go): the typed
 // table's for the Go loop, and its exits' where native code leaves one to
-// Go. An I register's number word holds an int32 in its low 32 bits (Go
-// writes it sign-extended, native code zero-extended, and neither reads
-// the bits above), an F register's a float64; a raw operation never
-// writes a register's pointer word, which a box alone, into a Value
-// register, writes as a Value's.
+// Go. An I register's word holds an int32 in its low 32 bits (Go writes it
+// sign-extended, native code zero-extended, and neither reads the bits
+// above), an F register's a float64; a box writes a Value's word, into a
+// Value register.
 
 func init() {
 	for op, h := range map[bytecode.ROp]regHandler{
@@ -141,16 +140,34 @@ var tMath1 [bytecode.TMathLog + 1]func(float64) float64
 
 // ti is I register r's int32.
 func ti(regs *[1 << 16]Value, r uint16) int32 {
-	return int32(*(*int64)(unsafe.Pointer(&regs[r].num)))
+	return regs[r].rawInt32()
 }
 
-// tset makes I register r hold v, its pointer word left as it is.
+// tset makes I register r hold v.
 func tset(regs *[1 << 16]Value, r uint16, v int32) {
-	*(*int64)(unsafe.Pointer(&regs[r].num)) = int64(v)
+	regs[r].setRawInt32(v)
+}
+
+// tf is F register r's raw float64.
+func tf(regs *[1 << 16]Value, r uint16) float64 {
+	return regs[r].rawFloat()
+}
+
+// tfset makes F register r hold v.
+func tfset(regs *[1 << 16]Value, r uint16, v float64) {
+	regs[r].setRawFloat(v)
+}
+
+// tfload makes F register r hold v, read from the module's heap: a NaN there
+// may have any bits, those of a reference's tag among them, and the collector
+// looks at the register, so that it is made the one NaN. No other float of
+// typed code is a NaN with bits of its own.
+func tfload(regs *[1 << 16]Value, r uint16, v float64) {
+	regs[r].setNum(v)
 }
 
 func rhTMov(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	regs[w.A()].num = regs[w.B()].num
+	tfset(regs, w.A(), tf(regs, w.B()))
 	return pc + 1
 }
 
@@ -160,7 +177,7 @@ func rhTIConst(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 }
 
 func rhTFConst(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	regs[w.A()].num = st.c.rc.Floats[w.BC()]
+	tfset(regs, w.A(), st.c.rc.Floats[w.BC()])
 	return pc + 1
 }
 
@@ -168,7 +185,7 @@ func rhTFConst(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 // anything else's -- valueOf, its throw -- by rsTConvI.
 func rhTConvI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if v := regs[w.B()]; v.IsNumber() {
-		tset(regs, w.A(), jsnum.ToInt32(v.num))
+		tset(regs, w.A(), jsnum.ToInt32(v.Number()))
 		return pc + 1
 	}
 	return ^pc
@@ -186,7 +203,7 @@ func rsTConvI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 
 func rhTConvF(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if v := regs[w.B()]; v.IsNumber() {
-		regs[w.A()].num = v.num
+		tfset(regs, w.A(), v.Number())
 		return pc + 1
 	}
 	return ^pc
@@ -198,47 +215,46 @@ func rsTConvF(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 	if err != nil {
 		return st.fail(err)
 	}
-	regs[w.A()].num = n
+	tfset(regs, w.A(), n)
 	return pc + 1
 }
 
 // The boxes: a raw word made a Value, into a register that holds no
-// pointer, its number word alone written; any other is rsTBox's.
+// reference; any other is rsTBox's.
 
 func rhTIBox(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = float64(ti(regs, w.B()))
+	if p := &regs[w.A()]; p.isImm() {
+		p.setRawFloat(float64(ti(regs, w.B())))
 		return pc + 1
 	}
 	return ^pc
 }
 
 func rhTUBox(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = float64(uint32(ti(regs, w.B())))
+	if p := &regs[w.A()]; p.isImm() {
+		p.setRawFloat(float64(uint32(ti(regs, w.B()))))
 		return pc + 1
 	}
 	return ^pc
 }
 
 func rhTFBox(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	if p := &regs[w.A()]; p.ref == nil {
-		p.num = regNum(regs[w.B()].num).num
+	if p := &regs[w.A()]; p.isImm() {
+		p.setImm(regNum(tf(regs, w.B())))
 		return pc + 1
 	}
 	return ^pc
 }
 
-// rsTBox is a box into a register that holds a pointer: the Value stored
-// whole, through the write barrier.
+// rsTBox is a box into a register that holds a reference: the same store.
 func rsTBox(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	switch w.Op() {
 	case bytecode.TIBox:
 		regs[w.A()] = Int32(ti(regs, w.B()))
 	case bytecode.TUBox:
-		regs[w.A()] = Value{num: float64(uint32(ti(regs, w.B())))}
+		regs[w.A()] = Uint32(uint32(ti(regs, w.B())))
 	default:
-		regs[w.A()] = regNum(regs[w.B()].num)
+		regs[w.A()] = regNum(tf(regs, w.B()))
 	}
 	return pc + 1
 }
@@ -486,122 +502,122 @@ func rhTAbs(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhTFAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = x + y
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), x+y)
 	return pc + 1
 }
 
 func rhTFSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = x - y
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), x-y)
 	return pc + 1
 }
 
 func rhTFMul(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = x * y
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), x*y)
 	return pc + 1
 }
 
 func rhTFDiv(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = x / y
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), x/y)
 	return pc + 1
 }
 
 func rhTFMod(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = math.Mod(x, y)
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), math.Mod(x, y))
 	return pc + 1
 }
 
 func rhTFMin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = extremum2(x, y, false)
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), extremum2(x, y, false))
 	return pc + 1
 }
 
 func rhTFMax(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
-	regs[w.A()].num = extremum2(x, y, true)
+	x, y := tf(regs, w.B()), tf(regs, w.C())
+	tfset(regs, w.A(), extremum2(x, y, true))
 	return pc + 1
 }
 
 func rhTFMath2(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
+	x, y := tf(regs, w.B()), tf(regs, w.C())
 	if w.X() == bytecode.TMathPow {
-		regs[w.A()].num = jsPow(x, y)
+		tfset(regs, w.A(), jsPow(x, y))
 	} else {
-		regs[w.A()].num = fdlibm.Atan2(x, y)
+		tfset(regs, w.A(), fdlibm.Atan2(x, y))
 	}
 	return pc + 1
 }
 
 func rhTFNeg(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x := regs[w.B()].num
-	regs[w.A()].num = -x
+	x := tf(regs, w.B())
+	tfset(regs, w.A(), -x)
 	return pc + 1
 }
 
 func rhTFAbs(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x := regs[w.B()].num
-	regs[w.A()].num = math.Abs(x)
+	x := tf(regs, w.B())
+	tfset(regs, w.A(), math.Abs(x))
 	return pc + 1
 }
 
 func rhTFSqrt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x := regs[w.B()].num
-	regs[w.A()].num = math.Sqrt(x)
+	x := tf(regs, w.B())
+	tfset(regs, w.A(), math.Sqrt(x))
 	return pc + 1
 }
 
 func rhTFRound(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x := regs[w.B()].num
-	regs[w.A()].num = float64(float32(x))
+	x := tf(regs, w.B())
+	tfset(regs, w.A(), float64(float32(x)))
 	return pc + 1
 }
 
 func rhTFMath1(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x := regs[w.B()].num
-	regs[w.A()].num = tMath1[w.X()](x)
+	x := tf(regs, w.B())
+	tfset(regs, w.A(), tMath1[w.X()](x))
 	return pc + 1
 }
 
 func rhTI2FS(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	regs[w.A()].num = float64(ti(regs, w.B()))
+	tfset(regs, w.A(), float64(ti(regs, w.B())))
 	return pc + 1
 }
 
 func rhTI2FU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	regs[w.A()].num = float64(uint32(ti(regs, w.B())))
+	tfset(regs, w.A(), float64(uint32(ti(regs, w.B()))))
 	return pc + 1
 }
 
 func rhTF2I(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	tset(regs, w.A(), jsnum.ToInt32(regs[w.B()].num))
+	tset(regs, w.A(), jsnum.ToInt32(tf(regs, w.B())))
 	return pc + 1
 }
 
 func rhTFLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
+	x, y := tf(regs, w.B()), tf(regs, w.C())
 	tset(regs, w.A(), b2i(x < y))
 	return pc + 1
 }
 
 func rhTFLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
+	x, y := tf(regs, w.B()), tf(regs, w.C())
 	tset(regs, w.A(), b2i(x <= y))
 	return pc + 1
 }
 
 func rhTFEq(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
+	x, y := tf(regs, w.B()), tf(regs, w.C())
 	tset(regs, w.A(), b2i(x == y))
 	return pc + 1
 }
 
 func rhTFNe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.B()].num, regs[w.C()].num
+	x, y := tf(regs, w.B()), tf(regs, w.C())
 	tset(regs, w.A(), b2i(x != y))
 	return pc + 1
 }
@@ -717,7 +733,7 @@ func rhTJNZ(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 }
 
 func rhTJFLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.A()].num, regs[w.B()].num
+	x, y := tf(regs, w.A()), tf(regs, w.B())
 	if x < y {
 		return regJump(st, pc, w.SC())
 	}
@@ -725,7 +741,7 @@ func rhTJFLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rhTJFNLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.A()].num, regs[w.B()].num
+	x, y := tf(regs, w.A()), tf(regs, w.B())
 	if !(x < y) {
 		return regJump(st, pc, w.SC())
 	}
@@ -733,7 +749,7 @@ func rhTJFNLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rhTJFLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.A()].num, regs[w.B()].num
+	x, y := tf(regs, w.A()), tf(regs, w.B())
 	if x <= y {
 		return regJump(st, pc, w.SC())
 	}
@@ -741,7 +757,7 @@ func rhTJFLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rhTJFNLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.A()].num, regs[w.B()].num
+	x, y := tf(regs, w.A()), tf(regs, w.B())
 	if !(x <= y) {
 		return regJump(st, pc, w.SC())
 	}
@@ -749,7 +765,7 @@ func rhTJFNLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rhTJFEq(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.A()].num, regs[w.B()].num
+	x, y := tf(regs, w.A()), tf(regs, w.B())
 	if x == y {
 		return regJump(st, pc, w.SC())
 	}
@@ -757,7 +773,7 @@ func rhTJFEq(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 }
 
 func rhTJFNe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	x, y := regs[w.A()].num, regs[w.B()].num
+	x, y := tf(regs, w.A()), tf(regs, w.B())
 	if x != y {
 		return regJump(st, pc, w.SC())
 	}
@@ -835,9 +851,9 @@ func rhTLdF32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 	h.at(st.r)
 	if a := tAddr(regs, w, 2); uint64(a) < uint64(h.len) {
 		p := unsafe.Add(h.base, a)
-		regs[w.A()].num = float64(*(*float32)(p))
+		tfload(regs, w.A(), float64(*(*float32)(p)))
 	} else {
-		regs[w.A()].num = math.NaN()
+		tfset(regs, w.A(), math.NaN())
 	}
 	return pc + 1
 }
@@ -848,9 +864,9 @@ func rhTLdF64(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 	h.at(st.r)
 	if a := tAddr(regs, w, 3); uint64(a) < uint64(h.len) {
 		p := unsafe.Add(h.base, a)
-		regs[w.A()].num = *(*float64)(p)
+		tfload(regs, w.A(), *(*float64)(p))
 	} else {
-		regs[w.A()].num = math.NaN()
+		tfset(regs, w.A(), math.NaN())
 	}
 	return pc + 1
 }
@@ -890,7 +906,7 @@ func rhTStF32(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 	h := st.c.typedExt().heap
 	h.at(st.r)
 	if a := tAddr(regs, w, 2); uint64(a) < uint64(h.len) {
-		*(*float32)(unsafe.Add(h.base, a)) = float32(regs[w.A()].num)
+		*(*float32)(unsafe.Add(h.base, a)) = float32(tf(regs, w.A()))
 	}
 	return pc + 1
 }
@@ -900,44 +916,36 @@ func rhTStF64(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 	h := st.c.typedExt().heap
 	h.at(st.r)
 	if a := tAddr(regs, w, 3); uint64(a) < uint64(h.len) {
-		*(*float64)(unsafe.Add(h.base, a)) = regs[w.A()].num
+		*(*float64)(unsafe.Add(h.base, a)) = tf(regs, w.A())
 	}
 	return pc + 1
 }
 
 func rhTGGetI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	cell := st.cl.upvalues[w.BC()].slot
-	if !cell.IsNumber() {
+	val := st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.BC())))
+	if !val.IsNumber() {
 		return ^pc
 	}
-	tset(regs, w.A(), jsnum.ToInt32(cell.num))
+	tset(regs, w.A(), jsnum.ToInt32(val.Number()))
 	return pc + 1
 }
 
 func rhTGGetF(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	cell := st.cl.upvalues[w.BC()].slot
-	if !cell.IsNumber() {
+	val := st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.BC())))
+	if !val.IsNumber() {
 		return ^pc
 	}
-	regs[w.A()].num = cell.num
+	tfset(regs, w.A(), val.Number())
 	return pc + 1
 }
 
 func rhTGSetI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	cell := st.cl.upvalues[w.BC()].slot
-	if cell.ref != nil {
-		return ^pc
-	}
-	cell.num = float64(ti(regs, w.A()))
+	st.r.storeUpval(st.r.upvalAt(st.f.callee, uint32(w.BC())), Float(float64(ti(regs, w.A()))))
 	return pc + 1
 }
 
 func rhTGSetF(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	cell := st.cl.upvalues[w.BC()].slot
-	if cell.ref != nil {
-		return ^pc
-	}
-	cell.num = regNum(regs[w.A()].num).num
+	st.r.storeUpval(st.r.upvalAt(st.f.callee, uint32(w.BC())), regNum(tf(regs, w.A())))
 	return pc + 1
 }
 
@@ -983,26 +991,25 @@ func tAddr(regs *[1 << 16]Value, w bytecode.RInstr, shift uint8) int64 {
 }
 
 // rsTGlobal is a module variable's read or write where its cell holds a
-// pointer: ToInt32 or ToNumber of what it holds, or the number stored
-// whole, through the write barrier.
+// reference: ToInt32 or ToNumber of what it holds, or the number stored.
 func rsTGlobal(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	cell := st.cl.upvalues[w.BC()].slot
+	u := st.r.upvalAt(st.f.callee, uint32(w.BC()))
 	switch w.Op() {
 	case bytecode.TGGetI, bytecode.TGGetF:
 		st.at(pc)
-		n, err := st.r.toNumber(*cell)
+		n, err := st.r.toNumber(st.r.getUpval(u))
 		if err != nil {
 			return st.fail(err)
 		}
 		if w.Op() == bytecode.TGGetI {
 			tset(regs, w.A(), jsnum.ToInt32(n))
 		} else {
-			regs[w.A()].num = n
+			tfset(regs, w.A(), n)
 		}
 	case bytecode.TGSetI:
-		*cell = Int32(ti(regs, w.A()))
+		st.r.storeUpval(u, Int32(ti(regs, w.A())))
 	default:
-		*cell = regNum(regs[w.A()].num)
+		st.r.storeUpval(u, regNum(tf(regs, w.A())))
 	}
 	return pc + 1
 }
@@ -1011,11 +1018,11 @@ func rsTGlobal(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 // from the array the table's binding holds; anything but a dense array's
 // element is undefined, which the call then throws for.
 func rhTTabGet(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	tab := st.cl.upvalues[w.C()].get()
+	tab := st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.C())))
 	v := Undefined
 	if tab.IsObject() {
 		n := st.c.rc.Asm[w.C()].Len
-		es := tab.object().elemsOf()
+		es := st.r.objElems(tab.object())
 		if i := int(uint32(ti(regs, w.B())) & uint32(n-1)); i < len(es) && !isHole(es[i]) {
 			v = es[i]
 		}

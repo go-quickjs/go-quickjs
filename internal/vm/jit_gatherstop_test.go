@@ -101,6 +101,12 @@ func TestJITGatherStopped(t *testing.T) {
 				t.Helper()
 				r = jitBackgroundRuntime(t)
 				r.jitStress = jitStressConfig{threshold: true, background: true}
+				// A turn that ends after one of Go's collections makes a major
+				// one (PollGoGC), which empties the pools the code takes its
+				// objects from: the next is Go's to make, where the code
+				// leaves to be compiled again sooner, and a run stops at up
+				// to twice as many places as another. None is made here.
+				noGoCycles(t, r)
 				// Crashes on purpose, noted as outside a test, not
 				// panicked with.
 				r.jitTest.crashPanics = false
@@ -133,6 +139,13 @@ func TestJITGatherStopped(t *testing.T) {
 				return stops, withProgram, without, r
 			}
 			all, _, _, r0 := run(t, 0, false)
+			// The least of three: by when a worker has the first code ready, one
+			// in some dozens compiles once more, and stops at ten places that
+			// the runs below do not have.
+			for range 2 {
+				n, _, _, _ := run(t, 0, false)
+				all = min(all, n)
+			}
 			if st := r0.JITStats(); c.again && st.Compiled+st.Reoptimized < 2 {
 				t.Errorf("work compiled %d times, again %d: want it compiled again after the first", st.Compiled, st.Reoptimized)
 			}

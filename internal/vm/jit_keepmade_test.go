@@ -75,7 +75,7 @@ func TestJITKeptWhereMade(t *testing.T) {
 	both := jitBothForTest(t, setup)
 	for i := range 24 {
 		if i >= 12 {
-			// Native code's stores and keeps through Go's write barrier.
+			// As while Go's collector marks.
 			*flag = uint8(i & 1)
 		}
 		both.agree(t, `twice(mk(1), 9)`, `straight(mk(2), 7)`, `branchy(mk(4), 9)`, `branchy(mk(6), 10)`)

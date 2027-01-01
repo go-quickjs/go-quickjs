@@ -40,7 +40,7 @@ type compileImports struct {
 // bufferSource returns a copy of the bytes of args[0], a buffer source, or
 // the error of one that is not or is empty.
 func (a *api) bufferSource(t thrower, v vm.Value) ([]byte, error) {
-	b, ok := vm.HostBufferSource(v)
+	b, ok := vm.HostBufferSource(a.rt, v)
 	if !ok {
 		return nil, t.typeError("Argument 0 must be a buffer source")
 	}
@@ -94,7 +94,7 @@ func (a *api) compileOptions(v vm.Value) (compileImports, error) {
 			if err != nil {
 				return ci, err
 			}
-			if e.IsString() && e.String().Go() == "js-string" {
+			if e.IsString() && r.StrCopyGo(e.String()) == "js-string" {
 				ci.jsString = true
 			}
 		}
@@ -109,7 +109,7 @@ func (a *api) compileOptions(v vm.Value) (compileImports, error) {
 		return ci, err
 	}
 	if c.IsString() {
-		ci.hasConstants, ci.constants = true, c.String().Go()
+		ci.hasConstants, ci.constants = true, r.StrCopyGo(c.String())
 	}
 	return ci, nil
 }
@@ -163,7 +163,7 @@ func (a *api) validate(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 	if err != nil {
 		// A buffer source that is empty or too large is not valid; anything
 		// that is not one is a TypeError.
-		if b, ok := vm.HostBufferSource(arg(args, 0)); ok && (len(b) == 0 || uint64(len(b)) > a.limits.ModuleSize) {
+		if b, ok := vm.HostBufferSource(rt, arg(args, 0)); ok && (len(b) == 0 || uint64(len(b)) > a.limits.ModuleSize) {
 			return vm.False, nil
 		}
 		return vm.Undefined, err
@@ -248,26 +248,26 @@ func (a *api) newModule(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Valu
 }
 
 // moduleObject makes the WebAssembly.Module of md.
-func (a *api) moduleObject(md *moduleData, proto *vm.Object) *vm.Object {
-	return vm.HostObject(proto, md)
+func (a *api) moduleObject(md *moduleData, proto vm.Object) vm.Object {
+	return vm.HostObject(a.rt, proto, md)
 }
 
 // moduleOf returns the module v is the WebAssembly.Module of, or nil.
-func moduleOf(v vm.Value) *moduleData {
-	md, _ := vm.HostData(v).(*moduleData)
+func (a *api) moduleOf(v vm.Value) *moduleData {
+	md, _ := vm.HostData(a.rt, v).(*moduleData)
 	return md
 }
 
 // moduleStatics defines Module.imports, exports and customSections, and
 // makes Module a subclass of %AbstractModuleSource%, as a module source.
-func (a *api) moduleStatics(ns *vm.Object) {
+func (a *api) moduleStatics(ns vm.Object) {
 	r := a.rt
 	ctorVal, _ := r.GetProp(vm.Obj(ns), r.Intern("Module"))
 	ctor := ctorVal.Object()
-	if ams := r.AbstractModuleSource(); ams != nil {
-		vm.HostSetPrototype(ctor, ams)
+	if ams := r.AbstractModuleSource(); ams != 0 {
+		vm.HostSetPrototype(r, ctor, ams)
 		if p, err := r.GetProp(vm.Obj(ams), r.Intern("prototype")); err == nil && p.IsObject() {
-			vm.HostSetPrototype(a.moduleProto, p.Object())
+			vm.HostSetPrototype(r, a.moduleProto, p.Object())
 		}
 	}
 	a.method(ctor, "imports", 1, a.moduleImports)
@@ -287,14 +287,14 @@ var kindNames = [...]string{
 func (a *api) descriptor(kv ...string) vm.Value {
 	o := a.rt.NewPlainObject()
 	for i := 0; i < len(kv); i += 2 {
-		vm.HostDefineOwn(o, a.rt.Intern(kv[i]), vm.Str(vm.NewString(kv[i+1])), true, true, true)
+		vm.HostDefineOwn(a.rt, o, a.rt.Intern(kv[i]), vm.Str(a.rt.NewString(kv[i+1])), true, true, true)
 	}
 	return vm.Obj(o)
 }
 
 // moduleImports is WebAssembly.Module.imports(module).
 func (a *api) moduleImports(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
-	md := moduleOf(arg(args, 0))
+	md := a.moduleOf(arg(args, 0))
 	if md == nil {
 		return vm.Undefined, a.thrower("WebAssembly.Module.imports()").typeError("Argument 0 must be a WebAssembly.Module")
 	}
@@ -310,7 +310,7 @@ func (a *api) moduleImports(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.
 
 // moduleExports is WebAssembly.Module.exports(module).
 func (a *api) moduleExports(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
-	md := moduleOf(arg(args, 0))
+	md := a.moduleOf(arg(args, 0))
 	if md == nil {
 		return vm.Undefined, a.thrower("WebAssembly.Module.exports()").typeError("Argument 0 must be a WebAssembly.Module")
 	}
@@ -324,7 +324,7 @@ func (a *api) moduleExports(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.
 // moduleCustomSections is WebAssembly.Module.customSections(module, name).
 func (a *api) moduleCustomSections(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
 	t := a.thrower("WebAssembly.Module.customSections()")
-	md := moduleOf(arg(args, 0))
+	md := a.moduleOf(arg(args, 0))
 	if md == nil {
 		return vm.Undefined, t.typeError("Argument 0 must be a WebAssembly.Module")
 	}
@@ -335,7 +335,7 @@ func (a *api) moduleCustomSections(rt *vm.Runtime, this vm.Value, args []vm.Valu
 	if err != nil {
 		return vm.Undefined, err
 	}
-	name := s.Go()
+	name := rt.StrCopyGo(s)
 	out := []vm.Value{}
 	for _, c := range md.m.Customs {
 		if c.Name != name {

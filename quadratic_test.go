@@ -3,10 +3,10 @@ package quickjs_test
 import (
 	"fmt"
 	"math"
-	"runtime"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // TestLinearBuilds pins that building a string a surrogate half at a time,
@@ -60,14 +60,13 @@ func TestLinearBuilds(t *testing.T) {
 			alloc := func(n int) uint64 {
 				least := uint64(math.MaxUint64)
 				for range 2 {
-					var before, after runtime.MemStats
-					runtime.ReadMemStats(&before)
+					before := hostaccess.Made(rt)
 					v, err := rt.Eval(tc.src(n))
-					runtime.ReadMemStats(&after)
+					after := hostaccess.Made(rt)
 					if err != nil || v.String() != tc.want(n) {
 						t.Fatalf("size %d: %v, %v; want %s", n, v, err, tc.want(n))
 					}
-					least = min(least, after.TotalAlloc-before.TotalAlloc)
+					least = min(least, after-before)
 				}
 				return least
 			}
@@ -75,8 +74,9 @@ func TestLinearBuilds(t *testing.T) {
 			// before.
 			alloc(tc.n / 16)
 			one, two := alloc(tc.n), alloc(2*tc.n)
+			t.Logf("%d bytes at size %d, %d at twice it", one, tc.n, two)
 			if ratio := float64(two) / float64(one); ratio > 3 {
-				t.Errorf("%d bytes allocated at size %d, %d at twice it: %.2f times as much", one, tc.n, two, ratio)
+				countErrorf(t, "%d bytes allocated at size %d, %d at twice it: %.2f times as much", one, tc.n, two, ratio)
 			}
 		})
 	}

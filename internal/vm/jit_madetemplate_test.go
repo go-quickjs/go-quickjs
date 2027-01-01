@@ -48,7 +48,7 @@ func TestJITMadeTemplateOutlivesItsRun(t *testing.T) {
 	for k := range 8 {
 		re := r.Realm
 		if k >= 4 {
-			re = r.NewRealm()
+			re = keepRealm(t, r)
 		}
 		for round := range 3 {
 			v, err := r.RunIn(re, fn)
@@ -59,7 +59,7 @@ func TestJITMadeTemplateOutlivesItsRun(t *testing.T) {
 				t.Fatalf("round %d: %v", round, v)
 			}
 			r.InRealm(re, func() {
-				size := len(r.global.getOwn(r.atoms.intern("hot")).value().Object().fn().closure.consts)
+				size := len(r.objFn(r.objGetOwn(r.global, r.atoms.intern("hot")).value().Object()).closure.consts)
 				// The constants of the runs before, once nothing holds
 				// them, go, and what is made next is made where they were.
 				junk = junk[:0]

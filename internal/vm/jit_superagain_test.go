@@ -21,7 +21,7 @@ func TestJITSecondSuperMakesItsOwnObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != superAgainWant {
+	if got := r.strGo(v.String()); got != superAgainWant {
 		t.Errorf("got %s\nwant %s", got, superAgainWant)
 	}
 }

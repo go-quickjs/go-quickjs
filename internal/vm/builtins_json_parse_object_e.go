@@ -1,8 +1,7 @@
 package vm
 
 import (
-	"math/bits"
-	"unsafe"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // JSON.parse's objects past their layouts and its arrays, parseEntries
@@ -13,7 +12,10 @@ import (
 // (objectWithIndices) come last, past the hot functions.
 
 // parseEntries parses what is left of an object, from the colon after key.
-func (p *jsonParser) parseEntries(o *Object, rec *jsonRecord, key string) (Value, error) {
+func (p *jsonParser) parseEntries(o Object, rec *jsonRecord, key string) (Value, error) {
+	sc := p.rt.heap.OpenHandleScope()
+	defer p.rt.heap.CloseHandleScope(sc)
+	p.rt.heap.PinValue(Obj(o).HeapValue())
 	for {
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -26,7 +28,7 @@ func (p *jsonParser) parseEntries(o *Object, rec *jsonRecord, key string) (Value
 			return Undefined, err
 		}
 		atom := p.internKey(key)
-		o.setOwnRaw(atom, v, propDefault)
+		p.rt.objSetOwnRaw(o, atom, v, propDefault)
 		if rec != nil {
 			rec.entries[atom] = p.last
 		}
@@ -63,6 +65,8 @@ func (p *jsonParser) parseArray() (Value, error) {
 		}
 		return a, nil
 	}
+	sc := p.rt.heap.OpenHandleScope()
+	defer p.rt.heap.CloseHandleScope(sc)
 	ctx := p.ctx
 	mark := len(p.scratch)
 	recMark := len(p.recScratch)
@@ -79,6 +83,9 @@ func (p *jsonParser) parseArray() (Value, error) {
 		}
 		if err != nil {
 			return Undefined, err
+		}
+		if v.IsHeapRef() {
+			p.rt.heap.PinValue(v.HeapValue())
 		}
 		p.scratch = append(p.scratch, v)
 		p.skipSpace()
@@ -116,7 +123,7 @@ func (p *jsonParser) parseObjectEntries() (Value, error) {
 	// growing the table from nothing costs an allocation per doubling. Room
 	// for a few, in the object's own allocation, pays for itself by the second
 	// key.
-	o := newLiteralObject(p.rt.proto.object, ClassObject, 0)
+	o := p.rt.newLiteralObject(p.rt.proto.object, ClassObject, 0)
 	var rec *jsonRecord
 	if p.records {
 		rec = &jsonRecord{value: Obj(o), entries: make(map[Atom]*jsonRecord)}
@@ -147,72 +154,34 @@ func (p *jsonParser) parseKey() (string, error) {
 
 // objectWithIndices is objectOf for an object whose index keys are those
 // on p.indices from imark up, its record's, which it takes off. Where each
-// is below recordWordLimit the object is made with room for the record's
-// values past its names and the record's slot, in one allocation
-// (newShapedRecord), and the record is filled there; else it is made as
-// objectOf makes it, and its record apart (putIndices).
-func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
-	// The indices' bits, and whether they came ascending, once each, as a
-	// document JSON.stringify wrote has them: then each value's rank is its
-	// place among them.
-	ix := p.indices[imark:]
+// is below recordWordLimit the object is made with room for its names and
+// the record's slot, and the record with room for its values alone; else the
+// object is made as objectOf makes it, and its record by putIndices.
+func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) Object {
 	var b uint64
-	ascending, prev := true, -1
-	for i := range ix {
-		x := ix[i].index
-		if x >= recordWordLimit {
+	for _, x := range p.indices[imark:] {
+		if x.index >= recordWordLimit {
 			o := p.objectOf(s, mark, 1)
 			p.putIndices(o, imark)
 			return o
 		}
-		if int(x) <= prev {
-			ascending = false
-		}
-		prev = int(x)
-		b |= 1 << x
-	}
-	k := len(ix)
-	if !ascending {
-		k = bits.OnesCount64(b)
+		b |= 1 << x.index
 	}
 	vals := p.scratch[mark:]
 	n := len(vals)
-	o := newShapedRecord(s, ClassObject, n+1, k)
-	copy(o.vals()[:n], vals)
-	o.valn = uint32(n)
+	o := p.rt.newShapedLiteral(s, ClassObject, n+1)
+	p.rt.heap.ObjSetValn(heap.Ref(o), uint32(n))
+	for i, v := range vals {
+		p.rt.storeProp(o, int32(i), v)
+	}
 	if n > linearScanLimit && s.index == nil {
-		o.buildIndex()
+		p.rt.objBuildIndex(o)
 	}
 	clear(vals)
 	p.scratch = p.scratch[:mark]
-	if c := s.recordChild(); c != nil && int(o.recBlock) >= k && n < linearScanLimit {
-		// The layout has a transition to its record's key, as the objects
-		// before this one took it -- of a root, seldom its first: the
-		// record's slot and layout set here, its values placed by rank in
-		// the object's room for them, as fillWordRecord places them.
-		at := (*Value)(o.recordBlockAt())
-		o.recRoom = o.recBlock
-		o.putVal(wordValue(b, at))
-		o.shape = c
-		c.marks |= shapeTaken
-		o.flags |= objElemRecord
-		rec := unsafe.Slice(at, int(o.recRoom))
-		if ascending {
-			for i := range ix {
-				rec[i] = ix[i].v
-			}
-		} else {
-			for i := range ix {
-				rec[wordRank(b, ix[i].index)] = ix[i].v
-			}
-		}
-		clear(ix)
-		p.indices = p.indices[:imark]
-	} else {
-		p.fillWordRecord(o, b, imark)
-	}
+	p.fillWordRecord(o, b, imark)
 	if verifyShapes {
-		checkShape(o)
+		p.rt.checkShape(o)
 	}
 	return o
 }

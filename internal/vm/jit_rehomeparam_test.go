@@ -34,15 +34,14 @@ var rehomeParamForms = []struct {
 		for (var i = 0; i < n; i++) { var c = a; a = o; r += a.p + last.p; if (c.tag !== 'A') return 'turn ' + i; a = same(A); last = same(o) }
 		return r + a.tag + last.p
 	}`, true, [2]bool{true, true}},
-	// It is an object's property, which the poll cannot hold once the
-	// registers are written: under the option it writes none.
+	// It is an object's property, and so is another register's, which the poll
+	// writes: its value is a word of the code's own.
 	{"property", `function f(a, o, n, l) {
 		var r = 0, last = l
 		for (var i = 0; i < n; i++) { var c = a; a = o; r += a.p + last.p; if (c !== A) return 'turn ' + i; a = box.a; last = box.o }
 		return r + a.tag + last.p
-	}`, true, [2]bool{true, false}},
-	// The copy is carried round the loop, its source the parameter's: the
-	// poll makes the copy's register the source of both.
+	}`, true, [2]bool{true, true}},
+	// The copy is carried round the loop.
 	{"carried", `function f(a, o, n, l) {
 		var r = 0, last = l, c = a
 		for (var i = 0; i < n; i++) { a = o; r += a.p + last.p; if (c.tag !== 'A') return 'turn ' + i; a = same(A); c = a; last = same(o) }
@@ -75,12 +74,12 @@ var rehomeParamForms = []struct {
 }
 
 // TestJITRehomeLeavesWrittenParameters holds that a poll which brings the
-// frame up to date (jit.Rehome) makes no register the code writes itself a
-// value's source: under WithNodeQuirks a sloppy function's assigned
-// parameter (ir.Program's HomeParams), whose next assignment would change
-// what a copy of the value reads. The copies are what they were, as the
-// interpreter has them, where polls did write other registers, where they
-// could write none, and for captured variables, which no poll writes.
+// frame up to date (jit.Rehome) leaves a register the code writes itself as
+// it is: under WithNodeQuirks a sloppy function's assigned parameter
+// (ir.Program's HomeParams), whose slot holds a value of the loop's own. The
+// copies of it are what they were, as the interpreter has them, where polls
+// did write other registers, where they had none to write, and for captured
+// variables, which no poll writes.
 func TestJITRehomeLeavesWrittenParameters(t *testing.T) {
 	modes := jitMarkingModes() // before t.Parallel: it may count allocations
 	t.Parallel()
@@ -112,6 +111,11 @@ func TestJITRehomeLeavesWrittenParameters(t *testing.T) {
 						// The registers of f's that a poll's state has, and
 						// those it pins.
 						polls, pinned := 0, 0
+						// Past the function and its this: a, or walk's l.
+						assigned := int32(2)
+						if form.name == "walk" {
+							assigned = 5
+						}
 						jitTestSwitch(t, func(jc *jitTestConfig) {
 							jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "same" }
 							jc.codeHook = func(f JITFunction, _ []byte, code *mir.Code) {
@@ -124,7 +128,7 @@ func TestJITRehomeLeavesWrittenParameters(t *testing.T) {
 									}
 									polls++
 									for i, m := range st.Rehome.Marks {
-										if m&(abi.RehomeRewire|abi.RehomePinned) == abi.RehomeRewire|abi.RehomePinned && st.Rehome.Slots[i].Slot < st.Rehome.Desc.Frame.FrameLocals {
+										if m&abi.RehomePinned != 0 && st.Rehome.Slots[i].Slot == assigned {
 											pinned++
 										}
 									}
@@ -158,7 +162,7 @@ func TestJITRehomeLeavesWrittenParameters(t *testing.T) {
 								if err != nil {
 									t.Fatalf("round %d: %v", i, err)
 								}
-								got[k] = v.String().Go()
+								got[k] = rt.strGo(v.String())
 							}
 							if got[0] != got[1] {
 								t.Fatalf("round %d: %q, want %q", i, got[1], got[0])

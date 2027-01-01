@@ -54,7 +54,7 @@ func (a *api) esmModule(name, source string) (*vm.Module, error) {
 			key := r.Intern("message")
 			if msg, gerr := r.GetProp(v, key); gerr == nil {
 				if s, serr := r.ToString(msg); serr == nil {
-					if serr := r.SetProp(v, key, vm.Str(vm.NewString(name+": "+s.Go()))); serr != nil {
+					if serr := r.SetProp(v, key, vm.Str(r.NewString(name+": "+r.StrCopyGo(s)))); serr != nil {
 						return nil, serr
 					}
 				}
@@ -101,7 +101,7 @@ func (a *api) esmModule(name, source string) (*vm.Module, error) {
 		Requests: requests,
 		Exports:  exports,
 		Source:   vm.Obj(a.moduleObject(md, a.moduleProto)),
-		Evaluate: func(namespaces []*vm.Object) ([]vm.Value, error) {
+		Evaluate: func(namespaces []vm.Object) ([]vm.Value, error) {
 			return a.esmEvaluate(m, md, requests, globalImports, namespaces)
 		},
 	})
@@ -126,13 +126,17 @@ func (a *api) esmCompile(t thrower, b []byte) (*moduleData, error) {
 // modules it imports from and returns the values of its exports. Where a
 // module it imports from is a WebAssembly module, its globals are given as
 // the WebAssembly.Globals they are, not as the values its bindings hold.
-func (a *api) esmEvaluate(m *vm.Module, md *moduleData, requests []string, globalImports []int, namespaces []*vm.Object) ([]vm.Value, error) {
+func (a *api) esmEvaluate(m *vm.Module, md *moduleData, requests []string, globalImports []int, namespaces []vm.Object) ([]vm.Value, error) {
 	r := a.rt
-	imports := vm.HostObject(nil, nil)
+	held := r.OpenHeld()
+	defer r.CloseHeld(held)
+	imports := vm.HostObject(r, 0, nil)
+	r.HoldValue(vm.Obj(imports))
 	for i, request := range requests {
 		v := vm.Obj(namespaces[i])
-		if inst := a.esmInstances[namespaces[i]]; inst != nil {
-			copied := vm.HostObject(nil, nil)
+		if inst := a.esmInstances[namespaces[i]]; inst != 0 {
+			copied := vm.HostObject(r, 0, nil)
+			r.HoldValue(vm.Obj(copied))
 			if _, err := r.Call(a.objectAssign, vm.Undefined, []vm.Value{vm.Obj(copied), v}); err != nil {
 				return nil, err
 			}
@@ -145,21 +149,24 @@ func (a *api) esmEvaluate(m *vm.Module, md *moduleData, requests []string, globa
 				if err != nil {
 					return nil, err
 				}
-				vm.HostDefineOwn(copied, r.Intern(imp.Name), g, true, true, true)
+				vm.HostDefineOwn(r, copied, r.Intern(imp.Name), g, true, true, true)
 			}
 			v = vm.Obj(copied)
 		}
-		vm.HostDefineOwn(imports, r.Intern(request), v, true, true, true)
+		vm.HostDefineOwn(r, imports, r.Intern(request), v, true, true, true)
 	}
 	inst, err := a.instantiateModule(a.thrower("WebAssembly.Instance()"), md, vm.Obj(imports))
 	if err != nil {
 		return nil, err
 	}
-	exports := vm.HostData(vm.Obj(a.instanceObject(inst, a.instanceProto))).(*instanceData).exports
+	o := vm.Obj(a.instanceObject(inst, a.instanceProto))
+	r.HoldValue(o)
+	exports := vm.HostData(r, o).(*instanceData).exports
 	if ns, err := r.ModuleNamespace(m); err == nil {
 		a.esmInstances[ns] = exports
 	}
 	values := make([]vm.Value, len(md.m.Exports))
+	r.HoldValues(values)
 	for i, e := range md.m.Exports {
 		v, err := r.GetProp(vm.Obj(exports), r.Intern(e.Name))
 		if err != nil {

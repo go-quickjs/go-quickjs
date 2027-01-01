@@ -23,9 +23,9 @@ const maxArrayLengthValue = 1<<32 - 1
 // A length beyond what a length may hold is a RangeError rather than an
 // enormous allocation: a method asked to produce one has to say so before it
 // starts copying, not after it has exhausted memory trying.
-func (r *Runtime) arrayCreate(n int64) (*Object, error) {
+func (r *Runtime) arrayCreate(n int64) (Object, error) {
 	if n < 0 || n > maxArrayLengthValue {
-		return nil, r.throwError(errRange, "invalid array length")
+		return 0, r.throwError(errRange, "invalid array length")
 	}
 	o := r.newArrayOfLength(n)
 	return o, nil
@@ -33,7 +33,8 @@ func (r *Runtime) arrayCreate(n int64) (*Object, error) {
 
 // arrayOut is the result array a method fills.
 type arrayOut struct {
-	o *Object
+	r *Runtime
+	o Object
 	// plain marks a result that is an ordinary Array with nothing between it
 	// and its dense storage, so that elements can be appended directly.
 	plain bool
@@ -51,19 +52,19 @@ type arrayOut struct {
 // realm's Array, and Array's Symbol.species is its getter as it was made,
 // which answers Array. The lookup it saves reads the constructor and calls
 // the getter at every call of a method that makes an array.
-func (r *Runtime) plainSpecies(o *Object) bool {
-	if o.findOwn(atomConstructor) >= 0 {
+func (r *Runtime) plainSpecies(o Object) bool {
+	if r.objFindOwn(o, atomConstructor) >= 0 {
 		return false
 	}
-	if c := r.proto.array.getOwn(atomConstructor); !c.ok() || c.flags()&propAccessor != 0 || !c.value().IsObject() || c.value().Object() != r.proto.arrayCtor {
+	if c := r.objGetOwn(r.proto.array, atomConstructor); !c.ok() || c.flags()&propAccessor != 0 || !c.value().IsObject() || c.value().Object() != r.proto.arrayCtor {
 		return false
 	}
-	sp := r.proto.arrayCtor.getOwn(r.atoms.internSymbol(r.wellKnown.species))
+	sp := r.objGetOwn(r.proto.arrayCtor, r.atoms.internSymbol(r.wellKnown.species))
 	if !sp.ok() || sp.flags()&propAccessor == 0 {
 		return false
 	}
 	a := sp.value().accessorPair()
-	return a != nil && a.getter == r.proto.arraySpecies
+	return a != 0 && r.accessorGetter(a) == r.proto.arraySpecies
 }
 
 // arraySpeciesCreate makes the array a method's result goes into.
@@ -84,12 +85,16 @@ func (r *Runtime) speciesCreate(out *arrayOut, orig Value, n int64) (err error) 
 
 // speciesArray is the result arraySpeciesCreate makes.
 func (r *Runtime) speciesArray(orig Value, n int64) (arrayOut, error) {
-	if !orig.IsObject() || !orig.Object().IsArray() {
+	isArr, err := r.isArray(orig)
+	if err != nil {
+		return arrayOut{}, err
+	}
+	if !isArr {
 		o, err := r.arrayCreate(n)
 		if err != nil {
 			return arrayOut{}, err
 		}
-		return arrayOut{o: o, plain: true}, nil
+		return arrayOut{r: r, o: o, plain: true}, nil
 	}
 
 	c, err := r.getValueProp(orig, atomConstructor)
@@ -98,7 +103,7 @@ func (r *Runtime) speciesArray(orig Value, n int64) (arrayOut, error) {
 	}
 	// Another realm's Array makes this realm's arrays, so that an array
 	// passed between realms does not carry its realm into what is made of it.
-	if isConstructor(c) {
+	if r.isConstructor(c) {
 		re, err := r.functionRealm(c.Object())
 		if err != nil {
 			return arrayOut{}, err
@@ -125,9 +130,9 @@ func (r *Runtime) speciesArray(orig Value, n int64) (arrayOut, error) {
 		if err != nil {
 			return arrayOut{}, err
 		}
-		return arrayOut{o: o, plain: true}, nil
+		return arrayOut{r: r, o: o, plain: true}, nil
 	}
-	if !isConstructor(c) {
+	if !r.isConstructor(c) {
 		return arrayOut{}, r.throwTypeError("the array species is not a constructor")
 	}
 	res, err := r.construct(c, []Value{Float(float64(n))})
@@ -138,7 +143,7 @@ func (r *Runtime) speciesArray(orig Value, n int64) (arrayOut, error) {
 	if err != nil {
 		return arrayOut{}, err
 	}
-	return arrayOut{o: o}, nil
+	return arrayOut{r: r, o: o}, nil
 }
 
 // push appends one element.
@@ -149,7 +154,7 @@ func (a *arrayOut) push(r *Runtime, v Value) error {
 		// becomes sparse and the element is defined as a property.
 		if a.holes <= maxHoleRun {
 			for ; a.holes > 0; a.holes-- {
-				a.o.extOf().elems = append(a.o.elemsOf(), elemHole)
+				r.objAppendElem(a.o, elemHole)
 			}
 		} else {
 			a.plain = false
@@ -157,7 +162,7 @@ func (a *arrayOut) push(r *Runtime, v Value) error {
 		a.holes = 0
 	}
 	if a.plain {
-		a.o.extOf().elems = append(a.o.elemsOf(), v)
+		r.objAppendElem(a.o, v)
 		a.n++
 		return nil
 	}
@@ -199,8 +204,8 @@ func (a *arrayOut) pushHole() error {
 func (a *arrayOut) setLength(r *Runtime, n int64) error {
 	if a.plain {
 		a.holes = 0
-		if int64(len(a.o.elemsOf())) != n {
-			a.o.setArrayLength(uint32(n))
+		if int64(len(r.objElems(a.o))) != n {
+			r.objSetArrayLen(a.o, uint32(n))
 		}
 		return nil
 	}
@@ -210,7 +215,7 @@ func (a *arrayOut) setLength(r *Runtime, n int64) error {
 // value is the finished array, with any holes it ended with.
 func (a *arrayOut) value() Value {
 	if a.plain && a.holes > 0 {
-		a.o.setArrayLength(uint32(int64(len(a.o.elemsOf())) + a.holes))
+		a.r.objSetArrayLen(a.o, uint32(int64(len(a.r.objElems(a.o)))+a.holes))
 		a.holes = 0
 	}
 	return Obj(a.o)
@@ -231,7 +236,7 @@ func (r *Runtime) isConcatSpreadable(v Value) (bool, error) {
 		return false, err
 	}
 	if !flag.IsUndefined() {
-		return flag.Truthy(), nil
+		return r.Truthy(flag), nil
 	}
-	return v.Object().IsArray(), nil
+	return r.isArray(v)
 }

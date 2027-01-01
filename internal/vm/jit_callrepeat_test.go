@@ -38,7 +38,7 @@ func TestJITCallRepeatsInvalidate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runCl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	runCl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	var hosts []uint64
 	for i, call := range []string{`each(a, 2000)`, `each(a, 2000)`, `each(b, 2000)`, `each(b, 2000)`, `each(a, 2000)`} {
 		wv, err := want.Run(compileForTest(t, call))

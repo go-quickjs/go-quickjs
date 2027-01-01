@@ -3,11 +3,11 @@
 package vm
 
 import (
-	"math"
 	"reflect"
 	"strconv"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -219,8 +219,11 @@ func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
 // wrote them, any level's.
 func (r *Runtime) jitViewArgs(v *abi.Context) {
 	if args, ok := r.jitArgArea(v); ok {
-		v.Argc = uint64(len(args))
-		copy(v.Args[:], unsafe.Slice((*abi.GoArg)(unsafe.Pointer(unsafe.SliceData(args))), len(args)))
+		n := min(len(args), len(v.Args))
+		v.Argc = uint64(n)
+		for i := range n {
+			v.Args[i] = abi.GoArg{Num: uint64(args[i])}
+		}
 	}
 }
 
@@ -342,7 +345,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		if !ok {
 			return 0, false
 		}
-		caller = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: tw.e}
+		caller = jitViewLevel{window: jitSlotPtr(&r.stack[at-1]), region: unsafe.Pointer(&r.stack[ri]), e: tw.e}
 		cat, in := r.jitScanRecordAt(jitScanLevel{region: tw.stack, window: tw.window, e: tw.e})
 		if !in || n == 2 && cat != cb || n > 2 && cat <= cb {
 			return 0, false
@@ -362,7 +365,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		vr.from = k - 1
 	}
 	s.setViewTop(vr, idx, vr.from, k, jitViewSiteTop)
-	vr.callee, vr.back = cb, uintptr(math.Float64bits(r.stack[cb-2].num))
+	vr.callee, vr.back = cb, uintptr(r.stack[cb-bytecode.RFrameRecRegs])
 	r.jitViewIn(s.ssaCtxs[k], run)
 	for i := vr.from; i <= k; i++ {
 		r.jitViewArgs(s.ssaCtxs[i])
@@ -370,6 +373,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 	// The run's own level's words its own again (jitLevelViewsWalk).
 	jitLevelOf(run).SetLocals(unsafe.Pointer(&r.stack[vr.locals]))
 	jitOperandsTo(run, unsafe.Pointer(&r.stack[vr.stack]))
+	run.FrameMap = 0 // the top's view's
 	jitLevelOf(run).SetCode(uint64(cw.e.self))
 	s.viewTop = max(s.viewTop, k+1)
 	s.viewsMade += uint64(k + 1 - vr.from)
@@ -411,9 +415,9 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 		if !ok {
 			panic(jitViewsFailed(idx, "a caller's operands off the stack"))
 		}
-		cur = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
+		cur = jitViewLevel{window: jitSlotPtr(&r.stack[at-1]), region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 	}
-	if len(chain) == 0 || uintptr(r.stack[chain[len(chain)-1].base-1].ref) != root {
+	if len(chain) == 0 || uintptr(r.stack[chain[len(chain)-1].base-1]) != root {
 		panic(jitViewsFailed(idx, "no frame record names the run's level"))
 	}
 	n := len(chain)
@@ -443,11 +447,12 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	// that the top's are in the top's view (jitViewBack puts them back
 	// where native code reads them on).
 	out := chain[n-1].base
-	if ri, ok := r.jitStackIndex(uintptr(math.Float64bits(r.stack[out-1].num))); ok {
-		jitLevelOf(run).SetLocals(r.stack[out-1].ref)
+	if ri, ok := r.jitStackIndex(uintptr(r.stack[out-2])); ok {
+		jitLevelOf(run).SetLocals(jitSlotPtr(&r.stack[out-1]))
 		jitOperandsTo(run, unsafe.Pointer(&r.stack[ri]))
 		r.jitViewOwn(idx, run)
 	}
+	run.FrameMap = 0 // the top's view's
 	if rootCode != nil {
 		// The code the outermost record's continuation is in: the run's
 		// own level's, unmarked: the header kept, if any, is the top's.
@@ -455,7 +460,7 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	}
 	vr := s.jitViewRunOf(idx)
 	s.setViewTop(vr, idx, idx+1, idx+n, jitViewSiteWalk)
-	vr.callee, vr.back = chain[n-1].base, uintptr(math.Float64bits(r.stack[chain[n-1].base-2].num))
+	vr.callee, vr.back = chain[n-1].base, uintptr(r.stack[chain[n-1].base-bytecode.RFrameRecRegs])
 	s.viewTop = max(s.viewTop, idx+1+n)
 	s.viewsMade += uint64(n)
 	return idx + n
@@ -497,7 +502,7 @@ func (r *Runtime) jitLevelViewsWhole(idx int) int {
 			panic(jitViewsFailed(idx, "a caller's operands off the stack"))
 		}
 		base := int(jitLevelOf(s.ssaCtxs[j]).Base())
-		l := jitViewLevel{window: r.stack[base-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
+		l := jitViewLevel{window: jitSlotPtr(&r.stack[base-1]), region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 		at, in := r.jitScanRecordAt(jitScanLevel{region: w.stack, window: w.window, e: w.e})
 		if !in {
 			panic(jitViewsFailed(idx, "a level whose frame record is not found"))
@@ -575,13 +580,18 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 func jitViewEnded(v *abi.Context) {
 	jitLevelOf(v).SetLive(0)
 	v.ViewOf = 0
-	// Its arguments and its call's operands, copies of the level's words
-	// the collector does not scan (abi.GoArg's Ref): cleared, so that no
-	// word left in a context names what the collector frees later
-	// (jitGoArgsView).
+	v.FrameMap, v.GoState, v.GoLast, v.CallState = 0, 0, 0, 0
+	v.Ret = 0
+	v.This, v.RetValue, v.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
+	v.GenSent = abi.GoArg{}
+	v.NewTarget, v.Function = 0, 0
+	// Its arguments and its call's operands, copies of the level's words,
+	// which a collection visits only of a whole call (jitGoArgsHeld):
+	// cleared, so that no word left in a context names what a collection
+	// frees later (jitGoArgsView).
 	clear(v.Args[:])
 	v.Argc = 0
-	clear(v.GoArgs[:])
+	jitClearGoArgs(v, nil)
 	jitWindowLetGo(v)
 }
 
@@ -640,43 +650,40 @@ func (r *Runtime) jitViewIn(v, run *abi.Context) {
 	}
 }
 
+// The call's map (FrameMap) says where the calling level's frame holds
+// references, which the collector reads past the operands' first the same
+// context names: it moves with them, the run's context naming none while it
+// holds its own level's words again (jitTopViews, jitLevelViewsWalk), and has
+// it back with the level's (jitViewBack, jitViewBackRun).
+
 // jitContextCopy copies run's words into v, as *v = *run would, but for
 // those no view reads: the context's room kept for its layout, which holds
 // nothing, and the native calls' records past those in use (Records), of
 // 320 the code may write. A whole context is some 20 KB, which a view of
 // a level copied at every call of Go that read one. Its words without
-// pointers are copied as bytes, each of its pointers by a store the
-// collector's write barrier sees (jitContextLayout).
+// pointers are copied as bytes, each of its pointers of Go's by a store
+// Go's write barrier sees (jitContextLayout).
 func jitContextCopy(v, run *abi.Context) {
 	dst, src := unsafe.Pointer(v), unsafe.Pointer(run)
-	held := min(int(v.RecordHigh), len(v.RecordRef))
 	for _, b := range jitContextLayout.bytes {
 		copy(unsafe.Slice((*byte)(unsafe.Add(dst, b[0])), b[1]), unsafe.Slice((*byte)(unsafe.Add(src, b[0])), b[1]))
 	}
 	for _, off := range jitContextLayout.ptrs {
 		*(*unsafe.Pointer)(unsafe.Add(dst, off)) = *(*unsafe.Pointer)(unsafe.Add(src, off))
 	}
-	n := int(run.Records)
-	if n > len(run.Record) {
-		// Apart from the context, at its first pointer word
-		// (abi.LongRecords).
-		n = 1
+	// Records past the context's room are apart from it (LongRecords), copied
+	// with its pointers.
+	if n := int(run.Records); n <= len(run.Record) {
+		copy(v.Record[:n], run.Record[:n])
 	}
-	copy(v.Record[:n], run.Record[:n])
-	copy(v.RecordRef[:n], run.RecordRef[:n])
-	if held > n {
-		// What the view held past them, from a copy before: no longer
-		// kept alive by it.
-		clear(v.RecordRef[n:held])
-	}
-	v.Records, v.RecordHigh = run.Records, uint64(n)
+	v.Records = run.Records
 }
 
 // jitContextLayout is abi.Context's words for jitContextCopy: the runs of
 // bytes without pointers, as offset and length, and each pointer's
 // offset, but for its room kept for its layout (its fields named _ of a
-// kilobyte or more) and its records (Record, RecordRef), which it copies
-// as far as they are used.
+// kilobyte or more) and its records (Record), which it copies as far as
+// they are used.
 var jitContextLayout = func() (l struct {
 	bytes [][2]uintptr
 	ptrs  []uintptr
@@ -686,10 +693,14 @@ var jitContextLayout = func() (l struct {
 		switch t.Kind() {
 		case reflect.Pointer, reflect.UnsafePointer:
 			l.ptrs = append(l.ptrs, off)
+		case reflect.Slice:
+			// Its array's pointer, then its length and capacity.
+			l.ptrs = append(l.ptrs, off)
+			l.bytes = append(l.bytes, [2]uintptr{off + unsafe.Sizeof(uintptr(0)), t.Size() - unsafe.Sizeof(uintptr(0))})
 		case reflect.Struct:
 			for i := 0; i < t.NumField(); i++ {
 				f := t.Field(i)
-				if t == reflect.TypeOf(abi.Context{}) && (f.Name == "Record" || f.Name == "RecordRef" || f.Name == "_" && f.Type.Size() >= 1024) {
+				if t == reflect.TypeOf(abi.Context{}) && (f.Name == "Record" || f.Name == "_" && f.Type.Size() >= 1024) {
 					continue
 				}
 				walk(f.Type, off+f.Offset)
@@ -765,6 +776,7 @@ func jitViewBack(v *abi.Context) {
 	run.GoArgs = v.GoArgs
 	jitLevelOf(run).SetLocals(jitLevelOf(v).Locals())
 	jitOperandsTo(run, jitLevelOf(v).Stack())
+	run.FrameMap = v.FrameMap
 	// Native code goes on: the levels are its own again, not the views'.
 	(*Runtime)(run.Host).jitViewsGone(run)
 }
@@ -780,7 +792,7 @@ func jitViewBack(v *abi.Context) {
 func jitOperandsTo(run *abi.Context, at unsafe.Pointer) {
 	lv := jitLevelOf(run)
 	if run.GoKeep != abi.NoKeep {
-		run.GoKeep += uint64(int64(uintptr(lv.Stack())-uintptr(at)) / int64(unsafe.Sizeof(Value{})))
+		run.GoKeep += uint64(int64(uintptr(lv.Stack())-uintptr(at)) / int64(unsafe.Sizeof(Value(0))))
 	}
 	lv.SetStack(at)
 }
@@ -827,9 +839,11 @@ func (r *Runtime) jitViewBackRun(run *abi.Context) {
 			if jitViewLeftTest != nil {
 				jitViewLeftTest(r, run)
 			}
-			v := jitLevelOf(r.jit.ssaCtxs[k])
+			view := r.jit.ssaCtxs[k]
+			v := jitLevelOf(view)
 			jitLevelOf(run).SetLocals(v.Locals())
 			jitOperandsTo(run, v.Stack())
+			run.FrameMap = view.FrameMap
 			r.jitViewsGone(run)
 		}
 	}
@@ -854,10 +868,9 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 	// which Go makes 1 finishing a generator's level), where the caller's
 	// code reads it on.
 	run.GenObject = callee.GenObject
-	if base >= 2 && base <= len(r.stack) {
-		rec := &r.stack[base-1]
-		jitLevelOf(run).SetLocals(rec.ref)
-		if i, ok := r.jitStackIndex(uintptr(math.Float64bits(rec.num))); ok {
+	if base >= bytecode.RFrameRecRegs && base <= len(r.stack) {
+		jitLevelOf(run).SetLocals(jitSlotPtr(&r.stack[base-1]))
+		if i, ok := r.jitStackIndex(uintptr(r.stack[base-2])); ok {
 			jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[i]))
 		}
 	}

@@ -95,8 +95,8 @@ func TestJITFusedBranches(t *testing.T) {
 	forced.jitStress.background, learned.jitStress.background = false, false
 	for _, rt := range []*Runtime{want, forced, learned} {
 		dda := rt.NewObject()
-		dda.MarkHTMLDDA()
-		rt.global.setOwnRaw(rt.atoms.intern("dda"), Obj(dda), propDefault)
+		rt.MarkHTMLDDA(dda)
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,7 @@ func TestJITFusedBranches(t *testing.T) {
 				if werr != nil || gerr != nil {
 					t.Fatalf("round %d (%s): error %v, interpreter's %v", i, src, gerr, werr)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 				}
 			}

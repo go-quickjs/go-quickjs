@@ -11,7 +11,7 @@ import (
 // A loop that builds a string, s += x at each iteration, makes a string at
 // each: the last iteration's is dead once the next has its own, and for
 // PDF.js's fonts, built a character at a time, those were most of what
-// the collector saw. Where the string is used in the loop only by its own
+// was collected. Where the string is used in the loop only by its own
 // additions, nothing but those additions sees any string but the last, and
 // each may grow the last in place: the addition of Go it is (GoAdd) becomes
 // an append (GoAppend), which makes the string once per entry into the loop

@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -85,7 +84,7 @@ func TestJITRegExpReplaceLeaf(t *testing.T) {
 			e := jitNativeCodeForTest(t, r, name)
 			leaves := 0
 			for _, st := range e.code.GoCallStates() {
-				if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(unsafe.Pointer(r.strReplaceFn)) {
+				if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(r.strReplaceFn) {
 					leaves++
 				}
 			}
@@ -98,7 +97,7 @@ func TestJITRegExpReplaceLeaf(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
 			}
 			if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < c.leaves {
@@ -124,7 +123,7 @@ func TestJITRegExpReplaceLeafComplexity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "-,- -,SyntaxError:regular expression is too complex:0"; got != want {
+	if got, want := r.strGo(v.String()), "-,- -,SyntaxError:regular expression is too complex:0"; got != want {
 		t.Errorf("= %s, want %s", got, want)
 	}
 	if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < 50 {
@@ -153,13 +152,13 @@ var up = (function () { var U = /b+/; return function (ss, n) { var k = 0; for (
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s = %s, want Node's %s", c.call, got, c.want)
 		}
 		e := jitNativeCodeForTest(t, r, c.name)
 		leaves := 0
 		for _, st := range e.code.GoCallStates() {
-			if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(unsafe.Pointer(r.strReplaceFn)) {
+			if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(r.strReplaceFn) {
 				leaves++
 			}
 		}

@@ -2,91 +2,28 @@ package vm
 
 import (
 	"errors"
-	"runtime"
-	"sync"
 	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// Weak references to JavaScript values.
+// Weak references and FinalizationRegistry backed directly by Runtime.heap's
+// weak-sweeper phase (docs/engine-heap-design.md, "Weak references").
 //
-// A weak reference is one the collector is allowed to ignore: it names a value
-// without keeping it alive. Go gained the two pieces needed for that in 1.24 --
-// weak.Pointer, which refers without retaining, and runtime.AddCleanup, which
-// runs a function after an object becomes unreachable -- so WeakRef,
-// FinalizationRegistry, WeakMap and WeakSet here are the real thing rather than
-// strong references wearing the name.
-//
-// Two properties of the Go machinery shape everything below.
-//
-// A cleanup runs on its own goroutine, at a moment the collector chooses, and a
-// Runtime is not safe for concurrent use. So a cleanup never touches the
-// runtime: it appends to a queue behind a mutex, and the runtime drains that
-// queue between jobs, where running JavaScript is safe. That is also what the
-// specification asks for -- a finalizer is a job, not an interruption.
-//
-// A weak.Pointer is comparable and two of them are equal exactly when they name
-// the same object, which is what lets a WeakMap use one as a hash key without
-// the map retaining what it is keyed by.
-
-// weakTarget is a weak reference to a value that may be weakly held: an object,
-// or a symbol that is not in the global registry.
-//
-// The two cases are separate pointers rather than one interface because
-// weak.Pointer is generic in what it points at, and an interface holding one
-// would be a strong reference to the boxed pointer rather than to the object --
-// comparable, but for the wrong reason.
-type weakTarget struct {
-	obj weak.Pointer[Object]
-	sym weak.Pointer[Symbol]
-	// isSymbol selects which of the two is in use, since a zero weak.Pointer is
-	// indistinguishable from one whose target has been collected.
-	isSymbol bool
-	// set distinguishes a target that was never assigned from one that has
-	// been collected.
-	set bool
-}
-
-// makeWeak takes a weak reference to a value.
-func makeWeak(v Value) weakTarget {
-	switch {
-	case v.IsObject():
-		return weakTarget{obj: weak.Make(v.Object()), set: true}
-	case v.IsSymbol():
-		return weakTarget{sym: weak.Make(v.Symbol()), isSymbol: true, set: true}
-	}
-	return weakTarget{}
-}
-
-// get returns the value, or reports that it has been collected.
-func (w weakTarget) get() (Value, bool) {
-	if !w.set {
-		return Undefined, false
-	}
-	if w.isSymbol {
-		if s := w.sym.Value(); s != nil {
-			return Sym(s), true
-		}
-		return Undefined, false
-	}
-	if o := w.obj.Value(); o != nil {
-		return Obj(o), true
-	}
-	return Undefined, false
-}
+// No Go weak.Pointer, runtime.AddCleanup, background goroutines, or mutexes
+// are used. During Step 4 of every minor and major collection on Runtime.heap,
+// sweepWeakCollections inspects registered WeakRef and FinalizationRegistry
+// objects, clears dead targets, and queues finalization callbacks for targets
+// that died, to be drained between jobs by runCleanups.
 
 // keepDuringJob holds a value strongly until the next time the job queue
-// drains.
-//
-// Two calls to deref in one turn have to answer the same way: a program that
-// checks a reference and then uses it cannot have the value vanish in between.
-// The specification says so directly, and it is the only thing that makes a
-// WeakRef usable at all.
+// drains (ClearKeptObjects in the specification).
 func (r *Runtime) keepDuringJob(v Value) {
 	r.keptAlive = append(r.keptAlive, v)
 }
 
-// releaseKeptValues drops the values held for the current job, which is what
-// makes a target collectable again once nothing else refers to it.
+// releaseKeptValues drops the values held for the current job so targets can
+// be collected once nothing else refers to them.
 func (r *Runtime) releaseKeptValues() {
 	if len(r.keptAlive) > 0 {
 		clear(r.keptAlive)
@@ -94,82 +31,324 @@ func (r *Runtime) releaseKeptValues() {
 	}
 }
 
-// cleanupQueue collects the finalization callbacks the collector has released,
-// so that the runtime can run them between jobs.
-//
-// It is the boundary between the collector's goroutine and the interpreter's:
-// everything on this side of it is guarded by the mutex and holds no runtime
-// state at all.
-type cleanupQueue struct {
-	mu      sync.Mutex
-	pending []pendingCleanup
+// objFinalizer invokes fn when engine-heap object o is collected.
+type objFinalizer struct {
+	o  Object
+	fn func()
 }
 
-// pendingCleanup is one registration whose target has been collected.
-//
-// cell is the registration, so that draining can drop it and so that an
-// unregister that happened first can cancel it, held weakly as the cleanup
-// holds it (watchForCollection): its registry keeps it, and the registry's
-// callback's realm the registry. Held strongly, the queue had kept the
-// registry, its callback and the callback's realm alive from the cleanup's
-// run, on the collector's goroutine, until the runtime's next turn -- a realm
-// a host had dropped among them, for as long as its turns were apart. A
-// registry nothing else keeps has no callback to call (the specification's
-// CleanupSomeFinalizationRegistry is for registries alive).
+// OnObjectCollected registers fn to run if engine-heap object o is reclaimed
+// by the runtime's collector.
+func (r *Runtime) OnObjectCollected(o Object, fn func()) {
+	if o == 0 || fn == nil {
+		return
+	}
+	r.objFinalizers = append(r.objFinalizers, objFinalizer{o: o, fn: fn})
+}
+
+// pendingCleanup is a finalization registration whose target has been
+// collected, waiting to be delivered between jobs.
 type pendingCleanup struct {
-	cell weak.Pointer[finalizationCell]
+	registry Object
+	cell     *finalizationCell
 }
 
-func (q *cleanupQueue) push(c pendingCleanup) {
-	q.mu.Lock()
-	q.pending = append(q.pending, c)
-	q.mu.Unlock()
-}
+// sweepWeakCollections runs during Step 4 of every minor and major collection
+// on Runtime.heap (after ephemeron fixed-point, before sweeping).
+func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool) {
+	// 1. Sweep WeakRef objects.
+	if r.shapes != nil && r.shapes.keyed != 0 && !isLive(heap.Ref(r.shapes.keyed)) {
+		r.shapes.keyed = 0
+	}
+	r.sweepSomeFns(isLive)
+	r.openIndex.reset(isMajor)
+	if isMajor {
+		r.layoutTables.recount(r.heap)
+	}
+	if r.heap.Checked() {
+		r.verifyShared()
+	}
+	r.sweepJITWeak(isMajor, isLive)
+	if len(r.asmHeaps) > 0 {
+		r.sweepAsmHeaps(isLive)
+	}
+	if len(r.weakRefs) > 0 {
+		kept := r.weakRefs[:0]
+		for _, o := range r.weakRefs {
+			if o == 0 || !isLive(heap.Ref(o)) {
+				continue
+			}
+			if d, ok := r.objData(o).(*weakRefData); ok {
+				if d.target.IsHeapRef() && !isLive(d.target.HeapValue().Ref()) {
+					d.target = Undefined
+				}
+				if !d.target.IsUndefined() {
+					kept = append(kept, o)
+				}
+			}
+		}
+		clear(r.weakRefs[len(kept):])
+		r.weakRefs = kept
+	}
 
-// take removes everything queued so far.
-func (q *cleanupQueue) take() []pendingCleanup {
-	q.mu.Lock()
-	out := q.pending
-	q.pending = nil
-	q.mu.Unlock()
-	return out
-}
+	// 2. Sweep FinalizationRegistry objects.
+	if len(r.finalizers) > 0 {
+		kept := r.finalizers[:0]
+		for _, o := range r.finalizers {
+			if o == 0 || !isLive(heap.Ref(o)) {
+				continue
+			}
+			kept = append(kept, o)
+			d, ok := r.objData(o).(*finalizationData)
+			if !ok {
+				continue
+			}
+			for _, c := range d.cells {
+				if c.unregistered {
+					continue
+				}
+				if !c.queued && c.target.IsHeapRef() && !isLive(c.target.HeapValue().Ref()) {
+					c.queued = true
+					c.target = Undefined
+					r.pendingCleanups = append(r.pendingCleanups, pendingCleanup{
+						registry: o,
+						cell:     c,
+					})
+				}
+				if c.hasTok && c.token.IsHeapRef() && !isLive(c.token.HeapValue().Ref()) {
+					c.token = Undefined
+					c.hasTok = false
+				}
+			}
+		}
+		clear(r.finalizers[len(kept):])
+		r.finalizers = kept
+	}
 
-// runCleanups calls the finalization callbacks whose targets have gone.
-//
-// It runs between jobs rather than when the collector says so, because the
-// collector says so on another goroutine and a Runtime is not safe for
-// concurrent use. An error from a callback is reported to the host the same way
-// an unhandled rejection is: it belongs to no script, so there is nothing to
-// throw it at.
-func (r *Runtime) runCleanups() {
-	pending := r.cleanups.take()
-	for _, p := range pending {
-		c := p.cell.Value()
-		if c == nil || c.unregistered {
+	// 2b. Drop queued cleanups whose registry died so a dead FinalizationRegistry
+	// never keeps a dropped realm alive before runCleanups drains.
+	if len(r.pendingCleanups) > 0 {
+		kept := r.pendingCleanups[:0]
+		for _, p := range r.pendingCleanups {
+			if p.registry == 0 || !isLive(heap.Ref(p.registry)) {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		clear(r.pendingCleanups[len(kept):])
+		r.pendingCleanups = kept
+	}
+
+	// 3. Sweep host object finalizers (e.g. Go iterator sequence stops).
+	if len(r.objFinalizers) > 0 {
+		kept := r.objFinalizers[:0]
+		for _, f := range r.objFinalizers {
+			if f.o == 0 || !isLive(heap.Ref(f.o)) {
+				if f.fn != nil {
+					f.fn()
+				}
+				continue
+			}
+			kept = append(kept, f)
+		}
+		clear(r.objFinalizers[len(kept):])
+		r.objFinalizers = kept
+	}
+
+	// 4. Sweep weak array literal samples, the functions' caches, and the realms'.
+	for _, s := range r.arraySamples {
+		if s.weak != 0 && !isLive(heap.Ref(s.weak)) {
+			s.weak = 0
+		}
+	}
+	deadObj := func(o Object) bool {
+		return o != 0 && o != absentHolder && !isLive(heap.Ref(o))
+	}
+	// Nothing asked of it goes on past a collection.
+	r.scratch = propCache{}
+	if isMajor {
+		// Every function's caches have been looked through, with its record
+		// (templateRecord's SweepRecordWeak).
+		r.young.cachesForget()
+	} else {
+		r.sweepYoungCaches(isLive)
+		if r.heap.Poisons() {
+			r.checkCachesSwept(isLive)
+		}
+	}
+	deadAtom := func(a Atom) bool {
+		return isMajor && r.atoms != nil && !r.atoms.isLiveAtom(a, isLive)
+	}
+	if isMajor {
+		// A minor one has kept the strings of both, and frees no atom.
+		for i := range r.keyAtoms {
+			ka := &r.keyAtoms[i]
+			if (ka.s != 0 && !isLive(heap.Ref(ka.s))) || (!ka.none && deadAtom(ka.atom)) {
+				*ka = keyAtom{}
+			}
+		}
+		for i := range r.keyStrings {
+			if r.keyStrings[i] != 0 && (!isLive(heap.Ref(r.keyStrings[i])) || deadAtom(Atom(i))) {
+				r.keyStrings[i] = 0
+			}
+		}
+	}
+	r.keyStringsNew = r.keyStringsNew[:0]
+	if r.json != nil && isMajor {
+		for i := range r.json.keys {
+			if r.json.keys[i] != 0 && deadAtom(r.json.keys[i]) {
+				r.json.keys[i] = 0
+			}
+		}
+	}
+	for _, re := range r.realmTable {
+		if re == nil || re.recordDead {
 			continue
 		}
-		c.done = true
-		d, ok := c.registry.dataOf().(*finalizationData)
-		if !ok || !isCallable(d.cleanup) {
+		if !isMajor && re.regexpExecDead != nil && sweepRegexpExecLeafHook != nil {
+			// A major's is its record's (realmRecord's SweepRecordWeak).
+			sweepRegexpExecLeafHook(re.regexpExecDead, isLive)
+		}
+		for i := range re.primProps {
+			if deadObj(re.primProps[i].proto) || deadAtom(re.primProps[i].key) {
+				re.primProps[i] = primEntry{}
+			}
+		}
+		if re.primAbsent != nil {
+			for i := range re.primAbsent {
+				if deadObj(re.primAbsent[i].proto) || deadAtom(re.primAbsent[i].key) {
+					re.primAbsent[i] = primAbsentEntry{}
+				}
+			}
+		}
+		for i := range re.forInChains {
+			if deadObj(re.forInChains[i].proto) {
+				re.forInChains[i] = forInChain{}
+			}
+		}
+		if deadObj(re.genIteration.from) {
+			re.genIteration = genIterationCache{}
+		}
+		if re.usingFree != nil && deadObj(re.usingFree.self) {
+			re.usingFree = nil
+		}
+		re.sweepExecReuse(isLive)
+		if re.shared != nil {
+			for i := range re.shared {
+				e := &re.shared[i]
+				if deadObj(e.p1) || deadObj(e.p2) || deadAtom(e.key) {
+					*e = sharedEntry{}
+				}
+			}
+		}
+		if re.deep != nil {
+			for i := range re.deep {
+				e := &re.deep[i]
+				if deadAtom(e.key) {
+					*e = deepAdd{}
+					continue
+				}
+				for j := int32(0); j < e.n && j < deepAddDepth; j++ {
+					if deadObj(e.up[j]) {
+						*e = deepAdd{}
+						break
+					}
+				}
+			}
+		}
+		if re.has != nil && re.has != &hasNone {
+			for i := range re.has {
+				e := &re.has[i]
+				if deadObj(e.proto) || (e.key != 0 && !isLive(heap.Ref(e.key))) {
+					*e = hasEntry{}
+				}
+			}
+		}
+	}
+	if m := r.weakMaps; m != nil {
+		// Drop any detached turnCaches held weakly across a GC so stale Object,
+		// String, or shape refs from before the collection cannot be restored.
+		if m.turn.held == nil {
+			m.turn.away = weak.Pointer[turnCaches]{}
+		} else if isMajor {
+			if len(m.turn.held.owns) != 0 {
+				m.turn.gens++
+				m.turn.held.gen = m.turn.gens
+				clear(m.turn.held.owns)
+				m.turn.held.owns = m.turn.held.owns[:0]
+			}
+			if len(m.calls.megas) != 0 {
+				r.megaOwnsAway()
+			}
+		}
+	}
+	if isMajor && len(r.strConsts) > 0 {
+		for k, s := range r.strConsts {
+			if s == 0 || !isLive(heap.Ref(s)) {
+				delete(r.strConsts, k)
+			}
+		}
+	}
+	if isMajor && r.shapes != nil {
+		for k, w := range r.shapes.weakEdges {
+			s := w.Value()
+			if s == nil || s.recordDead {
+				delete(r.shapes.weakEdges, k)
+			}
+		}
+		if r.shapes.swept != nil && r.shapes.stats.Sweeps > 0 {
+			r.shapes.swept.Store(true)
+		}
+	}
+	if isMajor && r.atoms != nil {
+		r.atoms.sweepDead(isLive)
+	}
+}
+
+// runCleanups invokes queued finalization callbacks between jobs.
+func (r *Runtime) runCleanups() {
+	if len(r.pendingCleanups) == 0 {
+		return
+	}
+	pending := r.pendingCleanups
+	r.pendingCleanups = nil
+	// The callbacks run script, and what is taken off the list is no root's
+	// any longer: a registry goes with its realm (keepRegistry), and what it
+	// holds for a target that died with the next look at its cells
+	// (pruneRegistries).
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	for _, p := range pending {
+		r.heap.PinRef(heap.Ref(p.registry))
+		r.heap.PinValue(p.cell.held.HeapValue())
+	}
+	for _, p := range pending {
+		c := p.cell
+		if c.unregistered {
+			continue
+		}
+		held := c.held
+		c.held = Undefined
+		c.token = Undefined
+		c.hasTok = false
+		c.unregistered = true
+		d, ok := r.objData(p.registry).(*finalizationData)
+		if !ok || !r.isCallable(d.cleanup) {
 			continue
 		}
 		prev := r.asyncCtx
 		r.asyncCtx = d.ctx
-		_, err := r.call(d.cleanup, Undefined, []Value{c.held})
+		_, err := r.call(d.cleanup, Undefined, []Value{held})
 		r.asyncCtx = prev
 		if err != nil {
 			r.reportUncaught(err)
 		}
 	}
-	if len(pending) > 0 {
-		r.pruneRegistries()
-	}
+	r.pruneRegistries()
 }
 
 // reportUncaught hands the host an exception a job threw that nothing can
-// catch. What stops the script -- an interrupt, a limit -- is not an
-// exception, and stops the queue as it is.
+// catch.
 func (r *Runtime) reportUncaught(err error) {
 	var thrown *Thrown
 	if r.onUncaughtException != nil && errors.As(err, &thrown) {
@@ -177,27 +356,10 @@ func (r *Runtime) reportUncaught(err error) {
 	}
 }
 
-// watchForCollection arranges for a registration's held value to be queued once
-// its target is collected.
-//
-// What a cleanup holds the collector holds, whatever else is alive, so the
-// cleanup must not be able to reach the target, or the target would never be
-// collected and the cleanup would never run. It holds the cell weakly: a
-// registry's callback reaches its realm, and a realm the rest of what it made,
-// the target and the realm itself among them, so that a registration of a
-// target of a realm had kept the realm for good. What keeps the cell is its
-// registry, and what keeps a registry a script has let go of is the realm of
-// its callback (keepRegistry), which takes them with it when it goes, there
-// being no callback left to call.
-func (r *Runtime) watchForCollection(reg *Object, cell *finalizationCell, v Value) {
+// watchForCollection registers a FinalizationRegistry cell for engine-heap
+// weak sweeping and keeps the registry alive while its callback's realm is live.
+func (r *Runtime) watchForCollection(reg Object, cell *finalizationCell, _ Value) {
 	cell.registry = reg
 	keepRegistry[struct{}](r, reg)
-	q, w := r.cleanups, weak.Make(cell)
-	done := func() { cellCollected[struct{}](q, w) }
-	switch {
-	case v.IsObject():
-		runtime.AddCleanup(v.Object(), func(struct{}) { done() }, struct{}{})
-	case v.IsSymbol():
-		runtime.AddCleanup(v.Symbol(), func(struct{}) { done() }, struct{}{})
-	}
+	r.heap.ObjectBarrier(heap.Ref(reg))
 }

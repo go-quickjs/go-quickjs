@@ -40,7 +40,7 @@ func grow(n int) int {
 // Native code calls Go through callGo, and the Go it calls does what Go
 // may: grows the goroutine's stack, which moves it, collects garbage, takes
 // a traceback through callGo to the Go function that entered the code, and
-// writes the result into a keep cell, with its write barrier. The code goes
+// writes the result into a keep cell. The code goes
 // on after each call where it said, its context in its register, and
 // returns to its Go caller; a call Go refuses says so in GoStatus. A broken
 // frame for callGo -- a wrong size, the return address not where the

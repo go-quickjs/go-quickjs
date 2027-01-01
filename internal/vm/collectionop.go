@@ -37,20 +37,18 @@ func (r *Runtime) collectionOp(op uint8, this Value, args []Value, mayStore bool
 	if !this.IsObject() {
 		return Undefined, false
 	}
-	o := this.Object()
-	m, ok := o.dataOf().(*jsMap)
-	if !ok {
-		return Undefined, false
-	}
+	cls := ClassSet
 	switch op {
 	case elemMapGet, elemMapHas, elemMapSet:
-		if o.class != ClassMap {
-			return Undefined, false
-		}
-	default:
-		if o.class != ClassSet {
-			return Undefined, false
-		}
+		cls = ClassMap
+	}
+	o := r.head(this.Object())
+	if headClass(o) != cls || !o.HasExtern() {
+		return Undefined, false
+	}
+	m, _ := r.refs.Payload(o).(*jsMap)
+	if m == nil {
+		return Undefined, false
 	}
 	switch op {
 	case elemMapGet:

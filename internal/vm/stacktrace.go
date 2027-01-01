@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Stack traces, as V8 has them.
@@ -29,8 +30,9 @@ type stackFrame struct {
 	// fn is the frame's code, and pc the instruction it is at; fn is nil for a
 	// function implemented in Go, which callee is.
 	fn     *bytecode.Function
-	callee *Object
+	callee Object
 	this   Value
+	host   *HostFrame
 	pc     uint32
 	flags  frameFlags
 }
@@ -73,7 +75,7 @@ type stackTrace struct {
 // not a number -- and then an error is made with no stack at all, as V8 makes
 // one.
 func (r *Runtime) stackTraceLimit() (int, bool) {
-	p := r.proto.errorCtors[errError].getOwn(r.atoms.intern("stackTraceLimit"))
+	p := r.objGetOwn(r.proto.errorCtors[errError], r.atoms.intern("stackTraceLimit"))
 	if !p.ok() || p.isAccessor() || !p.value().IsNumber() {
 		return 0, false
 	}
@@ -93,7 +95,7 @@ func (r *Runtime) stackTraceLimit() (int, bool) {
 // the capturing. Frames are then left out until one whose function is until,
 // and that one too, when until is set; a function that is not on the stack
 // leaves no frames at all.
-func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
+func (r *Runtime) captureTrace(until Object, skipTop bool) stackTrace {
 	if r.test != nil {
 		r.checkFramesMade()
 	}
@@ -106,25 +108,25 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		return st
 	}
 	hidden := false
-	var framed []*Object
+	var framed []Object
 	// constructed is the class a construction constructs with whose own
 	// frame native code left out (skippedConstructor): it goes in before
 	// the next.
-	var constructed *Object
+	var constructed Object
 	// A trace made on one side of a ShadowRealm's boundary hides what is on
 	// the other: a CallSite's getThis and getFunction would otherwise hand
 	// code inside the realm objects of the realm outside, and back.
 	here := r.Realm
 	for i := r.frameDepth - 1; i >= 0 && len(st.frames) < limit; i-- {
-		if o := constructed; o != nil {
-			constructed = nil
-			if until != nil {
+		if o := constructed; o != 0 {
+			constructed = 0
+			if until != 0 {
 				if o == until {
-					until = nil
+					until = 0
 				}
 			} else {
 				hidden = true
-				st.frames = append(st.frames, stackFrame{this: Undefined, callee: o, fn: o.fn().closure.fn, flags: frameConstruct | frameHidden})
+				st.frames = append(st.frames, stackFrame{this: Undefined, callee: o, fn: r.objFn(o).closure.fn, flags: frameConstruct | frameHidden})
 				if len(st.frames) == limit {
 					break
 				}
@@ -135,10 +137,10 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 			continue
 		}
 		constructed = r.skippedConstructor(f, i)
-		if re := frameRealm(f); re != nil && re != here && (re.shadow || here.shadow) {
+		if re := r.frameRealm(f); re != nil && re != here && (re.shadow || here.shadow) {
 			hidden = true
 		}
-		if f.cl == nil && (f.native.text() == "" || r.isFrameless(f.callee)) {
+		if f.cl == nil && (f.native == "" || r.isFrameless(f.callee)) {
 			// A built-in left out of the trace is strict all the same, and
 			// hides its callers as one that is shown does -- but not one
 			// that only passes a call on, which V8 runs without a frame.
@@ -149,9 +151,9 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 			skipTop = false
 			continue
 		}
-		if until != nil {
+		if until != 0 {
 			if f.callee == until {
-				until = nil
+				until = 0
 			}
 			continue
 		}
@@ -166,7 +168,7 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		if f.cl != nil && f.regKind != 0 {
 			fr.this, newTarget = r.regFrameThis(f)
 		}
-		if r.test != nil && fr.this.IsObject() && fr.this.Object() == nil {
+		if r.test != nil && fr.this.IsObject() && fr.this.Object() == 0 {
 			// A raw word of native code's beside a nil pointer, which is no
 			// frame's receiver: read where the frame has none.
 			panic("vm: a frame's receiver is an object with no pointer")
@@ -180,8 +182,8 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 			// A built-in is strict, and so hides its callers as one does.
 			hidden = true
 		}
-		if f.callee != nil {
-			if fd := f.callee.fn(); fd != nil && fd.arrow {
+		if f.callee != 0 {
+			if fd := r.objFn(f.callee); fd != nil && fd.arrow {
 				fr.flags |= frameArrow
 			}
 		}
@@ -193,7 +195,7 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		}
 		// The receiver as the frame keeps it: a register frame's in its
 		// window (regFrameThis).
-		if re := frameRealm(f); re != nil && fr.this.IsObject() &&
+		if re := r.frameRealm(f); re != nil && fr.this.IsObject() &&
 			(fr.this.Object() == re.global || fr.this.Object() == re.scope) {
 			fr.flags |= frameToplevel
 		}
@@ -224,7 +226,7 @@ func (r *Runtime) checkFramesMade() {
 // does (jitRegSuperTarget), so that neither has a frame of it; the class
 // new names has its frame in V8 all the same (skippedConstructor).
 func (r *Runtime) superSkips(f *frame, i int) bool {
-	if i == 0 || f.callee == nil || !defaultDerived(f.callee.fn()) {
+	if i == 0 || f.callee == 0 || !defaultDerived(r.objFn(f.callee)) {
 		return false
 	}
 	switch r.regFrameOp(i - 1) {
@@ -239,16 +241,16 @@ func (r *Runtime) superSkips(f *frame, i int) bool {
 // constructor of its own which native code constructs with by the code of
 // the class it extends (jitRegDerivedBase). The frame below is the new's
 // then, and f's function not its new.target.
-func (r *Runtime) skippedConstructor(f *frame, i int) *Object {
+func (r *Runtime) skippedConstructor(f *frame, i int) Object {
 	if i == 0 || f.cl == nil || !isClassConstructorKind(f.cl.fn.Kind) && f.cl.fn.Kind != bytecode.KindNormal {
-		return nil
+		return 0
 	}
 	newTarget := f.newTarget
 	if f.regKind != 0 {
 		_, newTarget = r.regFrameThis(f)
 	}
-	if !newTarget.IsObject() || newTarget.Object() == f.callee || !defaultDerived(newTarget.Object().fn()) || r.regFrameOp(i-1) != bytecode.RNewW {
-		return nil
+	if !newTarget.IsObject() || newTarget.Object() == f.callee || !defaultDerived(r.objFn(newTarget.Object())) || r.regFrameOp(i-1) != bytecode.RNewW {
+		return 0
 	}
 	return newTarget.Object()
 }
@@ -256,7 +258,7 @@ func (r *Runtime) skippedConstructor(f *frame, i int) *Object {
 // defaultDerived reports whether fd is a class that extends another and has
 // neither a constructor of its own nor fields.
 func defaultDerived(fd *funcData) bool {
-	return fd != nil && fd.closure != nil && !fd.bound && fd.ctorKind == ctorDerived && fd.fieldInit() == nil &&
+	return fd != nil && fd.closure != nil && !fd.bound && fd.ctorKind == ctorDerived && fd.fieldInit() == 0 &&
 		fd.closure.reg != nil && fd.closure.reg.rc.Code[0].Op() == bytecode.RSuperForward
 }
 
@@ -270,8 +272,8 @@ func strictCode(fn *bytecode.Function) bool {
 // runsClosure reports whether a call of function object o runs closure cl:
 // its own, or, of a linked asm.js function, its closure's twin (asmTwin),
 // which native code runs in its place.
-func runsClosure(o *Object, cl *closure) bool {
-	fd := o.fn()
+func (r *Runtime) runsClosure(o Object, cl *closure) bool {
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil {
 		return false
 	}
@@ -296,7 +298,7 @@ func (r *Runtime) regFrameOp(i int) bytecode.ROp {
 }
 
 // isFrameless reports whether a native function is one a trace passes over.
-func (r *Runtime) isFrameless(fn *Object) bool {
+func (r *Runtime) isFrameless(fn Object) bool {
 	for _, f := range r.frameless {
 		if f == fn {
 			return true
@@ -307,9 +309,9 @@ func (r *Runtime) isFrameless(fn *Object) bool {
 
 // attachStack gives an error its frames, and under WithNodeQuirks an own
 // accessor. Standards mode inherits the accessor from Error.prototype.
-func (r *Runtime) attachStack(o *Object, st stackTrace) {
+func (r *Runtime) attachStack(o Object, st stackTrace) {
 	if r.nodeQuirks {
-		o.setOwnRaw(atomStack, r.stackAccessor, propAccessor|propConfigurable)
+		r.objSetOwnRaw(o, atomStack, r.stackAccessor, propAccessor|propConfigurable)
 	} else if st.done && st.value.IsUndefined() {
 		// Disabling frame capture still leaves the standard getter a string.
 		st.value = Str(emptyString)
@@ -319,40 +321,52 @@ func (r *Runtime) attachStack(o *Object, st stackTrace) {
 
 // setTrace stores an object's frames: in the error itself for an error, and
 // under a key no script can name for anything else.
-func (r *Runtime) setTrace(o *Object, st stackTrace) {
-	if t, ok := o.dataOf().(*Thrown); ok && o.class == ClassError {
+func (r *Runtime) setTrace(o Object, st stackTrace) {
+	if t, ok := r.objData(o).(*Thrown); ok && r.objClass(o) == ClassError {
 		t.trace = st
+		r.heap.ObjectBarrier(heap.Ref(o))
 		return
 	}
-	holder := newObjectExt(nil, ClassObject, objExtensible)
-	holder.setData(&st)
-	o.setOwnRaw(r.stackSlot, Obj(holder), propPrivate)
+	holder := r.newObjExt(0, ClassObject, objExtensible)
+	r.objSetData(holder, &st)
+	r.objSetOwnRaw(o, r.stackSlot, Obj(holder), propPrivate)
 }
 
 // traceOf returns an object's frames, or nil when it has none.
-func (r *Runtime) traceOf(o *Object) *stackTrace {
-	if t, ok := o.dataOf().(*Thrown); ok && o.class == ClassError && t.trace.set {
+func (r *Runtime) traceOf(o Object) *stackTrace {
+	if t, ok := r.objData(o).(*Thrown); ok && r.objClass(o) == ClassError && t.trace.set {
 		return &t.trace
 	}
-	if p := o.getOwn(r.stackSlot); p.ok() && p.value().IsObject() {
-		st, _ := p.value().Object().dataOf().(*stackTrace)
+	if p := r.objGetOwn(o, r.stackSlot); p.ok() && p.value().IsObject() {
+		st, _ := r.objData(p.value().Object()).(*stackTrace)
 		return st
 	}
 	return nil
 }
 
+// traceWritten tells the collector that the trace of o (traceOf) has been
+// given a value: the error's own, or the holder's that has it.
+func (r *Runtime) traceWritten(o Object) {
+	if t, ok := r.objData(o).(*Thrown); !ok || r.objClass(o) != ClassError || !t.trace.set {
+		if p := r.objGetOwn(o, r.stackSlot); p.ok() && p.value().IsObject() {
+			o = p.value().Object()
+		}
+	}
+	r.heap.ObjectBarrier(heap.Ref(o))
+}
+
 // initStackTraces installs the accessor, Error.captureStackTrace and
 // Error.stackTraceLimit. CallSite waits until a script needs one.
 func (r *Runtime) initStackTraces() {
-	r.stackSlot = r.atoms.internSymbol(NewSymbol("stack trace", true))
-	method := func(o *Object, name string) *Object {
-		if p := o.getOwn(r.atoms.intern(name)); p.ok() && p.value().IsObject() {
+	r.stackSlot = r.atoms.internSymbol(r.newSymbol("stack trace", true))
+	method := func(o Object, name string) Object {
+		if p := r.objGetOwn(o, r.atoms.intern(name)); p.ok() && p.value().IsObject() {
 			return p.value().Object()
 		}
-		return nil
+		return 0
 	}
-	if reflect := r.global.getOwn(r.atoms.intern("Reflect")); reflect.ok() && reflect.value().IsObject() {
-		r.frameless = [4]*Object{
+	if reflect := r.objGetOwn(r.global, r.atoms.intern("Reflect")); reflect.ok() && reflect.value().IsObject() {
+		r.frameless = [4]Object{
 			method(r.proto.function, "call"), method(r.proto.function, "apply"),
 			method(reflect.value().Object(), "apply"), method(reflect.value().Object(), "construct"),
 		}
@@ -376,6 +390,7 @@ func (r *Runtime) initStackTraces() {
 				return Undefined, err
 			}
 			st.done, st.value, st.frames = true, v, nil
+			rt.traceWritten(this.Object())
 		}
 		return st.value, nil
 	}
@@ -386,10 +401,11 @@ func (r *Runtime) initStackTraces() {
 		}
 		if st := rt.traceOf(this.Object()); st != nil {
 			st.done, st.value, st.frames = true, arg(args, 0), nil
+			rt.traceWritten(this.Object())
 		}
 		return Undefined, nil
 	})
-	r.stackAccessor = accessorValue(&accessor{getter: get, setter: set})
+	r.stackAccessor = r.newAccessor(get, set)
 	r.stackGetter, r.stackSetter = get, set
 	if !r.nodeQuirks {
 		proto := r.proto.err
@@ -397,7 +413,7 @@ func (r *Runtime) initStackTraces() {
 			if !this.IsObject() {
 				return Undefined, rt.throwTypeError("Error.prototype.stack getter called on non-object")
 			}
-			if this.Object().class != ClassError {
+			if rt.objClass(this.Object()) != ClassError {
 				return Undefined, nil
 			}
 			if rt.traceOf(this.Object()) == nil {
@@ -405,7 +421,7 @@ func (r *Runtime) initStackTraces() {
 			}
 			return read(rt, this, args)
 		})
-		set := r.newNativeFunc("set stack", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		set := r.newNativeFuncWith("set stack", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 			if !this.IsObject() {
 				return Undefined, rt.throwTypeError("Error.prototype.stack setter called on non-object")
 			}
@@ -414,7 +430,7 @@ func (r *Runtime) initStackTraces() {
 				return Undefined, rt.throwTypeError("Error.prototype.stack must be a string")
 			}
 			o := this.Object()
-			if o == proto {
+			if o == rt.objFn(rt.currentCallee()).capture(0).Object() {
 				return Undefined, rt.throwTypeError("cannot assign to a property of Error.prototype")
 			}
 			d, err := rt.ownPropDesc(o, atomStack)
@@ -426,24 +442,25 @@ func (r *Runtime) initStackTraces() {
 			}
 			_, err = rt.setProp(o, atomStack, v, this, true)
 			return Undefined, err
-		})
+		}, Obj(proto))
 		r.defineAccessor(proto, atomStack, get, set, propConfigurable)
 	}
 
 	errorCtor := r.proto.errorCtors[errError]
-	defBuiltin(errorCtor, r.atoms.intern("stackTraceLimit"), Float(10),
+	r.defBuiltin(errorCtor, r.atoms.intern("stackTraceLimit"), Float(10),
 		propWritable|propEnumerable|propConfigurable)
 	r.defMethod(errorCtor, "captureStackTrace", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		target := arg(args, 0)
-		if !target.IsObject() || target.Object().class == ClassProxy {
+		if !target.IsObject() || rt.objClass(target.Object()) == ClassProxy {
 			return Undefined, rt.throwTypeError("invalid_argument")
 		}
 		o := target.Object()
-		var until *Object
-		if fn := arg(args, 1); isCallable(fn) {
+		var until Object
+		if fn := arg(args, 1); rt.isCallable(fn) {
 			until = fn.Object()
 		}
 		st := rt.captureTrace(until, true)
+		rt.holdPayload(&st)
 		ok, err := rt.defineProperty(o, atomStack, &propDesc{
 			getter: rt.stackGetter, hasGet: true,
 			setter: rt.stackSetter, hasSet: true,
@@ -453,7 +470,7 @@ func (r *Runtime) initStackTraces() {
 			return Undefined, err
 		}
 		if !ok {
-			if p := o.getOwn(atomStack); p.ok() {
+			if p := rt.objGetOwn(o, atomStack); p.ok() {
 				return Undefined, rt.throwTypeError("Cannot redefine property: stack")
 			}
 			return Undefined, rt.throwTypeError("Cannot define property stack, object is not extensible")
@@ -466,13 +483,17 @@ func (r *Runtime) initStackTraces() {
 // formatTrace makes an object's stack out of its frames: what
 // Error.prepareStackTrace returns, if a script has set one and is not already
 // in it, and otherwise the header and one line a frame.
-func (r *Runtime) formatTrace(o *Object, frames []stackFrame) (Value, error) {
+func (r *Runtime) formatTrace(o Object, frames []stackFrame) (Value, error) {
+	// A getter it runs may set the stack, which drops the frames.
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdPayload(&stackTrace{frames: frames})
 	errorCtor := Obj(r.proto.errorCtors[errError])
 	prepare, err := r.getProp(errorCtor.Object(), r.atoms.intern("prepareStackTrace"), errorCtor)
 	if err != nil {
 		return Undefined, err
 	}
-	if isCallable(prepare) && !r.preparingStack {
+	if r.isCallable(prepare) && !r.preparingStack {
 		sites := make([]Value, len(frames))
 		for i := range frames {
 			sites[i] = r.newCallSite(frames[i])
@@ -487,27 +508,71 @@ func (r *Runtime) formatTrace(o *Object, frames []stackFrame) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	return Str(r.newString(r.traceText(header, frames))), nil
+}
+
+// traceText is a trace's header and one line a frame.
+func (r *Runtime) traceText(header string, frames []stackFrame) string {
 	var b strings.Builder
 	b.Grow(len(header) + 48*len(frames))
 	b.WriteString(header)
 	for i := range frames {
 		b.WriteString("\n    at ")
 		if r.sourceMaps != nil {
-			var next *stackFrame
-			if i+1 < len(frames) {
-				next = &frames[i+1]
-			}
-			if r.writeMappedCallSite(&b, &frames[i], next) {
+			if p, ok := r.mappedOf(&frames[i], frameAfter(frames, i)); ok && p.write(&b, r.sourceMaps) {
 				continue
 			}
 		}
 		r.writeCallSite(&b, &frames[i])
 	}
-	return Str(NewString(b.String())), nil
+	return b.String()
+}
+
+// frameAfter is the frame that called frames' i'th, or nil.
+func frameAfter(frames []stackFrame, i int) *stackFrame {
+	if i+1 < len(frames) {
+		return &frames[i+1]
+	}
+	return nil
+}
+
+// closedTraceText is traceText for a time when the runtime may be closed:
+// what it reads of the heap is read now, and the source maps, whose loader
+// is the host's code and may be called only where a stack is asked for, as
+// the text is.
+func (r *Runtime) closedTraceText(header string, frames []stackFrame) func() string {
+	sm := r.sourceMaps
+	if sm == nil {
+		text := r.traceText(header, frames)
+		return func() string { return text }
+	}
+	type line struct {
+		mapped mapped
+		maps   bool
+		plain  string
+	}
+	lines := make([]line, len(frames))
+	for i := range frames {
+		var b strings.Builder
+		r.writeCallSite(&b, &frames[i])
+		lines[i].plain = b.String()
+		lines[i].mapped, lines[i].maps = r.mappedOf(&frames[i], frameAfter(frames, i))
+	}
+	return func() string {
+		var b strings.Builder
+		b.WriteString(header)
+		for i := range lines {
+			b.WriteString("\n    at ")
+			if l := &lines[i]; !l.maps || !l.mapped.write(&b, sm) {
+				b.WriteString(l.plain)
+			}
+		}
+		return b.String()
+	}
 }
 
 // errorToString is Error.prototype.toString, which is also a trace's header.
-func (r *Runtime) errorToString(o *Object) (string, error) {
+func (r *Runtime) errorToString(o Object) (string, error) {
 	this := Obj(o)
 	nameVal, err := r.getProp(o, atomName, this)
 	if err != nil {
@@ -523,7 +588,7 @@ func (r *Runtime) errorToString(o *Object) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		name = s.Go()
+		name = r.strGo(s)
 	}
 	msg := ""
 	if !msgVal.IsUndefined() {
@@ -531,7 +596,7 @@ func (r *Runtime) errorToString(o *Object) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		msg = s.Go()
+		msg = r.strGo(s)
 	}
 	switch {
 	case msg == "":
@@ -546,21 +611,21 @@ func (r *Runtime) errorToString(o *Object) (string, error) {
 
 // functionName is the frame's function's name, or "" for one that has none:
 // top-level code, or an anonymous function. Eval code is "eval".
-func (fr *stackFrame) functionName() string {
+func (fr *stackFrame) functionName(r *Runtime) string {
 	if fr.fn == nil {
 		if h := hostFrameOf(fr); h != nil {
 			return h.FuncName
 		}
-		if fr.callee != nil {
-			if fd := fr.callee.fn(); fd != nil {
+		if fr.callee != 0 {
+			if fd := r.objFn(fr.callee); fd != nil {
 				return fd.name.text()
 			}
 		}
 		return ""
 	}
 	if !fr.fn.Anonymous {
-		if fr.callee != nil {
-			if fd := fr.callee.fn(); fd != nil && !fd.name.none() {
+		if fr.callee != 0 {
+			if fd := r.objFn(fr.callee); fd != nil && !fd.name.none() {
 				return fd.name.text()
 			}
 		}
@@ -592,12 +657,12 @@ func (r *Runtime) isToplevel(fr *stackFrame) bool {
 }
 
 // frameRealm is the realm a frame's function belongs to.
-func frameRealm(f *frame) *Realm {
+func (r *Runtime) frameRealm(f *frame) *Realm {
 	if f.cl != nil {
 		return f.cl.realm
 	}
-	if f.callee != nil {
-		if fd := f.callee.fn(); fd != nil {
+	if f.callee != 0 {
+		if fd := r.objFn(f.callee); fd != nil {
 			return fd.realm
 		}
 	}
@@ -663,26 +728,26 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 		return ""
 	}
 	o := v.Object()
-	if fd := o.fn(); fd != nil && fd.name.text() != "" {
+	if fd := r.objFn(o); fd != nil && fd.name.text() != "" {
 		return fd.name.text()
 	}
-	if o.class == ClassGenerator {
-		if g := genOf(o); g.callee != nil {
-			if fd := g.callee.fn(); fd != nil && fd.name.text() != "" && fd.name.text() != "Object" {
+	if r.objClass(o) == ClassGenerator {
+		if g := r.genOf(o); g != nil && g.callee != 0 {
+			if fd := r.objFn(g.callee); fd != nil && fd.name.text() != "" && fd.name.text() != "Object" {
 				return fd.name.text()
 			}
 		}
 	}
 	tag := r.atoms.internSymbol(r.wellKnown.toStringTag)
-	for p := o; p != nil; p = p.proto() {
-		if t := p.getOwn(tag); t.ok() && !t.isAccessor() && t.value().IsString() {
-			return t.value().String().Go()
+	for p := o; p != 0; p = r.objProto(p) {
+		if t := r.objGetOwn(p, tag); t.ok() && !t.isAccessor() && t.value().IsString() {
+			return r.strGo(t.value().String())
 		}
-		c := p.getOwn(atomConstructor)
+		c := r.objGetOwn(p, atomConstructor)
 		if !c.ok() || c.isAccessor() || !c.value().IsObject() {
 			continue
 		}
-		if fd := c.value().Object().fn(); fd != nil {
+		if fd := r.objFn(c.value().Object()); fd != nil {
 			name := fd.name.text()
 			if name == "" && fd.closure != nil {
 				// An anonymous class, named for where it was assigned (m.n
@@ -701,7 +766,7 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 // own name if that is one, and otherwise the one property on the receiver's
 // prototype chain that holds it.
 func (r *Runtime) methodName(fr *stackFrame) string {
-	if !fr.this.IsObject() || fr.callee == nil {
+	if !fr.this.IsObject() || fr.callee == 0 {
 		return ""
 	}
 	fn := fr.callee
@@ -711,15 +776,15 @@ func (r *Runtime) methodName(fr *stackFrame) string {
 		}
 		if p.isAccessor() {
 			a := p.getterSetter()
-			return a != nil && (a.getter == fn || a.setter == fn)
+			return a != 0 && (r.accessorGetter(a) == fn || r.accessorSetter(a) == fn)
 		}
 		return p.value.IsObject() && p.value.Object() == fn
 	}
-	if name := fr.functionName(); name != "" {
+	if name := fr.functionName(r); name != "" {
 		key := r.atoms.intern(name)
-		for o := fr.this.Object(); o != nil; o = o.proto() {
-			if p := o.getOwn(key); p.ok() {
-				if holds(o.propAt(p.i)) {
+		for o := fr.this.Object(); o != 0; o = r.objProto(o) {
+			if p := r.objGetOwn(o, key); p.ok() {
+				if holds(r.objPropAt(o, p.i)) {
 					return name
 				}
 				break
@@ -727,9 +792,9 @@ func (r *Runtime) methodName(fr *stackFrame) string {
 		}
 	}
 	found := ""
-	for o := fr.this.Object(); o != nil; o = o.proto() {
-		for i, p := range o.keys() {
-			if p.flags&propDeleted != 0 || r.atoms.IsSymbol(p.key) || !holds(o.propAt(int32(i))) {
+	for o := fr.this.Object(); o != 0; o = r.objProto(o) {
+		for i, p := range r.objKeys(o) {
+			if p.flags&propDeleted != 0 || r.atoms.IsSymbol(p.key) || !holds(r.objPropAt(o, int32(i))) {
 				continue
 			}
 			name := r.atoms.name(p.key)
@@ -762,7 +827,7 @@ func (r *Runtime) writeCallSite(b *strings.Builder, fr *stackFrame) {
 		b.WriteByte(')')
 		return
 	}
-	fnName := fr.functionName()
+	fnName := fr.functionName(r)
 	switch {
 	case fr.construct():
 		b.WriteString("new ")
@@ -877,7 +942,7 @@ func (r *Runtime) evalOrigin() string {
 		fr := stackFrame{fn: f.cl.fn, callee: f.callee, pc: r.framePC(f, i)}
 		var b strings.Builder
 		b.WriteString("eval at ")
-		name := fr.functionName()
+		name := fr.functionName(r)
 		if name == "" {
 			name = "<anonymous>"
 		}

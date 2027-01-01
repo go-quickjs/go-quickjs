@@ -46,7 +46,7 @@ func (r *Runtime) regTailLoop() (Value, error) {
 		// A bound function is resolved to its target here, as run's
 		// tailTarget resolves it: called through the built-in, each would
 		// make its call a level deeper.
-		_, this, args, o, ok, terr := r.tailTarget(tc)
+		_, this, args, o, ok, terr := r.tailTarget(tc) // gcroot: the callee is compiled: its frame has them before it runs
 		switch {
 		case terr != nil:
 			return Undefined, terr
@@ -90,7 +90,7 @@ func (r *Runtime) regTailRest() (Value, error) {
 // given up by a tail call. The entry closes its frame first; a replacement
 // is reopened in the same slot, and a pending call is consumed here unless
 // regTailLoop already owns the chain at this depth.
-func (r *Runtime) regDirectTail(o *Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
+func (r *Runtime) regDirectTail(o Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
 	var v Value
 	var err error
 	if r.nodeQuirks {
@@ -127,16 +127,17 @@ func (r *Runtime) regTailEntryEnd(v Value, err error, saved int) (Value, error) 
 //go:noinline
 func (r *Runtime) regTailCallW(f *frame, c *regCode, pc int, w bytecode.RInstr, wb int) (error, bool) {
 	f.pc = uint32(pc) + 1
-	cc := f.cl.closureCode
-	r.regTailRecordCall(f.cl, c, w, wb)
+	cl := f.cl
+	cc := cl.closureCode
+	r.regTailRecordCall(cl, c, w, wb)
 	if r.regTailInPlace(f, c, w, wb) {
 		r.regTickTailAt(cc, pc)
-		r.regTailRan(f.cl, c, w)
+		r.regTailRan(cl, c, w)
 		return errRegRestart, true
 	}
 	if r.regTail(f, w, wb) {
 		r.regTickTailAt(cc, pc)
-		r.regTailRan(f.cl, c, w)
+		r.regTailRan(cl, c, w)
 		return errTailCall, true
 	}
 	return nil, false
@@ -165,7 +166,7 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 	if cl.regCalls == nil {
 		r.regCallsMake(cl, c)
 	}
-	if !cl.regCallsHeld {
+	if !cl.regCallsYoung {
 		r.regCallsHold(cl.closureCode)
 	}
 	e := &cl.regCalls[w.C()]
@@ -177,7 +178,7 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 		if e.callee == ro && e.kind&regCallThrough != 0 {
 			return
 		}
-		rfd := ro.fn()
+		rfd := r.objFn(ro)
 		switch {
 		case rfd == nil || rfd.bound:
 			return
@@ -186,7 +187,7 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 				*e = regCallCache{callee: ro, kind: regCallNative | regCallThrough}
 			}
 		case rfd.closure != nil && !r.nodeQuirks:
-			rcl, rrc, kind, this, enter := r.regCallKind(rfd, true, c)
+			rcl, rrc, kind, this, enter := r.regCallKind(ro, rfd, true, c)
 			if enter && kind != 0 && !regTypedCross(rrc, c) {
 				e.callee, e.cl, e.rc, e.this, e.kind = ro, rcl, rrc, this, kind|regCallThrough
 			}
@@ -196,12 +197,12 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 	if e.callee == o && e.kind != 0 && e.kind&regCallThrough == 0 {
 		return
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.bound {
 		return
 	}
 	if fd.closure != nil {
-		tcl, trc, kind, this, _ := r.regCallKind(fd, w.Op().MethodCall(), c)
+		tcl, trc, kind, this, _ := r.regCallKind(o, fd, w.Op().MethodCall(), c)
 		if kind != 0 {
 			regCacheCallee(e, o, tcl, trc, this, kind, c)
 		}
@@ -283,6 +284,7 @@ func (r *Runtime) regRestartRun(f *frame) (Value, error) {
 			if err = r.checkInterruptNow(); err != nil {
 				break
 			}
+			r.safepointGC()
 		}
 		if jitBuilt && f.cl.jitEnters && f.cl.reg == rc {
 			v, err = r.jitRegEnter(f, f.cl, rc, f.base-int(rc.locals), 0)
@@ -293,7 +295,7 @@ func (r *Runtime) regRestartRun(f *frame) (Value, error) {
 	// The captures of the code the frame was given, which its caller
 	// closes only by the first code's.
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	return v, err
 }
@@ -318,7 +320,7 @@ func (r *Runtime) regTailInPlace(f *frame, c *regCode, w bytecode.RInstr, wb int
 		return false
 	}
 	o := win[0].Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil || fd.closure.realm != r.Realm {
 		return false
 	}
@@ -338,7 +340,7 @@ func (r *Runtime) regTailInPlace(f *frame, c *regCode, w bytecode.RInstr, wb int
 		if !fd.arrow || x.lexThisRef != nil || x.rare != nil {
 			return false
 		}
-		this = x.lexThis
+		this = r.arrowThis(o)
 	} else if rc.coerceThis && !this.IsObject() {
 		if !this.IsNullish() {
 			return false
@@ -350,13 +352,13 @@ func (r *Runtime) regTailInPlace(f *frame, c *regCode, w bytecode.RInstr, wb int
 
 // regTailTo is regTailInPlace's frame given to o, of closure cl and
 // register code rc, called with this, which its caller has found.
-func (r *Runtime) regTailTo(f *frame, w bytecode.RInstr, wb int, o *Object, cl *closure, rc *regCode, this Value) bool {
+func (r *Runtime) regTailTo(f *frame, w bytecode.RInstr, wb int, o Object, cl *closure, rc *regCode, this Value) bool {
 	if !r.regTailGives(f, cl, rc) {
 		return false
 	}
 	base := f.base
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 		f.openUpvalues = f.openUpvalues[:0]
 	}
 	argc := min(int(w.X()), int(rc.params))
@@ -399,7 +401,7 @@ func (r *Runtime) regTailTo(f *frame, w bytecode.RInstr, wb int, o *Object, cl *
 // state the callee's as the instruction ends. What a frame is made with
 // as it is pushed is not a give; TestFrameGivesGoThroughRegGive holds
 // the package to it.
-func (r *Runtime) regGive(f *frame, o *Object, cl *closure, rc *regCode, wb int, n *nativeCtx) {
+func (r *Runtime) regGive(f *frame, o Object, cl *closure, rc *regCode, wb int, n *nativeCtx) {
 	f.cl, f.callee = cl, o
 	if n != nil && n.nf == uintptr(unsafe.Pointer(f)) {
 		r.nativeGiven(n, f, cl, rc, wb)
@@ -418,7 +420,7 @@ func (r *Runtime) regGive(f *frame, o *Object, cl *closure, rc *regCode, wb int,
 // count from its caller's instruction (regLegacyArgs).
 func (r *Runtime) regTailGives(f *frame, cl *closure, rc *regCode) bool {
 	return (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) &&
-		f.thisRef == nil && f.args == nil && f.withScopes == nil && f.evalVars == nil &&
+		f.thisRef == nil && f.args == nil && f.withScopes == nil && f.evalVars == 0 &&
 		rc.wide && !rc.suspends && !rc.args && rc.locals == 0 && cl.fn.Strict && f.base+int(rc.numRegs) <= len(r.stack)
 }
 
@@ -516,7 +518,7 @@ func (r *Runtime) regKeepWindow(base, params, argc int) {
 		r.regExtras = append(r.regExtras, regExtra{})
 	}
 	e := &r.regExtras[d]
-	e.base, e.callee, e.all = base, nil, false
+	e.base, e.callee, e.all = base, 0, false
 	if v := r.stack[base]; v.IsObject() {
 		e.callee = v.Object()
 	}
@@ -528,7 +530,7 @@ func (r *Runtime) regKeepWindow(base, params, argc int) {
 // regDirectLegacy's call passed.
 type regExtra struct {
 	base   int
-	callee *Object
+	callee Object
 	vals   []Value
 	all    bool
 }
@@ -542,7 +544,7 @@ type regExtra struct {
 // returns.
 //
 //go:noinline
-func (r *Runtime) regDirectLegacy(o *Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
+func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
 	if cl.fn.Strict || c.args {
 		// No f.arguments, or the arguments kept in the frame's args.
 		return r.regEnterW(o, cl, c, base, m, args, Undefined)
@@ -557,14 +559,14 @@ func (r *Runtime) regDirectLegacy(o *Object, cl *closure, c *regCode, base, m in
 	v, err := r.regEnterW(o, cl, c, base, m, args, Undefined)
 	if e := &r.regExtras[d]; e.all && e.base == base && e.callee == o {
 		clear(e.vals)
-		e.vals, e.callee, e.all = e.vals[:0], nil, false
+		e.vals, e.callee, e.all = e.vals[:0], 0, false
 	}
 	return v, err
 }
 
 // regScopedLegacy is regDirectLegacy for a frame regRunFD enters: every
 // argument kept for f.arguments (regLegacyArgs) while the frame runs.
-func (r *Runtime) regScopedLegacy(o *Object, cl *closure, c *regCode, base, m int, args []Value, newTarget Value, thisRef *thisBinding, with []*Object, evalVars *Object) (Value, error) {
+func (r *Runtime) regScopedLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value, newTarget Value, thisRef *thisBinding, with []Object, evalVars Object) (Value, error) {
 	d := r.frameDepth
 	for len(r.regExtras) <= d {
 		r.regExtras = append(r.regExtras, regExtra{})
@@ -575,7 +577,7 @@ func (r *Runtime) regScopedLegacy(o *Object, cl *closure, c *regCode, base, m in
 	v, err := r.regEnterScoped(o, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
 	if e := &r.regExtras[d]; e.all && e.base == base && e.callee == o {
 		clear(e.vals)
-		e.vals, e.callee, e.all = e.vals[:0], nil, false
+		e.vals, e.callee, e.all = e.vals[:0], 0, false
 	}
 	return v, err
 }
@@ -587,7 +589,7 @@ func (r *Runtime) regExtrasLetGo() {
 	for i := r.frameDepth; i < len(r.regExtras); i++ {
 		e := &r.regExtras[i]
 		clear(e.vals[:cap(e.vals)])
-		e.vals, e.callee, e.all = e.vals[:0], nil, false
+		e.vals, e.callee, e.all = e.vals[:0], 0, false
 	}
 }
 

@@ -89,7 +89,7 @@ func jitPortRan(r *Runtime, cl *closure) uint64 {
 
 // jitPortNamed is the closure the global name holds in r.
 func jitPortNamed(r *Runtime, name string) *closure {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 }
 
 // jitPortCallPCs are the pcs of cl's method calls, by which its entry
@@ -154,7 +154,7 @@ func jitPortInlined(r *Runtime, cl *closure) []*closure {
 // its builder inlined the construction (jitRegFeedback's inlineSite),
 // and the call it learned, the pool's, is among its native calls
 // (regCallSites' Pool).
-func jitPortInlinesNew(r *Runtime, cl *closure, o *Object) bool {
+func jitPortInlinesNew(r *Runtime, cl *closure, o Object) bool {
 	e := jitPortCode(r, cl)
 	if e == nil {
 		return false

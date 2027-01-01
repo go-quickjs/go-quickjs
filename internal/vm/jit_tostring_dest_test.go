@@ -38,7 +38,7 @@ func TestJITCallResultDropsStringFact(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), "0 string "+c.want; got != want {
+			if got, want := r.strGo(v.String()), "0 string "+c.want; got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
 		})

@@ -5,7 +5,6 @@ package vm
 import (
 	"fmt"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -74,10 +73,10 @@ func TestJITRegExpDeadExecLeaf(t *testing.T) {
 				}
 			}
 			r.jitStress = jitStressConfig{}
-			exec := uintptr(unsafe.Pointer(r.regexpExecFn))
+			exec := uintptr(r.regexpExecFn)
 			for _, c := range cases {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
-				e := fn.Object().fn().closure.closureCode.jitReg
+				e := r.objFn(fn.Object()).closure.closureCode.jitReg
 				if e == nil || e.code == nil {
 					t.Errorf("marking %v: %s not compiled", marking, c.name)
 					continue
@@ -93,7 +92,7 @@ func TestJITRegExpDeadExecLeaf(t *testing.T) {
 				if c.dead && unused == 0 || !c.dead && unused != 0 {
 					t.Errorf("marking %v: %s's code has %d leaves' calls of exec whose result nothing reads, want them %v", marking, c.name, unused, c.dead)
 				}
-				regexpExecLeafForTest(r).dummy = nil
+				regexpExecLeafForTest(r).dummy = 0
 				entries, rx := r.RegNativeStats().Entries, r.jit.rxNative
 				if got := run(c.call); got != c.want {
 					t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
@@ -101,10 +100,10 @@ func TestJITRegExpDeadExecLeaf(t *testing.T) {
 				if r.RegNativeStats().Entries == entries {
 					t.Errorf("marking %v: %s did not run natively", marking, c.call)
 				}
-				if c.dead && regexpExecLeafForTest(r).dummy == nil && r.jit.rxNative == rx {
+				if c.dead && regexpExecLeafForTest(r).dummy == 0 && r.jit.rxNative == rx {
 					t.Errorf("marking %v: %s's calls made exec's arrays", marking, c.call)
 				}
-				if regexpExecLeafForTest(r).dead != nil {
+				if regexpExecLeafForTest(r).dead != 0 {
 					t.Errorf("marking %v: %s left exec's leaf told of a call", marking, c.call)
 				}
 			}

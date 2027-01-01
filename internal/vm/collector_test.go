@@ -246,10 +246,34 @@ func nativeStill(t testing.TB, what string, pair func()) int {
 			return attempt
 		}
 		if attempt == nativePairAttempts {
-			t.Fatalf("%s: the collector's count of cycles moved during the runs in each of %d attempts: their work cannot be compared", what, attempt)
+			countFatalf(t, "%s: the collector's count of cycles moved during the runs in each of %d attempts: their work cannot be compared", what, attempt)
+			return attempt
 		}
 		t.Logf("%s: attempt %d: the collector's count of cycles moved during the runs; running them again", what, attempt)
 		nativeSettled()
+	}
+}
+
+// uncollected has run count what r's heap or the process allocates, and has it
+// count again while a collection of that heap came into the count, at most
+// nativePairAttempts times in all. A runtime collects at a turn's start for a
+// cycle of Go's (heap.Heap.AfterGoCycle), and held, Go's collector may still
+// have told of one late (nativeStill): the collection's own work, about a
+// hundred of Go's objects under the package's checks, had been counted as the
+// script's.
+func uncollected(t testing.TB, r *Runtime, what string, run func()) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		was := r.heap.MemoryStats()
+		run()
+		now := r.heap.MemoryStats()
+		if now.MinorGCs == was.MinorGCs && now.MajorGCs == was.MajorGCs {
+			return
+		}
+		if attempt == nativePairAttempts {
+			countSkipf(t, "%s: a collection came into each of %d counts: they say nothing", what, attempt)
+			return
+		}
 	}
 }
 

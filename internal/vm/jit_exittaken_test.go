@@ -27,7 +27,7 @@ func init() {
 		if f, ok := jitTopCalls.Load(r); ok {
 			f.(func(*abi.Context))(run)
 		}
-		if in := run.GoState != 0 && jitGoCallStateOf(run).Inline != 0; run.ExitKind == abi.ExitReturn && !in && !jitGoInline(run) {
+		if call := jitGoCallStateOf(run); run.ExitKind == abi.ExitReturn && (call == nil || call.Inline == 0) {
 			return 1
 		}
 		return st
@@ -141,7 +141,7 @@ func TestJITExitTakenThenCall(t *testing.T) {
 		if native && r.jit.lazyExits == 0 {
 			t.Errorf("no level left at a native call")
 		}
-		return v.String().Go(), after
+		return r.strGo(v.String()), after
 	}
 	check := func(t *testing.T, inlined, deep string, srcs ...string) {
 		t.Helper()
@@ -205,7 +205,7 @@ func TestJITExitTakenByDefault(t *testing.T) {
 						r.jitDrain()
 					}
 				}
-				if got := v.String().Go(); !strings.HasPrefix(got, "6000 calls 6 ") {
+				if got := r.strGo(v.String()); !strings.HasPrefix(got, "6000 calls 6 ") {
 					t.Errorf("%.14s, want 6000 calls 6", got)
 				}
 			})
@@ -289,7 +289,7 @@ func TestJITExitTakenRunEnds(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						out = append(out, v.String().Go())
+						out = append(out, r.strGo(v.String()))
 					}
 					if p.deep != "" {
 						// The level leaves in a run before: in one that ends,
@@ -303,7 +303,7 @@ func TestJITExitTakenRunEnds(t *testing.T) {
 						r.ClearStop()
 						if err != nil {
 							out = append(out, err.Error())
-						} else if out = append(out, v.String().Go()); how != "throw caught" {
+						} else if out = append(out, r.strGo(v.String())); how != "throw caught" {
 							t.Errorf("the run was not ended")
 						}
 						next()

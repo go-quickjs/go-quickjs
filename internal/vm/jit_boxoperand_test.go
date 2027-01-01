@@ -44,7 +44,7 @@ keep.join()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("%+v: %s", c, got)
 		}
 		r.Close()

@@ -3,10 +3,10 @@ package quickjs_test
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // TestMemoryLimit pins that WithMemoryLimit stops a script that holds more
@@ -114,16 +114,15 @@ func TestMemoryLimitBeforeTheElements(t *testing.T) {
 		"past what an int holds": `Array.from.call(function () {}, {length: 2 ** 40}).length`,
 	} {
 		rt := quickjs.New(quickjs.WithMemoryLimit(limit))
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
+		before := hostaccess.Made(rt)
 		v, err := rt.Eval(src)
-		runtime.ReadMemStats(&after)
+		after := hostaccess.Made(rt)
 		rt.Close()
 		if !errors.Is(err, quickjs.ErrMemoryLimit) {
 			t.Errorf("%s: = %v, %v, want ErrMemoryLimit", name, v, err)
 		}
-		if n := after.TotalAlloc - before.TotalAlloc; n > 8*limit {
-			t.Errorf("%s: %d MB allocated under a limit of %d MB", name, n>>20, limit>>20)
+		if n := after - before; n > 8*limit {
+			countErrorf(t, "%s: %d MB allocated under a limit of %d MB", name, n>>20, limit>>20)
 		}
 	}
 }

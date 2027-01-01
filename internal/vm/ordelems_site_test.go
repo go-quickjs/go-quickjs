@@ -42,7 +42,7 @@ const siteRecordWant = "0=x,1=y,2=z,a=1,|a=1,b=2,|5=w,a=1,b=2,|a=1,b=2,|0=x,1=y,
 // global function name, its site's record (literalkeys.go).
 func newObjectSiteOf(t testing.TB, r *Runtime, name string) *propCache {
 	t.Helper()
-	cl := globalObject(r, name).fn().closure
+	cl := r.objFn(globalObject(r, name)).closure
 	if rc := cl.fn.RegCompiled(); rc != nil {
 		for _, w := range rc.Code {
 			if w.Op() == bytecode.RNewObject && int(w.C()) < len(cl.ic) {
@@ -55,15 +55,13 @@ func newObjectSiteOf(t testing.TB, r *Runtime, name string) *propCache {
 }
 
 // A spread's site learns its objects' record as a {} site does, from its
-// samples alone, and what its later objects hold changes only where they
-// are made: a site whose samples had a record of three indices makes each
-// later object -- one with no index too -- with the room for three in its
-// own allocation, which its first index store takes; a site one of whose
-// samples had none makes its later objects with none, and their records
-// apart; a site whose samples had a record of two makes a later object of
-// twelve indices with room for two in its allocation, unused, and its
-// record of twelve apart, an allocation of its own. Each answer is the
-// specification's, with the native handlers and the Go table.
+// samples alone, and what its later objects hold changes only the room their
+// records are made with: a later object of a site whose samples had a record
+// of three indices has a record of room three from its first index, and none
+// before; one of a site one of whose samples had none, a first store's room;
+// one given thirteen indices by a site whose samples had two, a record that
+// grew. Each answer is the specification's, with the native handlers and the
+// Go table.
 func TestSiteRecordLearnedFromSamples(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
@@ -75,35 +73,36 @@ func TestSiteRecordLearnedFromSamples(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != siteRecordWant {
+			if got := r.strGo(v.String()); got != siteRecordWant {
 				t.Fatalf("got  %s\nwant %s", got, siteRecordWant)
 			}
 			if n := siteRecord(newObjectSiteOf(t, r, "thenNone")); n != 3 {
 				t.Errorf("thenNone's site learned a record of %d, want 3", n)
 			}
-			a := globalObject(r, "a").elemsOf()
-			if o := a[30].Object(); o.hasRecord() || o.recBlock < 3 {
-				t.Errorf("thenNone's object of no index: record %v, room %d; want none and room for 3", o.hasRecord(), o.recBlock)
+			a := r.objElems(globalObject(r, "a"))
+			if o := a[30].Object(); r.objHasRecord(o) {
+				t.Errorf("thenNone's object of no index unexpectedly has a record")
 			}
-			if o := a[39].Object(); !recordInBlock(o) {
-				t.Errorf("thenNone's object given an index has its record apart, room %d", o.recBlock)
+			if i := recordInfoOf(r, a[39].Object()); !i.word || i.room != 3 {
+				t.Errorf("thenNone's object given an index has record %+v, want one word's of room 3", i)
 			}
 			if n := siteRecord(newObjectSiteOf(t, r, "thenSome")); n != 0 {
 				t.Errorf("thenSome's site learned a record of %d, want none", n)
 			}
-			b := globalObject(r, "b").elemsOf()
-			if o := b[39].Object(); o.recBlock != 0 || !o.hasRecord() || recordInBlock(o) {
-				t.Errorf("thenSome's object: room %d, record %v, in its block %v; want no room and its record apart", o.recBlock, o.hasRecord(), recordInBlock(o))
+			b := r.objElems(globalObject(r, "b"))
+			if i := recordInfoOf(r, b[39].Object()); !i.word || i.n != 4 || i.room != 3+1+recordFirstRoom {
+				// A spread's record has the room of what it copied, and grows.
+				t.Errorf("thenSome's object has record %+v, want one word's of room %d", i, 3+1+recordFirstRoom)
 			}
 			if n := siteRecord(newObjectSiteOf(t, r, "grows")); n != 2 {
 				t.Errorf("grows's site learned a record of %d, want 2", n)
 			}
-			c := globalObject(r, "c").elemsOf()
-			if o := c[19].Object(); !recordInBlock(o) {
-				t.Errorf("grows's object of two indices has its record apart, room %d", o.recBlock)
+			c := r.objElems(globalObject(r, "c"))
+			if i := recordInfoOf(r, c[19].Object()); !i.word || i.n != 2 || i.room != 2 {
+				t.Errorf("grows's object of two indices has record %+v, want one word's of room 2", i)
 			}
-			if o := c[39].Object(); o.recBlock != 2 || recordInBlock(o) || o.recRoom < 13 {
-				t.Errorf("grows's object of thirteen indices: room %d, in its block %v, record's room %d; want 2, apart, 13 or more", o.recBlock, recordInBlock(o), o.recRoom)
+			if o := c[39].Object(); !recordInBlock(r, o) || recordInfoOf(r, o).room < 13 {
+				t.Errorf("grows's object of thirteen indices: record=%+v, want room >= 13", recordInfoOf(r, o))
 			}
 		})
 	}

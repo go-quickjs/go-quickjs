@@ -35,6 +35,7 @@ func gcYieldRun(t *testing.T, r *Runtime, procs int) (string, int, int) {
 	}
 	p0, _, _ := r.GCYieldStats()
 	var m0, m1 runtime.MemStats
+	// Go's alone: its collector's cycles are counted.
 	runtime.ReadMemStats(&m0)
 	v, err := r.Call(fn, Undefined, []Value{Float(gcYieldN)})
 	runtime.ReadMemStats(&m1)
@@ -46,16 +47,20 @@ func gcYieldRun(t *testing.T, r *Runtime, procs int) (string, int, int) {
 		t.Fatal(err)
 	}
 	p1, _, _ := r.GCYieldStats()
-	return s.Go(), p1 - p0, int(m1.NumGC - m0.NumGC)
+	return r.strGo(s), p1 - p0, int(m1.NumGC - m0.NumGC)
 }
 
 func gcYieldRuntime(t *testing.T, cfg Config) *Runtime {
 	t.Helper()
 	r := newTestRuntime(t, cfg)
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	// A mark phase of the collector's own met here would be a check, or a wait,
+	// that the test did not ask for.
+	r.SetGCMarkingForTest(func() bool { return false })
 	if _, err := r.Run(compileForTest(t, gcYieldSrc)); err != nil {
 		t.Fatal(err)
 	}
+	r.SetGCMarkingForTest(nil)
 	return r
 }
 

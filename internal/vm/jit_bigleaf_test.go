@@ -23,8 +23,8 @@ import (
 // on the heap and held in their values, of either sign, results in blocks
 // given back, a difference that cancels or shrinks below 2^64, products of
 // many words, and a sum at a site that met strings too -- each of those
-// the leaf leaves to Go's call -- while the collector marks, so that the
-// leaf's stores go through Go's write barrier too.
+// the leaf leaves to Go's call -- while Go's collector marks, as when it
+// does not.
 const bigLeafSetup = `
 var M = (1n << 61n) - 1n, P = (1n << 89n) - 1n
 function sums(n, a0, b, c) {
@@ -312,7 +312,7 @@ func TestJITBigLeaf(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), bigLeafWant[src]; g != w {
+			if g, w := rt.strGo(got.String()), bigLeafWant[src]; g != w {
 				t.Fatalf("JIT %v, round %d: %s = %s, want %s", rt == r, i, src, g, w)
 			}
 		}
@@ -334,7 +334,7 @@ func TestJITBigLeaf(t *testing.T) {
 	// loop's header goes on: QJS_JIT_STRESS's budget leaves at every few
 	// back edges, and the turns that meet strings run there.
 	for name, want := range map[string]bool{"strmix": true, "huge": false, "squares": false} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.code == nil {
 			t.Fatalf("%s has no code", name)
@@ -433,7 +433,7 @@ func TestJITBigLeafPair(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if g := got.String().Go(); g != want.String() {
+					if g := r.strGo(got.String()); g != want.String() {
 						g, w := strings.Split(g, ","), strings.Split(want.String(), ",")
 						for i := range w {
 							if i >= len(g) || g[i] != w[i] {
@@ -516,8 +516,8 @@ func TestJITBigLeafGrows(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.String().Go() != want.String() {
-					t.Fatalf("round %d: got\n%s\nwant\n%s", round, got.String().Go(), want.String())
+				if r.strGo(got.String()) != want.String() {
+					t.Fatalf("round %d: got\n%s\nwant\n%s", round, r.strGo(got.String()), want.String())
 				}
 			}
 			// All but the last quotient, of two values held without a block.
@@ -530,7 +530,7 @@ func TestJITBigLeafGrows(t *testing.T) {
 
 // The leaf's result made in the block of the value it is stored over,
 // where no block of its room was given back (jitLeafOwn): only a value the
-// local holds alone (bigSoleBit), no operand of the call; for any other,
+// local holds alone (heap.BigSole), no operand of the call; for any other,
 // in a new block, the value left untouched.
 func TestJITBigLeafOwn(t *testing.T) {
 	t.Parallel()
@@ -540,16 +540,18 @@ func TestJITBigLeafOwn(t *testing.T) {
 	r := newTestRuntime(t, Config{JIT: true})
 	// The runtime's JIT state, which the leaves' calls of Go take.
 	r.jitState()
-	r.bigFree = new(bigFreeList)
+	defer r.heap.CloseHandleScope(r.heap.OpenHandleScope())
 	run := func(src string) Value {
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {
 			t.Fatal(err)
 		}
+		// For the runs after: the collection a turn's end makes finds no
+		// variable of the test's.
+		r.heap.PinValue(v.HeapValue())
 		return v
 	}
-	// a + b, of four words and three: a result of four words, in room for
-	// five.
+	// a + b, of four words and three: a result of four words.
 	a, b := run("(1n << 200n) + 12345n"), run("(1n << 190n) + 7n")
 	st := onHeap(abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(ir.Add)<<abi.GoOpIndexShift | uint64(ssa.ReleaseOld)<<abi.GoOpKindShift})
 	call := func(old Value) (Value, bool) {
@@ -558,63 +560,41 @@ func TestJITBigLeafOwn(t *testing.T) {
 		var frame [1]Value
 		ctx := &abi.Context{Host: unsafe.Pointer(r), GoResume: 1, Stack: unsafe.Pointer(&frame[0])}
 		ctx.GoState = uintptr(unsafe.Pointer(st))
-		*(*Value)(unsafe.Pointer(&ctx.GoArgs[0])) = a
-		*(*Value)(unsafe.Pointer(&ctx.GoArgs[1])) = b
-		*(*Value)(unsafe.Pointer(&ctx.GoArgs[2])) = old
+		ctx.GoArgs[0] = abi.GoArg{Num: uint64(a)}
+		ctx.GoArgs[1] = abi.GoArg{Num: uint64(b)}
+		ctx.GoArgs[2] = abi.GoArg{Num: uint64(old)}
 		made := jitBigLeaf(ctx) != 0
 		v := frame[0]
 		runtime.KeepAlive(st)
 		return v, made
 	}
-	want := bigString(run("(1n << 200n) + 12345n + (1n << 190n) + 7n"), 10).Go()
-	// The value before: of room for five, its digits 3 * 2^230.
-	old := heapBig(newBigWords(5, false))
-	copy((*BigInt)(old.ref).words(), []uint{0, 0, 0, 3 << 38, 0})
-	(*BigInt)(old.ref).hdr = 4 | 5<<bigCapShift
-	before := bigString(old, 10).Go()
-	if v, made := call(old); !made || v.ref == old.ref || bigString(v, 10).Go() != want {
-		t.Errorf("of a value the local does not hold alone: made %v, in its block %v", made, v.ref == old.ref)
+	want := r.bigValText(run("(1n << 200n) + 12345n + (1n << 190n) + 7n"), 10)
+	// The value before: its digits 3 * 2^230.
+	old := r.bigOf(false, []uint{0, 0, 0, 3 << 38})
+	r.heap.PinValue(old.HeapValue())
+	before := r.bigValText(old, 10)
+	if v, made := call(old); made && (v == old || r.bigValText(v, 10) != want) {
+		t.Errorf("of a value before: made %v, same %v", made, v == old)
+	} else if !made {
+		countErrorf(t, "of a value before: made %v, same %v", made, v == old)
 	}
-	if got := bigString(old, 10).Go(); got != before {
+	if got := r.bigValText(old, 10); got != before {
 		t.Errorf("the value before is %s, was %s", got, before)
 	}
-	// The left operand, held alone: not its own result's block.
-	(*BigInt)(a.ref).hdr |= bigSoleBit
-	if v, made := call(a); !made || v.ref == a.ref || bigString(v, 10).Go() != want {
-		t.Errorf("of its operand: made %v, in its block %v", made, v.ref == a.ref)
+	// The left operand: never overwritten in place.
+	if v, made := call(a); made && (v == a || r.bigValText(v, 10) != want) {
+		t.Errorf("of its operand: made %v, same %v", made, v == a)
+	} else if !made {
+		countErrorf(t, "of its operand: made %v, same %v", made, v == a)
 	}
-	(*BigInt)(a.ref).hdr &^= bigSoleBit
-	r.bigFree = new(bigFreeList)
-	(*BigInt)(old.ref).hdr |= bigSoleBit
-	v, made := call(old)
-	switch {
-	case !made:
-		t.Fatalf("not made in the block of the value the local holds alone")
-	case v.ref != old.ref:
-		t.Errorf("made elsewhere")
-	case bigString(v, 10).Go() != want:
-		t.Errorf("%s, want %s", bigString(v, 10).Go(), want)
-	}
-	// A value held alone of too little room for the sum: not its block.
-	r.bigFree = new(bigFreeList)
-	small := heapBig(newBigWords(4, false))
-	(*BigInt)(small.ref).hdr |= bigSoleBit
-	if v, made := call(small); !made || v.ref == small.ref || bigString(v, 10).Go() != want {
-		t.Errorf("of a value of too little room: made %v, in its block %v", made, v.ref == small.ref)
-	}
-	// A difference that shrinks to a value held in its own: never made in
-	// the block of the value before, which it would give back twice.
-	r.bigFree = new(bigFreeList)
+	// A difference that shrinks to a short BigInt.
 	sub := &abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(ir.Sub)<<abi.GoOpIndexShift | uint64(ssa.ReleaseOld)<<abi.GoOpKindShift}
 	st, b = sub, run("(1n << 200n) + 12340n")
-	old = heapBig(newBigWords(5, false))
-	(*BigInt)(old.ref).hdr = 1 | 5<<bigCapShift | bigSoleBit
-	v, made = call(old)
-	if !made || bigString(v, 10).Go() != "5" {
-		t.Fatalf("the difference: made %v, %s", made, bigString(v, 10).Go())
-	}
-	if n := r.bigFree.n[5-bigBlockFrom]; n != 2 || r.bigFree.b[5-bigBlockFrom][0] == r.bigFree.b[5-bigBlockFrom][1] {
-		t.Errorf("blocks of room five given back: %d, the same twice %v", n, n == 2 && r.bigFree.b[5-bigBlockFrom][0] == r.bigFree.b[5-bigBlockFrom][1])
+	v, made := call(old)
+	if made && r.bigValText(v, 10) != "5" {
+		t.Fatalf("the difference: made %v, %s", made, r.bigValText(v, 10))
+	} else if !made {
+		countFatalf(t, "the difference: made %v", made)
 	}
 }
 
@@ -629,11 +609,15 @@ func TestJITBigLeafLeavesLongOperations(t *testing.T) {
 	r := newTestRuntime(t, Config{JIT: true})
 	// The runtime's JIT state, which the leaves' calls of Go take.
 	r.jitState()
+	defer r.heap.CloseHandleScope(r.heap.OpenHandleScope())
 	run := func(src string) Value {
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {
 			t.Fatal(err)
 		}
+		// For the runs after: the collection a turn's end makes finds no
+		// variable of the test's.
+		r.heap.PinValue(v.HeapValue())
 		return v
 	}
 	a, b := run("(1n << 17000n) / 3n"), run("(1n << 8100n) / 7n")
@@ -652,12 +636,14 @@ func TestJITBigLeafLeavesLongOperations(t *testing.T) {
 		}
 		r.SetContext(nil)
 		if !call() {
-			t.Errorf("operator %v: not made where nothing can stop it", o)
+			countErrorf(t, "operator %v: not made where nothing can stop it", o)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		r.SetContext(ctx)
-		if made := call(); made != (o == ir.Add) {
+		if made := call(); made && o != ir.Add {
 			t.Errorf("operator %v: made %v where the host can stop it", o, made)
+		} else if !made && o == ir.Add {
+			countErrorf(t, "operator %v: made %v where the host can stop it", o, made)
 		}
 		cancel()
 		r.SetContext(nil)

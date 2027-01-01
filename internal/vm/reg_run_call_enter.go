@@ -23,7 +23,7 @@ package vm
 // loop (func_closure_call).
 //
 //go:noinline
-func regSameTemplate(e *regCallCache, o *Object) bool {
+func (r *Runtime) regSameTemplate(at *closure, e *regCallCache, o Object) bool {
 	switch e.kind &^ (regCallOut | regCallLeaf) {
 	case regCallEnter, regCallThis, regCallObjThis:
 	default:
@@ -39,7 +39,7 @@ func regSameTemplate(e *regCallCache, o *Object) bool {
 		// enters it itself.
 		return false
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.bound {
 		return false
 	}
@@ -49,13 +49,16 @@ func regSameTemplate(e *regCallCache, o *Object) bool {
 		if !fd.arrow || x.lexThisRef != nil || x.rare != nil || e.kind&^(regCallOut|regCallLeaf) != regCallThis {
 			return false
 		}
-		this = x.lexThis
+		this = r.arrowThis(o)
 	} else if fd.arrow {
 		return false
 	}
 	cl := fd.closure
 	if cl == nil || cl.closureCode != ecl.closureCode || cl.reg != e.rc || cl.realm != ecl.realm {
 		return false
+	}
+	if !at.regCallsYoung {
+		r.regCallsHold(at.closureCode)
 	}
 	e.callee, e.cl, e.this = o, cl, this
 	return true
@@ -70,22 +73,27 @@ func regSameTemplate(e *regCallCache, o *Object) bool {
 // frame's last user may have left set, cleared where they are. Its this is
 // the window's register 1, which regClosure gives the frame when it makes
 // an arrow that captures it.
-func (r *Runtime) regEnterW(o *Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value) (Value, error) {
+func (r *Runtime) regEnterW(o Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value) (Value, error) {
 	top := base + int(rc.numRegs)
 	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
+	saved := r.stackTop
+	if argEnd := base + 2 + argc; argEnd > r.stackTop {
+		r.stackTop = argEnd
+		r.stackWritten(argEnd)
+	}
+	var pollGC bool
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptNow(); err != nil {
+			r.stackTop = saved
 			return Undefined, err
 		}
+		pollGC = true
 	}
-	saved := r.stackTop
-	if top > saved {
+	if top > r.stackTop {
 		r.stackTop = top
-		if top > r.stackHigh {
-			r.stackHigh = top
-		}
+		r.stackWritten(top)
 	}
 	var kept []Value
 	if rc.args {
@@ -117,17 +125,21 @@ func (r *Runtime) regEnterW(o *Object, cl *closure, rc *regCode, base, argc int,
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
 	// What an arrow made here captures of new.target, and what a stack
 	// trace reads.
+	f.this = Undefined
 	f.newTarget = newTarget
 	f.regKind = regFrameEnter
 	if rc.args {
 		f.args = kept
 		p := int(rc.params)
 		f.locals = r.stack[base+2 : base+2+p : base+2+p]
+	}
+	if pollGC {
+		r.safepointGC()
 	}
 	var v Value
 	var err error
@@ -140,10 +152,13 @@ func (r *Runtime) regEnterW(o *Object, cl *closure, rc *regCode, base, argc int,
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.frameDepth--
 	r.stackTop = saved
+	if saved > r.stackHigh {
+		r.stackHigh = saved
+	}
 	if a := f.args; a != nil {
 		// The arguments kept for it, the last on the argument stack.
 		r.argStack = r.argStack[:len(r.argStack)-len(a)]

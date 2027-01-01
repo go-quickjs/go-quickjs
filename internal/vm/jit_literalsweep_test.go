@@ -51,12 +51,12 @@ func TestJITLiteralFieldsAfterSweep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	for _, name := range []string{"mk", "mk2", "run"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		if jitPortLife(r, cl) == nil {
 			t.Fatalf("%s never compiled", name)
 		}

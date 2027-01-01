@@ -495,7 +495,7 @@ func (r *Runtime) jitRegElemRead(c *regCode, wb, rpc int) (o, k Value, ok bool) 
 		if !k.IsNumber() {
 			return Undefined, Undefined, false
 		}
-		return at(w.B()), Float(k.num + float64(int8(w.X()))), true
+		return at(w.B()), Float(k.Number() + float64(int8(w.X()))), true
 	case bytecode.RAddIndex, bytecode.RAddIndexI:
 		return at(w.A()), at(w.B()), true
 	case bytecode.RAddIndexK:
@@ -557,7 +557,7 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && (r.jitTypedWriteSeen(c, rpc, o) || r.jitOverExitSeen(c, rpc, o, k, v)) {
 		learned = true
 	}
-	if o, k, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && jitRegArgsElemSeen(l, rpc, o, k) {
+	if o, k, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && r.jitRegArgsElemSeen(l, rpc, o, k) {
 		// Stored natively from here, by its cell (jitArgsRead).
 		learned = true
 	}
@@ -573,7 +573,7 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 // native code's own ways leaves: an object's property, or an array's
 // element far past its end.
 func (r *Runtime) jitKeyedStore(o, k, v Value) bool {
-	return o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false, false)
+	return o.IsObject() && (r.objClass(o.Object()) != ClassArray && r.objClass(o.Object()) != ClassTypedArray || r.jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false, false)
 }
 
 // jitElemWroteSeen records, in the lattice byte of the element write at
@@ -607,13 +607,13 @@ func (r *Runtime) jitElemWroteSeen(cl *closure, rpc int, o, k, v Value) {
 // learned it, which it does once.
 func (r *Runtime) jitRegTypedReadSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	o, k, ok := r.jitRegElemRead(c, wb, rpc)
-	if !ok || !k.IsNumber() || !o.IsObject() || o.Object().class != ClassTypedArray || jitBigTyped(o) != 0 ||
+	if !ok || !k.IsNumber() || !o.IsObject() || r.objClass(o.Object()) != ClassTypedArray || r.jitBigTyped(o) != 0 ||
 		jitHintHas(l.typedReads, int32(rpc), &l.hintSteps) {
 		return false
 	}
 	jitHintInsert(&l.typedReads, int32(rpc), &l.hintSteps)
 	if x := r.jit.lowered[weak.Make(c.fn)]; x != nil && x.typedCells[-1-int32(rpc)] != nil {
-		jitTypedCellSet(x.typedCells[-1-int32(rpc)], o.Object())
+		r.jitTypedCellSet(x.typedCells[-1-int32(rpc)], o.Object())
 	}
 	return true
 }
@@ -626,7 +626,7 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 	if jitHintHas(l.typedReads, pc, steps) || jitBigReadAt(l.typedReads, rpc, steps) != 0 || jitHintHas(l.stringReads, pc, steps) || jitHintHas(l.keyedReads, pc, steps) {
 		return false
 	}
-	if jitRegArgsElemSeen(l, rpc, o, k) {
+	if r.jitRegArgsElemSeen(l, rpc, o, k) {
 		// An unmapped arguments object's element, read natively from here
 		// (jitArgsRead); one that leaves where it is so marked is learned
 		// below, as any other receiver's.
@@ -634,11 +634,11 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 	}
 	if !reference {
 		name := k.IsString() || k.IsSymbol()
-		keyed := o.IsObject() && (name || k.IsNumber() && jitKeyedClass(o.Object())) || !o.IsObject() && name
+		keyed := o.IsObject() && (name || k.IsNumber() && r.jitKeyedClass(o.Object())) || !o.IsObject() && name
 		chars := o.IsString() && k.IsNumber()
 		big := int32(0)
 		if !keyed && !chars && k.IsNumber() {
-			big = jitBigTyped(o)
+			big = r.jitBigTyped(o)
 		}
 		h := &l.regHints
 		switch {
@@ -674,11 +674,11 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 	switch {
 	case o.IsString() && k.IsNumber():
 		jitHintInsert(&l.stringReads, pc, steps)
-	case k.IsNumber() && jitBigTyped(o) != 0:
-		jitHintInsert(&l.typedReads, pc|jitBigTyped(o), steps)
-	case o.IsObject() && o.Object().class == ClassTypedArray:
+	case k.IsNumber() && r.jitBigTyped(o) != 0:
+		jitHintInsert(&l.typedReads, pc|r.jitBigTyped(o), steps)
+	case o.IsObject() && r.objClass(o.Object()) == ClassTypedArray:
 		jitHintInsert(&l.typedReads, pc, steps)
-	case o.IsObject() && (k.IsString() || k.IsSymbol() || k.IsNumber() && jitKeyedClass(o.Object())):
+	case o.IsObject() && (k.IsString() || k.IsSymbol() || k.IsNumber() && r.jitKeyedClass(o.Object())):
 		if _, ok := r.jitKeyedRead(o, k); !ok {
 			// A getter's, by its key's atom: the site is compiled to call it
 			// (jitKeyedAccessorSeen).
@@ -707,17 +707,17 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 // jitKeyedGetter reports whether o's property named by k, a string, is a
 // getter's, on o or up its chain: the first object that has the name
 // has it as an accessor.
-func (r *Runtime) jitKeyedGetter(o *Object, k Value) bool {
+func (r *Runtime) jitKeyedGetter(o Object, k Value) bool {
 	a, ok := r.jitKeyAtom(k)
 	if !ok {
 		return false
 	}
-	for h, depth := o, 0; h != nil && depth <= maxChainDepth; h, depth = h.proto(), depth+1 {
-		if !shapeClass(h.class) || r.ensureShape(h) == nil {
+	for h, depth := o, 0; h != 0 && depth <= maxChainDepth; h, depth = r.objProto(h), depth+1 {
+		if !shapeClass(r.objClass(h)) || r.ensureShape(h) == nil {
 			return false
 		}
-		if j := h.findOwn(a); j >= 0 {
-			return h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) == propAccessor
+		if j := r.objFindOwn(h, a); j >= 0 {
+			return r.objShape(h).keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) == propAccessor
 		}
 	}
 	return false
@@ -815,7 +815,7 @@ func regUnaryConverts(w bytecode.RInstr) bool {
 }
 
 // jitRegCompareSeen learns, at a deoptimization or a host exit of register
-// code at register pc rpc of c, cl's, whose frame's window at wb holds the
+// code at register pc rpc of c, whose frame's window at wb holds the
 // state at the instruction's start, a comparison's branch whose operands'
 // conversion to a primitive may run script, which native code's comparison
 // leaves to Go: a loose equality's, == or !=, that compares an object with
@@ -832,7 +832,7 @@ func regUnaryConverts(w bytecode.RInstr) bool {
 // and a captured object, k < p, left native code at each call, its code
 // judged slow, and its native callers called it through Go. It reports
 // whether it learned one.
-func (r *Runtime) jitRegCompareSeen(l *jitEntry, cl *closure, c *regCode, wb, rpc int) bool {
+func (r *Runtime) jitRegCompareSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	if rpc < 0 || rpc >= len(c.rc.Code) || jitHintHas(l.regHints.WholeOps, int32(rpc), &l.hintSteps) {
 		return false
 	}
@@ -851,7 +851,7 @@ func (r *Runtime) jitRegCompareSeen(l *jitEntry, cl *closure, c *regCode, wb, rp
 	switch w.Op() {
 	case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
 		bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU:
-		if y, ok = regCompareRight(w, r.stack[wb:], cl); !ok || !x.IsObject() && !y.IsObject() {
+		if y, ok = r.regCompareRight(w, r.stack[wb:], r.stack[wb].Object()); !ok || !x.IsObject() && !y.IsObject() {
 			return false
 		}
 		jitHintInsert(&l.regHints.WholeOps, int32(rpc), &l.hintSteps)
@@ -966,7 +966,7 @@ func (f *jitRegFeedback) UpvalueTyped(pc int) (uint8, bool) {
 	if !ok {
 		return 0, false
 	}
-	return jitUpvalueKind(f.fb.cl, k)
+	return f.fb.r.jitUpvalueKind(f.fb.cl, k)
 }
 
 // jitRegCtxEntry is the register code a call of Go was made from, with ctx:
@@ -1092,7 +1092,7 @@ func jitKeyedStoreAt(code *jitPropCode, rpc int, define bool, src jitPropSrc, fb
 			}
 			return
 		}
-		if define || e.cell != nil || e.p1 != nil || e.idx < 0 || e.idx >= sh.n || sh.loose {
+		if define || e.cell != nil || e.p1 != 0 || e.idx < 0 || e.idx >= sh.n || sh.loose {
 			return
 		}
 		k := sh.keys[e.idx].key
@@ -1266,14 +1266,14 @@ func (r *Runtime) jitRegOddRuns(e *jitRegEntry) uint64 {
 // whether it did.
 func (r *Runtime) jitRegOddLearned(l *jitEntry, c *regCode, wb, rpc int) bool {
 	pc, steps := int32(rpc), &l.hintSteps
-	if o, k, ok := r.jitRegElemRead(c, wb, rpc); ok && o.IsObject() && o.Object().class == ClassArray && k.IsNumber() &&
+	if o, k, ok := r.jitRegElemRead(c, wb, rpc); ok && o.IsObject() && r.objClass(o.Object()) == ClassArray && k.IsNumber() &&
 		!jitHintHas(l.keyedReads, pc, steps) && !jitHintHas(l.typedReads, pc, steps) && !jitHintHas(l.stringReads, pc, steps) {
 		if _, ok := r.jitKeyedRead(o, k); ok {
 			jitHintInsert(&l.keyedReads, pc, steps)
 			return true
 		}
 	}
-	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && o.IsObject() && o.Object().class == ClassArray && !k.IsNumber() &&
+	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && o.IsObject() && r.objClass(o.Object()) == ClassArray && !k.IsNumber() &&
 		!jitHintHas(l.keyedWrites, pc, steps) && r.jitKeyedWrite(o, k, v, false, false) {
 		jitHintInsert(&l.keyedWrites, pc, steps)
 		return true

@@ -201,18 +201,18 @@ func TestJITPutOffFramesMade(t *testing.T) {
 					return Undefined, nil
 				}
 				checks++
-				if fd := args[0].Object().fn(); fd == nil || fd.closure == nil || r.jitLazyRealm(&r.jit.lazy[len(r.jit.lazy)-1]) != fd.closure.realm {
+				if fd := r.objFn(args[0].Object()); fd == nil || fd.closure == nil || r.jitLazyRealm(&r.jit.lazy[len(r.jit.lazy)-1]) != fd.closure.realm {
 					wrong++
 				}
 				return Undefined, nil
 			}
 			rts := regNativeRuntimesWith(t, lazyProbeSrc, func(r *Runtime) {
-				r.global.setOwnRaw(r.atoms.intern("realmCheck"), r.NewFunction("realmCheck", 1, check), propDefault)
+				r.objSetOwnRaw(r.global, r.atoms.intern("realmCheck"), r.NewFunction("realmCheck", 1, check), propDefault)
 			})
 			// The same functions in a realm of their own, called from this
 			// realm's loop.
 			for _, r := range rts {
-				re := r.NewRealm()
+				re := keepRealm(t, r)
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("realmCheck"))
 				if err := r.SetProp(Obj(re.Global()), r.Intern("realmCheck"), fn); err != nil {
 					t.Fatal(err)
@@ -366,7 +366,7 @@ func TestJITPutOffDroppedCodeClosed(t *testing.T) {
 					jitDefaultsForTest(r)
 					r.SetJITWarmUp(10, 10)
 				}
-				r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
 					if !jit || len(args) != 1 || args[0].Number() < 0 {
 						return Undefined, nil
 					}

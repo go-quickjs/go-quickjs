@@ -162,6 +162,9 @@ octane address missed pdfjs.js:16752:decodeCharString, the loop at 31
 octane memory missed typescript-compiler.js:4989:(anonymous), the loop at 11
 micro phi peeled micro.js:6701:extra_carried_loops, the loop at 104
 micro phi peeled micro.js:6701:extra_carried_loops, the loop at 127
+micro phi peeled micro.js:6701:extra_carried_loops, the loop at 150
+micro phi peeled micro.js:6701:extra_carried_loops, the loop at 173
+micro phi peeled micro.js:6701:extra_carried_loops, the loop at 196
 micro phi peeled micro.js:6701:extra_carried_loops, the loop at 81
 micro constant peeled micro.js:7931:string_charcode_custom, the loop at 9
 micro made-before peeled micro.js:8085:array_const_index, the loop at 11

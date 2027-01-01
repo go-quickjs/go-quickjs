@@ -198,7 +198,7 @@ func (b *builder) rawInstruction(blk *Block, pc int, in ir.Instruction, operand 
 			n = x.Args[0]
 		} else if in.Key == ir.RawNumber {
 			// A call's result of a function of the module, a number of its
-			// declared type by validation: its number word, unchecked.
+			// declared type by validation: its word, unchecked.
 			n = val(OpNumberF64, Float64, x)
 		} else {
 			n = gd.guard(OpOddballF64, Float64, ir.HostExit, x)
@@ -579,7 +579,7 @@ func (b *builder) frameKinds(fr *frame) {
 
 // entryLoad is slot's value as an entry in blk loads it from the frame: a
 // value, or, for typed code's raw slot (ir.Program's Kinds), the box of
-// the int32 or the float64 its number word holds. An entry is the root's,
+// the int32 or the float64 its word holds. An entry is the root's,
 // and so are the slots it loads, whatever frame is being translated when
 // one is read (readVar).
 func (b *builder) entryLoad(blk *Block, slot int) *Value {

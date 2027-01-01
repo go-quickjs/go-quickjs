@@ -41,7 +41,7 @@ func TestJITArgumentsOutRandom(t *testing.T) {
 				r.jitStress = c.stress
 				argsOutAnswers(t, r, part)
 				if r.JITStats().Entries == 0 {
-					t.Error("nothing ran native code")
+					countErrorf(t, "nothing ran native code")
 				}
 			})
 		}

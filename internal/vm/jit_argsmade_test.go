@@ -141,7 +141,7 @@ func TestJITArgumentMadeAnswers(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		k := Int(tc.key)
-		got, ok := jitArgumentMade(o, k, tc.key < 0)
+		got, ok := r.jitArgumentMade(o, k, tc.key < 0)
 		if ok != tc.answered {
 			t.Errorf("%s: answered %v, want %v", tc.name, ok, tc.answered)
 			continue

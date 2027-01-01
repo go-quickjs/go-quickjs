@@ -74,8 +74,8 @@ func cacheNumPlaces(r *Runtime) string {
 	var b strings.Builder
 	if m := r.jit.mega; m != nil {
 		for i, e := range m {
-			if e.Shape != nil {
-				fmt.Fprintf(&b, "mega %d %d %d\n", i, (*shape)(e.Shape).num, e.Key)
+			if e.Shape != 0 {
+				fmt.Fprintf(&b, "mega %d %d %d\n", i, r.shapeByID(e.Shape).num, e.Key)
 			}
 		}
 	}
@@ -156,7 +156,7 @@ func TestCachesHashShapesByNumber(t *testing.T) {
 				if k == 1 {
 					first = places
 				} else if places != first {
-					t.Fatalf("child %d's caches are not child 1's:\n%s", k, cacheNumDiff(first, places))
+					countErrorf(t, "child %d's caches are not child 1's:\n%s", k, cacheNumDiff(first, places))
 				}
 			}
 		})

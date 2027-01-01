@@ -396,7 +396,7 @@ func TestHeapHostRootCycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AllocExotic: %v", err)
 	}
-	h.AttachExtern(ex, make([]byte, 4096), 4096, ExternGoHeap)
+	h.AttachExtern(ex, make([]byte, 4096), 4096)
 	freed := func() bool { return h.MemoryStats().GoExternalBytes == 0 }
 
 	cell := h.NewHostRoot(ObjectValue(ex))

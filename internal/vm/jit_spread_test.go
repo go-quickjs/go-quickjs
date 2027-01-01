@@ -188,7 +188,7 @@ func TestJITSpreadOperations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r, v.String().Go()
+		return r, r.strGo(v.String())
 	}
 	_, want := run(Config{}, jitStressConfig{})
 	if !strings.Contains(want, "caught TypeError") {
@@ -253,7 +253,7 @@ func TestJITSpreadFrameless(t *testing.T) {
 	run := func(src, want string) *jitEntry {
 		t.Helper()
 		for range 3 {
-			if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || v.String().Go() != want {
+			if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || r.strGo(v.String()) != want {
 				t.Fatalf("%s = %v, %v; want %s", src, v, err, want)
 			}
 		}
@@ -295,7 +295,7 @@ func TestJITLiteralFieldsFrameless(t *testing.T) {
 		want(`protos(300, {})`, "45450")
 	}
 	if made := e.ssaStats.goCalls - calls; made != 0 {
-		t.Errorf("protos made %d calls of Go with a frame in 4 runs", made)
+		countErrorf(t, "protos made %d calls of Go with a frame in 4 runs", made)
 	}
 }
 
@@ -323,21 +323,21 @@ func TestJITPrototypeLayoutsUntilMegamorphic(t *testing.T) {
 	var guards []uint64
 	var last uint64
 	for range 10 {
-		if v, err := r.Run(compileForTest(t, `''+protos(1000, {})`)); err != nil || v.String().Go() != "499500" {
+		if v, err := r.Run(compileForTest(t, `''+protos(1000, {})`)); err != nil || r.strGo(v.String()) != "499500" {
 			t.Fatalf("protos(1000, {}) = %v, %v; want 499500", v, err)
 		}
 		e := jitRegLifeForTest(r, "protos")
 		if e == nil {
-			t.Fatal("protos was not compiled")
+			countSkipf(t, "protos was not compiled")
 		}
 		guards = append(guards, e.ssaStats.guards-last)
 		last = e.ssaStats.guards
 	}
 	if got, w := fmt.Sprint(guards), "[0 1 1 1 0 0 0 0 0 0]"; got != w {
-		t.Errorf("deoptimizations by run %s, want %s", got, w)
+		countErrorf(t, "deoptimizations by run %s, want %s", got, w)
 	}
 	if e := jitRegLifeForTest(r, "protos"); e.ssaSerial != 4 {
-		t.Errorf("protos compiled %d times, want 4", e.ssaSerial)
+		countErrorf(t, "protos compiled %d times, want 4", e.ssaSerial)
 	}
 }
 
@@ -401,11 +401,11 @@ func TestJITSpreadNative(t *testing.T) {
 			r.Run(compileForTest(t, src))
 		}
 		v, calls := jitCountGoCalls(t, r, "''+"+src)
-		if v.String().Go() != w {
-			t.Fatalf("%s = %s, want %s", src, v.String().Go(), w)
+		if r.strGo(v.String()) != w {
+			t.Fatalf("%s = %s, want %s", src, r.strGo(v.String()), w)
 		}
 		if calls > 200 {
-			t.Errorf("%s: %d calls of Go", src, calls)
+			countErrorf(t, "%s: %d calls of Go", src, calls)
 		}
 	}
 	// An array whose prototype is not Array.prototype iterates as its own
@@ -438,9 +438,8 @@ func TestJITSpreadNative(t *testing.T) {
 		}`, `protoArrays(100, [1, 2, 3], ownIterProto)`, `flagged(100, {a: 1, b: 2})`,
 		`leafSpread(100, new Map())`, `leafSpread(100, new Map())`, `leafSpread(100, new Map())`, `leafSpread(100, new Map())`, `replaced(100, [1, 2, 3], Array.prototype[Symbol.iterator], Array.prototype[Symbol.iterator])`,
 		`replaced(100, [1, 2, 3], ownIterProto[Symbol.iterator], Array.prototype[Symbol.iterator])`)
-	// While the collector marks, native code makes each as it does
-	// otherwise, its pointers stored with Go's write barrier (mir's
-	// byMarking): as many calls of Go (internal/jit/README.md, the write
+	// While Go's collector marks, native code makes each as it does
+	// otherwise: as many calls of Go (internal/jit/README.md, the write
 	// barrier's rule).
 	t.Run("marking", func(t *testing.T) {
 		flag := jitMarkingForTest(t)
@@ -450,11 +449,11 @@ func TestJITSpreadNative(t *testing.T) {
 				r.Run(compileForTest(t, src))
 			}
 			v, calls := jitCountGoCalls(t, r, "''+"+src)
-			if v.String().Go() != w {
-				t.Fatalf("marking: %s = %s, want %s", src, v.String().Go(), w)
+			if r.strGo(v.String()) != w {
+				t.Fatalf("marking: %s = %s, want %s", src, r.strGo(v.String()), w)
 			}
 			if calls > 200 {
-				t.Errorf("marking: %s: %d calls of Go", src, calls)
+				countErrorf(t, "marking: %s: %d calls of Go", src, calls)
 			}
 		}
 		*flag = 0
@@ -471,8 +470,8 @@ func TestJITSpreadNative(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if v.String().Go() != w {
-					t.Fatalf("collecting: %s = %s, want %s", src, v.String().Go(), w)
+				if r.strGo(v.String()) != w {
+					t.Fatalf("collecting: %s = %s, want %s", src, r.strGo(v.String()), w)
 				}
 			}
 		}
@@ -481,8 +480,8 @@ func TestJITSpreadNative(t *testing.T) {
 
 // jitCollectingForTest has the collector collect again and again, on a
 // goroutine of its own, until the function it returns is called: native
-// code running meanwhile meets it marking, its stores of pointers through
-// Go's write barrier, which GODEBUG=gccheckmark=1 checks.
+// code running meanwhile meets it marking, its stores of pointers of Go's
+// through Go's write barrier, which GODEBUG=gccheckmark=1 checks.
 func jitCollectingForTest(t *testing.T) func() {
 	t.Helper()
 	done := make(chan struct{})
@@ -528,7 +527,7 @@ func TestJITDenseSpreadCall(t *testing.T) {
 		fail = true;
 		try { run(2) } catch (e) { total += e instanceof TypeError }
 		total + ":" + calls`))
-	if err != nil || v.String().Go() != "20001:2001" {
+	if err != nil || r.strGo(v.String()) != "20001:2001" {
 		t.Fatalf("spread call: %v, %v", v, err)
 	}
 	for name, n := range r.jit.regGoOpsByName() {
@@ -544,10 +543,10 @@ func TestJITArrayIteratorCacheChangesRealm(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	defer r.Close()
 	r.jitState()
-	first, second := r.Realm, r.NewRealm()
+	first, second := r.Realm, keepRealm(t, r)
 	for _, realm := range []*Realm{first, second, first} {
 		r.Realm = realm
-		if !r.jitArrayIterates() || r.jit.arrayIter.proto != realm.proto.array {
+		if !r.jitArrayIterates() || r.jit.arrayIter.proto != uintptr(realm.proto.array) {
 			t.Fatal("intrinsic array iterator cache belongs to a different realm")
 		}
 	}

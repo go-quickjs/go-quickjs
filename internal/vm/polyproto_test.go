@@ -143,7 +143,7 @@ func TestPolyProtoSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != polyProtoWant {
+	if got := r.strGo(v.String()); got != polyProtoWant {
 		t.Errorf("\n got %s\nwant %s", got, polyProtoWant)
 	}
 	r.Close()
@@ -179,18 +179,18 @@ func TestPolyProtoLayout(t *testing.T) {
 	a, b := globalObject(r, "a"), globalObject(r, "b")
 	for _, n := range []string{"a", "b", "lit", "sp", "s1", "deep"} {
 		o := globalObject(r, n)
-		if o.flags&objPolyProto == 0 || o.shape.keys[0] != (propKey{atomProtoSlot, propPrivate}) || o.vals()[0].Object() != o.proto() {
-			t.Errorf("%s, the first object of its prototype: poly %v; want its prototype in its first slot", n, o.flags&objPolyProto != 0)
+		if r.objFlags(o)&objPolyProto == 0 || r.objShape(o).keys[0] != (propKey{atomProtoSlot, propPrivate}) || r.objVals(o)[0].Object() != r.objProto(o) {
+			t.Errorf("%s, the first object of its prototype: poly %v; want its prototype in its first slot", n, r.objFlags(o)&objPolyProto != 0)
 		}
 	}
-	if l := globalObject(r, "lit"); l.shape.proto != nil || l.shape.parent.proto != nil {
-		t.Errorf("lit's layout says a prototype: %p", l.shape.proto)
+	if l := globalObject(r, "lit"); r.objShape(l).proto != 0 || r.objShape(l).parent.proto != 0 {
+		t.Errorf("lit's layout says a prototype: %#x", r.objShape(l).proto)
 	}
-	if a.shape != b.shape || a.shape.unique || a.shape.loose || a.shape.proto != nil {
-		t.Errorf("a and b: shapes %p and %p; want one shared layout, of no prototype", a.shape, b.shape)
+	if r.objShape(a) != r.objShape(b) || r.objShape(a).unique || r.objShape(a).loose || r.objShape(a).proto != 0 {
+		t.Errorf("a and b: shapes %p and %p; want one shared layout, of no prototype", r.objShape(a), r.objShape(b))
 	}
-	if s2 := globalObject(r, "s2"); s2.flags&objPolyProto != 0 || s2.proto() != globalObject(r, "shared") {
-		t.Errorf("s2, the second object of its prototype: poly %v", s2.flags&objPolyProto != 0)
+	if s2 := globalObject(r, "s2"); r.objFlags(s2)&objPolyProto != 0 || r.objProto(s2) != globalObject(r, "shared") {
+		t.Errorf("s2, the second object of its prototype: poly %v", r.objFlags(s2)&objPolyProto != 0)
 	}
 	// Reads of objects each the first of their prototype, one after the
 	// other at each site: each misses what the site found for the one before.
@@ -203,15 +203,15 @@ func TestPolyProtoLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "460" {
+	if got := r.strGo(v.String()); got != "460" {
 		t.Fatalf("sum %s, want 460", got)
 	}
-	if !a.shape.seen() || a.flags&objPolyProto == 0 {
-		t.Errorf("a: seen %v, poly %v; want its layout remembered for its own property", a.shape.seen(), a.flags&objPolyProto != 0)
+	if !r.objShape(a).seen() || r.objFlags(a)&objPolyProto == 0 {
+		t.Errorf("a: seen %v, poly %v; want its layout remembered for its own property", r.objShape(a).seen(), r.objFlags(a)&objPolyProto != 0)
 	}
 	for _, fn := range []string{"own", "up"} {
-		for i, c := range globalObject(r, fn).fn().closure.ic {
-			if c.shape != nil && c.shape != noShape && c.shape != dictShape && c.shape.proto == nil && (c.p1 != nil || c.p2 != nil || c.cell != nil) {
+		for i, c := range r.objFn(globalObject(r, fn)).closure.ic {
+			if c.shape != nil && c.shape != noShape && c.shape != dictShape && c.shape.proto == 0 && (c.p1 != 0 || c.p2 != 0 || c.cell != nil) {
 				t.Errorf("%s's site %d remembers prototypes by a layout that says none: %+v", fn, i, c)
 			}
 		}
@@ -220,26 +220,26 @@ func TestPolyProtoLayout(t *testing.T) {
 	// it, and G.prototype, the first of {k: 7}'s, is read past by up's cache
 	// for g, whose constructor's root says it: each has a layout of its own
 	// now, which holds its prototype.
-	for _, o := range []*Object{globalObject(r, "mid"), globalObject(r, "g").proto()} {
-		if o.flags&objPolyProto != 0 || !o.shape.unique || o.shape.proto == nil || !o.vals()[0].IsUndefined() {
-			t.Errorf("a prototype: poly %v, unique %v; want a layout of its own holding its prototype, its slot cleared", o.flags&objPolyProto != 0, o.shape.unique)
+	for _, o := range []Object{globalObject(r, "mid"), r.objProto(globalObject(r, "g"))} {
+		if r.objFlags(o)&objPolyProto != 0 || !r.objShape(o).unique || r.objShape(o).proto == 0 || !r.objVals(o)[0].IsUndefined() {
+			t.Errorf("a prototype: poly %v, unique %v; want a layout of its own holding its prototype, its slot cleared", r.objFlags(o)&objPolyProto != 0, r.objShape(o).unique)
 		}
 	}
-	if d := globalObject(r, "deep"); d.proto() != globalObject(r, "mid") {
+	if d := globalObject(r, "deep"); r.objProto(d) != globalObject(r, "mid") {
 		t.Errorf("deep's prototype is not mid")
 	}
 	// A singleton read past at one site again and again: the second read
 	// makes its layout its own, which the site then remembers.
 	if v, err := r.Run(compileForTest(t, `function upA(o) { return o.k }
-		var s = 0; for (var i = 0; i < 10; i++) s += upA(a); String(s)`)); err != nil || v.String().Go() != "10" {
+		var s = 0; for (var i = 0; i < 10; i++) s += upA(a); String(s)`)); err != nil || r.strGo(v.String()) != "10" {
 		t.Fatalf("upA: %v, %v", v, err)
 	}
-	if a.flags&objPolyProto != 0 || !a.shape.unique || a.shape.proto != globalObject(r, "p") {
-		t.Errorf("a read again and again: poly %v, unique %v; want a layout of its own of prototype p", a.flags&objPolyProto != 0, a.shape.unique)
+	if r.objFlags(a)&objPolyProto != 0 || !r.objShape(a).unique || r.objShape(a).proto != globalObject(r, "p") {
+		t.Errorf("a read again and again: poly %v, unique %v; want a layout of its own of prototype p", r.objFlags(a)&objPolyProto != 0, r.objShape(a).unique)
 	}
 	found := false
-	for _, c := range globalObject(r, "upA").fn().closure.ic {
-		if c.shape == a.shape && c.p1 == globalObject(r, "p") {
+	for _, c := range r.objFn(globalObject(r, "upA")).closure.ic {
+		if c.shape == r.objShape(a) && c.p1 == globalObject(r, "p") {
 			found = true
 		}
 	}
@@ -263,6 +263,7 @@ func TestPolyProtoNoShapes(t *testing.T) {
 		`var a = Object.create({base: i}); a.i = i; var b = Object.create(a); b.v = 1; b.base + b.i + b.v`,
 	} {
 		r := newTestRuntime(t, Config{})
+		noGoCycles(t, r) // no major collection drops a shape between the runs
 		src := "class Base { constructor(a) { this.a = a } }\nfunction loop(n) { for (var i = 0; i < n; i++) { " + body + " } }"
 		if _, err := r.Run(compileForTest(t, src+"\nloop(100)")); err != nil {
 			t.Fatal(err)
@@ -272,7 +273,7 @@ func TestPolyProtoNoShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if after := r.shapes.count; after != before {
-			t.Errorf("%s: 10,000 iterations made %d shapes", body, after-before)
+			countErrorf(t, "%s: 10,000 iterations made %d shapes", body, after-before)
 		}
 		r.Close()
 	}
@@ -300,7 +301,7 @@ func TestPolyProtoSharedClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	poly := func(name string) bool {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().flags&objPolyProto != 0
+		return r.objFlags(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object())&objPolyProto != 0
 	}
 	// b1, made before any class had a second object, keeps its
 	// prototype in its table; c1, made after a2, does not.
@@ -309,7 +310,7 @@ func TestPolyProtoSharedClasses(t *testing.T) {
 			t.Errorf("%s keeps its prototype in its table: %v, want %v", name, got, want)
 		}
 	}
-	if v, err := r.Run(compileForTest(t, `[a1.x, b1.y, a2.x, c1.z, f1.v, f2.v, f3.v].join()`)); err != nil || v.String().Go() != "1,2,3,4,1,2,3" {
+	if v, err := r.Run(compileForTest(t, `[a1.x, b1.y, a2.x, c1.z, f1.v, f2.v, f3.v].join()`)); err != nil || r.strGo(v.String()) != "1,2,3,4,1,2,3" {
 		t.Fatalf("got %v, %v", v, err)
 	}
 }
@@ -331,7 +332,7 @@ func TestEmptyLiteralSetProtoTakesPolyRoot(t *testing.T) {
 		var c = Object.create({k: 3}); c.v = 3`)); err != nil {
 		t.Fatal(err)
 	}
-	root := globalObject(r, "e").shape.root()
+	root := r.objShape(globalObject(r, "e")).root()
 	if root.rootClass != emptyRootClass {
 		t.Fatalf("e's root is not the realm's root for {}")
 	}
@@ -345,17 +346,17 @@ func TestEmptyLiteralSetProtoTakesPolyRoot(t *testing.T) {
 			root.next != nil && root.nextEdge() == slot || root.more[slot.word()] != nil)
 	}
 	a, b, c := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c")
-	if a.shape != b.shape || a.shape != c.shape || a.shape.parent != r.shapes.poly {
-		t.Errorf("a, b and c: shapes %p, %p and %p, a's from %p; want one layout, from the tree's %p", a.shape, b.shape, c.shape, a.shape.parent, r.shapes.poly)
+	if r.objShape(a) != r.objShape(b) || r.objShape(a) != r.objShape(c) || r.objShape(a).parent != r.shapes.poly {
+		t.Errorf("a, b and c: shapes %p, %p and %p, a's from %p; want one layout, from the tree's %p", r.objShape(a), r.objShape(b), r.objShape(c), r.objShape(a).parent, r.shapes.poly)
 	}
-	for _, o := range []*Object{a, b} {
-		if o.flags&objPolyProto == 0 || o.flags&objInlineProps == 0 || o.valc != emptyLiteralRoom || o.valn != 2 {
-			t.Errorf("a {} given a prototype: poly %v, inline %v, room %d, %d values; want its prototype in its table and its room of %d", o.flags&objPolyProto != 0,
-				o.flags&objInlineProps != 0, o.valc, o.valn, emptyLiteralRoom)
+	for _, o := range []Object{a, b} {
+		if r.objFlags(o)&objPolyProto == 0 || r.objFlags(o)&objInlineProps == 0 || r.objValc(o) != emptyLiteralRoom || r.objValn(o) != 2 {
+			t.Errorf("a {} given a prototype: poly %v, inline %v, room %d, %d values; want its prototype in its table and its room of %d", r.objFlags(o)&objPolyProto != 0,
+				r.objFlags(o)&objInlineProps != 0, r.objValc(o), r.objValn(o), emptyLiteralRoom)
 		}
 	}
 	v, err := r.Run(compileForTest(t, `[a.k, b.k, c.k, a.v, Object.getPrototypeOf(a) === Object.getPrototypeOf(b)].join()`))
-	if err != nil || v.String().Go() != "1,2,3,1,false" {
+	if err != nil || r.strGo(v.String()) != "1,2,3,1,false" {
 		t.Fatalf("got %v, %v", v, err)
 	}
 }

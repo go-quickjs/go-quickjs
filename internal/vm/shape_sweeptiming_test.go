@@ -52,7 +52,7 @@ var (
 type sweepSites struct {
 	at     *atomTable
 	fns    map[*bytecode.Function]int
-	protos map[*Object]int
+	protos map[Object]int
 	class  map[*shape]sweepClass
 	ofText map[string]int
 	order  [][2]int
@@ -74,7 +74,7 @@ type sweepSiteText struct {
 }
 
 func newSweepSites(at *atomTable) *sweepSites {
-	return &sweepSites{at: at, fns: map[*bytecode.Function]int{}, protos: map[*Object]int{}, class: map[*shape]sweepClass{},
+	return &sweepSites{at: at, fns: map[*bytecode.Function]int{}, protos: map[Object]int{}, class: map[*shape]sweepClass{},
 		ofText: map[string]int{}, shown: map[[2]int][]string{}, hash: map[[2]int]uint64{}, last: map[[2]int]string{},
 		ords: map[sweepSiteText][]int{}, texts: map[[2]int][]string{}}
 }
@@ -96,8 +96,8 @@ func (z *sweepSites) layoutText(s *shape) string {
 	return b.String()
 }
 
-func (z *sweepSites) note(fn *bytecode.Function, ic int, o *Object) {
-	s := o.shape
+func (z *sweepSites) note(r *Runtime, fn *bytecode.Function, ic int, o Object) {
+	s := r.objShape(o)
 	c, ok := z.class[s]
 	if !ok {
 		switch {
@@ -267,7 +267,7 @@ func sweepWatchReads(t *testing.T, sites func(*Runtime) *sweepSites) {
 		regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			if o := regs[w.B()]; o.IsObject() {
 				if z := sites(st.r); z != nil {
-					z.note(st.cl.fn, int(w.C()), o.Object())
+					z.note(st.r, st.cl.fn, int(w.C()), o.Object())
 				}
 			}
 			return h(regs, w, pc, st)
@@ -307,7 +307,7 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 		case err != nil:
 			return "error: " + err.Error()
 		case v.IsString():
-			return "value: " + v.String().Go()
+			return "value: " + r.strGo(v.String())
 		case v.IsNumber():
 			return fmt.Sprintf("value: %v", v.Number())
 		case v.IsObject():
@@ -326,15 +326,15 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 	r.shapes.sweepEvery, r.shapes.sweepAt = 0, maxShapes
 	first := map[*shape]int{}
 	texts := newSweepSites(r.atoms)
-	seen := map[*Object]bool{}
+	seen := map[Object]bool{}
 	var own strings.Builder
-	var walk func(o *Object)
-	walk = func(o *Object) {
-		if o == nil || seen[o] || len(out.part) >= 20000 {
+	var walk func(o Object)
+	walk = func(o Object) {
+		if o == 0 || seen[o] || len(out.part) >= 20000 {
 			return
 		}
 		seen[o] = true
-		s := o.shape
+		s := r.objShape(o)
 		if s != nil && !s.unique && !s.loose {
 			s = canonicalShape[struct{}](s)
 		}
@@ -354,24 +354,24 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 		}
 		out.part = append(out.part, id)
 		if s != nil {
-			out.desc = append(out.desc, fmt.Sprintf("%s raw %p dropped %v", texts.layoutText(s), o.shape, o.shape.marks&shapeDropped != 0))
+			out.desc = append(out.desc, fmt.Sprintf("%s raw %p dropped %v", texts.layoutText(s), r.objShape(o), r.objShape(o).marks&shapeDropped != 0))
 		} else {
 			out.desc = append(out.desc, "-")
 		}
-		if s := o.shape; s != nil {
-			vals := o.vals()
+		if s := r.objShape(o); s != nil {
+			vals := r.objVals(o)
 			for i := int32(0); i < s.n && int(i) < len(vals); i++ {
 				if s.keys[i].flags&(propAccessor|propDeleted|propUninit) == 0 && vals[i].IsObject() {
 					walk(vals[i].Object())
 				}
 			}
 		}
-		for _, v := range o.elemsOf() {
+		for _, v := range r.objElems(o) {
 			if v.IsObject() {
 				walk(v.Object())
 			}
 		}
-		walk(o.proto())
+		walk(r.objProto(o))
 	}
 	walk(r.global)
 	out.own = own.String()

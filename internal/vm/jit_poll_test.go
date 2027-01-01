@@ -68,21 +68,24 @@ func TestJITRegNativeHonoursLimits(t *testing.T) {
 			}
 			before := r.RegNativeStats()
 			start := time.Now()
-			if err := call("tree", 30, time.Minute); !errors.Is(err, ErrMemoryLimit) {
+			// The time given only ends a tree nothing stops: how soon the limit
+			// did is judged below. Under GC stress it takes 24 s by itself, and
+			// more than a minute beside other tests or under an emulator.
+			if err := call("tree", 30, 10*time.Minute); !errors.Is(err, ErrMemoryLimit) {
 				t.Errorf("tree(30): %v, want the memory limit's error", err)
 			}
 			if took := time.Since(start); took > 20*time.Second {
-				t.Errorf("tree(30) stopped after %v", took)
+				countErrorf(t, "tree(30) stopped after %v", took)
 			}
 			start = time.Now()
 			if err := call("spin", 60, 200*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("spin(60): %v, want the deadline's error", err)
 			}
 			if took := time.Since(start); took > 10*time.Second {
-				t.Errorf("spin(60) stopped after %v", took)
+				countErrorf(t, "spin(60) stopped after %v", took)
 			}
 			if st := r.RegNativeStats(); st.Entries == before.Entries {
-				t.Errorf("no native code ran")
+				countErrorf(t, "no native code ran")
 			}
 		})
 	}

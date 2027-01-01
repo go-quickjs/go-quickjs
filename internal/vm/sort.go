@@ -29,7 +29,10 @@ func (s *sorter) run(vals []Value) error {
 type sorter struct {
 	vals []Value
 	buf  []Value
-	cb   *regCallback // The kept comparator, or nil when less does the comparison.
+	keep *Runtime     // whose collector may run in a comparison, or nil
+	cb   *regCallback // The kept comparator, or nil when less or cmp does the comparison.
+	r    *Runtime     // When non-nil, compares using r.compareForSort(..., cmp, &argv).
+	cmp  Value
 	less func(a, b Value) (bool, error)
 	err  error
 }
@@ -45,7 +48,8 @@ func (s *sorter) lessThan(a, b Value) bool {
 		if a.IsUndefined() || b.IsUndefined() {
 			return !a.IsUndefined()
 		}
-		v, err := cb.call([]Value{a, b})
+		argv := [2]Value{a, b}
+		v, err := cb.call(argv[:])
 		if err != nil {
 			s.err = err
 			return false
@@ -59,6 +63,15 @@ func (s *sorter) lessThan(a, b Value) bool {
 			return false
 		}
 		return n < 0
+	}
+	if s.r != nil {
+		var argv [2]Value
+		lt, err := s.r.compareForSort(a, b, s.cmp, &argv)
+		if err != nil {
+			s.err = err
+			return false
+		}
+		return lt
 	}
 	lt, err := s.less(a, b)
 	if err != nil {
@@ -85,7 +98,7 @@ func (s *sorter) sort(lo, hi int) {
 // insertion sorts vals[lo:hi] by binary insertion: each value goes after
 // every one it is not less than, which keeps equal values in order.
 func (s *sorter) insertion(lo, hi int) {
-	v := s.vals
+	v := s.vals // gcroot: who sorts holds them
 	for i := lo + 1; i < hi && s.err == nil; i++ {
 		x := v[i]
 		if !s.lessThan(x, v[i-1]) {
@@ -117,6 +130,10 @@ func (s *sorter) merge(lo, mid, hi int) {
 	// the shorter half on the left, so half the input always fits it.
 	if s.buf == nil {
 		s.buf = make([]Value, len(v)/2)
+		if s.keep != nil {
+			// While runs are merged some of the values are here alone.
+			s.keep.holdValues(s.buf)
+		}
 	}
 	left := s.buf[:mid-lo]
 	copy(left, v[lo:mid])

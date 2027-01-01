@@ -37,7 +37,7 @@ func TestJITRegExpLeafMisses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("marking %v: execs = %s, want Node's %s", marking, got, want)
 		}
 		if r.jit.leafFast == fast {
@@ -47,7 +47,7 @@ func TestJITRegExpLeafMisses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), regexpMissTestWant[:strings.Index(regexpMissTestWant, " | ")]; got != want {
+		if got, want := r.strGo(v.String()), regexpMissTestWant[:strings.Index(regexpMissTestWant, " | ")]; got != want {
 			t.Errorf("marking %v: misses:\ngot  %s\nwant %s", marking, got, want)
 		}
 		release()

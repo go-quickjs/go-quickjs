@@ -25,15 +25,15 @@ func TestArrowNewTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "true,true,1,true,true,true,true"
-	if got := v.String().Go(); got != want+" "+want+" "+want {
+	if got := r.strGo(v.String()); got != want+" "+want+" "+want {
 		t.Fatalf("got %s", got)
 	}
-	f := r.global.getOwn(r.atoms.intern("f")).value().Object()
-	plain := f.getOwn(r.atoms.intern("plain")).value().Object().fn()
+	f := r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()
+	plain := r.objFn(r.objGetOwn(f, r.atoms.intern("plain")).value().Object())
 	if plain.extra.rare != nil {
 		t.Errorf("an arrow that reads no new.target kept it")
 	}
-	direct := f.getOwn(r.atoms.intern("direct")).value().Object().fn()
+	direct := r.objFn(r.objGetOwn(f, r.atoms.intern("direct")).value().Object())
 	if direct.extra.rare == nil {
 		t.Errorf("an arrow that reads new.target did not keep it")
 	}

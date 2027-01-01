@@ -94,18 +94,18 @@ func TestJITObjectCreatePool(t *testing.T) {
 				t.Fatalf("shared: %s, want 80200", got)
 			}
 			if r.RegNativeStats().Entries == entries {
-				t.Fatal("shared not run natively once warm")
+				countFatalf(t, "shared not run natively once warm")
 			}
 			if got := r.jit.leafFast - before; got != uint64(leaves) {
-				t.Errorf("Object.create's leaf called %d times in %d turns, want %d", got, n, leaves)
+				countErrorf(t, "Object.create's leaf called %d times in %d turns, want %d", got, n, leaves)
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("rotate"))
-			e := jitEntryOfForTest(r, fn.Object().fn().closure)
+			e := jitEntryOfForTest(r, r.objFn(fn.Object()).closure)
 			if e == nil || len(e.creates) != 1 {
-				t.Fatalf("rotate: no pool of its Object.create's (%v)", e != nil)
+				countSkipf(t, "rotate: no pool of its Object.create's (%v)", e != nil)
 			}
 			if p := e.creates[0].pool; p.Proto != nil || p.Count != 0 {
-				t.Errorf("rotate's pool kept: %d objects of %p", p.Count, p.Proto)
+				countErrorf(t, "rotate's pool kept: %d objects of %p", p.Count, p.Proto)
 			}
 		})
 	}

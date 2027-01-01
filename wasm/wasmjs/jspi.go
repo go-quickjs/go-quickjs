@@ -168,6 +168,9 @@ type stackContext struct {
 	toJS     chan stackMsg
 	toWasm   chan error
 	canceled chan struct{}
+	// leave takes the call from those the collector walks: it will not go
+	// on, and ends beside the runtime's goroutine.
+	leave func()
 }
 
 func (*stackContext) Deadline() (time.Time, bool) { return time.Time{}, false }
@@ -210,12 +213,14 @@ func (c *stackContext) callOut(m stackMsg) error {
 	select {
 	case c.toJS <- m:
 	case <-c.canceled:
+		c.leave()
 		return errStackCanceled
 	}
 	select {
 	case err := <-c.toWasm:
 		return err
 	case <-c.canceled:
+		c.leave()
 		return errStackCanceled
 	}
 }
@@ -226,7 +231,7 @@ type suspendingData struct {
 }
 
 func (a *api) suspendingOf(v vm.Value) *suspendingData {
-	d, _ := vm.HostData(v).(*suspendingData)
+	d, _ := vm.HostData(a.rt, v).(*suspendingData)
 	return d
 }
 
@@ -242,20 +247,20 @@ func (a *api) newSuspending(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.
 		return vm.Undefined, err
 	}
 	fn := arg(args, 0)
-	if !vm.IsCallable(fn) || !fn.IsObject() {
+	if !rt.IsCallable(fn) || !fn.IsObject() {
 		return vm.Undefined, t.typeError("Argument 0 must be a function")
 	}
 	if s, ok := vm.HostSlot(rt, fn).(*funcSlot); ok && s != nil {
 		return vm.Undefined, t.typeError("Argument 0 must not be a WebAssembly function")
 	}
-	return vm.Obj(vm.HostObject(a.suspendingProto, &suspendingData{fn: fn})), nil
+	return vm.Obj(vm.HostObject(rt, a.suspendingProto, &suspendingData{fn: fn})), nil
 }
 
 // promising is WebAssembly.promising(function).
 func (a *api) promising(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
 	t := a.thrower("WebAssembly.promising()")
 	fn := arg(args, 0)
-	if !vm.IsCallable(fn) || !fn.IsObject() {
+	if !rt.IsCallable(fn) || !fn.IsObject() {
 		return vm.Undefined, t.typeError("Argument 0 must be a function")
 	}
 	s, ok := vm.HostSlot(rt, fn).(*funcSlot)
@@ -281,6 +286,7 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 	if !jsCompatible(sig) {
 		return vm.Undefined, a.rt.ThrowTypeError("%s", msgJSType)
 	}
+	defer a.unhold(len(a.held))
 	vals := make([]engine.Val, len(sig.Params))
 	for i, t := range sig.Params {
 		v, err := a.toWasm(arg(args, i), t)
@@ -288,6 +294,7 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 			return vm.Undefined, err
 		}
 		vals[i] = v
+		a.hold(v.R)
 	}
 	act := &activation{}
 	fs.calls = append(fs.calls, act)
@@ -298,7 +305,8 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 	s := &jspiStack{a: a, sig: sig, result: a.rt.NewHostPromise(),
 		toJS: make(chan stackMsg), toWasm: make(chan error), act: act}
 	life := &stackLife{canceled: make(chan struct{}), ended: make(chan struct{})}
-	ctx := &stackContext{r: a.rt, toJS: s.toJS, toWasm: s.toWasm, canceled: life.canceled}
+	ctx := &stackContext{r: a.rt, toJS: s.toJS, toWasm: s.toWasm, canceled: life.canceled,
+		leave: func() { a.calls.Leave(&act.trace) }}
 	s.handle = &stackHandle{s: s}
 	// Once nothing can resume the stack, its goroutine is told so and ends.
 	runtime.AddCleanup(s.handle, (*stackLife).cancel, life)
@@ -444,6 +452,7 @@ func (a *api) await(s *jspiStack, su *suspension, ret vm.Value) error {
 // import through, of canonical type c.
 func (a *api) suspendingFunction(d *suspendingData, c module.CanonicalIndex, index uint32) *engine.Function {
 	sig := module.Canonical(c).Func
+	held := a.trace(d.fn)
 	fn := engine.NewHostFunction(c, "", func(ctx context.Context, caller *engine.Instance, args, results []engine.Val) error {
 		sc := stackOf(ctx)
 		if sc == nil {
@@ -458,8 +467,8 @@ func (a *api) suspendingFunction(d *suspendingData, c module.CanonicalIndex, ind
 				return a.wasmError(a.rt.ThrowTypeError("%s", msgJSType))
 			}})
 		}
-		return sc.callOut(stackMsg{suspend: &suspension{callable: d.fn, sig: sig, args: args, results: results}})
+		return sc.callOut(stackMsg{suspend: &suspension{callable: a.hostValue(held), sig: sig, args: args, results: results}})
 	})
-	fn.Index = index
+	fn.Held, fn.Index = held, index
 	return fn
 }

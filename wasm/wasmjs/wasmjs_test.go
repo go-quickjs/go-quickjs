@@ -221,7 +221,12 @@ func TestPromisingStackEnds(t *testing.T) {
 	if _, err := rt.Eval(`pending = null`); err != nil {
 		t.Fatal(err)
 	}
-	awaitStacks(t, before, runtime.GC)
+	awaitStacks(t, before, func() {
+		runtime.GC()
+		if err := rt.RunJobs(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // TestInterruptWasm pins that a context ending stops wasm as it stops

@@ -165,7 +165,7 @@ func TestRegStepInterrupt(t *testing.T) {
 			v, err := r.Run(fin)
 			if err != nil {
 				t.Errorf("native %v: after loop %d: %v", native, i, err)
-			} else if got := v.String().Go(); got != "600000" {
+			} else if got := r.strGo(v.String()); got != "600000" {
 				t.Errorf("native %v: after loop %d: %s, want 600000", native, i, got)
 			}
 		}

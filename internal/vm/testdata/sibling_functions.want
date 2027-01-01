@@ -1,0 +1,41 @@
+tail call 340733,3,500
+tail call of an only sibling 804873
+tail call by call and apply 73102
+tail call of arrows 31696
+tail call in a chain of arrows 996108
+self call 662449
+recursion 596819
+recursion past its call 799266
+inlined callee 970066
+inlined callee of a constant 968909
+inlined arrow 106206
+inlined with its own closures 949995
+call site 372095
+call site of a method 292703
+call site of many arguments 163850,358557
+call site with one that has its own 372095
+call site of arrows 283363
+forwarder 701663,701663,701663,704797,323512,701663
+forwarder of the rest 592412
+constructor 332399
+constructor compiled in 297522
+constructor of a class 760854,670605
+constructor through Reflect 499781
+getter 292703
+getter of a prototype 332399
+setter 702145
+conversion 474251
+callback loop each530120,map993596,filter793643,reduce264057,some487117,find679367,sort171791,from615796,flat372095,typed615796,Map804278,replace179193,JSON485047
+callback loop made anew 254684
+callback loop in a callback's 655658
+entry in a loop 13314/56807/13314/56807/13314/56807/
+entry in loops within loops 8349,37286,70219,106458
+entry in a loop of an arrow 3000,21000,1000,7000
+exit 520415
+exit of the inlined 575682
+exit in a loop 6000.5,1400000.5,6000.5,6300.5
+exit by a throw 153963
+generator 121720
+generators by turns 401801
+super 606252
+identity 767298

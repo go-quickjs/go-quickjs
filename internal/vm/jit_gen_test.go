@@ -312,7 +312,7 @@ func TestJITRegGenConsumerSampled(t *testing.T) {
 		t.Errorf("forOf: with the JIT %q, without %q", got[0], got[1])
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("forOf"))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	if e := r.jit.regCache[r.jitRegKeyOf(cl)]; e == nil || e.code == nil {
 		t.Error("forOf not compiled: its loop's back edges were not sampled")
 	}
@@ -358,7 +358,7 @@ async function main(m) { for (let k = 0; k < m; k++) out += await af(k) }`
 			}
 			r := rts[0]
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("af"))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			if e := r.jit.regCache[r.jitRegKeyOf(cl)]; e == nil || e.code == nil {
 				t.Fatal("af not compiled: its resumptions were not counted")
 			}

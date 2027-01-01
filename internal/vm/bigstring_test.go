@@ -40,8 +40,9 @@ func TestBigIntStringLimit(t *testing.T) {
 				t.Errorf("base %d: %d digits after leading zeros refused", c.base, c.max)
 			}
 		})
+		rt := newTestRuntime(t, Config{})
 		converted := func(s string) {
-			if b, ok := StringToBigInt(s); ok || b != nil {
+			if _, ok, err := rt.stringToBigIntValChecked(s, nil); ok || err != nil {
 				t.Errorf("base %d: %d characters converted", c.base, len(s))
 			}
 		}

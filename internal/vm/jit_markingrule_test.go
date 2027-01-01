@@ -28,7 +28,10 @@ type jitMarkingWork struct{ calls, hosts, interpreted, records uint64 }
 // them reach most of what the JIT makes natively) is warmed up and then run
 // once, in a runtime whose native code sees the collector idle and in one
 // whose native code sees it marking throughout (jitMarkingForTest), the
-// collector itself held off in both so that only the flag differs; each
+// collector itself held off in both so that only the flag differs, and the
+// engine heap allocating from empty blocks alone (SetFreshBlocks): native
+// code that boxes a 64-bit element calls Go at the end of each hole, and two
+// runs that both saw the collector idle differed by where the holes lay. Each
 // test must make as many calls of Go, leave native code as often, have
 // the interpreter finish as many runs and have Go apply as many records in
 // the one as in the other. A test that differs names a path that leaves
@@ -67,8 +70,10 @@ func TestJITSameWorkWhileMarkingSeesCollections(t *testing.T) {
 			}
 		}
 	})
-	if attempt != 2 {
-		t.Errorf("compared the runs of attempt %d, not of the second, after the first's collections", attempt)
+	// A cycle's count that comes late has a later attempt's runs made again
+	// too, as it should.
+	if attempt < 2 {
+		t.Errorf("compared the runs of attempt %d, which the test's collections came into", attempt)
 	}
 }
 
@@ -95,8 +100,8 @@ func TestJITSameWorkWhileMarkingSeesLateCounts(t *testing.T) {
 			r.jit.flush()
 		}
 	})
-	if attempt != 2 {
-		t.Errorf("compared the runs of attempt %d, not of the second, after the first's late counts", attempt)
+	if attempt < 2 {
+		t.Errorf("compared the runs of attempt %d, which the test's late counts came into", attempt)
 	}
 }
 
@@ -161,16 +166,17 @@ func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(at
 			break
 		}
 		if attempt == jitMarkingAttempts {
-			t.Fatalf("collections, or their counts, came into the runs' holds in each of %d attempts, the memory limit %d MB (stack form, idle and marking; register code, idle and marking: %v holds): their work cannot be compared", attempt, debug.SetMemoryLimit(-1)>>20, c)
+			countFatalf(t, "collections, or their counts, came into the runs' holds in each of %d attempts, the memory limit %d MB (stack form, idle and marking; register code, idle and marking: %v holds): their work cannot be compared", attempt, debug.SetMemoryLimit(-1)>>20, c)
+			break
 		}
 		t.Logf("attempt %d: collections, or their counts, came into the runs' holds (stack form, idle and marking; register code, idle and marking: %v holds), the memory limit %d MB; running them again", attempt, c, debug.SetMemoryLimit(-1)>>20)
 	}
 	for _, c := range [][2]jitMarkingCache{{plainCache, markingCache}, {regPlainCache, regMarkingCache}} {
 		switch p, m := c[0], c[1]; {
 		case p.evicted != m.evicted || p.refused != m.refused || p.flushed != m.flushed:
-			t.Errorf("the JIT's cache differs from run to run (%s): %+v, and while marking %+v: a run's work depends on more than the marking", p.form, p, m)
+			countErrorf(t, "the JIT's cache differs from run to run (%s): %+v, and while marking %+v: a run's work depends on more than the marking", p.form, p, m)
 		case p.evicted != 0 || p.refused != 0:
-			t.Errorf("the JIT's cache ran out of room (%s): %+v; jitMarkingBudget is to hold all the runs compile", p.form, p)
+			countErrorf(t, "the JIT's cache ran out of room (%s): %+v; jitMarkingBudget is to hold all the runs compile", p.form, p)
 		default:
 			t.Logf("the JIT's cache, %s: %+v, and while marking %+v", p.form, p, m)
 		}
@@ -187,13 +193,13 @@ func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(at
 		switch {
 		case p != m && !known:
 			differ++
-			t.Errorf("%s: %d calls of Go, %d exits, %d finished in the interpreter, %d records Go applied; while marking %d, %d, %d, %d: a path leaves native code or calls Go for the marking's sake (internal/jit/README.md, the write barrier's rule)",
+			countErrorf(t, "%s: %d calls of Go, %d exits, %d finished in the interpreter, %d records Go applied; while marking %d, %d, %d, %d: a path leaves native code or calls Go for the marking's sake (internal/jit/README.md, the write barrier's rule)",
 				name, p.calls, p.hosts, p.interpreted, p.records, m.calls, m.hosts, m.interpreted, m.records)
 		case p != m:
 			differ++
 			t.Logf("%s, a known breach (%s): %d calls of Go, %d exits; while marking %d, %d", name, why, p.calls, p.hosts, m.calls, m.hosts)
 		case known:
-			t.Errorf("%s does the same work while marking now: take it out of jitMarkingBreaches", name)
+			countErrorf(t, "%s does the same work while marking now: take it out of jitMarkingBreaches", name)
 		}
 	}
 	t.Logf("%d tests of the micro-benchmarks, in both forms, %d differ while marking, %d of them known", len(names), differ, len(jitMarkingBreaches))
@@ -208,11 +214,25 @@ func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(at
 // natively.
 var jitMarkingBreaches = map[string]string{}
 
+// jitMarkingMore are tests of paths with stores of their own that no
+// micro-benchmark takes: a for...in over an object with index keys and names
+// (mir's forInStartRecord).
+const jitMarkingMore = `
+function more_for_in_record(n) {
+	var o = { b: 1, 3: 2, 1: 3, a: 4 }, c = 0;
+	for (var j = 0; j < n; j++)
+		for (var k in o)
+			c += k.length;
+	return n;
+}
+`
+
 // jitMarkingCorpus is the micro-benchmarks' source, without microbench.js's
-// own driver, and the names of their tests: each function of one argument,
-// n, but the async ones, whose work runs in jobs after their call returns,
-// and those that compile functions anew, with the Function constructor this
-// package leaves to its host: carried_short's loop is the code they run.
+// own driver, with jitMarkingMore, and the names of their tests: each
+// function of one argument, n, but the async ones, whose work runs in jobs
+// after their call returns, and those that compile functions anew, with the
+// Function constructor this package leaves to its host: carried_short's loop
+// is the code they run.
 func jitMarkingCorpus(t *testing.T) (string, []string) {
 	t.Helper()
 	read := func(p string) string {
@@ -226,7 +246,7 @@ func jitMarkingCorpus(t *testing.T) (string, []string) {
 	if end := strings.LastIndex(bench, "\nif (typeof scriptArgs === \"undefined\")"); end > 0 {
 		bench = bench[:end+1]
 	}
-	src := bench + read("../v8bench/microbench_extra.js")
+	src := bench + read("../v8bench/microbench_extra.js") + jitMarkingMore
 	seen := map[string]bool{}
 	var names []string
 	for _, m := range regexp.MustCompile(`(?m)^function (\w+)\s*\(n\)`).FindAllStringSubmatch(src, -1) {
@@ -260,6 +280,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 	var r *Runtime
 	collected := jitMarkingHeld(func() {
 		r = jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
+		r.heap.SetFreshBlocks(true)
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}
@@ -267,8 +288,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 	calls := uint64(0)
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
 	defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
+	before := figuresOf(r)
 	work := map[string]jitMarkingWork{}
 	warms, warm, counted := 3, "(64)", "(256)"
 	if !allocsOrdinary() {
@@ -276,6 +296,11 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 	}
 	for group := range slices.Chunk(names, jitMarkingGroup) {
 		collected += jitMarkingHeld(func() {
+			// Start each group from a clean, swept engine heap so a Go-GC
+			// timing difference in an earlier group cannot shift a minor-GC
+			// boundary into the middle of a counted run and drain JIT alloc
+			// pools in one run alone.
+			r.heap.CollectMajor()
 			for _, name := range group {
 				for range warms {
 					if _, err := r.Run(compileForTest(t, name+warm)); err != nil {
@@ -303,9 +328,10 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 	// What the tests allocate is what their holds let the heap grow by: a
 	// test whose n is not a count of operations, each of which takes
 	// little, had the corpus at 24 GB, and a runner of CI's has 16.
-	runtime.ReadMemStats(&after)
-	if n := after.TotalAlloc - before.TotalAlloc; n > jitMarkingAllocLimit {
-		t.Errorf("the micro-benchmarks allocated %d MB: a test's n should be small work", n>>20)
+	after := before.since(t, r, jitMarkingAllocLimit)
+	if n := after.bytes; n > jitMarkingAllocLimit {
+		// A walk that verifies a collection allocates on Go's heap too.
+		countErrorf(t, "the micro-benchmarks allocated %d MB: a test's n should be small work", n>>20)
 	}
 	return work, jitMarkingCacheOf(r, "stack form"), collected
 }
@@ -323,6 +349,7 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 	collected := jitMarkingHeld(func() {
 		prog := compileForTest(t, src)
 		r = jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
+		r.heap.SetFreshBlocks(true)
 		if _, err := r.Run(prog); err != nil {
 			t.Fatal(err)
 		}
@@ -333,6 +360,11 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 	work := map[string]jitMarkingWork{}
 	for group := range slices.Chunk(names, jitMarkingGroup) {
 		collected += jitMarkingHeld(func() {
+			// Start each group from a clean, swept engine heap so a Go-GC
+			// timing difference in an earlier group cannot shift a minor-GC
+			// boundary into the middle of a counted run and drain JIT alloc
+			// pools in one run alone.
+			r.heap.CollectMajor()
 			for _, name := range group {
 				fn, err := r.GetProp(Obj(r.Global()), r.Intern(name))
 				if err != nil {

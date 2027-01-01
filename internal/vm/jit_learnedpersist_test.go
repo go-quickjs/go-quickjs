@@ -78,7 +78,7 @@ type jitLearnedCall struct {
 func jitLearnedCalls(v []jitInline) []jitLearnedCall {
 	out := make([]jitLearnedCall, len(v))
 	for i, x := range v {
-		out[i] = jitLearnedCall{x.pc, x.cl.at, x.cb.at, x.obj.at, x.cbObj.at, x.proto.at, x.parent.at, x.active.at, x.exits, x.via, x.forEach, x.byCode, x.pool != nil, x.cbLeft}
+		out[i] = jitLearnedCall{x.pc, x.cl.at, x.cb.at, uintptr(x.obj.obj), uintptr(x.cbObj.obj), uintptr(x.proto.obj), uintptr(x.parent.obj), uintptr(x.active.obj), x.exits, x.via, x.forEach, x.byCode, x.pool != nil, x.cbLeft}
 	}
 	return out
 }
@@ -97,7 +97,7 @@ func jitGenStepsDeep(v []jitGenStep) []jitGenStep {
 // pc and function, not its pool, made at its first ask.
 type jitGenMakeAt struct {
 	pc  int32
-	obj *Object
+	obj Object
 }
 
 // jitListClone is a list of jitLearnedLists' with its elements copied, and

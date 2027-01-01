@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"weak"
 )
 
 // jitKillLearnedForTest has the closures that e learned its calls and its
@@ -28,9 +27,11 @@ func jitKillLearnedForTest(e *jitEntry, templates bool, copies ...*jitEntry) int
 				continue
 			}
 			if x.forEach {
-				x.cb.p, x.cbObj.p = weak.Pointer[closure]{}, weak.Pointer[Object]{}
+				x.cb.kill()
+				x.cbObj.obj = 0
 			} else {
-				x.cl.p, x.obj.p = weak.Pointer[closure]{}, weak.Pointer[Object]{}
+				x.cl.kill()
+				x.obj.obj = 0
 			}
 			if !templates {
 				x.tmpl = nil
@@ -151,10 +152,10 @@ func TestJITLoopOfDeadCallback(t *testing.T) {
 				r, died := jitDeadTargetsForTest(t, background, true, -1)
 				n := jitSteadyGoCallsForTest(t, r, deadTargetArrays+`function f(k, n) { `+c.start+deadTargetTail+deadTargetDrive)
 				if *died == 0 {
-					t.Fatal("no compile of f found a callback learned by its object")
+					countFatalf(t, "no compile of f found a callback learned by its object")
 				}
 				if n != 0 {
-					t.Errorf("400 calls of f called Go %d times", n)
+					countErrorf(t, "400 calls of f called Go %d times", n)
 				}
 			})
 		}
@@ -184,10 +185,10 @@ func TestJITCallOfDeadFunction(t *testing.T) {
 				}
 				n := jitSteadyGoCallsForTest(t, r, c.setup+deadTargetTail+deadTargetDrive)
 				if *died == 0 {
-					t.Fatal("no compile of f found a function learned by its object")
+					countFatalf(t, "no compile of f found a function learned by its object")
 				}
 				if n != 0 {
-					t.Errorf("400 calls of f called Go %d times", n)
+					countErrorf(t, "400 calls of f called Go %d times", n)
 				}
 			})
 		}
@@ -242,7 +243,7 @@ func TestJITDeadTargetsSuccessors(t *testing.T) {
 				r, died := jitDeadTargetsForTest(t, background, true, -1)
 				jitSteadyGoCallsForTest(t, r, makers+`function f(g, k, n) { `+c.start+deadTargetTail)
 				if *died == 0 {
-					t.Fatal("no compile of f found a function learned by its object")
+					countFatalf(t, "no compile of f found a function learned by its object")
 				}
 			})
 		}
@@ -263,10 +264,10 @@ func TestJITDeadTargetWithoutTemplate(t *testing.T) {
 			r, died := jitDeadTargetsForTest(t, background, false, 1)
 			n := jitSteadyGoCallsForTest(t, r, deadTargetArrays+`function f(k, n) { let s = 0; a.forEach((x) => { s += x * k })`+deadTargetTail+deadTargetDrive)
 			if *died != 1 {
-				t.Fatalf("%d callbacks learned by their objects died, want 1", *died)
+				countFatalf(t, "%d callbacks learned by their objects died, want 1", *died)
 			}
 			if n != 0 {
-				t.Errorf("400 calls of f called Go %d times", n)
+				countErrorf(t, "400 calls of f called Go %d times", n)
 			}
 		})
 	}
@@ -304,9 +305,10 @@ func TestJITDeadTwinByCode(t *testing.T) {
 					if !x.byCode || x.tmpl != nil || !x.cl.set() || x.dead() {
 						continue
 					}
-					x.cl.p, x.obj.p = weak.Pointer[closure]{}, weak.Pointer[Object]{}
-					if cl, o, _ := x.target(); cl != nil || o != nil || !x.dead() || x.retirable() {
-						t.Errorf("a dead twin's call answers closure %v, object %v, dead %v, kept by its code %v", cl != nil, o != nil, x.dead(), x.retirable())
+					x.cl.kill()
+					x.obj.obj = 0
+					if cl, o, _ := x.target(); cl != nil || o != 0 || !x.dead() || x.retirable() {
+						t.Errorf("a dead twin's call answers closure %v, object %v, dead %v, kept by its code %v", cl != nil, o != 0, x.dead(), x.retirable())
 					}
 					if l == e {
 						died++
@@ -341,7 +343,7 @@ func TestJITDeadTwinByCode(t *testing.T) {
 				t.Fatal("no compile of f found a call known by its code of no template")
 			}
 			if n != want {
-				t.Errorf("400 calls of f called Go %d times, %d where no twin died", n, want)
+				countErrorf(t, "400 calls of f called Go %d times, %d where no twin died", n, want)
 			}
 		})
 	}

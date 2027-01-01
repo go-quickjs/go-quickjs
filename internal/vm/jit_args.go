@@ -82,26 +82,26 @@ func jitRegForwards(cl *closure) bool {
 // forward_poly's four -- and inlined for the f of the one the call's cache
 // held, the call left native code at three turns in four. A function native
 // callers may call, of cl's realm and scope; or nil.
-func (r *Runtime) jitRegForwardTarget(cl *closure, ctor *Object, rpc, argc int) *Object {
+func (r *Runtime) jitRegForwardTarget(cl *closure, ctor Object, rpc, argc int) Object {
 	c := cl.reg
-	if c == nil || rpc >= len(c.rc.Code) || c.rc.Code[rpc].Op() != bytecode.RApplyArgs || r.applyFn == nil {
-		return nil
+	if c == nil || rpc >= len(c.rc.Code) || c.rc.Code[rpc].Op() != bytecode.RApplyArgs || r.applyFn == 0 {
+		return 0
 	}
-	var t *Object
+	var t Object
 	w := c.rc.Code[rpc]
-	if ctor != nil && rpc >= 3 {
+	if ctor != 0 && rpc >= 3 {
 		if get := c.rc.Code[rpc-3]; get.Op() == bytecode.RGetProp && get.A() == w.B() && get.B() == 1 {
 			// this.k, found on the construction's prototype.
 			if key, ok := jitRegSiteName(cl, c.rc, int(get.C())); ok {
-				if p := ctor.getOwnVisible(atomPrototype); p.ok() && p.flags()&propAccessor == 0 && p.value().IsObject() {
-					if m := p.value().Object().getOwnVisible(key); m.ok() && m.flags()&propAccessor == 0 && m.value().IsObject() {
+				if p := r.objGetOwnVisible(ctor, atomPrototype); p.ok() && p.flags()&propAccessor == 0 && p.value().IsObject() {
+					if m := r.objGetOwnVisible(p.value().Object(), key); m.ok() && m.flags()&propAccessor == 0 && m.value().IsObject() {
 						t = m.value().Object()
 					}
 				}
 			}
 		}
 	}
-	if t == nil {
+	if t == 0 {
 		var learned []jitInline
 		if l := r.jit.regLearned[r.jitRegKeyOf(cl)]; l != nil && rpc < len(l.callSites) && l.callSites[rpc] == jitCallNative {
 			learned = l.nativeCalls
@@ -111,21 +111,21 @@ func (r *Runtime) jitRegForwardTarget(cl *closure, ctor *Object, rpc, argc int) 
 				continue
 			}
 			o := x.object()
-			if t != nil || x.byCode || x.closure() == nil || o == nil {
-				return nil
+			if t != 0 || x.byCode || x.closure() == nil || o == 0 {
+				return 0
 			}
 			t = o
 		}
 	}
-	if t == nil && ctor != nil {
+	if t == 0 && ctor != 0 {
 		t = r.jitRegForwardGuess(cl, rpc)
 	}
-	if t == nil || !r.jitNativeTargetOf(t.fn(), cl, false) {
-		return nil
+	if t == 0 || !r.jitNativeTargetOf(r.objFn(t), cl, false) {
+		return 0
 	}
-	tc := t.fn().closure
+	tc := r.objFn(t).closure
 	if tc.fn == cl.fn || tc.reg == nil || tc.reg.rc != tc.fn.RegCode() || !r.jitRegCallable(t, tc, tc.reg, argc) {
-		return nil
+		return 0
 	}
 	return t
 }
@@ -135,7 +135,7 @@ func (r *Runtime) jitRegForwardTarget(cl *closure, ctor *Object, rpc, argc int) 
 // construction's of ctor or, nil, a plain call's: each function it hands
 // them on to is known (jitRegForwardTarget) and keeps none of them but to
 // read them or hand them on, in its turn, depth levels on.
-func (r *Runtime) jitRegForwardsInline(cl *closure, ctor *Object, argc, depth int) bool {
+func (r *Runtime) jitRegForwardsInline(cl *closure, ctor Object, argc, depth int) bool {
 	if depth <= 0 || r.jitNoInlined(cl.fn) {
 		return false
 	}
@@ -146,11 +146,11 @@ func (r *Runtime) jitRegForwardsInline(cl *closure, ctor *Object, argc, depth in
 		}
 		any = true
 		t := r.jitRegForwardTarget(cl, ctor, rpc, argc)
-		if t == nil {
+		if t == 0 {
 			return false
 		}
-		tc := t.fn().closure
-		if tc.reg.args && !jitRegReadsArguments(tc) && (!jitRegForwards(tc) || !r.jitRegForwardsInline(tc, nil, argc, depth-1)) {
+		tc := r.objFn(t).closure
+		if tc.reg.args && !jitRegReadsArguments(tc) && (!jitRegForwards(tc) || !r.jitRegForwardsInline(tc, 0, argc, depth-1)) {
 			return false
 		}
 	}
@@ -177,10 +177,10 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 	fwd := f.fwd
 	rpc := int(f.p.Origin[pc])
 	t := r.jitRegForwardTarget(fb.cl, fwd.ctor, rpc, fwd.argc)
-	if t == nil {
+	if t == 0 {
 		return ssa.InlineSite{}, false
 	}
-	tc := t.fn().closure
+	tc := r.objFn(t).closure
 	if tc.fn == fb.keep().fn || r.jitNoInlined(tc.fn) {
 		return ssa.InlineSite{}, false
 	}
@@ -189,7 +189,7 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 		switch {
 		case jitRegReadsArguments(tc):
 			reads = true
-		case jitRegForwards(tc) && r.jitRegForwardsInline(tc, nil, fwd.argc, jitInlineDepth):
+		case jitRegForwards(tc) && r.jitRegForwardsInline(tc, 0, fwd.argc, jitInlineDepth):
 			kind, forwards = jitLowerForward, true
 		default:
 			return ssa.InlineSite{}, false
@@ -222,10 +222,10 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 	k.holders = append(k.holders, t, r.applyFn)
 	k.inlined = append(k.inlined, tc)
 	return ssa.InlineSite{
-		Program: p, Feedback: callee, Callee: uintptr(unsafe.Pointer(t)), Closure: uintptr(unsafe.Pointer(tc)),
+		Program: p, Feedback: callee, Callee: uintptr(t), Closure: uintptr(unsafe.Pointer(tc)),
 		Argc: fwd.argc, Params: 2 + int(tc.reg.params), ThisSlot: -1, Window: true,
-		Forward: true, Apply: uintptr(unsafe.Pointer(r.applyFn)), Arguments: forwards, ReadsArguments: reads,
-		Upvalues: jitUpvalueCells(tc),
+		Forward: true, Apply: uintptr(r.applyFn), Arguments: forwards, ReadsArguments: reads,
+		Upvalues: jitUpvalueCells(t, tc),
 		// x may be a primitive, or undefined, which a sloppy callee's this
 		// is coerced from by Go; a construction's is its object.
 		Coerce: tc.reg.coerceThis,
@@ -264,13 +264,13 @@ func (f *jitRegFeedback) forwardProperty(rpc int, key Atom) (ssa.PropertySite, b
 	if call < 0 || rc.Code[call].B() != get.A() || rc.Code[call].B()+1 != apply.A() {
 		return ssa.PropertySite{}, false
 	}
-	var recv *Object
+	var recv Object
 	if rpc == 0 {
 		recv = r.jitPoolObject(f.fwd.ctor)
 	} else {
 		recv = r.jitRegForwardTarget(cl, f.fwd.ctor, call, f.fwd.argc)
 	}
-	if recv == nil {
+	if recv == 0 {
 		return ssa.PropertySite{}, false
 	}
 	// The cache is the question's alone, which siteOf reads and does not
@@ -322,14 +322,14 @@ func jitInlineArgsAt(stack []Value, wb int, args uint64) []Value {
 // -- a global's, a captured binding's: what a forwarding construction
 // inlined hands its arguments to, its call inlined, which checks it is. Or
 // nil.
-func (r *Runtime) jitRegForwardGuess(cl *closure, rpc int) *Object {
+func (r *Runtime) jitRegForwardGuess(cl *closure, rpc int) Object {
 	rc := cl.reg.rc
 	if rpc < 3 {
-		return nil
+		return 0
 	}
 	w, apply, get := rc.Code[rpc], rc.Code[rpc-2], rc.Code[rpc-3]
 	if apply.Op() != bytecode.RGetProp || apply.A() != w.B()+1 || apply.B() != w.B() || get.A() != w.B() {
-		return nil
+		return 0
 	}
 	var v Value
 	switch get.Op() {
@@ -337,28 +337,29 @@ func (r *Runtime) jitRegForwardGuess(cl *closure, rpc int) *Object {
 		i := uint32(get.B())
 		if get.B() == bytecode.RNameFar {
 			if rpc-3 >= len(rc.FarNames) {
-				return nil
+				return 0
 			}
 			i = rc.FarNames[rpc-3]
 		}
 		if int(i) >= len(cl.names) {
-			return nil
+			return 0
 		}
 		var ok bool
 		if v, ok = r.jitGlobalValue(cl, cl.names[i]); !ok {
-			return nil
+			return 0
 		}
 	case bytecode.RGetUpval, bytecode.RGetUpvalCheck:
 		k := int(get.BC())
-		if k >= len(cl.upvalues) || cl.upvalues[k] == nil {
-			return nil
+		caps := r.someCaptures(cl)
+		if k >= len(caps) || caps[k] == 0 {
+			return 0
 		}
-		v = cl.upvalues[k].get()
+		v = r.getUpval(caps[k])
 	default:
-		return nil
+		return 0
 	}
 	if !v.IsObject() {
-		return nil
+		return 0
 	}
 	return v.Object()
 }
@@ -373,12 +374,13 @@ func (r *Runtime) jitRegForwardGuess(cl *closure, rpc int) *Object {
 func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rpc int) bool {
 	s := r.jit
 	f, c := run.f, run.c
+	var argBuf [abi.MaxGoArgs]Value
 	var args []Value
 	if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == 0 {
 		if in := ctx.Ins(); in != nil {
 			switch {
 			case in.RootArgc <= uint64(len(in.RootArgs)):
-				args = jitRootArgsView(ctx, int(in.RootArgc))
+				args = jitRootArgsInto(ctx, argBuf[:], int(in.RootArgc))
 			case f.args != nil && len(f.args) == int(in.RootArgc):
 				args = f.args
 			default:
@@ -390,7 +392,7 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	} else {
 		switch {
 		case ctx.Argc <= uint64(len(ctx.Args)):
-			args = r.jitContextArgs(ctx)
+			args = r.jitContextArgsInto(ctx, argBuf[:])
 		case f.args != nil && len(f.args) == int(ctx.Argc):
 			args = f.args
 		default:
@@ -452,7 +454,7 @@ const jitRegApplyFed = 1
 // whose runs record a lattice (jitLatticeMake).
 //
 //go:noinline
-func (r *Runtime) jitRegApplyMet(f *frame, c *regCode, rpc int, o *Object) {
+func (r *Runtime) jitRegApplyMet(f *frame, c *regCode, rpc int, o Object) {
 	cl := f.cl
 	cc := cl.closureCode
 	if cc == nil || c == nil || c.typed || cl.reg != c || uint(rpc) >= uint(len(cc.jitRegOps)) || uint(rpc) >= uint(len(c.rc.Code)) ||
@@ -464,7 +466,7 @@ func (r *Runtime) jitRegApplyMet(f *frame, c *regCode, rpc int, o *Object) {
 		return
 	}
 	var tc *closure
-	if fd := o.fn(); fd != nil && fd.closure != nil {
+	if fd := r.objFn(o); fd != nil && fd.closure != nil {
 		// The function, whatever its state: its register code made as the
 		// call is about to make it, where it has not run yet. Judged by
 		// code it had only once it had run, a forward's first targets --
@@ -518,25 +520,26 @@ const jitFuncLength = 1 << 27
 // jitArgsElemReadable reports whether o[k] is an unmapped arguments
 // object's element, k an index it has a dense element at: what native code
 // reads of one (ssa.ArrayOfArguments).
-func jitArgsElemReadable(o, k Value) bool {
+func (r *Runtime) jitArgsElemReadable(o, k Value) bool {
 	if !o.IsObject() || !k.IsNumber() {
 		return false
 	}
 	obj := o.Object()
-	if obj.class != ClassArguments || obj.flags&(objMappedArguments|objHasExt) != objHasExt {
+	if r.objClass(obj) != ClassArguments || r.objFlags(obj)&(objMappedArguments|objHasExt) != objHasExt {
 		return false
 	}
-	i := uint32(k.num)
-	return float64(i) == k.num && uint(i) < uint(len(obj.elemsOf())) && !isHole(obj.elemsOf()[i])
+	i := uint32(k.Number())
+	elems := r.objElems(obj)
+	return float64(i) == k.Number() && uint(i) < uint(len(elems)) && !isHole(elems[i])
 }
 
 // jitRegArgsElemSeen learns the element read at register pc rpc, of
 // receiver o at key k, in l, as one of an arguments object's
 // (jitArgsRead), where it is one native code reads and the read is not
 // marked so already. It reports whether it learned it.
-func jitRegArgsElemSeen(l *jitEntry, rpc int, o, k Value) bool {
+func (r *Runtime) jitRegArgsElemSeen(l *jitEntry, rpc int, o, k Value) bool {
 	pc := int32(rpc) | jitArgsRead
-	if !jitArgsElemReadable(o, k) || jitHintHas(l.typedReads, pc, &l.hintSteps) {
+	if !r.jitArgsElemReadable(o, k) || jitHintHas(l.typedReads, pc, &l.hintSteps) {
 		return false
 	}
 	jitHintInsert(&l.typedReads, pc, &l.hintSteps)
@@ -570,16 +573,16 @@ func (r *Runtime) jitRegLengthSeen(l *jitEntry, c *regCode, e *jitRegEntry, wb, 
 		return false
 	}
 	obj := o.Object()
-	switch obj.class {
+	switch r.objClass(obj) {
 	case ClassFunction:
 		pc := int32(rpc) | jitFuncLength
-		if !jitFuncLengthReadable(obj) || jitHintHas(l.typedReads, pc, &l.hintSteps) {
+		if !r.jitFuncLengthReadable(obj) || jitHintHas(l.typedReads, pc, &l.hintSteps) {
 			return false
 		}
 		jitHintInsert(&l.typedReads, pc, &l.hintSteps)
 		return true
 	case ClassArguments:
-		if !slices.Contains(r.argsLayouts[:], obj.shape) || jitArgsLengthAt(obj.shape) < 0 {
+		if sh := r.objShape(obj); !slices.Contains(r.argsLayouts[:], sh) || jitArgsLengthAt(sh) < 0 {
 			return false
 		}
 		pc := int32(rpc) | jitArgsRead
@@ -591,19 +594,19 @@ func (r *Runtime) jitRegLengthSeen(l *jitEntry, c *regCode, e *jitRegEntry, wb, 
 			// (jitRegDeoptLearn's siteStale), so that its site has every
 			// layout the realm had then, and of one made since no site of
 			// the code keeps the shape, which no object had.
-			return e.keep != nil && !slices.Contains(e.keep.shapes, obj.shape)
+			return e.keep != nil && !slices.Contains(e.keep.shapes, r.objShape(obj))
 		}
 		jitHintInsert(&l.typedReads, pc, &l.hintSteps)
 		return true
 	case ClassObject:
-		sh := obj.cacheShape()
+		sh := r.objCacheShape(obj)
 		if sh == nil {
 			return false
 		}
-		idx := obj.findOwn(atomLength)
-		if idx < 0 || idx >= sh.n || int(idx) >= int(obj.valn) ||
+		idx := r.objFindOwn(obj, atomLength)
+		if idx < 0 || idx >= sh.n || int(idx) >= int(r.objValn(obj)) ||
 			sh.keys[idx].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 ||
-			!(ownProp{obj, idx}).value().IsNumber() {
+			!r.objVals(obj)[idx].IsNumber() {
 			return false
 		}
 		p := jitPolySiteAt(l, rpc)
@@ -625,12 +628,12 @@ func (r *Runtime) jitRegLengthSeen(l *jitEntry, c *regCode, e *jitRegEntry, wb, 
 
 // jitFuncLengthReadable reports whether native code reads the length of the
 // function o (jitFuncLength).
-func jitFuncLengthReadable(o *Object) bool {
-	if o.synthesizes(atomLength) {
-		return o.fn() != nil
+func (r *Runtime) jitFuncLengthReadable(o Object) bool {
+	if r.objSynthesizes(o, atomLength) {
+		return r.objFn(o) != nil
 	}
-	i := o.findOwn(atomLength)
-	return i == 0 && o.shape.keys[0].flags&(propAccessor|propDeleted|propPrivate|propUninit) == 0 && o.vals()[0].IsNumber()
+	i := r.objFindOwn(o, atomLength)
+	return i == 0 && r.objShape(o).keys[0].flags&(propAccessor|propDeleted|propPrivate|propUninit) == 0 && r.objValAt(o, 0).IsNumber()
 }
 
 // jitArgsLengthAt is where an arguments object of shape s has its length,

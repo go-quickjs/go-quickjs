@@ -2,20 +2,21 @@ package regexpgen
 
 // Macro-assembler shared by the RegExp glue emitters across amd64 and arm64.
 // Mirrors internal/regexp/native_masm.go: one portable emitter drives both
-// architectures with identical semantics, guards, and write barriers.
+// architectures with identical semantics, guards, and the engine heap's
+// barriers.
 
 type vreg uint8
 
 const (
 	// rRX is DI (amd64) / X0 (arm64): abi.Context on entry/exit, and
 	// *jitRegExpScratch throughout the body (preserved across pattern code,
-	// storeRef, and refillMatch calls).
+	// element barrier, and refillMatch calls).
 	rRX vreg = iota
-	// r0 is AX (amd64) / X15 (arm64): back address on entry/exit, storeRef
-	// slot address, refillMatch return address.
+	// r0 is AX (amd64) / X15 (arm64): back address on entry/exit, elemBarrier
+	// store Ref, refillMatch return address.
 	r0
 	// r1 is CX (amd64) / X17 (arm64): st (*abi.GoCallState) on entry,
-	// storeRef value, refillMatch count n.
+	// rememberObj owner Ref / elemBarrier index, refillMatch count n.
 	r1
 	r2
 	r3
@@ -23,7 +24,7 @@ const (
 	r5
 	r6
 	r7
-	// r8 is R11 (amd64) / X16 (arm64): result num word on exit, storeRef
+	// r8 is R11 (amd64) / X16 (arm64): result Value word on exit, barrier
 	// return address.
 	r8
 	r9

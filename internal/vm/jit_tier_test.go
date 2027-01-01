@@ -114,7 +114,7 @@ var data = [1, 2, 3, 4, 5, 6, 7, 8];
 				t.Fatalf("seed %#x, call %d: with the JIT %q, without %q, want 12300", seed, call, got[0], got[1])
 			}
 			fv, _ := r.GetProp(Obj(r.Global()), r.Intern("outer"))
-			if e := fv.Object().fn().closure.closureCode.jitReg; at < 0 && e != nil && e.code != nil {
+			if e := r.objFn(fv.Object()).closure.closureCode.jitReg; at < 0 && e != nil && e.code != nil {
 				at = call
 			}
 		}

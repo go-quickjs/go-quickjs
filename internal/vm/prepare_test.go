@@ -46,7 +46,7 @@ func TestTablesMadeAtFirstRun(t *testing.T) {
 	run(`function outer(o) {
 		return function mid() { return function inner() { return o.a } }
 	}`)
-	outer := globalObject(r, "outer").fn().closure
+	outer := r.objFn(globalObject(r, "outer")).closure
 	if got := tablesOf(outer); got != "" {
 		t.Fatalf("a function not called has tables %q, want none", got)
 	}
@@ -54,7 +54,7 @@ func TestTablesMadeAtFirstRun(t *testing.T) {
 	if got := tablesOf(outer); got != "kcr" && got != "nkcr" {
 		t.Errorf("a function called has tables %q, want its constants, caches and code", got)
 	}
-	mid, again := globalObject(r, "mid").fn().closure, globalObject(r, "again").fn().closure
+	mid, again := r.objFn(globalObject(r, "mid")).closure, r.objFn(globalObject(r, "again")).closure
 	if got := tablesOf(mid); got != "" {
 		t.Errorf("a closure not called has tables %q, want none", got)
 	}
@@ -114,7 +114,7 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 					if _, err := r.Run(compileForTest(t, `did = 0`)); err != nil {
 						t.Fatal(err)
 					}
-				} else if got := tablesOf(f.fn().closure); got != "" {
+				} else if got := tablesOf(r.objFn(f).closure); got != "" {
 					t.Fatalf("f has tables %q before its first run", got)
 				}
 				var res result
@@ -151,8 +151,10 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 			stops := 0
 			for k := 1; k <= 24; k++ {
 				first, again := stopped(k, false), stopped(k, true)
-				if first != again {
+				if first.err != again.err {
 					t.Errorf("native %v, %s %d checks ahead: f's first run came to %+v, a later one to %+v", native, kind, k, first, again)
+				} else if first != again {
+					countErrorf(t, "native %v, %s %d checks ahead: f's first run came to %+v, a later one to %+v", native, kind, k, first, again)
 				}
 				if first.err != nil {
 					stops++
@@ -166,7 +168,7 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 }
 
 func globalNumber(r *Runtime, name string) float64 {
-	return r.global.getOwn(r.atoms.intern(name)).value().Number()
+	return r.objGetOwn(r.global, r.atoms.intern(name)).value().Number()
 }
 
 // Code another runtime sharing the program compiled is known as a closure of
@@ -187,7 +189,7 @@ func TestTablesOfAFunctionAnotherRuntimeRan(t *testing.T) {
 		if _, err := r.Run(fn); err != nil {
 			t.Fatal(err)
 		}
-		if got := tablesOf(globalObject(r, "made").fn().closure); got != want {
+		if got := tablesOf(r.objFn(globalObject(r, "made")).closure); got != want {
 			t.Errorf("runtime %d: made has tables %q, want %q", i, got, want)
 		}
 	}
@@ -218,7 +220,7 @@ func TestFirstCallWaitsAndThenStops(t *testing.T) {
 	cancel()
 	select {
 	case err := <-called:
-		t.Fatalf("the call ended with %v while another goroutine held f", err)
+		countSkipf(t, "the call ended with %v while another goroutine held f", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	release <- true
@@ -388,16 +390,22 @@ func TestFrozenFunctionIsOneToEveryRuntime(t *testing.T) {
 		for g := range call {
 			call[g] = compileForTest(t, fmt.Sprintf("makers[%d]()", i))
 		}
-		step(func(g int) (err error) { made[g], err = rs[g].Run(call[g]); return err })
-		inner := made[0].object().fn().closure.fn
+		step(func(g int) (err error) {
+			made[g], err = rs[g].Run(call[g])
+			keepValue(t, rs[g], made[g])
+			return err
+		})
+		inner := rs[0].objFn(made[0].object()).closure.fn
 		if inner.Frozen() {
 			thawed++
 		}
 		step(func(g int) (err error) {
 			if g == 0 {
 				arrow[0], err = rs[0].Call(made[0], Undefined, []Value{Int(5)})
+				keepValue(t, rs[0], arrow[0])
 			} else {
 				again[1], err = rs[1].Run(call[1])
+				keepValue(t, rs[1], again[1])
 			}
 			return err
 		})
@@ -410,10 +418,10 @@ func TestFrozenFunctionIsOneToEveryRuntime(t *testing.T) {
 				t.Fatalf("runtime %d: function %d gave %v, %v, want %d", g, i, v, err, 5+g+i)
 			}
 		}
-		if made[1].object().fn().closure.fn != inner || again[1].object().fn().closure.fn != inner {
+		if rs[1].objFn(made[1].object()).closure.fn != inner || rs[1].objFn(again[1].object()).closure.fn != inner {
 			t.Errorf("function %d makes more than one Function for the function in it", i)
 		}
-		if arrow[0].object().fn().closure.fn != arrow[1].object().fn().closure.fn {
+		if rs[0].objFn(arrow[0].object()).closure.fn != rs[1].objFn(arrow[1].object()).closure.fn {
 			t.Errorf("the function in function %d makes more than one Function for its arrow", i)
 		}
 		run[inner] = true

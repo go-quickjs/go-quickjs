@@ -177,7 +177,7 @@ func (v *variant) table(p, b *block) []Slot {
 	}
 	t := make([]Slot, variantSlots, variantSlots+len(v.overrides))
 	for op := range 256 {
-		if o, ok := b.at[bytecode.ROp(op)]; ok {
+		if o, ok := b.at[bytecode.ROp(op)]; ok && (v.typedOps || v.owned || p.entry(bytecode.ROp(op)) != p.exit) {
 			t[op] = Slot{Own: true, Off: o}
 		} else if v.plainOps != nil && !slices.Contains(v.plainOps, bytecode.ROp(op)) {
 			t[op] = Slot{Off: p.exit}

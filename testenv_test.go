@@ -69,7 +69,9 @@ func TestEnvironmentVariablesAreListed(t *testing.T) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, "_test.go") || strings.HasPrefix(d.Name(), "zz") || path == "testenv_test.go" {
+		// internal/lanetest is what the test programs share: it has no other use.
+		test := strings.HasSuffix(path, "_test.go") || filepath.ToSlash(filepath.Dir(path)) == "internal/lanetest"
+		if !test || strings.HasPrefix(d.Name(), "zz") || path == "testenv_test.go" {
 			return nil
 		}
 		fset := token.NewFileSet()

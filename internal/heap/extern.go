@@ -6,15 +6,6 @@ import (
 	"unsafe"
 )
 
-// ExternKind classifies external memory attached to an externTable handle so
-// retention stats never double-count Go-backed slices against Go's HeapAlloc.
-type ExternKind uint8
-
-const (
-	ExternGoHeap ExternKind = iota // Go []byte / string (already in Go HeapAlloc)
-	ExternNonGo                    // Non-Go OS/external memory (disjoint from Go HeapAlloc)
-)
-
 // Payload is implemented by Go-side exotic payloads stored in externTable that
 // contain strong JS references, records, or atoms.
 type Payload interface {
@@ -30,7 +21,6 @@ type ExternSlot struct {
 	bytes  uint64
 	handle uint32 // its index in the table
 	owner  Ref    // or none, of one that functions share (ShareExtern)
-	kind   ExternKind
 	inUse  bool
 }
 
@@ -41,12 +31,11 @@ const externChunk = 256
 // externTable has the Go-owned payloads: a slot each, named by its address
 // and by a uint32 handle (1-based; 0 is none).
 type externTable struct {
-	chunks     []*[externChunk]ExternSlot
-	sorted     []*[externChunk]ExternSlot // chunks by address, for owned
-	n          uint32                     // the handles given so far, 0 included
-	freeList   []uint32
-	goBytes    uint64
-	nonGoBytes uint64
+	chunks   []*[externChunk]ExternSlot
+	sorted   []*[externChunk]ExternSlot // chunks by address, for owned
+	n        uint32                     // the handles given so far, 0 included
+	freeList []uint32
+	goBytes  uint64 // what the live payloads are charged for
 }
 
 func newExternTable(room int) externTable {
@@ -153,7 +142,7 @@ func (t *externTable) owned(word uint64, owner Ref) *ExternSlot {
 // ExternCount is how many external payloads the heap holds.
 func (h *Heap) ExternCount() int { return h.externs.count() }
 
-func (t *externTable) alloc(owner Ref, data any, bytes uint64, kind ExternKind) *ExternSlot {
+func (t *externTable) alloc(owner Ref, data any, bytes uint64) *ExternSlot {
 	var handle uint32
 	if n := len(t.freeList); n > 0 {
 		handle = t.freeList[n-1]
@@ -167,17 +156,9 @@ func (t *externTable) alloc(owner Ref, data any, bytes uint64, kind ExternKind) 
 	}
 	s := t.at(handle)
 	// Each field where it lies (FunctionHeader.initYoung).
-	s.Data, s.bytes, s.handle, s.owner, s.kind, s.inUse = data, bytes, handle, owner, kind, true
-	*t.charged(kind) += bytes
+	s.Data, s.bytes, s.handle, s.owner, s.inUse = data, bytes, handle, owner, true
+	t.goBytes += bytes
 	return s
-}
-
-// charged is the count of the bytes of the live payloads of kind.
-func (t *externTable) charged(kind ExternKind) *uint64 {
-	if kind == ExternGoHeap {
-		return &t.goBytes
-	}
-	return &t.nonGoBytes
 }
 
 // each calls fn with every live slot.
@@ -206,7 +187,7 @@ func (t *externTable) get(handle uint32) any {
 // holds than it did, negative where it holds less.
 func (t *externTable) updateBytes(s *ExternSlot, newBytes uint64) (delta int64) {
 	delta = int64(newBytes - s.bytes)
-	*t.charged(s.kind) += newBytes - s.bytes
+	t.goBytes += newBytes - s.bytes
 	s.bytes = newBytes
 	return delta
 }
@@ -215,9 +196,9 @@ func (t *externTable) release(s *ExternSlot) {
 	if !s.inUse {
 		return
 	}
-	*t.charged(s.kind) -= s.bytes
+	t.goBytes -= s.bytes
 	t.freeList = append(t.freeList, s.handle)
-	// Its handle, its kind and its charge are written as it is given again.
+	// Its handle and its charge are written as it is given again.
 	s.Data, s.owner, s.inUse = nil, RefNull, false
 }
 
@@ -318,8 +299,8 @@ func (h *Heap) OwnedFuncExtern(fn Ref) any {
 // traces what it holds, and gives it up with FreeShared as it dies, no function
 // of it left.
 func (h *Heap) ShareExtern(data any, extBytes uint64) *ExternSlot {
-	s := h.externs.alloc(RefNull, data, extBytes, ExternGoHeap)
-	h.externGrew(extBytes, true)
+	s := h.externs.alloc(RefNull, data, extBytes)
+	h.externGrew(extBytes)
 	return s
 }
 

@@ -201,7 +201,13 @@ func verifyNoMarkerRead(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *reg
 	}
 	if reads&readsWindow != 0 {
 		check(a, 1)
-		check(a+2, int(w.X()))
+		at, n := a+2, int(w.X())
+		if rc := st.c.rc; pc < len(rc.Marks) && rc.Marks[pc]&bytecode.RMarkLitArg != 0 {
+			// The call makes its first argument itself: the register holds
+			// what an earlier use of it left.
+			at, n = at+1, n-1
+		}
+		check(at, n)
 	}
 	if reads&readsRecv != 0 {
 		check(a+1, 1)
@@ -237,16 +243,20 @@ var regTableUnverified [256]regHandler
 
 // Every Go handler of regTable runs after verifyNoMarkerRead. This file's
 // name sorts after reg_tables.go's and reg_typed.go's, whose inits copy the
-// table as it was.
+// table as it was. What runs a handler here keeps only what the handler is
+// given, the registers and the frame's state, so that a collection may be made
+// under it where none reads the goroutine's stack (holdsNothing).
 func init() {
 	regTableUnverified = regTable
 	for op, h := range regTable {
 		if h == nil || op >= int(bytecode.ROpCount) {
 			continue
 		}
-		regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+		verified := func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			verifyNoMarkerRead(regs, w, pc, st)
 			return h(regs, w, pc, st)
 		}
+		regTable[op] = verified
+		listHoldsNothing(verified)
 	}
 }

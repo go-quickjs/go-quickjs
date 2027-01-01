@@ -99,7 +99,7 @@ func TestJITInductionSteps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		return v.String().Go()
+		return rt.strGo(v.String())
 	}
 	for _, rt := range []*Runtime{ref, r} {
 		if _, err := rt.Run(compileForTest(t, inductionSetup)); err != nil {
@@ -125,15 +125,15 @@ func TestJITInductionSteps(t *testing.T) {
 	defer mu.Unlock()
 	for _, f := range []string{"up", "down", "upBy3", "nearMax"} {
 		if !plain[f] {
-			t.Errorf("%s: no compile's counter step is a plain int32 step (kept checks: %v)", f, kept[f])
+			countErrorf(t, "%s: no compile's counter step is a plain int32 step (kept checks: %v)", f, kept[f])
 		}
 	}
 	for _, f := range past {
 		if !kept[f] || plain[f] {
-			t.Errorf("%s: a counter bounded by a double past the int32s: step checked %v, plain %v; want checked only", f, kept[f], plain[f])
+			countErrorf(t, "%s: a counter bounded by a double past the int32s: step checked %v, plain %v; want checked only", f, kept[f], plain[f])
 		}
 	}
 	if !kept["neq"] || plain["neq"] {
-		t.Errorf("neq: counter step checked %v, plain %v; want checked only", kept["neq"], plain["neq"])
+		countErrorf(t, "neq: counter step checked %v, plain %v; want checked only", kept["neq"], plain["neq"])
 	}
 }

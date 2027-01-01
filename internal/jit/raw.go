@@ -57,6 +57,7 @@ func releaseBatch(l *rawLeft) {
 // newRawCode is the RawCode of code placed in a, released by a cleanup if
 // it is abandoned.
 func newRawCode(a *Arena, code []byte) *RawCode {
+	codesPlaced.Add(1)
 	c := &RawCode{code: code, arena: a}
 	c.cleanup = runtime.AddCleanup(c, releaseAbandoned, placedCode{a, code})
 	return c
@@ -89,6 +90,7 @@ func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 // rawCodes is a batch's placed code as RawCodes, released as one
 // (rawBatch).
 func rawCodes(a *Arena, placed [][]byte) []*RawCode {
+	codesPlaced.Add(int64(len(placed)))
 	left := &rawLeft{arena: a, codes: placed}
 	b := &rawBatch{left: left}
 	raws := make([]*RawCode, len(placed))

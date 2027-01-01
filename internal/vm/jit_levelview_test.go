@@ -212,6 +212,11 @@ func levelWordFindings(fset *token.FileSet, files []*ast.File) []string {
 					if n.Value != nil && kind(n.X) == ctxMany {
 						bind(n.Value, ctxOne)
 					}
+				case *ast.CallExpr:
+					// A field's offset is no read of it.
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Offsetof" {
+						return false
+					}
 				case *ast.SelectorExpr:
 					if pass == 1 && levelWords[n.Sel.Name] && kind(n.X) == ctxOne {
 						report(n.Sel.Pos(), "a context's "+n.Sel.Name)
@@ -322,6 +327,7 @@ func (r *Runtime) probe(s *probeState, ctx *abi.Context, n notCtx, p unsafe.Poin
 	_ = abi.Context{Live: 1}
 	f := func(c *abi.Context) bool { return c.Live != 0 }
 	_ = f
+	_ = unsafe.Offsetof(ctx.Code)
 	return a + n.Live + n.Code
 }
 `

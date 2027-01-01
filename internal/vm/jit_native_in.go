@@ -53,11 +53,11 @@ func (r *Runtime) jitInOn() bool {
 // runs -- asks nothing of jitIn's (jitInGoCall, jitInLearn): a call of
 // JSON.stringify or a Map's method from native code paid for both at each
 // call.
-func jitInClosure(callee Value) bool {
+func (r *Runtime) jitInClosure(callee Value) bool {
 	if !callee.IsObject() {
 		return false
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	return fd != nil && fd.closure != nil
 }
 
@@ -70,7 +70,7 @@ func (r *Runtime) jitInCallee(callee Value) bool {
 	if !callee.IsObject() {
 		return false
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	if fd == nil || fd.bound || fd.extra != nil || fd.closure == nil {
 		return false
 	}
@@ -181,11 +181,13 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 		return
 	}
 	known := r.jitInCallee(callee)
-	if o := callee.Object(); callee.IsObject() && o.fn() != nil && o.fn().closure != nil {
-		if cc := o.fn().closure.closureCode; cc != nil && cc.jitRegRefused {
-			// One the JIT never compiles, which Go never learns as its
-			// native callers' callee (jitRegTargetFree): nothing to learn.
-			cc.jitInKnown = true
+	if o := callee.Object(); callee.IsObject() {
+		if fd := r.objFn(o); fd != nil && fd.closure != nil {
+			if cc := fd.closure.closureCode; cc != nil && cc.jitRegRefused {
+				// One the JIT never compiles, which Go never learns as its
+				// native callers' callee (jitRegTargetFree): nothing to learn.
+				cc.jitInKnown = true
+			}
 		}
 	}
 	if !known {
@@ -285,7 +287,7 @@ func (r *Runtime) jitInMakeFrames() {
 			u := uint(ctx.Ins().InDepth - 1)
 			f := &r.frames[u/frameBlockSize][u%frameBlockSize]
 			if ctx.Ins().InFramed != 0 {
-				r.nativeMakeCall(f, cl, int((uintptr(jitLevelOf(ctx).Locals())-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})))
+				r.nativeMakeCall(f, cl, int((uintptr(jitLevelOf(ctx).Locals())-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value(0))))
 			}
 			if jitFrameArgsCheck != nil {
 				if own, ok := r.jitBridgeOwn(ctx); ok {
@@ -442,14 +444,17 @@ func (s *jitState) jitInCtx(in uintptr) *abi.Context {
 
 // jitInLazyTop is the depth below which the levels whose callees jitIn
 // runs that are native callees' levels have frames Go makes when it reads one
-// (jitInMakeFrames): the deepest such level's frame's, past one.
+// (jitInMakeFrames): the deepest such level's frame's, past one. So has a
+// level the bridge entered whose Go frame is not made (InFramed), at the
+// depth Go found it at: what jitIn raises the Runtime's jitLazyTop for
+// (nativegen's jitSetUp), the test the same here.
 func (r *Runtime) jitInLazyTop() int {
 	s := r.jit
 	top := 0
 	for at := s.jitInL; at != 0; {
 		ctx := s.jitInCtx(at)
 		at = ctx.Ins().InPrevL
-		if n := jitInInlineN(ctx); ctx.Ins().InDepth != ctx.Ins().InDepth0 || n != 0 {
+		if n := jitInInlineN(ctx); ctx.Ins().InDepth != ctx.Ins().InDepth0 || ctx.Ins().InFramed != 0 || n != 0 {
 			top = max(top, int(ctx.Ins().InDepth)+n)
 		}
 	}
@@ -471,7 +476,7 @@ func (r *Runtime) jitInLearn(ctx *abi.Context, callee Value) {
 	if st == nil || st.JITInSeen == nil || !callee.IsObject() {
 		return
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	if fd == nil || fd.closure == nil || fd.closure.fn == nil {
 		return
 	}
@@ -496,12 +501,12 @@ var _ [jitCallTargets - len(abi.JITInSeen{})]struct{}
 
 // jitInSeen reports whether Go has made the call of callee's function at
 // the call of Go ctx's code makes (jitInLearn).
-func jitInSeen(ctx *abi.Context, callee Value) bool {
+func (r *Runtime) jitInSeen(ctx *abi.Context, callee Value) bool {
 	st := jitGoCallState(ctx)
 	if st == nil || st.JITInSeen == nil {
 		return false
 	}
-	at := uintptr(unsafe.Pointer(callee.Object().fn().closure.fn))
+	at := uintptr(unsafe.Pointer(r.objFn(callee.Object()).closure.fn))
 	for _, x := range st.JITInSeen {
 		if x == at || x == abi.JITInAny {
 			return true
@@ -516,7 +521,7 @@ func jitInSeen(ctx *abi.Context, callee Value) bool {
 func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 	kind := ctx.GoOp >> abi.GoOpKindShift & 0xff
 	argc := int(ctx.GoOp >> abi.GoOpArgcShift & 0xff)
-	c := callee.Object().fn().closure.reg
+	c := r.objFn(callee.Object()).closure.reg
 	s := r.jit
 	root := s.regRunAt - 1
 	depth := r.frameDepth
@@ -542,7 +547,7 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 		return jitInBlock
 	case r.stackTop+2+int(c.numRegs) > len(r.stack):
 		return jitInRoom
-	case !jitInSeen(ctx, callee):
+	case !r.jitInSeen(ctx, callee):
 		return jitInLearning
 	case r.nodeQuirks && argc > int(c.keep):
 		return jitInKeptArgs
@@ -578,7 +583,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// past it, not over the level's live registers.
 	baseTop := int(ctx.Ins().InBaseTop)
 	r.stackTop = baseTop
-	err := s.err
+	err := s.err // gcroot: a sentinel where anything is run for it
 	s.err = nil
 	if err != nil {
 		if err == errRegRestart || err == errTailCall {
@@ -713,12 +718,12 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	}
 	switch {
 	case ok:
-		lv.GoStatus = 0
+		lv.GoStatus, lv.GoLast = 0, 0
 	case lv.GoStatus == abi.GoCaught && lv.GoLast != 0:
 		// The frame's handler's: on at the call's continuation there.
 		gs := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&lv.GoLast)))
 		lv.GoSite += uintptr(int64(gs.Catch))
-		lv.GoStatus = 0
+		lv.GoStatus, lv.GoLast = 0, 0
 	case fail != 0:
 		lv.GoSite += uintptr(int64(fail))
 	}
@@ -767,7 +772,7 @@ type jitInStaged struct {
 // frames made for the call end in between.
 func (r *Runtime) jitInStagedMade(ctx, lv *abi.Context, run *jitRegRun, nest *jitNestedCall, e *jitRegEntry, idx int, inline bool, v Value, err error) {
 	p := jitCmpStaged(ctx, v)
-	x := &r.jit.inStaged
+	x := &r.jit.inStaged // gcroot: nothing it holds is there before the operator is made
 	if err == nil && !r.jitInFramed(lv, nest == nil || nest.f != nil, inline) {
 		x.left = r.jitCompareLeft(lv, jitGoCallStateOf(lv), p)
 		return
@@ -904,7 +909,7 @@ func (r *Runtime) jitLinkInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8,
 	n.topOK = 0
 	back := ctx.Ins().InLinkRet
 	ctx.Ins().InLinkRet = 0
-	ctx.GoState, ctx.GoStatus = 0, 0
+	ctx.GoState, ctx.GoLast, ctx.GoStatus, ctx.FrameMap = 0, 0, 0, 0
 	if root := int(ctx.Ins().InRunAt) - 1; uint64(ctx.Ins().InShared) != js.ssaSharedGen && root >= 0 && root < len(js.regRuns) {
 		r.jitShareContexts(root, js.regRuns[root].f)
 	}

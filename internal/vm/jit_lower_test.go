@@ -36,7 +36,7 @@ func TestJITRegLowersOnce(t *testing.T) {
 		}
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("add"))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	key := r.jitRegKeyOf(cl)
 	s := r.jit
 	l := s.regLowered[key]

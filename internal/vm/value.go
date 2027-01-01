@@ -6,22 +6,13 @@
 // and an accessor property calls back into the interpreter. Splitting them
 // would require either an interface boundary on the hottest paths or an import
 // cycle.
-//
-// The files named vm*.go hold the code a running script spends its time in:
-// the interpreter's calls, the frameless evaluator, the property caches, and
-// objects' and properties' lookups. The Go
-// linker lays out a package's functions file by file in the order of their
-// names, and on this kind of code the processor is several per cent faster or
-// slower for where hot functions sit against each other. Kept together, after
-// the rest, they move together when anything else changes size, instead of
-// being moved against each other by code that never runs while they do.
-// Code that a benchmark's inner loop calls belongs in one of them.
 package vm
 
 import (
 	"math"
-	"math/bits"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Kind enumerates the JavaScript language types, plus the internal
@@ -65,239 +56,195 @@ func (k Kind) String() string {
 	return "uninitialized"
 }
 
-// Value is a JavaScript value.
-//
-// The representation is a NaN box split across two fields. num holds a real
-// number when the value is a number, and otherwise holds a quiet NaN whose
-// payload encodes the kind; ref holds the pointer for the reference kinds and
-// is nil for primitives. This keeps a Value at 16 bytes (12 where pointers are
-// 4) with no allocation for any kind -- ref is a pointer of no type, which
-// holds a reference without boxing it -- while making the kind check a single
-// mask-and-compare rather than a dynamic dispatch.
-//
-// The one invariant this depends on is that a genuine NaN never collides with a
-// tag. Arithmetic can produce a negative quiet NaN, which would land inside the
-// tag range, so every number that enters a Value goes through Float, which
-// normalizes NaN to the canonical positive form.
-type Value struct {
-	num float64
-	// ref is what a string, symbol, BigInt or object value holds, as a
-	// pointer of no type: the tag in num says which it is. One word is half
-	// what an interface is to copy and to trace, and the kind is known
-	// already, so nothing is asserted to find it. Two internal values ride
-	// on an object's tag, told apart by its payload: an accessor pair, which
-	// is an accessor property's value, and a closure template, which is a
-	// function constant's.
-	ref unsafe.Pointer
-}
+// Value is an 8-byte NaN-boxed JavaScript value matching internal/heap.Value
+// bit-for-bit (docs/engine-heap-design.md, "The 8-byte value"). Zero bits
+// encode +0.0. Value contains no Go pointers.
+type Value uint64
 
-// The payloads of KindObject's tag: an object, or one of the internal values
-// a Value carries.
+var _ [8]byte = [unsafe.Sizeof(Value(0))]byte{}
+
+// Exact tag constants shared with internal/heap.Value.
 const (
-	objPlain    = 0
-	objAccessor = 1
-	objTemplate = 2
+	canonicalNaN  = heap.CanonicalNaNBits
+	tagBase       = heap.TagBase
+	tagUndefined  = heap.TagUndefined
+	tagNull       = heap.TagNull
+	tagBool       = heap.TagBool
+	tagUninit     = heap.TagUninitialized
+	tagDeletedKey = heap.TagDeletedKey
+	tagHole       = heap.TagHole
+
+	objectBits   = heap.TagObject
+	stringBits   = heap.TagString
+	symbolBits   = heap.TagSymbol
+	heapBigBits  = heap.TagHeapBigInt
+	accessorBits = heap.TagAccessor
+	cellBits     = heap.TagCell
+
+	// ShortBigInt: 50-bit signed two's complement in [-2^49, 2^49-1].
+	shortBigBase = heap.ShortBigIntBase
+	shortBigMask = uint64(1<<50 - 1)
+	shortBigMin  = int64(-(1 << 49))
+	shortBigMax  = int64((1 << 49) - 1)
 )
 
-var (
-	objectBits   = math.Float64bits(mkTag(KindObject, objPlain))
-	accessorBits = math.Float64bits(mkTag(KindObject, objAccessor))
-	templateBits = math.Float64bits(mkTag(KindObject, objTemplate))
-)
-
-// accessorValue is an accessor property's value.
-func accessorValue(a *accessor) Value {
-	return Value{num: mkTag(KindObject, objAccessor), ref: unsafe.Pointer(a)}
+// accessorValue boxes an accessor Ref in Value.
+func accessorValue(a accessor) Value {
+	return Value(accessorBits | uint64(a))
 }
 
-// templateValue is a function constant: the template closure_w copies.
-func templateValue(cl *closure) Value {
-	return Value{num: mkTag(KindObject, objTemplate), ref: unsafe.Pointer(cl)}
+// templateValueID boxes a RecordTemplate ID in Value (zero Go pointers).
+func templateValueID(id uint32) Value {
+	return Value(heap.RecordValue(heap.RecordTemplate, id))
 }
 
-// accessorPair is the getter and setter an accessor property's value holds,
-// or nil.
-func (v Value) accessorPair() *accessor {
-	if math.Float64bits(v.num) == accessorBits {
-		return (*accessor)(v.ref)
+// elemsRecordValue boxes a KindRecordWord or KindExotic(*ordElems) Ref in Value.
+func elemsRecordValue(ref heap.Ref) Value {
+	return Value(heap.ElemsRecordValue(ref))
+}
+
+// accessorPair returns the accessor Ref stored in an accessor property value,
+// or 0 if v is not an accessor value.
+func (v Value) accessorPair() accessor {
+	if uint32(uint64(v)>>32) == uint32(accessorBits>>32) {
+		return accessor(uint32(v))
 	}
-	return nil
+	return 0
 }
 
-// template is the closure template a function constant holds, or nil.
-func (v Value) template() *closure {
-	if math.Float64bits(v.num) == templateBits {
-		return (*closure)(v.ref)
-	}
-	return nil
-}
-
-const (
-	// tagBase is a quiet NaN with the sign bit set. Tag payloads occupy the low
-	// 16 bits, which no arithmetic result can reach once NaN is normalized.
-	tagBase = 0xFFF8000000000000
-	// tagMask clears the payload, leaving the pattern that identifies a tagged
-	// value.
-	tagMask = 0xFFFFFFFFFFFF0000
-	// canonicalNaN is the positive quiet NaN that every NaN is normalized to,
-	// chosen because it lies outside the tag range.
-	canonicalNaN = 0x7FF8000000000000
-	// shortBigBase begins the NaNs that hold a BigInt above -2^64 and below
-	// 2^64 in its Value, of two kinds. From shortIntBase on, one in the
-	// int64 range: the low 49 bits of the int64 are the low 49 of num, and
-	// the high 15 which byte of shortBigHigh ref points at. Below it, one
-	// past the int64 range: the low 49 bits of its 65 of two's complement
-	// in num, and the high 16 which byte of shortBigHighX. Every BigInt in
-	// that range is held so, and no other, so two are the same value
-	// exactly when their bits are the same; and which kind a value is is
-	// num's tag alone, so that the int64 range's is a comparison
-	// (isInt64Big).
-	shortBigBase    = 0xFFFC000000000000
-	shortIntBase    = 0xFFFE000000000000
-	shortBigLowBits = 49
-	shortBigLowMask = 1<<shortBigLowBits - 1
-	// heapBigBits is the NaN of a BigInt not held in its Value, whose ref is
-	// its *BigInt: the one below shortBigBase, so that every BigInt is from
-	// heapBigBits up, which one comparison asks.
-	heapBigBits = shortBigBase - 1
-)
-
-// shortBigHigh and shortBigHighX are what a short BigInt's ref points into,
-// at the byte its high bits number, an int64's 15 and another's 16: pointers
-// outside Go's heap, which its collector passes over, for bits a NaN has no
-// room for.
-var (
-	shortBigHigh  [1 << (64 - shortBigLowBits)]byte
-	shortBigHighX [1 << (65 - shortBigLowBits)]byte
-)
-
-// shortBig is the BigInt i, held in the Value.
-func shortBig(i int64) Value {
-	u := uint64(i)
-	return Value{
-		num: math.Float64frombits(shortIntBase | u&shortBigLowMask),
-		ref: unsafe.Pointer(&shortBigHigh[u>>shortBigLowBits]),
-	}
-}
-
-// shortBigMag is the BigInt of sign neg and magnitude mag, below 2^64, held
-// in the Value: as shortBig in the int64 range.
-func shortBigMag(neg bool, mag uint64) Value {
-	if mag < 1<<63 || neg && mag == 1<<63 {
-		x := int64(mag)
-		if neg {
-			x = -x
+// templateID returns the RecordTemplate ID if v is a function constant, or 0.
+func (v Value) templateID() uint32 {
+	if heap.Value(v).IsRecordNumber() {
+		tbl, id := heap.Value(v).Record()
+		if tbl == heap.RecordTemplate {
+			return id
 		}
-		return shortBig(x)
 	}
-	lo, hi := mag, uint64(0)
-	if neg {
-		// 2^65 - mag: its low 64 bits, and the 65th set.
-		lo, hi = -mag, 1
-	}
-	return Value{
-		num: math.Float64frombits(shortBigBase | lo&shortBigLowMask),
-		ref: unsafe.Pointer(&shortBigHighX[lo>>shortBigLowBits|hi<<(64-shortBigLowBits)]),
-	}
+	return 0
 }
 
-// shortBigLow is a short BigInt's two's complement's low 64 bits.
+// tryShortBig encodes i inline as a 50-bit signed ShortBigInt when in
+// [-2^49, 2^49-1].
+func tryShortBig(i int64) (Value, bool) {
+	if i >= shortBigMin && i <= shortBigMax {
+		return Value(shortBigBase | (uint64(i) & shortBigMask)), true
+	}
+	return Undefined, false
+}
+
+// shortBigConst encodes a small constant known to fit in [-2^49, 2^49-1]
+// (e.g. 0, 1, -1) as an inline ShortBigInt.
+func shortBigConst(i int64) Value {
+	return Value(shortBigBase | (uint64(i) & shortBigMask))
+}
+
+// tryShortBigMag encodes (neg, mag) inline as a 50-bit signed ShortBigInt
+// when it fits in [-2^49, 2^49-1].
+func tryShortBigMag(neg bool, mag uint64) (Value, bool) {
+	if !neg && mag <= uint64(shortBigMax) {
+		return Value(shortBigBase | mag), true
+	}
+	if neg && mag <= uint64(1<<49) {
+		return Value(shortBigBase | ((-mag) & shortBigMask)), true
+	}
+	return Undefined, false
+}
+
+// shortBigLow is a short BigInt's two's complement low 64 bits.
 func (v Value) shortBigLow() uint64 {
-	if v.isInt64Big() {
-		return uint64(v.int64Big())
-	}
-	off := uint64(uintptr(v.ref) - uintptr(unsafe.Pointer(&shortBigHighX)))
-	return off<<shortBigLowBits | math.Float64bits(v.num)&shortBigLowMask
+	return uint64(v.int64Big())
 }
 
-// shortBigParts is a short BigInt's sign and magnitude, below 2^64.
+// shortBigParts is a short BigInt's sign and magnitude.
 func (v Value) shortBigParts() (bool, uint64) {
-	if v.isInt64Big() {
-		if x := v.int64Big(); x < 0 {
-			return true, -uint64(x)
-		} else {
-			return false, uint64(x)
-		}
+	if x := v.int64Big(); x < 0 {
+		return true, -uint64(x)
+	} else {
+		return false, uint64(x)
 	}
-	off := uint64(uintptr(v.ref) - uintptr(unsafe.Pointer(&shortBigHighX)))
-	lo := off<<shortBigLowBits | math.Float64bits(v.num)&shortBigLowMask
-	if off>>(64-shortBigLowBits) != 0 {
-		return true, -lo
-	}
-	return false, lo
 }
 
-// heapBig is the BigInt b, which is outside the int64 range.
-func heapBig(b *BigInt) Value {
-	return Value{num: math.Float64frombits(heapBigBits), ref: unsafe.Pointer(b)}
+// heapBig boxes a HeapBigInt Ref in Value with zero Go pointer.
+func heapBig(b BigInt) Value {
+	return Value(heapBigBits | uint64(b))
 }
 
-// isHeapBig reports whether the value is a BigInt outside the int64 range.
-func (v Value) isHeapBig() bool { return math.Float64bits(v.num) == heapBigBits }
+// isHeapBig reports whether the value is a BigInt on the heap.
+func (v Value) isHeapBig() bool { return uint32(uint64(v)>>32) == uint32(heapBigBits>>32) }
 
-// isShortBig reports whether the value is a BigInt held in the Value: one
-// above -2^64 and below 2^64.
-func (v Value) isShortBig() bool { return math.Float64bits(v.num) >= shortBigBase }
+// isShortBig reports whether the value is a 50-bit ShortBigInt held inline.
+func (v Value) isShortBig() bool { return uint64(v) >= shortBigBase }
 
-// isInt64Big reports whether the value is a BigInt in the int64 range, which
-// int64Big is.
-func (v Value) isInt64Big() bool { return math.Float64bits(v.num) >= shortIntBase }
+// isInt64Big reports whether the value is a ShortBigInt (every 50-bit
+// ShortBigInt fits in int64).
+func (v Value) isInt64Big() bool { return uint64(v) >= shortBigBase }
 
-// int64Big is the value of a BigInt isInt64Big has said is in the int64
-// range.
+// int64Big returns the signed 50-bit integer value of a ShortBigInt.
 func (v Value) int64Big() int64 {
-	high := uint64(uintptr(v.ref) - uintptr(unsafe.Pointer(&shortBigHigh)))
-	return int64(high<<shortBigLowBits | math.Float64bits(v.num)&shortBigLowMask)
+	return int64(uint64(v)<<14) >> 14
 }
 
-// mkTag builds the num field for a non-number value.
-func mkTag(k Kind, payload uint8) float64 {
-	return math.Float64frombits(tagBase | uint64(payload)<<8 | uint64(k))
-}
-
-// Pre-built constants for the values that carry no payload, so the common
-// pushes cost a copy rather than a computation.
-var (
-	Undefined     = Value{num: mkTag(KindUndefined, 0)}
-	Null          = Value{num: mkTag(KindNull, 0)}
-	True          = Value{num: mkTag(KindBool, 1)}
-	False         = Value{num: mkTag(KindBool, 0)}
-	uninitialized = Value{num: mkTag(KindUninitialized, 0)}
+// Pre-built constants for the values that carry no payload.
+const (
+	Undefined     Value = Value(tagUndefined)
+	Null          Value = Value(tagNull)
+	True          Value = Value(tagBool | 1)
+	False         Value = Value(tagBool | 0)
+	uninitialized Value = Value(tagUninit)
 )
 
 // Kind returns the value's language type.
+//
+// A tag is compared as the uint32 it is, here and in the functions like
+// IsObject: that is one instruction on amd64 where the word shifted down takes
+// two, and Go's compiler for s390x, before Go 1.28, folds an ordered comparison
+// of a uint64 shifted right, which a switch makes, with a constant of 2^31 to
+// 2^32 as if the constant were negative.
 func (v Value) Kind() Kind {
-	bits := math.Float64bits(v.num)
-	if bits>>51 != tagBase>>51 {
-		// Anything below the tagged NaNs is a real number.
+	b := uint64(v)
+	if b < tagBase {
 		return KindNumber
 	}
-	if bits >= heapBigBits {
+	if b >= shortBigBase {
 		return KindBigInt
 	}
-	return Kind(bits & 0xFF)
+	switch uint32(b >> 32) {
+	case uint32(tagUndefined >> 32):
+		return KindUndefined
+	case uint32(tagNull >> 32):
+		return KindNull
+	case uint32(tagBool >> 32):
+		return KindBool
+	case uint32(tagUninit >> 32):
+		return KindUninitialized
+	case uint32(objectBits >> 32):
+		return KindObject
+	case uint32(stringBits >> 32):
+		return KindString
+	case uint32(symbolBits >> 32):
+		return KindSymbol
+	case uint32(heapBigBits >> 32):
+		return KindBigInt
+	}
+	return KindUndefined
 }
 
-// Float returns a number value.
-//
-// NaN is normalized to a single canonical bit pattern. This is required for
-// correctness, not merely tidiness: an un-normalized negative NaN would be
-// indistinguishable from a tagged value.
+// Float returns a number value, canonicalizing any NaN to CanonicalNaNBits.
 func Float(f float64) Value {
 	if f != f {
-		return Value{num: math.Float64frombits(canonicalNaN)}
+		return Value(canonicalNaN)
 	}
-	return Value{num: f}
+	return Value(math.Float64bits(f))
 }
 
 // Int returns a number value for an integer.
-func Int(i int) Value { return Value{num: float64(i)} }
+func Int(i int) Value { return Value(math.Float64bits(float64(i))) }
 
 // Int32 returns a number value for a signed 32-bit integer.
-func Int32(i int32) Value { return Value{num: float64(i)} }
+func Int32(i int32) Value { return Value(math.Float64bits(float64(i))) }
 
 // Uint32 returns a number value for an unsigned 32-bit integer.
-func Uint32(u uint32) Value { return Value{num: float64(u)} }
+func Uint32(u uint32) Value { return Value(math.Float64bits(float64(u))) }
 
 // Bool returns true or false.
 func Bool(b bool) Value {
@@ -307,188 +254,164 @@ func Bool(b bool) Value {
 	return False
 }
 
-// Str returns a string value, interning short strings through the runtime is
-// the caller's choice; this wraps an already-built *String.
-func Str(s *String) Value {
-	return Value{num: mkTag(KindString, 0), ref: unsafe.Pointer(s)}
+// Str returns a string value.
+func Str(s String) Value {
+	return Value(stringBits | uint64(s))
 }
 
 // Sym returns a symbol value.
-func Sym(s *Symbol) Value {
-	return Value{num: mkTag(KindSymbol, 0), ref: unsafe.Pointer(s)}
-}
-
-// Big returns a BigInt value: held in the Value when it is in the int64
-// range, which keeps none of b.
-func Big(b *BigInt) Value {
-	if b.digits() <= 64/bits.UintSize {
-		// One in the int64 range is held in its Value (bigOf).
-		return bigOf(b.negative(), b.words())
-	}
-	return heapBig(b)
+func Sym(s Symbol) Value {
+	return Value(symbolBits | uint64(s))
 }
 
 // Obj returns an object value.
-func Obj(o *Object) Value {
-	return Value{num: mkTag(KindObject, 0), ref: unsafe.Pointer(o)}
+func Obj(o Object) Value {
+	return Value(objectBits | uint64(o))
 }
 
 // ---------------------------------------------------------------------------
 // Predicates
 // ---------------------------------------------------------------------------
 
-// IsNumber reports whether the value is a number: below every tag, and the
-// NaNs short BigInts are, as every number is once its NaN is normalized.
-// Those begin at tagBase, the first value with the top 13 bits set, which a
-// shift finds without the 64-bit constant a comparison would load.
+// IsNumber reports whether the value is a number, a float64.
 func (v Value) IsNumber() bool {
-	return math.Float64bits(v.num)>>51 != tagBase>>51
+	return uint64(v) < tagBase
 }
 
 // IsUndefined reports whether the value is undefined.
-//
-// The comparison must go through the tag rather than comparing num against
-// Undefined.num: both are NaN bit patterns, and NaN is never equal to itself,
-// so a float comparison would always report false.
-func (v Value) IsUndefined() bool { return v.isTag(KindUndefined) }
+func (v Value) IsUndefined() bool { return v == Undefined }
 
 // IsNull reports whether the value is null.
-func (v Value) IsNull() bool { return v.isTag(KindNull) }
+func (v Value) IsNull() bool { return v == Null }
 
-// IsNullish reports whether the value is null or undefined, the test that ?.
-// and ?? perform.
+// IsNullish reports whether the value is null or undefined.
 func (v Value) IsNullish() bool {
-	bits := math.Float64bits(v.num)
-	if bits&tagMask != tagBase {
-		return false
-	}
-	k := Kind(bits & 0xFF)
-	return k == KindNull || k == KindUndefined
+	return v == Undefined || v == Null
 }
 
 // IsBool reports whether the value is a boolean.
-func (v Value) IsBool() bool { return v.isTag(KindBool) }
+func (v Value) IsBool() bool { return uint32(uint64(v)>>32) == uint32(tagBool>>32) }
 
 // IsString reports whether the value is a string.
-func (v Value) IsString() bool { return v.isTag(KindString) }
+func (v Value) IsString() bool { return uint32(uint64(v)>>32) == uint32(stringBits>>32) }
 
 // IsSymbol reports whether the value is a symbol.
-func (v Value) IsSymbol() bool { return v.isTag(KindSymbol) }
+func (v Value) IsSymbol() bool { return uint32(uint64(v)>>32) == uint32(symbolBits>>32) }
 
 // IsBigInt reports whether the value is a BigInt.
-func (v Value) IsBigInt() bool { return math.Float64bits(v.num) >= heapBigBits }
+func (v Value) IsBigInt() bool {
+	return uint64(v) >= shortBigBase || uint32(uint64(v)>>32) == uint32(heapBigBits>>32)
+}
 
 // IsObject reports whether the value is an object.
-func (v Value) IsObject() bool { return math.Float64bits(v.num) == objectBits }
+func (v Value) IsObject() bool { return uint32(uint64(v)>>32) == uint32(objectBits>>32) }
 
-// IsUninitialized reports whether the value is a binding in its temporal dead
-// zone.
-func (v Value) IsUninitialized() bool { return v.isTag(KindUninitialized) }
+// IsUninitialized reports whether the value is a binding in its temporal dead zone.
+func (v Value) IsUninitialized() bool { return v == uninitialized }
 
 // IsNaN reports whether the value is the number NaN.
-func (v Value) IsNaN() bool { return v.IsNumber() && v.num != v.num }
+func (v Value) IsNaN() bool { return uint64(v) == canonicalNaN }
 
-func (v Value) isTag(k Kind) bool {
-	bits := math.Float64bits(v.num)
-	return bits&tagMask == tagBase && Kind(bits&0xFF) == k
-}
+// IsHeapRef reports whether v carries a 32-bit engine-heap Ref.
+func (v Value) IsHeapRef() bool { return heap.Value(v).IsHeapRef() }
 
 // ---------------------------------------------------------------------------
 // Accessors
-//
-// Each assumes the caller has already established the kind. Getting this wrong
-// is a bug in the engine rather than in user code, so they do not report
-// errors; the accessors that can be reached from a wrong kind return a zero
-// value instead of panicking.
 // ---------------------------------------------------------------------------
 
 // Number returns the numeric payload.
-func (v Value) Number() float64 { return v.num }
+func (v Value) Number() float64 {
+	return math.Float64frombits(uint64(v))
+}
 
 // BoolValue returns the boolean payload.
 func (v Value) BoolValue() bool {
-	return math.Float64bits(v.num)&0xFF00 != 0
+	return uint64(v)&1 != 0
 }
 
-// String returns the string payload.
-func (v Value) String() *String {
-	if v.isTag(KindString) {
-		return (*String)(v.ref)
+// String returns the string payload (0 if not a string).
+func (v Value) String() String {
+	if v.IsString() {
+		return String(uint32(v))
 	}
-	return nil
+	return 0
 }
 
-// Symbol returns the symbol payload.
-func (v Value) Symbol() *Symbol {
-	if v.isTag(KindSymbol) {
-		return (*Symbol)(v.ref)
+// Symbol returns the symbol payload (0 if not a symbol).
+func (v Value) Symbol() Symbol {
+	if v.IsSymbol() {
+		return Symbol(uint32(v))
 	}
-	return nil
+	return 0
 }
 
-// BigInt returns the BigInt payload. One held in the Value is made a BigInt
-// of its own, which the caller may keep.
-func (v Value) BigInt() *BigInt {
-	if v.isShortBig() {
-		neg, mag := v.shortBigParts()
-		var buf bigScratch
-		w := wordsOfUint64(mag, &buf)
-		b := newBigWords(len(w), neg)
-		copy(b.words(), w)
-		return b
+// Object returns the object payload (0 if not an object).
+func (v Value) Object() Object {
+	if v.IsObject() {
+		return Object(uint32(v))
 	}
-	if v.isHeapBig() {
-		return (*BigInt)(v.ref)
-	}
-	return nil
+	return 0
 }
 
-// object is the object a value IsObject has just said it is, read without
-// testing its kind a second time, which the compiler does not fold into the
-// first.
-func (v Value) object() *Object { return (*Object)(v.ref) }
+func (v Value) object() Object         { return Object(uint32(v)) }
+func (v Value) isObjPtr(o Object) bool { return v.IsObject() && Object(uint32(v)) == o }
+func (v Value) stringUnsafe() String   { return String(uint32(v)) }
+func (v Value) heapBigInt() BigInt     { return BigInt(uint32(v)) }
+func (v Value) isImm() bool            { return !heap.Value(v).IsHeapRef() }
+func (v Value) isImmKey() bool         { return !v.isHeapBig() && !v.IsString() }
+func (v Value) NeedsHostRoot() bool    { return heap.Value(v).IsHeapRef() }
+func (v Value) IsHeapBigInt() bool     { return v.isHeapBig() }
+func (v Value) HeapValue() heap.Value  { return heap.Value(v) }
+func (v Value) sameRef(w Value) bool   { return v == w }
+func (v Value) sameBits(w Value) bool  { return v == w }
+func (v Value) immBits() uint64        { return uint64(v) }
+func (v Value) refHashBits() uint64    { return uint64(v) * 0x9e3779b97f4a7c15 }
+func (v Value) isWordKind() bool       { return regWordKind(uint64(v)) }
+func (v Value) rawFloat() float64      { return math.Float64frombits(uint64(v)) }
+func (p *Value) setRawFloat(f float64) { *p = Value(math.Float64bits(f)) }
+func (v *Value) rawInt32() int32       { return int32(uint32(*v)) }
+func (v *Value) setRawInt32(i int32)   { *v = Value(uint64(int64(i))) }
 
-// Object returns the object payload, or nil if the value is not an object.
-func (v Value) Object() *Object {
-	if math.Float64bits(v.num) == objectBits {
-		return (*Object)(v.ref)
+func (p *Value) setNum(f float64) {
+	bits := math.Float64bits(f)
+	if f != f {
+		bits = canonicalNaN
 	}
-	return nil
+	*p = Value(bits)
 }
 
-// refAny is what the value holds, as a pointer of its own type, for what
-// has to know the type: the memory meter's reflection.
-func (v Value) refAny() any {
-	switch bits := math.Float64bits(v.num); {
-	case v.ref == nil:
-		return nil
-	case bits == objectBits:
-		return (*Object)(v.ref)
-	case bits == accessorBits:
-		return (*accessor)(v.ref)
-	case bits == templateBits:
-		return (*closure)(v.ref)
-	case v.isTag(KindString):
-		return (*String)(v.ref)
-	case v.isTag(KindSymbol):
-		return (*Symbol)(v.ref)
-	case v.isHeapBig():
-		return (*BigInt)(v.ref)
+func (p *Value) setImm(v Value) { *p = v }
+
+// floatEq reports whether p's value is the number x: the word of anything else
+// is a NaN's, which equals nothing. It is read as a float where it lies: read
+// as a word, a search of an array moves each between registers.
+func (p *Value) floatEq(x float64) bool { return *(*float64)(unsafe.Pointer(p)) == x }
+
+func (r *Runtime) isTruthFast(v Value) bool {
+	return uint64(v) == trueBits || uint64(v) != falseBits && r.Truthy(v)
+}
+
+func (r *Runtime) regTruth(v Value) (t, ok bool) {
+	switch b := uint64(v); {
+	case b == trueBits:
+		return true, true
+	case b == falseBits:
+		return false, true
+	case uint32(b>>32) == uint32(objectBits>>32):
+		return r.objFlags(Object(uint32(b)))&objHTMLDDA == 0, true
+	case b < tagBase:
+		f := math.Float64frombits(b)
+		return f != 0 && f == f, true
 	}
-	return nil
+	return false, false
 }
 
 // ---------------------------------------------------------------------------
 // Equality
 // ---------------------------------------------------------------------------
 
-// sameBits reports whether two values are the very same bits: the same
-// value, spelled the same way.
-func (v Value) sameBits(w Value) bool {
-	return math.Float64bits(v.num) == math.Float64bits(w.num) && v.ref == w.ref
-}
-
-// StrictEquals implements the === operator, which compares without coercion.
+// StrictEquals implements the === operator for primitive/identity values.
+// For content equality of strings and HeapBigInts use Runtime.StrictEquals.
 func (v Value) StrictEquals(w Value) bool {
 	vk, wk := v.Kind(), w.Kind()
 	if vk != wk {
@@ -496,25 +419,15 @@ func (v Value) StrictEquals(w Value) bool {
 	}
 	switch vk {
 	case KindNumber:
-		// NaN is not equal to itself, and +0 equals -0. Go's == on float64
-		// gives both of these for free.
-		return v.num == w.num
+		return v.Number() == w.Number()
 	case KindUndefined, KindNull:
 		return true
 	case KindBool:
 		return v.BoolValue() == w.BoolValue()
-	case KindString:
-		return v.String().Equals(w.String())
-	case KindSymbol:
-		return v.Symbol() == w.Symbol()
+	case KindString, KindSymbol, KindObject:
+		return v == w
 	case KindBigInt:
-		if v.isShortBig() || w.isShortBig() {
-			// Only another held the same way can be the same value.
-			return v.sameBits(w)
-		}
-		return v.BigInt().Cmp(w.BigInt()) == 0
-	case KindObject:
-		return v.Object() == w.Object()
+		return v == w
 	}
 	return false
 }
@@ -523,10 +436,11 @@ func (v Value) StrictEquals(w Value) bool {
 // the keys of Map and Set: like ===, except that NaN equals itself.
 func (v Value) SameValueZero(w Value) bool {
 	if v.IsNumber() && w.IsNumber() {
-		if v.num != v.num && w.num != w.num {
+		vf, wf := v.Number(), w.Number()
+		if vf != vf && wf != wf {
 			return true
 		}
-		return v.num == w.num
+		return vf == wf
 	}
 	return v.StrictEquals(w)
 }
@@ -535,44 +449,46 @@ func (v Value) SameValueZero(w Value) bool {
 // are distinguished.
 func (v Value) SameValue(w Value) bool {
 	if v.IsNumber() && w.IsNumber() {
-		if v.num != v.num && w.num != w.num {
+		vf, wf := v.Number(), w.Number()
+		if vf != vf && wf != wf {
 			return true
 		}
-		if v.num == 0 && w.num == 0 {
-			return math.Signbit(v.num) == math.Signbit(w.num)
+		if vf == 0 && wf == 0 {
+			return math.Signbit(vf) == math.Signbit(wf)
 		}
-		return v.num == w.num
+		return vf == wf
 	}
 	return v.StrictEquals(w)
 }
 
-// Truthy implements the ToBoolean abstract operation.
+// Truthy implements ToBoolean for primitive values. For values that may be
+// HTMLDDA objects, callers inside the VM use Runtime.Truthy.
 func (v Value) Truthy() bool {
 	switch v.Kind() {
 	case KindNumber:
-		// Zero, negative zero and NaN are all falsy.
-		return v.num != 0 && v.num == v.num
+		f := v.Number()
+		return f != 0 && f == f
 	case KindUndefined, KindNull:
 		return false
 	case KindBool:
 		return v.BoolValue()
 	case KindString:
-		return v.String().Len() != 0
+		ref := uint32(v)
+		return ref != 0 && ref != uint32(heap.ImmortalEmptyString())
 	case KindBigInt:
 		if v.isShortBig() {
-			// Zero is in the int64 range.
-			return !v.isInt64Big() || v.int64Big() != 0
+			return v.int64Big() != 0
 		}
-		return !v.BigInt().IsZero()
+		// Every HeapBigInt lies strictly outside [-2^49, 2^49-1] and is non-zero.
+		return true
 	case KindObject:
-		// Every object is truthy but document.all.
-		return v.Object().flags&objHTMLDDA == 0
+		return true
 	}
-	// Symbols are always truthy.
 	return true
 }
 
-// TypeOf implements the typeof operator.
+// TypeOf implements typeof for primitive values. For objects (which may be
+// HTMLDDA or callable), use Runtime.TypeOf.
 func (v Value) TypeOf() string {
 	switch v.Kind() {
 	case KindNumber:
@@ -580,7 +496,6 @@ func (v Value) TypeOf() string {
 	case KindUndefined:
 		return "undefined"
 	case KindNull:
-		// typeof null is "object", a mistake preserved for compatibility.
 		return "object"
 	case KindBool:
 		return "boolean"
@@ -591,28 +506,20 @@ func (v Value) TypeOf() string {
 	case KindBigInt:
 		return "bigint"
 	case KindObject:
-		o := v.Object()
-		if o.flags&objHTMLDDA != 0 {
-			return "undefined"
-		}
-		if o.IsCallable() {
-			return "function"
-		}
 		return "object"
 	}
 	return "undefined"
 }
 
-// trueBits and falseBits are how true and false are spelled, which a branch
-// compares a value against before asking it anything more.
-var trueBits, falseBits = math.Float64bits(True.num), math.Float64bits(False.num)
+const (
+	trueBits  = uint64(True)
+	falseBits = uint64(False)
+)
 
-// typeofNames are the answers typeof gives, in typeofStrs's order.
 var typeofNames = [8]string{"undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"}
 
-// typeofString is the string typeof answers for v, made once per runtime.
-func (r *Runtime) typeofString(v Value) *String {
-	name := v.TypeOf()
+func (r *Runtime) typeofString(v Value) String {
+	name := r.TypeOf(v)
 	i := 0
 	switch name {
 	case "object":
@@ -630,12 +537,8 @@ func (r *Runtime) typeofString(v Value) *String {
 	case "function":
 		i = 7
 	}
-	if s := r.typeofStrs[i]; s != nil && typeofNames[i] == name {
-		return s
-	}
-	s := NewString(name)
 	if typeofNames[i] == name {
-		r.typeofStrs[i] = s
+		return typeofOfStr[struct{}](r, i)
 	}
-	return s
+	return r.newString(name)
 }

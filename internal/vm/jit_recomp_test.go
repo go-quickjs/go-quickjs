@@ -63,7 +63,7 @@ function loop(n, m) { var s = 0; for (var i = 0; i < n; i++) { s = s + 1; if (i 
 		call(100, "50")
 	}
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("loop"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	e := cl.closureCode.jitReg
 	if e == nil || e.code == nil {
 		t.Fatal("loop not compiled")
@@ -142,7 +142,7 @@ func TestJITLearnedResumeCompiled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || v.String().Go() != want.String().Go() {
+		if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || r.strGo(v.String()) != ref.strGo(want.String()) {
 			t.Fatalf("%s = %v, %v; want %v", src, v, err, want)
 		}
 	}
@@ -202,7 +202,7 @@ func TestJITRegReoptimizeRoom(t *testing.T) {
 	s := r.jit
 	compiled := func(name string) (*closure, jitKey, *jitRegEntry) {
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		key := r.jitRegKeyOf(cl)
 		e := s.regCache[key]
 		if e == nil || e.code == nil || e.invalid {

@@ -16,12 +16,14 @@ func (r *Runtime) initTemporalBuiltins() {
 	r.defineLazyGlobal("Temporal", (*Runtime).buildTemporal)
 }
 
-func (r *Runtime) buildTemporal() *Object {
-	if r.temporalNamespace != nil {
+func (r *Runtime) buildTemporal() Object {
+	if r.temporalNamespace != 0 {
 		return r.temporalNamespace
 	}
-	ns := newObject(r.proto.object, ClassObject)
-	keyOrder[struct{}](r, ns, nil, "Temporal")
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
+	ns := r.newObj(r.proto.object, ClassObject)
+	keyOrder[struct{}](r, ns, 0, "Temporal")
 	r.temporalNamespace = ns
 	r.defToStringTag(ns, "Temporal")
 	r.initTemporalDuration(ns)
@@ -40,14 +42,14 @@ func (r *Runtime) buildTemporal() *Object {
 // V8's messages give it.
 type temporalKind[T any] struct {
 	r     *Runtime
-	proto *Object
+	proto Object
 	name  string // "PlainDate"
 }
 
 // temporalThis is the receiver's value, or V8's TypeError for another.
 func temporalThis[T any](r *Runtime, this Value, method string) (T, error) {
 	if this.IsObject() {
-		if v, ok := this.Object().dataOf().(T); ok {
+		if v, ok := r.objData(this.Object()).(T); ok {
 			return v, nil
 		}
 	}
@@ -56,36 +58,43 @@ func temporalThis[T any](r *Runtime, this Value, method string) (T, error) {
 }
 
 // temporalObject is a new object of a Temporal type holding a value.
-func temporalObject(proto *Object, v any) Value {
-	o := newObjectExt(proto, ClassObject, objExtensible)
-	o.setData(v)
+func (r *Runtime) temporalObject(proto Object, v any) Value {
+	o := r.newObjExt(proto, ClassObject, objExtensible)
+	r.objSetData(o, v)
 	return Obj(o)
 }
 
 // ctor defines the constructor, which V8 refuses to call without new, and
 // whose instances take their prototype from new.target once made.
-func (k temporalKind[T]) ctor(ns *Object, length int, make func(rt *Runtime, args []Value) (T, error)) *Object {
+func (k temporalKind[T]) ctor(ns Object, length int, make func(rt *Runtime, args []Value) (T, error)) Object {
 	proto := k.proto
+	name := k.name
 	c, data := k.r.newSlabFuncObject(k.r.proto.function, ClassFunction)
-	*data = funcData{name: nameOf(k.name), length: int32(length), ctorKind: ctorBase, realm: k.r.Realm,
+	*data = funcData{
+		name:     nameOf(name),
+		length:   int32(length),
+		ctorKind: ctorBase,
+		realm:    k.r.Realm,
+		extra:    &funcExtra{rare: &funcRare{captures: []Value{Obj(proto)}}},
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
 			if !rt.Constructing() {
-				return Undefined, rt.throwTypeError("Method invoked on an object that is not Temporal.%s.", k.name)
+				return Undefined, rt.throwTypeError("Method invoked on an object that is not Temporal.%s.", name)
 			}
 			v, err := make(rt, args)
 			if err != nil {
 				return Undefined, err
 			}
-			p, err := rt.protoFromNewTargetErr(proto)
+			p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
 			if err != nil {
 				return Undefined, err
 			}
-			return temporalObject(p, v), nil
-		}}
-	c.setOwnRaw(atomPrototype, Obj(proto), 0)
+			return rt.temporalObject(p, v), nil
+		},
+	}
+	k.r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
 	// The keys of both in V8's order (keyorder.go).
 	keyOrder[struct{}](k.r, c, proto, k.name)
-	proto.setOwnRaw(atomConstructor, Obj(c), propWritable|propConfigurable)
+	k.r.objSetOwnRaw(proto, atomConstructor, Obj(c), propWritable|propConfigurable)
 	// Named, so that another realm's new.target without a prototype of its
 	// own finds its realm's counterpart of this one.
 	k.r.registerIntrinsic("Temporal."+k.name, proto)
@@ -121,9 +130,10 @@ func (k temporalKind[T]) getter(name string, fn func(rt *Runtime, v T) (Value, e
 
 // valueOf defines valueOf, which a Temporal value refuses.
 func (k temporalKind[T]) valueOf() {
+	name := k.name
 	k.r.defMethod(k.proto, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return Undefined, rt.throwTypeError("Do not use Temporal.%s.prototype.valueOf; use Temporal.%s.prototype.compare for comparison.",
-			k.name, k.name)
+			name, name)
 	})
 }
 
@@ -134,7 +144,7 @@ func (k temporalKind[T]) toJSON(json func(rt *Runtime, v T) (string, error)) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(s)), nil
+		return Str(rt.newString(s)), nil
 	})
 }
 
@@ -143,7 +153,7 @@ func (k temporalKind[T]) toJSON(json func(rt *Runtime, v T) (string, error)) {
 func (k temporalKind[T]) toLocaleString(required, defaults intl.DateTimeComponents) {
 	method := "Temporal." + k.name + ".prototype.toLocaleString"
 	k.method("toLocaleString", 0, func(rt *Runtime, v T, args []Value) (Value, error) {
-		return rt.temporalToLocaleString(method, temporalObject(nil, v), args, required, defaults)
+		return rt.temporalToLocaleString(method, rt.temporalObject(0, v), args, required, defaults)
 	})
 }
 
@@ -158,32 +168,32 @@ func temporalDateGetters[T any](k temporalKind[T], date func(T) temporal.PlainDa
 	}
 	for _, g := range []struct {
 		name string
-		get  func(temporal.PlainDate) Value
+		get  func(*Runtime, temporal.PlainDate) Value
 	}{
-		{"calendarId", func(d temporal.PlainDate) Value { return Str(NewString(d.Calendar().ID())) }},
-		{"era", func(d temporal.PlainDate) Value {
+		{"calendarId", func(rt *Runtime, d temporal.PlainDate) Value { return Str(rt.newString(d.Calendar().ID())) }},
+		{"era", func(rt *Runtime, d temporal.PlainDate) Value {
 			if era, ok := d.Era(); ok && era != "" {
-				return Str(NewString(era))
+				return Str(rt.newString(era))
 			}
 			return Undefined
 		}},
-		{"eraYear", func(d temporal.PlainDate) Value { return optionalInt(d.EraYear()) }},
-		{"year", func(d temporal.PlainDate) Value { return Int(d.Year()) }},
-		{"month", func(d temporal.PlainDate) Value { return Int(d.Month()) }},
-		{"monthCode", func(d temporal.PlainDate) Value { return Str(NewString(d.MonthCode())) }},
-		{"day", func(d temporal.PlainDate) Value { return Int(d.Day()) }},
-		{"dayOfWeek", func(d temporal.PlainDate) Value { return Int(d.DayOfWeek()) }},
-		{"dayOfYear", func(d temporal.PlainDate) Value { return Int(d.DayOfYear()) }},
-		{"weekOfYear", func(d temporal.PlainDate) Value { return optionalInt(d.WeekOfYear()) }},
-		{"yearOfWeek", func(d temporal.PlainDate) Value { return optionalInt(d.YearOfWeek()) }},
-		{"daysInWeek", func(d temporal.PlainDate) Value { return Int(d.DaysInWeek()) }},
-		{"daysInMonth", func(d temporal.PlainDate) Value { return Int(d.DaysInMonth()) }},
-		{"daysInYear", func(d temporal.PlainDate) Value { return Int(d.DaysInYear()) }},
-		{"monthsInYear", func(d temporal.PlainDate) Value { return Int(d.MonthsInYear()) }},
-		{"inLeapYear", func(d temporal.PlainDate) Value { return Bool(d.InLeapYear()) }},
+		{"eraYear", func(_ *Runtime, d temporal.PlainDate) Value { return optionalInt(d.EraYear()) }},
+		{"year", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.Year()) }},
+		{"month", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.Month()) }},
+		{"monthCode", func(rt *Runtime, d temporal.PlainDate) Value { return Str(rt.newString(d.MonthCode())) }},
+		{"day", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.Day()) }},
+		{"dayOfWeek", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.DayOfWeek()) }},
+		{"dayOfYear", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.DayOfYear()) }},
+		{"weekOfYear", func(_ *Runtime, d temporal.PlainDate) Value { return optionalInt(d.WeekOfYear()) }},
+		{"yearOfWeek", func(_ *Runtime, d temporal.PlainDate) Value { return optionalInt(d.YearOfWeek()) }},
+		{"daysInWeek", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.DaysInWeek()) }},
+		{"daysInMonth", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.DaysInMonth()) }},
+		{"daysInYear", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.DaysInYear()) }},
+		{"monthsInYear", func(_ *Runtime, d temporal.PlainDate) Value { return Int(d.MonthsInYear()) }},
+		{"inLeapYear", func(_ *Runtime, d temporal.PlainDate) Value { return Bool(d.InLeapYear()) }},
 	} {
 		get := g.get
-		k.getter(g.name, func(rt *Runtime, v T) (Value, error) { return get(date(v)), nil })
+		k.getter(g.name, func(rt *Runtime, v T) (Value, error) { return get(rt, date(v)), nil })
 	}
 }
 
@@ -265,50 +275,50 @@ func (r *Runtime) temporalNowZoned(v Value) (temporal.ZonedDateTime, error) {
 	return z, r.temporalErr(err)
 }
 
-func (r *Runtime) initTemporalNow(ns *Object) {
-	now := newObject(r.proto.object, ClassObject)
-	keyOrder[struct{}](r, now, nil, "Temporal.Now")
+func (r *Runtime) initTemporalNow(ns Object) {
+	now := r.newObj(r.proto.object, ClassObject)
+	keyOrder[struct{}](r, now, 0, "Temporal.Now")
 	r.defMethod(now, "instant", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		i, err := rt.temporalNowInstant()
 		if err != nil {
 			return Undefined, err
 		}
-		return temporalObject(rt.temporalInstantProto, i), nil
+		return rt.temporalObject(rt.temporalInstantProto, i), nil
 	})
 	r.defMethod(now, "timeZoneId", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		tz, err := rt.temporalSystemZone()
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(tz.Identifier())), nil
+		return Str(rt.newString(tz.Identifier())), nil
 	})
 	r.defMethod(now, "zonedDateTimeISO", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		z, err := rt.temporalNowZoned(arg(args, 0))
 		if err != nil {
 			return Undefined, err
 		}
-		return temporalObject(rt.temporalZonedDateTimeProto, z), nil
+		return rt.temporalObject(rt.temporalZonedDateTimeProto, z), nil
 	})
 	r.defMethod(now, "plainDateTimeISO", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		z, err := rt.temporalNowZoned(arg(args, 0))
 		if err != nil {
 			return Undefined, err
 		}
-		return temporalObject(rt.temporalPlainDateTimeProto, z.ToPlainDateTime()), nil
+		return rt.temporalObject(rt.temporalPlainDateTimeProto, z.ToPlainDateTime()), nil
 	})
 	r.defMethod(now, "plainDateISO", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		z, err := rt.temporalNowZoned(arg(args, 0))
 		if err != nil {
 			return Undefined, err
 		}
-		return temporalObject(rt.temporalPlainDateProto, z.ToPlainDate()), nil
+		return rt.temporalObject(rt.temporalPlainDateProto, z.ToPlainDate()), nil
 	})
 	r.defMethod(now, "plainTimeISO", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		z, err := rt.temporalNowZoned(arg(args, 0))
 		if err != nil {
 			return Undefined, err
 		}
-		return temporalObject(rt.temporalPlainTimeProto, z.ToPlainTime()), nil
+		return rt.temporalObject(rt.temporalPlainTimeProto, z.ToPlainTime()), nil
 	})
 	r.defToStringTag(now, "Temporal.Now")
 	r.defValue(ns, "Now", Obj(now))

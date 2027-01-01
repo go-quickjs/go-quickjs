@@ -46,7 +46,7 @@ func TestJITRegInlinedByCodeReplaced(t *testing.T) {
 	calls, invalidated := 0, false
 	var hostsBefore uint64
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("replaceRun"), Obj(rt.newNativeFunc("replaceRun", 0,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("replaceRun"), Obj(rt.newNativeFunc("replaceRun", 0,
 			func(rt *Runtime, this Value, args []Value) (Value, error) {
 				if rt != r {
 					return Undefined, nil
@@ -54,12 +54,12 @@ func TestJITRegInlinedByCodeReplaced(t *testing.T) {
 				if calls++; calls%2 == 1 {
 					return Undefined, nil
 				}
-				fd := rt.global.getOwn(rt.atoms.intern("run")).value().Object().fn()
+				fd := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("run")).value().Object())
 				e := jitRegEntryOfForTest(rt, fd.closure)
 				if e == nil || e.code == nil || e.invalid {
 					return Undefined, nil
 				}
-				get := rt.global.getOwn(rt.atoms.intern("get")).value().Object().fn().closure
+				get := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("get")).value().Object()).closure
 				inlines := false
 				for _, x := range jitInlinedOfForTest(rt, fd.closure) {
 					inlines = inlines || x.fn == get.fn
@@ -86,7 +86,7 @@ func TestJITRegInlinedByCodeReplaced(t *testing.T) {
 		src = "''+(" + src + ")"
 		wv, werr := want.Run(compileForTest(t, src))
 		gv, gerr := r.Run(compileForTest(t, src))
-		if werr != nil || gerr != nil || gv.String().Go() != wv.String().Go() {
+		if werr != nil || gerr != nil || r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("round %d (%s): %v, %v; interpreter %v, %v", i, src, gv, gerr, wv, werr)
 		}
 	}
@@ -95,7 +95,7 @@ func TestJITRegInlinedByCodeReplaced(t *testing.T) {
 	}
 	life := jitRegLifeForTest(r, "run")
 	if life == nil {
-		fd := r.global.getOwn(r.atoms.intern("run")).value().Object().fn()
+		fd := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object())
 		if e := jitRegEntryOfForTest(r, fd.closure); e != nil {
 			life = e.life
 		}

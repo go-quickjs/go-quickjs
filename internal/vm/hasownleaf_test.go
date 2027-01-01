@@ -40,11 +40,11 @@ func TestHasOwnPropertyLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "4090000,2000,2000,TypeError"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want Node's %s", got, want)
 	}
-	m := r.proto.object.getOwn(r.atoms.intern("hasOwnProperty"))
-	if fd := m.value().Object().fn(); fd.elemOp != elemObjHasOwn {
+	m := r.objGetOwn(r.proto.object, r.atoms.intern("hasOwnProperty"))
+	if fd := r.objFn(m.value().Object()); fd.elemOp != elemObjHasOwn {
 		t.Errorf("hasOwnProperty's op is %d, want elemObjHasOwn", fd.elemOp)
 	}
 }

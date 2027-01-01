@@ -218,9 +218,9 @@ func TestJITFinishCallOps(t *testing.T) {
 		}
 		const wb = 5
 		for i := range regs {
-			r.stack[wb+i] = Str(NewString(fmt.Sprintf("register %d", i)))
+			r.stack[wb+i] = Str(r.newString(fmt.Sprintf("register %d", i)))
 		}
-		next, ok, err := r.regFinishCall(f, &regCode{code: unsafe.Pointer(&code[0]), rc: rc}, wb, 0, Str(NewString("answer")), nil)
+		next, ok, err := r.regFinishCall(f, &regCode{code: unsafe.Pointer(&code[0]), rc: rc}, wb, 0, Str(r.newString("answer")), nil)
 		if next != 1 || !ok || err != nil {
 			t.Errorf("%s: on at %d, %v, %v", op, next, ok, err)
 		}
@@ -229,10 +229,10 @@ func TestJITFinishCallOps(t *testing.T) {
 			if w == "" {
 				w = fmt.Sprintf("register %d", i)
 			}
-			if got := r.stack[wb+i].String().Go(); got != w {
+			if got := r.strGo(r.stack[wb+i].String()); got != w {
 				t.Errorf("%s: register %d holds %q, want %q (%s)", op, i, got, w, rc.Format(0))
 			}
-			r.stack[wb+i] = Value{}
+			r.stack[wb+i] = 0
 		}
 	}
 }
@@ -328,12 +328,12 @@ func finishCallAgrees(t *testing.T, fn, getter, answer string, background bool) 
 	r.SetJITBackground(background)
 	cuts := 0
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("cut"), Obj(rt.newNativeFunc("cut", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("cut"), Obj(rt.newNativeFunc("cut", 1,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				if rt != r {
 					return Undefined, nil
 				}
-				cl := jitGlobalClosureForTest(rt, args[0].String().Go())
+				cl := jitGlobalClosureForTest(rt, rt.strGo(args[0].String()))
 				if e := jitRegEntryOfForTest(rt, cl); e != nil && e.code != nil && !e.invalid {
 					rt.jitRegInvalidate(cl, e, "test", jitTierSite{nil, -1, -1})
 					cuts++
@@ -351,8 +351,8 @@ func finishCallAgrees(t *testing.T, fn, getter, answer string, background bool) 
 		if werr != nil || gerr != nil {
 			t.Fatalf("round %d (%s): %v; interpreter %v", i, src, gerr, werr)
 		}
-		if gv.String().Go() != wv.String().Go() {
-			t.Errorf("%s, round %d (%s): %s; interpreter %s", getter, i, src, gv.String().Go(), wv.String().Go())
+		if r.strGo(gv.String()) != want.strGo(wv.String()) {
+			t.Errorf("%s, round %d (%s): %s; interpreter %s", getter, i, src, r.strGo(gv.String()), want.strGo(wv.String()))
 		}
 	}
 	if cuts == 0 && !background {

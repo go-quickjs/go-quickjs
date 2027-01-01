@@ -3,6 +3,8 @@ package vm
 import (
 	"fmt"
 	"sort"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The extension points a host builds on: modules whose exports come from Go,
@@ -41,7 +43,7 @@ func (r *Runtime) DefineNativeModule(specifier string, exports []NativeExport) *
 	copy(sorted, exports)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 	for _, e := range sorted {
-		m.env.setOwnRaw(r.atoms.intern(e.Name), e.Value, propEnumerable)
+		r.objSetOwnRaw(m.env, r.atoms.intern(e.Name), e.Value, propEnumerable)
 		m.exports[e.Name] = e.Name
 	}
 	if r.modules == nil {
@@ -69,7 +71,7 @@ func (r *Runtime) DefineSyntheticModule(specifier string, names []string, evalua
 		if _, ok := m.exports[name]; ok {
 			continue
 		}
-		m.env.setOwnRaw(r.atoms.intern(name), Undefined, propEnumerable)
+		r.objSetOwnRaw(m.env, r.atoms.intern(name), Undefined, propEnumerable)
 		m.exports[name] = name
 	}
 	// It imports nothing, so there is nothing to link.
@@ -91,31 +93,31 @@ func (r *Runtime) nativeModule(specifier string) *Module {
 
 // NewPlainObject returns an ordinary empty object, for a host assembling a
 // value to hand to script.
-func (r *Runtime) NewPlainObject() *Object { return newObject(r.proto.object, ClassObject) }
+func (r *Runtime) NewPlainObject() Object { return r.newObj(r.proto.object, ClassObject) }
 
 // NewArrayOf returns an array holding the given values.
-func (r *Runtime) NewArrayOf(vals []Value) *Object { return r.newArrayFrom(vals) }
+func (r *Runtime) NewArrayOf(vals []Value) Object { return r.newArrayFrom(vals) }
 
 // NewFunc returns a callable object wrapping a Go function.
-func (r *Runtime) NewFunc(name string, length int, fn NativeFunc) *Object {
+func (r *Runtime) NewFunc(name string, length int, fn NativeFunc) Object {
 	return r.newNativeFunc(name, length, fn)
 }
 
 // DefineProp installs a data property that a script may write, enumerate and
 // delete, which is what a plain assignment would have made.
-func (r *Runtime) DefineValue(o *Object, name string, v Value) {
-	o.setOwnRaw(r.atoms.intern(name), v, propDefault)
+func (r *Runtime) DefineValue(o Object, name string, v Value) {
+	r.objSetOwnRaw(o, r.atoms.intern(name), v, propDefault)
 }
 
 // DefineMethod installs a method the way a built-in one is installed: writable
 // and configurable, but not enumerable.
-func (r *Runtime) DefineMethod(o *Object, name string, length int, fn NativeFunc) *Object {
+func (r *Runtime) DefineMethod(o Object, name string, length int, fn NativeFunc) Object {
 	return r.defMethod(o, name, length, fn)
 }
 
 // DefineGetter installs a read-only accessor, which is how a host exposes
 // something it computes on demand.
-func (r *Runtime) DefineGetter(o *Object, name string, fn NativeFunc) {
+func (r *Runtime) DefineGetter(o Object, name string, fn NativeFunc) {
 	r.defGetter(o, name, fn)
 }
 
@@ -125,13 +127,10 @@ func (r *Runtime) DefineGetter(o *Object, name string, fn NativeFunc) {
 // response: an array of numbers would be a hundred times the memory and
 // nothing a script could pass to anything expecting bytes.
 func (r *Runtime) NewUint8ArrayOf(b []byte) Value {
-	o := newObject(r.typedArrayProtoFor(elemUint8), ClassTypedArray)
-	buf := newObject(r.arrayBufferProto, ClassArrayBuffer)
 	storage := make([]byte, len(b))
 	copy(storage, b)
-	buf.setData(&arrayBufferData{bytes: storage})
-	o.setData(r.cacheView(&typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(b)}))
-	return Obj(o)
+	buf := r.newBufferOf(r.arrayBufferProto, &arrayBufferData{bytes: storage})
+	return Obj(r.newViewOf(r.typedArrayProtoFor(elemUint8), &typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(b)}))
 }
 
 // NewArrayBufferOf returns an ArrayBuffer over b itself, not a copy. external
@@ -140,9 +139,7 @@ func (r *Runtime) NewUint8ArrayOf(b []byte) Value {
 // immutable makes the buffer immutable: read, and never written, detached or
 // transferred.
 func (r *Runtime) NewArrayBufferOf(b []byte, external, immutable bool) Value {
-	buf := newObject(r.arrayBufferProto, ClassArrayBuffer)
-	buf.setData(&arrayBufferData{bytes: b, external: external, immutable: immutable})
-	return Obj(buf)
+	return Obj(r.newBufferOf(r.arrayBufferProto, &arrayBufferData{bytes: b, external: external, immutable: immutable}))
 }
 
 // NewTypedArrayOf returns a typed array of the kind named -- "Float64Array"
@@ -159,8 +156,8 @@ func (r *Runtime) NewTypedArrayOf(kind string, buffer Value) (Value, error) {
 		return Undefined, fmt.Errorf("no typed array is called %s", kind)
 	}
 	var b *arrayBufferData
-	if buffer.IsObject() && buffer.Object().class == ClassArrayBuffer {
-		b, _ = buffer.Object().dataOf().(*arrayBufferData)
+	if buffer.IsObject() && r.objClass(buffer.Object()) == ClassArrayBuffer {
+		b, _ = r.objData(buffer.Object()).(*arrayBufferData)
 	}
 	if b == nil || b.detached {
 		return Undefined, fmt.Errorf("a %s is made over an ArrayBuffer", kind)
@@ -169,8 +166,8 @@ func (r *Runtime) NewTypedArrayOf(kind string, buffer Value) (Value, error) {
 	if len(b.bytes)%size != 0 {
 		return Undefined, fmt.Errorf("a %s over %d bytes would end part-way through an element", kind, len(b.bytes))
 	}
-	o := newObject(r.typedArrayProtoFor(elemType(k)), ClassTypedArray)
-	o.setData(r.cacheView(&typedArrayData{buffer: buffer.Object(), kind: elemType(k), fixedLength: len(b.bytes) / size}))
+	o := r.newObj(r.typedArrayProtoFor(elemType(k)), ClassTypedArray)
+	r.objSetData(o, r.cacheView(&typedArrayData{buffer: buffer.Object(), kind: elemType(k), fixedLength: len(b.bytes) / size}))
 	return Obj(o), nil
 }
 
@@ -187,7 +184,7 @@ func (r *Runtime) Bytes(v Value) ([]byte, bool) {
 		return nil, false
 	}
 	o := v.Object()
-	switch data := o.dataOf().(type) {
+	switch data := r.objData(o).(type) {
 	case *arrayBufferData:
 		if data.detached {
 			return nil, false
@@ -219,7 +216,7 @@ func (r *Runtime) ImmutableBytes(v Value) bool {
 	if !v.IsObject() {
 		return false
 	}
-	switch data := v.Object().dataOf().(type) {
+	switch data := r.objData(v.Object()).(type) {
 	case *arrayBufferData:
 		return data.immutable
 	case *typedArrayData:
@@ -238,17 +235,45 @@ func (r *Runtime) ImmutableBytes(v Value) bool {
 // settling a promise from script does; the host runs them by draining the job
 // queue. Settling one twice does nothing, as it does in script.
 type HostPromise struct {
-	rt      *Runtime
-	promise *Object
-	resolve *Object
-	reject  *Object
+	rt          *Runtime
+	promise     Object
+	resolve     Object
+	reject      Object
+	promiseRoot *heap.RootCell
+	resolveRoot *heap.RootCell
+	rejectRoot  *heap.RootCell
+	used        bool
 }
 
 // NewHostPromise returns a pending promise and the means to settle it.
 func (r *Runtime) NewHostPromise() *HostPromise {
 	p := r.newPromise()
 	resolve, reject := r.resolvingFunctions(p)
-	return &HostPromise{rt: r, promise: p, resolve: resolve, reject: reject}
+	return &HostPromise{
+		rt:          r,
+		promise:     p,
+		resolve:     resolve,
+		reject:      reject,
+		promiseRoot: r.NewHostRoot(Obj(p)),
+		resolveRoot: r.NewHostRoot(Obj(resolve)),
+		rejectRoot:  r.NewHostRoot(Obj(reject)),
+	}
+}
+
+// settled lets go of the functions, which do nothing more. The promise is
+// the host's as long as it has h, which may hand it to script only now; its
+// root goes with h.
+func (h *HostPromise) settled() {
+	if h.resolveRoot != nil {
+		h.rt.ReleaseHostRoot(h.resolveRoot)
+		h.resolveRoot = nil
+	}
+	if h.rejectRoot != nil {
+		h.rt.ReleaseHostRoot(h.rejectRoot)
+		h.rejectRoot = nil
+	}
+	h.resolve = 0
+	h.reject = 0
 }
 
 // Value is the promise itself, which is what a host hands back to script.
@@ -257,19 +282,32 @@ func (h *HostPromise) Value() Value { return Obj(h.promise) }
 // Resolve settles the promise with a value. A thenable is adopted, so
 // resolving with another promise makes this one follow it.
 func (h *HostPromise) Resolve(v Value) {
+	if h.used {
+		return
+	}
+	h.used = true
 	defer h.rt.hostLeave(h.rt.frameDepth)
+	defer h.settled()
 	_, _ = h.rt.callObject(h.resolve, Undefined, []Value{v}, Undefined)
 }
 
 // Reject settles the promise with a reason.
 func (h *HostPromise) Reject(v Value) {
+	if h.used {
+		return
+	}
+	h.used = true
 	defer h.rt.hostLeave(h.rt.frameDepth)
+	defer h.settled()
 	_, _ = h.rt.callObject(h.reject, Undefined, []Value{v}, Undefined)
 }
 
 // RejectError rejects with an Error carrying the message of a Go error, which
 // is what a host operation that failed usually has to offer.
 func (h *HostPromise) RejectError(err error) {
+	if h.used {
+		return
+	}
 	h.Reject(h.rt.NewError("Error", err.Error()))
 }
 
@@ -295,8 +333,8 @@ func (r *Runtime) EnqueueJob(fn func()) { r.enqueueJob(fn) }
 // the sequence early. Once it has ended, at its end, by an error or by
 // return, stop has been called and next answers done.
 func (r *Runtime) NewHostIterator(next func() (Value, bool, error), stop func()) Value {
-	o := newObjectExt(r.hostIterProto(), ClassObject, objExtensible)
-	o.setData(&hostIter{next: next, stop: stop})
+	o := r.newObjExt(r.hostIterProto(), ClassObject, objExtensible)
+	r.objSetData(o, &hostIter{next: next, stop: stop})
 	return Obj(o)
 }
 
@@ -319,14 +357,14 @@ func (h *hostIter) end() {
 
 // hostIterProto is the realm's prototype of host iterators, made when one
 // is first asked for.
-func (r *Runtime) hostIterProto() *Object {
-	if p := r.proto.hostIter; p != nil {
+func (r *Runtime) hostIterProto() Object {
+	if p := r.proto.hostIter; p != 0 {
 		return p
 	}
-	p := newObject(r.proto.iterator, ClassObject)
+	p := r.newObj(r.proto.iterator, ClassObject)
 	of := func(rt *Runtime, this Value, name string) (*hostIter, error) {
 		if this.IsObject() {
-			if h, ok := this.Object().dataOf().(*hostIter); ok {
+			if h, ok := rt.objData(this.Object()).(*hostIter); ok {
 				if h.running {
 					return nil, rt.throwTypeError("the iterator is already running")
 				}
@@ -347,6 +385,7 @@ func (r *Runtime) hostIterProto() *Object {
 		v, ok, err := h.next()
 		h.running = false
 		if err != nil || !ok {
+			rt.holdThrown(err)
 			h.end()
 			if err != nil {
 				return Undefined, err
@@ -372,10 +411,10 @@ func (r *Runtime) hostIterProto() *Object {
 // rejected. The caller is taking the promise's result, as a then does, so a
 // rejection -- now, or later for one still pending -- counts as handled.
 func (r *Runtime) PromiseResult(v Value) (result Value, settled, rejected, ok bool) {
-	if !v.IsObject() || v.Object().class != ClassPromise {
+	if !v.IsObject() || r.objClass(v.Object()) != ClassPromise {
 		return Undefined, false, false, false
 	}
-	p, ok := v.Object().dataOf().(*promiseData)
+	p, ok := r.objData(v.Object()).(*promiseData)
 	if !ok {
 		return Undefined, false, false, false
 	}

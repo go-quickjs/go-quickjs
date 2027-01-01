@@ -7,18 +7,20 @@ import "github.com/go-quickjs/go-quickjs/internal/jit/propread"
 // code's are from baseline's Layout.
 func propLayout() *propread.Layout {
 	return &propread.Layout{
-		CacheShape: off("propCache.shape"), CacheP1: off("propCache.p1"), CacheS1: off("propCache.s1"),
-		CacheP2: off("propCache.p2"), CacheS2: off("propCache.s2"), CacheIdx: off("propCache.idx"),
-		ObjShape: off("Object.shape"), ObjValp: off("Object.valp"), ObjValn: off("Object.valn"),
-		ObjClass: offObjClass, ObjFlags: offObjFlags,
-		ShapeKeys: off("shape.keys"), ShapeIndex: offShapeIndex, ShapeProto: off("shape.proto"),
+		CacheShape: offPCShape, CacheP1: offPCP1, CacheS1: offPCS1,
+		CacheP2: offPCP2, CacheS2: offPCS2, CacheIdx: offPCIdx,
+		ObjShape: offHdrAux32, ObjValp: offObjVals, ObjValn: offObjValn,
+		ObjClass: offHdrKind, ObjFlags: offHdrAux16,
+		ShapeKeys: offShapeKeys, ShapeIndex: offShapeIndex, ShapeProto: offShapeProto,
 		ShapeUnique: off("shape.unique"), ShapeLoose: off("shape.loose"), ShapePristine: off("shape.pristine"),
-		KeySize: size("propKey"), KeyKey: off("propKey.key"), KeyFlags: off("propKey.flags"),
+		KeySize: sizePropKey, KeyKey: offPKKey, KeyFlags: offPKFlags,
 		IdxRecent: off("propIndex.recent"), IdxSlots: off("propIndex.slots") + off("slotTable.e"),
 		RecentSize: size("recentKey"), RecentKey: off("recentKey.key"), RecentIdx: off("recentKey.idx"),
 		SlotSize: size("slotEntry"), SlotKey: off("slotEntry.key"), SlotIdx: off("slotEntry.idx"),
 		SlotHomeMul: slotHomeMul, SlotHomeShift: slotHomeShift, SlotEmpty: slotEmpty,
-		RealmGlobal: offRealmGlobal, CtxDictShape: ncDictShape, CtxScratchKey: scr(sEnd),
+		RealmGlobal: off("Realm.global"), CtxDictShape: off("nativeCtx.dictShape"), CtxScratchKey: scr(sEnd),
+		CtxCageBase: ncCageBase, CtxRT: ncRT, RtShapeTable: offRtShapeTable, ShapeRecordID: offShapeRecordID,
+		VAHdrSize: heapValueArrayHdrSize, VAInitLen: offVAInitLen,
 		ClassObject: int32(ClassObject), PolyProto: int32(objPolyProto), OddKey: propOddKey, Deleted: propDeleted, Writable: propWritable,
 	}
 }

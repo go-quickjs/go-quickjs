@@ -4,9 +4,9 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -401,7 +401,7 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, own jitBridgeLeve
 			c.Given = 0
 			wb := int(jitLevelOf(c).Base())
 			f := (*frame)(nativePtr(&n.nf))
-			r.regGive(f, (*Object)(r.stack[wb].ref), cl, cl.reg, wb, n)
+			r.regGive(f, r.stack[wb].Object(), cl, cl.reg, wb, n)
 			f.pc = 0
 			if cl.reg.args {
 				// Made first, if Go has not made it (nativeMakeTop): a
@@ -430,13 +430,13 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, own jitBridgeLeve
 	}
 	f := &r.cur[off]
 	f.cl = cl
-	f.callee = (*Object)(r.stack[wb].ref)
+	f.callee = r.stack[wb].Object()
 	f.base = wb
 	f.pc = 0
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
 	f.newTarget = Undefined
@@ -574,14 +574,15 @@ func jitVerifyFrameArgs(r *Runtime, f *frame, c *abi.Context, own jitBridgeLevel
 		if int(in.RootArgc) != len(f.args) {
 			fail("their count for the calls it hands them on to differs", int(in.RootArgc), len(area))
 		}
-		for i, x := range jitRootArgsView(c, len(area)) {
-			if math.Float64bits(x.num) != math.Float64bits(area[i].num) || x.ref != area[i].ref {
+		var argBuf [abi.MaxGoArgs]Value
+		for i, x := range jitRootArgsInto(c, argBuf[:], len(area)) {
+			if x != area[i] {
 				fail(fmt.Sprintf("argument %d it hands on differs", i), len(f.args), len(area))
 			}
 		}
 	}
 	for i := range area {
-		if math.Float64bits(f.args[i].num) != math.Float64bits(area[i].num) || f.args[i].ref != area[i].ref {
+		if f.args[i] != area[i] {
 			fail(fmt.Sprintf("argument %d differs", i), len(f.args), len(area))
 		}
 	}
@@ -732,7 +733,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	if (!own.ctx || jitLevelOf(c).Code()&abi.CodeKept == 0) && own.si >= 0 && e != nil && e.code != nil {
 		if slot := e.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(own.si+int(slot)) < uint(len(r.stack)) {
 			p := &r.stack[own.si+int(slot)]
-			p.num = math.Float64frombits(jitSlotWord(p) | 1)
+			jitSetSlotWord(p, jitSlotWord(p)|1)
 		}
 	} else if own.ctx {
 		r.jitSetHeader(c, abi.LevelDepth, r.jitHeaderWord(c, abi.LevelDepth)|1)
@@ -887,7 +888,7 @@ func (r *Runtime) nativeJITExitEnd(n *nativeCtx, idx int, jst jitStretch, err er
 	}
 	if code != dc && len(f.openUpvalues) != 0 {
 		// Its captures closed as the frame ends, as jitRegRun closes them.
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	if err != nil {
 		v = Undefined
@@ -920,6 +921,7 @@ func (r *Runtime) nativeLevelGoOn(n *nativeCtx, d *jitDrive, ipc int) bool {
 	}
 	ctx, at := st.ctx, uintptr(0)
 	if d.resume != 0 {
+		s.jitWaitOver(st.idx)
 		ctx = r.jitResumeIn(st.ctx, s.ssaCtxs[s.calleeCtxOf(st.idx)])
 		at = d.e.code.ResumeAddress(d.resume, ctx)
 	} else {
@@ -1016,22 +1018,20 @@ func (s *jitState) jitBridgeClean() {
 	}
 	s.bridgeCleaned = s.bridgeIns
 	for _, c := range s.ssaCtxs {
-		if jitLevelOf(c).Code() == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == 0 || c.Ins().Kept.Valid == 0) {
+		if jitLevelOf(c).Code() == 0 && c.FrameThis == nil && c.LongRecords == nil && c.LevelCellsKeep == nil && (c.In == 0 || c.Ins().Kept.Valid == 0) {
 			// Nothing ran in it since the last clearing: a level's header
 			// words are its frame's, stale past the stack's top as any
 			// frame's slots are.
 			continue
 		}
-		if n := c.RecordHigh; n != 0 {
-			c.ClearCallRecords(int(n))
-			c.RecordHigh = 0
-		}
+		c.LongRecords = nil
 		jitLevelOf(c).SetCode(0)
-		c.FrameThis = nil
+		c.FrameThis, c.LevelCellsKeep = nil, nil
 		if c.In != 0 {
 			// A header an expansion kept, read no more: nothing runs.
 			c.Ins().Kept = abi.HeaderKept{}
 		}
+		c.Ret = 0
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 }
@@ -1110,7 +1110,7 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 	s := r.jit
 	lv := jitLevelOf(c)
 	wb := int(lv.Base())
-	if wb < 2 || wb >= len(r.stack) {
+	if wb < bytecode.RFrameRecRegs || wb >= len(r.stack) {
 		return jitBridgeLevel{}, false
 	}
 	win := uintptr(unsafe.Pointer(&r.stack[wb]))
@@ -1122,7 +1122,7 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 		if lv.Code()&abi.CodeKept == 0 && e != nil && e.code != nil {
 			if si, ok := r.jitStackIndex(uintptr(lv.Stack())); ok {
 				if slot := e.code.Frame().Header[abi.LevelClosure]; slot >= 0 && uint(si+int(slot)) < uint(len(r.stack)) {
-					if cl := (*closure)(r.stack[si+int(slot)].ref); cl != nil {
+					if cl := (*closure)(jitSlotPtr(&r.stack[si+int(slot)])); cl != nil {
 						return jitBridgeLevel{si: si, e: e, cl: cl, ctx: true}, true
 					}
 				}
@@ -1149,7 +1149,7 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 			if slot < 0 || uint(si+int(slot)) >= uint(len(r.stack)) {
 				return jitBridgeLevel{}, false
 			}
-			cl := (*closure)(r.stack[si+int(slot)].ref)
+			cl := (*closure)(jitSlotPtr(&r.stack[si+int(slot)]))
 			if cl == nil || cl.reg == nil {
 				return jitBridgeLevel{}, false
 			}

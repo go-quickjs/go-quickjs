@@ -3,7 +3,7 @@ package vm
 import "testing"
 
 // A BigInt64Array's and a BigUint64Array's elements are read and written on
-// the fast path (typedRead, typedStore) where the BigInt is held in its
+// the fast path (the view's read and store) where the BigInt is held in its
 // Value, and converted from one without making a *BigInt where it is not
 // (toBigIntOperandValue): each store keeps the low 64 bits, of a BigInt
 // held in the Value and of one on the heap; a Number is refused with a
@@ -68,7 +68,7 @@ func TestBigIntElements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got:\n%s\nwant\n%s", got, want)
 	}
 }

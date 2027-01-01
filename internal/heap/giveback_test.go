@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
@@ -35,7 +36,7 @@ func peaked(t *testing.T) (h *Heap, kept *Ref) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.AttachExtern(ref, nil, 8, ExternGoHeap)
+		h.AttachExtern(ref, nil, 8)
 		roots = append(roots, ref)
 		h.Safepoint()
 	}
@@ -106,7 +107,7 @@ func TestCollectAllGivesBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.AttachExtern(ref, i, 8, ExternGoHeap)
+		h.AttachExtern(ref, i, 8)
 		roots = append(roots, ref)
 		h.Safepoint()
 	}
@@ -223,5 +224,45 @@ func TestLargeObjectsMemoryIsUsedAgain(t *testing.T) {
 		if n := h.cage.warmLOSBytes; n != 0 {
 			t.Errorf("%d KB are kept for large objects that are made no more", n>>10)
 		}
+	}
+}
+
+// TestDroppedAfterGoCycleFreed: what a heap lets go of once a cycle of Go's has
+// run, as a realm its host has dropped, was alive to that cycle. The next is not
+// left to wait until Go's heap has doubled over it, which a host that has nothing
+// more to do never brings about.
+func TestDroppedAfterGoCycleFreed(t *testing.T) {
+	// Serial: forces Go's collections.
+	h, err := New(Config{MajorMinBytes: 128 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	type payload [64 << 20]byte
+	p := new(payload)
+	ref, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.AttachExtern(ref, p, uint64(len(p)))
+	// No weak pointer says so: read while Go marks, it would keep the payload.
+	freed := make(chan struct{})
+	runtime.AddCleanup(p, func(freed chan struct{}) { close(freed) }, freed)
+	p = nil
+	h.TraceRoots = func(v *Visitor) { v.VisitRef(ref) }
+	h.CollectMajor()
+	runtime.GC()
+	h.TraceRoots = nil
+	runtime.GC()
+	if !h.AfterGoCycle() {
+		t.Fatal("a small heap was not collected after a cycle of Go's")
+	}
+	if n := h.ExternCount(); n != 0 {
+		t.Fatalf("%d payloads left", n)
+	}
+	select {
+	case <-freed:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a payload of 64 MB, dead, is on Go's heap still")
 	}
 }

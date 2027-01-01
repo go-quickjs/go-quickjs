@@ -4,6 +4,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Generators.
@@ -44,9 +45,11 @@ const (
 // slice: the object and its generator then fit a smaller size class, with
 // room for a small function's values beside them (see newGenerator).
 type generator struct {
-	cl     *closure
-	this   Value
-	callee *Object
+	self    Object
+	promise Object
+	cl      *closure
+	this    Value
+	callee  Object
 
 	// vals is the frame's window, the code's registers, and then the
 	// arguments the code keeps, nargs of them (newRegGenerator). It is
@@ -87,17 +90,85 @@ type generator struct {
 	awaitJob bool
 }
 
+// genUpval pairs a captured cell with its index in g.vals so the cell can be
+// closed on suspension (making it GC-sound while suspended) and reopened onto
+// the ValueStack when the generator resumes.
+type genUpval struct {
+	u   upvalue
+	idx uint32
+}
+
 // genSaved is what a generator's suspension leaves for its next
 // resumption besides its place, made by the first that leaves any: most
 // suspend with nothing captured.
 type genSaved struct {
 	// openUpvalues carries the captures across a suspension, so that two
 	// closures made in different resumptions still share a binding.
-	openUpvalues []*upvalue
+	openUpvalues []genUpval
+}
+
+// TracePayload traces every engine-heap reference held by a suspended or
+// running generator.
+func (g *generator) TracePayload(v *heap.Visitor) {
+	if g == nil {
+		return
+	}
+	if g.self != 0 {
+		v.VisitRef(heap.Ref(g.self))
+	}
+	if g.room {
+		blk := (*genLoopBlock)(unsafe.Pointer(g))
+		if blk.cur.obj != 0 {
+			v.VisitRef(heap.Ref(blk.cur.obj))
+		}
+	}
+	if g.promise != 0 {
+		v.VisitRef(heap.Ref(g.promise))
+	}
+	if g.callee != 0 {
+		v.VisitRef(heap.Ref(g.callee))
+	}
+	if g.cl != nil {
+		traceClosure(g.cl, v)
+	}
+	v.VisitValue(g.this.HeapValue())
+	for _, val := range g.vals {
+		// Its frame's registers, copied whole as it was suspended: one not
+		// written yet may hold a number's bits, which compiled code left in
+		// the slot before the frame was there.
+		v.VisitLoose(val.HeapValue())
+	}
+	if s := g.saved; s != nil {
+		for _, su := range s.openUpvalues {
+			if su.u != 0 {
+				v.VisitRef(heap.Ref(su.u))
+			}
+		}
+	}
+	if x := g.rare; x != nil {
+		v.VisitValue(x.newTarget.HeapValue())
+		if x.thisRef != nil && !(x.thisRef.listed && v.Remembering()) {
+			v.VisitValue(x.thisRef.value.HeapValue())
+		}
+		if x.evalVars != 0 {
+			v.VisitRef(heap.Ref(x.evalVars))
+		}
+		for _, w := range x.withScopes {
+			if w != 0 {
+				v.VisitRef(heap.Ref(w))
+			}
+		}
+		for _, q := range x.queue {
+			if q.result != 0 {
+				v.VisitRef(heap.Ref(q.result))
+			}
+			v.VisitValue(q.sent.HeapValue())
+		}
+	}
 }
 
 // savedUpvalues is the captures of g's locals its frames have made.
-func (g *generator) savedUpvalues() []*upvalue {
+func (g *generator) savedUpvalues() []genUpval {
 	if s := g.saved; s != nil {
 		return s.openUpvalues
 	}
@@ -109,7 +180,7 @@ func (g *generator) savedUpvalues() []*upvalue {
 // g's saved part is made where they are the first thing left.
 //
 //go:noinline
-func (g *generator) keep(ups []*upvalue) {
+func (g *generator) keep(ups []genUpval) {
 	s := g.saved
 	if s == nil {
 		if len(ups) == 0 {
@@ -121,15 +192,22 @@ func (g *generator) keep(ups []*upvalue) {
 	s.openUpvalues = ups
 }
 
-// object is g's object, in whose generatorObject it is.
-func (g *generator) object() *Object {
-	return &(*generatorObject)(unsafe.Add(unsafe.Pointer(g), -int(unsafe.Offsetof(generatorObject{}.g)))).Object
+// object is g's object.
+func (g *generator) object() Object {
+	return g.self
 }
 
-// genOf is the generator of o, an object of class ClassGenerator: the
-// generator follows it in its generatorObject.
-func genOf(o *Object) *generator {
-	return &(*generatorObject)(unsafe.Pointer(o)).g
+// genOf is the generator of o, an object of class ClassGenerator.
+func (r *Runtime) genOf(o Object) *generator {
+	if o == 0 {
+		return nil
+	}
+	h := r.head(o)
+	if !h.HasExtern() {
+		return nil
+	}
+	g, _ := r.refs.Payload(h).(*generator)
+	return g
 }
 
 // genRare is what a generator needs only where it is an async generator,
@@ -142,11 +220,11 @@ type genRare struct {
 	// share of the derived constructor's `this`, and where a direct eval's
 	// vars go.
 	thisRef  *thisBinding
-	evalVars *Object
+	evalVars Object
 	// withScopes carries the enclosing `with` objects across a suspension:
 	// a generator may yield from inside a with body, and the body still has
 	// to resolve names against the object when it resumes.
-	withScopes []*Object
+	withScopes []Object
 
 	// queue holds the async generator requests still to be serviced.
 	//
@@ -176,24 +254,24 @@ func (g *generator) rareOf() *genRare {
 // scopes that hold them: the body's own scope for them, where its
 // prologue pushed one past the parameters' (with_push's mark), which a
 // suspension keeps among the with scopes.
-func (g *generator) frameRare(f *frame) {
+func (g *generator) frameRare(r *Runtime, f *frame) {
 	if x := g.rare; x != nil {
 		f.newTarget, f.thisRef, f.evalVars, f.withScopes = x.newTarget, x.thisRef, x.evalVars, x.withScopes
-		if f.evalVars != nil {
+		if f.evalVars != 0 {
 			for i := len(f.withScopes) - 1; i >= 0; i-- {
-				if o := f.withScopes[i]; o.flags&objEvalVars != 0 {
+				if o := f.withScopes[i]; r.objFlags(o)&objEvalVars != 0 {
 					f.evalVars = o
 					break
 				}
 			}
 		}
 	} else {
-		f.newTarget, f.thisRef, f.evalVars, f.withScopes = Undefined, nil, nil, nil
+		f.newTarget, f.thisRef, f.evalVars, f.withScopes = Undefined, nil, 0, nil
 	}
 }
 
 // withScopes is the `with` objects g's body is inside.
-func (g *generator) withScopes() []*Object {
+func (g *generator) withScopes() []Object {
 	if x := g.rare; x != nil {
 		return x.withScopes
 	}
@@ -202,7 +280,7 @@ func (g *generator) withScopes() []*Object {
 
 // saveWith keeps w, the `with` objects a frame of g's was inside when it
 // suspended, for its next resumption.
-func (g *generator) saveWith(w []*Object) {
+func (g *generator) saveWith(w []Object) {
 	if x := g.rare; x != nil {
 		x.withScopes = w
 	} else if len(w) != 0 {
@@ -213,7 +291,7 @@ func (g *generator) saveWith(w []*Object) {
 // asyncRequest is one pending call to an async generator's next, return or
 // throw.
 type asyncRequest struct {
-	result *Object
+	result Object
 	sent   Value
 	mode   resumeMode
 }
@@ -249,7 +327,7 @@ const (
 
 // newGenerator builds the generator object a call to a generator function
 // returns.
-func (r *Runtime) newGenerator(cl *closure, this Value, args []Value, callee *Object, async bool, newTarget Value) (*Object, error) {
+func (r *Runtime) newGenerator(cl *closure, this Value, args []Value, callee Object, async bool, newTarget Value) (Object, error) {
 	// The object, its generator, and the arguments and the locals are one
 	// allocation where the function has few of them: a generator or an
 	// async function is made at every call. The arguments are kept only
@@ -260,58 +338,14 @@ func (r *Runtime) newGenerator(cl *closure, this Value, args []Value, callee *Ob
 	// below, from the call's arguments.
 	c := r.regGenOf(cl, callee)
 	if c == nil {
-		return nil, errNoRegCode(cl.fn)
+		return 0, errNoRegCode(cl.fn)
 	}
 	return r.newRegGenerator(cl, c, this, args, callee, async, newTarget)
 }
 
-// generatorObject is a generator's object and its state, made together.
-// The object has no ext, its class saying where the state is (genOf):
-// one of a generator would be an ext of its own, as an ordinary object's
-// is (extOf).
-type generatorObject struct {
-	Object
-	g generator
-}
-
-// generatorVals is a generatorObject and the arguments and locals of a
-// generator with few of them, V being an array of Values.
-type generatorVals[V any] struct {
-	generatorObject
-	vals V
-}
-
-// generatorLoop is a generatorObject with room for the cursor of the
-// first loop over it (see genAlloc), and generatorLoopVals one with its
-// arguments and locals too.
-type generatorLoop struct {
-	generatorObject
-	cur iterObject
-}
-
-type generatorLoopVals[V any] struct {
-	generatorLoop
-	vals V
-}
-
-// asyncObject is the generatorObject of an async function, which no loop
-// steps and nothing sees, with the promise of the function's result
-// (promiseOf), and asyncVals one with its arguments and locals too.
-type asyncObject struct {
-	generatorObject
-	promise *Object
-}
-
-type asyncVals[V any] struct {
-	asyncObject
-	vals V
-}
-
-// promiseOf is the promise of the result of the async function g backs,
-// in its asyncObject.
-func (g *generator) promiseOf() **Object {
-	o := (*asyncObject)(unsafe.Add(unsafe.Pointer(g), -int(unsafe.Offsetof(generatorObject{}.g))))
-	return &o.promise
+// promiseOf is the promise of the result of the async function g backs.
+func (g *generator) promiseOf() *Object {
+	return &g.promise
 }
 
 // The kinds of generator genAlloc makes.
@@ -326,10 +360,10 @@ const (
 
 // generatorOf recovers a generator from a receiver.
 func (r *Runtime) generatorOf(this Value, name string) (*generator, error) {
-	if !this.IsObject() || this.Object().class != ClassGenerator {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassGenerator {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	return genOf(this.Object()), nil
+	return r.genOf(this.Object()), nil
 }
 
 // asyncGeneratorOf is generatorOf for the asynchronous methods, which a
@@ -412,10 +446,9 @@ func (r *Runtime) result(res resumeResult) Value {
 		return res.value
 	}
 	if re := res.realm; re != nil && re != r.Realm {
-		prev := r.Realm
-		r.Realm = re
+		prev := r.pushRealm(re)
 		o := r.iterResult(res.value, res.done())
-		r.Realm = prev
+		r.popRealm(prev)
 		return Obj(o)
 	}
 	return Obj(r.iterResult(res.value, res.done()))
@@ -454,10 +487,9 @@ func (r *Runtime) resumeFull(g *generator, sent Value, mode resumeMode) (resumeR
 	// whichever realm's next resumes it. It is put back as a call puts it
 	// back, without a defer: a panic that passes here closes the runtime.
 	if re := g.cl.realm; re != nil && re != r.Realm {
-		prev := r.Realm
-		r.Realm = re
+		prev := r.pushRealm(re)
 		res, err := r.resumeFrame(g, sent, mode)
-		r.Realm = prev
+		r.popRealm(prev)
 		return res, err
 	}
 	return r.resumeFrame(g, sent, mode)
@@ -494,28 +526,28 @@ func (r *Runtime) resumeFrame(g *generator, sent Value, mode resumeMode) (resume
 // one of these reports itself as a plain Function.
 func (r *Runtime) initGeneratorFunctionIntrinsics() {
 	// %GeneratorFunction.prototype%, which every generator function inherits.
-	r.genFuncProto = newObject(r.proto.function, ClassObject)
+	r.genFuncProto = r.newObj(r.proto.function, ClassObject)
 	r.defToStringTag(r.genFuncProto, "GeneratorFunction")
-	r.genFuncProto.setOwnRaw(atomPrototype, Obj(r.proto.generator), propConfigurable)
+	r.objSetOwnRaw(r.genFuncProto, atomPrototype, Obj(r.proto.generator), propConfigurable)
 	// The constructor of a generator object is the intrinsic every generator
 	// function inherits from, not the function that made it: there is no way
 	// to construct a generator object, so the name points at the shape rather
 	// than at a callable. It is read-only, which is what tells it apart from
 	// an ordinary prototype's.
-	r.proto.generator.setOwnRaw(atomConstructor, Obj(r.genFuncProto), propConfigurable)
+	r.objSetOwnRaw(r.proto.generator, atomConstructor, Obj(r.genFuncProto), propConfigurable)
 
-	r.asyncFuncProto = newObject(r.proto.function, ClassObject)
+	r.asyncFuncProto = r.newObj(r.proto.function, ClassObject)
 	r.defToStringTag(r.asyncFuncProto, "AsyncFunction")
 
-	r.asyncGenFuncProto = newObject(r.proto.function, ClassObject)
+	r.asyncGenFuncProto = r.newObj(r.proto.function, ClassObject)
 	r.defToStringTag(r.asyncGenFuncProto, "AsyncGeneratorFunction")
-	r.asyncGenFuncProto.setOwnRaw(atomPrototype, Obj(r.proto.asyncGenerator), propConfigurable)
-	r.proto.asyncGenerator.setOwnRaw(atomConstructor, Obj(r.asyncGenFuncProto), propConfigurable)
+	r.objSetOwnRaw(r.asyncGenFuncProto, atomPrototype, Obj(r.proto.asyncGenerator), propConfigurable)
+	r.objSetOwnRaw(r.proto.asyncGenerator, atomConstructor, Obj(r.asyncGenFuncProto), propConfigurable)
 }
 
 // funcProtoFor returns the intrinsic prototype a compiled function object
 // should have.
-func (r *Runtime) funcProtoFor(fn *bytecode.Function) *Object {
+func (r *Runtime) funcProtoFor(fn *bytecode.Function) Object {
 	switch {
 	case fn.Generator && fn.Async:
 		return r.asyncGenFuncProto
@@ -529,20 +561,20 @@ func (r *Runtime) funcProtoFor(fn *bytecode.Function) *Object {
 
 // instanceProtoFor returns what a generator function's .prototype should
 // inherit from, or nil for a function whose .prototype is ordinary.
-func (r *Runtime) instanceProtoFor(fn *bytecode.Function) *Object {
+func (r *Runtime) instanceProtoFor(fn *bytecode.Function) Object {
 	switch {
 	case fn.Generator && fn.Async:
 		return r.proto.asyncGenerator
 	case fn.Generator:
 		return r.proto.generator
 	}
-	return nil
+	return 0
 }
 
 func (r *Runtime) initGeneratorBuiltins() {
-	r.proto.generator = newObject(r.proto.iterator, ClassObject)
+	r.proto.generator = r.newObj(r.proto.iterator, ClassObject)
 	p := r.proto.generator
-	keyOrder[struct{}](r, p, nil, "%GeneratorPrototype%")
+	keyOrder[struct{}](r, p, 0, "%GeneratorPrototype%")
 
 	next := r.defMethod(p, "next", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		g, err := rt.generatorOf(this, "Generator.prototype.next")
@@ -555,7 +587,7 @@ func (r *Runtime) initGeneratorBuiltins() {
 		}
 		return rt.result(res), nil
 	})
-	next.fn().iterNext = iterNextGenerator
+	r.objFn(next).iterNext = iterNextGenerator
 	r.genNextFn = next
 
 	r.genReturnFn = r.defMethod(p, "return", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -594,16 +626,18 @@ func (r *Runtime) initGeneratorBuiltins() {
 // Every one is made with room for its two properties, and every one has the
 // same two, so after the first the rest copy its shape rather than finding
 // each property's place: one allocation where there were three.
-func (r *Runtime) iterResult(v Value, done bool) *Object {
+func (r *Runtime) iterResult(v Value, done bool) Object {
 	if s := r.iterResultShape; s != nil && s.proto == r.proto.object {
-		o := newShapedLiteral(s, ClassObject, 2)
-		o.setVals(append(o.vals(), v, Bool(done)))
+		o := r.newShapedLiteral(s, ClassObject, 2)
+		r.heap.ObjSetValn(heap.Ref(o), 2)
+		r.storeProp(o, 0, v)
+		r.storeProp(o, 1, Bool(done))
 		return o
 	}
-	o := newLiteralObject(r.proto.object, ClassObject, 2)
-	o.setOwnRaw(atomValue, v, propDefault)
-	o.setOwnRaw(atomDone, Bool(done), propDefault)
-	if s := o.shape; s != nil && !s.unique && s.n == 2 {
+	o := r.newLiteralObject(r.proto.object, ClassObject, 2)
+	r.objSetOwnRaw(o, atomValue, v, propDefault)
+	r.objSetOwnRaw(o, atomDone, Bool(done), propDefault)
+	if s := r.objShape(o); s != nil && !s.unique && s.n == 2 {
 		r.iterResultShape = markProgram(s)
 	}
 	return o
@@ -636,9 +670,9 @@ func (r *Runtime) initAsyncGeneratorBuiltins() {
 			return this, nil
 		})
 
-	r.proto.asyncGenerator = newObject(r.proto.asyncIterator, ClassObject)
+	r.proto.asyncGenerator = r.newObj(r.proto.asyncIterator, ClassObject)
 	p := r.proto.asyncGenerator
-	keyOrder[struct{}](r, p, nil, "%AsyncGeneratorPrototype%")
+	keyOrder[struct{}](r, p, 0, "%AsyncGeneratorPrototype%")
 
 	drive := func(mode resumeMode) NativeFunc {
 		return func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -647,13 +681,14 @@ func (r *Runtime) initAsyncGeneratorBuiltins() {
 				// A method on the wrong receiver rejects rather than throws,
 				// because every async generator method returns a promise.
 				p := rt.newPromise()
-				rt.rejectPromise(p, thrownValue(err))
+				rt.rejectPromise(p, rt.thrownValue(err))
 				return Obj(p), nil
 			}
 			result := rt.newPromise()
 			g.rare.queue = append(g.rare.queue, asyncRequest{
 				result: result, sent: arg(args, 0), mode: mode,
 			})
+			rt.heap.ObjectBarrier(heap.Ref(g.self))
 			rt.pumpAsyncGenerator(g)
 			return Obj(result), nil
 		}
@@ -719,7 +754,7 @@ func (r *Runtime) finishAsyncRequest(g *generator, reject bool, v Value) {
 func (r *Runtime) stepAsyncGenerator(g *generator, sent Value, mode resumeMode) {
 	res, err := r.resumeFull(g, sent, mode)
 	if err != nil {
-		r.finishAsyncRequest(g, true, thrownValue(err))
+		r.finishAsyncRequest(g, true, r.thrownValue(err))
 		return
 	}
 

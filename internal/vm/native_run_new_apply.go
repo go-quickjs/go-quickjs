@@ -3,10 +3,10 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // native_run_new.go's, from the native dispatcher's applies on, in a file
@@ -46,13 +46,13 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		// The call's feedback: the function apply calls (jitRegApplyMet).
 		r.jitRegApplyMet(f, ctx.st.c, pc, o)
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound || r.nodeQuirks {
 		// With Node's quirks, f.arguments reads the arguments as apply
 		// passed them (regDirectLegacy): Go's.
 		return 0
 	}
-	cl, rc, kind, ethis, enter := r.regCallKind(fd, true, ctx.st.c)
+	cl, rc, kind, ethis, enter := r.regCallKind(o, fd, true, ctx.st.c)
 	switch {
 	case !enter || regTypedCross(rc, ctx.st.c):
 		return 0
@@ -76,7 +76,7 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 			}
 		}
 	}
-	// Past the frame record's two registers (nativeRecord).
+	// Past the frame record's four registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
@@ -117,7 +117,7 @@ func (r *Runtime) nativeWindow(wb, argc int) []Value {
 // record so left to Go, would have left every call after it to Go.
 func regNextFrameClear(r *Runtime) {
 	if off := r.frameDepth - r.frameBase; uint(off) < uint(len(r.cur)) {
-		if nf := &r.cur[off]; nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || !nf.native.none() {
+		if nf := &r.cur[off]; nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != 0 || nf.native != "" {
 			regClearFrame(nf)
 		}
 	}
@@ -150,7 +150,7 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		return 0
 	}
 	o := regs[a+2].Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil {
 		return 0
 	}
@@ -167,33 +167,33 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		}
 		nt = regs[a+4].Object()
 	}
-	nfd := nt.fn()
-	if nfd == nil || nfd.ctorKind == ctorNone || nt.class != ClassFunction {
+	nfd := r.objFn(nt)
+	if nfd == nil || nfd.ctorKind == ctorNone || r.objClass(nt) != ClassFunction {
 		return 0
 	}
 	arr := regs[a+3].Object()
-	if arr.class != ClassArray || arr.flags&objHasSparseElements != 0 {
+	if r.objClass(arr) != ClassArray || r.objFlags(arr)&objHasSparseElements != 0 {
 		return 0
 	}
-	args := arr.elemsOf()
+	args := r.objElems(arr) // gcroot: the array has them, in its register
 	for _, v := range args {
 		if isHole(v) {
 			return 0
 		}
 	}
-	// Past the frame record's two registers (nativeRecord).
+	// Past the frame record's four registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
 	this := Undefined
 	if fd.ctorKind != ctorDerived || nt == o || nfd.fixedPrototype() {
-		p := nt.getOwnVisible(atomPrototype)
+		p := r.objGetOwnVisible(nt, atomPrototype)
 		if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
 			return 0
 		}
 		obj := targetThis(r, o, fd, nt, p.value().Object())
-		if obj == nil {
+		if obj == 0 {
 			return 0
 		}
 		this = Obj(obj)
@@ -218,33 +218,33 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 	ctx.scratch[sE] = uint64(uintptr(unsafe.Pointer(&ctx.super)))
 	ctx.scratch[sWin] = uint64(uintptr(unsafe.Pointer(&win[0])))
 	ctx.scratch[sArgc] = uint64(len(args))
-	ctx.scratch[sNewTgt] = uint64(uintptr(unsafe.Pointer(nt)))
+	ctx.scratch[sNewTgt] = uint64(Obj(nt))
 	return 1
 }
 
 // targetThis is the object a construction with o, a constructor of register
 // code and funcData fd, is given for new.target nt, whose prototype is
 // proto, as constructWithTarget makes it: of the root proto keeps or o's
-// own. It is nil where o's room is still to settle, which its objects' ends
+// own. It is 0 where o's room is still to settle, which its objects' ends
 // do in Go, as nativeNew leaves a construction to it until then.
 //
 // It is a function, not a method: Go instantiates generics in the order the
 // bodies of functions, then of methods, first call them, and newOrdinary lies
 // among those functions call (docs/optimizing.md, "Generics").
-func targetThis(r *Runtime, o *Object, fd *funcData, nt, proto *Object) *Object {
+func targetThis(r *Runtime, o Object, fd *funcData, nt, proto Object) Object {
 	var root, own *shape
 	if nt != o {
-		root, own = r.shapes.targetRoot(fd, proto)
+		root, own = r.shapes.targetRoot(o, fd, proto)
 	} else {
-		root = r.shapes.ctorRoot(fd, proto)
+		root = r.shapes.ctorRoot(o, fd, proto)
 		own = root
 	}
 	if fd.ctorKind == ctorDerived {
 		own.noteBuilt(fd, 0)
 	} else if root != own && !own.tracked() {
-		return nil
+		return 0
 	}
-	return newOrdinary[struct{}](fd, root, proto, targetRoom(root, own, fd))
+	return r.newOrdinary(fd, root, proto, targetRoom(root, own, fd))
 }
 
 // nativeReflectFn is nativeReflect's func value, set by init.
@@ -280,10 +280,18 @@ func (r *Runtime) nativeRecord(wb int) (pc uintptr, callerWb int) {
 	if nativeRecordCheck != nil {
 		nativeRecordCheck(r, wb)
 	}
-	rec := &r.stack[wb-1]
-	pc = uintptr(math.Float64bits(rec.num))
-	callerWb = int((uintptr(rec.ref) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+	pc = uintptr(r.stack[wb-2])
+	callerWb = int((uintptr(r.stack[wb-1]) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value(0)))
 	return pc, callerWb
+}
+
+// nativeRecordClos returns the caller *closure stored in the frame record
+// below wb (recClos).
+//
+//go:nocheckptr
+func (r *Runtime) nativeRecordClos(wb int) *closure {
+	p := uintptr(r.stack[wb-3])
+	return (*closure)(nativePtr(&p))
 }
 
 // nativeRegOf is the register code a frame of closure cl runs in ctx's
@@ -315,12 +323,15 @@ func (r *Runtime) nativePop(ctx *nativeCtx, wb int) (retPC, saved int) {
 		nativeSetState(ctx, uintptr(unsafe.Pointer(st.regs)), st.f, st.f.cl, st.c)
 		saved = int(ctx.baseTop)
 	} else {
-		cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref)
+		cl := r.nativeRecordClos(wb)
 		rc := nativeRegOf(ctx, cl)
 		nativeSetState(ctx, uintptr(unsafe.Pointer(&r.stack[cwb])), r.frameAt(r.frameDepth-1), cl, rc)
 		saved = cwb + int(rc.numRegs)
 	}
 	r.stackTop = saved
+	if saved > r.stackHigh {
+		r.stackHigh = saved
+	}
 	return int((pc - ctx.codeBase) / 8), saved
 }
 
@@ -341,7 +352,7 @@ func (r *Runtime) nativeJITInEnd(s *regState, ctx *nativeCtx, nf *frame, kind ui
 //
 //go:nocheckptr
 func (r *Runtime) nativeMake(ctx *nativeCtx) {
-	wb := int((ctx.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+	wb := int((ctx.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value(0)))
 	cl := (*closure)(nativePtr(&ctx.cl))
 	i := r.frameDepth - 1
 	for d := ctx.depth; d > ctx.framed; d-- {
@@ -354,7 +365,7 @@ func (r *Runtime) nativeMake(ctx *nativeCtx) {
 		}
 		i--
 		_, cwb := r.nativeRecord(wb)
-		cl = (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref)
+		cl = r.nativeRecordClos(wb)
 		wb = cwb
 	}
 	ctx.framed = ctx.depth
@@ -369,7 +380,7 @@ func (r *Runtime) nativeMake(ctx *nativeCtx) {
 //go:nocheckptr
 func (r *Runtime) nativeMakeTop(ctx *nativeCtx) {
 	if f := (*frame)(nativePtr(&ctx.nf)); f.regKind == regFrameCall {
-		r.nativeMakeCall(f, (*closure)(nativePtr(&ctx.cl)), int((ctx.regs-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})))
+		r.nativeMakeCall(f, (*closure)(nativePtr(&ctx.cl)), int((ctx.regs-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value(0))))
 	}
 	if ctx.framed == ctx.depth-1 {
 		// Every frame below it made: the frames Go has made are all.
@@ -381,9 +392,9 @@ func (r *Runtime) nativeMakeTop(ctx *nativeCtx) {
 // whose window is at wb, as rhCallW makes it.
 func (r *Runtime) nativeMakeCall(f *frame, cl *closure, wb int) {
 	f.cl = cl
-	f.callee = (*Object)(r.stack[wb].ref)
+	f.callee = r.stack[wb].Object()
 	f.base = wb
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
 }
@@ -462,6 +473,24 @@ func nativeStoreRefClobberAddr() uintptr
 //go:norace
 //go:nocheckptr
 func nativeStoreRefGo(slot *unsafe.Pointer, p unsafe.Pointer) { *slot = p }
+
+// nativeRememberObj and nativeElemBarrier are jumped to by native code for
+// StickyImmix generational write barriers.
+func nativeRememberObj()
+func nativeRememberObjAddr() uintptr
+
+func nativeElemBarrier()
+func nativeElemBarrierAddr() uintptr
+
+//go:nocheckptr
+func nativeRememberObjGo(ctx *nativeCtx, owner uint64) {
+	ctx.st.r.heap.RememberOwner(heap.Ref(owner))
+}
+
+//go:nocheckptr
+func nativeElemBarrierGo(ctx *nativeCtx, store, idx uint64) {
+	ctx.st.r.heap.ElementBarrierRef(heap.Ref(store), uint32(idx))
+}
 
 // nativeCallH is where an exit calls the Go handler of its instruction:
 // on amd64 its func value in DX, its arguments in AX, BX, CX and SI (the

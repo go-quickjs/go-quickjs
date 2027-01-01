@@ -65,11 +65,11 @@ func TestDeepTailCallAfterThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "objectNaNobject6" {
+	if got := r.strGo(v.String()); got != "objectNaNobject6" {
 		t.Errorf("got %s", got)
 	}
 	calls := r.regCallsRestored(jitGlobalClosureForTest(r, "site"), -1)
-	if len(calls) != 1 || calls[0].callee == nil || calls[0].kind&regCallThrough != 0 {
+	if len(calls) != 1 || calls[0].callee == 0 || calls[0].kind&regCallThrough != 0 {
 		t.Errorf("the site's cache: %+v, want one of f called itself", calls)
 	}
 }

@@ -69,17 +69,17 @@ func TestJITFrameFunctions(t *testing.T) {
 							continue
 						}
 						if l.ssaStats.guards != guards[fn.Name] {
-							t.Errorf("%s: %d guards failed, want %d", fn.Name, l.ssaStats.guards, guards[fn.Name])
+							countErrorf(t, "%s: %d guards failed, want %d", fn.Name, l.ssaStats.guards, guards[fn.Name])
 						}
 						delete(guards, fn.Name)
 					}
 					if len(guards) != 0 {
-						t.Errorf("no guards counted of %v", guards)
+						countErrorf(t, "no guards counted of %v", guards)
 					}
 				}
 				for _, name := range []string{"A", "D", "T", "S", "target", "f"} {
 					if mode == "noinline" && native[name] == 0 {
-						t.Errorf("%s: never called natively (%v)", name, native)
+						countErrorf(t, "%s: never called natively (%v)", name, native)
 					}
 				}
 			})

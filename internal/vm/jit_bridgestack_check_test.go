@@ -96,8 +96,8 @@ func init() {
 			if int(b.base) >= len(r.stack) {
 				fail("an entry's window past the stack")
 			}
-			o := (*Object)(r.stack[b.base].ref)
-			if o == nil || o.fn() == nil || o.fn().closure == nil {
+			o := r.stack[b.base].Object()
+			if o == 0 || r.objFn(o) == nil || r.objFn(o).closure == nil {
 				fail("an entry's window holds no function")
 			}
 			// Its code the JIT's: the cache's, or, let go of while the
@@ -118,7 +118,7 @@ func init() {
 			// The code of the window's function and its realm, not always
 			// the function's newest: a level goes on in the code it was
 			// entered in while other code of the function is installed.
-			if (b.kept != 0 || b.ctor != 0) && e.key != r.jitRegKeyOf(o.fn().closure) {
+			if (b.kept != 0 || b.ctor != 0) && e.key != r.jitRegKeyOf(r.objFn(o).closure) {
 				fail("a level that cannot give its frame up runs another function's code than its entry's")
 			}
 		}
@@ -217,9 +217,9 @@ func jitGivenUnmarked(r *Runtime) string {
 		if b.framed == 0 {
 			continue
 		}
-		own := (*Object)(r.stack[b.base].ref).fn().closure
+		own := r.objFn(r.stack[b.base].Object()).closure
 		n := (*nativeCtx)(nativePtr(&b.nc))
-		wb := int((n.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+		wb := int((n.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value(0)))
 		if wb == int(b.base) {
 			if s.ssaCtxs[b.slot].Given != 0 && b.kept == 0 && b.ctor == 0 {
 				continue
@@ -247,7 +247,7 @@ func jitGivenUnmarked(r *Runtime) string {
 				continue
 			}
 			_, cwb := r.nativeRecord(wb)
-			if cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref); cwb == int(b.base) {
+			if cl := (*closure)(nativePtr((*uintptr)(unsafe.Pointer(&r.stack[wb-bytecode.RFrameRecRegs+1])))); cwb == int(b.base) {
 				if cl != own {
 					return fmt.Sprintf("the level at window %d runs %q, its call by the handlers made as %q's", cwb, own.fn.Name, cl.fn.Name)
 				}
@@ -343,7 +343,7 @@ func checkNativeState(r *Runtime, n *nativeCtx, s *regState, where string) {
 		}
 		if where != "give" {
 			if v := *(*Value)(nativePtr(&n.regs)); v.IsObject() {
-				if fd := v.object().fn(); fd != nil && fd.closure != nil && fd.closure != cl {
+				if fd := r.objFn(v.object()); fd != nil && fd.closure != nil && fd.closure != cl {
 					panic(fmt.Sprintf("vm: a native loop's state of an unmade frame at %s: its closure %q is not the window's %q", where, cl.fn.Name, fd.closure.fn.Name))
 				}
 			}
@@ -371,7 +371,7 @@ func checkNativeState(r *Runtime, n *nativeCtx, s *regState, where string) {
 	case where != "give" && wb >= 0 && wb < len(r.stack) && r.stack[wb].IsObject():
 		// Not at a give, whose window native code writes once Go has
 		// given the frame (jitRegTailTo).
-		if fd := r.stack[wb].object().fn(); fd != nil && fd.closure != nil && fd.closure != f.cl {
+		if fd := r.objFn(r.stack[wb].object()); fd != nil && fd.closure != nil && fd.closure != f.cl {
 			why = "the window's register 0 holds " + name(fd.closure)
 		}
 	}

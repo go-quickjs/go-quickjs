@@ -34,7 +34,7 @@ func TestUncachedGetter(t *testing.T) {
 		try { Reflect.get(proto, "valueOf", obj); } catch (e) { caught = e; }
 		[caught, reads].join("|")
 	`))
-	if err != nil || !got.IsString() || got.String().Go() != "17|1" {
+	if err != nil || !got.IsString() || r.strGo(got.String()) != "17|1" {
 		t.Fatalf("throwing getter returned %v, %v", got, err)
 	}
 }

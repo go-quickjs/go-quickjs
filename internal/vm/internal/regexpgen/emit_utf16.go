@@ -1,10 +1,11 @@
 package regexpgen
 
 // outMeta bit flags in jitRegExpScratch.outMeta for UTF-16 replace validation.
+// Low 3 bits match heap.StrFlagASCII, heap.StrFlagEndsHigh, heap.StrFlagStartsLow.
 const (
 	outMetaASCII     = 1 << 0 // every emitted segment had byteLen == unitLen
-	outMetaStartsLow = 1 << 1 // first non-empty segment starts with lone low surrogate
-	outMetaEndsHigh  = 1 << 2 // last non-empty segment ends with lone high surrogate
+	outMetaEndsHigh  = 1 << 1 // last non-empty segment ends with lone high surrogate
+	outMetaStartsLow = 1 << 2 // first non-empty segment starts with lone low surrogate
 	outMetaNonEmpty  = 1 << 3 // at least one non-empty segment has been emitted
 )
 
@@ -471,10 +472,11 @@ func (e *emitter) emitCheckSegUTF16() {
 		m.Jmp(recorded)
 	})
 
-	// Accumulate outBytes and check <= maxStringLength.
+	// Accumulate outBytes and check <= maxStringLength - 8 (leaving room for
+	// FlatUTF8String's 8-byte Units16 header extension when non-ASCII).
 	m.Load(r3, rRX, e.offRxSaveOutLen)
 	m.Op(aluAdd, r3, r1, true)
-	m.MovImm(r4, e.maxStrLen)
+	m.MovImm(r4, e.maxStrLen-8)
 	m.Op(aluCmp, r3, r4, true)
 	m.Jcc(condA, e.bail)
 	m.Store(rRX, e.offRxSaveOutLen, r3)
@@ -555,11 +557,11 @@ func (e *emitter) emitCheckSegUTF16() {
 }
 
 // emitUnicodeAdvance emits ECMA-262 AdvanceStringIndex(subj, posReg, unicode)
-// and stores the next position into rx.savePos. Clobbers r0, r3, r4, r5, r7.
+// and stores the next position into rx.savePos. Clobbers r0..r5, r7, r8.
 func (e *emitter) emitUnicodeAdvance(posReg vreg) {
 	m := e.m
-	if posReg != r0 {
-		m.MovRR(r0, posReg)
+	if posReg != r5 {
+		m.MovRR(r5, posReg) // r5 = pos (preserved by strUnits16PtrSub)
 	}
 	stepOne := m.NewLabel()
 	advDone := m.NewLabel()
@@ -570,26 +572,29 @@ func (e *emitter) emitUnicodeAdvance(posReg vreg) {
 	m.LoadU32(r7, r7, e.offFastFlags)
 	m.OpImm(aluTest, r7, e.flagUnicode, false)
 	m.Jcc(condE, stepOne)
-	m.Load(r3, rRX, e.offRxSaveSubj)
-	m.Load(r4, r3, e.offStrLen)
-	m.Lea(r5, r0, 1) // pos + 1
-	m.Op(aluCmp, r5, r4, true)
-	m.Jcc(condAE, stepOne) // pos + 1 >= subjLen -> +1
-	m.Load(r3, r3, e.offStrAux)
-	m.LoadIdx16(r4, r3, r0) // u16[pos]
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	retAdvU16 := m.NewLabel()
+	m.LeaLabel(r8, retAdvU16)
+	m.Jmp(e.strUnits16PtrSub)
+	m.Bind(retAdvU16)
+	m.LoadU32(r4, r1, e.offStrHdrLength)
+	m.Lea(r3, r5, 1) // pos + 1
+	m.Op(aluCmp, r3, r4, true)
+	m.Jcc(condAE, stepOne)  // pos + 1 >= subjLen -> +1
+	m.LoadIdx16(r4, r0, r5) // u16[pos]
 	m.OpImm(aluAnd, r4, 0xFC00, false)
 	m.OpImm(aluCmp, r4, 0xD800, false)
 	m.Jcc(condNE, stepOne)
-	m.LoadIdx16(r4, r3, r5) // u16[pos+1]
+	m.LoadIdx16(r4, r0, r3) // u16[pos+1]
 	m.OpImm(aluAnd, r4, 0xFC00, false)
 	m.OpImm(aluCmp, r4, 0xDC00, false)
 	m.Jcc(condNE, stepOne)
-	m.OpImm(aluAdd, r0, 2, true)
+	m.OpImm(aluAdd, r5, 2, true)
 	m.Jmp(advDone)
 	m.Bind(stepOne)
-	m.OpImm(aluAdd, r0, 1, true)
+	m.OpImm(aluAdd, r5, 1, true)
 	m.Bind(advDone)
-	m.Store(rRX, e.offRxSavePos, r0)
+	m.Store(rRX, e.offRxSavePos, r5)
 }
 
 // emitWideMatchStep emits one UTF-16 match attempt at position r11 (= [rRX + cfg.posOff])
@@ -860,9 +865,13 @@ func (e *emitter) emitWideMatchStep(cfg wideMatchCfg) {
 
 	// nativeLit: find next ReqLit from (ctx.cur >> 1) + ReqLitMinOff and resume.
 	saveIdx()
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r2, r4, e.offStrAux)
-	m.Load(r3, r4, e.offStrLen)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	retWideLitU16 := m.NewLabel()
+	m.LeaLabel(r8, retWideLitU16)
+	m.Jmp(e.strUnits16PtrSub)
+	m.Bind(retWideLitU16)
+	m.MovRR(r2, r0)
+	m.LoadU32(r3, r1, e.offStrHdrLength)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r4, rRX, e.offNCCur)
 	m.ShiftImm(shiftRight, r4, 1, true) // curUnit = ctx.cur >> 1
@@ -893,19 +902,25 @@ func (e *emitter) emitWideMatchStep(cfg wideMatchCfg) {
 	m.JmpReg(r5)
 }
 
-// emitFillUTF16Slice populates &strs[i] (or allocates via jitRxRefillUTF16Slice
-// on a split 4-byte pair) and stores Str(...) into elems[i] for UTF-16 slice
-// [r4=lo, r5=hi) at index r6 (= rx.saveIdx). Always jumps to nextLabel.
-func (e *emitter) emitFillUTF16Slice(clearAux bool, nextLabel label) {
+// emitFillUTF16Slice allocates a flat ASCII or WTF-8 engine-heap string (or
+// falls back to jitRxRefillUTF16Slice on a split 4-byte pair) and stores
+// TagString | sRef into arr.Elems[i] for UTF-16 slice [r4=lo, r5=hi) at index
+// r6 (= rx.saveIdx). Always jumps to nextLabel.
+func (e *emitter) emitFillUTF16Slice(nextLabel label) {
 	m := e.m
 	m.Store(rRX, e.offRxSliceLo, r4)
 	m.Store(rRX, e.offRxSliceHi, r5)
 
-	m.Load(r10, rRX, e.offRxSaveSubj)
-	m.Load(r1, r10, e.offStrS) // subjBytesPtr
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	retBytesLo := m.NewLabel()
+	m.LeaLabel(r8, retBytesLo)
+	m.Jmp(e.strBytesPtrSub)
+	m.Bind(retBytesLo)
+	m.MovRR(r1, r0) // subjBytesPtr
+	m.MovRR(r7, r0) // keep subjBytesPtr in r7 (preserved by utf16UnitToByteSub)
 
 	splitSlice := m.NewLabel()
-	m.MovRR(r0, r4) // target = lo
+	m.Load(r0, rRX, e.offRxSliceLo) // target = lo
 	retLo := m.NewLabel()
 	m.LeaLabel(r8, retLo)
 	m.Jmp(e.utf16UnitToByteSub)
@@ -914,8 +929,7 @@ func (e *emitter) emitFillUTF16Slice(clearAux bool, nextLabel label) {
 	m.Jcc(condNE, splitSlice)
 	m.MovRR(r5, r0) // r5 = fromB (preserved by utf16UnitToByteSub)
 
-	m.Load(r10, rRX, e.offRxSaveSubj)
-	m.Load(r1, r10, e.offStrS)
+	m.MovRR(r1, r7)                 // subjBytesPtr
 	m.Load(r0, rRX, e.offRxSliceHi) // target = hi
 	retHi := m.NewLabel()
 	m.LeaLabel(r8, retHi)
@@ -923,107 +937,133 @@ func (e *emitter) emitFillUTF16Slice(clearAux bool, nextLabel label) {
 	m.Bind(retHi)
 	m.Op(aluTest, r1, r1, false)
 	m.Jcc(condNE, splitSlice)
-	// Now r5 = fromB, r0 = toB.
+	// Now r5 = fromB, r0 = toB, r7 = subjBytesPtr.
 	m.MovRR(r11, r0)
 	m.Op(aluSub, r11, r5, true) // r11 = byteLen = toB - fromB
 	m.Load(r4, rRX, e.offRxSliceHi)
 	m.Load(r2, rRX, e.offRxSliceLo)
-	m.Op(aluSub, r4, r2, true)       // r4 = unitLen = hi - lo
-	m.Store(rRX, e.offRxSliceLo, r5) // save fromB across auxClear/storePtr
+	m.Op(aluSub, r4, r2, true) // r4 = unitLen = hi - lo
 
-	m.Load(r6, rRX, e.offRxSaveIdx)
-	m.ImulImm(r9, r6, e.sizeStr)
-	m.Load(r10, rRX, e.offRxSaveStrs)
-	m.Op(aluAdd, r9, r10, true) // r9 = &strs[i]
-	m.Store(r9, e.offStrS+8, r11)
-	m.Store(r9, e.offStrLen, r4)
-
-	// ascii = (byteLen == unitLen); compute startsLow/endsHigh when non-ASCII.
+	// ASCII vs UTF-8 substring: check maxStringLength - 8 BEFORE overwriting
+	// sliceLo/sliceHi so splitSlice (jitRxRefillUTF16Slice) still sees unit bounds.
 	sliceNonASCII := m.NewLabel()
-	sliceFlagsDone := m.NewLabel()
 	m.Op(aluCmp, r11, r4, true)
 	m.Jcc(condNE, sliceNonASCII)
-	m.MovImm(r2, 1)
-	m.Store8(r9, e.offStrASCII, r2)
-	m.MovImm(r2, 0)
-	m.Store8(r9, e.offStrEndsH, r2)
-	m.Store8(r9, e.offStrStartsL, r2)
-	m.Jmp(sliceFlagsDone)
 
+	// Pure ASCII substring of a UTF-16 subject (byteLen == unitLen <= maxStringLength):
+	m.Store(rRX, e.offRxSliceLo, r5) // fromB
+	m.Store(rRX, e.offRxSliceHi, r11)
+	m.MovRR(r0, r11)
+	retAllocU16A := m.NewLabel()
+	m.LeaLabel(r8, retAllocU16A)
+	m.Jmp(e.allocStrSub)
+	m.Bind(retAllocU16A)
+	m.MovRR(r9, r0)            // r9 = sRef
+	e.emitRefToPtr(r5, r9, r1) // r5 = sPtr
+	m.Load(r6, rRX, e.offRxSliceHi)
+	m.Store32(r5, e.offStrHdrLength, r6)
+	m.Store32(r5, e.offStrHdrByteLen, r6)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	retSubjBytesA := m.NewLabel()
+	m.LeaLabel(r8, retSubjBytesA)
+	m.Jmp(e.strBytesPtrSub)
+	m.Bind(retSubjBytesA)
+	m.Load(r1, rRX, e.offRxSliceLo)
+	m.Op(aluAdd, r1, r0, true)
+	m.Lea(r0, r5, e.heapStringHdrSize)
+	m.MovRR(r2, r6)
+	retCopyU16A := m.NewLabel()
+	m.LeaLabel(r8, retCopyU16A)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(retCopyU16A)
+	storeElem := m.NewLabel()
+	m.Jmp(storeElem)
+
+	// Non-ASCII WTF-8 substring: allocate FlatUTF8String (needRoom = byteLen + 8).
 	m.Bind(sliceNonASCII)
-	m.MovImm(r2, 0)
-	m.Store8(r9, e.offStrASCII, r2)
-	m.Store8(r9, e.offStrEndsH, r2)
-	m.Store8(r9, e.offStrStartsL, r2)
+	m.MovImm(r2, e.maxStrLen-8)
+	m.Op(aluCmp, r11, r2, true)
+	m.Jcc(condA, splitSlice)
+
+	// Compute aux16 flags (StrFlagStartsLow | StrFlagEndsHigh) into r6 while
+	// r5 = fromB, r0 = toB, r7 = subjBytesPtr, r11 = byteLen.
+	m.MovImm(r6, 0)
+	flagsDone := m.NewLabel()
 	m.OpImm(aluCmp, r11, 3, true)
-	m.Jcc(condB, sliceFlagsDone)
-	m.Load(r10, rRX, e.offRxSaveSubj)
-	m.Load(r10, r10, e.offStrS) // subjBytesPtr
-	// startsLow: subjBytes[fromB]==0xED && (subjBytes[fromB+1]&0xF0)==0xB0.
+	m.Jcc(condB, flagsDone)
 	noSL := m.NewLabel()
-	m.LoadIdx8(r2, r10, r5)
+	m.LoadIdx8(r2, r7, r5)
 	m.OpImm(aluCmp, r2, 0xED, false)
 	m.Jcc(condNE, noSL)
 	m.Lea(r3, r5, 1)
-	m.LoadIdx8(r2, r10, r3)
+	m.LoadIdx8(r2, r7, r3)
 	m.OpImm(aluAnd, r2, 0xF0, false)
 	m.OpImm(aluCmp, r2, 0xB0, false)
 	m.Jcc(condNE, noSL)
-	m.MovImm(r2, 1)
-	m.Store8(r9, e.offStrStartsL, r2)
+	m.OpImm(aluOr, r6, e.strFlagStartsLow, false)
 	m.Bind(noSL)
-	// endsHigh: subjBytes[toB-3]==0xED && (subjBytes[toB-2]&0xF0)==0xA0.
-	// r0 still holds toB!
 	m.Lea(r3, r0, -3)
-	m.LoadIdx8(r2, r10, r3)
+	m.LoadIdx8(r2, r7, r3)
 	m.OpImm(aluCmp, r2, 0xED, false)
-	m.Jcc(condNE, sliceFlagsDone)
+	m.Jcc(condNE, flagsDone)
 	m.Lea(r3, r0, -2)
-	m.LoadIdx8(r2, r10, r3)
+	m.LoadIdx8(r2, r7, r3)
 	m.OpImm(aluAnd, r2, 0xF0, false)
 	m.OpImm(aluCmp, r2, 0xA0, false)
-	m.Jcc(condNE, sliceFlagsDone)
-	m.MovImm(r2, 1)
-	m.Store8(r9, e.offStrEndsH, r2)
+	m.Jcc(condNE, flagsDone)
+	m.OpImm(aluOr, r6, e.strFlagEndsHigh, false)
 
-	m.Bind(sliceFlagsDone)
-	if clearAux {
-		auxClear := m.NewLabel()
-		m.Load(r0, r9, e.offStrAux)
-		m.Op(aluTest, r0, r0, true)
-		m.Jcc(condE, auxClear)
-		m.Lea(r0, r9, e.offStrAux)
-		m.MovImm(r1, 0)
-		e.emitStorePtr(r0, r1)
-		m.Load(r6, rRX, e.offRxSaveIdx)
-		m.ImulImm(r9, r6, e.sizeStr)
-		m.Load(r10, rRX, e.offRxSaveStrs)
-		m.Op(aluAdd, r9, r10, true)
-		m.Bind(auxClear)
-	}
+	m.Bind(flagsDone)
+	m.Store(rRX, e.offRxPollRegs+24, r6) // save aux16
+	m.Store(rRX, e.offRxPollRegs+32, r4) // save unitLen
+	m.Store(rRX, e.offRxSliceLo, r5)     // save fromB
+	m.Store(rRX, e.offRxSliceHi, r11)    // save byteLen
+	m.Lea(r0, r11, 8)                    // needRoom = byteLen + 8
+	retAllocU16W := m.NewLabel()
+	m.LeaLabel(r8, retAllocU16W)
+	m.Jmp(e.allocStrSub)
+	m.Bind(retAllocU16W)
+	m.MovRR(r9, r0)            // r9 = sRef
+	e.emitRefToPtr(r5, r9, r1) // r5 = sPtr
+	m.MovImm(r2, uint64(e.heapKindFlatUTF8))
+	m.Store8(r5, e.offHdrKind, r2)
+	m.Load(r2, rRX, e.offRxPollRegs+24)
+	m.Store16(r5, e.offHdrAux16, r2)
+	m.Load(r2, rRX, e.offRxPollRegs+32)
+	m.Store32(r5, e.offStrHdrLength, r2)
+	m.Load(r6, rRX, e.offRxSliceHi)
+	m.Store32(r5, e.offStrHdrByteLen, r6)
+	m.StoreImm(r5, e.heapStringHdrSize, 0) // Units16 = RefNull, pad = 0
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	retSubjBytesW := m.NewLabel()
+	m.LeaLabel(r8, retSubjBytesW)
+	m.Jmp(e.strBytesPtrSub)
+	m.Bind(retSubjBytesW)
+	m.Load(r1, rRX, e.offRxSliceLo)
+	m.Op(aluAdd, r1, r0, true)
+	m.Lea(r0, r5, e.heapFlatUTF8Off)
+	m.MovRR(r2, r6)
+	retCopyU16W := m.NewLabel()
+	m.LeaLabel(r8, retCopyU16W)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(retCopyU16W)
 
-	// strs[i].s.ptr = subj.s.ptr + fromB (through storePtr).
-	m.Load(r10, rRX, e.offRxSaveSubj)
-	m.Load(r1, r10, e.offStrS)
-	m.Load(r4, rRX, e.offRxSliceLo)
-	m.Op(aluAdd, r1, r4, true)
-	m.Lea(r0, r9, e.offStrS)
-	e.emitStorePtr(r0, r1)
-
-	// elems[i] = Str(&strs[i]).
+	// Store TagString | r9 into arr.Elems[i] and run element barrier.
+	m.Bind(storeElem)
 	m.Load(r6, rRX, e.offRxSaveIdx)
-	m.MovRR(r3, r6)
-	m.ShiftImm(shiftLeft, r3, 4, true)
 	m.Load(r8, rRX, e.offRxSaveArr)
-	m.Load(r8, r8, e.offObjElems)
+	e.emitRefToPtr(r8, r8, r0)
+	m.LoadU32(r4, r8, e.offArrHdrElems)
+	e.emitRefToPtr(r8, r4, r0)
+	m.Lea(r10, r8, -e.heapValArrayHdr)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 3, true)
 	m.Op(aluAdd, r8, r3, true)
 	m.MovImm(r0, e.stringBits)
-	m.Store(r8, 0, r0)
-	m.ImulImm(r1, r6, e.sizeStr)
-	m.Load(r10, rRX, e.offRxSaveStrs)
-	m.Op(aluAdd, r1, r10, true)
-	m.Lea(r0, r8, 8)
-	e.emitStorePtr(r0, r1)
+	m.Op(aluOr, r9, r0, true)
+	m.Store(r8, 0, r9)
+	m.OpImm(aluSub, r4, e.heapValArrayHdr>>3, false)
+	e.emitElemBarrier(r4, r10, r6)
 	m.Jmp(nextLabel)
 
 	e.rare(func() {
@@ -1036,20 +1076,9 @@ func (e *emitter) emitFillUTF16Slice(clearAux bool, nextLabel label) {
 		m.Load(r9, rRX, e.offRxRefill)
 		m.JmpReg(r9)
 		m.Bind(afterSplitSlice)
-		m.Load(r6, rRX, e.offRxSaveIdx)
-		m.MovRR(r3, r6)
-		m.ShiftImm(shiftLeft, r3, 4, true)
-		m.Load(r8, rRX, e.offRxSaveArr)
-		m.Load(r8, r8, e.offObjElems)
-		m.Op(aluAdd, r8, r3, true)
-		m.MovImm(r0, e.stringBits)
-		m.Store(r8, 0, r0)
-		m.Lea(r0, r8, 8)
-		m.Load(r1, rRX, e.offRxSaveOut)
-		e.emitStorePtr(r0, r1)
-		m.Lea(r0, rRX, e.offRxSaveOut)
+		m.LoadU32(r9, rRX, e.offRxSaveOut)
 		m.MovImm(r1, 0)
-		e.emitStorePtr(r0, r1)
-		m.Jmp(nextLabel)
+		m.Store32(rRX, e.offRxSaveOut, r1)
+		m.Jmp(storeElem)
 	})
 }

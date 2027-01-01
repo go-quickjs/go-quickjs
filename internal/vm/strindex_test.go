@@ -3,6 +3,9 @@ package vm
 import (
 	"sync"
 	"testing"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The first reads near a string's ends are counted in the string itself
@@ -60,7 +63,7 @@ func TestStringEndsConcurrentRuntimes(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			got[i] = v.String().Go()
+			got[i] = r.strGo(v.String())
 		})
 	}
 	close(start)
@@ -72,12 +75,13 @@ func TestStringEndsConcurrentRuntimes(t *testing.T) {
 	}
 	// The strings are the runtimes' own, whatever their goroutines' order
 	// let the detector see.
-	seen := map[*String]int{}
+	seen := map[unsafe.Pointer]int{}
 	for i, r := range runtimes {
 		s := r.constString("a\u00e9\U0001f600\u754cbcdefghijklmnopq\u00e9\U0001f600z")
-		if j, ok := seen[s]; ok {
+		p := r.heap.Ptr(heap.Ref(s))
+		if j, ok := seen[p]; ok {
 			t.Errorf("runtimes %d and %d hold one string", j, i)
 		}
-		seen[s] = i
+		seen[p] = i
 	}
 }

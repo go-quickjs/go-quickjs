@@ -28,7 +28,7 @@ func TestJITRegCallCachesReleasedAtCollection(t *testing.T) {
 	if err != nil || !sv.IsObject() {
 		t.Fatalf("spin = %v, %v", sv, err)
 	}
-	if !jitHasCodeOfForTest(r, sv.Object().fn().closure) {
+	if !jitHasCodeOfForTest(r, r.objFn(sv.Object()).closure) {
 		t.Fatal("spin has no native code")
 	}
 	polls := r.jit.budgets

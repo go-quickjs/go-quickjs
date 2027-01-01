@@ -12,7 +12,7 @@ import (
 // Object literals, additions to captured bindings, push
 // and pop (pureElemOp, which native code's growth of an array calls too), a
 // for...in's cursors used again (forincursor.go) and arrays grown past
-// 16,384 elements (growelems.go) answer as the interpreter does with
+// 16,384 elements (heap.ObjEnsureElemsCap) answer as the interpreter does with
 // the JIT on, the interpreter warming code up and running what native code
 // leaves -- under every stress setting, with the collector idle and while
 // it marks -- and native code runs some of each.
@@ -34,7 +34,7 @@ func TestJITLiteralsUpvalueAddsPushes(t *testing.T) {
 					jitMarkingForTest(t)
 				}
 				if st := jitDifferential(t, src); st.SSAEntries == 0 {
-					t.Errorf("marking %v: no native entry", marking)
+					countErrorf(t, "marking %v: no native entry", marking)
 				}
 			})
 		}

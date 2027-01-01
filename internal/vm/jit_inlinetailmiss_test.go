@@ -80,8 +80,8 @@ func TestJITInlinedTailCallPastItsFunctions(t *testing.T) {
 							t.Fatal(err)
 						}
 						v, err := r.Run(compileForTest(t, src))
-						if err != nil || v.String().Go() != w.String().Go() {
-							t.Fatalf("%s: %s = %v, %v, want %v", ret, src, v, err, w.String().Go())
+						if err != nil || r.strGo(v.String()) != want.strGo(w.String()) {
+							t.Fatalf("%s: %s = %v, %v, want %v", ret, src, v, err, want.strGo(w.String()))
 						}
 					}
 					for _, m := range []int{4, 4, 5, 6, 10, 10, 10, 10} {

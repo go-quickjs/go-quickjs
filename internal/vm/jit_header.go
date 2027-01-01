@@ -125,7 +125,7 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 		if jitHeaderReadHook != nil {
 			jitHeaderReadHook(c, f, w, true)
 		}
-		if w.Ref() {
+		if w.GoRef() {
 			return (*uint64)(unsafe.Pointer(&k.Refs[w]))
 		}
 		return &k.Nums[w]
@@ -141,11 +141,7 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 	if !ok {
 		return nil
 	}
-	off := uintptr(f.Enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(f.Enc.RefOffset)
-	}
-	return r.jitStackWord(si+int(slot), off)
+	return r.jitStackWord(si+int(slot), uintptr(f.Enc.NumOffset))
 }
 
 // jitStackAt is jitStackIndex of p, -1 where p is none of the VM stack's
@@ -162,10 +158,9 @@ func (r *Runtime) jitStackAt(p unsafe.Pointer) int {
 
 // jitStackWord is the word off bytes into slot i of r's VM stack, nil
 // where i is none of its slots: the only way Go makes a pointer into a
-// frame of native code, so that none points past the stack's backing
-// array -- the collector checks every pointer it finds, and one there had
-// it fail ("found bad pointer in Go heap"). TestNoFramePointerUnbounded
-// holds every such address to it.
+// frame of native code, so that none points past the stack's end, and
+// nothing past it is read or written. TestNoFramePointerUnbounded holds
+// every such address to it.
 func (r *Runtime) jitStackWord(i int, off uintptr) *uint64 {
 	if r == nil || i < 0 || i >= len(r.stack) {
 		return nil
@@ -188,11 +183,7 @@ func jitStackHeaderAt(r *Runtime, i int, f *abi.ExitFrame, w abi.LevelWord) *uin
 	if slot < 0 || i < 0 {
 		return nil
 	}
-	off := uintptr(f.Enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(f.Enc.RefOffset)
-	}
-	return r.jitStackWord(i+int(slot), off)
+	return r.jitStackWord(i+int(slot), uintptr(f.Enc.NumOffset))
 }
 
 // jitExpanded reports whether the level in context c reads its header
@@ -233,7 +224,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 		for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
 			switch p := jitStackHeader((*Runtime)(c.Host), jitLevelOf(c).Stack(), f, w); {
 			case p == nil:
-			case w.Ref():
+			case w.GoRef():
 				*(*unsafe.Pointer)(unsafe.Pointer(p)) = k.Refs[w]
 			default:
 				*p = k.Nums[w]
@@ -250,6 +241,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 // enters it again.
 func jitHeaderGone(c *abi.Context) {
 	jitLevelOf(c).SetCode(jitLevelOf(c).Code() &^ abi.CodeKept)
+	c.LevelCellsKeep = nil
 	if c.In != 0 && c.Ins().Kept.Valid != 0 {
 		c.Ins().Kept = abi.HeaderKept{}
 	}
@@ -263,7 +255,7 @@ func jitHeaderGone(c *abi.Context) {
 // (abi.CoreAt), its caller's below its window. Go puts it there wherever
 // it has the code go on.
 func (r *Runtime) jitLevelTop(c *abi.Context, e *jitRegEntry) int {
-	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / unsafe.Sizeof(Value{})
+	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / unsafe.Sizeof(Value(0))
 	return int(at) + e.frameEnd()
 }
 
@@ -281,25 +273,29 @@ func (r *Runtime) jitHeaderWord(c *abi.Context, w abi.LevelWord) uint64 {
 	return 0
 }
 
-// jitSetHeader writes the number word w of the level in context c's
-// header, where its code keeps one.
+// jitSetHeader writes the word w of the level in context c's header, where
+// its code keeps one.
 func (r *Runtime) jitSetHeader(c *abi.Context, w abi.LevelWord, v uint64) {
 	if p := r.jitHeader(c, w); p != nil {
 		*p = v
 	}
 }
 
-// jitSetHeaderRef writes the pointer word w of the level in context c's
-// header, where its code keeps one, as a pointer: with the write barrier,
-// the frame being the VM's stack, which the collector scans.
+// jitSetHeaderRef writes v, a pointer of Go's, as the word w of the level
+// in context c's header, where its code keeps one. The frame is no memory
+// Go's collector scans: the cells' block, which nothing else may hold, is
+// held by the context (LevelCellsKeep).
 func (r *Runtime) jitSetHeaderRef(c *abi.Context, w abi.LevelWord, v unsafe.Pointer) {
+	if w == abi.LevelCells {
+		c.LevelCellsKeep = v
+	}
 	if p := r.jitHeader(c, w); p != nil {
 		*(*unsafe.Pointer)(unsafe.Pointer(p)) = v
 	}
 }
 
-// jitHeaderRef is the pointer word w of the level in context c's header,
-// nil where there is none.
+// jitHeaderRef is the word w of the level in context c's header, a pointer
+// of Go's, nil where there is none.
 func (r *Runtime) jitHeaderRef(c *abi.Context, w abi.LevelWord) unsafe.Pointer {
 	if p := r.jitHeader(c, w); p != nil {
 		return *(*unsafe.Pointer)(unsafe.Pointer(p))
@@ -307,30 +303,23 @@ func (r *Runtime) jitHeaderRef(c *abi.Context, w abi.LevelWord) unsafe.Pointer {
 	return nil
 }
 
-// jitHeaderValue is the VM value the header words num and ref of the
-// level in context c make (a derived constructor's this binding or
-// instance: abi.LevelThis, LevelInstance), and whether its code keeps
-// them.
-func (r *Runtime) jitHeaderValue(c *abi.Context, num, ref abi.LevelWord) (Value, bool) {
-	n, p := r.jitHeader(c, num), r.jitHeader(c, ref)
-	if n == nil || p == nil {
-		return Value{}, false
+// jitHeaderValue is the VM value the header word num of the level in
+// context c holds (a derived constructor's this binding:
+// abi.LevelThisNum), and whether its code keeps it.
+func (r *Runtime) jitHeaderValue(c *abi.Context, num abi.LevelWord) (Value, bool) {
+	n := r.jitHeader(c, num)
+	if n == nil {
+		return 0, false
 	}
-	s := abi.Slot{Num: *n, Ref: *(*unsafe.Pointer)(unsafe.Pointer(p))}
-	return *(*Value)(unsafe.Pointer(&s)), true
+	return Value(*n), true
 }
 
-// jitSetHeaderValue writes v as the header words num and ref of the level
-// in context c, where its code keeps them: its pointer with the write
-// barrier, the frame being the VM's stack.
-func (r *Runtime) jitSetHeaderValue(c *abi.Context, num, ref abi.LevelWord, v Value) {
-	n, p := r.jitHeader(c, num), r.jitHeader(c, ref)
-	if n == nil || p == nil {
-		return
+// jitSetHeaderValue writes v as the header word num of the level in
+// context c, where its code keeps it.
+func (r *Runtime) jitSetHeaderValue(c *abi.Context, num abi.LevelWord, v Value) {
+	if n := r.jitHeader(c, num); n != nil {
+		*n = uint64(v)
 	}
-	s := *(*abi.Slot)(unsafe.Pointer(&v))
-	*n = s.Num
-	*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
 }
 
 // jitCtxClosure is the closure of the level in context c, its header's;

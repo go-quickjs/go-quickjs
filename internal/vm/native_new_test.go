@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +76,88 @@ func TestRegNativeNew(t *testing.T) {
 		var s = 0
 		for (var i = 0; i < 1000; i++) s += new P(i).y + new K(i).b[0]
 		String(s)`, bytecode.RNewW)
+}
+
+// TestRegNativeNewWithACollectionDue has the calls' interrupt counter at 1, as
+// a heap that asks for a collection leaves it (collectSoon), before a loop
+// that only constructs: the native handler makes the objects all the same. A
+// constructor whose body only stores counts no interrupt, in Go or in native
+// code, so nothing in such a loop would set the counter again, and every
+// object would be Go's to make.
+func TestRegNativeNewWithACollectionDue(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
+	nativeCounting(t)
+	fn := compileForTest(t, `
+		function P(x, y) { this.x = x; this.y = y }
+		class C { constructor(x) { this.x = x } }
+		var s = 0
+		for (var i = 0; i < 100; i++) s += new P(i, 1).y + new C(1).x
+		due()
+		for (var i = 0; i < 1000; i++) s += new P(i, 1).y + new C(1).x
+		news()
+		s`)
+	r := newTestRuntime(t, nativeConfig(true))
+	defer r.Close()
+	var from, made int64
+	for name, f := range map[string]func(){
+		"due":  func() { r.interruptCounter = 1; from = nativeExitOps(t)[bytecode.RNewW] },
+		"news": func() { made = nativeExitOps(t)[bytecode.RNewW] - from },
+	} {
+		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(*Runtime, Value, []Value) (Value, error) {
+			f()
+			return Undefined, nil
+		})), propWritable|propConfigurable)
+	}
+	v, err := r.Run(fn)
+	if err != nil || v.Number() != 2200 {
+		t.Fatalf("got %v, %v", v, err)
+	}
+	if made > nativeWarmExits {
+		countFatalf(t, "Go made %d of 2000 objects", made)
+	}
+}
+
+// TestConstructorLoopStops has the host stop a script whose loop makes objects
+// and calls nothing else, by constructors that native code makes them of
+// without a frame, which count no interrupt there: the loop's back edges look
+// for one, so that the loop ends within as many turns natively as by the Go
+// table.
+func TestConstructorLoopStops(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, def string }{
+		{"stores", `function P(x, y) { this.x = x; this.y = y }`},
+		{"defaults", `function P(x, y) { if (!x) x = 0; if (!y) y = 0; this.x = x; this.y = y }`},
+		{"forwards", `function P() { this.init.apply(this, arguments) }
+			P.prototype.init = function (x, y) { this.x = x; this.y = y }`},
+		{"class", `class P { constructor(x, y) { this.x = x; this.y = y } }`},
+		{"empty", `function P() {}`},
+	} {
+		var turns [2]float64
+		for k, native := range []bool{false, true} {
+			r := newTestRuntime(t, nativeConfig(native))
+			ctx, cancel := context.WithCancel(context.Background())
+			r.SetContext(ctx)
+			r.objSetOwnRaw(r.global, r.atoms.intern("stop"), Obj(r.newNativeFunc("stop", 0, func(*Runtime, Value, []Value) (Value, error) {
+				cancel()
+				return Undefined, nil
+			})), propWritable|propConfigurable)
+			_, err := r.Run(compileForTest(t, c.def+`
+				var n = 0, last
+				for (var i = 0; i < 100; i++) last = new P(i, 1)
+				stop()
+				for (; n < 100000; n++) last = new P(n, 1)`))
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%s, native %v: ended with %v", c.name, native, err)
+			}
+			turns[k] = r.objGetOwn(r.global, r.atoms.intern("n")).value().Number()
+			cancel()
+			r.Close()
+		}
+		if turns[0] > backEdgeCheckInterval || turns[1] > backEdgeCheckInterval {
+			t.Errorf("%s: the loop ended after %v turns by the Go table and %v natively, want at most %d", c.name, turns[0], turns[1], backEdgeCheckInterval)
+		}
+	}
 }
 
 // nativeInstanceOfSrc tests instanceof of functions and classes against
@@ -343,7 +427,7 @@ func TestRegNativeInstanceOfRealms(t *testing.T) {
 			}
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, nativeConfig(native))
-			other := r.NewRealm()
+			other := keepRealm(t, r)
 			fv, err := r.RunIn(other, compileForTest(t, foreign))
 			if err == nil {
 				err = r.SetProp(Obj(r.Global()), r.Intern("foreign"), fv)
@@ -355,7 +439,7 @@ func TestRegNativeInstanceOfRealms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("native %v, marking %v: %v", native, marking, err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("native %v, marking %v: %s, want %s", native, marking, got, want)
 			}
 			r.Close()

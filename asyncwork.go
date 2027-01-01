@@ -3,6 +3,7 @@ package quickjs
 import (
 	"context"
 	"errors"
+	"runtime"
 
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -42,7 +43,7 @@ type AsyncWork struct {
 // it is done and what was posted to it has run. It is called on the runtime's
 // goroutine, as every Runtime method is.
 func (r *Runtime) StartAsyncWork() *AsyncWork {
-	if r.closed || r.rt == nil {
+	if r.closedOrInitErr() != nil {
 		return &AsyncWork{}
 	}
 	return &AsyncWork{w: r.rt.StartHostWork()}
@@ -127,7 +128,7 @@ func (r *Runtime) Wake() <-chan struct{} {
 // not unreferenced, a posted function waiting, or a job. A closed runtime has
 // nothing.
 func (r *Runtime) Busy() bool {
-	if r.closed || r.rt == nil {
+	if r.closedOrInitErr() != nil {
 		return false
 	}
 	return r.rt.HostBusy() || r.rt.HasPendingJobs()
@@ -136,8 +137,8 @@ func (r *Runtime) Busy() bool {
 // RunJobsContext is RunJobs under ctx: the functions posted to AsyncWorks,
 // then the jobs, stop when ctx does, as a script EvalContext runs does.
 func (r *Runtime) RunJobsContext(ctx context.Context) error {
-	if r.closed || r.rt == nil {
-		return ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return err
 	}
 	rt := r.rt
 	prev := rt.Context()
@@ -178,21 +179,22 @@ func (r *Runtime) AbortOn(done <-chan struct{}) {
 // callbacks of its own -- a timer, a read that finished -- takes the context
 // when it starts the work and sets it around the callback.
 func (r *Runtime) AsyncContext() Value {
-	if r.closed || r.rt == nil {
+	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
-	return Value{v: r.rt.AsyncContext(), rt: r.rt}
+	return wrapValue(r.rt, r.rt.AsyncContext())
 }
 
 // SetAsyncContext makes v the async context and returns the one before, for
 // the host to put back when what it runs in v is done. A call into the
 // runtime from Go -- Eval, RunJobs -- leaves the context as it found it.
+// A foreign or released value sets undefined.
 func (r *Runtime) SetAsyncContext(v Value) (prev Value) {
-	if r.closed || r.rt == nil {
+	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
 	p := r.rt.SetAsyncContext(r.vmValue(v))
-	return Value{v: p, rt: r.rt}
+	return wrapValue(r.rt, p)
 }
 
 // Go runs fn on a goroutine of its own and returns a promise for its result,
@@ -261,7 +263,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 		return Value{}, ErrClosed
 	}
 	host, _ := v.rt.Host.(*Runtime)
-	if host == nil || host.closed || host.rt == nil {
+	if host == nil || v.closed() || host.rt == nil {
 		return Value{}, ErrClosed
 	}
 	if host.rt.Running() {
@@ -270,10 +272,14 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The promise is kept by what the host has of it, which has to last
+	// while the jobs run.
+	defer runtime.KeepAlive(v)
 	pv := v.v
 	if _, _, _, ok := host.rt.PromiseResult(pv); !ok {
 		// What await does with a value: resolve a promise with it.
 		p := host.NewPromise()
+		defer runtime.KeepAlive(p)
 		p.p.Resolve(pv)
 		pv = p.p.Value()
 	}
@@ -283,7 +289,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 			if rejected {
 				return Value{}, host.wrapError(host.rt.ThrowValue(res))
 			}
-			return Value{v: res, rt: host.rt}, nil
+			return wrapValue(host.rt, res), nil
 		}
 		if !host.Busy() {
 			return Value{}, ErrNeverSettles

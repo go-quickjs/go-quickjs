@@ -63,12 +63,12 @@ func TestJITNumbersAfterOtherKinds(t *testing.T) {
 						if calls == 0 {
 							// A loop's code calls Go for its budget some
 							// times in as many turns.
-							t.Errorf("%s, %s: the interpreter ran it", op.name, p.name)
+							countErrorf(t, "%s, %s: the interpreter ran it", op.name, p.name)
 						}
 						madeNow, _, leftNow := r.JITCompareCounts()
 						calls += int(madeNow - made + leftNow - left)
 						if calls > n/20 {
-							t.Errorf("%s, %s: %d calls in %d turns", op.name, p.name, calls, n)
+							countErrorf(t, "%s, %s: %d calls in %d turns", op.name, p.name, calls, n)
 						}
 					}
 				}

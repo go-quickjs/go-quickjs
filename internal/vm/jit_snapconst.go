@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -18,6 +19,13 @@ import (
 // array a captured binding holds, of what each binding held when the
 // gather copied it. The feedback on the spot answers of the same, live.
 
+// jitBigConstInfo holds the pre-decoded 64-bit value and kind of a
+// HeapBigInt constant for background snapshot derivation.
+type jitBigConstInfo struct {
+	bits uint64
+	kind int
+}
+
 // jitConstSrc is what a constant's answers are derived from: the program,
 // its register code and the closure's constants, made once and never
 // written (closureCode's consts, whose slice the closure's code made at
@@ -26,12 +34,15 @@ type jitConstSrc struct {
 	p      *ir.Program
 	rc     *bytecode.RegCode
 	consts []Value
+	r      *Runtime
+	strs   map[String]string
+	bigs   map[BigInt]jitBigConstInfo
 	ok     bool
 }
 
 // constSrc is f's, live.
 func (f *jitRegFeedback) constSrc() jitConstSrc {
-	c := jitConstSrc{p: f.p, rc: f.rc}
+	c := jitConstSrc{p: f.p, rc: f.rc, r: f.fb.r}
 	if cl := f.fb.cl; cl != nil {
 		c.consts, c.ok = cl.consts, true
 	}
@@ -55,7 +66,7 @@ func (k *jitFeedback) allocCell(v Value) *Value {
 // the register instruction it is lowered of loads it.
 func (c *jitConstSrc) constant(pc int, op ir.Op) (Value, bool) {
 	if pc < 0 || pc >= len(c.p.Code) || int(c.p.Origin[pc]) >= len(c.rc.Code) || c.p.Code[pc].Op != op || !c.ok {
-		return Value{}, false
+		return Value(0), false
 	}
 	w := c.rc.Code[c.p.Origin[pc]]
 	if w.Op() == bytecode.RLoadEmpty {
@@ -63,11 +74,11 @@ func (c *jitConstSrc) constant(pc int, op ir.Op) (Value, bool) {
 	}
 	k := c.p.Code[pc].Key
 	if w.Op() != bytecode.RLoadConst && w.Op() != bytecode.RSwitch && w.Op() != bytecode.RNewArrayK || int(k) >= len(c.consts) {
-		return Value{}, false
+		return Value(0), false
 	}
 	v := c.consts[k]
 	if op == ir.StringConst && !v.IsString() || op == ir.BigIntConst && !v.IsBigInt() {
-		return Value{}, false
+		return Value(0), false
 	}
 	return v, true
 }
@@ -88,10 +99,18 @@ func jitStringContentOf(c *jitConstSrc, pc int) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if s := v.String(); s.left == nil {
-		return s.s, true
+	s := v.String()
+	if s == emptyString {
+		return "", true
 	}
-	return "", false
+	if c.r != nil {
+		if c.r.heap.Header(heap.Ref(s)).Kind != heap.KindConsString {
+			return c.r.strGo(s), true
+		}
+		return "", false
+	}
+	str, ok := c.strs[s]
+	return str, ok
 }
 
 // jitBigIntCellOf is BigIntCell's answer at pc of c, the cell appended to
@@ -102,12 +121,19 @@ func jitBigIntCellOf(c *jitConstSrc, pc int, k *jitFeedback) (uintptr, uint64, i
 		return 0, 0, ssa.BigConstHeap, false
 	}
 	cell := k.allocCell(v)
-	if cell.isInt64Big() {
+	if cell.isShortBig() {
 		return uintptr(unsafe.Pointer(cell)), uint64(cell.int64Big()), ssa.BigConstInt64, true
 	}
-	if cell.isShortBig() {
-		if neg, mag := cell.shortBigParts(); !neg {
-			return uintptr(unsafe.Pointer(cell)), mag, ssa.BigConstUint64, true
+	if cell.isHeapBig() {
+		if c.r != nil {
+			if i, ok := c.r.bigInt64Val(*cell); ok {
+				return uintptr(unsafe.Pointer(cell)), uint64(i), ssa.BigConstInt64, true
+			}
+			if u, ok := c.r.bigUint64Val(*cell); ok {
+				return uintptr(unsafe.Pointer(cell)), u, ssa.BigConstUint64, true
+			}
+		} else if info, ok := c.bigs[cell.heapBigInt()]; ok {
+			return uintptr(unsafe.Pointer(cell)), info.bits, info.kind, true
 		}
 	}
 	return uintptr(unsafe.Pointer(cell)), 0, ssa.BigConstHeap, true
@@ -122,17 +148,18 @@ func jitUpvalueReadAt(p *ir.Program, pc int) (int, bool) {
 	return int(p.Code[pc].Key), true
 }
 
-// jitUpvalueKind is the kind of the typed array cl's captured binding k
-// holds now, or false.
-func jitUpvalueKind(cl *closure, k int) (uint8, bool) {
-	if cl == nil || k >= len(cl.upvalues) || cl.upvalues[k] == nil {
+// jitUpvalueKind is the kind of the typed array the captured binding k of a
+// function of cl holds now (someCaptures), or false.
+func (r *Runtime) jitUpvalueKind(cl *closure, k int) (uint8, bool) {
+	caps := r.someCaptures(cl)
+	if k >= len(caps) || caps[k] == 0 {
 		return 0, false
 	}
-	v := cl.upvalues[k].get()
-	if !jitTypedArray(v) {
+	v := r.getUpval(caps[k])
+	if !r.jitTypedArray(v) {
 		return 0, false
 	}
-	return jitTypedKind(true, v), true
+	return r.jitTypedKind(true, v), true
 }
 
 // jitConstData is a snapshot's copy of what the family's answers are made
@@ -142,6 +169,8 @@ func jitUpvalueKind(cl *closure, k int) (uint8, bool) {
 type jitConstData struct {
 	gathered bool
 	consts   []Value
+	strs     map[String]string
+	bigs     map[BigInt]jitBigConstInfo
 	ok       bool
 	upvalues []uint8
 }
@@ -162,11 +191,40 @@ func gatherConst(s *jitSnapshot, fb *jitRegFeedback) {
 	if cl == nil {
 		return
 	}
+	r := fb.fb.r
 	d.consts, d.ok = cl.consts, true
-	for k := range cl.upvalues {
-		if kind, ok := jitUpvalueKind(cl, k); ok {
+	for _, v := range cl.consts {
+		if v.IsString() {
+			str := v.String()
+			if str != emptyString && r.heap.Header(heap.Ref(str)).Kind != heap.KindConsString {
+				if d.strs == nil {
+					d.strs = map[String]string{}
+				}
+				if _, ok := d.strs[str]; !ok {
+					d.strs[str] = r.strGo(str)
+				}
+			}
+		} else if v.isHeapBig() {
+			b := v.heapBigInt()
+			if _, ok := d.bigs[b]; !ok {
+				if i, ok := r.bigInt64Val(v); ok {
+					if d.bigs == nil {
+						d.bigs = map[BigInt]jitBigConstInfo{}
+					}
+					d.bigs[b] = jitBigConstInfo{bits: uint64(i), kind: ssa.BigConstInt64}
+				} else if u, ok := r.bigUint64Val(v); ok {
+					if d.bigs == nil {
+						d.bigs = map[BigInt]jitBigConstInfo{}
+					}
+					d.bigs[b] = jitBigConstInfo{bits: u, kind: ssa.BigConstUint64}
+				}
+			}
+		}
+	}
+	for k := range cl.fn.Upvalues {
+		if kind, ok := r.jitUpvalueKind(cl, k); ok {
 			if d.upvalues == nil {
-				d.upvalues = make([]uint8, len(cl.upvalues))
+				d.upvalues = make([]uint8, len(cl.fn.Upvalues))
 			}
 			d.upvalues[k] = kind + 1
 		}
@@ -181,7 +239,7 @@ func deriveConst(s *jitSnapshot) {
 	if !d.gathered {
 		return
 	}
-	c := jitConstSrc{p: s.p, rc: s.rc, consts: d.consts, ok: d.ok}
+	c := jitConstSrc{p: s.p, rc: s.rc, consts: d.consts, strs: d.strs, bigs: d.bigs, ok: d.ok}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {
 		asks := jitSnapAsks[op]

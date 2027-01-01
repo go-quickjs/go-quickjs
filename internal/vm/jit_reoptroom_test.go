@@ -26,12 +26,12 @@ func TestJITReoptWaitsForRoom(t *testing.T) {
 		g(100); g(100); h(100); h(100)`)); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("g")).value().Object()).closure
 	cv, ok := jitViewForTest(r, cl)
 	if !ok {
 		t.Fatalf("g was not compiled: %+v", cv.e)
 	}
-	other := r.jitRegKeyOf(r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure)
+	other := r.jitRegKeyOf(r.objFn(r.objGetOwn(r.global, r.atoms.intern("h")).value().Object()).closure)
 	if x := r.jit.regCache[other]; x == nil || x.code == nil {
 		t.Fatalf("h was not compiled: %+v", x)
 	}
@@ -128,7 +128,7 @@ func TestJITEntriesAtStartAndLoopsOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("many")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("many")).value().Object()).closure
 	r.jitState()
 	checked := 0
 	for round := 0; round < 8; round++ {
@@ -212,7 +212,7 @@ func TestJITOneMissNoEntry(t *testing.T) {
 			t.Fatalf("round %d: %d guards failed and %d exits left to Go", round, g, h)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("rare")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rare")).value().Object()).closure
 	cv, ok := jitViewForTest(r, cl)
 	if !ok || cv.e.entrySlow {
 		t.Fatalf("rare did not stay native: %+v", cv.e)

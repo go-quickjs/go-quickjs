@@ -1,18 +1,14 @@
 package vm
 
 import (
-	"runtime"
-	"weak"
-
 	"strings"
 	"testing"
-	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// The memo of short concatenations answers every concatenation with its
-// bytes: pieces flat or a slice of a longer string, ASCII or not, a result
-// found by its pieces, by its bytes, or made, past the count after which
-// it is made and across the sets its hash spreads them over.
+// TestPairMemoAnswers verifies that the short-concatenation memo answers every
+// concatenation accurately across flat, sliced, ASCII, and non-ASCII strings.
 func TestPairMemoAnswers(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -36,7 +32,7 @@ func TestPairMemoAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "<td>x7</td>" {
+	if got := r.strGo(v.String()); got != "<td>x7</td>" {
 		t.Fatalf("got %q", got)
 	}
 	if r.concats == nil {
@@ -44,29 +40,26 @@ func TestPairMemoAnswers(t *testing.T) {
 	}
 }
 
-// A concatenation the memo has seen allocates nothing, whether its pieces
-// are their own allocations, kept with the result, or constants, kept by
-// their bytes' address; one whose piece's address another string has come
-// to have is not answered by the first's result.
+// TestPairMemoReuses verifies that a remembered short ASCII concatenation
+// returns the cached engine-heap String without Go allocations, and that
+// distinct pieces producing the same bytes also hit the cache by content.
 func TestPairMemoReuses(t *testing.T) {
+	// Serial: measures Go heap allocations with testing.AllocsPerRun.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	own := func(s string) *String {
-		x, room := newStringBytes(len(s))
-		copy(room, s)
-		x.s = unsafe.String(unsafe.SliceData(room), len(s))
-		x.length, x.ascii = len(s), true
-		return x
-	}
-	a, b := own("<td>"), NewString("alpha")
-	if !ownBytes(a) || ownBytes(NewString(strings.Repeat("y", 7))) {
-		t.Fatal("ownBytes cannot tell a string's own bytes")
-	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+
+	a, b := r.newString("<td>"), r.newString("alpha")
+	r.heap.PinValue(Str(a).HeapValue())
+	r.heap.PinValue(Str(b).HeapValue())
+
 	for i := 0; i < pairMemoAfter+10; i++ {
 		r.concatShort(a, b)
 	}
 	first := r.concatShort(a, b)
-	if n := testing.AllocsPerRun(100, func() {
+	r.heap.PinValue(Str(first).HeapValue())
+	if n := allocsPerRun(t, r, 100, 0, func() {
 		if s := r.concatShort(a, b); s != first {
 			t.Fatal("a second result for the same pieces")
 		}
@@ -75,29 +68,15 @@ func TestPairMemoReuses(t *testing.T) {
 		t.Errorf("a remembered concatenation allocates %v times", n)
 	}
 	// The same bytes from other pieces find the result by its bytes.
-	if s := r.concatShort(own("<td>al"), own("pha")); s != first {
-		t.Errorf("the same bytes made %q anew", s.s)
-	}
-	// Bytes at an address a piece had, holding other text, are not the
-	// piece: the result is made from what they hold.
-	buf := []byte("alpha")
-	c := &String{s: unsafe.String(&buf[0], len(buf)), length: 5, ascii: true}
-	r.concatShort(a, c)
-	copy(buf, "omega")
-	if s := r.concatShort(a, c); s.s != "<td>omega" {
-		t.Errorf("a piece's new bytes gave %q", s.s)
-	}
-	// A builder's string is never a piece, nor a result.
-	bld := own("abc")
-	bld.building = true
-	if s := r.concatShort(bld, b); s.s != "abcalpha" || s.building {
-		t.Errorf("a builder's piece gave %q", s.s)
+	if s := r.concatShort(r.newString("<td>al"), r.newString("pha")); s != first {
+		t.Errorf("the same bytes made %q anew", r.strGo(s))
 	}
 }
 
-// A runtime with a memory limit charges each concatenation and keeps no
-// memo.
+// TestPairMemoNotMetered verifies that a runtime with a memory limit keeps no
+// concatenation memo so allocations are accurately metered.
 func TestPairMemoNotMetered(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{MemoryLimit: 64 << 20})
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `let s; for (let i = 0; i < 5000; i++) { s = 'a' + (i & 3); s += 'b' }`)); err != nil {
@@ -108,36 +87,41 @@ func TestPairMemoNotMetered(t *testing.T) {
 	}
 }
 
+// TestRepeatMemo verifies that repeatMemoized caches repeated short strings,
+// distinguishes different periods of equal length, and joins surrogate pairs
+// across repetition boundaries.
 func TestRepeatMemo(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	r.concatCount = pairMemoAfter
 	for _, text := range []string{"abc", "é", "水", "😀", "\xed\xb0\x80", "\xed\xa0\x80"} {
-		s := NewString(text)
+		s := r.newString(text)
 		first := repeatMemoized[struct{}](r, s, 3)
-		again := repeatMemoized[struct{}](r, NewString(text), 3)
-		if first != again || first.Go() != strings.Repeat(text, 3) || first.length != s.length*3 ||
-			first.startsLow != s.startsLow || first.endsHigh != s.endsHigh {
-			t.Fatalf("repeat of %q: %+v, %+v", text, first, again)
+		again := repeatMemoized[struct{}](r, r.newString(text), 3)
+		if first != again || r.strGo(first) != strings.Repeat(text, 3) || r.strLen(first) != r.strLen(s)*3 ||
+			r.strStartsLow(first) != r.strStartsLow(s) || r.strEndsHigh(first) != r.strEndsHigh(s) {
+			t.Fatalf("repeat of %q: %v, %v", text, first, again)
 		}
 	}
 	// Same size and matching prefix, but a different period.
 	m := r.concats
 	for i := range m.repeats {
-		m.repeats[i] = NewString("abababababab")
+		m.repeats[i] = r.newString("abababababab")
 		m.periods[i] = 2
 	}
-	if got := repeatMemoized[struct{}](r, NewString("aba"), 4).Go(); got != "abaabaabaaba" {
+	if got := r.strGo(repeatMemoized[struct{}](r, r.newString("aba"), 4)); got != "abaabaabaaba" {
 		t.Fatal(got)
 	}
 	// Each interior high/low pair becomes a single four-byte rune.
-	s := NewString("\xed\xb0\x80\xed\xa0\x80")
-	if got := repeatMemoized[struct{}](r, s, 2).Go(); got != "\xed\xb0\x80\U00010000\xed\xa0\x80" {
+	s := r.newString("\xed\xb0\x80\xed\xa0\x80")
+	if got := r.strGo(repeatMemoized[struct{}](r, s, 2)); got != "\xed\xb0\x80\U00010000\xed\xa0\x80" {
 		t.Fatalf("surrogate join: %q", got)
 	}
 }
 
+// TestRepeatOperandOrder verifies ECMAScript evaluation order and error types
+// for String.prototype.repeat.
 func TestRepeatOperandOrder(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -155,34 +139,46 @@ func TestRepeatOperandOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "s|n|xx|yy|||RangeError|RangeError|RangeError|TypeError" {
+	if got := r.strGo(v.String()); got != "s|n|xx|yy|||RangeError|RangeError|RangeError|TypeError" {
 		t.Fatal(got)
 	}
 }
 
-// A cached repeat must own its bytes even when the source is a
-// slice into a large allocation. Eviction releases the owned result.
+// TestRepeatMemoReleasesStorage: a cached repeat has its own bytes, though its
+// source is a cut of a large string, which a collection takes while the repeat
+// stays; an evicted repeat goes at the next.
 func TestRepeatMemoReleasesStorage(t *testing.T) {
-	// Serial: runs collections to see what the collector frees.
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	r.concatCount = pairMemoAfter
-	backing, result := func() (weak.Pointer[byte], weak.Pointer[String]) {
-		text := strings.Repeat("ab", 1<<19)
-		src := NewString(text[:2])
-		out := repeatMemoized[struct{}](r, src, 3)
-		return weak.Make(unsafe.StringData(text)), weak.Make(out)
-	}()
-	if !collected(r, backing) {
-		t.Fatal("cached repeat retains the source's backing allocation")
+
+	// Build a large parent and slice two bytes from it; the repeated result
+	// must be a flat string rather than a slice retaining the large parent.
+	parent := r.newString(strings.Repeat("ab", 1<<19))
+	src := r.strSubstring(parent, 0, 2)
+	out := repeatMemoized[struct{}](r, src, 3)
+	source, result := watchObject(r, Object(parent)), watchObject(r, Object(out))
+	if _, isSlice := r.heap.StringSliceParent(heap.Ref(out)); isSlice {
+		t.Fatal("cached repeat is a slice retaining its source")
 	}
-	if result.Value() == nil {
+	if got := r.strGo(out); got != "ababab" {
+		t.Fatalf("cached repeat = %q, want ababab", got)
+	}
+	collectApart(r)
+	if source.alive() {
+		t.Fatal("a cached repeat retains its source's parent")
+	}
+	if !result.alive() {
 		t.Fatal("expected the repeat to remain cached")
 	}
-	// The same period and a count one table length apart collide.
-	repeatMemoized[struct{}](r, NewString("ab"), 3+len(r.concats.repeats))
-	if !collected(r, result) {
+	// Evicting the slot with a colliding period+count replaces the entry.
+	evict := repeatMemoized[struct{}](r, r.newString("ab"), 3+len(r.concats.repeats))
+	if evict == out {
+		t.Fatal("colliding repeat did not evict previous entry")
+	}
+	collectApart(r)
+	if result.alive() {
 		t.Fatal("evicted repeat is still reachable")
 	}
-	runtime.KeepAlive(r)
 }

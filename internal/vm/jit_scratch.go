@@ -139,7 +139,7 @@ type jitCompileScratch struct {
 	// code keeps out to compact ones of their own (detachScratch), or at
 	// release. Cleared at release, they keep nothing of a compile alive.
 	shapes       []*shape
-	holders      []*Object
+	holders      []Object
 	cells        []*Value
 	chainCells   []*protoCell
 	links        []*jitLink

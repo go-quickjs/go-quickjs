@@ -266,3 +266,22 @@ func BenchmarkNewRuntimeSmallStack(b *testing.B) {
 		rt.Close()
 	}
 }
+
+// A realm of its own for each request, of one runtime: made, used and dropped,
+// and collected as those after it are made. What the engine's collections and
+// Go's cost the script's thread for it is in the time; ns/op goes down with what
+// a realm is made of, and no script's benchmark shows it.
+func BenchmarkRealmPerRequest(b *testing.B) {
+	b.ReportAllocs()
+	rt := quickjs.New()
+	defer rt.Close()
+	for b.Loop() {
+		re, err := rt.NewRealm()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := re.Eval(`var a = {b: 1}; a.b`); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

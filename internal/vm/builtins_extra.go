@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"math"
 	"math/bits"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	intl "github.com/go-quickjs/go-intl"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -75,6 +75,10 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out.o))
 		for k := int64(0); k < removeCount; k++ {
 			v, present, err := a.at(rt, start+k)
 			if err != nil {
@@ -193,6 +197,10 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(out.o))
+		vH := rt.heap.PinValue(heap.Value(Undefined))
 		// The arguments are the same three every time, so the list they go in
 		// is made once rather than per element: a callee may not keep it, any
 		// more than it may keep the interpreter's own stack.
@@ -210,8 +218,13 @@ func (r *Runtime) initArrayExtras2() {
 			if err != nil {
 				return Undefined, err
 			}
+			vH.Set(rt.heap, heap.Value(v))
 			// flatMap flattens exactly one level, never more.
-			if v.IsObject() && v.Object().IsArray() {
+			isArr, err := rt.isArray(v)
+			if err != nil {
+				return Undefined, err
+			}
+			if isArr {
 				inner, err := rt.viewArrayLike(v)
 				if err != nil {
 					return Undefined, err
@@ -241,16 +254,15 @@ func (r *Runtime) initArrayExtras2() {
 	// existed, so that `with (arr) { values }` still means whatever `values`
 	// meant outside. It is what lets the language keep adding array methods
 	// without breaking code that happens to use the same name.
-	unscopables := newObject(nil, ClassObject)
+	unscopables := r.newObj(0, ClassObject)
 	for _, name := range []string{
 		"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast",
 		"findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed",
 		"toSorted", "toSpliced", "values",
 	} {
-		unscopables.setOwnRaw(r.atoms.intern(name), True, propDefault)
+		r.objSetOwnRaw(unscopables, r.atoms.intern(name), True, propDefault)
 	}
-	p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.unscopables), Obj(unscopables),
-		propConfigurable)
+	r.objSetOwnRaw(p, r.atoms.internSymbol(r.wellKnown.unscopables), Obj(unscopables), propConfigurable)
 
 	// Array.prototype[Symbol.iterator] is not merely equivalent to values, it is
 	// the same function object, which a script can check and which the
@@ -261,8 +273,8 @@ func (r *Runtime) initArrayExtras2() {
 	})
 	r.arrayValuesFn = values
 	key := r.atoms.internSymbol(r.wellKnown.iterator)
-	p.setOwnRaw(key, Obj(values), propWritable|propConfigurable)
-	r.arrayIteratorSlot = p.findOwn(key)
+	r.objSetOwnRaw(p, key, Obj(values), propWritable|propConfigurable)
+	r.arrayIteratorSlot = r.objFindOwn(p, key)
 	r.defMethod(p, "keys", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return rt.newArrayIteratorKind(this, iterKeys)
 	})
@@ -293,6 +305,10 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out))
 		if err := rt.reserveElems(a.n); err != nil {
 			return Undefined, err
 		}
@@ -301,13 +317,15 @@ func (r *Runtime) initArrayExtras2() {
 			if err != nil {
 				return Undefined, err
 			}
-			out.extOf().elems = append(out.elemsOf(), v)
+			if err := rt.appendResult(out, v); err != nil {
+				return Undefined, err
+			}
 		}
 		return Obj(out), nil
 	})
 
 	r.defMethod(p, "toSorted", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if cmp := arg(args, 0); !cmp.IsUndefined() && !isCallable(cmp) {
+		if cmp := arg(args, 0); !cmp.IsUndefined() && !rt.isCallable(cmp) {
 			return Undefined, rt.throwTypeError("the comparator is not a function")
 		}
 		a, err := rt.viewArrayLike(this)
@@ -318,6 +336,10 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out))
 		if err := rt.reserveElems(a.n); err != nil {
 			return Undefined, err
 		}
@@ -326,12 +348,14 @@ func (r *Runtime) initArrayExtras2() {
 			if err != nil {
 				return Undefined, err
 			}
-			out.extOf().elems = append(out.elemsOf(), v)
+			if err := rt.appendResult(out, v); err != nil {
+				return Undefined, err
+			}
 		}
 		// The copy is sorted as it is, not by calling its sort method: a
 		// script that replaces Array.prototype.sort has not changed toSorted.
 		// Holes were read as undefined, so there are none to keep.
-		if err := rt.sortValues(out.elemsOf(), arg(args, 0)); err != nil {
+		if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil {
 			return Undefined, err
 		}
 		return Obj(out), nil
@@ -369,6 +393,10 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out))
 		if err := rt.reserveElems(n); err != nil {
 			return Undefined, err
 		}
@@ -377,15 +405,23 @@ func (r *Runtime) initArrayExtras2() {
 			if err != nil {
 				return Undefined, err
 			}
-			out.extOf().elems = append(out.elemsOf(), v)
+			if err := rt.appendResult(out, v); err != nil {
+				return Undefined, err
+			}
 		}
-		out.extOf().elems = append(out.elemsOf(), inserted...)
+		for _, v := range inserted {
+			if err := rt.appendResult(out, v); err != nil {
+				return Undefined, err
+			}
+		}
 		for i := start + removeCount; i < a.n; i++ {
 			v, err := a.get(rt, i)
 			if err != nil {
 				return Undefined, err
 			}
-			out.extOf().elems = append(out.elemsOf(), v)
+			if err := rt.appendResult(out, v); err != nil {
+				return Undefined, err
+			}
 		}
 		return Obj(out), nil
 	})
@@ -409,19 +445,25 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(out))
 		if err := rt.reserveElems(a.n); err != nil {
 			return Undefined, err
 		}
 		for k := int64(0); k < a.n; k++ {
 			if k == int64(i) {
-				out.extOf().elems = append(out.elemsOf(), arg(args, 1))
+				rt.objAppendElem(out, arg(args, 1))
 				continue
 			}
 			v, err := a.get(rt, k)
 			if err != nil {
 				return Undefined, err
 			}
-			out.extOf().elems = append(out.elemsOf(), v)
+			if err := rt.appendResult(out, v); err != nil {
+				return Undefined, err
+			}
 		}
 		return Obj(out), nil
 	})
@@ -443,11 +485,11 @@ func (r *Runtime) initObjectExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		name, err := rt.toPropertyName(arg(args, 1))
-		if err != nil {
+		var name propertyName
+		if err := rt.toPropertyName(arg(args, 1), &name); err != nil {
 			return Undefined, err
 		}
-		key, known := rt.keyFor(o, name)
+		key, known := rt.keyFor(o, &name)
 		if !known {
 			return False, nil
 		}
@@ -471,7 +513,7 @@ func (r *Runtime) initObjectExtras() {
 		}
 		var out []Value
 		for _, k := range keys {
-			if sym := rt.atoms.symbol(k); sym != nil {
+			if sym := rt.atoms.symbol(k); sym != 0 {
 				out = append(out, Sym(sym))
 			}
 		}
@@ -487,7 +529,12 @@ func (r *Runtime) initObjectExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		out := newObject(rt.proto.object, ClassObject)
+		out := rt.newObj(rt.proto.object, ClassObject)
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(o))
+		rt.heap.PinRef(heap.Ref(out))
+		rt.pinKeys(keys)
 		for _, k := range keys {
 			d, err := rt.ownDescriptorOf(o, k)
 			if err != nil {
@@ -496,7 +543,7 @@ func (r *Runtime) initObjectExtras() {
 			if d.IsUndefined() {
 				continue
 			}
-			out.setOwnRaw(k, d, propDefault)
+			rt.objSetOwnRaw(out, k, d, propDefault)
 		}
 		return Obj(out), nil
 	})
@@ -520,12 +567,15 @@ func (r *Runtime) initObjectExtras() {
 
 	r.defMethod(ctor, "groupBy", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		cb := arg(args, 1)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("Object.groupBy requires a function")
 		}
 		// The result has a null prototype, so a group named "toString" does not
 		// collide with an inherited method.
-		out := newObject(nil, ClassObject)
+		out := rt.newObj(0, ClassObject)
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		rt.heap.PinRef(heap.Ref(out))
 		i := 0
 		// One list for the callback's arguments, refilled per element.
 		var argv [2]Value
@@ -544,21 +594,21 @@ func (r *Runtime) initObjectExtras() {
 			// (ordelems.go), any other in its table.
 			gv, has := Undefined, false
 			if key.IsIndex() {
-				gv, has = out.getElem(key.Index())
+				gv, has = rt.objGetElem(out, key.Index())
 			}
 			if !has {
-				if group := out.getOwn(key); group.ok() {
+				if group := rt.objGetOwn(out, key); group.ok() {
 					gv, has = group.value(), true
 				}
 			}
 			if !has {
 				arr := rt.newArrayFrom([]Value{v})
-				out.setOwnRaw(key, Obj(arr), propDefault)
+				rt.objSetOwnRaw(out, key, Obj(arr), propDefault)
 				return nil
 			}
 			if gv.IsObject() {
 				g := gv.Object()
-				g.extOf().elems = append(g.elemsOf(), v)
+				rt.objAppendElem(g, v)
 			}
 			return nil
 		})
@@ -578,7 +628,7 @@ func (r *Runtime) initObjectExtras() {
 		// The function is checked before the key is converted, so a key whose
 		// toString counts its calls sees none.
 		fn := arg(args, 1)
-		if !isCallable(fn) {
+		if !rt.isCallable(fn) {
 			return Undefined, rt.throwTypeError("__defineGetter__ requires a function")
 		}
 		key, err := rt.toPropertyKey(arg(args, 0))
@@ -597,7 +647,7 @@ func (r *Runtime) initObjectExtras() {
 		// The function is checked before the key is converted, so a key whose
 		// toString counts its calls sees none.
 		fn := arg(args, 1)
-		if !isCallable(fn) {
+		if !rt.isCallable(fn) {
 			return Undefined, rt.throwTypeError("__defineSetter__ requires a function")
 		}
 		key, err := rt.toPropertyKey(arg(args, 0))
@@ -619,10 +669,10 @@ func (r *Runtime) initObjectExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		if p := proxyOf(o); p != nil {
+		if p := rt.proxyOf(o); p != nil {
 			return rt.proxyGetPrototypeOf(p)
 		}
-		return protoValue(o), nil
+		return rt.protoValue(o), nil
 	})
 	setProto := r.newNativeFunc("set __proto__", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		if this.IsNullish() {
@@ -637,7 +687,7 @@ func (r *Runtime) initObjectExtras() {
 		if !this.IsObject() {
 			return Undefined, nil
 		}
-		if p := proxyOf(this.Object()); p != nil {
+		if p := rt.proxyOf(this.Object()); p != nil {
 			ok, err := rt.proxySetPrototypeOf(p, proto)
 			if err != nil {
 				return Undefined, err
@@ -659,15 +709,15 @@ func (r *Runtime) initObjectExtras() {
 
 // defineAccessorOrThrow defines one half of an accessor through the object's own
 // machinery, which for a proxy is its trap.
-func (r *Runtime) defineAccessorOrThrow(o *Object, key Atom, getter, setter Value) error {
+func (r *Runtime) defineAccessorOrThrow(o Object, key Atom, getter, setter Value) error {
 	d := &propDesc{
 		enumerable: true, hasEnumerable: true,
 		configurable: true, hasConfigurable: true,
 	}
-	if isCallable(getter) {
+	if r.isCallable(getter) {
 		d.getter, d.hasGet = getter.Object(), true
 	}
-	if isCallable(setter) {
+	if r.isCallable(setter) {
 		d.setter, d.hasSet = setter.Object(), true
 	}
 	ok, err := r.defineProperty(o, key, d)
@@ -692,7 +742,7 @@ func (r *Runtime) lookupAccessor(this, key Value, wantGetter bool) (Value, error
 	if err != nil {
 		return Undefined, err
 	}
-	for cur := o; cur != nil; {
+	for cur := o; cur != 0; {
 		d, err := r.ownPropDesc(cur, k)
 		if err != nil {
 			return Undefined, err
@@ -701,10 +751,10 @@ func (r *Runtime) lookupAccessor(this, key Value, wantGetter bool) (Value, error
 			if !d.isAccessor() {
 				return Undefined, nil
 			}
-			if wantGetter && d.getter != nil {
+			if wantGetter && d.getter != 0 {
 				return Obj(d.getter), nil
 			}
-			if !wantGetter && d.setter != nil {
+			if !wantGetter && d.setter != 0 {
 				return Obj(d.setter), nil
 			}
 			return Undefined, nil
@@ -728,9 +778,9 @@ func (r *Runtime) lookupAccessor(this, key Value, wantGetter bool) (Value, error
 func (r *Runtime) initStringExtras() {
 	p := r.proto.str
 
-	thisStr := func(rt *Runtime, this Value) (*String, error) {
+	thisStr := func(rt *Runtime, this Value) (String, error) {
 		if this.IsNullish() {
-			return nil, rt.throwTypeError("String.prototype method called on %s", this.Kind())
+			return 0, rt.throwTypeError("String.prototype method called on %s", this.Kind())
 		}
 		return rt.toString(this)
 	}
@@ -740,13 +790,13 @@ func (r *Runtime) initStringExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		start, err := rt.relativeIndex(arg(args, 0), s.Len(), 0)
+		start, err := rt.relativeIndex(arg(args, 0), rt.strLen(s), 0)
 		if err != nil {
 			return Undefined, err
 		}
 		// substr takes a length, not an end index, which is what distinguishes
 		// it from the substring it is so easily confused with.
-		length := s.Len() - start
+		length := rt.strLen(s) - start
 		if lv := arg(args, 1); !lv.IsUndefined() {
 			n, err := rt.toInteger(lv)
 			if err != nil {
@@ -754,23 +804,23 @@ func (r *Runtime) initStringExtras() {
 			}
 			// Clamped as a number first: an infinite length converts to no
 			// int at all.
-			length = int(math.Max(0, math.Min(n, float64(s.Len()-start))))
+			length = int(math.Max(0, math.Min(n, float64(rt.strLen(s)-start))))
 		}
 		if length == 1 {
 			return Str(rt.unitString(s, start)), nil
 		}
-		return Str(rt.kept(s, s.Substring(start, start+length))), nil
+		return Str(rt.kept(s, rt.strSubstring(s, start, start+length))), nil
 	})
 
 	// trimLeft and trimRight are the older names, kept as aliases.
 	for _, pair := range [][2]string{{"trimLeft", "trimStart"}, {"trimRight", "trimEnd"}} {
 		alias, target := pair[0], pair[1]
-		if v, err := r.getProp(p, r.atoms.intern(target), Obj(p)); err == nil && isCallable(v) {
-			p.setOwnRaw(r.atoms.intern(alias), v, propWritable|propConfigurable)
+		if v, err := r.getProp(p, r.atoms.intern(target), Obj(p)); err == nil && r.isCallable(v) {
+			r.objSetOwnRaw(p, r.atoms.intern(alias), v, propWritable|propConfigurable)
 		}
 	}
 
-	setElemOp(r, p.getOwn(r.atoms.intern("substr")).value().Object(), elemStrSubstr)
+	setElemOp(r, r.objGetOwn(p, r.atoms.intern("substr")).value().Object(), elemStrSubstr)
 
 	r.defMethod(p, "normalize", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
@@ -784,7 +834,7 @@ func (r *Runtime) initStringExtras() {
 				return Undefined, err
 			}
 			var ok bool
-			if form, ok = normalizationForms[fs.Go()]; !ok {
+			if form, ok = normalizationForms[rt.strFlatView(fs)]; !ok {
 				return Undefined, rt.throwRangeError("invalid normalization form")
 			}
 		}
@@ -792,10 +842,10 @@ func (r *Runtime) initStringExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		if normalizedTooLong(n, s, form) {
+		if rt.normalizedTooLong(n, s, form) {
 			return Undefined, rt.throwStringLength()
 		}
-		v, err := rt.builtString(normalizeString(n, s.Go(), form))
+		v, err := rt.builtString(normalizeString(n, rt.strFlatView(s), form))
 		if err != nil {
 			return v, err
 		}
@@ -821,10 +871,10 @@ func (r *Runtime) initStringExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Int(c.compare(s.Go(), o.Go())), nil
+		return Int(c.compare(rt.strFlatView(s), rt.strFlatView(o))), nil
 	})
 	for name, op := range map[string]uint8{"normalize": elemStrNormalize, "localeCompare": elemStrLocaleCompare} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	// The locale-sensitive pair, which differ from the others in the handful
@@ -842,7 +892,7 @@ func (r *Runtime) initStringExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(localeUpper(s.Go(), language, n))), nil
+		return Str(rt.newString(localeUpper(rt.strFlatView(s), language, n))), nil
 	})
 	r.defMethod(p, "toLocaleLowerCase", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
@@ -857,7 +907,7 @@ func (r *Runtime) initStringExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(localeLower(s.Go(), language, n))), nil
+		return Str(rt.newString(localeLower(rt.strFlatView(s), language, n))), nil
 	})
 }
 
@@ -884,7 +934,7 @@ func (r *Runtime) initNumberExtras() {
 			digits, hasDigits = int(v), true
 		}
 		if math.IsNaN(n) || math.IsInf(n, 0) {
-			return Str(NewString(jsnum.FormatFloat(n))), nil
+			return Str(rt.newString(jsnum.FormatFloat(n))), nil
 		}
 		if hasDigits && (digits < 0 || digits > 100) {
 			return Undefined, rt.throwRangeError("toExponential() argument must be between 0 and 100")
@@ -897,11 +947,11 @@ func (r *Runtime) initNumberExtras() {
 				n = 0
 			}
 			var buf [32]byte
-			return Str(asciiString(appendShortestExponential(buf[:0], n))), nil
+			return Str(rt.asciiString(appendShortestExponential(buf[:0], n))), nil
 		}
 		// One digit, a point, a hundred more, and an exponent.
 		var buf [128]byte
-		return Str(asciiString(appendExponential(buf[:0], n, digits))), nil
+		return Str(rt.asciiString(appendExponential(buf[:0], n, digits))), nil
 	})
 
 	r.defMethod(p, "toPrecision", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -911,7 +961,7 @@ func (r *Runtime) initNumberExtras() {
 		}
 		d := arg(args, 0)
 		if d.IsUndefined() {
-			return Str(NewString(jsnum.FormatFloat(n))), nil
+			return Str(rt.newString(jsnum.FormatFloat(n))), nil
 		}
 		// The precision is coerced before the value is looked at, so a valueOf
 		// that throws is seen even for a NaN.
@@ -920,17 +970,17 @@ func (r *Runtime) initNumberExtras() {
 			return Undefined, err
 		}
 		if math.IsNaN(n) || math.IsInf(n, 0) {
-			return Str(NewString(jsnum.FormatFloat(n))), nil
+			return Str(rt.newString(jsnum.FormatFloat(n))), nil
 		}
 		if v < 1 || v > 100 {
 			return Undefined, rt.throwRangeError("toPrecision() argument must be between 1 and 100")
 		}
 		// A sign, 0., six zeros and a hundred digits, at the most.
 		var buf [128]byte
-		return Str(asciiString(appendPrecision(buf[:0], n, int(v)))), nil
+		return Str(rt.asciiString(appendPrecision(buf[:0], n, int(v)))), nil
 	})
 	for name, op := range map[string]uint8{"toExponential": elemNumToExponential, "toPrecision": elemNumToPrecision} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	// toLocaleString is Intl.NumberFormat under another name, which is what
@@ -944,7 +994,7 @@ func (r *Runtime) initNumberExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(text)), nil
+		return Str(rt.newString(text)), nil
 	})
 }
 
@@ -1289,15 +1339,15 @@ func (r *Runtime) initMathExtras() {
 	}
 	m := mVal.Object()
 
-	r.defMethod(m, "clz32", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objFn(r.defMethod(m, "clz32", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		n, err := rt.toUint32(arg(args, 0))
 		if err != nil {
 			return Undefined, err
 		}
 		return Int(bits.LeadingZeros32(n)), nil
-	}).fn().mathOp = mathClz32
+	})).mathOp = mathClz32
 
-	r.defMethod(m, "imul", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objFn(r.defMethod(m, "imul", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		a, err := rt.toInt32(arg(args, 0))
 		if err != nil {
 			return Undefined, err
@@ -1308,7 +1358,7 @@ func (r *Runtime) initMathExtras() {
 		}
 		// The product wraps to 32 bits, which is the whole point of imul.
 		return Int32(a * b), nil
-	}).fn().mathOp = mathImul
+	})).mathOp = mathImul
 }
 
 // ---------------------------------------------------------------------------
@@ -1328,11 +1378,11 @@ func (r *Runtime) initURIFunctions() {
 			if err != nil {
 				return Undefined, err
 			}
-			out, ok := encodeURIWith(s.Go(), keep)
+			out, ok := encodeURIWith(rt.strFlatView(s), keep)
 			if !ok {
 				return Undefined, rt.throwError(errURI, "URI malformed")
 			}
-			return Str(NewString(out)), nil
+			return Str(rt.newString(out)), nil
 		})
 	}
 	encode("encodeURI", uriUnescaped+uriReserved)
@@ -1344,11 +1394,11 @@ func (r *Runtime) initURIFunctions() {
 			if err != nil {
 				return Undefined, err
 			}
-			out, ok := decodeURIWith(s.Go(), keep)
+			out, ok := decodeURIWith(rt.strFlatView(s), keep)
 			if !ok {
 				return Undefined, rt.throwError(errURI, "URI malformed")
 			}
-			return Str(NewString(out)), nil
+			return Str(rt.newString(out)), nil
 		})
 	}
 	decode("decodeURI", uriReserved)
@@ -1356,15 +1406,14 @@ func (r *Runtime) initURIFunctions() {
 
 	r.defMethod(r.global, "queueMicrotask", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		fn := arg(args, 0)
-		if !isCallable(fn) {
+		if !rt.isCallable(fn) {
 			return Undefined, rt.throwTypeError("queueMicrotask requires a function")
 		}
-		rt.enqueueJob(func() {
-			// What it throws has no caller to reach, so it goes to the host
-			// (OnUncaughtException) rather than into an unrelated turn.
-			if _, err := rt.call(fn, Undefined, nil); err != nil {
-				rt.reportUncaught(err)
-			}
+		rt.microtasks = append(rt.microtasks, job{
+			kind:  jobMicrotask,
+			realm: rt.Realm,
+			ctx:   rt.asyncCtx,
+			value: fn,
 		})
 		return Undefined, nil
 	})
@@ -1498,10 +1547,10 @@ func (r *Runtime) initPromiseExtras() {
 		if err != nil {
 			return Undefined, err
 		}
-		out := newObject(rt.proto.object, ClassObject)
-		out.setOwnRaw(rt.atoms.intern("promise"), Obj(cap.promise), propDefault)
-		out.setOwnRaw(rt.atoms.intern("resolve"), cap.resolve, propDefault)
-		out.setOwnRaw(rt.atoms.intern("reject"), cap.reject, propDefault)
+		out := rt.newObj(rt.proto.object, ClassObject)
+		rt.objSetOwnRaw(out, rt.atoms.intern("promise"), Obj(cap.promise), propDefault)
+		rt.objSetOwnRaw(out, rt.atoms.intern("resolve"), cap.resolve, propDefault)
+		rt.objSetOwnRaw(out, rt.atoms.intern("reject"), cap.reject, propDefault)
 		return Obj(out), nil
 	})
 }
@@ -1527,9 +1576,9 @@ func (r *Runtime) arrayLikeToLocaleString(this Value, n int64, locale []Value) (
 	if err != nil {
 		return Undefined, err
 	}
-	a := &arrayLike{o: o, n: n}
+	a := &arrayLike{r: r, o: o, n: n}
 	if !r.joinOnce(o) {
-		return Str(NewString("")), nil
+		return Str(r.newString("")), nil
 	}
 	defer r.joinDone()
 	var sb strings.Builder
@@ -1548,7 +1597,7 @@ func (r *Runtime) arrayLikeToLocaleString(this Value, n int64, locale []Value) (
 		if err != nil {
 			return Undefined, err
 		}
-		if !isCallable(fn) {
+		if !r.isCallable(fn) {
 			return Undefined, r.throwTypeError("toLocaleString is not a function")
 		}
 		// The locales and the options are handed on, since each element is
@@ -1562,9 +1611,9 @@ func (r *Runtime) arrayLikeToLocaleString(this Value, n int64, locale []Value) (
 		if err != nil {
 			return Undefined, err
 		}
-		sb.WriteString(s.Go())
+		sb.WriteString(r.strFlatView(s))
 	}
-	return Str(NewString(sb.String())), nil
+	return Str(r.newString(sb.String())), nil
 }
 
 // spliceDense is splice where it is a move of a dense array's elements: an
@@ -1581,13 +1630,13 @@ func (r *Runtime) arrayLikeToLocaleString(this Value, n int64, locale []Value) (
 // (countWalk), checked before it moves them.
 func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 	o := r.plainArray(this)
-	if o == nil || len(args) < 2 || !args[0].IsNumber() || !args[1].IsNumber() ||
-		o.flags&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
+	if o == 0 || len(args) < 2 || !args[0].IsNumber() || !args[1].IsNumber() ||
+		r.objFlags(o)&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
 		!r.noInheritedIndices(o) || !r.plainSpecies(o) {
 		return Undefined, false, nil
 	}
-	o.ownElems()
-	elems := o.elemsOf()
+	r.objOwnElems(o)
+	elems := r.objElemsRoom(o) // gcroot: the array has them, and converting a number runs nothing
 	n := int64(len(elems))
 	start, err := r.relativeIndex64(args[0], n, 0)
 	if err != nil {
@@ -1612,7 +1661,30 @@ func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 		return Undefined, true, err
 	}
 	out := r.newArrayFrom(elems[start : start+remove])
-	o.extOf().elems = slices.Replace(elems, int(start), int(start+remove), inserted...)
+	newLen := int(n) - int(remove) + len(inserted)
+	if newLen == 0 {
+		r.objSetElemsLen(o, 0)
+		return Obj(out), true, nil
+	}
+	var store heap.Ref
+	if newLen > cap(elems) {
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinRef(heap.Ref(out))
+		var gerr error
+		store, gerr = r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(newLen))
+		r.heap.CloseHandleScope(sc)
+		if gerr != nil {
+			panic(gerr)
+		}
+		elems = r.objElemsRoom(o)
+	} else {
+		store = r.heap.ObjElemsStore(heap.Ref(o))
+	}
+	buf := elems[:max(int(n), newLen)]
+	copy(buf[int(start)+len(inserted):newLen], buf[int(start)+int(remove):int(n)])
+	copy(buf[int(start):int(start)+len(inserted)], inserted)
+	r.objSetElemsLen(o, newLen)
+	r.heap.StoreElemRange(store, uint32(start), uint32(newLen))
 	return Obj(out), true, nil
 }
 
@@ -1624,13 +1696,13 @@ func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 // property, and moving the storage is what the protocol's Get, Set and
 // DeletePropertyOrThrow of index after index would leave, holes moved as
 // holes. Its elements are its own (ownElems) when it is not nil.
-func (r *Runtime) movableDense(this Value) *Object {
+func (r *Runtime) movableDense(this Value) Object {
 	o := r.plainArray(this)
-	if o == nil || o.flags&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
+	if o == 0 || r.objFlags(o)&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
 		!r.noInheritedIndices(o) {
-		return nil
+		return 0
 	}
-	o.ownElems()
+	r.objOwnElems(o)
 	return o
 }
 
@@ -1644,10 +1716,10 @@ func (r *Runtime) movableDense(this Value) *Object {
 // before it moves them.
 func (r *Runtime) shiftDense(this Value) (Value, bool, error) {
 	o := r.movableDense(this)
-	if o == nil || len(o.elemsOf()) == 0 {
+	if o == 0 || len(r.objElems(o)) == 0 {
 		return Undefined, false, nil
 	}
-	elems := o.elemsOf()
+	elems := r.objElems(o)
 	n := len(elems)
 	if err := r.countWalk(int64(n - 1)); err != nil {
 		return Undefined, true, err
@@ -1657,9 +1729,10 @@ func (r *Runtime) shiftDense(this Value) (Value, bool, error) {
 		first = Undefined
 	}
 	copy(elems, elems[1:])
-	// The slot past the end keeps nothing alive.
-	elems[n-1] = Undefined
-	o.extOf().elems = elems[:n-1]
+	r.objSetElemsLen(o, n-1)
+	if n > 1 {
+		r.heap.StoreElemRange(r.heap.ObjElemsStore(heap.Ref(o)), 0, uint32(n-1))
+	}
 	return first, true, nil
 }
 
@@ -1671,10 +1744,10 @@ func (r *Runtime) shiftDense(this Value) (Value, bool, error) {
 // next check for an interrupt (countWalk), checked before it moves them.
 func (r *Runtime) unshiftDense(this Value, args []Value) (Value, bool, error) {
 	o := r.movableDense(this)
-	if o == nil {
+	if o == 0 {
 		return Undefined, false, nil
 	}
-	elems := o.elemsOf()
+	elems := r.objElemsRoom(o)
 	n := int64(len(elems)) + int64(len(args))
 	if n > math.MaxUint32 {
 		return Undefined, false, nil
@@ -1682,7 +1755,28 @@ func (r *Runtime) unshiftDense(this Value, args []Value) (Value, bool, error) {
 	if err := r.countWalk(n); err != nil {
 		return Undefined, true, err
 	}
-	o.extOf().elems = slices.Insert(elems, 0, args...)
+	if len(args) == 0 {
+		return Float(float64(len(elems))), true, nil
+	}
+	oldLen := len(elems)
+	ins := len(args)
+	newLen := int(n)
+	var store heap.Ref
+	if newLen > cap(elems) {
+		var gerr error
+		store, gerr = r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(newLen))
+		if gerr != nil {
+			panic(gerr)
+		}
+		elems = r.objElemsRoom(o)
+	} else {
+		store = r.heap.ObjElemsStore(heap.Ref(o))
+	}
+	buf := elems[:newLen]
+	copy(buf[ins:newLen], buf[:oldLen])
+	copy(buf[:ins], args)
+	r.objSetElemsLen(o, newLen)
+	r.heap.StoreElemRange(store, 0, uint32(newLen))
 	return Float(float64(n)), true, nil
 }
 
@@ -1699,11 +1793,11 @@ func (r *Runtime) unshiftDense(this Value, args []Value) (Value, bool, error) {
 // them.
 func (r *Runtime) sliceDense(this Value, args []Value) (Value, bool, error) {
 	o := r.plainArray(this)
-	if o == nil || !numberOrAbsent(args, 0) || !numberOrAbsent(args, 1) ||
+	if o == 0 || !numberOrAbsent(args, 0) || !numberOrAbsent(args, 1) ||
 		!r.noInheritedIndices(o) || !r.plainSpecies(o) {
 		return Undefined, false, nil
 	}
-	elems := o.elemsOf()
+	elems := r.objElems(o) // gcroot: the array has them, and converting a number runs nothing
 	n := int64(len(elems))
 	start, err := r.relativeIndex64(arg(args, 0), n, 0)
 	if err != nil {
@@ -1719,8 +1813,8 @@ func (r *Runtime) sliceDense(this Value, args []Value) (Value, bool, error) {
 	if err := r.countWalk(end - start); err != nil {
 		return Undefined, true, err
 	}
-	if o.flags&objSharedElems != 0 && start == 0 && end == n && sharedCount(elems).num < sharedGiveUp {
-		return Obj(r.arrayOverShared(elems)), true, nil
+	if r.objFlags(o)&objSharedElems != 0 && start == 0 && end == n {
+		return Obj(r.arrayOverShared(o)), true, nil
 	}
 	return Obj(r.newArrayFrom(elems[start:end])), true, nil
 }

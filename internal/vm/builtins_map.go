@@ -21,9 +21,11 @@ package vm
 
 import (
 	"hash/maphash"
-	"math"
 	"math/bits"
 	"sort"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // mapEntry is one key/value pair. A Set stores the key in both fields, which is
@@ -38,9 +40,7 @@ type mapEntry struct {
 
 // deletedKey is the key of a deleted entry. No script can hold it, so no key
 // matches it, and nothing it referred to is kept alive.
-var deletedKey = Value{num: mkTag(KindUninitialized, 1)}
-
-func (e *mapEntry) deleted() bool { return e.key.sameBits(deletedKey) }
+var deletedKey = Value(tagDeletedKey)
 
 // mapSlot is one place in a collection's index: the hash of an entry's key,
 // and 1 + where the entry is, or 0 in a slot never used.
@@ -50,8 +50,19 @@ type mapSlot struct {
 }
 
 // jsMap is the shared storage for Map and Set.
+//
+// Entries live in a card-marked KindValueArray on Runtime.heap as interleaved
+// [key0, val0, key1, val1, ...] slots, written with the element barrier so
+// inserting into a large old Map dirties only one card instead of rescanning
+// the whole map (TestHeapLargeMapOneInsert). Sequence numbers and the hash
+// index contain no heap references and stay out of GC tracing.
 type jsMap struct {
-	entries []mapEntry
+	rt         *Runtime
+	owner      Object
+	entriesRef heap.Ref
+	entriesLen int
+	entriesCap int
+	seqs       []uint64
 	// index finds an entry by its key: open addressing with linear probing,
 	// over a power-of-two table at most half full. Every entry has a slot,
 	// a deleted one too, until the next rebuild drops it; so a lookup never
@@ -70,7 +81,57 @@ type jsMap struct {
 	gen uint32
 }
 
-func newJSMap() *jsMap { return &jsMap{} }
+func newJSMap(rt *Runtime) *jsMap { return &jsMap{rt: rt} }
+
+func (m *jsMap) entryKey(j int) Value {
+	return Value(*m.rt.refs.Slot(m.entriesRef, uint32(2*j)))
+}
+
+func (m *jsMap) entryVal(j int) Value {
+	return Value(*m.rt.refs.Slot(m.entriesRef, uint32(2*j+1)))
+}
+
+func (m *jsMap) entryDeleted(j int) bool {
+	return m.entryKey(j).sameBits(deletedKey)
+}
+
+// growEntries allocates a fresh KindValueArray holding newCap key/value pairs
+// (2*newCap slots), copying the existing entriesLen pairs and running the owner
+// object barrier when attaching the new store.
+func (m *jsMap) growEntries(newCap int) {
+	if newCap <= 0 {
+		m.entriesRef = heap.RefNull
+		m.entriesCap = 0
+		m.entriesLen = 0
+		m.seqs = nil
+		m.rt.payloadResized(m.owner, m)
+		return
+	}
+	ref, err := m.rt.heap.AllocValueArray(heap.KindValueArray, uint32(newCap*2))
+	if err != nil {
+		return
+	}
+	if m.entriesLen > 0 && m.entriesRef != heap.RefNull {
+		nSlots := 2 * m.entriesLen
+		src := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(m.entriesRef, 0), nSlots)
+		dst := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(ref, 0), nSlots)
+		copy(dst, src)
+		m.rt.heap.ValueArrayHeader(ref).InitLen = uint32(nSlots)
+	}
+	m.entriesRef = ref
+	m.entriesCap = newCap
+	if cap(m.seqs) < newCap {
+		ns := make([]uint64, m.entriesLen, newCap)
+		copy(ns, m.seqs)
+		m.seqs = ns
+	} else if len(m.seqs) > m.entriesLen {
+		m.seqs = m.seqs[:m.entriesLen]
+	}
+	if m.owner != 0 {
+		m.rt.heap.ObjectBarrier(heap.Ref(m.owner))
+		m.rt.payloadResized(m.owner, m)
+	}
+}
 
 // mapSeed seeds the hash of every key, so that a script cannot pick keys that
 // all land in one place of the index without knowing it. It is made once per
@@ -98,29 +159,28 @@ func mixHash(x uint64) uint32 {
 // A string is hashed by its text and a BigInt by its value, since two of
 // either can be the same key and different values. Anything else is the same
 // key exactly when its bits are the same: an object or a symbol by its
-// address, which Go's collector never moves.
-func keyHash(k Value) uint32 {
-	bits := math.Float64bits(k.num)
-	if k.ref == nil {
-		return mixHash(bits)
+// reference, the engine's heap moving nothing.
+func keyHash(rt *Runtime, k Value) uint32 {
+	if k.isImmKey() {
+		return mixHash(k.immBits())
 	}
-	if bits&tagMask == tagBase && Kind(bits&0xFF) == KindString {
-		return strKeyHash(k.String().Go())
+	if k.IsString() {
+		return strKeyHash(rt.strFlatView(k.String()))
 	}
-	if bits == heapBigBits {
+	if k.isHeapBig() {
 		// One held in its Value is hashed by its bits, below, which are its
 		// value's alone.
-		b := (*BigInt)(k.ref)
+		neg, words := rt.bigIntParts(k.heapBigInt())
 		h := uint64(1)
-		if b.negative() {
+		if neg {
 			h = ^h
 		}
-		for _, w := range b.words() {
+		for _, w := range words {
 			h = (h ^ uint64(w)) * 0x100000001b3
 		}
 		return mixHash(h)
 	}
-	return mixHash(bits ^ uint64(uintptr(k.ref))*0x9e3779b97f4a7c15)
+	return mixHash(k.refHashBits())
 }
 
 // strKeyHash is the hash of a string key's text, WTF-8, which spells a
@@ -170,13 +230,13 @@ func load64(s string) uint64 {
 
 // equalKeyContent compares keys with different representations that can
 // still be equal by SameValueZero.
-func equalKeyContent(a, k Value) bool {
+func equalKeyContent(rt *Runtime, a, k Value) bool {
 	switch k.Kind() {
 	case KindString:
-		return a.IsString() && a.String().Equals(k.String())
+		return a.IsString() && rt.strEquals(a.String(), k.String())
 	case KindBigInt:
 		// One held in its Value is the same key only as the same bits.
-		return a.isHeapBig() && k.isHeapBig() && (*BigInt)(a.ref).Cmp((*BigInt)(k.ref)) == 0
+		return a.isHeapBig() && k.isHeapBig() && rt.bigIntCmp(a.heapBigInt(), k.heapBigInt()) == 0
 	}
 	return false
 }
@@ -187,12 +247,7 @@ func equalKeyContent(a, k Value) bool {
 // the rest hand back.
 func canonicalKey(k Value) Value {
 	if k.IsNumber() {
-		if k.num == 0 {
-			return Int(0)
-		}
-		if k.num != k.num {
-			return Float(math.NaN())
-		}
+		return Float(k.Number() + 0) // -0 + 0 is +0
 	}
 	return k
 }
@@ -213,8 +268,8 @@ func (m *jsMap) find(k Value, h uint32) (int, uint32) {
 			continue
 		}
 		j := int(s.at - 1)
-		stored := m.entries[j].key
-		if stored.sameBits(k) || equalKeyContent(stored, k) {
+		stored := m.entryKey(j)
+		if stored.sameBits(k) || equalKeyContent(m.rt, stored, k) {
 			// A deleted entry's key matches nothing.
 			return j, 0
 		}
@@ -224,13 +279,13 @@ func (m *jsMap) find(k Value, h uint32) (int, uint32) {
 // lookup is find for any key a script passes.
 func (m *jsMap) lookup(k Value) int {
 	k = canonicalKey(k)
-	j, _ := m.find(k, keyHash(k))
+	j, _ := m.find(k, keyHash(m.rt, k))
 	return j
 }
 
 // hashAt is the hash of entry j's key, which is live.
 func (m *jsMap) hashAt(j int) uint32 {
-	return keyHash(m.entries[j].key)
+	return keyHash(m.rt, m.entryKey(j))
 }
 
 // place gives entry j a slot in the index, which has a free one.
@@ -249,26 +304,40 @@ func (m *jsMap) freeSlot(h uint32) uint32 {
 
 // add appends an entry for a key find did not find, with its hash.
 func (m *jsMap) add(k, v Value, h, slot uint32) {
-	if 2*(len(m.entries)+1) > len(m.index) {
+	if 2*(m.entriesLen+1) > len(m.index) {
 		m.rebuild()
 		slot = m.freeSlot(h)
 	}
-	j := len(m.entries)
-	// Write into the room rebuild or the constructor reserved. Appending
-	// a populated mapEntry copies the whole entry through a temporary.
-	if j < cap(m.entries) {
-		m.entries = m.entries[:j+1]
-	} else {
-		m.entries = append(m.entries, mapEntry{})
+	if m.entriesLen >= m.entriesCap {
+		newCap := m.entriesCap * 2
+		if newCap < 4 {
+			newCap = 4
+		}
+		m.growEntries(newCap)
 	}
+	j := m.entriesLen
+	m.entriesLen++
 	m.fillEntry(j, k, v, h, slot)
 }
 
 // fillEntry gives the new last entry its sequence number and index slot.
 func (m *jsMap) fillEntry(j int, k, v Value, h, slot uint32) {
 	m.seq++
-	e := &m.entries[j]
-	e.key, e.value, e.seq = k, v, m.seq
+	at := uint32(2 * j)
+	hdr := (*heap.ValueArrayHeader)(m.rt.refs.Ptr(m.entriesRef))
+	if at+2 > hdr.InitLen {
+		hdr.InitLen = at + 2
+	}
+	pair := (*[2]Value)(unsafe.Add(unsafe.Pointer(hdr), heap.ValueArrayHdrSize+uintptr(at)*heap.ValueSize))
+	pair[0], pair[1] = k, v
+	if !k.isImm() || !v.isImm() {
+		m.rt.heap.ElementBarrier(m.entriesRef, hdr, at) // the two lie on one card
+	}
+	if j < len(m.seqs) {
+		m.seqs[j] = m.seq
+	} else {
+		m.seqs = append(m.seqs, m.seq)
+	}
 	m.index[slot] = mapSlot{hash: h, at: int32(j + 1)}
 	m.size++
 }
@@ -285,7 +354,7 @@ func (m *jsMap) fillEntry(j int, k, v Value, h, slot uint32) {
 // the hashing a Map filled from empty did.
 func (m *jsMap) rebuild() {
 	old := m.index
-	compacted := m.size != len(m.entries)
+	compacted := m.size != m.entriesLen
 	if compacted {
 		m.compact()
 	}
@@ -301,10 +370,8 @@ func (m *jsMap) rebuild() {
 		// The index will accept n/2 entries before its next growth.
 		// Reserve that many together to avoid copying the ordered list
 		// again while filling the new index.
-		if cap(m.entries) < n/2 {
-			entries := make([]mapEntry, len(m.entries), n/2)
-			copy(entries, m.entries)
-			m.entries = entries
+		if m.entriesCap < n/2 {
+			m.growEntries(n / 2)
 		}
 		m.index = make([]mapSlot, n)
 		for _, s := range old {
@@ -312,14 +379,16 @@ func (m *jsMap) rebuild() {
 				m.place(s.hash, int(s.at-1))
 			}
 		}
+		m.rt.payloadResized(m.owner, m)
 		return
 	}
 	if n == len(m.index) {
 		clear(m.index)
 	} else {
 		m.index = make([]mapSlot, n)
+		m.rt.payloadResized(m.owner, m)
 	}
-	for j := range m.entries {
+	for j := 0; j < m.entriesLen; j++ {
 		m.place(m.hashAt(j), j)
 	}
 }
@@ -327,19 +396,37 @@ func (m *jsMap) rebuild() {
 // compact drops the deleted entries, keeping the others in their order.
 func (m *jsMap) compact() {
 	kept := 0
-	for j := range m.entries {
-		if m.entries[j].deleted() {
-			continue
+	if m.entriesRef != heap.RefNull && m.entriesLen > 0 {
+		hdr := m.rt.heap.ValueArrayHeader(m.entriesRef)
+		slots := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(m.entriesRef, 0), 2*m.entriesLen)
+		for j := 0; j < m.entriesLen; j++ {
+			if Value(slots[2*j]).sameBits(deletedKey) {
+				continue
+			}
+			if kept != j {
+				slots[2*kept] = slots[2*j]
+				slots[2*kept+1] = slots[2*j+1]
+				m.seqs[kept] = m.seqs[j]
+			}
+			kept++
 		}
-		m.entries[kept] = m.entries[j]
-		kept++
+		clear(slots[2*kept : 2*m.entriesLen])
+		hdr.InitLen = uint32(2 * kept)
+		if kept > 0 {
+			m.rt.heap.StoreElemRange(m.entriesRef, 0, uint32(2*kept))
+		}
 	}
-	clear(m.entries[kept:])
-	m.entries = m.entries[:kept]
+	m.entriesLen = kept
+	m.seqs = m.seqs[:kept]
 	// A list that has emptied is given back rather than kept at the most it
 	// ever held.
-	if c := cap(m.entries); c > 64 && c > 4*kept {
-		m.entries = append([]mapEntry(nil), m.entries...)
+	if m.entriesCap > 64 && m.entriesCap > 4*kept {
+		m.growEntries(kept)
+		if kept == 0 {
+			m.seqs = nil
+		} else {
+			m.seqs = append([]uint64(nil), m.seqs...)
+		}
 	}
 	m.gen++
 }
@@ -348,25 +435,25 @@ func (m *jsMap) get(r *Runtime, k Value) (Value, bool) {
 	// Mix keys held entirely in the value without calling keyHash.
 	// A reference key cannot be a number, so it is already canonical.
 	var j int
-	if k.ref == nil {
+	if k.isImmKey() {
 		k = canonicalKey(k)
-		j, _ = m.find(k, mixHash(math.Float64bits(k.num)))
+		j, _ = m.find(k, mixHash(k.immBits()))
 	} else {
-		j, _ = m.find(k, keyHash(k))
+		j, _ = m.find(k, keyHash(r, k))
 	}
 	if j >= 0 {
-		return m.entries[j].value, true
+		return m.entryVal(j), true
 	}
 	return Undefined, false
 }
 
-func (m *jsMap) set(_ *Runtime, k, v Value) {
+func (m *jsMap) set(r *Runtime, k, v Value) {
 	k = canonicalKey(k)
-	h := keyHash(k)
+	h := keyHash(r, k)
 	j, slot := m.find(k, h)
 	if j >= 0 {
 		// Re-setting an existing key updates the value and keeps its position.
-		m.entries[j].value = v
+		r.heap.StoreElem(m.entriesRef, uint32(2*j+1), v.HeapValue())
 		return
 	}
 	m.add(k, v, h, slot)
@@ -376,7 +463,7 @@ func (m *jsMap) set(_ *Runtime, k, v Value) {
 // which is what a Set's entries iterator reports, unless it is there.
 func (m *jsMap) addValue(v Value) {
 	v = canonicalKey(v)
-	h := keyHash(v)
+	h := keyHash(m.rt, v)
 	if j, slot := m.find(v, h); j < 0 {
 		m.add(v, v, h, slot)
 	}
@@ -388,11 +475,12 @@ func (m *jsMap) delete(k Value) bool {
 		return false
 	}
 	// Tombstone rather than remove, so that an iteration in progress keeps its
-	// position in the entry list.
-	e := &m.entries[j]
-	e.key, e.value = deletedKey, Undefined
+	// position in the entry list. Neither deletedKey nor Undefined is a heap
+	// reference, so writing directly does not dirty a card.
+	*m.rt.heap.ValueArraySlotPtr(m.entriesRef, uint32(2*j)) = deletedKey.HeapValue()
+	*m.rt.heap.ValueArraySlotPtr(m.entriesRef, uint32(2*j+1)) = Undefined.HeapValue()
 	m.size--
-	if dead := len(m.entries) - m.size; dead >= 16 && dead > m.size {
+	if dead := m.entriesLen - m.size; dead >= 16 && dead > m.size {
 		m.rebuild()
 	}
 	return true
@@ -401,11 +489,21 @@ func (m *jsMap) delete(k Value) bool {
 func (m *jsMap) clear() {
 	// What an iterator in progress sees next is whatever is added from now
 	// on, which the new generation tells it.
-	if cap(m.entries) > 64 {
-		m.entries, m.index = nil, nil
+	if m.entriesCap > 64 {
+		m.entriesRef = heap.RefNull
+		m.entriesLen = 0
+		m.entriesCap = 0
+		m.seqs = nil
+		m.index = nil
+		m.rt.payloadResized(m.owner, m)
 	} else {
-		clear(m.entries)
-		m.entries = m.entries[:0]
+		if m.entriesRef != heap.RefNull && m.entriesLen > 0 {
+			slots := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(m.entriesRef, 0), 2*m.entriesLen)
+			clear(slots)
+			m.rt.heap.ValueArrayHeader(m.entriesRef).InitLen = 0
+		}
+		m.entriesLen = 0
+		m.seqs = m.seqs[:0]
 		clear(m.index)
 	}
 	m.size = 0
@@ -429,13 +527,13 @@ type mapCursor struct {
 func (m *jsMap) next(c *mapCursor) int {
 	if c.gen != m.gen {
 		c.gen = m.gen
-		c.i = sort.Search(len(m.entries), func(j int) bool { return m.entries[j].seq > c.last })
+		c.i = sort.Search(m.entriesLen, func(j int) bool { return m.seqs[j] > c.last })
 	}
-	for c.i < len(m.entries) {
+	for c.i < m.entriesLen {
 		j := c.i
 		c.i++
-		if !m.entries[j].deleted() {
-			c.last = m.entries[j].seq
+		if !m.entryDeleted(j) {
+			c.last = m.seqs[j]
 			return j
 		}
 	}
@@ -469,10 +567,10 @@ func (r *Runtime) getOrInsertComputed(m mapUpsertStore, key, cb Value) (Value, e
 // mapOf recovers the storage from a receiver, checking the class so that a
 // method called on the wrong kind of object reports it.
 func (r *Runtime) mapOf(this Value, class Class, name string) (*jsMap, error) {
-	if !this.IsObject() || this.Object().class != class {
+	if !this.IsObject() || r.objClass(this.Object()) != class {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	m, ok := this.Object().dataOf().(*jsMap)
+	m, ok := r.objData(this.Object()).(*jsMap)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized collection", name)
 	}
@@ -481,10 +579,10 @@ func (r *Runtime) mapOf(this Value, class Class, name string) (*jsMap, error) {
 
 // weakMapOf is mapOf for a WeakMap.
 func (r *Runtime) weakMapOf(this Value, name string) (*weakMap, error) {
-	if !this.IsObject() || this.Object().class != ClassWeakMap {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassWeakMap {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	m, ok := this.Object().dataOf().(*weakMap)
+	m, ok := r.objData(this.Object()).(*weakMap)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized collection", name)
 	}
@@ -493,10 +591,10 @@ func (r *Runtime) weakMapOf(this Value, name string) (*weakMap, error) {
 
 // weakSetOf is mapOf for a WeakSet.
 func (r *Runtime) weakSetOf(this Value, name string) (*weakSet, error) {
-	if !this.IsObject() || this.Object().class != ClassWeakSet {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassWeakSet {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	s, ok := this.Object().dataOf().(*weakSet)
+	s, ok := r.objData(this.Object()).(*weakSet)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized collection", name)
 	}
@@ -510,7 +608,7 @@ func (r *Runtime) initMapBuiltins() {
 	r.initStringIteratorProto()
 	r.initRegExpStringIteratorProto()
 
-	r.proto.mapProto = newObject(r.proto.object, ClassObject)
+	r.proto.mapProto = r.newObj(r.proto.object, ClassObject)
 	p := r.proto.mapProto
 
 	ctor := r.newCtor("Map", 0, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -521,8 +619,8 @@ func (r *Runtime) initMapBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		o := newObject(proto, ClassMap)
-		o.setData(newJSMap())
+		o := rt.newObj(proto, ClassMap)
+		rt.objSetData(o, newJSMap(rt))
 		// An iterable argument seeds the map with its [key, value] pairs,
 		// through the object's own set method: a subclass that overrides it
 		// sees every entry go by.
@@ -537,10 +635,15 @@ func (r *Runtime) initMapBuiltins() {
 	// keyed by anything, where an object's keys are strings and symbols only.
 	r.defMethod(ctor, "groupBy", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		cb := arg(args, 1)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("Map.groupBy requires a function")
 		}
-		m := newJSMap()
+		sc := rt.heap.OpenHandleScope()
+		defer rt.heap.CloseHandleScope(sc)
+		o := rt.newObj(rt.proto.mapProto, ClassMap)
+		rt.heap.PinValue(Obj(o).HeapValue())
+		m := newJSMap(rt)
+		rt.objSetData(o, m)
 		i := 0
 		err := rt.iterate(arg(args, 0), func(v Value) error {
 			key, err := rt.callDirect(cb, Undefined, []Value{v, Int(i)})
@@ -551,20 +654,23 @@ func (r *Runtime) initMapBuiltins() {
 			key = normalizeZero(key)
 			group, ok := m.get(rt, key)
 			if !ok {
-				m.set(rt, key, Obj(rt.newArrayFrom([]Value{v})))
+				isc := rt.heap.OpenHandleScope()
+				rt.heap.PinValue(key.HeapValue())
+				rt.heap.PinValue(v.HeapValue())
+				arr := rt.newArrayFrom([]Value{v})
+				m.set(rt, key, Obj(arr))
+				rt.heap.CloseHandleScope(isc)
 				return nil
 			}
 			if group.IsObject() {
 				g := group.Object()
-				g.extOf().elems = append(g.elemsOf(), v)
+				rt.objAppendElem(g, v)
 			}
 			return nil
 		})
 		if err != nil {
 			return Undefined, err
 		}
-		o := newObject(rt.proto.mapProto, ClassMap)
-		o.setData(m)
 		return Obj(o), nil
 	})
 	_ = ctor
@@ -605,7 +711,7 @@ func (r *Runtime) initMapBuiltins() {
 			return Undefined, err
 		}
 		cb := arg(args, 1)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("Map.prototype.getOrInsertComputed requires a function")
 		}
 		key := normalizeZero(arg(args, 0))
@@ -647,7 +753,7 @@ func (r *Runtime) initMapBuiltins() {
 			return Undefined, err
 		}
 		cb := arg(args, 0)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("Map.prototype.forEach requires a function")
 		}
 		// The arguments are the same three every time, so the list they go in
@@ -659,7 +765,7 @@ func (r *Runtime) initMapBuiltins() {
 		// requires the iteration to visit, or delete them.
 		var c mapCursor
 		for i := m.next(&c); i >= 0; i = m.next(&c) {
-			argv[0], argv[1], argv[2] = m.entries[i].value, m.entries[i].key, this
+			argv[0], argv[1], argv[2] = m.entryVal(i), m.entryKey(i), this
 			if _, err := rt.callDirect(cb, arg(args, 1), argv[:]); err != nil {
 				return Undefined, err
 			}
@@ -669,7 +775,7 @@ func (r *Runtime) initMapBuiltins() {
 
 	// get, has, set and delete are applied without a frame where they can be.
 	for name, op := range map[string]uint8{"get": elemMapGet, "has": elemMapHas, "set": elemMapSet, "delete": elemMapDelete} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 
 	r.defMapIterator(p, ClassMap, "entries", mapIterEntries)
@@ -682,7 +788,7 @@ func (r *Runtime) initMapBuiltins() {
 }
 
 func (r *Runtime) initSetBuiltins() {
-	r.proto.setProto = newObject(r.proto.object, ClassObject)
+	r.proto.setProto = r.newObj(r.proto.object, ClassObject)
 	p := r.proto.setProto
 
 	setCtor := r.newCtor("Set", 0, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -693,8 +799,8 @@ func (r *Runtime) initSetBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		o := newObject(proto, ClassSet)
-		o.setData(newJSMap())
+		o := rt.newObj(proto, ClassSet)
+		rt.objSetData(o, newJSMap(rt))
 		if err := rt.seedFromValues(o, arg(args, 0), "add"); err != nil {
 			return Undefined, err
 		}
@@ -721,7 +827,7 @@ func (r *Runtime) initSetBuiltins() {
 	// add and has are applied without a frame where they can be, and delete
 	// once it is made.
 	for name, op := range map[string]uint8{"add": elemSetAdd, "has": elemSetHas} {
-		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(p, r.atoms.intern(name)).value().Object(), op)
 	}
 	r.defMethod(p, "delete", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassSet, "Set.prototype.delete")
@@ -730,7 +836,7 @@ func (r *Runtime) initSetBuiltins() {
 		}
 		return Bool(m.delete(arg(args, 0))), nil
 	})
-	setElemOp(r, p.getOwn(r.atoms.intern("delete")).value().Object(), elemSetDelete)
+	setElemOp(r, r.objGetOwn(p, r.atoms.intern("delete")).value().Object(), elemSetDelete)
 	r.defMethod(p, "clear", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassSet, "Set.prototype.clear")
 		if err != nil {
@@ -752,13 +858,13 @@ func (r *Runtime) initSetBuiltins() {
 			return Undefined, err
 		}
 		cb := arg(args, 0)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("Set.prototype.forEach requires a function")
 		}
 		var argv [3]Value
 		var c mapCursor
 		for i := m.next(&c); i >= 0; i = m.next(&c) {
-			argv[0], argv[1], argv[2] = m.entries[i].value, m.entries[i].key, this
+			argv[0], argv[1], argv[2] = m.entryVal(i), m.entryKey(i), this
 			if _, err := rt.callDirect(cb, arg(args, 1), argv[:]); err != nil {
 				return Undefined, err
 			}
@@ -776,25 +882,45 @@ func (r *Runtime) initSetBuiltins() {
 	r.defToStringTag(p, "Set")
 }
 
+func weakMapCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	if err := rt.requireNew("WeakMap"); err != nil {
+		return Undefined, err
+	}
+	wmProto := rt.objFn(rt.currentCallee()).capture(0).Object()
+	proto, err := rt.protoFromNewTargetErr(wmProto)
+	if err != nil {
+		return Undefined, err
+	}
+	o := rt.newObj(proto, ClassWeakMap)
+	rt.objSetData(o, newWeakMap(o))
+	// An iterable of [key, value] pairs populates it, exactly as for Map.
+	if err := rt.seedFromEntries(o, arg(args, 0), "set"); err != nil {
+		return Undefined, err
+	}
+	return Obj(o), nil
+}
+
+func weakSetCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	if err := rt.requireNew("WeakSet"); err != nil {
+		return Undefined, err
+	}
+	wsProto := rt.objFn(rt.currentCallee()).capture(0).Object()
+	proto, err := rt.protoFromNewTargetErr(wsProto)
+	if err != nil {
+		return Undefined, err
+	}
+	o := rt.newObj(proto, ClassWeakSet)
+	rt.objSetData(o, newWeakSet(o))
+	if err := rt.seedFromValues(o, arg(args, 0), "add"); err != nil {
+		return Undefined, err
+	}
+	return Obj(o), nil
+}
+
 func (r *Runtime) initWeakCollections() {
 	// WeakMap and WeakSet accept objects and unregistered symbols as keys.
-	wmProto := newObject(r.proto.object, ClassObject)
-	r.newCtor("WeakMap", 0, wmProto, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if err := rt.requireNew("WeakMap"); err != nil {
-			return Undefined, err
-		}
-		proto, err := rt.protoFromNewTargetErr(wmProto)
-		if err != nil {
-			return Undefined, err
-		}
-		o := newObject(proto, ClassWeakMap)
-		o.setData(newWeakMap())
-		// An iterable of [key, value] pairs populates it, exactly as for Map.
-		if err := rt.seedFromEntries(o, arg(args, 0), "set"); err != nil {
-			return Undefined, err
-		}
-		return Obj(o), nil
-	})
+	wmProto := r.newObj(r.proto.object, ClassObject)
+	r.newCtorWith("WeakMap", 0, wmProto, weakMapCtorFn, Obj(wmProto))
 	r.defMethod(wmProto, "get", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.weakMapOf(this, "WeakMap.prototype.get")
 		if err != nil {
@@ -846,7 +972,7 @@ func (r *Runtime) initWeakCollections() {
 				"a WeakMap key must be an object or an unregistered symbol")
 		}
 		cb := arg(args, 1)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			return Undefined, rt.throwTypeError("WeakMap.prototype.getOrInsertComputed requires a function")
 		}
 		return rt.getOrInsertComputed(m, k, cb)
@@ -864,30 +990,16 @@ func (r *Runtime) initWeakCollections() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Bool(m.delete(arg(args, 0))), nil
+		return Bool(m.delete(rt, arg(args, 0))), nil
 	})
 	// A WeakMap's methods are applied without a frame where they can be.
 	for name, op := range map[string]uint8{"get": elemWeakMapGet, "has": elemWeakMapHas, "set": elemWeakMapSet, "delete": elemWeakMapDelete} {
-		setElemOp(r, wmProto.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(wmProto, r.atoms.intern(name)).value().Object(), op)
 	}
 	r.defToStringTag(wmProto, "WeakMap")
 
-	wsProto := newObject(r.proto.object, ClassObject)
-	r.newCtor("WeakSet", 0, wsProto, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if err := rt.requireNew("WeakSet"); err != nil {
-			return Undefined, err
-		}
-		proto, err := rt.protoFromNewTargetErr(wsProto)
-		if err != nil {
-			return Undefined, err
-		}
-		o := newObject(proto, ClassWeakSet)
-		o.setData(newWeakSet())
-		if err := rt.seedFromValues(o, arg(args, 0), "add"); err != nil {
-			return Undefined, err
-		}
-		return Obj(o), nil
-	})
+	wsProto := r.newObj(r.proto.object, ClassObject)
+	r.newCtorWith("WeakSet", 0, wsProto, weakSetCtorFn, Obj(wsProto))
 	r.defMethod(wsProto, "add", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.weakSetOf(this, "WeakSet.prototype.add")
 		if err != nil {
@@ -900,7 +1012,7 @@ func (r *Runtime) initWeakCollections() {
 		}
 		// The set keeps only a weak reference to v, so being a member keeps
 		// nothing alive.
-		s.add(v)
+		s.add(rt, v)
 		return this, nil
 	})
 	r.defMethod(wsProto, "has", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -908,18 +1020,18 @@ func (r *Runtime) initWeakCollections() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Bool(s.has(arg(args, 0))), nil
+		return Bool(s.has(rt, arg(args, 0))), nil
 	})
 	r.defMethod(wsProto, "delete", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.weakSetOf(this, "WeakSet.prototype.delete")
 		if err != nil {
 			return Undefined, err
 		}
-		return Bool(s.delete(arg(args, 0))), nil
+		return Bool(s.delete(rt, arg(args, 0))), nil
 	})
 	// A WeakSet's methods are applied without a frame where they can be.
 	for name, op := range map[string]uint8{"has": elemWeakSetHas, "add": elemWeakSetAdd, "delete": elemWeakSetDelete} {
-		setElemOp(r, wsProto.getOwn(r.atoms.intern(name)).value().Object(), op)
+		setElemOp(r, r.objGetOwn(wsProto, r.atoms.intern(name)).value().Object(), op)
 	}
 	r.defToStringTag(wsProto, "WeakSet")
 }
@@ -934,7 +1046,7 @@ const (
 )
 
 // defMapIterator defines one of the keys/values/entries methods.
-func (r *Runtime) defMapIterator(p *Object, class Class, name string, kind mapIterKind) {
+func (r *Runtime) defMapIterator(p Object, class Class, name string, kind mapIterKind) {
 	r.defMethod(p, name, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, class, name)
 		if err != nil {
@@ -968,15 +1080,14 @@ type mapIterData struct {
 // Its next method lives on the shared prototype rather than on the iterator, so
 // that every iterator of a kind has the same one -- which a script can check,
 // and which is what makes the prototype worth having.
-func (r *Runtime) newMapIterator(m *jsMap, kind mapIterKind, proto *Object) Value {
-	iter := newObject(proto, ClassIterator)
-	iter.setData(&mapIterData{m: m, kind: kind})
-	return Obj(iter)
+func (r *Runtime) newMapIterator(m *jsMap, kind mapIterKind, proto Object) Value {
+	d := &mapIterData{m: m, kind: kind}
+	return Obj(r.newObjWith(proto, ClassIterator, objExtensible, d, unsafe.Sizeof(*d)))
 }
 
 // initMapIteratorProto fills in %MapIteratorPrototype% or
 // %SetIteratorPrototype%, which differ only in the tag they report.
-func (r *Runtime) initMapIteratorProto(proto *Object, tag string) {
+func (r *Runtime) initMapIteratorProto(proto Object, tag string) {
 	next := r.defMethod(proto, "next", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		d, err := rt.mapIterOf(this, tag)
 		if err != nil {
@@ -985,9 +1096,8 @@ func (r *Runtime) initMapIteratorProto(proto *Object, tag string) {
 		v, ok := rt.mapIterStep(d)
 		return Obj(rt.iterResult(v, !ok)), nil
 	})
-	next.fn().iterNext = iterNextMap
-	proto.setOwnRaw(r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString(tag)), propConfigurable)
+	r.objFn(next).iterNext = iterNextMap
+	r.objSetOwnRaw(proto, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(r.newString(tag)), propConfigurable)
 }
 
 // mapIterStep is a Map or Set iterator's next, as its value and false once it
@@ -1001,20 +1111,20 @@ func (r *Runtime) mapIterStep(d *mapIterData) (Value, bool) {
 		d.done = true
 		return Undefined, false
 	}
-	e := d.m.entries[i]
+	k, v := d.m.entryKey(i), d.m.entryVal(i)
 	switch d.kind {
 	case mapIterKeys:
-		return e.key, true
+		return k, true
 	case mapIterValues:
-		return e.value, true
+		return v, true
 	}
-	return Obj(r.newArrayFrom([]Value{e.key, e.value})), true
+	return Obj(r.newArrayFrom([]Value{k, v})), true
 }
 
 // mapIterOf recovers an iterator's state, refusing anything else.
 func (r *Runtime) mapIterOf(this Value, tag string) (*mapIterData, error) {
 	if this.IsObject() {
-		if d, ok := this.Object().dataOf().(*mapIterData); ok {
+		if d, ok := r.objData(this.Object()).(*mapIterData); ok {
 			return d, nil
 		}
 	}
@@ -1028,7 +1138,7 @@ func (r *Runtime) mapIterOf(this Value, tag string) (*mapIterData, error) {
 // A subclass's instance needs it before the constructor finishes, because the
 // constructor reads the method it adds entries through from the object -- and
 // that method is the subclass's when the subclass overrode it.
-func (r *Runtime) protoFromNewTargetErr(fallback *Object) (*Object, error) {
+func (r *Runtime) protoFromNewTargetErr(fallback Object) (Object, error) {
 	nt := r.newTarget()
 	if !nt.IsObject() {
 		return fallback, nil
@@ -1038,7 +1148,7 @@ func (r *Runtime) protoFromNewTargetErr(fallback *Object) (*Object, error) {
 	r.usedNewTargetProto = true
 	p, err := r.getProp(nt.Object(), atomPrototype, nt)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if !p.IsObject() {
 		// The fallback is new.target's realm's, which is not always the
@@ -1053,12 +1163,12 @@ func (r *Runtime) protoFromNewTargetErr(fallback *Object) (*Object, error) {
 // It comes from the object rather than from the intrinsic prototype, so a
 // subclass that overrides add or set sees every entry the constructor was
 // given.
-func (r *Runtime) collectionAdder(o *Object, name string) (Value, error) {
+func (r *Runtime) collectionAdder(o Object, name string) (Value, error) {
 	adder, err := r.getProp(o, r.atoms.intern(name), Obj(o))
 	if err != nil {
 		return Undefined, err
 	}
-	if !isCallable(adder) {
+	if !r.isCallable(adder) {
 		return Undefined, r.throwTypeError("%s is not callable", name)
 	}
 	return adder, nil
@@ -1066,7 +1176,7 @@ func (r *Runtime) collectionAdder(o *Object, name string) (Value, error) {
 
 // seedFromValues fills a set-like collection from an iterable, one call to its
 // own adder per value.
-func (r *Runtime) seedFromValues(o *Object, src Value, name string) error {
+func (r *Runtime) seedFromValues(o Object, src Value, name string) error {
 	if src.IsNullish() {
 		return nil
 	}
@@ -1081,10 +1191,10 @@ func (r *Runtime) seedFromValues(o *Object, src Value, name string) error {
 // on a Set adds each value without a frame, as the add would, while no
 // interrupt is due, the frame limit is not reached and nothing meters; any
 // other adder, of a subclass or replaced on the prototype, is called.
-func seedSet[_ any](r *Runtime, o *Object, src Value, adder *Object) error {
-	if fd := adder.fn(); o.class == ClassSet && fd != nil && fd.elemOp == elemSetAdd &&
+func seedSet[_ any](r *Runtime, o Object, src Value, adder Object) error {
+	if fd := r.objFn(adder); r.objClass(o) == ClassSet && fd != nil && fd.elemOp == elemSetAdd &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
-		m := o.dataOf().(*jsMap)
+		m := r.objData(o).(*jsMap)
 		add := func(v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
@@ -1117,7 +1227,7 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 			n = i
 			break
 		}
-		h := keyHash(canonicalKey(v))
+		h := keyHash(m.rt, canonicalKey(v))
 		hashes[i] = h
 		occupied[h>>6&3] |= 1 << (h & 63)
 	}
@@ -1128,7 +1238,7 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 	}
 	for n < len(elems) && !isHole(elems[n]) {
 		v := canonicalKey(elems[n])
-		seedEntry[struct{}](m, v, v, keyHash(v), false)
+		seedEntry[struct{}](m, v, v, keyHash(m.rt, v), false)
 		n++
 	}
 	return n
@@ -1147,22 +1257,23 @@ func seedEntry[_ any](m *jsMap, k, v Value, h uint32, replace bool) {
 			break
 		}
 		if s.hash == h {
-			e := &m.entries[s.at-1]
-			if e.key.sameBits(k) || equalKeyContent(e.key, k) {
+			j := int(s.at - 1)
+			stored := m.entryKey(j)
+			if stored.sameBits(k) || equalKeyContent(m.rt, stored, k) {
 				if replace {
-					e.value = v
+					m.rt.heap.StoreElem(m.entriesRef, uint32(2*j+1), v.HeapValue())
 				}
 				return
 			}
 		}
 		slot = (slot + 1) & mask
 	}
-	j := len(m.entries)
-	if j == cap(m.entries) || j >= len(m.index)/2 {
+	j := m.entriesLen
+	if j == m.entriesCap || j >= len(m.index)/2 {
 		m.add(k, v, h, slot)
 		return
 	}
-	m.entries = m.entries[:j+1]
+	m.entriesLen = j + 1
 	m.fillEntry(j, k, v, h, slot)
 }
 
@@ -1184,17 +1295,17 @@ func reservePrefix[_ any](m *jsMap, occupied [4]uint64) {
 		if room == 4 {
 			room = 1 << bits.Len(uint(distinct-1))
 		}
-		m.entries = make([]mapEntry, 0, room)
+		m.growEntries(room)
 	}
 }
 
 // Only present own data elements can be inspected ahead of insertion.
 // Leave the first other entry to the iterator, which may call a getter
 // or close on an abrupt completion.
-func denseEntry(item Value) []Value {
+func (r *Runtime) denseEntry(item Value) []Value {
 	if item.IsObject() {
-		if o := item.Object(); o.class == ClassArray && o.flags&objHasSparseElements == 0 {
-			if e := o.elemsOf(); len(e) >= 2 && !holeAt(&e[0]) && !holeAt(&e[1]) {
+		if h := r.head(item.Object()); headClass(h) == ClassArray && headFlags(h)&objHasSparseElements == 0 {
+			if e := r.headElems(h); len(e) >= 2 && !holeAt(&e[0]) && !holeAt(&e[1]) {
 				return e
 			}
 		}
@@ -1209,28 +1320,28 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 	var occupied [4]uint64
 	n := min(len(elems), len(hashes))
 	for i, item := range elems[:n] {
-		e := denseEntry(item)
+		e := m.rt.denseEntry(item)
 		if e == nil {
 			n = i
 			break
 		}
-		h := keyHash(canonicalKey(e[0]))
+		h := keyHash(m.rt, canonicalKey(e[0]))
 		hashes[i] = h
 		occupied[h>>6&3] |= 1 << (h & 63)
 	}
 	reservePrefix[struct{}](m, occupied)
 	for i, item := range elems[:n] {
-		e := item.Object().elemsOf()
+		e := m.rt.headElems(m.rt.head(item.Object()))
 		k := canonicalKey(e[0])
 		seedEntry[struct{}](m, k, e[1], hashes[i], true)
 	}
 	for n < len(elems) {
-		e := denseEntry(elems[n])
+		e := m.rt.denseEntry(elems[n])
 		if e == nil {
 			break
 		}
 		k := canonicalKey(e[0])
-		seedEntry[struct{}](m, k, e[1], keyHash(k), true)
+		seedEntry[struct{}](m, k, e[1], keyHash(m.rt, k), true)
 		n++
 	}
 	return n
@@ -1238,7 +1349,7 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 
 // seedFromEntries fills a map-like collection from an iterable of two-element
 // entries, one call to its own adder per entry.
-func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
+func (r *Runtime) seedFromEntries(o Object, src Value, name string) error {
 	if src.IsNullish() {
 		return nil
 	}
@@ -1246,52 +1357,43 @@ func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	m, visit := mapEntryAdder[struct{}](r, o, adder)
-	return r.eachEntry(src, m, visit)
-}
-
-// mapEntryAdder elides the native frame for this realm's intrinsic setter
-// on a Map. A due interrupt, a frame limit or metering takes the
-// ordinary call path at the point the setter would have been called.
-func mapEntryAdder[_ any](r *Runtime, o *Object, adder Value) (*jsMap, func(Value, Value) error) {
-	if fd := adder.Object().fn(); o.class == ClassMap && fd != nil && fd.elemOp == elemMapSet &&
+	var m *jsMap
+	if fd := r.objFn(adder.Object()); r.objClass(o) == ClassMap && fd != nil && fd.elemOp == elemMapSet &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
-		m := o.dataOf().(*jsMap)
-		return m, func(k, v Value) error {
-			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
-				r.interruptCounter--
-				m.set(r, k, v)
-				return nil
-			}
-			_, err := r.call2(adder, Obj(o), k, v)
-			return err
-		}
+		m = r.objData(o).(*jsMap)
 	}
-	return nil, func(k, v Value) error {
-		_, err := r.call2(adder, Obj(o), k, v)
-		return err
-	}
+	return r.eachEntry(src, o, adder, m)
 }
 
 // aliasMethod gives a prototype a second name for a method it already has,
 // sharing the one function object rather than making another that behaves the
 // same: `Set.prototype.keys === Set.prototype.values` is observable.
-func (r *Runtime) aliasMethod(p *Object, key Atom, from string) {
-	src := p.getOwn(r.atoms.intern(from))
+func (r *Runtime) aliasMethod(p Object, key Atom, from string) {
+	src := r.objGetOwn(p, r.atoms.intern(from))
 	if !src.ok() {
 		return
 	}
-	p.setOwnRaw(key, src.value(), propWritable|propConfigurable)
+	r.objSetOwnRaw(p, key, src.value(), propWritable|propConfigurable)
 }
 
 // eachEntry walks an iterable of two-element entries, which is the shape Map
-// and WeakMap take.
-func (r *Runtime) eachEntry(v Value, m *jsMap, visit func(k, value Value) error) error {
+// and WeakMap take. When m is non-nil (this realm's intrinsic Map.prototype.set),
+// it elides the native frame unless an interrupt, frame limit or metering is due.
+func (r *Runtime) eachEntry(v Value, o Object, adder Value, m *jsMap) error {
+	visit := func(k, val Value) error {
+		if m != nil && r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
+			r.interruptCounter--
+			m.set(r, k, val)
+			return nil
+		}
+		_, err := r.call2(adder, Obj(o), k, val)
+		return err
+	}
 	step := func(item Value) error {
 		if !item.IsObject() {
 			return r.throwTypeError("a collection entry must be an object")
 		}
-		if e := denseEntry(item); e != nil {
+		if e := r.denseEntry(item); e != nil {
 			return visit(e[0], e[1])
 		}
 		k, err := r.getValueProp(item, r.atoms.indexAtom(0))
@@ -1316,12 +1418,12 @@ func seedArray[_ any](r *Runtime, src Value, m *jsMap, visit func(Value) error, 
 	// A present element costs two ticks for next and the read,
 	// one for the adder. Stop before a hole or interrupt and resume
 	// the same iterator, with next captured before any getter.
-	if a := r.plainArray(src); a != nil && r.debug == nil && r.frameDepth < r.maxFrames &&
+	if a := r.plainArray(src); a != 0 && r.debug == nil && r.frameDepth < r.maxFrames &&
 		r.interruptCounter > 4 && r.usesIntrinsicArrayIterator(a) {
 		// The prefix runs no script. Leave a tick for values and only
 		// make its iterator if the walk can be observed, including at
 		// an interrupt on the final next.
-		elems := a.elemsOf()
+		elems := r.objElems(a)
 		count := min(len(elems), (r.interruptCounter-2)/3)
 		used := prefix(m, elems[:count])
 		r.interruptCounter -= 3 * used
@@ -1333,7 +1435,7 @@ func seedArray[_ any](r *Runtime, src Value, m *jsMap, visit func(Value) error, 
 		if err != nil {
 			return err
 		}
-		d := it.Object().dataOf().(*arrayIterData)
+		d := r.objData(it.Object()).(*arrayIterData)
 		d.i = int64(used)
 		return iterateArraySteps[struct{}](r, it, Obj(r.arrayIterNextFn), visit)
 	}

@@ -49,7 +49,7 @@ func TestJITStringReadPastEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", call, got, want)
 		}
 	}
@@ -147,7 +147,7 @@ func TestJITStringReadPastEndPrototypes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != stringPastWant {
+				if got := r.strGo(v.String()); got != stringPastWant {
 					t.Fatalf("baseline %v, stress %+v, round %d:\ngot  %s\nwant %s", baseline, stress, i, got, stringPastWant)
 				}
 			}

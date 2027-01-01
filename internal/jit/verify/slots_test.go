@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -59,10 +58,8 @@ func loweredSSA(t *testing.T, src string) []*ir.Program {
 // frames' slots past every short displacement -- arm64's scaled offsets end
 // at 2,047 slots of 16 bytes -- and decode in full.
 func TestMirManySlots(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		UndefinedCell: 0x60000, StoreRef: 0x70000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier = false, 0
 	for _, n := range []int{300, 1000, 5000} {
 		for i, p := range loweredSSA(t, manySlots(n)) {
 			if p.Locals < n {

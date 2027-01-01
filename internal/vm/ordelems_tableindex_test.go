@@ -7,7 +7,7 @@ import "testing"
 // record, or when the object is frozen or sealed -- not when it is only
 // made not extensible, its plain index staying in its record. A store of
 // an index the record lacks asks the layout whether its table may have one
-// before it looks there (tableMayHaveIndex). Each way, with objects alike
+// before it looks there (mayHaveIndex). Each way, with objects alike
 // so that their layouts are shared, is asked of the layout, and its stores
 // -- plain, strict, keyed -- do what the table's key says: a read-only
 // index keeps its value and throws in strict code, a setter runs, a
@@ -71,8 +71,8 @@ func tableIndexCases(t *testing.T, r *Runtime) {
 	}
 	objs := globalObject(r, "objs")
 	for way, w := range tableIndexWant {
-		for _, v := range objs.getOwn(r.atoms.intern(way)).value().Object().elemsOf() {
-			if o := v.Object(); way != "nonext" && !tableMayHaveIndex(o) {
+		for _, v := range r.objElems(r.objGetOwn(objs, r.atoms.intern(way)).value().Object()) {
+			if o := v.Object(); way != "nonext" && !r.objShape(o).mayHaveIndex() {
 				t.Errorf("%s: the layout says its table has no index", way)
 			}
 		}
@@ -80,7 +80,7 @@ func tableIndexCases(t *testing.T, r *Runtime) {
 		if err != nil {
 			t.Fatalf("%s: %v", way, err)
 		}
-		if got := v.String().Go(); got != w {
+		if got := r.strGo(v.String()); got != w {
 			t.Errorf("%s: got %q, want %q", way, got, w)
 		}
 	}
@@ -109,7 +109,7 @@ func tableIndexCases(t *testing.T, r *Runtime) {
 			return out.join(",")
 		})()
 	`))
-	if err != nil || !v.IsString() || v.String().Go() != "13,7,19,1,true,23,true,2" {
+	if err != nil || !v.IsString() || r.strGo(v.String()) != "13,7,19,1,true,23,true,2" {
 		t.Fatalf("indexed prototype read: %v, %v", v, err)
 	}
 }

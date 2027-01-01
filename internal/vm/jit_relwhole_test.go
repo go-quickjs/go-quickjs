@@ -113,7 +113,7 @@ func relComparedWhole(t *testing.T, apart bool) {
 	now, _, _ := both.jit.JITCompareCounts()
 	for _, op := range []string{"jnlt_upval", "jnge", "jngt_imm"} {
 		if n := after.HostOps[op] - before.HostOps[op]; n != 0 {
-			t.Errorf("%s left native code %d times once learned", op, n)
+			countErrorf(t, "%s left native code %d times once learned", op, n)
 		}
 	}
 	// under's code compares its one branch whole, and pair's its three,
@@ -134,21 +134,21 @@ func relComparedWhole(t *testing.T, apart bool) {
 		pair = 3
 	}
 	if whole["pair"] != pair || whole["under"] != 1 {
-		t.Errorf("code compares branches whole %v, want pair %d and under 1", whole, pair)
+		countErrorf(t, "code compares branches whole %v, want pair %d and under 1", whole, pair)
 	}
 	// Inlined, pair's three are each's code's, made out of line by the native
 	// routine or a call of Go at 15 of the 16 nodes of each of a run's four
 	// turns (t == m ends the other). Its own code may be judged slow, for the
 	// calls of Go its conversions make, and some of its runs interpreted.
 	if n := now - made + after.GoCalls - before.GoCalls; !apart && n < 10*4*15*3 {
-		t.Errorf("ten runs made %d comparisons out of line, want pair's %d", n, 10*4*15*3)
+		countErrorf(t, "ten runs made %d comparisons out of line, want pair's %d", n, 10*4*15*3)
 	}
 	var ended uint64
 	for why, n := range after.Ended {
 		ended += n - before.Ended[why]
 	}
 	if ended != 0 {
-		t.Errorf("runs ended in the interpreter %d times once learned: %v", ended, after.Ended)
+		countErrorf(t, "runs ended in the interpreter %d times once learned: %v", ended, after.Ended)
 	}
 }
 
@@ -263,12 +263,12 @@ function f(n, x) {
 			// The levels running natively: none's operands, from its
 			// context's Stack on, among the slots the sweep clears.
 			lo := uintptr(unsafe.Pointer(&r.stack[sp]))
-			hi := uintptr(unsafe.Pointer(&r.stack[0])) + uintptr(r.stackTop)*unsafe.Sizeof(Value{})
+			hi := uintptr(unsafe.Pointer(&r.stack[0])) + uintptr(r.stackTop)*unsafe.Sizeof(Value(0))
 			for i := range s.ctxTop {
 				if c := s.ssaCtxs[i]; c.Live != 0 && c.Stack != nil && uintptr(c.Stack) >= lo && uintptr(c.Stack) < hi {
 					below++
 					if bad == "" {
-						bad = fmt.Sprintf("a sweep from slot %d to %d, over level %d's operands at slot %d", sp, r.stackTop, i, (uintptr(c.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}))
+						bad = fmt.Sprintf("a sweep from slot %d to %d, over level %d's operands at slot %d", sp, r.stackTop, i, (uintptr(c.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value(0)))
 					}
 				}
 			}
@@ -321,7 +321,7 @@ function f(n, x) {
 // the whole process's heap, which beside the package's parallel tests had
 // held them all up for each of hundreds.
 func sweepCue(r *Runtime) {
-	r.global.setOwnRaw(r.atoms.intern("cue"), Obj(r.newNativeFunc("cue", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("cue"), Obj(r.newNativeFunc("cue", 0,
 		func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			r.sweptEpoch = gcEpoch.Load() - 1
 			return Undefined, nil

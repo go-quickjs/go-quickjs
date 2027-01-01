@@ -38,7 +38,7 @@ func init() {
 	blLayout.CtxBLNext = int32(unsafe.Offsetof(nativeCtx{}.blNext))
 	blLayout.BLTable = uint64(nativeBaselineTable)
 	scratch := int32(unsafe.Offsetof(nativeCtx{}.scratch))
-	blLayout.CtxV0, blLayout.CtxV1 = scratch+8*int32(sV0), scratch+8*int32(sV1)
+	blLayout.CtxV0 = scratch + 8*int32(sV0)
 }
 
 // nativeEntryOf is where nativeEnter enters ctx's top frame: plain's

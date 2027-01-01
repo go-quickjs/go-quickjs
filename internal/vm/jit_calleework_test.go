@@ -189,7 +189,7 @@ function entry(c, n) { var s = 0; for (var j = 0; j < c; j++) s = (s + handled(n
 					t.Errorf("Go entered %d runs with no native loop, want quiet's %d a call", r.JITLoopUnneeded(), c)
 				}
 				if want := manyCalls * 990 * uint64(mean); many-few != want {
-					t.Errorf("credited %d more for 990 more turns before each of %d calls of Go, want %d", many-few, manyCalls, want)
+					countErrorf(t, "credited %d more for 990 more turns before each of %d calls of Go, want %d", many-few, manyCalls, want)
 				}
 			})
 		})

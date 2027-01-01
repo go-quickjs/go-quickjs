@@ -32,24 +32,24 @@ func TestRecordTransitionPastTheFirst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), `[{"1":"x","2":true,"3":1},{"1":"y","2":false,"3":2}][{"0":0},{"5":5}]`; got != want {
+			if got, want := r.strGo(v.String()), `[{"1":"x","2":true,"3":1},{"1":"y","2":false,"3":2}][{"0":0},{"5":5}]`; got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
-			parsed, made := globalObject(r, "parsed").elemsOf(), globalObject(r, "made").elemsOf()
-			check := func(what string, a, b *Object) *shape {
+			parsed, made := r.objElems(globalObject(r, "parsed")), r.objElems(globalObject(r, "made"))
+			check := func(what string, a, b Object) *shape {
 				t.Helper()
-				s := b.shape
-				if a.shape != s || s.parent == nil {
+				s := r.objShape(b)
+				if r.objShape(a) != s || s.parent == nil {
 					t.Fatalf("%s: the objects' layouts differ, or are no root's child", what)
 				}
 				if root := s.parent; root.next == s || root.recordChild() != s {
-					t.Errorf("%s: the root's first transition is the record's (%v), or its record transition is not found (%p, want %p)", what, root.next == s, root.recordChild(), s)
+					countErrorf(t, "%s: the root's first transition is the record's (%v), or its record transition is not found (%p, want %p)", what, root.next == s, root.recordChild(), s)
 				}
 				return s
 			}
 			ps := check("JSON.parse", parsed[0].Object(), parsed[1].Object())
-			if o := parsed[1].Object(); !recordInBlock(o) {
-				t.Errorf("JSON.parse's object has its record apart")
+			if o := parsed[1].Object(); !recordInBlock(r, o) {
+				countErrorf(t, "JSON.parse's object has its record apart")
 			}
 			ms := check("{} given an index", made[0].Object(), made[1].Object())
 			sweepShapes[struct{}](r.shapes)
@@ -63,7 +63,7 @@ func TestRecordTransitionPastTheFirst(t *testing.T) {
 				parsed.push(JSON.parse('{"4":1}')); made.push(indexed(7))`)); err != nil {
 				t.Fatal(err)
 			}
-			parsed, made = globalObject(r, "parsed").elemsOf(), globalObject(r, "made").elemsOf()
+			parsed, made = r.objElems(globalObject(r, "parsed")), r.objElems(globalObject(r, "made"))
 			check("JSON.parse after a sweep", parsed[0].Object(), parsed[2].Object())
 			check("{} given an index after a sweep", made[0].Object(), made[2].Object())
 		})

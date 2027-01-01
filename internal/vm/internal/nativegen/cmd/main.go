@@ -8,6 +8,7 @@
 package main
 
 import (
+	"flag"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,7 +17,17 @@ import (
 )
 
 func main() {
-	files, err := nativegen.Generate()
+	noJIT := flag.Bool("nojit", false, "generate only non-JIT plain and typed handlers")
+	flag.Parse()
+	var (
+		files []nativegen.File
+		err   error
+	)
+	if *noJIT {
+		files, err = nativegen.GeneratePlainAndTyped()
+	} else {
+		files, err = nativegen.Generate()
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

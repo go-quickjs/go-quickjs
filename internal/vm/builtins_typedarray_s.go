@@ -16,7 +16,7 @@ func (rt *Runtime) typedArrayReduce(this Value, args []Value, reversed bool, nam
 		return Undefined, err
 	}
 	cb := arg(args, 0)
-	if !isCallable(cb) {
+	if !rt.isCallable(cb) {
 		return Undefined, rt.throwTypeError("%s requires a function", name)
 	}
 	n := t.count()
@@ -94,7 +94,7 @@ func clampUint8(n float64) byte {
 }
 
 func (r *Runtime) initArrayBufferBuiltins() {
-	abProto := newObject(r.proto.object, ClassObject)
+	abProto := r.newObj(r.proto.object, ClassObject)
 	r.arrayBufferProto = abProto
 
 	ctor := r.newCtor("ArrayBuffer", 1, abProto, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -125,7 +125,7 @@ func (r *Runtime) initArrayBufferBuiltins() {
 		}
 		// The object exists before its storage does, so a prototype getter
 		// that throws is reported rather than an allocation failure.
-		proto, err := rt.protoFromNewTargetErr(abProto)
+		proto, err := rt.protoFromNewTargetErr(rt.arrayBufferProto)
 		if err != nil {
 			return Undefined, err
 		}
@@ -138,13 +138,11 @@ func (r *Runtime) initArrayBufferBuiltins() {
 		if err := rt.reserveMemory(int(n)); err != nil {
 			return Undefined, err
 		}
-		o := newObject(proto, ClassArrayBuffer)
 		b := &arrayBufferData{bytes: make([]byte, n)}
 		if max >= 0 {
 			b.resizable, b.maxByteLength = true, max
 		}
-		o.setData(b)
-		return Obj(o), nil
+		return Obj(rt.newBufferOf(proto, b)), nil
 	})
 	r.defSpecies(ctor)
 
@@ -153,7 +151,7 @@ func (r *Runtime) initArrayBufferBuiltins() {
 		if !v.IsObject() {
 			return False, nil
 		}
-		c := v.Object().class
+		c := rt.objClass(v.Object())
 		return Bool(c == ClassTypedArray || c == ClassDataView), nil
 	})
 
@@ -235,7 +233,7 @@ func (r *Runtime) initArrayBufferBuiltins() {
 			return Undefined, err
 		}
 		b.resize(int(n))
-		rt.bufferChanged()
+		rt.bufferChanged(this.Object(), b)
 		return Undefined, nil
 	})
 
@@ -295,15 +293,13 @@ func (r *Runtime) initArrayBufferBuiltins() {
 		copy(out, b.bytes)
 		max := b.maxByteLength
 		b.detached, b.bytes = true, nil
-		rt.bufferChanged()
+		rt.bufferChanged(this.Object(), b)
 
-		o := newObject(abProto, ClassArrayBuffer)
 		nb := &arrayBufferData{bytes: out, immutable: immutable}
 		if resizable {
 			nb.resizable, nb.maxByteLength = true, max
 		}
-		o.setData(nb)
-		return Obj(o), nil
+		return Obj(rt.newBufferOf(rt.arrayBufferProto, nb)), nil
 	}
 	r.defMethod(abProto, "transfer", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return transfer(rt, this, args, "ArrayBuffer.prototype.transfer", true, false)
@@ -354,9 +350,7 @@ func (r *Runtime) initArrayBufferBuiltins() {
 		}
 		out := make([]byte, max(end-start, 0))
 		copy(out, b.bytes[start:max(start, end)])
-		o := newObject(abProto, ClassArrayBuffer)
-		o.setData(&arrayBufferData{bytes: out, immutable: true})
-		return Obj(o), nil
+		return Obj(rt.newBufferOf(rt.arrayBufferProto, &arrayBufferData{bytes: out, immutable: true})), nil
 	})
 
 	r.arrayBufferCtor = ctor
@@ -391,10 +385,10 @@ func (r *Runtime) initArrayBufferBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if !res.IsObject() || res.Object().class != ClassArrayBuffer {
+		if !res.IsObject() || rt.objClass(res.Object()) != ClassArrayBuffer {
 			return Undefined, rt.throwTypeError("the species did not return an ArrayBuffer")
 		}
-		out, ok := res.Object().dataOf().(*arrayBufferData)
+		out, ok := rt.objData(res.Object()).(*arrayBufferData)
 		if !ok || out.detached {
 			return Undefined, rt.throwTypeError("the species returned a detached ArrayBuffer")
 		}
@@ -430,10 +424,10 @@ func (r *Runtime) initArrayBufferBuiltins() {
 // another owner safe: the original holder cannot keep reading through a view it
 // made earlier.
 func (r *Runtime) DetachArrayBuffer(v Value) error {
-	if !v.IsObject() || v.Object().class != ClassArrayBuffer {
+	if !v.IsObject() || r.objClass(v.Object()) != ClassArrayBuffer {
 		return r.throwTypeError("an ArrayBuffer is required")
 	}
-	b, ok := v.Object().dataOf().(*arrayBufferData)
+	b, ok := r.objData(v.Object()).(*arrayBufferData)
 	if !ok {
 		return r.throwTypeError("the ArrayBuffer is uninitialized")
 	}
@@ -451,15 +445,15 @@ func (r *Runtime) DetachArrayBuffer(v Value) error {
 	}
 	b.detached = true
 	b.bytes = nil
-	r.bufferChanged()
+	r.bufferChanged(v.Object(), b)
 	return nil
 }
 
 func (r *Runtime) bufferOf(this Value, name string) (*arrayBufferData, error) {
-	if !this.IsObject() || this.Object().class != ClassArrayBuffer {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassArrayBuffer {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	b, ok := this.Object().dataOf().(*arrayBufferData)
+	b, ok := r.objData(this.Object()).(*arrayBufferData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized ArrayBuffer", name)
 	}
@@ -473,30 +467,30 @@ func (r *Runtime) bufferOf(this Value, name string) (*arrayBufferData, error) {
 func (r *Runtime) initTypedArrayBuiltins() {
 	// The shared prototype holds every method; each concrete constructor's
 	// prototype inherits from it, which is how %TypedArray% works.
-	base := newObject(r.proto.object, ClassObject)
+	base := r.newObj(r.proto.object, ClassObject)
 	r.typedArrayProto = base
-	keyOrder[struct{}](r, nil, base, "%TypedArray%")
+	keyOrder[struct{}](r, 0, base, "%TypedArray%")
 	r.defineTypedArrayMethods(base)
 
 	// %TypedArray% itself is abstract: it exists to hold the shared methods and
 	// to be the prototype of the nine concrete constructors, never to be
 	// called.
-	abstract := newObject(r.proto.function, ClassFunction)
-	*abstract.dataSlot() = &funcData{
+	abstract := r.newObj(r.proto.function, ClassFunction)
+	r.objSetData(abstract, &funcData{
 		name: nameOf("TypedArray"), length: 0, ctorKind: ctorBase, realm: r.Realm,
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return Undefined, rt.throwTypeError("TypedArray is abstract and cannot be constructed")
 		},
-	}
-	abstract.setOwnRaw(atomPrototype, Obj(base), 0)
-	base.setOwnRaw(atomConstructor, Obj(abstract), propWritable|propConfigurable)
+	})
+	r.objSetOwnRaw(abstract, atomPrototype, Obj(base), 0)
+	r.objSetOwnRaw(base, atomConstructor, Obj(abstract), propWritable|propConfigurable)
 	r.typedArrayCtor = abstract
 	r.defSpecies(abstract)
 	r.initTypedArrayStatics(abstract)
 
 	for kind := elemInt8; int(kind) < len(elemInfos); kind++ {
 		info := elemInfos[kind]
-		proto := newObject(base, ClassObject)
+		proto := r.newObj(base, ClassObject)
 		k := kind
 		r.typedArrayProtos[kind] = proto
 
@@ -517,13 +511,13 @@ func (r *Runtime) initTypedArrayBuiltins() {
 			}
 			// A subclass's instances get its prototype, which new.target
 			// names, read this once.
-			p, err := rt.protoFromNewTargetErr(proto)
+			p, err := rt.protoFromNewTargetErr(rt.typedArrayProtos[k])
 			if err != nil {
 				return Undefined, err
 			}
 			if length >= 0 {
-				o := newObject(p, ClassTypedArray)
-				if _, err := rt.allocTypedArrayChecked(o, k, length); err != nil {
+				o, _, err := rt.newTypedArrayChecked(p, k, length)
+				if err != nil {
 					return Undefined, err
 				}
 				return Obj(o), nil
@@ -532,7 +526,7 @@ func (r *Runtime) initTypedArrayBuiltins() {
 		})
 		r.typedArrayCtors[kind] = ctor
 		// The concrete constructors inherit the statics from %TypedArray%.
-		ctor.setProto(abstract)
+		r.objSetProto(ctor, abstract)
 		r.defConst(ctor, "BYTES_PER_ELEMENT", Int(info.size))
 		r.defConst(proto, "BYTES_PER_ELEMENT", Int(info.size))
 
@@ -548,16 +542,14 @@ func (r *Runtime) initTypedArrayBuiltins() {
 
 // constructTypedArray builds a view from the several argument shapes the
 // constructor accepts.
-func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value) (Value, error) {
+func (r *Runtime) constructTypedArray(kind elemType, proto Object, args []Value) (Value, error) {
 	info := elemInfos[kind]
-	o := newObject(proto, ClassTypedArray)
-
 	first := arg(args, 0)
 	switch {
-	case first.IsObject() && first.Object().class == ClassArrayBuffer:
+	case first.IsObject() && r.objClass(first.Object()) == ClassArrayBuffer:
 		// A view over an existing buffer, which aliases rather than copies.
 		buf := first.Object()
-		b := buf.dataOf().(*arrayBufferData)
+		b := r.objData(buf).(*arrayBufferData)
 		// Measured as it is now: another agent may have grown it.
 		b.sharedMemory()
 		off, err := r.toIndex(arg(args, 1))
@@ -587,8 +579,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		if explicit < 0 && b.resizable {
 			// No length of its own over a buffer that can change length: the
 			// view covers whatever the buffer holds past its offset.
-			o.setData(r.cacheView(&typedArrayData{buffer: buf, kind: kind, byteOffset: int(off), tracking: true}))
-			return Obj(o), nil
+			return Obj(r.newViewOf(proto, &typedArrayData{buffer: buf, kind: kind, byteOffset: int(off), tracking: true})), nil
 		}
 		if explicit < 0 && len(b.bytes)%info.size != 0 {
 			// A view with no length of its own covers the rest of the buffer,
@@ -596,23 +587,27 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			return Undefined, r.throwRangeError(
 				"the buffer length must be a multiple of %d", info.size)
 		}
-		length := (len(b.bytes) - int(off)) / info.size
-		if explicit >= 0 {
+		// Divided where it is needed alone: up to 1.27 Go's compiler for ppc64
+		// and ppc64le keeps the flags of a comparison over a division, whose
+		// check for -1 sets them (golang/go#81842), and took the other way out.
+		var length int
+		if explicit < 0 {
+			length = (len(b.bytes) - int(off)) / info.size
+		} else {
 			if int64(off)+explicit*int64(info.size) > int64(len(b.bytes)) {
 				return Undefined, r.throwRangeError("the view extends past the end of the buffer")
 			}
 			length = int(explicit)
 		}
-		t := &typedArrayData{buffer: buf, kind: kind, byteOffset: int(off), fixedLength: length}
+		t := &typedArrayData{rt: r, buffer: buf, kind: kind, byteOffset: int(off), fixedLength: length}
 		// Its storage at once, as Go's first access would fill it in, and
 		// the copy native code reads (cacheView): a view only ever read, as
 		// PDF.js's subarrays are, had had every read of its length leave
 		// native code before Go had looked at it.
 		t.fixedStorage()
-		o.setData(r.cacheView(t))
-		return Obj(o), nil
+		return Obj(r.newViewOf(proto, t)), nil
 
-	case first.IsObject() && first.Object().class == ClassTypedArray:
+	case first.IsObject() && r.objClass(first.Object()) == ClassTypedArray:
 		// Take the source length once, even for a view another agent
 		// can grow. The new buffer is exactly that many target elements.
 		src, err := r.typedArrayOf(first, "the TypedArray constructor")
@@ -622,7 +617,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		st := src.storage()
 		n := src.countIn(st)
 		// Its elements may be wider than the source's.
-		t, err := r.allocTypedArrayChecked(o, kind, int64(n))
+		o, t, err := r.newTypedArrayChecked(proto, kind, int64(n))
 		if err != nil {
 			return Undefined, err
 		}
@@ -649,15 +644,15 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		if err != nil {
 			return Undefined, err
 		}
-		if !method.IsNullish() && !isCallable(method) {
+		if !method.IsNullish() && !r.isCallable(method) {
 			// Something is there to iterate with and it cannot be called, which
 			// is a mistake rather than a reason to fall back to the array-like
 			// protocol.
 			return Undefined, r.throwTypeError("the source's Symbol.iterator is not a function")
 		}
-		if isCallable(method) {
+		if r.isCallable(method) {
 			if elems, ok := r.denseTypedSource(kind, first, method); ok {
-				t, err := r.allocTypedArrayChecked(o, kind, int64(len(elems)))
+				o, t, err := r.newTypedArrayChecked(proto, kind, int64(len(elems)))
 				if err != nil {
 					return Undefined, err
 				}
@@ -678,7 +673,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			if err != nil {
 				return Undefined, err
 			}
-			t, err := r.allocTypedArrayChecked(o, kind, src.n)
+			o, t, err := r.newTypedArrayChecked(proto, kind, src.n)
 			if err != nil {
 				return Undefined, err
 			}
@@ -693,7 +688,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			}
 			return Obj(o), nil
 		}
-		t, err := r.allocTypedArrayChecked(o, kind, items.n)
+		o, t, err := r.newTypedArrayChecked(proto, kind, items.n)
 		if err != nil {
 			return Undefined, err
 		}
@@ -707,7 +702,8 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		if err != nil {
 			return Undefined, err
 		}
-		if _, err := r.allocTypedArrayChecked(o, kind, int64(n)); err != nil {
+		o, _, err := r.newTypedArrayChecked(proto, kind, int64(n))
+		if err != nil {
 			return Undefined, err
 		}
 		return Obj(o), nil
@@ -727,11 +723,11 @@ const typedSnapshot elemType = 255 // from collects before the result kind is kn
 // the list before a constructor or mapper can change it (typedFromList).
 func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, bool) {
 	a := r.plainArray(src)
-	if a == nil || method.Object() != r.arrayValuesFn || r.meter != nil || r.frameDepth >= r.maxFrames ||
-		!intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
+	if a == 0 || method.Object() != r.arrayValuesFn || r.meter != nil || r.frameDepth >= r.maxFrames ||
+		!r.intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
 		return nil, false
 	}
-	elems := a.elemsOf()
+	elems := r.objElems(a)
 	// One call to values, next and an indexed read per element, then
 	// the final next. A snapshot may be used with an arbitrary mapper
 	// or constructor. Keep its existing limit of one uninterrupted walk.
@@ -825,35 +821,35 @@ func (t *typedArrayData) storePrimitivesAt(start int, vals []Value) {
 	switch t.kind {
 	case elemInt8, elemUint8:
 		for i, v := range vals {
-			b[i] = byte(toInt32Wrap(v.num))
+			b[i] = byte(toInt32Wrap(v.Number()))
 		}
 	case elemUint8Clamped:
 		for i, v := range vals {
-			b[i] = clampUint8(v.num)
+			b[i] = clampUint8(v.Number())
 		}
 	case elemInt16, elemUint16:
 		for _, v := range vals {
-			binary.LittleEndian.PutUint16(b, uint16(toInt32Wrap(v.num)))
+			binary.LittleEndian.PutUint16(b, uint16(toInt32Wrap(v.Number())))
 			b = b[2:]
 		}
 	case elemInt32, elemUint32:
 		for _, v := range vals {
-			binary.LittleEndian.PutUint32(b, uint32(toInt32Wrap(v.num)))
+			binary.LittleEndian.PutUint32(b, uint32(toInt32Wrap(v.Number())))
 			b = b[4:]
 		}
 	case elemFloat16:
 		for _, v := range vals {
-			binary.LittleEndian.PutUint16(b, float16bits(v.num))
+			binary.LittleEndian.PutUint16(b, float16bits(v.Number()))
 			b = b[2:]
 		}
 	case elemFloat32:
 		for _, v := range vals {
-			binary.LittleEndian.PutUint32(b, math.Float32bits(float32(v.num)))
+			binary.LittleEndian.PutUint32(b, math.Float32bits(float32(v.Number())))
 			b = b[4:]
 		}
 	case elemFloat64:
 		for _, v := range vals {
-			binary.LittleEndian.PutUint64(b, math.Float64bits(v.num))
+			binary.LittleEndian.PutUint64(b, math.Float64bits(v.Number()))
 			b = b[8:]
 		}
 	case elemBigInt64, elemBigUint64:
@@ -864,7 +860,7 @@ func (t *typedArrayData) storePrimitivesAt(start int, vals []Value) {
 			if v.isShortBig() {
 				bits = v.shortBigLow()
 			} else {
-				bits = bigLow64(v)
+				bits = t.rt.bigLow64(v)
 			}
 			binary.LittleEndian.PutUint64(b, bits)
 			b = b[8:]
@@ -878,25 +874,24 @@ func (t *typedArrayData) storePrimitivesAt(start int, vals []Value) {
 // elements, which no machine can hold, and a request past what a buffer
 // may be is refused before anything is allocated, so that a script asking
 // for one gets a RangeError rather than taking the process down with it.
-func (r *Runtime) allocTypedArrayChecked(o *Object, kind elemType, n int64) (*typedArrayData, error) {
+func (r *Runtime) newTypedArrayChecked(proto Object, kind elemType, n int64) (Object, *typedArrayData, error) {
 	if n < 0 || n > maxBufferLength/int64(elemInfos[kind].size) {
-		return nil, r.throwRangeError("the typed array length is too large")
+		return 0, nil, r.throwRangeError("the typed array length is too large")
 	}
 	if err := r.reserveMemory(int(n) * elemInfos[kind].size); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return r.allocTypedArray(o, kind, int(n)), nil
+	o, t := r.newTypedArray(proto, kind, int(n))
+	return o, t, nil
 }
 
-// allocTypedArray gives a view its own freshly allocated buffer.
-func (r *Runtime) allocTypedArray(o *Object, kind elemType, length int) *typedArrayData {
-	buf := newObject(r.arrayBufferProto, ClassArrayBuffer)
-	buf.setData(&arrayBufferData{bytes: make([]byte, length*elemInfos[kind].size)})
-	t := &typedArrayData{buffer: buf, kind: kind, fixedLength: length}
+// newTypedArray is a typed array of the prototype proto over a buffer of its
+// own, of zeros.
+func (r *Runtime) newTypedArray(proto Object, kind elemType, length int) (Object, *typedArrayData) {
+	b := &arrayBufferData{bytes: make([]byte, length*elemInfos[kind].size)}
 	// Its storage at once (constructTypedArray).
-	t.fixedStorage()
-	o.setData(r.cacheView(t))
-	return t
+	t := &typedArrayData{rt: r, buffer: r.newBufferOf(r.arrayBufferProto, b), kind: kind, fixedLength: length, st: b, end: len(b.bytes)}
+	return r.newViewOf(proto, t), t
 }
 
 // copiesBits reports whether converting a source element to dst leaves
@@ -984,7 +979,7 @@ func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64,
 	return nil
 }
 
-func (r *Runtime) defineTypedArrayMethods(p *Object) {
+func (r *Runtime) defineTypedArrayMethods(p Object) {
 	// The three size getters answer zero for a detached view rather than
 	// throwing. A view over a buffer that has gone is empty, not broken, and a
 	// script asking how long it is deserves that answer.
@@ -1043,7 +1038,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		}
 		tlen := t.count()
 		src := arg(args, 0)
-		if src.IsObject() && src.Object().class == ClassTypedArray {
+		if src.IsObject() && rt.objClass(src.Object()) == ClassTypedArray {
 			// The source is looked at only now, for the same reason: coercing
 			// the offset may have detached it.
 			from, err := rt.typedArrayOf(src, "TypedArray.prototype.set")
@@ -1240,7 +1235,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		// parts company with includes.
 		avail := t.count()
 		for i := from; i < length && i < avail; i++ {
-			if t.getElem(i).StrictEquals(target) {
+			if rt.StrictEquals(t.getElem(i), target) {
 				return Int(i), nil
 			}
 		}
@@ -1259,7 +1254,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			return False, err
 		}
 		for i := from; i < length; i++ {
-			if t.getElem(i).SameValueZero(target) {
+			if rt.SameValueZero(t.getElem(i), target) {
 				return True, nil
 			}
 		}
@@ -1294,8 +1289,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		at := int(n)
 		// A view of the same kind rather than of the receiver's species: the
 		// copying methods do not consult it.
-		o := newObject(rt.typedArrayProtoFor(t.kind), ClassTypedArray)
-		dst := rt.allocTypedArray(o, t.kind, length)
+		o, dst := rt.newTypedArray(rt.typedArrayProtoFor(t.kind), t.kind, length)
 		for i := 0; i < length; i++ {
 			el := t.getElem(i)
 			if i == at {
@@ -1408,7 +1402,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			from = avail - 1
 		}
 		for i := from; i >= 0; i-- {
-			if t.getElem(i).StrictEquals(target) {
+			if rt.StrictEquals(t.getElem(i), target) {
 				return Int(i), nil
 			}
 		}
@@ -1427,10 +1421,10 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			if err != nil {
 				return Undefined, err
 			}
-			sep = ss.Go()
+			sep = rt.strFlatView(ss)
 		}
 		if !rt.joinOnce(this.Object()) {
-			return Str(NewString("")), nil
+			return Str(rt.newString("")), nil
 		}
 		defer rt.joinDone()
 		// The length is the one the view had before the separator was
@@ -1453,7 +1447,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			if err != nil {
 				return Undefined, err
 			}
-			sb.WriteString(s.Go())
+			sb.WriteString(rt.strFlatView(s))
 			if err := sb.check(); err != nil {
 				return Undefined, err
 			}
@@ -1476,8 +1470,8 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 
 	// %TypedArray%.prototype.toString is not merely equivalent to the Array
 	// one, it is the same function object, which a script can check.
-	if fn := r.proto.array.getOwn(atomToString); fn.ok() {
-		p.setOwnRaw(atomToString, fn.value(), propWritable|propConfigurable)
+	if fn := r.objGetOwn(r.proto.array, atomToString); fn.ok() {
+		r.objSetOwnRaw(p, atomToString, fn.value(), propWritable|propConfigurable)
 	}
 
 	// The methods that take a callback, typedArrayCallback and
@@ -1515,29 +1509,33 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		// A typed array sorts numerically by default, where an
 		// ordinary array sorts by string: [10, 9] is [9, 10] here.
 		return stableSort(vals, func(x, y Value) (bool, error) {
-			return compareNumeric(x, y) < 0, nil
+			return rt.compareNumeric(x, y) < 0, nil
 		})
 	}
 	// comparator is sort's argument, which must be undefined or callable:
 	// a mistake reported before the receiver is even looked at.
 	comparator := func(rt *Runtime, args []Value) (Value, error) {
 		c := arg(args, 0)
-		if !c.IsUndefined() && !isCallable(c) {
+		if !c.IsUndefined() && !rt.isCallable(c) {
 			return Undefined, rt.throwTypeError("the comparator is not a function")
 		}
 		return c, nil
 	}
-	snapshot := func(t *typedArrayData) []Value {
+	// snapshot is the view's values. BigInts are held one by one, since a
+	// sort of the list has some in its buffer alone at times.
+	snapshot := func(rt *Runtime, t *typedArrayData) []Value {
 		vals := make([]Value, t.count())
 		for i := range vals {
 			vals[i] = t.getElem(i)
+		}
+		if n := len(vals); n != 0 && vals[0].IsBigInt() {
+			rt.holdValues(vals)
 		}
 		return vals
 	}
 	// rebuilt is a new view of the same kind holding vals.
 	rebuilt := func(rt *Runtime, t *typedArrayData, vals []Value) (Value, error) {
-		o := newObject(rt.typedArrayProtoFor(t.kind), ClassTypedArray)
-		nt := rt.allocTypedArray(o, t.kind, len(vals))
+		o, nt := rt.newTypedArray(rt.typedArrayProtoFor(t.kind), t.kind, len(vals))
 		for i, el := range vals {
 			if err := rt.setElem(nt, i, el); err != nil {
 				return Undefined, err
@@ -1570,7 +1568,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		vals := snapshot(t)
+		vals := snapshot(rt, t)
 		if err := sortValues(rt, vals, cmp); err != nil {
 			return Undefined, err
 		}
@@ -1588,7 +1586,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		vals := snapshot(t)
+		vals := snapshot(rt, t)
 		slices.Reverse(vals)
 		return rebuilt(rt, t, vals)
 	})
@@ -1601,7 +1599,7 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		vals := snapshot(t)
+		vals := snapshot(rt, t)
 		if err := sortValues(rt, vals, cmp); err != nil {
 			return Undefined, err
 		}
@@ -1613,16 +1611,16 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 	// shared prototype because the nine types share it.
 	tag := r.newNativeFunc("get [Symbol.toStringTag]", 0,
 		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			if !this.IsObject() || this.Object().class != ClassTypedArray {
+			if !this.IsObject() || rt.objClass(this.Object()) != ClassTypedArray {
 				return Undefined, nil
 			}
-			t, ok := this.Object().dataOf().(*typedArrayData)
+			t, ok := rt.objData(this.Object()).(*typedArrayData)
 			if !ok {
 				return Undefined, nil
 			}
-			return Str(NewString(t.info().name)), nil
+			return Str(rt.newString(t.info().name)), nil
 		})
-	r.defineAccessor(p, r.atoms.internSymbol(r.wellKnown.toStringTag), tag, nil, propConfigurable)
+	r.defineAccessor(p, r.atoms.internSymbol(r.wellKnown.toStringTag), tag, 0, propConfigurable)
 
 	// entries, keys and values read the view as they go rather than copying
 	// it, so that a typed array written to while it is iterated is seen
@@ -1650,15 +1648,14 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 	// that does the same thing, which a script can tell by comparing them.
 	values, err := r.getProp(p, r.atoms.intern("values"), Obj(p))
 	if err == nil && values.IsObject() {
-		p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.iterator), values,
-			propWritable|propConfigurable)
+		r.objSetOwnRaw(p, r.atoms.internSymbol(r.wellKnown.iterator), values, propWritable|propConfigurable)
 	}
 }
 
 // typedArrayProtoFor returns the prototype a view of the given element type
 // should have.
-func (r *Runtime) typedArrayProtoFor(kind elemType) *Object {
-	if p := r.typedArrayProtos[kind]; p != nil {
+func (r *Runtime) typedArrayProtoFor(kind elemType) Object {
+	if p := r.typedArrayProtos[kind]; p != 0 {
 		return p
 	}
 	return r.typedArrayProto
@@ -1666,19 +1663,19 @@ func (r *Runtime) typedArrayProtoFor(kind elemType) *Object {
 
 // initTypedArrayStatics defines from and of on %TypedArray%, which the concrete
 // constructors inherit.
-func (r *Runtime) initTypedArrayStatics(abstract *Object) {
+func (r *Runtime) initTypedArrayStatics(abstract Object) {
 	r.defMethod(abstract, "of", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return rt.typedArrayFromValues(this, args, typedSnapshot)
 	})
 
 	r.defMethod(abstract, "from", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if !isConstructor(this) {
+		if !rt.isConstructor(this) {
 			return Undefined, rt.throwTypeError(
 				"%%TypedArray%%.from requires a constructor receiver")
 		}
 		mapFn := arg(args, 1)
 		mapped := !mapFn.IsUndefined()
-		if !isCallable(mapFn) && mapped {
+		if !rt.isCallable(mapFn) && mapped {
 			return Undefined, rt.throwTypeError("the map function is not callable")
 		}
 		// An iterable source is drained before the view is built, since its
@@ -1703,10 +1700,11 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 			return Undefined, err
 		}
 		if !method.IsNullish() {
-			if !isCallable(method) {
+			if !rt.isCallable(method) {
 				return Undefined, rt.throwTypeError("Symbol.iterator is not a function")
 			}
 			values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped)
+			rt.holdValues(values)
 			if ok && !mapped {
 				return rt.typedArrayFromValues(this, values, checked)
 			}
@@ -1774,7 +1772,7 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 // element kind. Otherwise capture the list before calling user code.
 // The second result is the kind the list was checked for, or
 // typedSnapshot when the result still needs its elements checked.
-func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bool) ([]Value, elemType, bool) {
+func typedFromList[_ any](r *Runtime, src, method Value, ctor Object, mapped bool) ([]Value, elemType, bool) {
 	if method.Object() != r.arrayValuesFn {
 		return nil, typedSnapshot, false
 	}
@@ -1834,7 +1832,7 @@ func (r *Runtime) typedArrayFromValues(ctor Value, vals []Value, checked elemTyp
 // that is not a typed array, or one too short to hold what is coming, is a
 // mistake reported before any of it is written.
 func (r *Runtime) typedArrayResultFor(ctor Value, n int64) (Value, *typedArrayData, error) {
-	if !isConstructor(ctor) {
+	if !r.isConstructor(ctor) {
 		return Undefined, nil, r.throwTypeError("a typed array constructor is required")
 	}
 	res, err := r.construct(ctor, []Value{Float(float64(n))})
@@ -1859,12 +1857,12 @@ func (r *Runtime) typedArrayResultFor(ctor Value, n int64) (Value, *typedArrayDa
 //
 // A BigInt array's elements are BigInts, which have no finite float64 form, so
 // they are compared as integers rather than converted.
-func compareNumeric(x, y Value) int {
+func (r *Runtime) compareNumeric(x, y Value) int {
 	if x.isInt64Big() && y.isInt64Big() {
 		return cmp.Compare(x.int64Big(), y.int64Big())
 	}
 	if x.IsBigInt() && y.IsBigInt() {
-		return x.BigInt().Cmp(y.BigInt())
+		return r.bigValCmp(x, y)
 	}
 	a, b := x.Number(), y.Number()
 	switch {

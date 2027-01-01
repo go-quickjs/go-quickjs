@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
@@ -45,7 +46,6 @@ var JITBaselineStencils bool
 // blLayout is the compiler's view of the package's layout (baseline.Layout).
 var blLayout = func() *baseline.Layout {
 	var ctx nativeCtx
-	var o Object
 	var pc propCache
 	l := &baseline.Layout{
 		CtxIP:              int32(unsafe.Offsetof(ctx.ip)),
@@ -60,22 +60,58 @@ var blLayout = func() *baseline.Layout {
 		CtxStore:           int32(unsafe.Offsetof(ctx.storeRef)),
 		CtxObjBits:         int32(unsafe.Offsetof(ctx.objBits)),
 		CtxStrBits:         int32(unsafe.Offsetof(ctx.strBits)),
-		CtxEmptyStr:        int32(unsafe.Offsetof(ctx.emptyStr)),
+		CtxEmptyStr:        int32(unsafe.Offsetof(ctx.emptyStrVal)),
+		CtxCageBase:        int32(unsafe.Offsetof(ctx.cageBase)),
+		CtxRememberObj:     int32(unsafe.Offsetof(ctx.rememberObj)),
+		CtxElemBarrier:     int32(unsafe.Offsetof(ctx.elemBarrier)),
+		CtxUninit:          int32(unsafe.Offsetof(ctx.uninit)),
+		CtxSymBits:         int32(unsafe.Offsetof(ctx.symBits)),
+		CtxHeapBigBits:     int32(unsafe.Offsetof(ctx.heapBigBits)),
+		ShapeRecordID:      int32(unsafe.Offsetof(shape{}.recordID)),
+		RtShapeTable:       int32(unsafe.Offsetof(Runtime{}.shapeTable)) - int32(rtBase),
+		ObjHdrFlags:        int32(unsafe.Offsetof(heap.Header{}.Flags)),
+		ArrElems:           int32(unsafe.Offsetof(heap.ArrayHeader{}.Elems)),
+		ArrLen:             int32(unsafe.Offsetof(heap.ArrayHeader{}.Length)),
+		VAHdrSize:          heap.ValueArrayHdrSize,
+		VAAllocCap:         int32(unsafe.Offsetof(heap.ValueArrayHeader{}.AllocCap)),
+		VAInitLen:          int32(unsafe.Offsetof(heap.ValueArrayHeader{}.InitLen)),
+		FuncExtern:         int32(unsafe.Offsetof(heap.FunctionHeader{}.Extern)),
+		CellSlot:           int32(unsafe.Offsetof(heap.Header{}.Aux32)),
+		ESData:             int32(unsafe.Offsetof(heap.ExternSlot{}.Data)),
+		HeapRefPrefix:      uint32(heap.HeapRefPrefix),
+		HeapColorMask:      heap.ColorMask,
+		HeapFlagLogged:     heap.FlagLogged,
+		HeapFlagHasExtern:  heap.FlagHasExtern,
+		HeapFlagCarded:     heap.FlagCarded,
+		KindFlatASCII:      uint8(heap.KindFlatASCIIString),
+		KindFlatUTF8:       uint8(heap.KindFlatUTF8String),
+		StrByteLen:         int32(unsafe.Offsetof(heap.StringHeader{}.ByteLen)),
+		StrUTF8Data:        heap.FlatUTF8DataOffset,
+		ClassFunction:      uint8(ClassFunction),
+		ClassProxy:         uint8(ClassProxy),
+		TagBoolHi:          uint32(tagBool >> 32),
+		TagObjHi:           uint32(objectBits >> 32),
+		TagStrHi:           uint32(stringBits >> 32),
+		TagSymHi:           uint32(symbolBits >> 32),
+		TagHeapBigHi:       uint32(heapBigBits >> 32),
+		ShortBigHi:         uint32(shortBigBase >> 32),
+		IterType:           func() uint64 { var x any = (*iterObject)(nil); return uint64((*[2]uintptr)(unsafe.Pointer(&x))[0]) }(),
+		UninitWord:         tagUninit,
 		AtomLength:         uint32(atomLength),
 		ClassCursor:        uint8(ClassCursor),
 		ItDone:             int32(unsafe.Offsetof(iterObject{}.st) + unsafe.Offsetof(iterState{}.done)),
 		ItArr:              int32(unsafe.Offsetof(iterObject{}.st) + unsafe.Offsetof(iterState{}.arr)),
 		ItIdx:              int32(unsafe.Offsetof(iterObject{}.st) + unsafe.Offsetof(iterState{}.idx)),
-		StrAux:             int32(unsafe.Offsetof(String{}.aux)),
-		StrASCII:           int32(unsafe.Offsetof(String{}.ascii)),
+		StrAux:             int32(unsafe.Offsetof(heap.StringHeader{}.Aux16)),
+		StrASCII:           int32(unsafe.Offsetof(heap.StringHeader{}.Kind)),
 		FDElemOp:           int32(unsafe.Offsetof(funcData{}.elemOp)),
 		FDBound:            int32(unsafe.Offsetof(funcData{}.bound)),
 		ElemStrCharCodeAt:  uint8(elemStrCharCodeAt),
 		CtxNF:              int32(unsafe.Offsetof(ctx.nf)),
 		CtxCl:              int32(unsafe.Offsetof(ctx.cl)),
-		ClUpvals:           int32(unsafe.Offsetof(closure{}.upvalues)),
-		ObjShape:           int32(unsafe.Offsetof(o.shape)),
-		ObjValp:            int32(unsafe.Offsetof(o.valp)),
+		FuncCaptures:       heap.FunctionHdrSize,
+		ObjShape:           int32(unsafe.Offsetof(heap.ObjectHeader{}.Aux32)),
+		ObjValp:            int32(unsafe.Offsetof(heap.ObjectHeader{}.Vals)),
 		CacheSize:          int32(unsafe.Sizeof(pc)),
 		CacheOwnShape:      int32(unsafe.Offsetof(pc.ownShape)),
 		CacheIdx:           int32(unsafe.Offsetof(pc.idx)),
@@ -94,11 +130,12 @@ var blLayout = func() *baseline.Layout {
 		CtxTrue:            int32(unsafe.Offsetof(ctx.trueB)),
 		CtxFalse:           int32(unsafe.Offsetof(ctx.falseB)),
 		CtxUndef:           int32(unsafe.Offsetof(ctx.undef)),
+		CtxAbsentObj:       int32(unsafe.Offsetof(ctx.absentObj)),
 		CtxEpoch:           int32(unsafe.Offsetof(ctx.epoch)),
-		ObjValn:            int32(unsafe.Offsetof(o.valn)),
+		ObjValn:            int32(unsafe.Offsetof(heap.ObjectHeader{}.Valn)),
 		CacheNext:          int32(unsafe.Offsetof(pc.next)),
 		CtxSetterNext:      int32(unsafe.Offsetof(ctx.setterNext)),
-		ObjValc:            int32(unsafe.Offsetof(o.valc)),
+		ObjValc:            int32(unsafe.Offsetof(heap.ObjectHeader{}.InlineCap)),
 		ShapeIndex:         int32(unsafe.Offsetof(shape{}.index)),
 		ShapeNum:           int32(unsafe.Offsetof(shape{}.num)),
 		FlagExtensible:     uint16(objExtensible),
@@ -107,7 +144,7 @@ var blLayout = func() *baseline.Layout {
 		FlagHTMLDDA:        uint16(objHTMLDDA),
 		CtxTypedType:       int32(unsafe.Offsetof(ctx.typedType)),
 		CtxTypedEpoch:      int32(unsafe.Offsetof(ctx.typedEpoch)),
-		ObjExtData:         int32(unsafe.Sizeof(o) + unsafe.Offsetof(objectExt{}.data)),
+		ObjExtData:         int32(unsafe.Offsetof(heap.ExoticHeader{}.Extern)),
 		TData:              int32(unsafe.Offsetof(typedArrayData{}.data)),
 		TLength:            int32(unsafe.Offsetof(typedArrayData{}.length)),
 		TEpoch:             int32(unsafe.Offsetof(typedArrayData{}.epoch)),
@@ -168,8 +205,8 @@ var blLayout = func() *baseline.Layout {
 		PrimProto:          int32(unsafe.Offsetof(primEntry{}.proto)),
 		PrimShape:          int32(unsafe.Offsetof(primEntry{}.shape)),
 		KindString:         uint8(KindString),
-		StrS:               int32(unsafe.Offsetof(String{}.s)),
-		StrLeft:            int32(unsafe.Offsetof(String{}.left)),
+		StrS:               int32(heap.StringHdrSize),
+		StrLeft:            int32(unsafe.Offsetof(heap.ConsStringObj{}.Left)),
 		CtxFuncType:        int32(unsafe.Offsetof(ctx.funcType)),
 		CtxProxyType:       int32(unsafe.Offsetof(ctx.proxyType)),
 		CmpTrue:            uint8(bytecode.RCmpTrue),
@@ -192,17 +229,17 @@ var blLayout = func() *baseline.Layout {
 		CachePoly:          int32(unsafe.Offsetof(pc.poly)),
 		PolyN:              int32(unsafe.Offsetof(propPoly{}.n)),
 		PolyEntries:        int32(unsafe.Offsetof(propPoly{}.entries)),
-		UndefWord:          math.Float64bits(Undefined.num),
-		NullWord:           math.Float64bits(Null.num),
+		UndefWord:          uint64(Undefined),
+		NullWord:           uint64(Null),
 		TrueWord:           trueBits,
 		FalseWord:          falseBits,
 		CanonNaN:           canonicalNaN,
-		StringWord:         math.Float64bits(mkTag(KindString, 0)),
+		StringWord:         heap.TagString,
 		HoleWord:           holeBits,
-		ObjClass:           int32(unsafe.Offsetof(o.class)),
-		ObjFlags:           int32(unsafe.Offsetof(o.flags)),
-		ObjSize:            int32(unsafe.Sizeof(o)),
-		StrLen:             int32(unsafe.Offsetof(String{}.length)),
+		ObjClass:           int32(unsafe.Offsetof(heap.Header{}.Kind)),
+		ObjFlags:           int32(unsafe.Offsetof(heap.ObjectHeader{}.Aux16)),
+		ObjSize:            heap.ObjectHdrSize,
+		StrLen:             int32(unsafe.Offsetof(heap.StringHeader{}.Length)),
 		ClassArray:         uint8(ClassArray),
 		FlagSparse:         uint16(objHasSparseElements),
 		FlagExt:            uint16(objHasExt),
@@ -223,11 +260,9 @@ var blLayout = func() *baseline.Layout {
 		CtxCallH:       int32(unsafe.Offsetof(ctx.callH)),
 		CtxAfter:       int32(unsafe.Offsetof(ctx.after)),
 
-		ShortIntBase:    shortIntBase,
-		ShortBigBase:    shortBigBase,
-		ShortBigLowBits: shortBigLowBits,
-		CtxBigHigh:      int32(unsafe.Offsetof(ctx.bigHigh)),
-		CtxBigHighX:     int32(unsafe.Offsetof(ctx.bigHighX)),
+		ShortIntBase:    heap.ShortBigIntBase,
+		ShortBigBase:    heap.ShortBigIntBase,
+		ShortBigLowBits: 50,
 		TReadonly:       int32(unsafe.Offsetof(typedArrayData{}.readonly)),
 	}
 	for op := range 256 {
@@ -262,7 +297,9 @@ var blLayout = func() *baseline.Layout {
 		SlotHomeMul: slotHomeMul, SlotHomeShift: slotHomeShift, SlotEmpty: slotEmpty,
 		RealmGlobal: int32(unsafe.Offsetof(Realm{}.global)), CtxDictShape: int32(unsafe.Offsetof(ctx.dictShape)),
 		CtxScratchKey: int32(unsafe.Offsetof(ctx.scratch)) + 8*sEnd,
-		ClassObject:   int32(ClassObject), PolyProto: int32(objPolyProto),
+		CtxCageBase:   l.CtxCageBase, CtxRT: l.CtxRT, RtShapeTable: l.RtShapeTable, ShapeRecordID: l.ShapeRecordID,
+		VAHdrSize: l.VAHdrSize, VAInitLen: l.VAInitLen,
+		ClassObject: int32(ClassObject), PolyProto: int32(objPolyProto),
 		OddKey: int32(propAccessor | propPrivate | propDeleted | propUninit), Deleted: int32(propDeleted),
 		Writable: int32(propWritable),
 	}
@@ -312,6 +349,13 @@ var nativeBLCompareFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) in
 // through callH (baseline.Layout's BLPropFn).
 var nativeBLPropFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
 
+// Each of these three has the back-edge budget its code left in the context,
+// where the code reads it again after the call: the runtime's is set to it
+// before what may run script or allocate, and it to the runtime's after, so
+// that the back edges of the script are counted, and a check made due
+// meanwhile -- a collection's (collectSoon) -- comes at the code's next back
+// edge. Left apart, the check was lost, until the budget ran out, and the
+// clock (edgeClock) went back by what the check had cut.
 func init() {
 	nativeBLBigFn = nativeBLBig
 	blLayout.BLBigFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLBigFn)))
@@ -346,6 +390,7 @@ func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCt
 		r.jit.blGoProps++
 	}
 	var err error
+	r.backEdges = int(ctx.budget)
 	if w.Op() == bytecode.RSetProp {
 		err = r.regSetProp(st.cl, st.c, w, regs[w.A()], regs[w.B()])
 	} else {
@@ -354,6 +399,7 @@ func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCt
 			regs[w.A()] = v
 		}
 	}
+	ctx.budget = int64(r.backEdges)
 	if err != nil {
 		st.pend, st.pendJump, st.pendPC = err, false, pc
 		return 3
@@ -363,12 +409,12 @@ func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCt
 
 // regCompareRight is the right operand of compare-and-branch w, as its
 // comparison reads it (regJumpCmp): the register of regs, the frame's
-// window, w names; the binding cl captured that it names; or its
+// window, w names; the binding callee captured that it names; or its
 // immediate. Baseline code's comparison of what is no number
 // (nativeBLCompare) and the optimizing tier's learning of a comparison
 // that met an object (jitRegCompareSeen) read it alike. It reports false
-// for a register or a binding past what regs or cl holds.
-func regCompareRight(w bytecode.RInstr, regs []Value, cl *closure) (Value, bool) {
+// for a register or a binding past what regs or callee holds.
+func (r *Runtime) regCompareRight(w bytecode.RInstr, regs []Value, callee Object) (Value, bool) {
 	switch k := regJumpCmp[w.Op()]; {
 	case k.reg:
 		if int(w.B()) >= len(regs) {
@@ -376,10 +422,10 @@ func regCompareRight(w bytecode.RInstr, regs []Value, cl *closure) (Value, bool)
 		}
 		return regs[w.B()], true
 	case k.upval:
-		if cl == nil || int(w.B()) >= len(cl.upvalues) {
-			return Undefined, false
+		if up := r.captures(callee); int(w.B()) < len(up) {
+			return r.getUpval(up[w.B()]), true
 		}
-		return cl.upvalues[w.B()].get(), true
+		return Undefined, false
 	}
 	return Int32(w.SB()), true
 }
@@ -410,7 +456,7 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 	}
 	k := regJumpCmp[w.Op()]
 	a := regs[w.A()]
-	b, _ := regCompareRight(w, regs[:], st.cl)
+	b, _ := r.regCompareRight(w, regs[:], st.f.callee)
 	if r.jitOn() && w.Op().Lattice() != bytecode.LatticeNone {
 		// The operands' kinds, as the feedback dispatcher records them.
 		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
@@ -418,7 +464,9 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))
 		}
 	}
+	r.backEdges = int(ctx.budget)
 	res, err := r.regCompare(k.op, a, b)
+	ctx.budget = int64(r.backEdges)
 	if err != nil {
 		st.pend, st.pendJump, st.pendPC = err, false, pc
 		return 3
@@ -463,8 +511,9 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 //
 //go:nocheckptr
 func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	r := ctx.st.r
 	a, b := regs[w.B()], regs[w.C()]
-	if !a.IsBigInt() || !b.IsBigInt() || blBigLong(a, b) {
+	if !a.IsBigInt() || !b.IsBigInt() || r.blBigLong(a, b) {
 		return 0
 	}
 	var op bytecode.Op
@@ -498,14 +547,18 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	default:
 		return 0
 	}
-	r := ctx.st.r
+	// An operator that throws makes its error here, whose stack trace reads
+	// the top frame: as in nativeBLProp, it is made first.
+	r.nativeTop(ctx.st, ctx).at(pc)
 	var v Value
 	var err error
+	r.backEdges = int(ctx.budget)
 	if bits {
 		v, err = r.bigBits(op, a, b)
 	} else {
 		v, err = r.bigOp(op, a, b)
 	}
+	ctx.budget = int64(r.backEdges)
 	if err != nil {
 		return 0
 	}
@@ -518,7 +571,7 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))
 		}
 	}
-	if v.isHeapBig() && w.ArithMarks() != 0 && regBigGives(regs, w, v) {
+	if v.isHeapBig() && w.ArithMarks() != 0 && r.regBigGives(regs, w, v) {
 		// The blocks the operands' marks give back, as the slow paths
 		// give them (rsAdd).
 		r.regBigRelease(regs, w, v)
@@ -535,7 +588,7 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 // has stopped it (bigCheck): it cannot throw.
 const blBigShift = 1 << 15
 
-func blBigLong(a, b Value) bool { return blBigWords(a)+blBigWords(b) >= bignum.Long }
+func (r *Runtime) blBigLong(a, b Value) bool { return r.blBigWords(a)+r.blBigWords(b) >= bignum.Long }
 
 // blBigZero reports whether the BigInt b is zero, which only one held in its
 // Value is.
@@ -547,11 +600,11 @@ func blBigShiftLeft(b Value) bool {
 
 // blBigWords is how many words the BigInt v's magnitude takes, one for one
 // held in its Value.
-func blBigWords(v Value) uint {
+func (r *Runtime) blBigWords(v Value) uint {
 	if v.isShortBig() {
 		return 1
 	}
-	return (*BigInt)(v.ref).hdr & bigLenMask
+	return uint((*heap.HeapBigIntObj)(r.heap.Ptr(heap.Ref(v.heapBigInt()))).Aux32)
 }
 
 // blSlotExit is the baseline table's slot of the exit stub, nativegen's
@@ -876,9 +929,9 @@ func blICKind(e *propCache) int {
 		return baseline.ICOwn
 	case e.cell != nil:
 		return baseline.ICCell
-	case e.p1 != nil && e.p2 == nil:
+	case e.p1 != 0 && e.p2 == 0:
 		return baseline.ICProto1
-	case e.p1 != nil:
+	case e.p1 != 0:
 		return baseline.ICProto2
 	}
 	return baseline.ICOwn

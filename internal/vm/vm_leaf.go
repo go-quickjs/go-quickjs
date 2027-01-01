@@ -21,7 +21,7 @@ func leafKind(cl *closure) bytecode.LeafKind {
 // stack trace, caller or interrupt could have seen the frame. For anything
 // else it reports false, having changed nothing, and the body is run as
 // usual. A body that only writes answers undefined.
-func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
+func (r *Runtime) leafCall(cl *closure, o Object, args []Value) (Value, bool) {
 	c := cl.reg
 	if c == nil {
 		return Undefined, false
@@ -41,7 +41,7 @@ func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
 	code := c.rc.Code
 	site := code[0].C()
 	name := cl.names[c.siteName[site]]
-	v, ok := plainOwn(o, name)
+	v, ok := r.plainOwn(o, name)
 	if !ok {
 		learns := r.jitLearnsNow()
 		v, ok = r.cachedData(&cl.ic[site], o, name)
@@ -55,10 +55,10 @@ func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
 		return v, true
 	case bytecode.LeafGetThisLength:
 		if v.IsString() {
-			return Int(v.String().Len()), true
+			return Int(r.strLen(v.String())), true
 		}
-		if v.IsObject() && v.Object().class == ClassArray {
-			return Uint32(v.Object().arrayLength()), true
+		if v.IsObject() && r.objClass(v.Object()) == ClassArray {
+			return Uint32(r.objArrayLen(v.Object())), true
 		}
 	case bytecode.LeafGetThisIndex:
 		// As the interpreter's get_index reads an element first thing.
@@ -69,8 +69,8 @@ func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
 		if v.IsObject() && key.IsNumber() {
 			a := v.Object()
 			if i := uint32(key.Number()); float64(i) == key.Number() &&
-				uint(i) < uint(len(a.elemsOf())) && a.flags&objMappedArguments == 0 {
-				if e := a.elemsOf()[i]; !isHole(e) {
+				uint(i) < uint(len(r.objElems(a))) && r.objFlags(a)&objMappedArguments == 0 {
+				if e := r.objElems(a)[i]; !isHole(e) {
 					return e, true
 				}
 			}
@@ -86,13 +86,13 @@ func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
 // prototype chain that cannot intercept it: nothing is called, and nothing
 // throws. Every write is checked before any is made, against the shape the
 // ones before it leave o with.
-func (r *Runtime) leafStores(cl *closure, o *Object, args []Value) bool {
+func (r *Runtime) leafStores(cl *closure, o Object, args []Value) bool {
 	c := cl.reg
 	if c == nil {
 		return false
 	}
 	code := c.rc.Code
-	s := o.shape
+	s := r.objShape(o)
 	for i := 0; i < len(code) && code[i].Op() == bytecode.RSetProp; i++ {
 		e := &cl.ic[code[i].C()]
 		// An entry for a setter calls it, which is no write of a leaf's.
@@ -100,7 +100,7 @@ func (r *Runtime) leafStores(cl *closure, o *Object, args []Value) bool {
 			return false
 		}
 		if e.next != nil {
-			if !e.adds(o) {
+			if !r.cacheAdds(e, o) {
 				return false
 			}
 			s = e.next
@@ -120,9 +120,9 @@ func (r *Runtime) leafStores(cl *closure, o *Object, args []Value) bool {
 			r.verifyStoreCache(e, o, cl.names[c.siteName[w.C()]])
 		}
 		if e.next == nil {
-			o.vals()[e.idx] = v
+			r.storeProp(o, e.idx, v)
 		} else {
-			o.appendTransition(v, e.next)
+			r.objAppendTransition(o, v, e.next)
 		}
 	}
 	return true
@@ -136,7 +136,7 @@ func (r *Runtime) leafStores(cl *closure, o *Object, args []Value) bool {
 // so where this.k and its apply are plain data properties the sites' caches
 // answer, apply the built-in one, and k a function; it reports false for
 // anything else, having done nothing, and the body is run as usual.
-func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newTarget Value) (bool, error) {
+func (r *Runtime) leafForward(cl *closure, callee, o Object, args []Value, newTarget Value) (bool, error) {
 	c := cl.reg
 	if c == nil || c.rc.Leaf != bytecode.LeafForward {
 		return false, nil
@@ -144,7 +144,7 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	code := c.rc.Code
 	site := code[0].C()
 	key := cl.names[c.siteName[site]]
-	m, ok := plainOwn(o, key)
+	m, ok := r.plainOwn(o, key)
 	// Neither read forgets an entry (dictRead), so neither learns: o is
 	// the object the construction has just made, read here first, and an
 	// entry naming its prototype was made for another object on it, so
@@ -153,7 +153,7 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	if !ok {
 		m, ok = r.cachedData(r.fwdCache(cl, int(site), o, key), o, key)
 	}
-	if !ok || !isCallable(m) {
+	if !ok || !r.isCallable(m) {
 		return false, nil
 	}
 	site = code[1].C()
@@ -182,10 +182,10 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	f.args = args
 	f.paramsOnly = false
 	f.openUpvalues = f.openUpvalues[:0]
-	f.evalVars = nil
+	f.evalVars = 0
 	f.withScopes = nil
 	f.handlers = f.handlers[:0]
-	f.native = funcName{}
+	f.native = ""
 	f.savedSP = 0
 	// What the method returns, the body drops.
 	_, err := r.applyCall(m, Obj(o), args)

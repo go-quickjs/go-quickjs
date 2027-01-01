@@ -44,10 +44,20 @@ func testProgramRerunsMakeNoLayouts(t *testing.T, src string, fewer float64) {
 			t.Fatalf("got %v, want 5", v)
 		}
 	}
-	anew := testing.AllocsPerRun(200, func() { check(r.runIn(ctx, nil, fn)) })
-	again := testing.AllocsPerRun(200, func() { check(r.RunProgram(p)) })
-	inRealm := testing.AllocsPerRun(200, func() { check(re.RunProgram(p)) })
-	t.Logf("%s: allocations a run: %v anew, %v as a program, %v in a realm", src, anew, again, inRealm)
+	var engine [3]uint64 // the bytes of the engine's heap a run
+	per := func(i int, f func()) float64 {
+		at := r.rt.Heap().TotalAllocatedBytes()
+		n := testing.AllocsPerRun(200, f)
+		engine[i] = (r.rt.Heap().TotalAllocatedBytes() - at) / 201
+		return n
+	}
+	anew := per(0, func() { check(r.runIn(ctx, nil, fn)) })
+	again := per(1, func() { check(r.RunProgram(p)) })
+	inRealm := per(2, func() { check(re.RunProgram(p)) })
+	t.Logf("%s: allocations a run: %v anew, %v as a program, %v in a realm; bytes of the engine's heap %v", src, anew, again, inRealm, engine)
+	if engine[1] > engine[0] || engine[2] > engine[0] {
+		t.Errorf("%s: a run anew, as a program and as a realm's takes %v bytes of the engine's heap, want no more than anew", src, engine)
+	}
 	if again > anew-fewer {
 		t.Errorf("%s: a run as a program made %v allocations, %v anew: want %v fewer at least", src, again, anew, fewer)
 	}

@@ -75,7 +75,7 @@ func TestRegStringOperands(t *testing.T) {
 			r := newTestRuntime(t, Config{}.withNative(native))
 			defer r.Close()
 			v, err := r.Run(compileForTest(t, src))
-			if err != nil || v.String().Go() != want {
+			if err != nil || r.strGo(v.String()) != want {
 				t.Fatalf("got %v, %v, want %s", v, err, want)
 			}
 		})

@@ -62,7 +62,7 @@ func regCarriedCall(t *testing.T, rts [2]*Runtime, want string, name string, arg
 func regCodeNamed(t *testing.T, r *Runtime, name string) *jitRegEntry {
 	t.Helper()
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	return r.jit.regCache[r.jitKeyOf(cl.fn)]
 }
 

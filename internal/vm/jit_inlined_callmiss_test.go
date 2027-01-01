@@ -35,7 +35,7 @@ func TestJITInlinedCallOfANonObject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), "20000100000 TypeError"; got != want {
+			if got, want := r.strGo(v.String()), "20000100000 TypeError"; got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
 		})

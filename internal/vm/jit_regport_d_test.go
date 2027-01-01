@@ -101,7 +101,7 @@ func jitAgreeRoundsForTest(t *testing.T, r, want *Runtime, rounds ...string) {
 			}
 			continue
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
 	}
@@ -287,7 +287,7 @@ func jitVirtualsForTest(t *testing.T) (virtuals func(r *Runtime, name string) (c
 // whose build no compile's hook sees (regVirtualsForTest).
 func regRebuiltVirtualsForTest(t *testing.T, r *Runtime, name string) (bool, int) {
 	t.Helper()
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	e := r.jit.regCache[r.jitRegKeyOf(cl)]
 	if e == nil || e.code == nil || e.p == nil {
 		return false, 0

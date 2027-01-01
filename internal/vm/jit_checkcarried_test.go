@@ -127,7 +127,7 @@ func TestJITCheckCarriedOverOwnLayout(t *testing.T) {
 				run("go(" + c.name + ", 2, '" + c.key + "')")
 
 				var (
-					given   *Object
+					given   Object
 					own     *shape
 					cell    *protoCell
 					ops     = map[ssa.GoOp]int{}
@@ -149,17 +149,17 @@ func TestJITCheckCarriedOverOwnLayout(t *testing.T) {
 						}
 						o := v.Object()
 						if o == given {
-							if own == o.shape && o.valAt(0).Number() > was && r.jit.hosts+r.jit.guards == left {
+							if own == r.objShape(o) && r.objValAt(o, 0).Number() > was && r.jit.hosts+r.jit.guards == left {
 								carried++
 							}
-							was = o.valAt(0).Number()
+							was = r.objValAt(o, 0).Number()
 							return
 						}
-						if o.shape.unique {
+						if r.objShape(o).unique {
 							return
 						}
-						optimizeAsPrototype(o)
-						given, own, cell, was, left = o, o.shape, r.chainCell(o), o.valAt(0).Number(), r.jit.hosts+r.jit.guards
+						r.optimizeAsPrototype(o)
+						given, own, cell, was, left = o, r.objShape(o), r.chainCell(o), r.objValAt(o, 0).Number(), r.jit.hosts+r.jit.guards
 						if own == nil || !own.unique || cell == nil || !cell.valid {
 							t.Errorf("P has no layout of its own past the call")
 						}
@@ -167,13 +167,13 @@ func TestJITCheckCarriedOverOwnLayout(t *testing.T) {
 				})
 				forced := 0
 				for i := range 6 {
-					given = nil
+					given = 0
 					run(fmt.Sprintf("go(%s, %d, '%s')", c.name, 10+i, c.key))
-					if given == nil {
+					if given == 0 {
 						continue
 					}
 					forced++
-					if !given.shape.unique {
+					if !r.objShape(given).unique {
 						t.Errorf("round %d: P has a layout others share after the loop", i)
 					}
 					if cell.valid == c.changes {
@@ -244,8 +244,8 @@ func TestJITCheckCarriedOverConstants(t *testing.T) {
 							return
 						}
 						polls++
-						was := o.shape
-						if optimizeAsPrototype(o); o.shape != was || !was.unique {
+						was := r.objShape(o)
+						if r.optimizeAsPrototype(o); r.objShape(o) != was || !was.unique {
 							t.Errorf("poll %d: the object had no layout of its own", polls)
 						}
 					}
@@ -301,12 +301,12 @@ func TestJITCheckCarriedOverLoopCompile(t *testing.T) {
 				// calls it compiled again, then makes p K's prototype.
 				var (
 					armed    bool
-					p        *Object
+					p        Object
 					e        *jitRegEntry
 					was, own *shape
 				)
 				r, run := jitTierRuntimeWithForTest(t, jitInvocationsForFeedback, setup, func(rt *Runtime) {
-					rt.global.setOwnRaw(rt.Intern("replaced"), rt.NewFunction("replaced", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+					rt.objSetOwnRaw(rt.global, rt.Intern("replaced"), rt.NewFunction("replaced", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
 						if !armed {
 							return Undefined, nil
 						}
@@ -319,7 +319,7 @@ func TestJITCheckCarriedOverLoopCompile(t *testing.T) {
 							}
 							rt.jitBackground = jitInWorkers
 							p = args[0].Object()
-							was = p.shape
+							was = rt.objShape(p)
 						}
 						k, err := rt.GetProp(Obj(rt.Global()), rt.Intern("K"))
 						if err != nil {
@@ -341,25 +341,25 @@ func TestJITCheckCarriedOverLoopCompile(t *testing.T) {
 				)
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.goCallWork = func() {
-						if p == nil || ssa.GoOp(r.jit.ssaCtxs[0].GoOp&0xff) != ssa.GoPoll {
+						if p == 0 || ssa.GoOp(r.jit.ssaCtxs[0].GoOp&0xff) != ssa.GoPoll {
 							return
 						}
 						polls++
 						ne := jitRegOfForTest(r, jitGlobalClosureForTest(r, name))
 						waits = ne != nil && ne.life != nil && ne.life.osrJob != nil
-						n, x := p.valAt(0).Number(), r.jit.hosts+r.jit.guards
-						if own == nil && p.shape != was {
+						n, x := r.objValAt(p, 0).Number(), r.jit.hosts+r.jit.guards
+						if own == nil && r.objShape(p) != was {
 							t.Errorf("P given a layout before poll %d", polls)
-							was = p.shape
-						} else if own != nil && own == p.shape && n > turn && x == exits {
+							was = r.objShape(p)
+						} else if own != nil && own == r.objShape(p) && n > turn && x == exits {
 							carried++
 						}
 						turn, exits = n, x
 					}
 					jc.pollSwept = func(*Runtime, *abi.Context, int, int) {
-						if p != nil && own == nil && p.shape != was {
+						if p != 0 && own == nil && r.objShape(p) != was {
 							ne := jitRegOfForTest(r, jitGlobalClosureForTest(r, name))
-							own, at, asked = p.shape, polls, !waits && ne != nil && ne.life.osrJob != nil
+							own, at, asked = r.objShape(p), polls, !waits && ne != nil && ne.life.osrJob != nil
 						}
 					}
 				})
@@ -374,7 +374,7 @@ func TestJITCheckCarriedOverLoopCompile(t *testing.T) {
 				if carried == 0 {
 					t.Error("no write went on past the poll with the check made before it")
 				}
-				if !p.shape.unique {
+				if !r.objShape(p).unique {
 					t.Error("P has a layout others share after the loop")
 				}
 				t.Logf("P given its layout by poll %d of %d, writes carried at %d", at, polls, carried)

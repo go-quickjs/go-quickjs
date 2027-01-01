@@ -58,9 +58,9 @@ for (var k = 0; k < 200; k++) all();
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows := v.Object().elemsOf()
+			rows := r.objElems(v.Object())
 			for i, x := range xs {
-				got := rows[i].Object().elemsOf()
+				got := r.objElems(rows[i].Object())
 				for k, op := range ops {
 					want := op(x)
 					g := got[k].Number()

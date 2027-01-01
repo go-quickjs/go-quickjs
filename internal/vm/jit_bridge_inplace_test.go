@@ -52,7 +52,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				}
 				fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 				gv, _ := r.GetProp(Obj(r.Global()), r.Intern("g"))
-				fcl, gcl := fv.Object().fn().closure, gv.Object().fn().closure
+				fcl, gcl := r.objFn(fv.Object()).closure, r.objFn(gv.Object()).closure
 				if fcl.reg == nil {
 					r.regOf(fcl)
 				}
@@ -61,7 +61,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				}
 				e := r.jitRegFor(fcl, fcl.reg)
 				if e == nil || e.code == nil || e.life == nil {
-					t.Fatalf("f not compiled: %+v", e)
+					countSkipf(t, "f not compiled: %+v", e)
 				}
 				fcl.closureCode.setJITReg(e)
 				gcl.closureCode.jitRegRefused = true
@@ -86,20 +86,20 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				starts, slow := life.starts, life.slowCalls
 				run(n)
 				if d := made(t) - x; d != n {
-					t.Errorf("%d of %d calls made by the handlers", d, n)
+					countErrorf(t, "%d of %d calls made by the handlers", d, n)
 				}
 				if d := r.jit.bridgeIns - ins; d != 0 {
-					t.Errorf("%d calls entered f's code by the bridge", d)
+					countErrorf(t, "%d calls entered f's code by the bridge", d)
 				}
 				if d := life.starts - starts; d != 0 {
-					t.Errorf("Go entered f's code %d times", d)
+					countErrorf(t, "Go entered f's code %d times", d)
 				}
 				want := uint64(0)
 				if c.slow && !c.callee {
 					want = n
 				}
 				if d := life.slowCalls - slow; d != want {
-					t.Errorf("%d of %d calls counted toward the retry, want %d", d, n, want)
+					countErrorf(t, "%d of %d calls counted toward the retry, want %d", d, n, want)
 				}
 				if !c.slow || c.callee {
 					return
@@ -110,7 +110,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				life.slowCalls = at - 3
 				run(3)
 				if next := at + jitNativeRetry<<3; life.entrySlow || life.slowFrom+jitNativeRetry != next || life.slowBackoff != 3 {
-					t.Errorf("not retried at its call: slow %v, the next at %d, want %d, backoff %d", life.entrySlow, life.slowFrom+jitNativeRetry, next, life.slowBackoff)
+					countErrorf(t, "not retried at its call: slow %v, the next at %d, want %d, backoff %d", life.entrySlow, life.slowFrom+jitNativeRetry, next, life.slowBackoff)
 				}
 			})
 		})

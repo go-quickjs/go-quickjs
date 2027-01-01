@@ -3,6 +3,7 @@ package vm
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -92,8 +93,15 @@ type execReuseSite struct {
 // its site, its receiver, and the locals of the frame making it.
 type execReuseCall struct {
 	site   *execReuseSite
-	recv   *Object
+	recv   Object
 	locals []Value
+}
+
+// set writes each field of c and nothing else: a struct copied whole just after
+// its fields are written is read in wider loads than it was written in, each of
+// which waits for the stores to be done.
+func (c *execReuseCall) set(site *execReuseSite, recv Object, locals []Value) {
+	c.site, c.recv, c.locals = site, recv, locals
 }
 
 // execReuseEntry is an array a site's call made, of n elements, and the
@@ -102,7 +110,7 @@ type execReuseCall struct {
 type execReuseEntry struct {
 	site        *execReuseSite
 	n           int
-	arr         *Object
+	arr         Object
 	strs        []String
 	held, sHeld *Value
 	// cell is the prototypes' cell the array was made under
@@ -130,11 +138,11 @@ type execReuseTable struct {
 // defining an accessor does.
 func execReuseChain[_ any](r *Runtime) *protoCell {
 	ap, op := r.proto.array, r.proto.object
-	if ap == nil || op == nil || ap.proto() != op || op.proto() != nil {
+	if ap == 0 || op == 0 || r.objProto(ap) != op || r.objProto(op) != 0 {
 		return nil
 	}
-	for _, o := range [2]*Object{ap, op} {
-		if s := o.shape; s != nil {
+	for _, o := range [2]Object{ap, op} {
+		if s := r.objShape(o); s != nil {
 			for _, k := range s.keys[:s.n] {
 				if k.flags&propAccessor != 0 && k.flags&propDeleted == 0 && (o != op || k.key != atomProto) {
 					return nil
@@ -156,12 +164,13 @@ func execReuseLeaf[_ any](r *Runtime) *regexpLeaf[struct{}] {
 // so first, and untold after; told nothing where Go runs an instruction
 // or a call for native code (Runtime's reuseQuiet), meters memory or has
 // a debugger.
-func reuseCallRest[_ any](r *Runtime, site *execReuseSite, locals []Value, o *Object, fd *funcData, recv Value, args []Value) (Value, error) {
+func reuseCallRest[_ any](r *Runtime, site *execReuseSite, locals []Value, o Object, fd *funcData, recv Value, args []Value) (Value, error) {
 	if r.regexpExecDead == nil || !recv.IsObject() || r.meter != nil || r.debug != nil || r.reuseQuiet != 0 {
 		return r.callRest(o, fd, recv, args)
 	}
-	l := execReuseLeaf[struct{}](r)
-	rc := execReuseCall{site: site, recv: recv.Object(), locals: locals}
+	l := execReuseLeaf[struct{}](r) // gcroot: the runtime has it
+	var rc execReuseCall
+	rc.set(site, recv.Object(), locals)
 	if fd != nil && !fd.bound && (fd.realm == nil || fd.realm == r.Realm) {
 		// The leaf's match made here, as callRest would make it, told of
 		// the site as it is called -- and of a global or a sticky
@@ -169,14 +178,14 @@ func reuseCallRest[_ any](r *Runtime, site *execReuseSite, locals []Value, o *Ob
 		// asked by matchOf with the rest. One refused, or that errs, has
 		// made nothing, and is made by callRest's path, which throws an
 		// error with a frame.
-		if v, err := l.matchOf(r, recv, args, nil, rc, true); err == nil {
+		if v, err := l.matchOf(r, recv, args, 0, &rc, true); err == nil {
 			return v, nil
 		}
 	}
-	l.reuse = rc
+	l.reuse.set(site, recv.Object(), locals)
 	v, err := r.callRest(o, fd, recv, args)
 	if l.reuse.site != nil {
-		l.reuse = execReuseCall{}
+		l.reuse.set(nil, 0, nil)
 	}
 	return v, err
 }
@@ -212,19 +221,8 @@ func execReuseForget[_ any](r *Runtime, wb, n int) {
 
 // heldBy reports whether the slot p holds the array a: a slot of a frame
 // that has returned -- at or above the stack's top -- holds nothing.
-func heldBy[_ any](r *Runtime, p *Value, a *Object) bool {
+func heldBy[_ any](r *Runtime, p *Value, a Object) bool {
 	return p != nil && !slotGone[struct{}](r, p) && p.IsObject() && p.Object() == a
-}
-
-// piecesIn reports whether the slot p holds a String of strs, as heldBy
-// reads it.
-func piecesIn[_ any](r *Runtime, p *Value, strs []String) bool {
-	if p == nil || len(strs) == 0 || slotGone[struct{}](r, p) || !p.IsString() {
-		return false
-	}
-	at := uintptr(unsafe.Pointer(p.String()))
-	first := uintptr(unsafe.Pointer(&strs[0]))
-	return at >= first && at <= uintptr(unsafe.Pointer(&strs[len(strs)-1]))
 }
 
 // slotGone reports whether the slot p is of the stack at or above its top,
@@ -235,7 +233,7 @@ func slotGone[_ any](r *Runtime, p *Value) bool {
 	if len(r.stack) == 0 {
 		return false
 	}
-	i := (uintptr(unsafe.Pointer(p)) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{})
+	i := (uintptr(unsafe.Pointer(p)) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value(0))
 	return uintptr(unsafe.Pointer(p)) >= uintptr(unsafe.Pointer(&r.stack[0])) && i < uintptr(len(r.stack)) && i >= uintptr(r.stackTop)
 }
 
@@ -244,12 +242,38 @@ func execReuseAt[_ any](tb *execReuseTable, site *execReuseSite, n int) *execReu
 	return &tb.e[(uintptr(site.slot)^uintptr(n))%uintptr(len(tb.e))]
 }
 
+// sweepExecReuse clears any execReuseTable entries on re whose cached match
+// array or substring references were reclaimed by a collection.
+func (re *Realm) sweepExecReuse(isLive func(heap.Ref) bool) {
+	if re == nil || re.regexpExecDead == nil {
+		return
+	}
+	l := (*regexpLeaf[struct{}])(unsafe.Add(unsafe.Pointer(re.regexpExecDead), -int(unsafe.Offsetof(regexpLeaf[struct{}]{}.dead))))
+	tb := l.reuseTable
+	if tb == nil {
+		return
+	}
+	for i := range tb.e {
+		e := &tb.e[i]
+		if e.arr != 0 && !isLive(heap.Ref(e.arr)) {
+			*e = execReuseEntry{}
+			continue
+		}
+		for _, s := range e.strs {
+			if s != 0 && !isLive(heap.Ref(s)) {
+				*e = execReuseEntry{}
+				break
+			}
+		}
+	}
+}
+
 // matchResultReused is matchResultOf's array of a match of re, for the
 // site's call rc: the site's last array of as many elements, and its
 // pieces' Strings where the site's are made again too, written again
 // where no frame holds it (see the top of this file); a new one, which
 // the site keeps, where one may.
-func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc execReuseCall, re *regexp.Regexp, caps []int, input *String) *Object {
+func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc *execReuseCall, re *regexp.Regexp, caps []int, input String) Object {
 	n := len(caps) / 2
 	t, site := r.matchLayout, rc.site
 	if t == nil || t.proto != r.proto.array || n > matchBlockMax || re.Flags()&regexp.FlagHasIndices != 0 || site.l >= len(rc.locals) || site.s >= len(rc.locals) ||
@@ -279,50 +303,15 @@ func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc execReuseCall
 	if site.s >= 0 {
 		sHeld = &rc.locals[site.s]
 	}
-	if e.site != site || e.n != n || e.cell != cell || e.arr.proto() != r.proto.array || e.held != held && heldBy[struct{}](r, e.held, e.arr) || site.strs && piecesIn[struct{}](r, e.sHeld, e.strs) {
-		// A new array, with room for a String for each element where the
-		// pieces are made again.
-		var strs []String
-		var arr *Object
-		if site.strs {
-			arr, strs = matchBlockOf[struct{}](r.proto.array, n, n)
-			if strs == nil {
-				strs = make([]String, n)
-			}
-		} else {
-			arr, _ = matchBlockOf[struct{}](r.proto.array, n, 0)
-		}
-		*e = execReuseEntry{site: site, n: n, arr: arr, strs: strs, cell: cell}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(Str(input).HeapValue())
+	if e.site != site || e.n != n || e.cell != cell || r.objProto(e.arr) != r.proto.array || e.held != held && heldBy[struct{}](r, e.held, e.arr) {
+		arr := matchBlockOf[struct{}](r, r.proto.array, n)
+		*e = execReuseEntry{site: site, n: n, arr: arr, cell: cell}
 	}
 	e.held, e.sHeld = held, sHeld
-	arr, strs := e.arr, e.strs
-	if !site.strs {
-		k := 0
-		for i := 0; i < len(caps); i += 2 {
-			if lo, hi := caps[i], caps[i+1]; lo >= 0 && hi > lo && (lo > 0 || hi < input.length) {
-				k++
-			}
-		}
-		strs = make([]String, k)
-	}
-	elems := arr.extAt().elems
-	for i := range elems {
-		lo, hi := caps[2*i], caps[2*i+1]
-		switch {
-		case lo < 0 || hi < 0:
-			elems[i] = Undefined
-		case hi > lo && (lo > 0 || hi < input.length):
-			elems[i] = Str(input.substringInto(&strs[0], lo, hi))
-			strs = strs[1:]
-		default:
-			elems[i] = Str(input.Substring(lo, hi))
-		}
-	}
-	groups := r.groupsObject(r.groupsLayoutOf(re), elems)
-	arr.setVals(arr.vals()[:3])
-	arr.shape = t
-	arr.vals()[0] = Int(caps[0])
-	arr.vals()[1] = Str(input)
-	arr.vals()[2] = groups
-	return arr
+	arr := e.arr
+	r.heap.PinValue(Obj(arr).HeapValue())
+	return matchFillResult[struct{}](r, arr, t, re, caps, input, true)
 }

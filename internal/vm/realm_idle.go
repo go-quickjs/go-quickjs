@@ -30,7 +30,7 @@ import "weak"
 type idleKeep struct {
 	// Compared by nothing: no equality function is made for it.
 	_ [0]func()
-	// at is the collector's cycle (gcEpoch) of the last look.
+	// at is the cycle of Go's collector (gcEpoch) of the last look.
 	at uint32
 	// ran are the templates with property sites whose functions were
 	// given their register code since the last look, or, with the JIT, all

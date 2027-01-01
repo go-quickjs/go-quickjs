@@ -60,7 +60,7 @@ func TestAllocationWritesEveryField(t *testing.T) {
 	same("a function's captures", words(fn, FunctionHdrSize+16)[FunctionHdrSize/8:], []uint64{0, 0})
 
 	at = soil()
-	slot := h.externs.alloc(RefNull, nil, 0, ExternGoHeap)
+	slot := h.externs.alloc(RefNull, nil, 0)
 	cl, err := h.AllocClosure(0, 5, 1, true, 7, 9, slot)
 	if err != nil || cl != at {
 		t.Fatalf("AllocClosure gave %v, %v, want the function at %v", cl, err, at)
@@ -77,8 +77,8 @@ func TestAllocationWritesEveryField(t *testing.T) {
 	// A slot given again.
 	handle := slot.handle
 	h.externs.release(slot)
-	slot.Data, slot.bytes, slot.owner, slot.kind = "of the one before", 99, 77, ExternNonGo
-	if s := h.externs.alloc(3, 4, 5, ExternGoHeap); s != slot || s.Data != any(4) || s.bytes != 5 || s.owner != 3 || s.handle != handle || s.kind != ExternGoHeap || !s.inUse {
+	slot.Data, slot.bytes, slot.owner = "of the one before", 99, 77
+	if s := h.externs.alloc(3, 4, 5); s != slot || s.Data != any(4) || s.bytes != 5 || s.owner != 3 || s.handle != handle || !s.inUse {
 		t.Errorf("a slot given again is %+v", s)
 	}
 	h.externs.release(slot)

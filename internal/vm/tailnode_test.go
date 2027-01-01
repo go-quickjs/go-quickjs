@@ -167,7 +167,7 @@ func TestTailCallsAgreeWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != tailCallWant {
+		if got := r.strGo(v.String()); got != tailCallWant {
 			diffLinesForTest(t, round, got, tailCallWant)
 		}
 		r.Close()
@@ -222,7 +222,7 @@ func TestDeepTailCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	r.Close()
@@ -261,7 +261,7 @@ func TestTailCallArgumentsAfterDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	r.Close()

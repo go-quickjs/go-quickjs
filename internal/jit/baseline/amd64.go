@@ -138,19 +138,6 @@ func (b bitKind) shift() Shift {
 	return Shr
 }
 
-// TestMarking sets the flags for whether the collector marks, the barrier
-// flag in R10's low half: not equal (CondNE) while it does.
-func TestMarking(a *Asm) { a.Op(Test, R10, R10, false) }
-
-// StoreCall jumps to the context's routine at ctx+store, which stores RCX
-// at [RAX] through the collector's barrier, its way back, cont, in R11;
-// every register but the pinned ones, which the caller puts back from the
-// context, is gone after it.
-func StoreCall(a *Asm, store int32, cont Label) {
-	a.LeaLabel(R11, cont)
-	a.JmpMem(RDI, store)
-}
-
 // Sqrt is dst = the square root of src.
 func Sqrt(a *Asm, dst, src XReg) { a.SSEOp(amd64.SqrtSD, dst, src) }
 
@@ -267,13 +254,11 @@ func init() {
 	coldFns[ckProtoRoutine] = (*Compiler).layProtoRoutine
 	coldFns[ckMegaWriteRoutine] = (*Compiler).layMegaWriteRoutine
 	coldFns[ckMegaRoutine] = (*Compiler).layMegaRoutine
-	coldFns[ckZeroWords] = (*Compiler).layZeroWords
 	coldFns[ckTypedRoutine] = (*Compiler).layTypedRoutine
 	coldFns[ckTypedStoreRoutine] = (*Compiler).layTypedStoreRoutine
 	coldFns[ckAppendRoutine] = (*Compiler).layAppendRoutine
 	coldFns[ckStrEqRoutine] = (*Compiler).layStrEqRoutine
 	coldFns[ckSetRoutine] = (*Compiler).laySetRoutine
-	coldFns[ckSlotStoreRoutine] = (*Compiler).laySlotStoreRoutine
 	coldFns[ckLearnRoutine] = (*Compiler).layLearnRoutine
 	coldFns[ckStepEnd] = (*Compiler).layStepEnd
 	coldFns[ckCharCodeWide] = (*Compiler).layCharCodeWide
@@ -281,20 +266,16 @@ func init() {
 	coldFns[ckTypedOutZero] = (*Compiler).layTypedOutZero
 	coldFns[ckTypedDivZero] = (*Compiler).layTypedDivZero
 	coldFns[ckTypedOutNaN] = (*Compiler).layTypedOutNaN
-	coldFns[ckClearRoutine] = (*Compiler).layClearRoutine
 	coldFns[ckSpillOf] = (*Compiler).laySpillOf
 	coldFns[ckSpillRoutine] = (*Compiler).laySpillRoutine
 	coldFns[ckLoadDone] = (*Compiler).layLoadDone
 	coldFns[ckLoadFail] = (*Compiler).layLoadFail
-	coldFns[ckBigWordsWide] = (*Compiler).layBigWordsWide
-	coldFns[ckBigStoreWide] = (*Compiler).layBigStoreWide
 	coldFns[ckLearn] = (*Compiler).layLearn
 	coldFns[ckLoader] = (*Compiler).layLoader
 	coldFns[ckMegaRead] = (*Compiler).layMegaRead
 	coldFns[ckNaNWord] = (*Compiler).layNaNWord
 	coldFns[ckOwnedCont] = (*Compiler).layOwnedCont
 	coldFns[ckPrimMethod] = (*Compiler).layPrimMethod
-	coldFns[ckRecvStore] = (*Compiler).layRecvStore
 	coldFns[ckRoutine2] = (*Compiler).layRoutine2
 	coldFns[ckSpent] = (*Compiler).laySpent
 	coldFns[ckToHandler] = (*Compiler).layToHandler

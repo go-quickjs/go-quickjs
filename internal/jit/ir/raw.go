@@ -5,8 +5,8 @@ package ir
 // an int32 or a float64 in (Program's Kinds), which reads its operands
 // as what their slots' kinds say and writes its result as its own kind
 // says, with no check: the validator and the typed backend proved the
-// kinds. An int32 is held in its slot's number word's low 32 bits, a
-// float64 as its bits.
+// kinds. An int32 is held in its slot's low 32 bits, a float64 as its
+// bits.
 //
 // A Raw instruction reads Left and Right -- a slot, or a literal number,
 // an int32 constant's value or a float64's -- and writes Dest. A Branch
@@ -123,7 +123,7 @@ const (
 	// an int32 (its ToInt32) or a float64 into Dest, or Left's written
 	// there, a float64's NaN canonical; Dest is -1 for a write. The cell
 	// holds a number throughout: validation keeps any other value from
-	// it, so a write is its number word's alone.
+	// it, so a write needs no barrier.
 	RawCellGetI
 	RawCellGetF
 	RawCellSetI

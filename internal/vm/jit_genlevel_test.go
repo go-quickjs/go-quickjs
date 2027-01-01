@@ -64,6 +64,6 @@ func TestJITGenLevelReadsGeneratorLevelsAlone(t *testing.T) {
 		regStressForTest(r, jitStressConfig{budget: 3, deopt: 7})
 	})
 	if poisoned.Load() == 0 {
-		t.Fatal("no context was given the generator word")
+		countFatalf(t, "no context was given the generator word")
 	}
 }

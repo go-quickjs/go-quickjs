@@ -101,7 +101,7 @@ func privateInCheck(t *testing.T, r *Runtime, rounds int) {
 			if err != nil {
 				t.Fatalf("%s, round %d: %v", c[0], i, err)
 			}
-			if got := v.String().Go(); got != c[1] {
+			if got := r.strGo(v.String()); got != c[1] {
 				t.Fatalf("%s, round %d:\n got %s\nwant %s", c[0], i, got, c[1])
 			}
 		}

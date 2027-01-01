@@ -129,8 +129,8 @@ func TestJITViewlessCalls(t *testing.T) {
 							// Two runtimes that both throw show nothing.
 							t.Fatalf("round %d (%s): error %v, interpreter's %v; want an answer", i, src, gerr, werr)
 						}
-						if gv.String().Go() != wv.String().Go() {
-							t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, gv.String().Go(), wv.String().Go())
+						if r.strGo(gv.String()) != want.strGo(wv.String()) {
+							t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, r.strGo(gv.String()), want.strGo(wv.String()))
 						}
 					}
 					if r.jit.viewlessCalls == 0 {

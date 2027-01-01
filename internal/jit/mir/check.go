@@ -1,10 +1,13 @@
 package mir
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -22,6 +25,26 @@ var CheckAllocations bool
 // Without it those loops' ways keep the count by construction, unchecked,
 // and a compile with no C2 loop makes no check. Set it before any compile.
 var CheckBudgets bool
+
+// PoisonSpills, if set, has every compile's code write a word to each of its
+// frame's first poisonedSlots spill slots as it is entered (SpillPoison), so
+// that a call's map (abi.SafepointMap) that names a slot the code has not
+// written fails the collection that reads the slot, and check what the maps
+// name (checkMaps): for tests. Set it before any compile.
+var PoisonSpills bool
+
+// poisonedSlots bounds what PoisonSpills adds to each way into a function: a
+// long one has thousands of slots and a way in for each of its loops.
+const poisonedSlots = 256
+
+// SpillPoison is the word that the code of number self has in spill slot i
+// before it writes the slot: a reference to a string in the last 8 KB of the
+// largest heap, where none begins. It is another code's or slot's seldom: a
+// frame's register that nothing has written holds what the stack held, which
+// may be such a word, and the code may copy it to a slot of its own.
+func SpillPoison(self uint64, i int) uint64 {
+	return 0xfff9_0100_ffff_fc01 + (self*389+uint64(i))%997
+}
 
 // AllocationError is what a failed check of an allocation, or of a
 // budget's register (CheckBudgets), panics with:
@@ -43,7 +66,8 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 	fail := func(format string, args ...any) {
 		panic(&AllocationError{fmt.Sprintf(format, args...)})
 	}
-	ref, real, liveAt, liveInSpan := c.refIntervals()
+	ref, real, liveAt, liveInSpan, wanted := c.refIntervals()
+	c.wantedRef = wanted
 	nf := c.f.NumValues()
 	for id := range nf {
 		a, b := iv[id], ref[id]
@@ -155,10 +179,9 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 // checkRecordSlots checks the slots of the native calls' records the
 // calls write themselves (decideRecords), each past the spill slots, the
 // saves' slots and the keep cells: a ref record's among the ref records'
-// own, a number-only record's among theirs, so that no slot a spill, a
-// save or a number-only record writes the number word of holds a pointer
-// word a record left; a ref record written with its number word; and a
-// call's records each in a slot of its own, which its description names.
+// own, which a collection reads while the callee runs, a number-only
+// record's among theirs; a ref record written; and a call's records each
+// in a slot of its own, which its description names.
 func (c *core) checkRecordSlots() {
 	fail := func(format string, args ...any) {
 		panic(&AllocationError{fmt.Sprintf(format, args...)})
@@ -216,8 +239,7 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 			e, rs, j = cs.refRecs, cs.refs, i
 		}
 		n := e[j]
-		if d.Slot != n.Slot || d.Origin != n.Origin || d.Load != n.Load || d.Ref != n.Ref ||
-			d.Num.N != n.Num.N || d.Num.Kind != n.Num.Kind || d.Shadow.N != n.Shadow.N || d.Shadow.Kind != n.Shadow.Kind {
+		if d.Slot != n.Slot || d.Num.N != n.Num.N || d.Num.Kind != n.Num.Kind {
 			fail("the record of slot %d described otherwise than now", d.Slot)
 		}
 		r = rs[j]
@@ -259,7 +281,7 @@ func (c *core) valueOf(iv, ref []interval, id int) string {
 // block that saves the registers (savingCall), or by a call that may read
 // it again (callsAgain), or whether its own instruction's state reads it
 // (far): what a split value must not be.
-func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, inclusive bool) bool, func(id, lo, hi int) bool) {
+func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, inclusive bool) bool, func(id, lo, hi int) bool, func(x *ssa.Value, p int, past bool) bool) {
 	nv, nb := c.f.NumValues(), numBlocks(c.f)
 	pos := make([]int, nv)
 	for i := range pos {
@@ -303,9 +325,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 		for _, v := range s.All() {
 			if x := bigKept(v); x != nil {
 				add(x)
-				if c.isLazy(v) {
-					continue
-				}
+				continue
 			}
 			if c.isLazy(v) || remat(v) {
 				if x := i32Boxed(v); x != nil {
@@ -610,7 +630,81 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 		}
 		return false
 	}
-	return iv, real, liveAt, liveInSpan
+	wanted := func(x *ssa.Value, p int, past bool) bool {
+		b, g := at[p], gid[x.ID]
+		if defBlock[x.ID] == b {
+			if x.Op != ssa.OpPhi && pos[x.ID] >= p {
+				return false
+			}
+		} else if g == 0 || liveIn[b.ID] == nil || !liveIn[b.ID].has(g-1) {
+			return false
+		}
+		for _, s := range b.Succs {
+			if g != 0 && liveIn[s.ID] != nil && liveIn[s.ID].has(g-1) && !(defBlock[x.ID] == s && x.Op == ssa.OpPhi) {
+				return true
+			}
+		}
+		return slices.ContainsFunc(usesOf[x.ID], func(q int) bool { return at[q] == b && (q > p || !past && q == p) })
+	}
+	return iv, real, liveAt, liveInSpan, wanted
+}
+
+// checkSafepoint checks m, the map made of place p, against one made value by
+// value from the reference's liveness (refIntervals): each reference in a
+// location that is read at p or later (past it where past is set) is named,
+// so that it lives, and nothing else is, whose location another value may
+// have.
+func (c *core) checkSafepoint(m *abi.SafepointMap, p int, past bool) {
+	var want abi.SafepointMap
+	for id := range c.ivs {
+		x := c.ivs[id].v
+		if x == nil || x.ID >= len(c.locs) || !c.hasLoc[x.ID] || c.isLazy(x) || x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) || !c.wantedRef(x, p, past) {
+			continue
+		}
+		l, raw := c.locs[x.ID], x.Type != ssa.Tagged
+		switch {
+		case l.spill >= 0:
+			if raw {
+				want.SetRawSpill(l.spill)
+			} else {
+				want.SetSpillLive(l.spill)
+			}
+		case l.reg >= 0 && l.reg < 32:
+			want.RegMask |= 1 << l.reg
+			if raw {
+				want.RawRefMask |= 1 << l.reg
+			}
+		}
+	}
+	if m.Trim(); !m.Same(&want) {
+		panic(&AllocationError{fmt.Sprintf("the map of what is live at %d of %v is %+v, want %+v", p, c.blockAtPos(p), *m, want)})
+	}
+}
+
+// checkRecordsLive panics unless the map of native call st names every spill
+// slot and keep cell that one of its records is read from: a collection while
+// the callee runs clears the others, and Go would make the caller's frame of
+// undefined.
+func (c *core) checkRecordsLive(st *abi.CallState) {
+	check := func(rec *abi.CallRecord) {
+		slot := int(rec.Num.N)
+		switch rec.Num.Kind {
+		case abi.ExitSpill, abi.ExitObjectSpill:
+		case abi.ExitKeepWord:
+			slot -= c.spillBase()
+		default:
+			return
+		}
+		if !st.Safepoint.SpillLive(slot) {
+			panic(&AllocationError{fmt.Sprintf("the call at PC %d has register %d in slot %d, which its map does not name: %+v", st.PC, rec.Slot, slot, st.Safepoint)})
+		}
+	}
+	for i := range st.Records {
+		check(&st.Records[i])
+	}
+	if st.Shared != 0 {
+		st.Frame.EachCall(st.Shared, check)
+	}
 }
 
 // realUse is what refIntervals finds of a value's uses but frame states':
@@ -618,4 +712,195 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 type realUse struct {
 	end int
 	far bool
+}
+
+// mapNote is what one map names (abi.SafepointMap): the values, by ID, at
+// place p of block b, and those of them it names in their registers alone.
+type mapNote struct {
+	b          *ssa.Block
+	p          int
+	ids, inReg []int32
+}
+
+// noteMap starts the note of the map of place p of block b.
+func (c *core) noteMap(b *ssa.Block, p int) *mapNote {
+	c.mapNotes = append(c.mapNotes, mapNote{b: b, p: p})
+	return &c.mapNotes[len(c.mapNotes)-1]
+}
+
+// noteSaves turns the last note into that of the map of call v at place p,
+// which names no register, but the slots that the call saves them to.
+func (c *core) noteSaves(v *ssa.Value, p int) {
+	if len(c.mapNotes) == 0 || c.mapNotes[len(c.mapNotes)-1].p != p {
+		return
+	}
+	n := &c.mapNotes[len(c.mapNotes)-1]
+	n.ids = slices.DeleteFunc(n.ids, func(id int32) bool { return slices.Contains(n.inReg, id) })
+	for _, sv := range c.savesOf(v) {
+		// One saved to the frame's own slot (saved.frame) is visited there.
+		if sv.frame == 0 && (sv.slot < 0 || sv.float || sv.wide || !sv.rawRef && !sv.tagged) || sv.id < 0 || sv.id >= len(c.ivs) {
+			continue
+		}
+		if x := c.ivs[sv.id].v; x != nil && (x.Type == ssa.Tagged || isRawHeapRef(x)) && x.Block != nil && v.Block != nil && c.wantedAt(x, v.Block, p, false) {
+			n.ids = append(n.ids, int32(sv.id))
+		}
+	}
+}
+
+// mapSteps bounds the blocks that checkMaps looks at for one compile, which
+// are the values' times the blocks'.
+const mapSteps = 1 << 20
+
+// slotWrite is where the code writes spill slots [slot, end) for value id: at
+// place p of a block.
+type slotWrite struct {
+	p, slot, end int
+	id           int32
+}
+
+// slotWrites are the writes of spill slots in b: a value's to its own, and a
+// call's of the registers it saves.
+func (c *core) slotWrites(b *ssa.Block) []slotWrite {
+	var ws []slotWrite
+	for _, v := range b.Values {
+		if v.ID >= len(c.locs) || c.vpos[v.ID] < 0 {
+			continue
+		}
+		n := 1
+		if isWideInt(v) {
+			n = 2
+		}
+		if l := c.locs[v.ID]; c.hasLoc[v.ID] && l.spill >= 0 && !c.isLazy(v) {
+			w := slotWrite{p: c.vpos[v.ID], slot: l.spill, end: l.spill + n, id: int32(v.ID)}
+			if v.Op == ssa.OpPhi {
+				w.p = c.bstart[b.ID] - 1
+			}
+			ws = append(ws, w)
+		}
+		for _, sv := range c.savesOf(v) {
+			if sv.frame != 0 || sv.slot < 0 {
+				continue
+			}
+			w := slotWrite{p: c.vpos[v.ID], slot: sv.slot, end: sv.slot + 1, id: int32(sv.id)}
+			if sv.wide {
+				w.end++
+			}
+			ws = append(ws, w)
+		}
+	}
+	return ws
+}
+
+// checkMaps checks that each value a map names has been made, and named by
+// every map since, and that nothing has been written to its spill slot since,
+// whichever way the code came to the map's place: another has in its slot
+// what was there before, or another value of the slot's, or an object that a
+// collection has let go of in between. It goes back from each map over the
+// blocks as far as the maps before it, whose own turns see to the rest, which
+// finds the values' places by other means than the maps did (wantedAt), and
+// panics with what it finds.
+func (c *core) checkMaps() {
+	if len(c.mapNotes) == 0 {
+		return
+	}
+	at := make(map[*ssa.Block][]mapNote)
+	for _, n := range c.mapNotes {
+		slices.Sort(n.ids)
+		if n.b != nil {
+			at[n.b] = append(at[n.b], n)
+		}
+	}
+	for _, ns := range at {
+		slices.SortStableFunc(ns, func(a, b mapNote) int { return a.p - b.p })
+	}
+	writes := make(map[*ssa.Block][]slotWrite)
+	steps := 0
+	type way struct {
+		id int32
+		b  *ssa.Block
+	}
+	seen := make(map[way]bool)
+	for _, from := range c.mapNotes {
+		if from.b == nil {
+			continue
+		}
+		for _, id := range from.ids {
+			x := c.ivs[id].v
+			fail := func(what string, b *ssa.Block, p int) {
+				panic(&AllocationError{Msg: fmt.Sprintf("the map at %d of b%d names v%d (%v, made at %d of b%d), %s at %d of b%d",
+					from.p, from.b.ID, id, x.Op, c.vpos[id], x.Block.ID, what, p, b.ID)})
+			}
+			// back looks at b from place p back, or whole, and reports
+			// whether its predecessors are to be looked at.
+			back := func(b *ssa.Block, p int) bool {
+				made := -1
+				if b == x.Block {
+					if x.Op != ssa.OpPhi {
+						made = c.vpos[id]
+					}
+					if made >= p {
+						// Not made yet.
+						made = -1
+					} else if x.Op == ssa.OpPhi {
+						made = 0
+					}
+				}
+				// The map before p, if it is one of the value's life, and
+				// the first place whose writes that one's turn does not
+				// see: its own, where its call saves registers.
+				first := made + 1
+				ns := at[b]
+				k, _ := slices.BinarySearchFunc(ns, p, func(n mapNote, p int) int { return cmp.Compare(n.p, p) })
+				before := k > 0 && (made <= 0 || ns[k-1].p > made)
+				if before {
+					first = ns[k-1].p
+				}
+				if l := c.locs[id]; l.spill >= 0 {
+					ws, ok := writes[b]
+					if !ok {
+						ws = c.slotWrites(b)
+						slices.SortStableFunc(ws, func(a, b slotWrite) int { return cmp.Compare(a.p, b.p) })
+						writes[b] = ws
+					}
+					i, _ := slices.BinarySearchFunc(ws, first, func(w slotWrite, p int) int { return cmp.Compare(w.p, p) })
+					for ; i < len(ws) && ws[i].p < p; i++ {
+						steps++
+						if w := ws[i]; w.id != id && w.slot <= l.spill && l.spill < w.end {
+							fail(fmt.Sprintf("in spill slot %d, which v%d is written to", l.spill, w.id), b, w.p)
+						}
+					}
+				}
+				if before {
+					if _, ok := slices.BinarySearch(ns[k-1].ids, id); !ok {
+						fail("which no map keeps", b, first)
+					}
+				}
+				if made >= 0 || before {
+					return false
+				}
+				if len(b.Preds) == 0 {
+					fail("which is not made on the way from", b, c.bstart[b.ID])
+				}
+				return true
+			}
+			var todo []*ssa.Block
+			if back(from.b, from.p) {
+				todo = append(todo, from.b.Preds...)
+			}
+			for len(todo) > 0 {
+				b := todo[len(todo)-1]
+				todo = todo[:len(todo)-1]
+				if seen[way{id, b}] {
+					continue
+				}
+				seen[way{id, b}] = true
+				if steps++; steps > mapSteps {
+					return
+				}
+				if back(b, math.MaxInt) {
+					todo = append(todo, b.Preds...)
+				}
+			}
+		}
+	}
 }

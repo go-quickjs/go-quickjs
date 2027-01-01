@@ -59,8 +59,8 @@ function key(o){return 'k'+o.v}`
 					if err != nil {
 						t.Fatalf("%s: %v", call, err)
 					}
-					if got.String().Go() != want {
-						t.Fatalf("run %d, %s: got %q, want %q", i, call, got.String().Go(), want)
+					if r.strGo(got.String()) != want {
+						t.Fatalf("run %d, %s: got %q, want %q", i, call, r.strGo(got.String()), want)
 					}
 				}
 				r.Close()

@@ -23,7 +23,7 @@ func TestPureStoreRefusalIsNotAMiss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl := v.Object().fn().closure
+	cl := r.objFn(v.Object()).closure
 	// The first call misses once, before the store's cache is filled.
 	if cl.pureMiss > 2 {
 		t.Errorf("mark missed %d times; a refused store should not count", cl.pureMiss)
@@ -55,9 +55,9 @@ func TestPureRefusalIsTheCallersMiss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fns := v.Object().elemsOf()
+	fns := r.objElems(v.Object())
 	for i, name := range []string{"mark", "add", "markIt", "addIt"} {
-		if n := fns[i].Object().fn().closure.pureMiss; n > 2 {
+		if n := r.objFn(fns[i].Object()).closure.pureMiss; n > 2 {
 			t.Errorf("%s missed %d times; a refusal is not its miss", name, n)
 		}
 	}
@@ -87,14 +87,14 @@ run()`
 	for _, native := range []bool{false, regNativeDefault} {
 		r := newTestRuntime(t, nativeConfig(native))
 		dda := r.NewObject()
-		dda.MarkHTMLDDA()
-		r.global.setOwnRaw(r.atoms.intern("dda"), Obj(dda), propDefault)
+		r.MarkHTMLDDA(dda)
+		r.objSetOwnRaw(r.global, r.atoms.intern("dda"), Obj(dda), propDefault)
 		v, err := r.Run(compileForTest(t, src))
 		r.Close()
 		if err != nil {
 			t.Fatalf("native %v: %v", native, err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("native %v: got %q, want %q", native, got, want)
 		}
 	}

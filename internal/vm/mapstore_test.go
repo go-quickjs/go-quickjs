@@ -11,8 +11,19 @@ import "testing"
 func TestMapStorageBounded(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 
-	queue := newJSMap()
+	newOwned := func() *jsMap {
+		o := r.newObj(r.proto.mapProto, ClassMap)
+		r.heap.PinValue(Obj(o).HeapValue())
+		m := newJSMap(r)
+		r.objSetData(o, m)
+		return m
+	}
+
+	queue := newOwned()
 	for i := 0; i < 100000; i++ {
 		queue.set(r, Int(i), Int(i))
 		if i >= 10 {
@@ -21,9 +32,9 @@ func TestMapStorageBounded(t *testing.T) {
 			}
 		}
 	}
-	if queue.size != 10 || len(queue.entries) > 64 || cap(queue.entries) > 256 || len(queue.index) > 256 {
+	if queue.size != 10 || queue.entriesLen > 64 || queue.entriesCap > 256 || len(queue.index) > 256 {
 		t.Errorf("queue of 10: size %d, entries %d (cap %d), index %d",
-			queue.size, len(queue.entries), cap(queue.entries), len(queue.index))
+			queue.size, queue.entriesLen, queue.entriesCap, len(queue.index))
 	}
 	for i := 99990; i < 100000; i++ {
 		if v, ok := queue.get(r, Int(i)); !ok || v.Number() != float64(i) {
@@ -31,28 +42,28 @@ func TestMapStorageBounded(t *testing.T) {
 		}
 	}
 
-	set := newJSMap()
+	set := newOwned()
 	for i := 0; i < 100000; i++ {
-		k := Str(NewString(string(rune('a' + i%10))))
+		k := Str(r.newString(string(rune('a' + i%10))))
 		set.set(r, k, k)
 		if i%10 == 9 {
 			set.clear()
 		}
 	}
-	if set.size != 0 || cap(set.entries) > 64 || len(set.index) > 64 {
-		t.Errorf("cleared set: size %d, entries cap %d, index %d", set.size, cap(set.entries), len(set.index))
+	if set.size != 0 || set.entriesCap > 64 || len(set.index) > 64 {
+		t.Errorf("cleared set: size %d, entries cap %d, index %d", set.size, set.entriesCap, len(set.index))
 	}
 
 	// A map that grew large and then emptied gives the room back.
-	big := newJSMap()
+	big := newOwned()
 	for i := 0; i < 50000; i++ {
 		big.set(r, Int(i), Undefined)
 	}
 	for i := 0; i < 50000; i++ {
 		big.delete(Int(i))
 	}
-	if big.size != 0 || cap(big.entries) > 64 || len(big.index) > 64 {
-		t.Errorf("emptied map: size %d, entries cap %d, index %d", big.size, cap(big.entries), len(big.index))
+	if big.size != 0 || big.entriesCap > 64 || len(big.index) > 64 {
+		t.Errorf("emptied map: size %d, entries cap %d, index %d", big.size, big.entriesCap, len(big.index))
 	}
 }
 
@@ -83,7 +94,7 @@ func TestMapStringKeysByText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.String().Go(); s != "20" {
+	if s := r.strGo(v.String()); s != "20" {
 		t.Fatalf("got %q, want %q", s, "20")
 	}
 }
@@ -93,11 +104,13 @@ func TestMapStringKeysByText(t *testing.T) {
 // 100,000 keys into 65,536 places fill 1 - e^(-100000/65536) of them,
 // 51,290.
 func TestStrKeyHash(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	seen := map[uint32]bool{}
 	for i := 0; i < 100000; i++ {
-		s := Str(NewString(itoaForTest(i)))
-		h := keyHash(s)
-		if h != keyHash(Str(NewString(itoaForTest(i)))) {
+		s := Str(r.newString(itoaForTest(i)))
+		h := keyHash(r, s)
+		if h != keyHash(r, Str(r.newString(itoaForTest(i)))) {
 			t.Fatalf("%d hashed two ways", i)
 		}
 		seen[h&0xFFFF] = true
@@ -142,7 +155,7 @@ func TestSetIteratorChangesDuringAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1,2,9,close,4,RangeError" {
+	if got := r.strGo(v.String()); got != "1,2,9,close,4,RangeError" {
 		t.Fatalf("iterator trace: %s", got)
 	}
 }
@@ -172,7 +185,7 @@ func TestSetIteratorExhaustedDuringAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1,2,3,true" {
+	if got := r.strGo(v.String()); got != "1,2,3,true" {
 		t.Fatalf("iterator trace: %s", got)
 	}
 }
@@ -181,8 +194,11 @@ func TestSetIteratorExhaustedDuringAdd(t *testing.T) {
 // long prefixes with few distinct keys. Insertion order is unchanged.
 func TestSetPrefixGrowth(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	for _, n := range []int{1, 2, 3, 4, 5, 16, 17, 64, 65, 128, 256, 257, 1024} {
-		var ordinary, batch jsMap
+		ordinary := jsMap{rt: r}
+		batch := jsMap{rt: r}
 		var input []Value
 		for i := 0; i < 3*n; i++ {
 			v := Int((i * 1031) % n)
@@ -190,11 +206,11 @@ func TestSetPrefixGrowth(t *testing.T) {
 			ordinary.addValue(v)
 		}
 		if seedSetPrefix[struct{}](&batch, input) != len(input) || batch.size != ordinary.size ||
-			cap(batch.entries) > cap(ordinary.entries) || len(batch.index) > len(ordinary.index) {
+			batch.entriesCap > ordinary.entriesCap || len(batch.index) > len(ordinary.index) {
 			t.Fatalf("growth with %d distinct keys", n)
 		}
-		for i, e := range ordinary.entries {
-			if batch.lookup(e.key) != i || batch.entries[i].seq != e.seq {
+		for i := 0; i < ordinary.entriesLen; i++ {
+			if batch.lookup(ordinary.entryKey(i)) != i || batch.seqs[i] != ordinary.seqs[i] {
 				t.Fatalf("entry %d of %d", i, n)
 			}
 		}
@@ -223,7 +239,7 @@ func TestSetPrefixResumesAtHole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "7|true|true|true|true|s|3|last" {
+	if got := r.strGo(v.String()); got != "7|true|true|true|true|s|3|last" {
 		t.Fatal(got)
 	}
 }
@@ -249,7 +265,7 @@ func TestMapPrefixResumesAtGetter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true|true|true|s|4|7|8|5" {
+	if got := r.strGo(v.String()); got != "true|true|true|s|4|7|8|5" {
 		t.Fatal(got)
 	}
 }
@@ -264,7 +280,7 @@ func TestSetPrefixBudget(t *testing.T) {
 		src := Obj(r.newArrayFrom([]Value{Int(0), Int(1), Int(2), Int(3), Int(4)}[:n]))
 		for budget := 1; budget <= 3*n+4; budget++ {
 			r.interruptCounter = budget
-			var m jsMap
+			m := jsMap{rt: r}
 			add := func(v Value) error {
 				if err := r.tick(); err != nil {
 					return err
@@ -311,7 +327,7 @@ func TestMapPrefixClosesAtInvalidEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true|1|4" {
+	if got := r.strGo(v.String()); got != "true|1|4" {
 		t.Fatal(got)
 	}
 }
@@ -321,10 +337,17 @@ func TestMapPrefixClosesAtInvalidEntry(t *testing.T) {
 // Set keeps the first value, even for distinct strings of equal text.
 func TestMapSeedCollision(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	for _, replace := range []bool{false, true} {
-		m := jsMap{index: make([]mapSlot, 8), entries: make([]mapEntry, 0, 4)}
+		sc := r.heap.OpenHandleScope()
+		m := jsMap{rt: r, index: make([]mapSlot, 8)}
+		m.growEntries(4)
 		const text = "a long string for the second key"
-		first, again := Str(NewString(text)), Str(NewString(text))
+		first := Str(r.newString(text))
+		r.heap.PinValue(first.HeapValue())
+		again := Str(r.newString(text))
+		r.heap.PinValue(again.HeapValue())
 		seedEntry[struct{}](&m, Int(1), Int(1), 7, replace)
 		seedEntry[struct{}](&m, first, first, 7, replace)
 		v, want := again, first
@@ -333,8 +356,9 @@ func TestMapSeedCollision(t *testing.T) {
 		}
 		seedEntry[struct{}](&m, again, v, 7, replace)
 		if m.size != 2 || m.seq != 2 || m.index[7].at != 1 || m.index[0].at != 2 ||
-			!m.entries[1].key.sameBits(first) || !m.entries[1].value.sameBits(want) {
+			!m.entryKey(1).sameBits(first) || !m.entryVal(1).sameBits(want) {
 			t.Fatalf("replace %v: %+v", replace, m)
 		}
+		r.heap.CloseHandleScope(sc)
 	}
 }

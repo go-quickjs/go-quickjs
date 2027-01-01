@@ -16,9 +16,9 @@ const pureMissLimit = 64
 // code or throw. Where one cannot, the call reports false, and is made as
 // any other is: nothing the body did before giving up can be seen, since a
 // store, a body's one, is in the tail of it that cannot give up.
-func (r *Runtime) pureCall(fd *funcData, this Value, args []Value) (Value, bool) {
+func (r *Runtime) pureCall(o Object, fd *funcData, this Value, args []Value) (Value, bool) {
 	r.pureRefused = false
-	return r.pureCallAt(fd, this, args, 0, true)
+	return r.pureCallAt(o, fd, this, args, 0, true)
 }
 
 // pureTreeCode is the shortest pure body, in register instructions, that

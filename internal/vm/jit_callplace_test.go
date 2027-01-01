@@ -45,7 +45,7 @@ func init() {
 // that is not the run's own level's.
 func checkThrowsCaller(st *regState) {
 	r, f := st.r, st.f
-	if r.jit == nil || f.base < bytecode.RFrameRecRegs || !jitLevelsRecord(uintptr(math.Float64bits(r.stack[f.base-bytecode.RFrameRecRegs].num))) {
+	if r.jit == nil || f.base < bytecode.RFrameRecRegs || !jitLevelsRecord(uintptr(math.Float64bits(r.stack[f.base-bytecode.RFrameRecRegs].Number()))) {
 		return
 	}
 	s := r.jit
@@ -139,8 +139,8 @@ func callPlaceRuntime(t *testing.T, kind, pad int, guarded bool) *Runtime {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v.IsObject() && v.Object().fn() != nil {
-			return v.Object().fn().closure
+		if v.IsObject() && r.objFn(v.Object()) != nil {
+			return r.objFn(v.Object()).closure
 		}
 		return nil
 	}
@@ -225,7 +225,7 @@ func TestNativeEntriesReadTheirCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			n := k.count(r.jit) - before
@@ -280,7 +280,7 @@ func TestNativeCallsPlaceInATrace(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("own level %v: got\n%s\nwant\n%s", own, got, want)
 				}
 				n := k.count(r.jit) - before
@@ -379,10 +379,10 @@ function live(x, k) {
 			}
 		}
 		if jitCalleesThrows.Load() == throws {
-			t.Errorf("pad %d: no throw of a callee of a native callee's level: the test tests nothing", pad)
+			countErrorf(t, "pad %d: no throw of a callee of a native callee's level: the test tests nothing", pad)
 		}
 		if jitOwnThrows.Load() == owns {
-			t.Errorf("pad %d: no throw of a callee of the run's own level found its caller (directCatch)", pad)
+			countErrorf(t, "pad %d: no throw of a callee of the run's own level found its caller (directCatch)", pad)
 		}
 	}
 	if !met {

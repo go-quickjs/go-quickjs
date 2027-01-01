@@ -224,7 +224,7 @@ func literalSelfRun(t *testing.T, r *Runtime, src string) string {
 	if err != nil {
 		t.Fatalf("%s: %v", src, err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // jitInlinedAnywhereForTest reports whether some code of r's register

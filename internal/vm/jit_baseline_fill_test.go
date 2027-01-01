@@ -32,7 +32,7 @@ func blRun(t *testing.T, r *Runtime, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestBaselineSitesFill runs reads and writes in baseline code made at
@@ -73,7 +73,7 @@ func TestBaselineSitesFill(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cl := v.Object().fn().closure
+				cl := r.objFn(v.Object()).closure
 				var sites []site
 				for i := range cl.ic {
 					c := &cl.ic[i]
@@ -133,7 +133,7 @@ func TestBaselineTierBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.Object().fn().closure.closureCode
+		return r.objFn(v.Object()).closure.closureCode
 	}
 	for i := 1; i < jitBLRuns; i++ {
 		blRun(t, r, "String(f(o))")

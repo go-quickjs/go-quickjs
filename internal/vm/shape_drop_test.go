@@ -8,7 +8,7 @@ import (
 // layout no cache keeps and no second object took, which a sweep has
 // dropped: a parse before it took the root's first transition, which a
 // sweep keeps.
-func dropRuntime(t *testing.T, src string) (*Runtime, *Object) {
+func dropRuntime(t *testing.T, src string) (*Runtime, Object) {
 	t.Helper()
 	r := newTestRuntime(t, Config{}.withNative(false))
 	t.Cleanup(r.Close)
@@ -17,7 +17,7 @@ func dropRuntime(t *testing.T, src string) (*Runtime, *Object) {
 	}
 	o := globalObject(r, "o")
 	sweepShapes[struct{}](r.shapes)
-	if o.shape.marks&shapeDropped == 0 {
+	if r.objShape(o).marks&shapeDropped == 0 {
 		t.Fatalf("the sweep kept o's layout")
 	}
 	return r, o
@@ -55,11 +55,11 @@ func TestShapeDropMovesBeforeKeeping(t *testing.T) {
 				}
 				f := globalObject(r2, "F")
 				sweepShapes[struct{}](r2.shapes)
-				dropped := f.shape.marks&shapeDropped != 0
+				dropped := r2.objShape(f).marks&shapeDropped != 0
 				if _, err := r2.Run(compileForTest(t, c.use)); err != nil {
 					t.Fatal(err)
 				}
-				if f.shape.marks&shapeDropped != 0 {
+				if r2.objShape(f).marks&shapeDropped != 0 {
 					t.Errorf("new F: F's layout dropped (dropped before: %v)", dropped)
 				}
 				return
@@ -67,21 +67,21 @@ func TestShapeDropMovesBeforeKeeping(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, c.use)); err != nil {
 				t.Fatal(err)
 			}
-			if o.shape.marks&shapeDropped != 0 {
+			if r.objShape(o).marks&shapeDropped != 0 {
 				t.Errorf("%s: o is still of the dropped layout", c.use)
 			}
 			again := JSONParse(t, r, `{"q1":1,"uniq":2}`)
-			if c.name != "add" && o.shape != again.shape {
-				t.Errorf("%s: o of layout %p, the next object of its keys %p", c.use, o.shape, again.shape)
+			if c.name != "add" && r.objShape(o) != r.objShape(again) {
+				t.Errorf("%s: o of layout %p, the next object of its keys %p", c.use, r.objShape(o), r.objShape(again))
 			}
 		})
 	}
 }
 
 // JSONParse is text parsed in r.
-func JSONParse(t *testing.T, r *Runtime, text string) *Object {
+func JSONParse(t *testing.T, r *Runtime, text string) Object {
 	t.Helper()
-	v, _, err := r.parseJSON(text, false, nil)
+	v, _, err := r.parseJSON(text, false, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +110,11 @@ func TestShapeDropKeepsCacheTargets(t *testing.T) {
 		var elsewhere = new T(); elsewhere["a"] = 2`)); err != nil {
 		t.Fatal(err)
 	}
-	cached := globalObject(r, "viaCache").elemsOf()[2].Object()
+	cached := r.objElems(globalObject(r, "viaCache"))[2].Object()
 	elsewhere := globalObject(r, "elsewhere")
-	if cached.shape != elsewhere.shape || cached.shape.marks&shapeDropped != 0 {
+	if r.objShape(cached) != r.objShape(elsewhere) || r.objShape(cached).marks&shapeDropped != 0 {
 		t.Errorf("an addition through a write's cache after a sweep: layout %p (dropped %v); the same keys added elsewhere %p",
-			cached.shape, cached.shape.marks&shapeDropped != 0, elsewhere.shape)
+			r.objShape(cached), r.objShape(cached).marks&shapeDropped != 0, r.objShape(elsewhere))
 	}
 }
 
@@ -126,10 +126,10 @@ func TestShapeDropKeepsWeakTransitionsParents(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{}.withNative(false))
 	defer r.Close()
-	warm := JSONParse(t, r, `{"warm":1}`).shape
+	warm := r.objShape(JSONParse(t, r, `{"warm":1}`))
 	kept := JSONParse(t, r, `{"p":1,"l":2}`)
-	rememberObj(kept)
-	leaf := kept.shape
+	r.rememberObj(kept)
+	leaf := r.objShape(kept)
 	p := leaf.parent
 	sweepShapes[struct{}](r.shapes)
 	// p held again, unmarked and not the root's first transition, its
@@ -143,8 +143,8 @@ func TestShapeDropKeepsWeakTransitionsParents(t *testing.T) {
 	if p.marks&shapeDropped != 0 {
 		t.Fatalf("a sweep dropped the shape a weak transition to a kept one leaves")
 	}
-	if again := JSONParse(t, r, `{"p":3,"l":4}`); again.shape != leaf {
-		t.Errorf("the next object of a kept layout's keys: layout %p, want %p", again.shape, leaf)
+	if again := JSONParse(t, r, `{"p":3,"l":4}`); r.objShape(again) != leaf {
+		t.Errorf("the next object of a kept layout's keys: layout %p, want %p", r.objShape(again), leaf)
 	}
 }
 
@@ -162,8 +162,8 @@ func TestShapeDropKeepsTheShapeExtended(t *testing.T) {
 		var a = make(0), b = make(1), c = make(2), d = make(3), e = make(6)`)); err != nil {
 		t.Fatal(err)
 	}
-	if a, d, e := globalObject(r, "a"), globalObject(r, "d"), globalObject(r, "e"); a.shape != d.shape || d.shape != e.shape {
-		t.Errorf("objects of one literal under sweeps: layouts %p, %p, %p", a.shape, d.shape, e.shape)
+	if a, d, e := globalObject(r, "a"), globalObject(r, "d"), globalObject(r, "e"); r.objShape(a) != r.objShape(d) || r.objShape(d) != r.objShape(e) {
+		t.Errorf("objects of one literal under sweeps: layouts %p, %p, %p", r.objShape(a), r.objShape(d), r.objShape(e))
 	}
 }
 
@@ -175,22 +175,22 @@ func TestShapeDropMovesToAWeakTwin(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{}.withNative(false))
 	defer r.Close()
-	warm := JSONParse(t, r, `{"warm":1}`).shape
+	warm := r.objShape(JSONParse(t, r, `{"warm":1}`))
 	o := JSONParse(t, r, `{"q1":1,"uniq":2}`)
 	sweepShapes[struct{}](r.shapes)
-	if o.shape.marks&shapeDropped == 0 {
+	if r.objShape(o).marks&shapeDropped == 0 {
 		t.Fatalf("the sweep kept o's layout")
 	}
 	twin := JSONParse(t, r, `{"q1":3,"uniq":4}`)
-	rememberObj(twin)
+	r.rememberObj(twin)
 	sweepShapes[struct{}](r.shapes)
 	// The root's first transition held again: the twin's transitions are
 	// weak, past it.
 	if transitionTo[struct{}](warm.parent, shapeEdge{warm.key, warm.flags}) != warm {
 		t.Fatalf("the root's first transition is lost")
 	}
-	if rememberObj(o); o.shape != twin.shape {
-		t.Errorf("an object of a dropped layout kept by a cache: layout %p, want its keys' %p", o.shape, twin.shape)
+	if r.rememberObj(o); r.objShape(o) != r.objShape(twin) {
+		t.Errorf("an object of a dropped layout kept by a cache: layout %p, want its keys' %p", r.objShape(o), r.objShape(twin))
 	}
 }
 
@@ -235,8 +235,8 @@ func TestShapeDropLendsTheParent(t *testing.T) {
 	}
 	o := globalObject(r, "o")
 	sweepShapes[struct{}](r.shapes)
-	p := o.shape.parent
-	if o.shape.marks&shapeDropped == 0 || p == nil || p.marks&shapeDropped != 0 {
+	p := r.objShape(o).parent
+	if r.objShape(o).marks&shapeDropped == 0 || p == nil || p.marks&shapeDropped != 0 {
 		t.Fatalf("the sweep kept o's layout, or dropped its parent")
 	}
 	if p.marks&shapeLent == 0 {
@@ -246,7 +246,7 @@ func TestShapeDropLendsTheParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), `[{"q1":1,"q2":2,"q3":3,"uniq":4},{"q1":1,"q2":2,"q3":3,"other":5},["q1","q2","q3","uniq"]]`; got != want {
+	if got, want := r.strGo(v.String()), `[{"q1":1,"q2":2,"q3":3,"uniq":4},{"q1":1,"q2":2,"q3":3,"other":5},["q1","q2","q3","uniq"]]`; got != want {
 		t.Errorf("after a layout added to the parent: %s, want %s", got, want)
 	}
 }
@@ -263,7 +263,7 @@ func TestShapeReviveKeepsTheFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	o, g := globalObject(r, "o"), globalObject(r, "g1")
-	f, first := o.shape, g.shape
+	f, first := r.objShape(o), r.objShape(g)
 	p := f.parent
 	if p == nil || first.parent != p || p.next != first {
 		t.Fatalf("o's and g1's layouts: parents %p and %p, the first transition %p, g1's %p", p, first.parent, p.next, first)
@@ -275,8 +275,8 @@ func TestShapeReviveKeepsTheFirst(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `o.q1`)); err != nil {
 		t.Fatal(err)
 	}
-	if o.shape != f || f.marks&shapeDropped != 0 {
-		t.Fatalf("o's layout not put back: %p (was %p), dropped %v", o.shape, f, f.marks&shapeDropped != 0)
+	if r.objShape(o) != f || f.marks&shapeDropped != 0 {
+		t.Fatalf("o's layout not put back: %p (was %p), dropped %v", r.objShape(o), f, f.marks&shapeDropped != 0)
 	}
 	if p.next != first || p.firstTransition() != first || p.more[shapeEdge{f.key, f.flags}.word()] != f {
 		t.Errorf("after o's layout put back: the first transition %p (read %p), g1's %p; o's among the others %v", p.next, p.firstTransition(), first, p.more[shapeEdge{f.key, f.flags}.word()] == f)

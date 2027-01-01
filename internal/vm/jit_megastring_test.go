@@ -77,7 +77,7 @@ func TestJITMegamorphicReadOfPrimitiveThis(t *testing.T) {
 	}
 	v, err := r.Run(compileForTest(t, `kinds(12)`))
 	const want = "o0;string,object;o1;number,object;o2;boolean,object;o3;string,object;number,object;e;f;boolean,object;"
-	if err != nil || v.String().Go() != want {
+	if err != nil || r.strGo(v.String()) != want {
 		t.Fatalf("kinds(12) = %v, %v; want Node's %q", v, err, want)
 	}
 }
@@ -192,7 +192,7 @@ func TestJITMegamorphicWriteOfPrimitiveSemantics(t *testing.T) {
 		{`nullish(6)`, "2:TypeError:4"},
 	} {
 		v, err := r.Run(compileForTest(t, c.src))
-		if err != nil || v.String().Go() != c.want {
+		if err != nil || r.strGo(v.String()) != c.want {
 			t.Errorf("%s = %v, %v; want Node's %q", c.src, v, err, c.want)
 		}
 	}
@@ -248,17 +248,17 @@ func TestJITMegamorphicDeepProtoCell(t *testing.T) {
 			st := r.JITStats()
 			v, goCalls := jitCountWarmGoCalls(t, r, `''+readDeep(400)`)
 			after := r.JITStats()
-			if got := v.String().Go(); got != "17200" {
+			if got := r.strGo(v.String()); got != "17200" {
 				t.Fatalf("readDeep(400) = %q, want 17200", got)
 			}
 			if after.SSAEntries == st.SSAEntries {
-				t.Fatalf("readDeep did not enter SSA native code")
+				countFatalf(t, "readDeep did not enter SSA native code")
 			}
 			if hosts := after.Hosts - st.Hosts; hosts != 0 {
-				t.Errorf("warm deep proto read left native code %d times", hosts)
+				countErrorf(t, "warm deep proto read left native code %d times", hosts)
 			}
 			if goCalls != 0 {
-				t.Errorf("warm deep proto read called Go %d times (want 0)", goCalls)
+				countErrorf(t, "warm deep proto read called Go %d times (want 0)", goCalls)
 			}
 			// Each change of the chain invalidates its cell: a property
 			// shadowed on an intermediate prototype, the absent one defined
@@ -267,7 +267,7 @@ func TestJITMegamorphicDeepProtoCell(t *testing.T) {
 			want := func(src, w string) {
 				t.Helper()
 				run(`last = ` + src)
-				if v, err := r.Run(compileForTest(t, `String(last)`)); err != nil || v.String().Go() != w {
+				if v, err := r.Run(compileForTest(t, `String(last)`)); err != nil || r.strGo(v.String()) != w {
 					t.Fatalf("%s: %v, %v; want %s", src, v, err, w)
 				}
 			}
@@ -337,17 +337,17 @@ func TestJITMegamorphicPrimitiveNoGoCalls(t *testing.T) {
 			st := r.JITStats()
 			v, goCalls := jitCountWarmGoCalls(t, r, `''+readAll(600)`)
 			after := r.JITStats()
-			if got := v.String().Go(); got != "16550" {
+			if got := r.strGo(v.String()); got != "16550" {
 				t.Fatalf("readAll(600) = %q, want 16550", got)
 			}
 			if after.SSAEntries == st.SSAEntries {
-				t.Fatalf("readAll did not enter SSA native code")
+				countFatalf(t, "readAll did not enter SSA native code")
 			}
 			if hosts := after.Hosts - st.Hosts; hosts != 0 {
-				t.Errorf("warm primitive megamorphic read left native code %d times", hosts)
+				countErrorf(t, "warm primitive megamorphic read left native code %d times", hosts)
 			}
 			if goCalls != 0 {
-				t.Errorf("warm primitive megamorphic read called Go %d times (want 0)", goCalls)
+				countErrorf(t, "warm primitive megamorphic read called Go %d times (want 0)", goCalls)
 			}
 			// Each answer the interpreter's (run), and pinned: a string's
 			// length and indexes, its own, not String.prototype's; null's
@@ -356,7 +356,7 @@ func TestJITMegamorphicPrimitiveNoGoCalls(t *testing.T) {
 			want := func(src, w string) {
 				t.Helper()
 				run(`last = ` + src)
-				if v, err := r.Run(compileForTest(t, `String(last)`)); err != nil || v.String().Go() != w {
+				if v, err := r.Run(compileForTest(t, `String(last)`)); err != nil || r.strGo(v.String()) != w {
 					t.Fatalf("%s: %v, %v; want %s", src, v, err, w)
 				}
 			}

@@ -57,7 +57,7 @@ func TestDeleteBorrowsIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\n got %s\nwant %s", got, want)
 	}
 	r.Close()
@@ -80,7 +80,7 @@ func TestDeleteBorrowedIndexShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	get := func(i int) *Object {
+	get := func(i int) Object {
 		e, err := r.getIndexed(v, Int(i))
 		if err != nil {
 			t.Fatal(err)
@@ -88,19 +88,19 @@ func TestDeleteBorrowedIndexShape(t *testing.T) {
 		return e.Object()
 	}
 	a, b, c := get(0), get(1), get(2)
-	if c.shape.unique || c.shape.index == nil {
-		t.Fatalf("an object of the shared layout has shape unique %v, index %v", c.shape.unique, c.shape.index != nil)
+	if r.objShape(c).unique || r.objShape(c).index == nil {
+		t.Fatalf("an object of the shared layout has shape unique %v, index %v", r.objShape(c).unique, r.objShape(c).index != nil)
 	}
-	if !a.shape.unique || !a.shape.borrowed || a.shape.index != c.shape.index {
-		t.Errorf("deleting gave unique %v, borrowed %v, layout's index %v", a.shape.unique, a.shape.borrowed, a.shape.index == c.shape.index)
+	if !r.objShape(a).unique || !r.objShape(a).borrowed || r.objShape(a).index != r.objShape(c).index {
+		t.Errorf("deleting gave unique %v, borrowed %v, layout's index %v", r.objShape(a).unique, r.objShape(a).borrowed, r.objShape(a).index == r.objShape(c).index)
 	}
-	if b.shape.borrowed || b.shape.index == c.shape.index {
+	if r.objShape(b).borrowed || r.objShape(b).index == r.objShape(c).index {
 		t.Errorf("adding after deleting kept the borrowed index")
 	}
-	if _, ok := b.shape.index.slots.get(r.atoms.intern("k3")); ok {
+	if _, ok := r.objShape(b).index.slots.get(r.atoms.intern("k3")); ok {
 		t.Errorf("an index of its own has the deleted key")
 	}
-	if _, ok := c.shape.index.slots.get(r.atoms.intern("k3")); !ok {
+	if _, ok := r.objShape(c).index.slots.get(r.atoms.intern("k3")); !ok {
 		t.Errorf("the layout's index lost a key an object of it deleted")
 	}
 }

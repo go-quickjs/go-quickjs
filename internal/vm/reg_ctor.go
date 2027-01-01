@@ -18,14 +18,14 @@ import (
 var (
 	// constructRun is constructWithTarget's construction of a compiled
 	// constructor, with this the object made for it: runFD's.
-	constructRun func(r *Runtime, this Value, args []Value, newTarget Value, o *Object, fd *funcData) (Value, error)
+	constructRun func(r *Runtime, this Value, args []Value, newTarget Value, o Object, fd *funcData) (Value, error)
 
 	// constructUnmade is constructWithTarget's construction with o, a
 	// derived constructor, for a new.target whose prototype a script could
 	// see read or could change before super() reads it: the constructor run
 	// with no object made, its this binding's value Undefined until its
 	// super() binds what superConstruct's construction made.
-	constructUnmade func(r *Runtime, o *Object, fd *funcData, args []Value, newTarget Value) (Value, error)
+	constructUnmade func(r *Runtime, o Object, fd *funcData, args []Value, newTarget Value) (Value, error)
 
 	// superConstruct is super()'s construction of its parent in frame f,
 	// with f's object as this and new.target, after the parent's instance
@@ -34,19 +34,19 @@ var (
 	// has none -- a super() before this one took it and threw, or has yet to
 	// return, or none was made (constructUnmade) -- the parent's whole
 	// construction with new.target.
-	superConstruct func(r *Runtime, parent *Object, f *frame, args []Value, newTarget Value) (Value, error)
+	superConstruct func(r *Runtime, parent Object, f *frame, args []Value, newTarget Value) (Value, error)
 
 	// constructNativeAt is constructWithTarget's construction by a
 	// built-in: a native leaf whose construction is its call
 	// (elemNewFirst...) applied without a frame where new.target is the
 	// built-in itself, and constructNative otherwise, where it had called
 	// constructNative.
-	constructNativeAt func(r *Runtime, o *Object, args []Value, newTarget Value, derived bool) (Value, error)
+	constructNativeAt func(r *Runtime, o Object, args []Value, newTarget Value, derived bool) (Value, error)
 
 	// setArrayCtor records the realm's Array constructor, made by
 	// initArrayBuiltins, and declares its native leaf (elemArrayNew), in
 	// place of the store initArrayBuiltins had made.
-	setArrayCtor func(r *Runtime, ctor *Object)
+	setArrayCtor func(r *Runtime, ctor Object)
 )
 
 func init() {
@@ -54,35 +54,37 @@ func init() {
 	// arguments, or of a length, which only throws where it is not one.
 	leafChecks[elemArrayNew] = func(_ *Runtime, _ Value, args []Value) bool {
 		if len(args) == 1 && args[0].IsNumber() {
-			n := args[0].num
+			n := args[0].Number()
 			return n >= 0 && n <= math.MaxUint32 && n == math.Trunc(n)
 		}
 		return true
 	}
 
-	setArrayCtor = func(r *Runtime, ctor *Object) {
+	setArrayCtor = func(r *Runtime, ctor Object) {
 		r.proto.arrayCtor = ctor
 		setElemOp(r, ctor, elemArrayNew)
 	}
 
-	constructNativeAt = func(r *Runtime, o *Object, args []Value, newTarget Value, derived bool) (Value, error) {
-		fd := o.fn()
+	constructNativeAt = func(r *Runtime, o Object, args []Value, newTarget Value, derived bool) (Value, error) {
+		fd := r.objFn(o)
 		if op := fd.elemOp; op >= elemNewFirst && !derived && r.meter == nil &&
 			(fd.realm == nil || fd.realm == r.Realm) && leafChecks[op](r, Undefined, args) {
 			// A leaf whose construction is its call, by new.target itself:
 			// applied without a frame, as its call is.
-			if v, err := fd.native(r, Undefined, args); err == nil {
+			v, err := r.callNative(fd, Undefined, args)
+			if err == nil {
 				return v, nil
 			}
 		}
 		return r.constructNative(o, args, newTarget, derived)
 	}
 
-	constructRun = func(r *Runtime, this Value, args []Value, newTarget Value, o *Object, fd *funcData) (Value, error) {
+	constructRun = func(r *Runtime, this Value, args []Value, newTarget Value, o Object, fd *funcData) (Value, error) {
 		return r.runFD(fd.closure, this, args, newTarget, o, fd)
 	}
+	listHoldsNothing(constructRun) // as runFD
 
-	superConstruct = func(r *Runtime, parent *Object, f *frame, args []Value, newTarget Value) (Value, error) {
+	superConstruct = func(r *Runtime, parent Object, f *frame, args []Value, newTarget Value) (Value, error) {
 		if f.thisRef.init {
 			// A second super(): the parent's [[Construct]] with new.target
 			// makes an object of its own and runs the parent on it, its
@@ -107,7 +109,7 @@ func init() {
 		// (initInstanceElements, written out: a class without fields or
 		// private methods, the common case, has none). A derived parent runs
 		// its own in its own super().
-		if fd := parent.fn(); fd != nil && fd.ctorKind != ctorDerived && fd.fieldInit() != nil {
+		if fd := r.objFn(parent); fd != nil && fd.ctorKind != ctorDerived && fd.fieldInit() != 0 {
 			if _, err := r.callObject(fd.fieldInit(), f.this, nil, Undefined); err != nil {
 				return Undefined, err
 			}
@@ -115,7 +117,7 @@ func init() {
 		return r.callObject(parent, f.this, args, newTarget)
 	}
 
-	constructUnmade = func(r *Runtime, o *Object, fd *funcData, args []Value, newTarget Value) (Value, error) {
+	constructUnmade = func(r *Runtime, o Object, fd *funcData, args []Value, newTarget Value) (Value, error) {
 		var res Value
 		var err error
 		if fd.closure != nil && fd.closure.realm == r.Realm {

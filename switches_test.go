@@ -186,9 +186,10 @@ func TestNoTestSetsAProcessSwitch(t *testing.T) {
 			if isFunc && fd.Recv == nil && fd.Name.Name == "init" {
 				continue
 			}
-			if dir == "internal/vm" && f.Name.Name == "vm" && !(isFunc && fd.Name.Name == "newTestRuntime") {
+			if dir == "internal/vm" && f.Name.Name == "vm" && !(isFunc && (fd.Name.Name == "newTestRuntime" || fd.Name.Name == "jitRequired")) {
 				// The package's tests make every runtime by
-				// newTestRuntime, which gives it its test's switches.
+				// newTestRuntime, which gives it its test's switches;
+				// jitRequired is TestMain's, and has no test.
 				ast.Inspect(decl, func(n ast.Node) bool {
 					if c, ok := n.(*ast.CallExpr); ok {
 						if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "New" && id.Obj == nil {
@@ -238,7 +239,10 @@ var collectorHelpers = map[string]bool{
 // collector_test.go: holdCollector, paceCollector): saved and restored by
 // each of two overlapping tests on its own, the percent had been left off
 // for the rest of the package, and its heavy tests' garbage ran the
-// process out of memory.
+// process out of memory. It fails too where a hold's or a pace's release is
+// dropped (holdCollectorNow, paceCollectorNow): the collector stayed off for
+// the package's other tests, and each heavy one waited half a minute for a
+// hold that never ended.
 func TestNoTestSetsTheCollectorPercent(t *testing.T) {
 	t.Parallel()
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
@@ -260,9 +264,20 @@ func TestNoTestSetsTheCollectorPercent(t *testing.T) {
 			return nil
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				if s, ok := c.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "SetGCPercent" {
-					t.Errorf("%s: SetGCPercent outside the collector gate: hold or pace the collector through it (holdCollector, paceCollector)", fset.Position(c.Pos()))
+			var dropped ast.Expr
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if s, ok := n.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "SetGCPercent" {
+					t.Errorf("%s: SetGCPercent outside the collector gate: hold or pace the collector through it (holdCollector, paceCollector)", fset.Position(n.Pos()))
+				}
+			case *ast.ExprStmt:
+				dropped = n.X
+			case *ast.DeferStmt:
+				dropped = n.Call
+			}
+			if c, ok := dropped.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok && (id.Name == "holdCollectorNow" || id.Name == "paceCollectorNow") {
+					t.Errorf("%s: %s's release is dropped: defer %s(t)(), or holdCollector, paceCollector till the test's end", fset.Position(c.Pos()), id.Name, id.Name)
 				}
 			}
 			return true

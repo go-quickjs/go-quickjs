@@ -5,7 +5,6 @@ import (
 	"runtime"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -39,7 +38,7 @@ func TestRegCallCachesReleasedAtTurnEnd(t *testing.T) {
 	if !v.IsObject() {
 		t.Fatalf("got %v, want the object", v)
 	}
-	ref := weak.Make(v.Object())
+	ref := watchObject(r, v.Object())
 	v = Undefined
 	if built := RegsBuilt() - before; built < 2 {
 		t.Fatalf("only %d functions ran as register code", built)
@@ -52,12 +51,12 @@ func TestRegCallCachesReleasedAtTurnEnd(t *testing.T) {
 		if err != nil || !fv.IsObject() {
 			t.Fatalf("%s = %v, %v", name, fv, err)
 		}
-		cc := fv.Object().fn().closure.closureCode
+		cc := r.objFn(fv.Object()).closure.closureCode
 		if len(cc.regCalls) == 0 {
 			t.Fatalf("%s has no call caches", name)
 		}
 		for i, e := range cc.regCalls {
-			if e.callee != nil {
+			if e.callee != 0 {
 				t.Errorf("%s's call site %d holds its callee after its turn ended", name, i)
 			}
 		}
@@ -68,7 +67,8 @@ func TestRegCallCachesReleasedAtTurnEnd(t *testing.T) {
 	if _, err := r.Run(fns[1]); err != nil {
 		t.Fatal(err)
 	}
-	if !collected(r, ref) {
+	collectApart(r)
+	if ref.alive() {
 		t.Errorf("the object the last turn's closure captured survived it")
 	}
 }
@@ -97,12 +97,12 @@ func TestRegCallFeedbackOutlivesTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl := v.Object().fn().closure
+	cl := r.objFn(v.Object()).closure
 	if len(cl.regCalls) < 2 {
 		t.Fatalf("f has %d call caches, want 2", len(cl.regCalls))
 	}
 	for i, e := range cl.regCalls {
-		if e.callee != nil {
+		if e.callee != 0 {
 			t.Fatalf("site %d's cache holds its callee after its turn ended", i)
 		}
 	}
@@ -114,18 +114,19 @@ func TestRegCallFeedbackOutlivesTurn(t *testing.T) {
 	if err != nil || !hv.IsObject() {
 		t.Fatalf("h = %v, %v", hv, err)
 	}
-	h := weak.Make(hv.Object())
+	h := watchObject(r, hv.Object())
 	hv = Undefined
 	if _, err := r.Run(fns[1]); err != nil {
 		t.Fatal(err)
 	}
-	if !collected(r, h) {
+	collectApart(r)
+	if h.alive() {
 		t.Fatal("h, which nothing but f's call site held, survived")
 	}
 	calls := r.regCallsRestored(cl, -1)
-	var got []*Object
+	var got []Object
 	for _, e := range calls {
-		if e.callee != nil {
+		if e.callee != 0 {
 			got = append(got, e.callee)
 		}
 	}
@@ -155,7 +156,7 @@ func TestRegCallsReleaseTheTurnsOwn(t *testing.T) {
 	last := compileForTest(t, `f() + held()`)
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	r.global.setOwnRaw(r.atoms.intern("held"), r.NewFunction("held", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("held"), r.NewFunction("held", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		return Float(float64(len(r.weakMapRegistry().calls.held))), nil
 	}), propDefault)
 	if _, err := r.Run(setup); err != nil {
@@ -179,9 +180,9 @@ func TestRegCallsReleaseTheTurnsOwn(t *testing.T) {
 // it lives: what a script cannot ask within one turn, where a WeakRef's
 // target lives to the turn's end.
 func callReleaseHooks(r *Runtime) {
-	var ref weak.Pointer[Object]
+	var ref *heapWeakObj
 	set := func(name string, n int, fn func(rt *Runtime, this Value, args []Value) (Value, error)) {
-		r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, n, fn)), propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, n, fn)), propDefault)
 	}
 	set("collect", 0, func(*Runtime, Value, []Value) (Value, error) {
 		// A cycle, and its count (gcEpoch), which a finalizer the cycle
@@ -191,15 +192,16 @@ func callReleaseHooks(r *Runtime) {
 		for i := 0; i < 1000 && gcEpoch.Load() == e; i++ {
 			time.Sleep(time.Millisecond)
 		}
+		collectApart(r)
 		runtime.GC()
 		return Undefined, nil
 	})
 	set("track", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		ref = weak.Make(args[0].Object())
+		ref = watchObject(r, args[0].Object())
 		return Undefined, nil
 	})
 	set("alive", 0, func(*Runtime, Value, []Value) (Value, error) {
-		return Bool(ref.Value() != nil), nil
+		return Bool(ref != nil && ref.alive()), nil
 	})
 }
 
@@ -254,8 +256,8 @@ func TestRegCallsRestoredAsTheSiteFillsThem(t *testing.T) {
 	defer r.Close()
 	var cl *closure
 	var filled []regCallCache
-	r.global.setOwnRaw(r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		cl = args[0].Object().fn().closure
+	r.objSetOwnRaw(r.global, r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		cl = r.objFn(args[0].Object()).closure
 		filled = append([]regCallCache(nil), cl.regCalls...)
 		return Undefined, nil
 	})), propDefault)
@@ -276,7 +278,7 @@ func TestRegCallsRestoredAsTheSiteFillsThem(t *testing.T) {
 	}
 	site := -1
 	for i, e := range filled {
-		if e.callee != nil {
+		if e.callee != 0 {
 			site = i
 		}
 	}
@@ -286,7 +288,7 @@ func TestRegCallsRestoredAsTheSiteFillsThem(t *testing.T) {
 	want := filled[site]
 	got := r.regCallsRestored(cl, site)[site]
 	if got.callee != want.callee || got.cl != want.cl || got.rc != want.rc || got.kind != want.kind {
-		t.Errorf("g's site restored as callee %p closure %p code %p kind %#x; filled as %p %p %p %#x",
+		t.Errorf("g's site restored as callee %#x closure %p code %p kind %#x; filled as %#x %p %p %#x",
 			got.callee, got.cl, got.rc, got.kind, want.callee, want.cl, want.rc, want.kind)
 	}
 }
@@ -311,8 +313,8 @@ func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
 				defer r.Close()
 				var cl *closure
 				var filled []regCallCache
-				r.global.setOwnRaw(r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-					cl = args[0].Object().fn().closure
+				r.objSetOwnRaw(r.global, r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+					cl = r.objFn(args[0].Object()).closure
 					filled = append([]regCallCache(nil), cl.regCalls...)
 					return Undefined, nil
 				})), propDefault)
@@ -333,7 +335,7 @@ func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
 				own, ordinary, typed := cl.reg.rc.CallSites, 0, 0
 				got := r.regCallsRestored(ask, -1)
 				for i, want := range filled {
-					if want.callee == nil {
+					if want.callee == 0 {
 						continue
 					}
 					if i < own {
@@ -343,7 +345,7 @@ func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
 					}
 					g := got[i]
 					if g.callee != want.callee || g.cl != want.cl || g.rc != want.rc || g.kind != want.kind {
-						t.Errorf("site %d of %d, %d the ordinary code's, restored as callee %p closure %p code %p kind %#x; filled as %p %p %p %#x",
+						t.Errorf("site %d of %d, %d the ordinary code's, restored as callee %#x closure %p code %p kind %#x; filled as %#x %p %p %#x",
 							i, len(filled), own, g.callee, g.cl, g.rc, g.kind, want.callee, want.cl, want.rc, want.kind)
 					}
 				}

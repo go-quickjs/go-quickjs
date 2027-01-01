@@ -84,7 +84,7 @@ func TestBaselineTypedFloatEqNaN(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != feqNaNWant {
+				if got := r.strGo(v.String()); got != feqNaNWant {
 					t.Errorf("got %s\nwant %s", got, feqNaNWant)
 				}
 				if r.jit.blTyped == 0 {

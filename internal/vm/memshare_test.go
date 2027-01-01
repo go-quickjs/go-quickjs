@@ -38,7 +38,7 @@ func TestMemoryWalksShareNoMark(t *testing.T) {
 		}
 		done.Wait()
 	}
-	if absentHolder.mark != processMark {
-		t.Errorf("absentHolder marked %d by a walk", absentHolder.mark)
+	if absentHolder != ^Object(0) {
+		t.Errorf("absentHolder sentinel changed: %#x", absentHolder)
 	}
 }

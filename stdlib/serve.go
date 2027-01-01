@@ -64,6 +64,9 @@ type Serve struct {
 // The server keeps the loop running until it is closed, so a program whose last
 // act is to start one does not exit.
 func Servers(rt *quickjs.Runtime, cfg *Serve) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	if cfg == nil {
 		cfg = &Serve{}
 	}

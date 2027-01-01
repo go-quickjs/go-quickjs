@@ -98,7 +98,7 @@ func (h *Heap) RequestMajorGC() {
 // what has been allocated outside the blocks since: what the trigger of a
 // major collection goes by.
 func (h *Heap) inUse() uint64 {
-	return h.occupiedLineBytes + h.largeObjectBytes + h.externs.goBytes + h.externs.nonGoBytes + h.recordBytes
+	return h.occupiedLineBytes + h.largeObjectBytes + h.externs.goBytes + h.recordBytes
 }
 
 // lastInUse is what the heap had in use at its last major collection, and the
@@ -130,6 +130,10 @@ func (h *Heap) lastInUse() uint64 { return h.lastMajorInUse + h.hostRoots.held.b
 // however many come: how often they do is by what a host allocates, and says
 // nothing of what is dead here, while marking all of a large heap for each,
 // on the script's thread, took up to 9% of a long run.
+//
+// What it frees kept memory on Go's heap that the cycle just over found live,
+// and only the next one frees. That one is due at a goal set by what this one
+// found, dead realms and all: Go's collector is told what of it has died.
 func (h *Heap) AfterGoCycle() bool {
 	if h.closed {
 		return false
@@ -150,7 +154,11 @@ func (h *Heap) AfterGoCycle() bool {
 	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) {
 		return false
 	}
+	onGo := h.onGo()
 	h.CollectMajor()
+	if now := h.onGo(); now < onGo {
+		gopace.Dropped(onGo - now)
+	}
 	return true
 }
 

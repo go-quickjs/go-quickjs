@@ -52,7 +52,7 @@ func TestRegNativeFeedbackSelected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return without.strGo(v.String())
 	}
 	want := run()
 	var ctxs []*nativeCtx

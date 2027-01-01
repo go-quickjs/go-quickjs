@@ -45,7 +45,7 @@ func TestJITStrictEvalAssigns(t *testing.T) {
 				function p(x) { const g = () => eval('x += 1'); let s = 0; for (let i = 0; i < 3; i++) { s += x; g() } return s * 10 + x }`)
 			for range 5 {
 				both.agree(t, `f()`, `p(1)`)
-				if v, err := both.jit.Run(compileForTest(t, `f() + ',' + p(1)`)); err != nil || v.String().Go() != "64,64" {
+				if v, err := both.jit.Run(compileForTest(t, `f() + ',' + p(1)`)); err != nil || both.jit.strGo(v.String()) != "64,64" {
 					t.Fatalf("got %v, %v; want 64,64", v, err)
 				}
 			}

@@ -88,7 +88,7 @@ func TestRegNativeAbsentReads(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !v.IsNumber() || v.num != 1380 {
+				if !v.IsNumber() || v.Number() != 1380 {
 					t.Fatalf("els(240, 4) = %v, want 1380 (Node's)", v)
 				}
 			}

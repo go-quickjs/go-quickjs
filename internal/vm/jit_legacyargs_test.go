@@ -33,8 +33,8 @@ func TestJITLegacyArgumentsParameterState(t *testing.T) {
 				p := compileForTest(t, `legacy(42)`)
 				for range 12 {
 					v, err := r.Run(p)
-					if err != nil || v.String().Go() != "1:42" {
-						t.Fatalf("got %q, %v; want 1:42", v.String().Go(), err)
+					if err != nil || r.strGo(v.String()) != "1:42" {
+						t.Fatalf("got %q, %v; want 1:42", r.strGo(v.String()), err)
 					}
 				}
 				e := jitNativeForTest(t, r, "legacy")

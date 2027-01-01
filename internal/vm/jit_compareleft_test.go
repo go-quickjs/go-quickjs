@@ -112,7 +112,7 @@ func TestJITCompareLeftToItsExit(t *testing.T) {
 					if n := r.JITStats().Unframed; n[0]+n[1] != uint64(refused) {
 						t.Errorf("%d counted as found no frame, %d refused one", n[0]+n[1], refused)
 					}
-					return v.String().Go(), refused
+					return r.strGo(v.String()), refused
 				}
 				want, _ := answer(false, true)
 				for _, every := range []bool{true, false} {

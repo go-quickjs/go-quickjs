@@ -84,7 +84,7 @@ func TestJITHoleStores(t *testing.T) {
 			t.Fatal(err)
 		}
 		gv, err := r.Run(compileForTest(t, `fill(300)`))
-		if err != nil || gv.String().Go() != wv.String().Go() {
+		if err != nil || r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("round %d: %v, %v; interpreter %v", i, gv, err, wv)
 		}
 	}
@@ -106,9 +106,9 @@ func TestJITHoleStores(t *testing.T) {
 	jitNativeForTest(t, r, "nums")
 }
 
-// What TestJITHoleStores does while the collector marks: a reference
-// stored into a hole with Go's write barrier (jit's storeRef), every
-// register native code may keep given junk across it.
+// What TestJITHoleStores does while Go's collector marks, every register
+// native code may keep given junk across its barrier: a reference stored
+// into a hole takes the element barrier alone.
 func TestJITHoleStoresMarking(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {

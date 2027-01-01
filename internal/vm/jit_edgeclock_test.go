@@ -55,6 +55,10 @@ var end = { n: 0, valueOf() { with ({}) {} return end.n } };
 function until(end) { var s = 0, i = 0; do { s = (s + i) | 0; i++ } while (i < end); return s }
 function compares(c, n) { var s = 0; end.n = n; for (var j = 0; j < c; j++) s = (s + until(end)) | 0; return s }
 
+function bigs(c, n) { var s = 0; for (var j = 0; j < c; j++) { var x = 1n << 70n; for (var i = 0; i < n; i++) x = x + 3n; s = (s + Number(x & 1023n)) | 0 } return s }
+var getters = Array.from({ length: 24 }, (_, i) => Object.defineProperty({ ["k" + i]: i }, "v", { get() { with ({}) {} return i } }));
+function gets(c, n) { var s = 0; for (var j = 0; j < c; j++) for (var i = 0; i < n; i++) s = (s + getters[i % 24].v) | 0; return s }
+
 var many = new Array(64).fill(1), sum = 0;
 function each(x) { sum = (sum + x) | 0 }
 function builtins(c, n) { sum = 0; for (var k = 0; k * 64 < c * n; k++) many.forEach(each); return sum }
@@ -97,6 +101,8 @@ var edgeClockCases = []struct {
 	{"exits", func(c, n int) int { return c + 3*c*n }, func(c, n int) int { return 1 + 6*c }, func(c, n int) int { return 1 + 3*c }},
 	{"throws", func(c, n int) int { return c + c*n }, func(c, n int) int { return 1 + 2*c }, func(c, n int) int { return 1 + c }},
 	{"compares", func(c, n int) int { return c + c*(n-1) }, func(c, n int) int { return 1 + c }, func(c, n int) int { return 1 + c }},
+	{"bigs", func(c, n int) int { return c + c*n }, func(c, n int) int { return 1 }, func(c, n int) int { return 1 + 2*c }},
+	{"gets", func(c, n int) int { return c + c*n }, func(c, n int) int { return 1 + c*n }, func(c, n int) int { return 1 + c }},
 	{"builtins", func(c, n int) int { return (c*n + 63) / 64 }, func(c, n int) int { return 1 + 3*(c*n+63) }, func(c, n int) int { return 1 }},
 	{"leafs", func(c, n int) int { return c + 64*c }, func(c, n int) int { return 1 + 64*c }, func(c, n int) int { return 1 + 2*c }},
 	{"typed", func(c, n int) int { return c + c*n }, func(c, n int) int { return 2 + c }, func(c, n int) int { return 1 + c }},
@@ -142,7 +148,7 @@ func edgeClockRun(t *testing.T, cfg Config, setup func(r *Runtime)) {
 					t.Fatalf("call %d gave %s, want %s", k, got, want)
 				}
 				if fell < edges-lasts || fell > edges+polls {
-					t.Errorf("call %d: the clock fell %d, want the %d edges run, at most %d polls and %d loops' last edges", k, fell, edges, polls, lasts)
+					countErrorf(t, "call %d: the clock fell %d, want the %d edges run, at most %d polls and %d loops' last edges", k, fell, edges, polls, lasts)
 				}
 			}
 			if tc.name == "typed" && cfg.JIT && !cfg.JITNoBaseline && blArch() && nativeTypedBaselineTable != 0 {
@@ -305,7 +311,7 @@ func TestEdgeClockComparisonEndsBudget(t *testing.T) {
 	// call's thousandth turn spend the last of the work.
 	asked, cut, spent := 0, false, 0
 	var until *closureCode
-	r.global.setOwnRaw(r.atoms.intern("limit"), Obj(r.newNativeFunc("limit", 0, func(*Runtime, Value, []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("limit"), Obj(r.newNativeFunc("limit", 0, func(*Runtime, Value, []Value) (Value, error) {
 		if asked++; asked == 1000 && cut {
 			until.jitRegEdges = 1
 		} else if asked == 1001 && cut && until.jitRegEdges != 1 {
@@ -328,10 +334,10 @@ func TestEdgeClockComparisonEndsBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		if fell := before - r.edgeClock(); fell < n-1 || fell > n+1 {
-			t.Errorf("call %d: the clock fell %d, want %d edges", k, fell, n-1)
+			countErrorf(t, "call %d: the clock fell %d, want %d edges", k, fell, n-1)
 		}
 	}
 	if spent < 8 {
-		t.Errorf("%d calls spent the work at a comparison, want most of 16", spent)
+		countErrorf(t, "%d calls spent the work at a comparison, want most of 16", spent)
 	}
 }

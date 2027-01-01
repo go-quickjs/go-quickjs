@@ -68,7 +68,7 @@ func TestSlotTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "7,150,true,false,,again,200,k3"; got != want {
+	if got, want := r.strGo(v.String()), "7,150,true,false,,again,200,k3"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

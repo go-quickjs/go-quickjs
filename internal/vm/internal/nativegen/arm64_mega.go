@@ -29,10 +29,25 @@ func (g *armGen) siteKey(dst Reg) {
 // is its scratch.
 func (g *armGen) sharedMix(idx, s, key, tmp Reg) {
 	a := g.a
-	a.LoadU32(idx, s, off("shape.num"))
+	a.LoadU32(idx, s, offShapeNum)
 	a.EorLsl(idx, idx, key, 24)
 	a.MovImm(tmp, 0x9e3779b97f4a7c15)
 	a.Mul(idx, idx, tmp)
+}
+
+// loadShape loads the *shape of the engine-heap object at obj into dst
+// via obj.Aux32 (shape.recordID) and rt.shapeTable[id], jumping to fail if
+// id == 0, out of bounds, or nil. tmp1 and tmp2 are scratch (distinct from dst and obj).
+func (g *armGen) loadShape(dst, obj, tmp1, tmp2 Reg, fail Label) {
+	a := g.a
+	a.LoadU32(tmp1, obj, offHdrAux32)
+	a.Load(dst, rCtx, ncRT)
+	a.Load(tmp2, dst, offRtShapeTable+8)
+	a.Cmp(tmp1, tmp2, true)
+	a.BCond(HS, fail)
+	a.Load(dst, dst, offRtShapeTable)
+	a.LoadIdx(dst, dst, tmp1, true)
+	a.Cbz(dst, fail, true)
 }
 
 // megaReadSlot is amd64's: readSlot whose misses at a site that has
@@ -43,7 +58,7 @@ func (g *armGen) megaReadSlot() {
 	name := a.NewLabel()
 	g.megaMiss = miss
 	g.noteMegaEntry(miss)
-	g.readSlot()
+	g.readSlot(rS)
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
 	g.final = append(g.final, func() { g.ownName(name, ret) })
@@ -74,36 +89,43 @@ func (g *armGen) noteMegaEntry(l Label) {
 // instruction; r8, r9, rD, rT and rK are its scratch.
 func (g *armGen) megaRead(miss, ret, indexed, name Label) {
 	a := g.a
-	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	found, nocell, p1, have, notAbsent := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	own := a.NewLabel()
 	dict := a.NewLabel()
-	esz := size("sharedEntry")
+	esz := sizeSharedEntry
 	a.Bind(miss)
 	g.site(rC)
-	a.LoadU8(r8, rC, off("propCache.fills"))
+	a.LoadU8(r8, rC, offPCFills)
 	a.CmpImm(r8, int64(maxCacheFills), false)
 	a.BCond(LO, dict)
+	// Reject proxies before probing sharedProp.
+	a.LoadU8(r8, rS, offHdrKind)
+	a.CmpImm(r8, int64(ClassProxy), false)
+	a.BCond(EQ, g.exit)
 	g.siteKey(rD)
 	a.ShiftImm(Lsr, r9, rD, 31, false)
 	a.Cbnz(r9, g.exit, false)
-	a.Load(r8, rS, off("Object.shape"))
-	a.Cbz(r8, name, true)
+	g.loadShape(r8, rS, r9, rK, name)
+	// Poly-proto objects are not cached in Realm.shared; fall through to own scan.
+	a.LoadU16(rC, rS, offHdrAux16)
+	a.TstImm(rC, uint64(objPolyProto), false)
+	a.BCond(NE, own)
 	g.sharedMix(r9, r8, rD, rK)
 	a.ShiftImm(Lsr, r9, r9, 64-sharedCacheBits, true)
 	a.AndImm(r9, r9, ^uint64(1), true)
 	a.MovImm(rK, uint64(esz))
 	a.Mul(r9, r9, rK)
 	a.Load(rC, rCtx, ncRT)
-	a.Load(rC, rC, rtRel(0))
+	a.Load(rC, rC, offRtRealm)
 	a.Load(rC, rC, offRealmShared)
 	a.Cbz(rC, own, true)
 	a.Op(Add, r9, r9, rC, true)
 	for k := int32(0); k < 2; k++ {
 		next := a.NewLabel()
-		a.Load(rC, r9, k*esz+off("sharedEntry.shape"))
+		a.Load(rC, r9, k*esz+offSEShape)
 		a.Cmp(r8, rC, true)
 		a.BCond(NE, next)
-		a.LoadU32(rC, r9, k*esz+off("sharedEntry.key"))
+		a.LoadU32(rC, r9, k*esz+offSEKey)
 		a.Cmp(rC, rD, false)
 		a.BCond(NE, next)
 		if k != 0 {
@@ -114,35 +136,51 @@ func (g *armGen) megaRead(miss, ret, indexed, name Label) {
 	}
 	a.B(own)
 	a.Bind(found)
-	a.Load(rC, r9, off("sharedEntry.cell"))
+	a.Load(rC, r9, offSECell)
 	a.Cbz(rC, nocell, true)
-	a.LoadU8(rC, rC, off("protoCell.valid"))
+	a.LoadU8(rC, rC, offCellValid)
 	a.Cbz(rC, g.exit, false)
-	a.Load(rS, r9, off("sharedEntry.p2"))
-	a.Cbz(rS, g.exit, true)
+	a.LoadU32(r8, r9, offSEP2)
+	a.Cbz(r8, g.exit, false)
+	a.MovImm(rK, 0xffffffff)
+	a.Cmp(r8, rK, false)
+	a.BCond(NE, notAbsent)
+	a.AddImm(rC, rCtx, int64(ncUndef), true)
+	a.B(ret)
+	a.Bind(notAbsent)
+	g.refToPtr(rS, r8, rK)
 	a.B(have)
 	a.Bind(nocell)
-	a.Load(rC, r9, off("sharedEntry.p1"))
-	a.Cbz(rC, have, true)
-	a.Load(r8, rC, off("Object.shape"))
-	a.Load(rK, r9, off("sharedEntry.s1"))
-	a.Cmp(r8, rK, true)
+	a.LoadU32(rC, r9, offSEP1)
+	a.Cbz(rC, have, false)
+	g.refToPtr(rC, rC, rK)
+	a.Load(r8, r9, offSES1)
+	a.Cbz(r8, g.exit, true)
+	a.LoadU32(r8, r8, offShapeRecordID)
+	a.LoadU32(rK, rC, offHdrAux32)
+	a.Cmp(r8, rK, false)
 	a.BCond(NE, g.exit)
-	a.Load(r8, r9, off("sharedEntry.p2"))
-	a.Cbz(r8, p1, true)
-	a.Load(rD, r8, off("Object.shape"))
-	a.Load(rK, r9, off("sharedEntry.s2"))
-	a.Cmp(rD, rK, true)
+	a.LoadU32(r8, r9, offSEP2)
+	a.Cbz(r8, p1, false)
+	g.refToPtr(r8, r8, rK)
+	a.Load(rD, r9, offSES2)
+	a.Cbz(rD, g.exit, true)
+	a.LoadU32(rD, rD, offShapeRecordID)
+	a.LoadU32(rK, r8, offHdrAux32)
+	a.Cmp(rD, rK, false)
 	a.BCond(NE, g.exit)
 	a.MovRR(rS, r8)
 	a.B(have)
 	a.Bind(p1)
 	a.MovRR(rS, rC)
 	a.Bind(have)
-	a.LoadS32(rC, r9, off("sharedEntry.idx"))
-	a.ShiftImm(Lsl, rC, rC, 4, true)
-	a.Load(rK, rS, off("Object.valp"))
-	a.Op(Add, rC, rC, rK, true)
+	a.LoadS32(r8, r9, offSEIdx)
+	a.CmpImm(r8, 0, true)
+	a.BCond(LT, g.exit)
+	a.LoadU32(r9, rS, offObjVals)
+	a.Load(rK, rCtx, ncCageBase)
+	a.AddLsl(rC, rK, r9, 3)
+	a.AddLsl(rC, rC, r8, 3)
 	a.B(ret)
 	// As amd64's: none for the shape and the key, the object's own plain
 	// data property of a table of no index.
@@ -168,8 +206,8 @@ func (g *armGen) dictRead(dict, own, ret, name Label) {
 	e.DictObject(rC)
 	e.Fail = g.exit
 	g.siteKey(rD)
-	a.Load(r9, rC, off("propCache.p1"))
-	a.Cbz(r9, own, true)
+	a.LoadU32(r9, rC, offPCP1)
+	a.Cbz(r9, own, false)
 	e.DictProto(func() { a.B(ret) })
 }
 
@@ -191,40 +229,44 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	dict, given := a.NewLabel(), a.NewLabel()
 	a.Bind(miss)
 	g.site(rC)
-	a.LoadU8(r8, rC, off("propCache.fills"))
+	a.LoadU8(r8, rC, offPCFills)
 	a.CmpImm(r8, int64(maxCacheFills), false)
 	a.BCond(LO, dict)
 	a.Bind(given)
-	a.LoadU8(r8, rS, offObjClass)
+	a.LoadU8(r8, rS, offHdrKind)
 	a.CmpImm(r8, int64(ClassObject), false)
 	a.BCond(NE, g.exit)
 	g.siteKey(rC)
 	a.ShiftImm(Lsr, r9, rC, 31, false)
 	a.Cbnz(r9, g.exit, false)
-	a.Load(r8, rS, off("Object.shape"))
-	a.Cbz(r8, g.exit, true)
+	g.loadShape(r8, rS, r9, rK, g.exit)
 	g.props().OwnWrite(indexed, deep, func() {
-		g.loadValue(rD)
-		g.storeValue()
+		// rW = slot addr, r8 = prop index, rD = &regs[B], rS = objPtr.
+		// Load cageBase from rCtx (baseline's megaStep does not pin rCage).
+		done := a.NewLabel()
+		a.Load(r9, rD, 0)
+		a.Store(rW, 0, r9)
+		g.propBarrier(rS, r8, r9, done)
+		a.Bind(done)
+		g.next()
 	})
 	// An addition the realm's cache holds, as amd64's: the object's flags
 	// first.
 	a.Bind(deep)
-	a.LoadU16(rK, rS, offObjFlags)
+	a.LoadU16(rK, rS, offHdrAux16)
 	a.MovImm(rT, uint64(objExtensible|objPolyProto))
 	a.Op(And, rK, rK, rT, false)
 	a.CmpImm(rK, int64(objExtensible), false)
 	a.BCond(NE, g.exit)
-	a.Load(r8, rS, off("Object.shape"))
-	a.Cbz(r8, g.exit, true)
+	g.loadShape(r8, rS, r9, rK, g.exit)
 	g.sharedMix(r9, r8, rC, rK)
 	a.ShiftImm(Lsr, r9, r9, 64-sharedCacheBits+deepWaysLog, true)
 	a.ShiftImm(Lsl, r9, r9, deepWaysLog, true)
 	a.MovImm(rK, uint64(dsz))
 	a.Mul(r9, r9, rK)
 	a.Load(rK, rCtx, ncRT)
-	a.Load(rK, rK, rtRel(0))
-	a.Load(rK, rK, offRealmDeep)
+	a.Load(rK, rK, offRtRealm)
+	a.Load(rK, rK, off("Realm.deep"))
 	a.Cbz(rK, g.exit, true)
 	a.Op(Add, r9, r9, rK, true)
 	for w := int32(0); w < 1<<deepWaysLog; w++ {
@@ -242,31 +284,39 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 		a.Bind(next)
 	}
 	a.B(g.exit)
+	// Walk prototype chain against deepAdd.up ([8]Object, 4-byte Refs) and
+	// deepAdd.shapes ([8]*shape, 8-byte pointers).
 	a.Bind(found)
 	a.Store(rCtx, scr(sI), rD)
-	a.Load(rW, r8, off("shape.proto"))
-	a.LoadS32(rC, r9, off("deepAdd.n"))
-	a.AddImm(r8, r9, int64(off("deepAdd.up")), true)
+	a.LoadU32(rW, r8, offShapeProto)
+	a.LoadS32(rT, r9, off("deepAdd.n"))
+	a.Store(rCtx, scr(sEnd), rT)
+	a.MovImm(rC, 0) // index i = 0..n-1
 	a.Bind(chain)
-	a.Cbz(rC, end, false)
-	a.Load(rK, r8, 0)
-	a.Cmp(rW, rK, true)
+	g.cmpMem(rC, rCtx, scr(sEnd))
+	a.BCond(HS, end)
+	a.Cbz(rW, g.exit, false)
+	a.AddLsl(r8, r9, rC, 2)
+	a.LoadU32(rK, r8, off("deepAdd.up"))
+	a.Cmp(rW, rK, false)
 	a.BCond(NE, g.exit)
-	a.Load(rD, rW, off("Object.shape"))
-	a.Load(rK, r8, off("deepAdd.shapes")-off("deepAdd.up"))
-	a.Cmp(rD, rK, true)
-	a.BCond(NE, g.exit)
-	a.LoadU16(rD, rW, offObjFlags)
+	g.refToPtr(rD, rW, rK)
+	a.LoadU16(rK, rD, offHdrAux16)
 	a.MovImm(rT, uint64(objPolyProto))
-	a.Tst(rD, rT, false)
+	a.Tst(rK, rT, false)
 	a.BCond(NE, g.exit)
-	a.Load(rW, rW, off("Object.shape"))
-	a.Load(rW, rW, off("shape.proto"))
-	a.AddImm(r8, r8, 8, true)
-	a.SubsImm(rC, rC, 1, false)
+	a.AddLsl(r8, r9, rC, 3)
+	a.Load(r8, r8, off("deepAdd.shapes"))
+	a.Cbz(r8, g.exit, true)
+	a.LoadU32(rW, r8, offShapeRecordID)
+	a.LoadU32(rK, rD, offHdrAux32)
+	a.Cmp(rW, rK, false)
+	a.BCond(NE, g.exit)
+	a.LoadU32(rW, r8, offShapeProto)
+	a.AddImm(rC, rC, 1, true)
 	a.B(chain)
 	a.Bind(end)
-	a.Cbnz(rW, g.exit, true)
+	a.Cbnz(rW, g.exit, false)
 	a.Load(r8, r9, off("deepAdd.next"))
 	a.Load(rD, rCtx, scr(sI))
 	a.B(store)
@@ -299,9 +349,15 @@ func (g *armGen) megaReadIndexed(indexed, ret Label) {
 // has an index, the object in rS, the key in rC and the value's address in
 // rD, written in place; a key the object has not goes on to deep.
 func (g *armGen) megaWriteIndexed(indexed, deep Label) {
+	a := g.a
 	g.props().OwnWriteIndexed(indexed, deep, func() {
-		g.loadValue(rD)
-		g.storeValue()
+		// rW = slot addr, r8 = prop index, rD = &regs[B], rS = objPtr.
+		done := a.NewLabel()
+		a.Load(r9, rD, 0)
+		a.Store(rW, 0, r9)
+		g.propBarrier(rS, r8, r9, done)
+		a.Bind(done)
+		g.next()
 	})
 }
 
@@ -310,6 +366,6 @@ func (g *armGen) megaWriteIndexed(indexed, deep Label) {
 func (g *armGen) props() *propread.ARM64 {
 	return &propread.ARM64{A: g.a, L: propLayout(), Fail: g.exit, Site: g.site, Realm: func(dst Reg) {
 		g.a.Load(dst, rCtx, ncRT)
-		g.a.Load(dst, dst, rtRel(0))
+		g.a.Load(dst, dst, offRtRealm)
 	}}
 }

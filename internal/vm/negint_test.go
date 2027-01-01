@@ -27,7 +27,7 @@ func TestNegativeIntLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\n got %s\nwant %s", got, want)
 	}
 }

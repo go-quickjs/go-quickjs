@@ -37,12 +37,12 @@ func TestJSONLayoutMadeOnSecondObject(t *testing.T) {
 		want.WriteString(`{"a":1,"k` + strconv.Itoa(i) + `":` + strconv.Itoa(i) + `}`)
 	}
 	want.WriteString(`]|[{"b":0,"c":true},{"b":1,"c":true},{"b":2,"c":true}]`)
-	if got := v.String().Go(); got != want.String() {
+	if got := r.strGo(v.String()); got != want.String() {
 		t.Fatalf("got %s\nwant %s", got, want.String())
 	}
 	made := 0
-	for _, e := range globalObject(r, "once").elemsOf() {
-		s := e.Object().shape
+	for _, e := range r.objElems(globalObject(r, "once")) {
+		s := r.objShape(e.Object())
 		if s.unique || s.loose {
 			t.Fatalf("an object of its own keys has a layout of its own; want a shared one, as the test is about those")
 		}
@@ -53,13 +53,13 @@ func TestJSONLayoutMadeOnSecondObject(t *testing.T) {
 	if made != 0 {
 		t.Errorf("%d jsonLayouts made for 50 layouts each met once; want 0", made)
 	}
-	tw := globalObject(r, "twice").elemsOf()
-	s := tw[0].Object().shape
+	tw := r.objElems(globalObject(r, "twice"))
+	s := r.objShape(tw[0].Object())
 	if s.side == nil || s.side.json == nil {
 		t.Fatalf("no jsonLayout for a layout met three times")
 	}
 	for _, e := range tw[1:] {
-		if e.Object().shape != s {
+		if r.objShape(e.Object()) != s {
 			t.Fatalf("the objects of one literal have different layouts")
 		}
 	}
@@ -83,7 +83,7 @@ func TestJSONLayoutSecondObjectToJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `["p1","p2","p3",{"x":4},{"x":5}]|[{"x":1},{"x":2},{"x":3},{"x":4},{"x":5}]`
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }

@@ -21,10 +21,10 @@ func asmAnswers(t *testing.T, name, call, mod, export string) {
 			scriptAnswers(t, r, name, call, false)
 			m, _ := r.GetProp(Obj(r.Global()), r.Intern(mod))
 			f, _ := r.GetProp(m, r.Intern(export))
-			if !f.IsObject() || f.Object().fn() == nil {
+			if !f.IsObject() || r.objFn(f.Object()) == nil {
 				t.Fatalf("%s.%s is no function", mod, export)
 			}
-			if ran := f.Object().fn().closure.regTyped != nil; ran != c.typed {
+			if ran := r.objFn(f.Object()).closure.regTyped != nil; ran != c.typed {
 				t.Errorf("the module ran typed %v", ran)
 			}
 		})

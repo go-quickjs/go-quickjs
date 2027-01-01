@@ -120,13 +120,13 @@ func testJITTypedArrayMapFilter(t *testing.T, built *jitBuiltForTest) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.src, err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s = %s, want %s", c.src, got, c.want)
 		}
 	}
 	entry := func(name string) jitNamedStateForTest { return jitNamedOfForTest(r, built, name) }
 	if r.jit.loopsFinished == 0 {
-		t.Error("Go went on with no loop")
+		countErrorf(t, "Go went on with no loop")
 	}
 	for _, c := range []struct{ fn, cb, run string }{
 		{"mapTwice", "mapCb", "drive_mapTwice(10, i32)"}, {"filterOdd", "filterCb", "drive_filterOdd(10, i32)"},
@@ -134,7 +134,7 @@ func testJITTypedArrayMapFilter(t *testing.T, built *jitBuiltForTest) {
 		n, cb := entry(c.fn), entry(c.cb)
 		e := n.e
 		if e == nil || !n.code || !n.loops || cb.link == nil {
-			t.Errorf("%s makes no loop of its call: %+v", c.fn, e)
+			countErrorf(t, "%s makes no loop of its call: %+v", c.fn, e)
 			continue
 		}
 		hosts, in, finished := e.ssaStats.hosts, cb.link.in, r.jit.loopsFinished
@@ -142,18 +142,18 @@ func testJITTypedArrayMapFilter(t *testing.T, built *jitBuiltForTest) {
 			t.Fatal(err)
 		}
 		if k := cb.link.in - in; k != 0 || len(entry(c.fn).inlined) == 0 {
-			t.Errorf("%s's callback called natively %d times, not inlined", c.fn, k)
+			countErrorf(t, "%s's callback called natively %d times, not inlined", c.fn, k)
 		}
 		if n := e.ssaStats.hosts - hosts; n != 0 {
-			t.Errorf("%s left its code %d times", c.fn, n)
+			countErrorf(t, "%s left its code %d times", c.fn, n)
 		}
 		if n := r.jit.loopsFinished - finished; n != 0 {
-			t.Errorf("Go finished %s's loop %d times", c.fn, n)
+			countErrorf(t, "Go finished %s's loop %d times", c.fn, n)
 		}
 	}
 	for _, name := range []string{"mapOther", "shrinkMap", "shrinkFilter", "throwsMap", "badResult"} {
 		if n := entry(name); n.e == nil || !n.code || !n.loops {
-			t.Errorf("%s makes no loop of its call: %+v", name, n.e)
+			countErrorf(t, "%s makes no loop of its call: %+v", name, n.e)
 		}
 	}
 }

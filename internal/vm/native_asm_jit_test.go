@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // asmJITNative reports, for each function of the module object mod of r
@@ -18,11 +20,11 @@ func asmJITNative(r *Runtime, mod string, names []string) map[string]string {
 	m, _ := r.GetProp(Obj(r.Global()), r.Intern(mod))
 	for _, name := range names {
 		f, _ := r.GetProp(m, r.Intern(name))
-		if !f.IsObject() || f.Object().fn() == nil {
+		if !f.IsObject() || r.objFn(f.Object()) == nil {
 			out[name] = "no function"
 			continue
 		}
-		cl := f.Object().fn().closure
+		cl := r.objFn(f.Object()).closure
 		t := cl.regTyped
 		switch {
 		case t == nil || t.typedExt().asmCl != nil && t.typedExt().asmCl != cl:
@@ -74,7 +76,7 @@ func TestAsmJIT(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n")
+			got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n")
 			if got != w {
 				gl, wl := strings.Split(got, "\n"), strings.Split(w, "\n")
 				for i := range min(len(gl), len(wl)) {
@@ -120,7 +122,7 @@ func TestAsmJITBackground(t *testing.T) {
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}
-		if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != w {
+		if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != w {
 			t.Fatalf("round %d differs from Node:\n%s", round, firstDiff(got, w))
 		}
 		for _, j := range r.jit.regJobs {
@@ -171,7 +173,7 @@ var many = Many(globalThis, {}, new ArrayBuffer(65536));
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "2,3,4,5,6,7,8,9"; got != want {
+		if got, want := r.strGo(v.String()), "2,3,4,5,6,7,8,9"; got != want {
 			t.Errorf("round %d: results %s, want %s", round, got, want)
 		}
 		for _, j := range r.jitState().regJobs {
@@ -242,7 +244,7 @@ var tableCalls = TableCalls(globalThis, {}, new ArrayBuffer(65536));
 	for range 200 {
 		want += run(1024)
 	}
-	if got := v.String().Go(); got != fmt.Sprint(want) {
+	if got := r.strGo(v.String()); got != fmt.Sprint(want) {
 		t.Fatalf("the sum is %s, want %d", got, want)
 	}
 	for op, n := range r.RegNativeStats().GoCallOps {
@@ -330,7 +332,7 @@ var tableEight = TableEight(globalThis, {}, new ArrayBuffer(65536));
 			}
 			r.jitState().reporting = true
 			v := jitRunGoCallWork(t, r, "var s = 0; for (var j = 0; j < 50; j++) s = (s + tableEight.run(1024)) | 0; ''+s")
-			if got := v.String().Go(); got != fmt.Sprint(want) {
+			if got := r.strGo(v.String()); got != fmt.Sprint(want) {
 				t.Fatalf("the sum is %s, want %d", got, want)
 			}
 			if !c.stress {
@@ -397,7 +399,7 @@ function each(n) { var a = []; for (var j = 0; j < n; j++) a.push(j & 15); retur
 	}
 	r.jitState().reporting = true
 	v := jitRunGoCallWork(t, r, "''+drive(2000)")
-	if got, want := v.String().Go(), fmt.Sprint(int32(2000*55)); got != want {
+	if got, want := r.strGo(v.String()), fmt.Sprint(int32(2000*55)); got != want {
 		t.Fatalf("drive(2000) is %s, want %s", got, want)
 	}
 	for op, n := range r.RegNativeStats().GoCallOps {
@@ -419,8 +421,8 @@ function each(n) { var a = []; for (var j = 0; j < n; j++) a.push(j & 15); retur
 	}
 	want := "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1|2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2|RangeError: poke 7|" +
 		"4,4,4,4,4,4,4,0,0,0,0,0,0,0,0,0|0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
-	if got.String().Go() != want {
-		t.Errorf("got  %s\nwant %s", got.String().Go(), want)
+	if r.strGo(got.String()) != want {
+		t.Errorf("got  %s\nwant %s", r.strGo(got.String()), want)
 	}
 	for name, how := range asmJITNative(r, "callsMod", []string{"fib", "hit"}) {
 		if how != "native" {
@@ -486,7 +488,7 @@ heapOut.push(heapCalls.sum(32, 3), heapCalls.sum(32, -1));
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), "692,692,109,0,0"; got != want {
+			if got, want := r.strGo(v.String()), "692,692,109,0,0"; got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			for name, how := range asmJITNative(r, "heapCalls", []string{"sum", "fill"}) {
@@ -533,7 +535,7 @@ func TestAsmJITMicroKernels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s", got)
 			}
 			if n := len(inlined["callLeaf"]); n != 1 {
@@ -565,13 +567,43 @@ func TestAsmJITStackPositions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != want {
+		if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != want {
 			t.Errorf("stress %v: stacks\n%s\nwant\n%s", stress, got, want)
 		}
 		for name, how := range asmJITNative(r, "posModule", []string{"outer", "thrower", "deep"}) {
 			if how != "native" {
-				t.Errorf("stress %v: %s: %s", stress, name, how)
+				countErrorf(t, "stress %v: %s: %s", stress, name, how)
 			}
+		}
+	}
+}
+
+// TestAsmJITRecursionContexts has a recursion of typed code whose levels
+// leave native code as they go, up to the depth limit, collecting at every
+// safepoint: a level Go finishes goes on in its own context, so that the
+// contexts are never more than the frames. In one past it, they ran out
+// before the frames did, and Go could make no view of the level that left.
+func TestAsmJITRecursionContexts(t *testing.T) {
+	t.Parallel()
+	const depth = 600
+	const src = asmPosSrc + `
+		;function posDeep() {
+			try { return posModule.deep(1e7) } catch (e) { return e.name + posModule.deep(9) }
+		}
+		posDeep() + posDeep()`
+	for _, stress := range []bool{false, true} {
+		r := newTestRuntime(t, Config{JIT: true, MaxCallDepth: depth})
+		if stress {
+			r.jitStress = jitStressConfig{threshold: true, budget: 3, deopt: 7}
+		}
+		r.heap.SetChecks(heap.Checks{Stress: heap.StressMajor})
+		past := 0 // how far a run's context was past its frame
+		r.jitTest.viewTopSet = func(_ jitViewSite, idx, _ int) { past = max(past, idx-r.frameDepth) }
+		if got := stressRun(t, r, src); got != "RangeError9RangeError9" {
+			t.Errorf("stress %v: %s", stress, got)
+		}
+		if past != 0 {
+			t.Errorf("stress %v: a run in a context %d past its frame", stress, past)
 		}
 	}
 }
@@ -623,7 +655,7 @@ func TestAsmJITOps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != typed {
+			if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != typed {
 				t.Errorf("native code differs from the typed interpreter:\n%s", firstDiff(got, typed))
 			}
 			for name, how := range asmJITNative(r, "asmOpsModule", []string{"iop", "ibr", "dop", "dbr", "store", "load", "loadOff", "globals", "loop"}) {
@@ -689,7 +721,7 @@ function check() {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 			if how := asmJITNative(r, "constDiv", []string{"run"})["run"]; how != "native" {
@@ -743,7 +775,7 @@ func TestJITAsmBothWaysCodeLetGo(t *testing.T) {
 				if err != nil {
 					return err.Error()
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			run(asmBothWays + `
 				var turn = 0;
@@ -765,4 +797,18 @@ func TestJITAsmBothWaysCodeLetGo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAsmNaNsOverACollectionJIT is TestAsmNaNsOverACollection with the JIT.
+func TestAsmNaNsOverACollectionJIT(t *testing.T) {
+	t.Parallel()
+	t.Run("both tiers", func(t *testing.T) {
+		t.Parallel()
+		checkAsmNaNs(t, Config{JIT: true})
+	})
+	t.Run("baseline", func(t *testing.T) {
+		t.Parallel()
+		jitTestSwitch(t, func(c *jitTestConfig) { c.baselineOnly, c.baselineTier = true, true })
+		checkAsmNaNs(t, Config{JIT: true})
+	})
 }

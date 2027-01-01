@@ -49,23 +49,23 @@ var (
 	// HostConstructor returns a constructor named name, of length length,
 	// whose prototype property is proto, calling fn. It is not made a
 	// global.
-	HostConstructor func(r *Runtime, name string, length int, proto *Object, fn NativeFunc) *Object
+	HostConstructor func(r *Runtime, name string, length int, proto Object, fn NativeFunc) Object
 	// HostObject returns an ordinary extensible object of prototype proto
 	// carrying data.
-	HostObject func(proto *Object, data any) *Object
+	HostObject func(r *Runtime, proto Object, data any) Object
 	// HostData returns the data an object made by HostObject carries, or
 	// nil for any other value.
-	HostData func(v Value) any
+	HostData func(r *Runtime, v Value) any
 	// HostProtoFromNewTarget returns the prototype a constructor being
 	// called with new should give its object: new.target's prototype
 	// property if it is an object, fallback otherwise.
-	HostProtoFromNewTarget func(r *Runtime, fallback *Object) (*Object, error)
+	HostProtoFromNewTarget func(r *Runtime, fallback Object) (Object, error)
 	// HostToBigInt64 converts v to a BigInt, as BigInt arithmetic converts
 	// its operands, throwing a TypeError for a Number, and returns its value
 	// modulo 2^64 as an int64.
 	HostToBigInt64 func(r *Runtime, v Value) (int64, error)
 	// HostBigInt64 returns the BigInt of v.
-	HostBigInt64 func(v int64) Value
+	HostBigInt64 func(r *Runtime, v int64) Value
 	// HostArrayBuffer returns an ArrayBuffer over b, memory owner keeps,
 	// which script cannot detach or transfer. A resizable one, of
 	// maxByteLength max, is resized by resize.
@@ -85,7 +85,7 @@ var (
 	HostJITMemoryLimit func(r *Runtime) int64
 	// HostDefineLazyGlobal defines the global name, made by build the first
 	// time it is read.
-	HostDefineLazyGlobal func(r *Runtime, name string, build func(*Runtime) *Object)
+	HostDefineLazyGlobal func(r *Runtime, name string, build func(*Runtime) Object)
 	// HostNodeQuirks reports whether the runtime follows Node where it
 	// departs from the standards (Config.NodeQuirks).
 	HostNodeQuirks func(r *Runtime) bool
@@ -93,40 +93,40 @@ var (
 	// makes errors as the NativeError constructors do -- a message, a cause
 	// and a stack -- inheriting from Error, and its prototype, which carries
 	// the name and an empty message.
-	HostErrorClass func(r *Runtime, name string) (ctor, proto *Object)
+	HostErrorClass func(r *Runtime, name string) (ctor, proto Object)
 	// HostNewError returns an error of prototype proto with message msg and
 	// the stack where it is made, as one the runtime throws.
-	HostNewError func(r *Runtime, proto *Object, msg string) *Object
+	HostNewError func(r *Runtime, proto Object, msg string) Object
 	// HostSetSlot attaches data to any object, under a key script cannot
 	// reach, and HostSlot returns what v carries there, or nil.
-	HostSetSlot func(r *Runtime, o *Object, data any)
+	HostSetSlot func(r *Runtime, o Object, data any)
 	HostSlot    func(r *Runtime, v Value) any
 	// HostDefineOwn defines an own data property of the attributes given,
 	// and HostDefineAccessor an own accessor, either half of which may be
 	// nil.
-	HostDefineOwn      func(o *Object, key Atom, v Value, writable, enumerable, configurable bool)
-	HostDefineAccessor func(r *Runtime, o *Object, key Atom, get, set *Object, enumerable, configurable bool)
+	HostDefineOwn      func(r *Runtime, o Object, key Atom, v Value, writable, enumerable, configurable bool)
+	HostDefineAccessor func(r *Runtime, o Object, key Atom, get, set Object, enumerable, configurable bool)
 	// HostToStringTag returns the atom of Symbol.toStringTag.
 	HostToStringTag func(r *Runtime) Atom
 	// HostPreventExtensions makes an ordinary object non-extensible.
-	HostPreventExtensions func(o *Object)
+	HostPreventExtensions func(r *Runtime, o Object)
 	// HostCheckInterrupt reports why the host has stopped the runtime, if it
 	// has, looking now rather than at the next periodic check.
 	HostCheckInterrupt func(r *Runtime) error
 	// HostBufferSource returns the bytes a buffer source -- an ArrayBuffer
 	// or a typed array over any buffer -- is looking at, and whether v is
 	// one; a detached buffer, or a view of one, has no bytes.
-	HostBufferSource func(v Value) ([]byte, bool)
+	HostBufferSource func(r *Runtime, v Value) ([]byte, bool)
 	// HostCaptureStack gives o, an object that is not an error, an own stack
 	// property: the stack where it is made, as an error's stack reads.
-	HostCaptureStack func(r *Runtime, o *Object)
+	HostCaptureStack func(r *Runtime, o Object)
 	// HostSetPrototype sets an ordinary object's prototype.
-	HostSetPrototype func(o, proto *Object)
+	HostSetPrototype func(r *Runtime, o, proto Object)
 	// HostHasProperty is the in operator: whether o has key, own or
 	// inherited, asking a proxy.
-	HostHasProperty func(r *Runtime, o *Object, key Atom) (bool, error)
-	// HostStringFromUnits returns the string of UTF-16 code units u.
-	HostStringFromUnits func(u []uint16) *String
+	HostHasProperty func(r *Runtime, o Object, key Atom) (bool, error)
+	// HostStringFromUnits returns the string of UTF-16 code units u in r.
+	HostStringFromUnits func(r *Runtime, u []uint16) String
 	// HostToBigUint64 converts v to a BigInt as HostToBigInt64 does and
 	// returns its value modulo 2^64, and whether it was in u64's range.
 	HostToBigUint64 func(r *Runtime, v Value) (uint64, bool, error)
@@ -190,7 +190,7 @@ var (
 	// hostTraceFrames appends to st the frames a native function's
 	// HostFramer gives, up to limit, reporting whether it has one; framed
 	// holds the functions whose frames this trace has shown so far.
-	hostTraceFrames func(r *Runtime, callee *Object, hidden bool, st *stackTrace, limit int, framed *[]*Object) bool
+	hostTraceFrames func(r *Runtime, callee Object, hidden bool, st *stackTrace, limit int, framed *[]Object) bool
 	// hostFrameOf returns the HostFrame a trace's frame shows, or nil.
 	hostFrameOf func(fr *stackFrame) *HostFrame
 	// writeHostLocation writes where a HostFrame is: its URL, function and
@@ -212,72 +212,72 @@ func init() {
 	HostFrameDepth = func(r *Runtime) int { return r.frameDepth }
 	HostUnwoundCheck = func(r *Runtime, depth int) { r.unwoundCheck(depth) }
 	HostSetCanBlock = func(r *Runtime, canBlock bool) { r.cannotBlock = !canBlock }
-	HostConstructor = func(r *Runtime, name string, length int, proto *Object, fn NativeFunc) *Object {
+	HostConstructor = func(r *Runtime, name string, length int, proto Object, fn NativeFunc) Object {
 		c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
 		*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
-		c.setOwnRaw(atomPrototype, Obj(proto), 0)
-		proto.setOwnRaw(atomConstructor, Obj(c), propWritable|propConfigurable)
+		r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
+		r.objSetOwnRaw(proto, atomConstructor, Obj(c), propWritable|propConfigurable)
 		return c
 	}
-	HostObject = func(proto *Object, data any) *Object {
-		o := newObjectExt(proto, ClassObject, objExtensible)
-		o.setData(data)
+	HostObject = func(r *Runtime, proto Object, data any) Object {
+		o := r.newObjExt(proto, ClassObject, objExtensible)
+		r.objSetData(o, data)
 		return o
 	}
-	HostData = func(v Value) any {
+	HostData = func(r *Runtime, v Value) any {
 		if !v.IsObject() {
 			return nil
 		}
-		return v.Object().dataOf()
+		return r.objData(v.Object())
 	}
-	HostProtoFromNewTarget = func(r *Runtime, fallback *Object) (*Object, error) {
+	HostProtoFromNewTarget = func(r *Runtime, fallback Object) (Object, error) {
 		defer r.hostLeave(r.frameDepth)
 		return r.protoFromNewTargetErr(fallback)
 	}
 	HostToBigInt64 = func(r *Runtime, v Value) (int64, error) {
-		b, err := r.hostBigInt(v)
+		bv, err := r.hostBigInt(v)
 		if err != nil {
 			return 0, err
 		}
-		return int64(bigLowUint64(b)), nil
+		return int64(r.bigLow64(bv)), nil
 	}
-	HostBigInt64 = func(v int64) Value { return Big(NewBigInt(v)) }
+	HostBigInt64 = func(r *Runtime, v int64) Value { return r.shortBig(v) }
 	HostArrayBuffer = func(r *Runtime, b []byte, owner any, resizable bool, max int64, resize func(n int) error) Value {
-		o := newObject(r.arrayBufferProto, ClassArrayBuffer)
+		o := r.newObj(r.arrayBufferProto, ClassArrayBuffer)
 		d := &arrayBufferData{bytes: b, external: true, host: &hostBuffer{owner: owner, resize: resize}}
 		if resizable {
 			d.resizable, d.maxByteLength = true, max
 		}
-		o.setData(d)
+		r.objSetData(o, d)
 		return Obj(o)
 	}
 	HostDetachArrayBuffer = func(r *Runtime, v Value) {
-		if d, ok := HostData(v).(*arrayBufferData); ok {
+		if d, ok := HostData(r, v).(*arrayBufferData); ok {
 			d.detached, d.bytes = true, nil
-			r.bufferChanged()
+			r.bufferChanged(v.Object(), d)
 		}
 	}
 	HostSetArrayBufferBytes = func(r *Runtime, v Value, b []byte) {
-		if d, ok := HostData(v).(*arrayBufferData); ok {
+		if d, ok := HostData(r, v).(*arrayBufferData); ok {
 			d.bytes = b
-			r.bufferChanged()
+			r.bufferChanged(v.Object(), d)
 		}
 	}
-	HostDefineLazyGlobal = func(r *Runtime, name string, build func(*Runtime) *Object) {
+	HostDefineLazyGlobal = func(r *Runtime, name string, build func(*Runtime) Object) {
 		r.defineLazyGlobal(name, build)
 	}
 	HostNodeQuirks = func(r *Runtime) bool { return r.nodeQuirks }
-	HostErrorClass = func(r *Runtime, name string) (*Object, *Object) {
-		proto := newObject(r.proto.nativeErrors[errError], ClassObject)
+	HostErrorClass = func(r *Runtime, name string) (Object, Object) {
+		proto := r.newObj(r.proto.nativeErrors[errError], ClassObject)
 		ctor := HostConstructor(r, name, 1, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
-			p, err := rt.protoFromNewTargetErr(proto)
+			p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
 			if err != nil {
 				return Undefined, err
 			}
-			o := newErrorObject(p)
+			o := rt.newErrorObject(p)
 			// The trace leaves out the constructor, and a subclass's
 			// constructors up to new.target's.
-			var until *Object
+			var until Object
 			if f := rt.topFrame(); f != nil && f.newTarget.IsObject() && f.newTarget.Object() != f.callee {
 				until = f.newTarget.Object()
 			}
@@ -287,7 +287,7 @@ func init() {
 				if err != nil {
 					return Undefined, err
 				}
-				o.setOwnRaw(atomMessage, Str(s), propWritable|propConfigurable)
+				rt.objSetOwnRaw(o, atomMessage, Str(s), propWritable|propConfigurable)
 			}
 			if opts := arg(args, 1); opts.IsObject() {
 				causeKey := rt.atoms.intern("cause")
@@ -300,41 +300,42 @@ func init() {
 					if err != nil {
 						return Undefined, err
 					}
-					o.setOwnRaw(causeKey, cause, propWritable|propConfigurable)
+					rt.objSetOwnRaw(o, causeKey, cause, propWritable|propConfigurable)
 				}
 			}
 			return Obj(o), nil
 		})
-		proto.setOwnRaw(atomName, Str(NewString(name)), propWritable|propConfigurable)
-		proto.setOwnRaw(atomMessage, Str(emptyString), propWritable|propConfigurable)
-		ctor.setProto(r.proto.errorCtors[errError])
+		r.setNativeCaptures(ctor, Obj(proto))
+		r.objSetOwnRaw(proto, atomName, Str(r.newString(name)), propWritable|propConfigurable)
+		r.objSetOwnRaw(proto, atomMessage, Str(emptyString), propWritable|propConfigurable)
+		r.objSetProto(ctor, r.proto.errorCtors[errError])
 		return ctor, proto
 	}
-	HostNewError = func(r *Runtime, proto *Object, msg string) *Object {
-		o := newErrorObject(proto)
-		r.attachStack(o, r.captureTrace(nil, false))
-		o.setOwnRaw(atomMessage, Str(NewString(msg)), propWritable|propConfigurable)
+	HostNewError = func(r *Runtime, proto Object, msg string) Object {
+		o := r.newErrorObject(proto)
+		r.attachStack(o, r.captureTrace(0, false))
+		r.objSetOwnRaw(o, atomMessage, Str(r.newString(msg)), propWritable|propConfigurable)
 		return o
 	}
-	HostSetSlot = func(r *Runtime, o *Object, data any) {
+	HostSetSlot = func(r *Runtime, o Object, data any) {
 		if _, ok := data.(HostFramer); ok {
 			hostFramers.Store(true)
 		}
-		holder := newObjectExt(nil, ClassObject, objExtensible)
-		holder.setData(data)
-		o.setOwnRaw(atomHostSlot, Obj(holder), propPrivate)
+		holder := r.newObjExt(0, ClassObject, objExtensible)
+		r.objSetData(holder, data)
+		r.objSetOwnRaw(o, atomHostSlot, Obj(holder), propPrivate)
 	}
 	HostSlot = func(r *Runtime, v Value) any {
 		if !v.IsObject() {
 			return nil
 		}
-		p := v.Object().getOwn(atomHostSlot)
+		p := r.objGetOwn(v.Object(), atomHostSlot)
 		if p.ok() && p.flags()&propPrivate != 0 && p.value().IsObject() {
-			return p.value().Object().dataOf()
+			return r.objData(p.value().Object())
 		}
 		return nil
 	}
-	HostDefineOwn = func(o *Object, key Atom, v Value, writable, enumerable, configurable bool) {
+	HostDefineOwn = func(r *Runtime, o Object, key Atom, v Value, writable, enumerable, configurable bool) {
 		var f propFlags
 		if writable {
 			f |= propWritable
@@ -345,9 +346,9 @@ func init() {
 		if configurable {
 			f |= propConfigurable
 		}
-		o.setOwnRaw(key, v, f)
+		r.objSetOwnRaw(o, key, v, f)
 	}
-	HostDefineAccessor = func(r *Runtime, o *Object, key Atom, get, set *Object, enumerable, configurable bool) {
+	HostDefineAccessor = func(r *Runtime, o Object, key Atom, get, set Object, enumerable, configurable bool) {
 		var f propFlags
 		if enumerable {
 			f |= propEnumerable
@@ -358,15 +359,16 @@ func init() {
 		r.defineAccessor(o, key, get, set, f)
 	}
 	HostToStringTag = func(r *Runtime) Atom { return r.atoms.internSymbol(r.wellKnown.toStringTag) }
-	HostPreventExtensions = func(o *Object) { o.flags &^= objExtensible }
+	HostPreventExtensions = func(r *Runtime, o Object) { r.objClearFlags(o, objExtensible) }
 	HostCheckInterrupt = func(r *Runtime) error { return r.checkInterruptNow() }
-	HostBufferSource = func(v Value) ([]byte, bool) {
+	HostBufferSource = func(r *Runtime, v Value) ([]byte, bool) {
 		if !v.IsObject() {
 			return nil, false
 		}
-		switch d := v.Object().dataOf().(type) {
+		o := v.Object()
+		switch d := r.objData(o).(type) {
 		case *arrayBufferData:
-			if d.shared || v.Object().class != ClassArrayBuffer {
+			if d.shared || r.objClass(o) != ClassArrayBuffer {
 				return nil, false
 			}
 			if d.detached {
@@ -374,7 +376,7 @@ func init() {
 			}
 			return d.bytes, true
 		case *typedArrayData:
-			if v.Object().class != ClassTypedArray {
+			if r.objClass(o) != ClassTypedArray {
 				return nil, false
 			}
 			storage := d.storage()
@@ -390,33 +392,35 @@ func init() {
 		}
 		return nil, false
 	}
-	HostCaptureStack = func(r *Runtime, o *Object) {
+	HostCaptureStack = func(r *Runtime, o Object) {
 		defer r.hostLeave(r.frameDepth)
-		e := newErrorObject(r.proto.nativeErrors[errError])
-		r.attachStack(e, r.captureTrace(nil, true))
+		e := r.newErrorObject(r.proto.nativeErrors[errError])
+		r.attachStack(e, r.captureTrace(0, true))
 		v, err := r.getProp(e, atomStack, Obj(e))
 		if err != nil {
 			v = Undefined
 		}
-		o.setOwnRaw(atomStack, v, propWritable|propConfigurable)
+		r.objSetOwnRaw(o, atomStack, v, propWritable|propConfigurable)
 	}
-	HostSetPrototype = func(o, proto *Object) { o.setProto(proto) }
-	HostHasProperty = func(r *Runtime, o *Object, key Atom) (bool, error) {
+	HostSetPrototype = func(r *Runtime, o, proto Object) { r.objSetProto(o, proto) }
+	HostHasProperty = func(r *Runtime, o Object, key Atom) (bool, error) {
 		defer r.hostLeave(r.frameDepth)
 		return r.hasPropErr(o, key)
 	}
-	HostStringFromUnits = func(u []uint16) *String { return fromUnits(u) }
+	HostStringFromUnits = func(r *Runtime, u []uint16) String { return r.fromUnits(u) }
 	HostToBigUint64 = func(r *Runtime, v Value) (uint64, bool, error) {
-		b, err := r.hostBigInt(v)
+		bv, err := r.hostBigInt(v)
 		if err != nil {
 			return 0, false, err
 		}
-		if b.IsZero() {
+		var buf bigScratch
+		neg, words := r.bigParts(bv, &buf)
+		if len(words) == 0 {
 			return 0, true, nil
 		}
-		return bigLowUint64(b), !b.negative() && b.digits()*bits.UintSize <= 64, nil
+		return r.bigLow64(bv), !neg && len(words)*bits.UintSize <= 64, nil
 	}
-	hostTraceFrames = func(r *Runtime, callee *Object, hidden bool, st *stackTrace, limit int, framed *[]*Object) bool {
+	hostTraceFrames = func(r *Runtime, callee Object, hidden bool, st *stackTrace, limit int, framed *[]Object) bool {
 		hf, _ := HostSlot(r, Obj(callee)).(HostFramer)
 		if hf == nil {
 			return false
@@ -436,9 +440,8 @@ func init() {
 			if len(st.frames) >= limit {
 				break
 			}
-			holder := newObjectExt(nil, ClassObject, 0)
-			holder.setData(&h)
-			fr := stackFrame{callee: holder, this: h.This, flags: frameHost}
+			hc := h
+			fr := stackFrame{this: h.This, host: &hc, flags: frameHost}
 			if hidden {
 				fr.flags |= frameHidden
 			}
@@ -450,8 +453,7 @@ func init() {
 		if fr.flags&frameHost == 0 {
 			return nil
 		}
-		h, _ := fr.callee.dataOf().(*HostFrame)
-		return h
+		return fr.host
 	}
 	writeHostLocation = func(b *strings.Builder, h *HostFrame) {
 		b.WriteString(h.URL)
@@ -467,7 +469,7 @@ func init() {
 			return true
 		}
 		// What was counted may since have been let go of.
-		if m.live+n > m.limit && !r.measure(n, Undefined, 0) {
+		if m.live+n > m.limit && !r.measure(n, Undefined, 0, true) {
 			return false
 		}
 		m.live += n

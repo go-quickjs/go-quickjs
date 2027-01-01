@@ -1727,6 +1727,8 @@ func (s *jitState) regLearnedAdopt(key jitKey, l *jitEntry) *jitEntry {
 	// first among those of an epoch.
 	s.serial++
 	l.regLink, l.used, l.serial, l.regCounted = s.regLinks[key], s.epoch(), s.serial, room
+	l.lists = &s.young
+	l.took()
 	l.bridgeKey = key
 	s.regLearned[key] = l
 	s.regAccount(l)
@@ -1784,7 +1786,7 @@ func (r *Runtime) jitRegInstanceOp(f *frame, c *regCode, wb, rpc int) (jitPropOp
 	if w.Op() != bytecode.RInstanceOf && w.Op() != bytecode.RInstanceOfNext || site >= len(f.cl.ic) || ctor >= len(r.stack) || !r.stack[ctor].IsObject() {
 		return jitPropOp{}, false
 	}
-	if fd := r.stack[ctor].Object().fn(); fd == nil || fd.bound {
+	if fd := r.objFn(r.stack[ctor].Object()); fd == nil || fd.bound {
 		return jitPropOp{}, false
 	}
 	return jitPropOp{operator: true, key: r.hasInstanceAtom, recv: r.stack[ctor], c: &f.cl.ic[site], caught: c.rc.HandlerAt(rpc) != nil}, true
@@ -1804,7 +1806,7 @@ func (r *Runtime) jitRegSeenFeedback(cl *closure, c *regCode) {
 // rc whose closure's caches are ic and names names -- the live ones, or a
 // snapshot's copy of them -- the additions along chains deeper than a
 // cache holds made by deep as jitDeepAddFrom does.
-func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, names []Atom, deep func(from, next *shape, proto *Object, key Atom) (jitDeepAdd, bool)) {
+func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, names []Atom, deep func(from, next *shape, proto Object, key Atom) (jitDeepAdd, bool)) {
 	if len(ic) == 0 {
 		return
 	}
@@ -1899,7 +1901,7 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	}
 	r.jitRegStringAddSeen(l, c, wb, rpc)
 	r.jitRegObjectArithSeen(l, c, wb, rpc)
-	r.jitRegCompareSeen(l, f.cl, c, wb, rpc)
+	r.jitRegCompareSeen(l, c, wb, rpc)
 	op, ok := r.jitRegPropOp(f, c, wb, rpc)
 	if !ok {
 		op, ok = r.jitRegInstanceOp(f, c, wb, rpc)
@@ -2119,6 +2121,7 @@ func (r *Runtime) jitRegResumeSeen(f *frame, c *regCode, e *jitRegEntry, rpc int
 		r.jitRegReopt(f.cl, e)
 		return nil
 	}
+	r.runsSome(f)
 	ne := r.jitRegReoptimize(f.cl, c, e, -1)
 	if ne == nil {
 		return nil
@@ -2195,6 +2198,7 @@ func (r *Runtime) jitRegLoopResume(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		r.jitRegReopt(f.cl, fe)
 		return nil, true
 	}
+	r.runsSome(f)
 	var ne *jitRegEntry
 	if e.osrAt == 0 {
 		// The function's code for a frame at its loop: compiled again as
@@ -2245,7 +2249,7 @@ func (r *Runtime) jitRegHostSeen(f *frame, c *regCode, wb, rpc int) jitRegWrite 
 		x := jitRegWrite{op: op, write: true}
 		if op.recv.IsObject() {
 			x.o = op.recv.Object()
-			x.before = x.o.shape
+			x.before = r.objShape(x.o)
 		} else if !op.recv.IsNullish() && !r.jitStress.primLeave {
 			// A write of a primitive's property -- a number's, a
 			// string's, a boolean's -- which the code compiled again
@@ -2301,15 +2305,17 @@ func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rp
 	}
 	if site := int(c.rc.Aux[rpc] >> 16); w.Op() != bytecode.RPrivateIn && site != 0 && site < len(f.cl.ic) && f.cl.ic[site].getter {
 		e0, ob, key := &f.cl.ic[site], o.Object(), regPrivateKey(f, k)
-		if i := ob.findOwn(key); i < 0 || !ob.shape.keys[i].isAccessor() {
+		h := r.head(ob)
+		s := r.headShape(h)
+		if i := s.find(int(r.refs.PropsLen(h)), key); i < 0 || !s.keys[i].isAccessor() {
 			// Without the member: it throws.
 			return
 		}
-		if cases, atom := jitPrivateAccessorCases(e0, write); key == atom {
-			if slices.ContainsFunc(cases, func(a jitAccessorCase) bool { return a.shape == ob.shape }) {
+		if cases, atom := r.jitPrivateAccessorCases(e0, write); key == atom {
+			if slices.ContainsFunc(cases, func(a jitAccessorCase) bool { return a.shape == s }) {
 				return
 			}
-			if len(cases) < jitPropertyCases && e0.fills < maxCacheFills && ob.cacheShape() != nil {
+			if len(cases) < jitPropertyCases && e0.fills < maxCacheFills && !s.loose {
 				r.jitRegReopt(f.cl, e)
 				return
 			}
@@ -2317,9 +2323,10 @@ func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rp
 	} else if write {
 		return
 	} else if w.Op() == bytecode.RGetPrivate {
-		ob := o.Object()
-		i := ob.findOwn(regPrivateKey(f, k))
-		if i < 0 || ob.shape == nil || i >= ob.shape.n || int(i) >= int(ob.valn) || ob.shape.keys[i].isAccessor() || ob.vals()[i].IsNumber() {
+		h := r.head(o.Object())
+		s := r.headShape(h)
+		i := s.find(int(r.refs.PropsLen(h)), regPrivateKey(f, k))
+		if i < 0 || s.keys[i].isAccessor() || r.headVal(h, i).IsNumber() {
 			return
 		}
 	}
@@ -2337,7 +2344,7 @@ func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rp
 type jitRegWrite struct {
 	op     jitPropOp
 	write  bool
-	o      *Object
+	o      Object
 	before *shape
 	// elem says an element's access learned what the code is to be
 	// compiled again for (jitRegElemSeen).
@@ -2385,6 +2392,7 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 		// now if it is spent, counted on otherwise (jitRegCallTier). Code
 		// for a frame's loop alone is not the function's: its call compiles
 		// the function's code (jitRegHot).
+		r.runsSome(f)
 		if e = r.jitRegCallTier(cl, c); fo && e == nil || e != nil && e.frameOnly {
 			// Not compiled now -- in the background, or no room: the call
 			// is the interpreter's, and its frame's first back edge a
@@ -2446,6 +2454,7 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 		// and leaves it nowhere, had never been compiled for the callbacks
 		// it learned at its calls of Go.
 		if e.life.reopt && r.jitRegLearnedDue(cl, e) {
+			r.runsSome(f)
 			if ne := r.jitRegReoptimize(cl, c, e, -1); ne != nil {
 				e = ne
 			}
@@ -2533,6 +2542,7 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		}
 		return target
 	}
+	r.runsSome(f)
 	var e *jitRegEntry
 	// The run the frame goes on in is judged as the run that left it
 	// (regGoOnOSR, jitRegGoOnAt's regGoOnRun); a sample's, as begun at the
@@ -2643,7 +2653,7 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// (jitRegRetrySlow), its check counted.
 		r.jitRegDeclines(e, 1)
 	}
-	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) ||
+	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || r.jitArgumentsAliased(e, f) ||
 		e.handsOn != 0 && r.jitArgumentsMade(e, st.wb, e.ipc(target)) {
 		return target
 	}
@@ -2978,10 +2988,8 @@ func (r *Runtime) jitRunContexts(idx int) bool {
 	if idx+1 < s.runCtxs {
 		return true
 	}
-	// The contexts jitRunChunks chunks make (jitGrowContexts' add), of those
-	// runs may begin in.
-	most := r.jitContextsMost()
-	n := min(len(s.ssaCtxs), most)
+	// The contexts jitRunChunks chunks make (jitGrowContexts' add).
+	most, n := r.jitContextsMost(), len(s.ssaCtxs)
 	for range jitRunChunks {
 		n += max(0, min(max(n, jitContexts), most-n))
 	}
@@ -3124,14 +3132,14 @@ func (r *Runtime) jitRegReplacedBy(f *frame, c *regCode, e *jitRegEntry) *jitReg
 // its own code, entering the new code's at a poll after the install. Not
 // where ne has no code to make for the loop -- refused, being compiled,
 // or the function deoptimized -- nor at a poll of an inlined callee's
-// loop.
+// loop, of typed code's or of a generator's.
 func (r *Runtime) jitRegPollOSR(run *jitRegRun, ne *jitRegEntry, ctx *abi.Context) bool {
 	st := jitGoCallState(ctx)
-	if st == nil || st.Inline != 0 || st.Rehome == nil || st.Rehome.Desc == nil {
+	if st == nil {
 		return false
 	}
-	// The header the poll's exit goes on at: its description's.
-	h, c := int(st.Rehome.Desc.PC), run.c
+	// The header the poll's exit goes on at (mir's pollState).
+	h, c := int(st.PC), run.c
 	if h <= 0 || h >= len(c.rc.Code) || regLoopAround(c, h) != h {
 		return false
 	}

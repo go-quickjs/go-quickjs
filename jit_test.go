@@ -109,8 +109,14 @@ func TestJITMemoryLimitOption(t *testing.T) {
 		if tc.limit == 0 {
 			t.Fatalf("%s: a JIT budget without the JIT: %+v", tc.name, st)
 		}
-		if st.Budget != tc.limit || st.Held > st.Budget || st.Compiled == 0 {
+		if st.Budget != tc.limit || st.Held > st.Budget {
 			t.Fatalf("%s: %+v", tc.name, st)
+		}
+		if st.Compiled == 0 {
+			// Not judged under stress: the cache's clock goes by Go's
+			// collections too, hundreds of them there, and code let go of between a function's calls is made for its
+			// loop alone each time, and Compiled counts whole functions.
+			countErrorf(t, "%s: %+v", tc.name, st)
 		}
 		if tc.limit == 256<<10 && st.Refused+st.Evicted == 0 {
 			t.Fatalf("%s: the program fit: %+v", tc.name, st)

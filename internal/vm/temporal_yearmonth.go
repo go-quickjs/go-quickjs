@@ -7,11 +7,11 @@ import (
 
 // Temporal.PlainYearMonth and PlainMonthDay, as V8 binds them.
 
-func (r *Runtime) initTemporalPlainYearMonth(ns *Object) {
-	r.temporalPlainYearMonthProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalPlainYearMonth(ns Object) {
+	r.temporalPlainYearMonthProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.PlainYearMonth]{r, r.temporalPlainYearMonthProto, "PlainYearMonth"}
 	value := func(rt *Runtime) func(temporal.PlainYearMonth) Value {
-		return func(ym temporal.PlainYearMonth) Value { return temporalObject(rt.temporalPlainYearMonthProto, ym) }
+		return func(ym temporal.PlainYearMonth) Value { return rt.temporalObject(rt.temporalPlainYearMonthProto, ym) }
 	}
 	ctor := k.ctor(ns, 2, func(rt *Runtime, args []Value) (temporal.PlainYearMonth, error) {
 		y, err := rt.temporalInteger(arg(args, 0))
@@ -63,10 +63,10 @@ func (r *Runtime) initTemporalPlainYearMonth(ns *Object) {
 		name string
 		get  func(temporal.PlainYearMonth) Value
 	}{
-		{"calendarId", func(ym temporal.PlainYearMonth) Value { return Str(NewString(ym.Calendar().ID())) }},
+		{"calendarId", func(ym temporal.PlainYearMonth) Value { return Str(r.newString(ym.Calendar().ID())) }},
 		{"era", func(ym temporal.PlainYearMonth) Value {
 			if era, ok := ym.Era(); ok && era != "" {
-				return Str(NewString(era))
+				return Str(r.newString(era))
 			}
 			return Undefined
 		}},
@@ -78,7 +78,7 @@ func (r *Runtime) initTemporalPlainYearMonth(ns *Object) {
 		}},
 		{"year", func(ym temporal.PlainYearMonth) Value { return Int(ym.Year()) }},
 		{"month", func(ym temporal.PlainYearMonth) Value { return Int(ym.Month()) }},
-		{"monthCode", func(ym temporal.PlainYearMonth) Value { return Str(NewString(ym.MonthCode())) }},
+		{"monthCode", func(ym temporal.PlainYearMonth) Value { return Str(r.newString(ym.MonthCode())) }},
 		{"daysInMonth", func(ym temporal.PlainYearMonth) Value { return Int(ym.DaysInMonth()) }},
 		{"daysInYear", func(ym temporal.PlainYearMonth) Value { return Int(ym.DaysInYear()) }},
 		{"monthsInYear", func(ym temporal.PlainYearMonth) Value { return Int(ym.MonthsInYear()) }},
@@ -153,7 +153,7 @@ func (r *Runtime) initTemporalPlainYearMonth(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalPlainDateProto, out), nil
+		return rt.temporalObject(rt.temporalPlainDateProto, out), nil
 	})
 	k.method("toString", 0, func(rt *Runtime, ym temporal.PlainYearMonth, args []Value) (Value, error) {
 		o, err := rt.temporalOptionsObject(arg(args, 0))
@@ -164,7 +164,7 @@ func (r *Runtime) initTemporalPlainYearMonth(ns *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(ym.String(show))), nil
+		return Str(rt.newString(ym.String(show))), nil
 	})
 	k.toJSON(func(rt *Runtime, ym temporal.PlainYearMonth) (string, error) {
 		return ym.String(temporal.CalendarAuto), nil
@@ -173,11 +173,11 @@ func (r *Runtime) initTemporalPlainYearMonth(ns *Object) {
 	k.valueOf()
 }
 
-func (r *Runtime) initTemporalPlainMonthDay(ns *Object) {
-	r.temporalPlainMonthDayProto = newObject(r.proto.object, ClassObject)
+func (r *Runtime) initTemporalPlainMonthDay(ns Object) {
+	r.temporalPlainMonthDayProto = r.newObj(r.proto.object, ClassObject)
 	k := temporalKind[temporal.PlainMonthDay]{r, r.temporalPlainMonthDayProto, "PlainMonthDay"}
 	value := func(rt *Runtime) func(temporal.PlainMonthDay) Value {
-		return func(md temporal.PlainMonthDay) Value { return temporalObject(rt.temporalPlainMonthDayProto, md) }
+		return func(md temporal.PlainMonthDay) Value { return rt.temporalObject(rt.temporalPlainMonthDayProto, md) }
 	}
 	ctor := k.ctor(ns, 2, func(rt *Runtime, args []Value) (temporal.PlainMonthDay, error) {
 		mo, err := rt.temporalInteger(arg(args, 0))
@@ -214,10 +214,10 @@ func (r *Runtime) initTemporalPlainMonthDay(ns *Object) {
 	})
 
 	k.getter("calendarId", func(rt *Runtime, md temporal.PlainMonthDay) (Value, error) {
-		return Str(NewString(md.Calendar().ID())), nil
+		return Str(rt.newString(md.Calendar().ID())), nil
 	})
 	k.getter("monthCode", func(rt *Runtime, md temporal.PlainMonthDay) (Value, error) {
-		return Str(NewString(md.MonthCode())), nil
+		return Str(rt.newString(md.MonthCode())), nil
 	})
 	k.getter("day", func(rt *Runtime, md temporal.PlainMonthDay) (Value, error) { return Int(md.Day()), nil })
 	k.method("equals", 1, func(rt *Runtime, md temporal.PlainMonthDay, args []Value) (Value, error) {
@@ -268,7 +268,7 @@ func (r *Runtime) initTemporalPlainMonthDay(ns *Object) {
 		if err != nil {
 			return Undefined, rt.temporalErr(err)
 		}
-		return temporalObject(rt.temporalPlainDateProto, out), nil
+		return rt.temporalObject(rt.temporalPlainDateProto, out), nil
 	})
 	k.method("toString", 0, func(rt *Runtime, md temporal.PlainMonthDay, args []Value) (Value, error) {
 		o, err := rt.temporalOptionsObject(arg(args, 0))
@@ -279,7 +279,7 @@ func (r *Runtime) initTemporalPlainMonthDay(ns *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(NewString(md.String(show))), nil
+		return Str(rt.newString(md.String(show))), nil
 	})
 	k.toJSON(func(rt *Runtime, md temporal.PlainMonthDay) (string, error) {
 		return md.String(temporal.CalendarAuto), nil

@@ -18,7 +18,7 @@ func TestJITStringLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "47520:244910520:3840" {
+	if got := r.strGo(v.String()); got != "47520:244910520:3840" {
 		t.Errorf("sweep() = %s, want Node's 47520:244910520:3840", got)
 	}
 }

@@ -37,38 +37,44 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 //     grew is out of it at the tree's next sweep after they are collected
 //     (sweepShapes).
 
+// realmNames is room for every intrinsic prototype a realm names.
+const realmNames = 128
+
 // namedIntrinsic is an intrinsic prototype and the name it is known by in
 // every realm.
 type namedIntrinsic struct {
 	name  string
-	proto *Object
+	proto Object
 }
 
 // NewRealm makes a realm with its own global object and intrinsics.
 func (r *Runtime) NewRealm() *Realm {
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
 	re := newRealm(r)
-	prev := r.Realm
-	r.Realm = re
+	prev := r.pushRealm(re)
 	r.initRealm()
 	// Code generation is the runtime's to allow, and a realm made after it
 	// was allowed has it too.
 	if r.evaluator != nil {
 		r.installEval()
 	}
-	r.Realm = prev
+	r.popRealm(prev)
 	return re
 }
 
 // newRealm returns a realm with nothing in it yet.
 func newRealm(r *Runtime) *Realm {
-	return &Realm{
+	re := &Realm{
 		agent:         r,
 		has:           &hasNone,
 		templateCache: make(map[uintptr]*templateSites),
 		// Room for every intrinsic prototype a realm names, so that recording
 		// them is one allocation rather than one per doubling.
-		names: make([]namedIntrinsic, 0, 128),
+		names: make([]namedIntrinsic, 0, realmNames),
 	}
+	r.registerRealmRecord(re)
+	return re
 }
 
 // initRealm builds the current realm's intrinsics and global object.
@@ -82,6 +88,9 @@ func (r *Runtime) initRealm() {
 	// and a realm is built once.
 	r.funcSlab, r.building = nil, false
 	r.shapes.building = false
+	// Cache the realm's default Array root so the first array allocated by a
+	// script reuses it instead of growing the shape count on first use.
+	r.rootFor(ClassArray, r.proto.array)
 	// RegExp.prototype and RegExp as the RegExp methods' fast paths want
 	// them, until a script changes them.
 	armRealm(r)
@@ -91,35 +100,54 @@ func (r *Runtime) initRealm() {
 	r.armGlobalCells()
 	// What a RegExp literal's call of the built-in exec or test asks of
 	// RegExp.prototype, from native code (jitRegExpPoolGive).
-	r.regexpProtoShape = r.proto.regexp.shape
+	r.regexpProtoShape = r.objShape(r.proto.regexp)
 	// The names a built realm has interned are the base of the atom tables
 	// made after it.
 	r.atoms.publish()
 }
 
 // Global returns the realm's global object.
-func (re *Realm) Global() *Object { return re.global }
+func (re *Realm) Global() Object { return re.global }
+
+// pushRealm switches r.Realm to re while rooting the previous realm on
+// r.realmStack so a major GC inside re cannot reclaim the caller's realm.
+func (r *Runtime) pushRealm(re *Realm) *Realm {
+	prev := r.Realm
+	r.touchRealm(prev)
+	r.touchRealm(re)
+	r.realmStack = append(r.realmStack, prev)
+	r.Realm = re
+	return prev
+}
+
+// popRealm restores prev as r.Realm and unroots it from r.realmStack.
+func (r *Runtime) popRealm(prev *Realm) {
+	r.touchRealm(r.Realm)
+	if n := len(r.realmStack); n > 0 {
+		r.realmStack[n-1] = nil
+		r.realmStack = r.realmStack[:n-1]
+	}
+	r.Realm = prev
+}
 
 // RunIn runs a compiled script in a realm, as the realm's own code.
 func (r *Runtime) RunIn(re *Realm, fn *bytecode.Function) (Value, error) {
-	prev := r.Realm
-	r.Realm = re
-	defer func() { r.Realm = prev }()
+	prev := r.pushRealm(re)
+	defer r.popRealm(prev)
 	return r.Run(fn)
 }
 
 // InRealm runs fn with re as the current realm, so that what it makes -- a
 // function, an error -- is re's.
 func (r *Runtime) InRealm(re *Realm, fn func()) {
-	prev := r.Realm
-	r.Realm = re
-	defer func() { r.Realm = prev }()
+	prev := r.pushRealm(re)
+	defer r.popRealm(prev)
 	fn()
 }
 
 // registerIntrinsic records an intrinsic prototype under its name.
-func (r *Runtime) registerIntrinsic(name string, proto *Object) {
-	if proto != nil {
+func (r *Runtime) registerIntrinsic(name string, proto Object) {
+	if proto != 0 {
 		r.names = append(r.names, namedIntrinsic{name: name, proto: proto})
 	}
 }
@@ -145,8 +173,8 @@ func (r *Runtime) registerIntrinsics() {
 		r.registerIntrinsic(errorKindNames[k], p.nativeErrors[k])
 	}
 	for i, proto := range r.typedArrayProtos {
-		if ctor := r.typedArrayCtors[i]; ctor != nil {
-			if fd := ctor.fn(); fd != nil {
+		if ctor := r.typedArrayCtors[i]; ctor != 0 {
+			if fd := r.objFn(ctor); fd != nil {
 				r.registerIntrinsic(fd.name.text(), proto)
 			}
 		}
@@ -155,7 +183,7 @@ func (r *Runtime) registerIntrinsics() {
 
 // intrinsicName returns the name an intrinsic prototype of the realm is known
 // by, or "" for an object that is not one.
-func (re *Realm) intrinsicName(proto *Object) string {
+func (re *Realm) intrinsicName(proto Object) string {
 	for _, in := range re.names {
 		if in.proto == proto {
 			return in.name
@@ -166,7 +194,7 @@ func (re *Realm) intrinsicName(proto *Object) string {
 
 // counterpart returns realm to's counterpart of an intrinsic prototype of
 // realm from, or the prototype itself when it has none.
-func (r *Runtime) counterpart(from, to *Realm, proto *Object) *Object {
+func (r *Runtime) counterpart(from, to *Realm, proto Object) Object {
 	if to == nil || to == from {
 		return proto
 	}
@@ -181,7 +209,7 @@ func (r *Runtime) counterpart(from, to *Realm, proto *Object) *Object {
 	}
 	// A lazily built one -- Intl's, Temporal's -- the other realm may not have
 	// built yet; building it there is the other realm's business.
-	if made := r.buildLazyIntrinsic(to, name); made != nil {
+	if made := r.buildLazyIntrinsic(to, name); made != 0 {
 		return made
 	}
 	return proto
@@ -189,13 +217,12 @@ func (r *Runtime) counterpart(from, to *Realm, proto *Object) *Object {
 
 // buildLazyIntrinsic builds a lazily made intrinsic in another realm, by
 // reading the global that makes it there.
-func (r *Runtime) buildLazyIntrinsic(re *Realm, name string) *Object {
-	prev := r.Realm
-	r.Realm = re
-	defer func() { r.Realm = prev }()
+func (r *Runtime) buildLazyIntrinsic(re *Realm, name string) Object {
+	prev := r.pushRealm(re)
+	defer r.popRealm(prev)
 	for _, ns := range []string{"Intl", "Temporal"} {
 		if _, err := r.getProp(r.global, r.atoms.intern(ns), r.globalThis); err != nil {
-			return nil
+			return 0
 		}
 	}
 	for _, in := range r.names {
@@ -203,21 +230,21 @@ func (r *Runtime) buildLazyIntrinsic(re *Realm, name string) *Object {
 			return in.proto
 		}
 	}
-	return nil
+	return 0
 }
 
 // functionRealm is GetFunctionRealm: the realm a function object belongs to,
 // looking through bound functions and proxies to the function they wrap.
-func (r *Runtime) functionRealm(o *Object) (*Realm, error) {
+func (r *Runtime) functionRealm(o Object) (*Realm, error) {
 	for {
-		if p := proxyOf(o); p != nil {
-			if p.revoked || p.target == nil {
+		if p := r.proxyOf(o); p != nil {
+			if p.revoked || p.target == 0 {
 				return nil, r.throwTypeError("cannot perform an operation on a revoked proxy")
 			}
 			o = p.target
 			continue
 		}
-		fd := o.fn()
+		fd := r.objFn(o)
 		switch {
 		case fd == nil:
 			return r.Realm, nil
@@ -236,10 +263,10 @@ func (r *Runtime) functionRealm(o *Object) (*Realm, error) {
 // protoForNewTarget is the prototype an object made for a constructor whose
 // new.target named none gets: the fallback's counterpart in new.target's
 // realm.
-func (r *Runtime) protoForNewTarget(newTarget *Object, fallback *Object) (*Object, error) {
+func (r *Runtime) protoForNewTarget(newTarget Object, fallback Object) (Object, error) {
 	re, err := r.functionRealm(newTarget)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	return r.counterpart(r.Realm, re, fallback), nil
 }

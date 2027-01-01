@@ -71,7 +71,7 @@ func (p *Program) EvaluateHost(slots []Value, arrays []ArrayView, h Runner, pc i
 		}
 		in := p.Code[pc]
 		var err error
-		if in.Check && slots[in.CheckSlot].Kind == Uninitialized {
+		if in.ChecksSlot() && slots[in.CheckSlot].Kind == Uninitialized {
 			// A dead zone's check: the host's to throw, which it may not.
 		} else {
 			exit, err = p.evaluate(&in, slots, arrays, read, exit, &pc)

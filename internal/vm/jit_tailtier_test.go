@@ -121,13 +121,13 @@ func regTailWarmCallees(t *testing.T, r *Runtime, entry string, names []string) 
 		getters, _ := r.GetProp(Obj(r.Global()), r.Intern("getters"))
 		for k := range 6 {
 			fn, _ := r.GetProp(getters, r.Intern(fmt.Sprint(k)))
-			cls = append(cls, fn.Object().fn().closure)
+			cls = append(cls, r.objFn(fn.Object()).closure)
 		}
 		return cls
 	}
 	for _, name := range names {
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		cls = append(cls, fn.Object().fn().closure)
+		cls = append(cls, r.objFn(fn.Object()).closure)
 	}
 	return cls
 }

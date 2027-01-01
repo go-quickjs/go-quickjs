@@ -125,10 +125,10 @@ func jitGenericCallsNative(t *testing.T, stress *jitStressConfig) {
 	// 20 rounds of seven forEach calls of 100 elements each, natively:
 	// entered by Go, or called by its callers' native code.
 	if n := jitNativeUsesForTest(r, "forEach") - uses; n < 140 {
-		t.Fatalf("forEach ran natively %d times of 140", n)
+		countFatalf(t, "forEach ran natively %d times of 140", n)
 	}
 	if n := e.ssaStats.goCalls - goCalls + e.ssaStats.hosts - hosts; n > 140 {
-		t.Errorf("forEach called its callbacks through Go %d times in 14,000 calls", n)
+		countErrorf(t, "forEach called its callbacks through Go %d times in 14,000 calls", n)
 	}
 }
 

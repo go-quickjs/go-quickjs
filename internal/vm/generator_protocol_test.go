@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // generatorCases are generators, iterators and the loops, spreads,
@@ -357,8 +359,8 @@ func runGeneratorCases(t *testing.T, mk func() *Runtime, rounds int) {
 			}
 			s, err := r.ToString(v)
 			var got string
-			if s != nil {
-				got = s.Go()
+			if s != 0 {
+				got = r.strGo(s)
 			}
 			if err != nil || got != tt.want {
 				t.Errorf("%s round %d: got %q, %v; want %q", tt.name, round, got, err, tt.want)
@@ -408,25 +410,26 @@ func TestHelperStepsAllocate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name string
-		want Value
-		max  float64
+		name   string
+		want   Value
+		max    float64
+		engine uint64 // bytes of the engine's heap
 	}{
-		{"pipe", Int(5000), 8},
-		{"take", Int(4950), 6},
+		{"pipe", Int(5000), 8, 264},
+		{"take", Int(4950), 6, 96},
 	} {
 		fn, err := r.Run(compileForTest(t, c.name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := testing.AllocsPerRun(20, func() {
+		n := allocsPerRun(t, r, 20, c.engine, func() {
 			v, err := r.call(fn, Undefined, nil)
 			if err != nil || !v.SameValue(c.want) {
 				t.Fatalf("%s: %v, %v", c.name, v, err)
 			}
 		})
 		if n > c.max && allocsOrdinary() {
-			t.Errorf("%s: %.0f allocations a call, past %.0f", c.name, n, c.max)
+			countErrorf(t, "%s: %.0f allocations a call, past %.0f", c.name, n, c.max)
 		}
 	}
 }
@@ -457,14 +460,14 @@ func TestGeneratorCloseAllocates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := testing.AllocsPerRun(20, func() {
+		n := allocsPerRun(t, r, 20, 2*heap.ExoticHdrSize, func() {
 			v, err := r.call(fn, Undefined, nil)
 			if err != nil || !v.SameValue(c.want) {
 				t.Fatalf("%s: %v, %v", c.name, v, err)
 			}
 		})
 		if n > 2 && allocsOrdinary() {
-			t.Errorf("%s: %.0f allocations a call, past 2", c.name, n)
+			countErrorf(t, "%s: %.0f allocations a call, past 2", c.name, n)
 		}
 	}
 }
@@ -481,8 +484,8 @@ func TestGeneratorReturnClosesCaptures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ups := v.Object().fn().closure.upvalues
-	if len(ups) != 1 || ups[0].slot != &ups[0].closed {
+	ups := r.captures(v.Object())
+	if len(ups) != 1 || r.upvalIsOpen(ups[0]) {
 		t.Fatalf("the capture is not closed: %+v", ups)
 	}
 	if got, err := r.call(v, Undefined, nil); err != nil || !got.SameValue(Int(1)) {

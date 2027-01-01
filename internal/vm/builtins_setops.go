@@ -1,6 +1,10 @@
 package vm
 
-import "math"
+import (
+	"math"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // The Set operations: union, intersection, difference, symmetricDifference,
 // isSubsetOf, isSupersetOf and isDisjointFrom.
@@ -18,7 +22,7 @@ import "math"
 
 // setRecord is the set-like contract an argument must satisfy.
 type setRecord struct {
-	obj  *Object
+	obj  Object
 	size float64
 	has  Value
 	keys Value
@@ -53,17 +57,25 @@ func (r *Runtime) getSetRecord(v Value) (*setRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(has) {
+	if !r.isCallable(has) {
 		return nil, r.throwTypeError("a set-like object must have a callable has method")
 	}
 	keys, err := r.getValueProp(v, r.atoms.intern("keys"))
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(keys) {
+	if !r.isCallable(keys) {
 		return nil, r.throwTypeError("a set-like object must have a callable keys method")
 	}
-	return &setRecord{obj: o, size: size, has: has, keys: keys}, nil
+	rec := &setRecord{obj: o, size: size, has: has, keys: keys}
+	r.hold(rec)
+	return rec, nil
+}
+
+func (rec *setRecord) traceHeld(v *heap.Visitor) {
+	visitObjRef(v, rec.obj)
+	v.VisitValue(rec.has.HeapValue())
+	v.VisitValue(rec.keys.HeapValue())
 }
 
 // probe asks the other collection whether it holds a value.
@@ -72,7 +84,7 @@ func (r *Runtime) probe(rec *setRecord, v Value) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return got.Truthy(), nil
+	return r.Truthy(got), nil
 }
 
 // keysCursor walks a set-like object's keys.
@@ -99,10 +111,17 @@ func (r *Runtime) openKeys(rec *setRecord) (*keysCursor, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(next) {
+	if !r.isCallable(next) {
 		return nil, r.throwTypeError("the keys iterator must have a next method")
 	}
-	return &keysCursor{iter: iter, next: next}, nil
+	c := &keysCursor{iter: iter, next: next}
+	r.hold(c)
+	return c, nil
+}
+
+func (c *keysCursor) traceHeld(v *heap.Visitor) {
+	v.VisitValue(c.iter.HeapValue())
+	v.VisitValue(c.next.HeapValue())
 }
 
 // step produces the next key, reporting when there are no more.
@@ -118,7 +137,7 @@ func (c *keysCursor) step(r *Runtime) (Value, bool, error) {
 	if err != nil {
 		return Undefined, false, err
 	}
-	if done.Truthy() {
+	if r.Truthy(done) {
 		return Undefined, true, nil
 	}
 	v, err := r.getValueProp(res, atomValue)
@@ -148,13 +167,13 @@ func (r *Runtime) keysOf(rec *setRecord) ([]Value, error) {
 
 // drain collects what is left of a cursor.
 func (c *keysCursor) drain(r *Runtime) ([]Value, error) {
-	var out []Value
+	out := r.newHeldList()
 	for {
 		v, done, err := c.step(r)
 		if err != nil || done {
-			return out, err
+			return out.values(), err
 		}
-		out = append(out, v)
+		out.add(v)
 	}
 }
 
@@ -172,27 +191,35 @@ func normalizeZero(v Value) Value {
 // mutates the receiver, and the specification fixes the members at the start.
 func liveEntries(m *jsMap) []Value {
 	out := make([]Value, 0, m.size)
-	for i := range m.entries {
-		if !m.entries[i].deleted() {
-			out = append(out, m.entries[i].key)
+	for i := 0; i < m.entriesLen; i++ {
+		if !m.entryDeleted(i) {
+			out = append(out, m.entryKey(i))
 		}
 	}
 	return out
 }
 
 // newSetFrom builds a Set holding the given values, skipping duplicates.
-func (r *Runtime) newSetFrom(vals []Value) *Object {
-	m := newJSMap()
+func (r *Runtime) newSetFrom(vals []Value) Object {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	for _, v := range vals {
+		if v.IsHeapRef() {
+			r.heap.PinValue(v.HeapValue())
+		}
+	}
+	o := r.newObj(r.proto.setProto, ClassSet)
+	r.heap.PinValue(Obj(o).HeapValue())
+	m := newJSMap(r)
+	r.objSetData(o, m)
 	for _, v := range vals {
 		v = canonicalKey(v)
 		m.set(r, v, v)
 	}
-	o := newObject(r.proto.setProto, ClassSet)
-	o.setData(m)
 	return o
 }
 
-func (r *Runtime) initSetOps(p *Object) {
+func (r *Runtime) initSetOps(p Object) {
 	r.defMethod(p, "union", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, rec, err := rt.setPair(this, args, "Set.prototype.union")
 		if err != nil {
@@ -206,6 +233,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		// its iterator may change the receiver -- and they come first, so the
 		// result keeps its order and the argument's new members follow.
 		mine := liveEntries(m)
+		rt.holdValues(mine)
 		other, err := cur.drain(rt)
 		if err != nil {
 			return Undefined, err
@@ -218,7 +246,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		var out []Value
+		out := rt.newHeldList()
 		if float64(m.size) <= rec.size {
 			// The receiver is smaller: walk it and probe the argument. The
 			// result is in the receiver's order. The walk is of the receiver
@@ -226,13 +254,13 @@ func (r *Runtime) initSetOps(p *Object) {
 			// not reached, and what it adds is.
 			var c mapCursor
 			for i := m.next(&c); i >= 0; i = m.next(&c) {
-				v := m.entries[i].key
+				v := m.entryKey(i)
 				in, err := rt.probe(rec, v)
 				if err != nil {
 					return Undefined, err
 				}
 				if in {
-					out = append(out, v)
+					out.add(v)
 				}
 			}
 		} else {
@@ -253,11 +281,11 @@ func (r *Runtime) initSetOps(p *Object) {
 					break
 				}
 				if _, ok := m.get(rt, v); ok {
-					out = append(out, v)
+					out.add(v)
 				}
 			}
 		}
-		return Obj(rt.newSetFrom(out)), nil
+		return Obj(rt.newSetFrom(out.values())), nil
 	})
 
 	r.defMethod(p, "difference", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -266,18 +294,19 @@ func (r *Runtime) initSetOps(p *Object) {
 			return Undefined, err
 		}
 		mine := liveEntries(m)
+		rt.holdValues(mine)
 		if float64(m.size) <= rec.size {
-			var out []Value
+			out := rt.newHeldList()
 			for _, v := range mine {
 				in, err := rt.probe(rec, v)
 				if err != nil {
 					return Undefined, err
 				}
 				if !in {
-					out = append(out, v)
+					out.add(v)
 				}
 			}
-			return Obj(rt.newSetFrom(out)), nil
+			return Obj(rt.newSetFrom(out.values())), nil
 		}
 		// Removing the argument's members from a copy of the receiver is
 		// cheaper when the argument is the smaller of the two.
@@ -286,7 +315,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		rm := result.dataOf().(*jsMap)
+		rm := rt.objData(result).(*jsMap)
 		for _, v := range keys {
 			rm.delete(v)
 		}
@@ -306,7 +335,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		// key is in the receiver is asked of it as it is then, which the
 		// iterator may have changed.
 		result := rt.newSetFrom(liveEntries(m))
-		rm := result.dataOf().(*jsMap)
+		rm := rt.objData(result).(*jsMap)
 		for {
 			v, done, err := cur.step(rt)
 			if err != nil {
@@ -339,7 +368,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		// the argument's has method may remove a member before it is reached.
 		var c mapCursor
 		for i := m.next(&c); i >= 0; i = m.next(&c) {
-			in, err := rt.probe(rec, m.entries[i].key)
+			in, err := rt.probe(rec, m.entryKey(i))
 			if err != nil {
 				return Undefined, err
 			}
@@ -389,7 +418,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		if float64(m.size) <= rec.size {
 			var c mapCursor
 			for i := m.next(&c); i >= 0; i = m.next(&c) {
-				in, err := rt.probe(rec, m.entries[i].key)
+				in, err := rt.probe(rec, m.entryKey(i))
 				if err != nil {
 					return Undefined, err
 				}

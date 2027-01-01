@@ -81,11 +81,12 @@ func sites16Run(t *testing.T, filler func(i int) string) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			v, err := newTestRuntime(t, c.cfg).Run(compileForTest(t, src))
+			r := newTestRuntime(t, c.cfg)
+			v, err := r.Run(compileForTest(t, src))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != sites16Want+"|"+sites16Want+"|"+sites16Want {
+			if got := r.strGo(v.String()); got != sites16Want+"|"+sites16Want+"|"+sites16Want {
 				t.Errorf("got  %s\nwant %s, three times", got, sites16Want)
 			}
 		})
@@ -159,11 +160,12 @@ func TestLiteralsPast16BitSites(t *testing.T) {
 			b.WriteString("]; function flat(x) { return typeof x === 'object' ? Object.values(x).flatMap(flat) : [x] }" +
 				"data.length + ' ' + data.reduce((s, x) => s + flat(x)[0], 0) + '|' + flat(data[0]) + '|' + flat(data[65999])")
 			for _, native := range []bool{true, false} {
-				v, err := newTestRuntime(t, Config{}.withNative(native)).Run(compileForTest(t, b.String()))
+				r := newTestRuntime(t, Config{}.withNative(native))
+				v, err := r.Run(compileForTest(t, b.String()))
 				if err != nil {
 					t.Fatalf("native handlers %v: %v", native, err)
 				}
-				if got := v.String().Go(); got != c.want {
+				if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("native handlers %v: got %s, want %s", native, got, c.want)
 				}
 			}

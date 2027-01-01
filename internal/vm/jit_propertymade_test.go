@@ -22,7 +22,7 @@ func jitPropertyMadeNoted(t *testing.T, src, fn string, ops []bytecode.ROp, key,
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern(fn)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(fn)).value().Object()).closure
 	if cl == nil || cl.reg == nil {
 		t.Fatalf("%s has no register code after its call", fn)
 	}
@@ -40,7 +40,7 @@ func jitPropertyMadeNoted(t *testing.T, src, fn string, ops []bytecode.ROp, key,
 	r.jitRegLifeOf(cl).warming = true
 	site := &cl.ic[w.C()]
 	fills, before := site.fills, r.jit.icChanges
-	o := r.global.getOwn(r.atoms.intern(recv)).value()
+	o := r.objGetOwn(r.global, r.atoms.intern(recv)).value()
 	_, err := r.jitRegPropertyMade(&frame{cl: cl}, w, r.atoms.intern(key), o, val)
 	return site.fills != fills, r.jit.icChanges - before, err
 }

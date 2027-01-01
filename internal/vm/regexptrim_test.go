@@ -51,7 +51,7 @@ func TestRegExpTrimReplace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpTrimTestWant {
+		if got := r.strGo(v.String()); got != regexpTrimTestWant {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, regexpTrimTestWant)
 		}
 	}

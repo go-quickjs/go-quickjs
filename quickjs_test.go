@@ -5969,3 +5969,86 @@ func TestRandomSeed(t *testing.T) {
 		})
 	}
 }
+
+// TestRuntimeGC verifies that Runtime.GC runs an immediate major collection on
+// the JavaScript heap (reclaiming WeakRef targets while keeping live JS and
+// Go-held values alive), is safe inside a Go host callback, and is a no-op on
+// closed or nil runtimes.
+func TestRuntimeGC(t *testing.T) {
+	t.Parallel()
+	var nilRT *quickjs.Runtime
+	nilRT.GC()
+
+	rt := quickjs.New()
+	defer rt.Close()
+
+	// Create a WeakRef to an unreachable object and a live Go-held object.
+	live, err := rt.Eval(`
+		var wr;
+		(function() {
+			let dead = { marker: "gone" };
+			wr = new WeakRef(dead);
+		})();
+		({ keep: 42 })
+	`)
+	if err != nil {
+		t.Fatalf("setup eval: %v", err)
+	}
+
+	rt.GC()
+
+	deref, err := rt.Eval(`wr.deref() === undefined`)
+	if err != nil {
+		t.Fatalf("deref check: %v", err)
+	}
+	if !deref.Bool() {
+		t.Fatal("WeakRef target survived Runtime.GC")
+	}
+
+	// Verify the Go-held Value survived collection.
+	keepProp, err := live.Get("keep")
+	if err != nil {
+		t.Fatalf("live.Get: %v", err)
+	}
+	if got := keepProp.Int(); got != 42 {
+		t.Fatalf("live.keep = %d, want 42", got)
+	}
+
+	// Verify calling rt.GC from a Go host callback invoked by JS is safe and
+	// schedules a major collection that runs by the next turn/safepoint.
+	if err := rt.Set("hostGC", func(x int) int {
+		rt.GC()
+		return x + 1
+	}); err != nil {
+		t.Fatalf("set hostGC: %v", err)
+	}
+	if _, err := rt.Eval(`
+		var wr2;
+		(function() {
+			let tmp = { v: 99 };
+			wr2 = new WeakRef(tmp);
+		})();
+	`); err != nil {
+		t.Fatalf("callback setup eval: %v", err)
+	}
+	cbRes, err := rt.Eval(`hostGC(41)`)
+	if err != nil {
+		t.Fatalf("callback eval: %v", err)
+	}
+	if got := cbRes.Int(); got != 42 {
+		t.Fatalf("hostGC(41) = %d, want 42", got)
+	}
+	deref2, err := rt.Eval(`wr2.deref() === undefined`)
+	if err != nil {
+		t.Fatalf("callback deref check: %v", err)
+	}
+	if !deref2.Bool() {
+		t.Fatal("deferred Runtime.GC from host callback did not reclaim WeakRef target")
+	}
+
+	// Closed runtime GC is a no-op.
+	if err := rt.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	rt.GC()
+}

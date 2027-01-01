@@ -81,6 +81,7 @@ func (f *jitRegFeedback) frameMadeAt(rpc int, w bytecode.RInstr) (ssa.FrameMadeS
 		pool = &abi.ObjectPool{Size: abi.PoolSize, Room: uint64(jitMadeRoomOf(made, 0))}
 		pool.Source = unsafe.Pointer(&jitPoolSource{made: made, realm: fb.cl.realm})
 		fb.r.jitFillMade(pool)
+		fb.e.took()
 		fb.e.madePools = append(fb.e.madePools, jitMadePool{pc: int32(rpc), pool: pool})
 	}
 	fb.keep().pools = append(fb.keep().pools, pool)
@@ -104,7 +105,7 @@ func (r *Runtime) jitRefillMade(pool *abi.ObjectPool, src *jitPoolSource) bool {
 	} else if pool.Count != 0 {
 		return true
 	} else {
-		pool.Size = min(2*max(pool.Size, abi.PoolSize), abi.PoolCapacity)
+		pool.Size = poolGrown(pool)
 	}
 	r.jitFillMade(pool)
 	return pool.Count != 0
@@ -135,37 +136,41 @@ func jitMadeRoomOf(made ssa.FrameMade, n int) int {
 func (r *Runtime) jitFillMade(pool *abi.ObjectPool) {
 	src := (*jitPoolSource)(pool.Source)
 	clear(pool.Objects[:])
-	pool.Count, pool.Proto = 0, nil
+	clear(pool.Refs[:])
+	pool.Count, pool.Proto, pool.ProtoRef = 0, nil, 0
+	if r.jit != nil {
+		defer r.jit.filled(r.jit.fill(pool))
+	}
 	realm, room, n := src.realm, int(pool.Room), int(pool.Size)
 	if src.made == ssa.MadeRest {
 		for i := range n {
-			a := newArrayObject(realm.proto.array, room)
-			e := a.elemsOf()
-			for j := range e {
-				e[j] = elemHole
-			}
-			a.extOf().elems = e[:0]
+			a := r.jitNewArray(realm.proto.array, room)
 			r.ensureShape(a)
-			pool.Objects[i] = unsafe.Pointer(a)
+			pool.Refs[i] = uint32(a)
+			pool.Count = uint64(i + 1)
 		}
-		pool.Count, pool.Proto = uint64(n), unsafe.Pointer(realm.proto.array)
+		pool.ProtoRef = uint32(realm.proto.array)
 		return
 	}
 	if t := realm.argsLayouts[0]; t == nil || t.proto != realm.proto.object {
 		// The realm's first, whose shape the rest share.
-		prev := r.Realm
-		r.Realm = realm
+		prev := r.pushRealm(realm)
 		r.newArgumentsObject(&frame{})
-		r.Realm = prev
+		r.popRealm(prev)
 	}
 	t := realm.argsLayouts[0]
 	if t == nil || t.proto != realm.proto.object || room > 7 {
 		return
 	}
 	for i := range n {
-		ao := newArgumentsStorage(t, room)
-		ao.setProperties(0, realm.throwTypeErrorPair, realm.arrayValuesFn)
-		pool.Objects[i] = unsafe.Pointer(&ao.Object)
+		o := r.newShapedLiteral(t, ClassArguments, 3)
+		r.objEnsureElemsCap(o, room)
+		r.objSetElemsLen(o, 0)
+		r.objAppendVal(o, Int(0))
+		r.objAppendVal(o, realm.throwTypeErrorPair)
+		r.objAppendVal(o, Obj(realm.arrayValuesFn))
+		pool.Refs[i] = uint32(o)
+		pool.Count = uint64(i + 1)
 	}
-	pool.Count, pool.Proto = uint64(n), unsafe.Pointer(realm.proto.object)
+	pool.ProtoRef = uint32(realm.proto.object)
 }

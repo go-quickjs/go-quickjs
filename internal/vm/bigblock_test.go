@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// TestBigIntBlocks pins BigInts as one allocation of no pointer -- a slice
-// of words, which the collector never scans -- a header and their digits:
+// TestBigIntBlocks pins BigInts on the engine heap (no Go pointers in Value):
 // of each size from none to 40 words, of both signs, each made from a
-// big.Int, read back as one (Cmp, String, Text), and as a Value (Big),
-// while the collector runs, the blocks garbage in between;
-// zero's digits are no slice, which would point past its block.
+// big.Int, read back as one (Cmp, String, Text), and as a Value, while Go's
+// collector runs, with garbage allocated in between; zero's digits are nil.
 func TestBigIntBlocks(t *testing.T) {
+	// Serial: forces collections (runtime.GC) in a background goroutine.
+	r := newTestRuntime(t, Config{})
 	var stop atomic.Bool
 	done := make(chan struct{})
 	go func() {
@@ -23,7 +23,7 @@ func TestBigIntBlocks(t *testing.T) {
 		}
 	}()
 	defer func() { stop.Store(true); <-done }()
-	var kept []*BigInt
+	var kept []BigInt
 	var wants []*big.Int
 	for round := range 50 {
 		for n := 0; n <= 40; n++ {
@@ -36,22 +36,23 @@ func TestBigIntBlocks(t *testing.T) {
 				if neg {
 					want.Neg(want)
 				}
-				b := blockOf(want)
+				b := blockOf(r, want)
 				// Garbage between the blocks kept.
 				_ = make([]byte, 64+n*8)
-				if b.digits() != len(want.Bits()) || b.negative() != (want.Sign() < 0) {
-					t.Fatalf("%v: %d digits, negative %v", want, b.digits(), b.negative())
+				if r.bigIntDigits(b) != len(want.Bits()) || r.bigIntNegative(b) != (want.Sign() < 0) {
+					t.Fatalf("%v: %d digits, negative %v", want, r.bigIntDigits(b), r.bigIntNegative(b))
 				}
-				if n == 0 && b.words() != nil {
+				if n == 0 && r.bigIntWords(b) != nil {
 					t.Fatalf("zero's digits are a slice")
 				}
-				if bigIntOf(b).Cmp(want) != 0 || b.String() != want.String() || b.Text(16) != want.Text(16) {
-					t.Fatalf("%v read back as %v", want, bigIntOf(b))
+				if bigIntOf(r, b).Cmp(want) != 0 || r.bigIntText(b, 10) != want.String() || r.bigIntText(b, 16) != want.Text(16) {
+					t.Fatalf("%v read back as %v", want, bigIntOf(r, b))
 				}
-				v := valueOf(want)
-				// Held in its Value below 2^64, in either sign.
-				if got := bigIntOf(v.BigInt()); got.Cmp(want) != 0 || v.isShortBig() != (want.BitLen() <= 64) || v.isInt64Big() != want.IsInt64() {
-					t.Fatalf("%v as a Value: %v, short %v", want, got, v.isShortBig())
+				v := valueOf(r, want)
+				// Held inline in its Value in the 50-bit signed ShortBigInt range [-2^49, 2^49-1].
+				wantShort := want.IsInt64() && want.Int64() >= shortBigMin && want.Int64() <= shortBigMax
+				if got := bigValOf(r, v); got.Cmp(want) != 0 || v.isShortBig() != wantShort || v.isInt64Big() != wantShort {
+					t.Fatalf("%v as a Value: %v, short %v (want %v)", want, got, v.isShortBig(), wantShort)
 				}
 				if round%10 == 0 {
 					kept, wants = append(kept, b), append(wants, want)
@@ -61,8 +62,8 @@ func TestBigIntBlocks(t *testing.T) {
 	}
 	runtime.GC()
 	for i, b := range kept {
-		if b.Cmp(blockOf(wants[i])) != 0 {
-			t.Fatalf("kept %v is now %v", wants[i], bigIntOf(b))
+		if r.bigIntCmp(b, blockOf(r, wants[i])) != 0 {
+			t.Fatalf("kept %v is now %v", wants[i], bigIntOf(r, b))
 		}
 	}
 }

@@ -53,13 +53,13 @@ func regStepTaken(st *regState, pc int, off int32) int {
 
 func rhStepJLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	p := &regs[w.A()]
-	if !p.IsNumber() || p.ref != nil {
+	if !p.IsNumber() || !p.isImm() {
 		return ^pc
 	}
-	n := regNum(p.num + float64(bytecode.StepK(w.X()))).num
-	p.num = n
+	v := regNum(p.Number() + float64(bytecode.StepK(w.X())))
+	p.setImm(v)
 	if b := regs[w.B()]; b.IsNumber() {
-		if n < b.num {
+		if v.Number() < b.Number() {
 			return regStepTaken(st, pc, w.SC())
 		}
 		return pc + 2
@@ -69,13 +69,13 @@ func rhStepJLt(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 
 func rhStepJLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	p := &regs[w.A()]
-	if !p.IsNumber() || p.ref != nil {
+	if !p.IsNumber() || !p.isImm() {
 		return ^pc
 	}
-	n := regNum(p.num + float64(bytecode.StepK(w.X()))).num
-	p.num = n
+	v := regNum(p.Number() + float64(bytecode.StepK(w.X())))
+	p.setImm(v)
 	if b := regs[w.B()]; b.IsNumber() {
-		if n <= b.num {
+		if v.Number() <= b.Number() {
 			return regStepTaken(st, pc, w.SC())
 		}
 		return pc + 2
@@ -85,12 +85,12 @@ func rhStepJLe(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 
 func rhStepJLtI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	p := &regs[w.A()]
-	if !p.IsNumber() || p.ref != nil {
+	if !p.IsNumber() || !p.isImm() {
 		return ^pc
 	}
-	n := regNum(p.num + float64(bytecode.StepK(w.X()))).num
-	p.num = n
-	if n < float64(w.SB()) {
+	v := regNum(p.Number() + float64(bytecode.StepK(w.X())))
+	p.setImm(v)
+	if v.Number() < float64(w.SB()) {
 		return regStepTaken(st, pc, w.SC())
 	}
 	return pc + 2
@@ -98,12 +98,12 @@ func rhStepJLtI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 
 func rhStepJGtI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	p := &regs[w.A()]
-	if !p.IsNumber() || p.ref != nil {
+	if !p.IsNumber() || !p.isImm() {
 		return ^pc
 	}
-	n := regNum(p.num + float64(bytecode.StepK(w.X()))).num
-	p.num = n
-	if n > float64(w.SB()) {
+	v := regNum(p.Number() + float64(bytecode.StepK(w.X())))
+	p.setImm(v)
+	if v.Number() > float64(w.SB()) {
 		return regStepTaken(st, pc, w.SC())
 	}
 	return pc + 2
@@ -111,12 +111,12 @@ func rhStepJGtI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 
 func rhStepJGeI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	p := &regs[w.A()]
-	if !p.IsNumber() || p.ref != nil {
+	if !p.IsNumber() || !p.isImm() {
 		return ^pc
 	}
-	n := regNum(p.num + float64(bytecode.StepK(w.X()))).num
-	p.num = n
-	if n >= float64(w.SB()) {
+	v := regNum(p.Number() + float64(bytecode.StepK(w.X())))
+	p.setImm(v)
+	if v.Number() >= float64(w.SB()) {
 		return regStepTaken(st, pc, w.SC())
 	}
 	return pc + 2
@@ -124,13 +124,13 @@ func rhStepJGeI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 
 func rhStepJLeU(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	p := &regs[w.A()]
-	if !p.IsNumber() || p.ref != nil {
+	if !p.IsNumber() || !p.isImm() {
 		return ^pc
 	}
-	n := regNum(p.num + float64(bytecode.StepK(w.X()))).num
-	p.num = n
-	if b := st.cl.upvalues[w.B()].get(); b.IsNumber() {
-		if n <= b.num {
+	v := regNum(p.Number() + float64(bytecode.StepK(w.X())))
+	p.setImm(v)
+	if b := st.r.getUpval(st.r.upvalAt(st.f.callee, uint32(w.B()))); b.IsNumber() {
+		if v.Number() <= b.Number() {
 			return regStepTaken(st, pc, w.SC())
 		}
 		return pc + 2

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/stdlib"
 )
 
@@ -216,13 +218,79 @@ func TestWorkerOutlivesParent(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 }
 
+// TestWorkersReleaseTheirHeaps ends a worker in each way there is: its
+// runtime's heap is released by the time its parent hears that it has ended,
+// or, where the parent ends it by its own Close, by the time that returns.
+func TestWorkersReleaseTheirHeaps(t *testing.T) {
+	t.Parallel()
+	const spin = `import { parentPort } from "node:worker_threads";
+		parentPort.postMessage("up"); setTimeout(() => { for (;;) {} }, 0);`
+	for _, tc := range []struct {
+		name, worker, parent string
+		close                bool // by the parent's Close
+	}{
+		{"of itself", `globalThis.a = [{}]`, `w.on("exit", ended)`, false},
+		{"by an exception", `throw new RangeError("w")`, `w.on("error", () => {}); w.on("exit", ended)`, false},
+		{"by terminate", spin, `w.on("message", () => w.terminate()); w.on("exit", ended)`, false},
+		{"by the parent's Close", spin, `w.on("message", up)`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			made := make(chan *vm.Runtime, 1)
+			workers := workerFiles(map[string]string{"./w.mjs": tc.worker})
+			workers.New = func() (*quickjs.Runtime, error) {
+				rt := quickjs.New()
+				made <- hostaccess.VM(rt)
+				return rt, nil
+			}
+			rt, loop := workerRuntimeOf(t, workers)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			heard := false
+			released := func(when string) {
+				heard = true
+				if w := <-made; !w.HeapClosed() || w.HeapUnmapCount() != 1 {
+					t.Errorf("%s the worker's heap is closed: %v, released %d times, want once", when, w.HeapClosed(), w.HeapUnmapCount())
+				}
+			}
+			for name, fn := range map[string]func(){
+				"ended": func() { released("as the parent heard of its end") },
+				"up":    func() { heard = true; cancel() },
+			} {
+				if err := rt.Set(name, fn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := rt.Eval(`const w = new require_worker_threads.Worker("./w.mjs"); ` + tc.parent + `; 0`); err != nil {
+				t.Fatal(err)
+			}
+			if err := loop.Run(ctx); err != nil && !(tc.close && errors.Is(err, context.Canceled)) {
+				t.Fatal(err)
+			}
+			if !heard {
+				t.Fatal("the parent heard nothing of its worker")
+			}
+			if tc.close {
+				rt.Close()
+				released("after the parent's Close")
+			}
+		})
+	}
+}
+
 // workerRuntime is a runtime that may start workers loaded from files.
 func workerRuntime(t *testing.T, files map[string]string) (*quickjs.Runtime, *stdlib.Loop) {
+	t.Helper()
+	return workerRuntimeOf(t, workerFiles(files))
+}
+
+// workerRuntimeOf is a runtime that may start workers' workers.
+func workerRuntimeOf(t *testing.T, workers *stdlib.Workers) (*quickjs.Runtime, *stdlib.Loop) {
 	t.Helper()
 	rt := quickjs.New()
 	t.Cleanup(func() { rt.Close() })
 	loop := stdlib.NewLoop(rt)
-	if err := stdlib.Install(rt, stdlib.Config{Loop: loop, Workers: workerFiles(files)}); err != nil {
+	if err := stdlib.Install(rt, stdlib.Config{Loop: loop, Workers: workers}); err != nil {
 		t.Fatal(err)
 	}
 	if err := requireWorkerThreads(rt); err != nil {

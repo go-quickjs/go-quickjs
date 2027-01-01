@@ -339,7 +339,7 @@ func TestJITRegArrayPooled(t *testing.T) {
 			// sparse's, Go's construction.
 			for name, room := range map[string]int{"json": 32, "sieve": 8192, "dense": 1 << 16, "sparse": 0} {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				got := 0
 				for _, x := range r.jit.regLearnedOf(r.jitRegKeyOf(cl)).nativeCalls {
 					if x.obj.is(r.proto.arrayCtor) && x.pool != nil {
@@ -601,10 +601,10 @@ func TestJITRegArrayAllocComputedLength(t *testing.T) {
 func storageTreeLen(t *testing.T, r *Runtime) int {
 	t.Helper()
 	fn, err := r.Run(compileForTest(t, "Storage.prototype.buildTreeDepth"))
-	if err != nil || !fn.IsObject() || fn.Object().fn() == nil {
+	if err != nil || !fn.IsObject() || r.objFn(fn.Object()) == nil {
 		t.Fatalf("no buildTreeDepth: %v", err)
 	}
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	return len(r.regOf(cl).rc.Code)
 }
 

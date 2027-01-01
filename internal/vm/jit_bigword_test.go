@@ -162,8 +162,8 @@ func TestJITBigWords(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	// The collector marks now and then, so that boxes, and the words exits
-	// make of BigInts, are written through Go's write barrier too.
+	// Go's collector marks now and then, while boxes, and the words exits
+	// make of BigInts, are written.
 	var stop atomic.Bool
 	done := make(chan struct{})
 	go func() {
@@ -215,14 +215,14 @@ func TestJITBigWords(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), bigWordWant[src]; g != w {
+			if g, w := r.strGo(got.String()), bigWordWant[src]; g != w {
 				t.Fatalf("table exits %v, round %d: %s = %s, want %s", table, i, src, g, w)
 			}
 			interp, err := want.Run(compileForTest(t, src))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := interp.String().Go(), bigWordWant[src]; g != w {
+			if g, w := want.strGo(interp.String()), bigWordWant[src]; g != w {
 				t.Fatalf("interpreter: %s = %s, want %s", src, g, w)
 			}
 		}
@@ -297,7 +297,7 @@ func TestJITBigIntMethods(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if g := got.String().Go(); g != c.want {
+		if g := r.strGo(got.String()); g != c.want {
 			t.Fatalf("round %d: %s = %s, want %s", i, c.src, g, c.want)
 		}
 	}
@@ -321,7 +321,7 @@ func TestJITBigIntMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := got.String().Go(); g != "patched20853:21" {
+	if g := r.strGo(got.String()); g != "patched20853:21" {
 		t.Fatalf("patched: %s, want patched20853:21", g)
 	}
 }
@@ -415,7 +415,7 @@ func TestJITPow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if g := got.String().Go(); g != want[src] {
+		if g := r.strGo(got.String()); g != want[src] {
 			t.Fatalf("round %d: %s = %s, want %s", i, src, g, want[src])
 		}
 	}
@@ -452,8 +452,8 @@ func TestJITPow(t *testing.T) {
 }
 
 // BigInts tested natively (ssa's OpTruth), of every encoding -- zero, held
-// in its value in the int64 range's encoding, its pointer word that of its
-// high bits; in the int64 range, past it, on the heap -- and a loop's bit
+// in its value, of 50 bits; past them in the int64 range, past it, on the
+// heap -- and a loop's bit
 // test, if (x & 1n), as a modular power makes it, which had left native
 // code at every invocation, its guard failing again each time.
 const bigTruthSetup = `
@@ -511,7 +511,7 @@ func TestJITBigIntTruth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), answers[src]; g != w {
+			if g, w := rt.strGo(got.String()), answers[src]; g != w {
 				t.Fatalf("JIT %v, round %d: %s = %s, want %s", rt == r, i, src, g, w)
 			}
 		}
@@ -619,7 +619,7 @@ func TestJITBigIntToString(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), answers[src]; g != w {
+			if g, w := rt.strGo(got.String()), answers[src]; g != w {
 				t.Fatalf("JIT %v, round %d: %s = %s, want %s", rt == r, i, src, g, w)
 			}
 		}
@@ -645,7 +645,7 @@ func TestJITBigIntToString(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if g, w := got.String().Go(), "1212455616:x0,x16,x0"; g != w {
+		if g, w := rt.strGo(got.String()), "1212455616:x0,x16,x0"; g != w {
 			t.Errorf("JIT %v: %s = %s, want %s", rt == r, src, g, w)
 		}
 	}

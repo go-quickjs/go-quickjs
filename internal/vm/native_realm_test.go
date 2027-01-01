@@ -55,8 +55,8 @@ func TestRegNativeInRealmCache(t *testing.T) {
 	nativeCounting(t)
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	nativeRunInRealm(t, r, r.NewRealm(), fn)
-	b := r.NewRealm()
+	nativeRunInRealm(t, r, keepRealm(t, r), fn)
+	b := keepRealm(t, r)
 	before := nativeExitOps(t)[bytecode.RIn]
 	nativeRunInRealm(t, r, b, fn)
 	// The first of each object's layouts exits, to fill the cache.
@@ -94,7 +94,8 @@ func TestRegNativeInDroppedRealm(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	ran := func() weak.Pointer[Realm] {
-		a := r.NewRealm()
+		a, drop := rootedRealm(r)
+		defer drop()
 		nativeRunInRealm(t, r, a, fn)
 		return weak.Make(a)
 	}
@@ -102,7 +103,7 @@ func TestRegNativeInDroppedRealm(t *testing.T) {
 		if n := realmsAlive(r, []weak.Pointer[Realm]{ran()}); n != 0 {
 			t.Fatal("the dropped realm was not collected")
 		}
-		nativeRunInRealm(t, r, r.NewRealm(), fn)
+		nativeRunInRealm(t, r, keepRealm(t, r), fn)
 	}
 }
 
@@ -155,6 +156,6 @@ func TestRegNativeLeaveClearsUsed(t *testing.T) {
 		}
 	}
 	if !grown {
-		t.Error("no context grew past its first 8 states")
+		countErrorf(t, "no context grew past its first 8 states")
 	}
 }

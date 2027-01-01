@@ -37,12 +37,27 @@ func (g *nativeGen) siteKey(dst Reg) {
 // (s's number ^ key<<24) * 0x9e3779b97f4a7c15. tmp is its scratch.
 func (g *nativeGen) sharedMix(idx, s, key, tmp Reg) {
 	a := g.a
-	a.LoadU32(idx, s, off("shape.num"))
+	a.LoadU32(idx, s, offShapeNum)
 	a.MovRR(tmp, key)
 	a.ShiftImm(Shl, tmp, 24, true)
 	a.Op(Xor, idx, tmp, true)
 	a.MovImm(tmp, 0x9e3779b97f4a7c15)
 	a.Imul(idx, tmp)
+}
+
+// loadShape loads the *shape of the engine-heap object at obj into dst
+// via obj.Aux32 (shape.recordID) and rt.shapeTable[id], jumping to fail if
+// id == 0, out of bounds, or nil. tmp is scratch (must differ from dst and obj).
+func (g *nativeGen) loadShape(dst, obj, tmp Reg, fail Label) {
+	a := g.a
+	a.LoadU32(tmp, obj, offHdrAux32)
+	a.Load(dst, RDI, ncRT)
+	a.CmpMem(tmp, dst, offRtShapeTable+8, true)
+	a.Jcc(CondAE, fail)
+	a.Load(dst, dst, offRtShapeTable)
+	a.LoadIdx(dst, dst, tmp, 8, 0)
+	a.Op(Test, dst, dst, true)
+	a.Jcc(CondE, fail)
 }
 
 // megaReadSlot is readSlot at a read's site whose misses, the site having
@@ -55,18 +70,14 @@ func (g *nativeGen) megaReadSlot() {
 	miss, indexed := a.NewLabel(), a.NewLabel()
 	g.megaMiss = miss
 	g.noteMegaEntry(miss)
-	g.readSlot()
+	g.readSlot(RSI)
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
-	name := g.exit
-	if g.s == nil {
-		// A function's name last, of an object megaRead has found to be
-		// no ordinary one (ownName): a read of an ordinary object that
-		// megaRead answers asks nothing for it. A stencil leaves it to
-		// the handler.
-		name = a.NewLabel()
-		g.final = append(g.final, func() { g.ownName(name, ret) })
-	}
+	// A function's name last, of an object megaRead has found to be no
+	// ordinary one (ownName): a read of an ordinary object that megaRead
+	// answers asks nothing for it.
+	name := a.NewLabel()
+	g.final = append(g.final, func() { g.ownName(name, ret) })
 	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed, name) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
 }
@@ -85,9 +96,6 @@ func (g *nativeGen) megaReadSlot() {
 // does from there: the answer stored and the next instruction dispatched
 // by R13, or an exit.
 func (g *nativeGen) noteMegaEntry(l Label) {
-	if g.s != nil {
-		return
-	}
 	for i, op := range megaEntryOps {
 		if g.op == op && g.megaEntry[i] == 0 {
 			g.megaEntry[i] = l
@@ -108,31 +116,37 @@ func (g *nativeGen) noteMegaEntry(l Label) {
 // its scratch.
 func (g *nativeGen) megaRead(miss, ret, indexed, name Label) {
 	a := g.a
-	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	found, nocell, p1, have, notAbsent := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	own := a.NewLabel()
 	dict := a.NewLabel()
-	esz := size("sharedEntry")
+	esz := sizeSharedEntry
 	a.Bind(miss)
 	// The site again: its entries' probe has left another there.
 	g.site(RCX)
-	a.LoadU8(R8, RCX, off("propCache.fills"))
+	a.LoadU8(R8, RCX, offPCFills)
 	a.OpImm(Cmp, R8, maxCacheFills, false)
 	a.Jcc(CondB, dict)
+	// Reject proxies before probing sharedProp.
+	a.LoadU8(R8, RSI, offHdrKind)
+	a.OpImm(Cmp, R8, int32(ClassProxy), false)
+	a.Jcc(CondE, g.exit)
 	g.siteKey(RDX)
 	// An index, which sharedProp answers nothing of.
 	a.MovRR32(R9, RDX)
 	a.ShiftImm(Shr, R9, 31, false)
 	a.Jcc(CondNE, g.exit)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, name)
+	g.loadShape(R8, RSI, R9, name)
+	// Poly-proto objects are not cached in Realm.shared; fall through to own scan.
+	a.LoadU16(RCX, RSI, offHdrAux16)
+	a.OpImm(And, RCX, int32(objPolyProto), false)
+	a.Jcc(CondNE, own)
 	g.sharedMix(R9, R8, RDX, RCX)
 	a.ShiftImm(Shr, R9, 64-sharedCacheBits, true)
 	a.OpImm(And, R9, -2, true)
 	a.MovImm(RCX, uint64(esz))
 	a.Imul(R9, RCX)
 	a.Load(RCX, RDI, ncRT)
-	a.Load(RCX, RCX, rtRel(0))
+	a.Load(RCX, RCX, offRtRealm)
 	a.Load(RCX, RCX, offRealmShared)
 	// None made yet: a site's own reads are ownScan's, which fill none.
 	a.Op(Test, RCX, RCX, true)
@@ -141,9 +155,9 @@ func (g *nativeGen) megaRead(miss, ret, indexed, name Label) {
 	// The pair's entries, each of the shape and the key.
 	for k := int32(0); k < 2; k++ {
 		next := a.NewLabel()
-		a.CmpMem(R8, R9, k*esz+off("sharedEntry.shape"), true)
+		a.CmpMem(R8, R9, k*esz+offSEShape, true)
 		a.Jcc(CondNE, next)
-		a.LoadU32(RCX, R9, k*esz+off("sharedEntry.key"))
+		a.LoadU32(RCX, R9, k*esz+offSEKey)
 		a.Op(Cmp, RCX, RDX, false)
 		a.Jcc(CondNE, next)
 		if k != 0 {
@@ -153,40 +167,58 @@ func (g *nativeGen) megaRead(miss, ret, indexed, name Label) {
 		a.Bind(next)
 	}
 	a.Jmp(own)
-	// The holder: by the chain's cell, valid, its p2; or the object, or
-	// its p1 of s1, or p1's p2 of s2.
+	// The holder: by the chain's cell, valid, its p2 (or absentHolder ->
+	// Undefined); or the object, or its p1 of s1, or p1's p2 of s2.
 	a.Bind(found)
-	a.Load(RCX, R9, off("sharedEntry.cell"))
+	a.Load(RCX, R9, offSECell)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, nocell)
-	a.LoadU8(RCX, RCX, off("protoCell.valid"))
+	a.LoadU8(RCX, RCX, offCellValid)
 	a.Op(Test, RCX, RCX, false)
 	a.Jcc(CondE, g.exit)
-	a.Load(RSI, R9, off("sharedEntry.p2"))
-	a.Op(Test, RSI, RSI, true)
+	a.LoadU32(R8, R9, offSEP2)
+	a.Op(Test, R8, R8, false)
 	a.Jcc(CondE, g.exit)
+	a.OpImm(Cmp, R8, -1, false)
+	a.Jcc(CondNE, notAbsent)
+	a.Lea(RCX, RDI, ncUndef)
+	a.Jmp(ret)
+	a.Bind(notAbsent)
+	g.refToPtr(RSI, R8, RCX)
 	a.Jmp(have)
 	a.Bind(nocell)
-	a.Load(RCX, R9, off("sharedEntry.p1"))
-	a.Op(Test, RCX, RCX, true)
+	a.LoadU32(RCX, R9, offSEP1)
+	a.Op(Test, RCX, RCX, false)
 	a.Jcc(CondE, have)
-	a.Load(R8, RCX, off("Object.shape"))
-	a.CmpMem(R8, R9, off("sharedEntry.s1"), true)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R8, R9, off("sharedEntry.p2"))
+	g.refToPtr(RCX, RCX, R8)
+	a.Load(R8, R9, offSES1)
 	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, g.exit)
+	a.LoadU32(R8, R8, offShapeRecordID)
+	a.CmpMem(R8, RCX, offHdrAux32, false)
+	a.Jcc(CondNE, g.exit)
+	a.LoadU32(R8, R9, offSEP2)
+	a.Op(Test, R8, R8, false)
 	a.Jcc(CondE, p1)
-	a.Load(RDX, R8, off("Object.shape"))
-	a.CmpMem(RDX, R9, off("sharedEntry.s2"), true)
+	g.refToPtr(R8, R8, RDX)
+	a.Load(RDX, R9, offSES2)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, g.exit)
+	a.LoadU32(RDX, RDX, offShapeRecordID)
+	a.CmpMem(RDX, R8, offHdrAux32, false)
 	a.Jcc(CondNE, g.exit)
 	a.MovRR(RSI, R8)
 	a.Jmp(have)
 	a.Bind(p1)
 	a.MovRR(RSI, RCX)
 	a.Bind(have)
-	a.LoadS32(RCX, R9, off("sharedEntry.idx"))
-	a.ShiftImm(Shl, RCX, 4, true)
-	a.AddMem(RCX, RSI, off("Object.valp"))
+	a.LoadS32(R8, R9, offSEIdx)
+	a.Op(Test, R8, R8, false)
+	a.Jcc(CondS, g.exit)
+	a.LoadU32(R9, RSI, offObjVals)
+	a.Load(RCX, RDI, ncCageBase)
+	a.LeaIdx(RCX, RCX, R9, 8, 0)
+	a.LeaIdx(RCX, RCX, R8, 8, 0)
 	a.Jmp(ret)
 	// None for the shape and the key: the object's own plain data
 	// property, of an ordinary object's table of no index, found by its
@@ -216,8 +248,8 @@ func (g *nativeGen) dictRead(dict, own, ret, name Label) {
 	e.DictObject(RCX)
 	e.Fail = g.exit
 	g.siteKey(RDX)
-	a.Load(R9, RCX, off("propCache.p1"))
-	a.Op(Test, R9, R9, true)
+	a.LoadU32(R9, RCX, offPCP1)
+	a.Op(Test, R9, R9, false)
 	a.Jcc(CondE, own)
 	e.DictProto(func() {
 		a.MovRR(RCX, R8)
@@ -233,13 +265,13 @@ func (g *nativeGen) dictObject(site Reg) { g.props().DictObject(site) }
 
 // megaWrite is set_prop's miss at a site that has given up, from
 // arrayLength at miss, an ordinary object in RSI and the value's address
-// in RDX, as setPropCached makes such a write: a plain
-// writable data property the object has in a table small enough to scan,
-// written in place (where its layout is not one RegExp's methods' fast
-// paths trust, pristine, which Go tells it is no longer); or the addition
-// the realm's cache of additions holds for the object's shape and the key
-// (vm's deepStore), where the object is extensible and its prototypes are
-// the entry's, each of its shape, the last's prototype none -- made by
+// in RDX, as setPropCached makes such a write: a plain writable data
+// property the object has in a table small enough to scan, written in
+// place (where its layout is not one RegExp's methods' fast paths trust,
+// pristine, which Go tells it is no longer); or the addition the realm's
+// cache of additions holds for the object's shape and the key (vm's
+// deepStore), where the object is extensible and its prototypes are the
+// entry's, each of its shape, the last's prototype none -- made by
 // addTransition's store at store, as the site's own transition's, the
 // entry's next shape in R8, room and the barrier as there. Anything else
 // exits. R8, R9, RAX and RCX are its scratch, and the scratch's sI keeps
@@ -252,43 +284,44 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	a.Bind(miss)
 	// The site again: its entries' probe has left another there.
 	g.site(RCX)
-	a.LoadU8(R8, RCX, off("propCache.fills"))
+	a.LoadU8(R8, RCX, offPCFills)
 	a.OpImm(Cmp, R8, maxCacheFills, false)
 	a.Jcc(CondB, dict)
 	a.Bind(given)
-	a.LoadU8(R8, RSI, offObjClass)
+	a.LoadU8(R8, RSI, offHdrKind)
 	a.OpImm(Cmp, R8, int32(ClassObject), false)
 	a.Jcc(CondNE, g.exit)
 	g.siteKey(RCX)
 	a.MovRR32(R9, RCX)
 	a.ShiftImm(Shr, R9, 31, false)
 	a.Jcc(CondNE, g.exit)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, g.exit)
+	g.loadShape(R8, RSI, R9, g.exit)
 	g.props().OwnWrite(indexed, deep, func() {
-		g.loadValue(RDX)
-		g.storeValue()
+		// RAX = slot addr, R8 = prop index, RDX = &regs[B], RSI = objPtr.
+		done := a.NewLabel()
+		a.Load(R9, RDX, 0)
+		a.Store(RAX, 0, R9)
+		g.propBarrier(RSI, R8, R9, RCX, done)
+		a.Bind(done)
+		g.next()
 	})
 	// An addition the realm's cache holds, to an object extensible and of
 	// its prototype in its layout, which the cache holds none for else
 	// (fillDeepStore): its set, deepWays entries, by the shape and the key.
 	a.Bind(deep)
-	a.LoadU16(RAX, RSI, offObjFlags)
+	a.LoadU16(RAX, RSI, offHdrAux16)
 	a.OpImm(And, RAX, int32(objExtensible|objPolyProto), false)
 	a.OpImm(Cmp, RAX, int32(objExtensible), false)
 	a.Jcc(CondNE, g.exit)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, g.exit)
+	g.loadShape(R8, RSI, RAX, g.exit)
 	g.sharedMix(R9, R8, RCX, RAX)
 	a.ShiftImm(Shr, R9, 64-sharedCacheBits+deepWaysLog, true)
 	a.ShiftImm(Shl, R9, deepWaysLog, true)
 	a.MovImm(RAX, uint64(dsz))
 	a.Imul(R9, RAX)
 	a.Load(RAX, RDI, ncRT)
-	a.Load(RAX, RAX, rtRel(0))
-	a.Load(RAX, RAX, offRealmDeep)
+	a.Load(RAX, RAX, offRtRealm)
+	a.Load(RAX, RAX, off("Realm.deep"))
 	a.Op(Test, RAX, RAX, true)
 	a.Jcc(CondE, g.exit)
 	a.Op(Add, R9, RAX, true)
@@ -306,33 +339,40 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 		a.Bind(next)
 	}
 	a.Jmp(g.exit)
-	// Its chain the entry's: each prototype the one it names, of its
-	// shape, none past the last.
+	// Its chain the entry's: each prototype the one it names (4-byte Object
+	// Ref in deepAdd.up), of its shape (8-byte *shape in deepAdd.shapes),
+	// none past the last.
 	a.Bind(found)
 	a.Store(RDI, scr(sI), RDX)
-	a.Load(RAX, R8, off("shape.proto"))
+	a.LoadU32(RAX, R8, offShapeProto)
 	a.LoadS32(RCX, R9, off("deepAdd.n"))
-	a.Lea(R8, R9, off("deepAdd.up"))
+	a.Store(RDI, scr(sEnd), RCX)
+	a.Op(Xor, RCX, RCX, false) // index i = 0..n-1
 	a.Bind(chain)
-	a.Op(Test, RCX, RCX, true)
-	a.Jcc(CondE, end)
-	a.CmpMem(RAX, R8, 0, true)
+	a.CmpMem(RCX, RDI, scr(sEnd), true)
+	a.Jcc(CondAE, end)
+	a.Op(Test, RAX, RAX, false)
+	a.Jcc(CondE, g.exit)
+	a.LeaIdx(R8, R9, RCX, 4, off("deepAdd.up"))
+	a.CmpMem(RAX, R8, 0, false)
 	a.Jcc(CondNE, g.exit)
-	a.Load(RDX, RAX, off("Object.shape"))
-	a.CmpMem(RDX, R8, off("deepAdd.shapes")-off("deepAdd.up"), true)
+	g.refToPtr(RDX, RAX, R8)
+	a.LoadU16(R8, RDX, offHdrAux16)
+	a.OpImm(And, R8, int32(objPolyProto), false)
 	a.Jcc(CondNE, g.exit)
-	a.LoadU16(RDX, RAX, offObjFlags)
-	a.OpImm(And, RDX, int32(objPolyProto), false)
+	a.LeaIdx(R8, R9, RCX, 8, off("deepAdd.shapes"))
+	a.Load(R8, R8, 0)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, g.exit)
+	a.LoadU32(RAX, R8, offShapeRecordID)
+	a.CmpMem(RAX, RDX, offHdrAux32, false)
 	a.Jcc(CondNE, g.exit)
-	// The prototype's own prototype, its layout's: a shape it has, which
-	// the entry's says.
-	a.Load(RAX, RAX, off("Object.shape"))
-	a.Load(RAX, RAX, off("shape.proto"))
-	a.OpImm(Add, R8, 8, true)
-	a.OpImm(Sub, RCX, 1, true)
+	// The prototype's own prototype is its verified shape's proto.
+	a.LoadU32(RAX, R8, offShapeProto)
+	a.OpImm(Add, RCX, 1, true)
 	a.Jmp(chain)
 	a.Bind(end)
-	a.Op(Test, RAX, RAX, true)
+	a.Op(Test, RAX, RAX, false)
 	a.Jcc(CondNE, g.exit)
 	a.Load(R8, R9, off("deepAdd.next"))
 	a.Load(RDX, RDI, scr(sI))
@@ -377,9 +417,15 @@ func (g *nativeGen) megaReadIndexed(indexed, ret Label) {
 // not pristine, as megaWrite's scan writes one; a key the object has not
 // goes on to deep, the realm's cache of additions; anything else exits.
 func (g *nativeGen) megaWriteIndexed(indexed, deep Label) {
+	a := g.a
 	g.props().OwnWriteIndexed(indexed, deep, func() {
-		g.loadValue(RDX)
-		g.storeValue()
+		// RAX = slot addr, R8 = prop index, RDX = &regs[B], RSI = objPtr.
+		done := a.NewLabel()
+		a.Load(R9, RDX, 0)
+		a.Store(RAX, 0, R9)
+		g.propBarrier(RSI, R8, R9, RCX, done)
+		a.Bind(done)
+		g.next()
 	})
 }
 
@@ -389,6 +435,6 @@ func (g *nativeGen) megaWriteIndexed(indexed, deep Label) {
 func (g *nativeGen) props() *propread.AMD64 {
 	return &propread.AMD64{A: g.a, L: propLayout(), Fail: g.exit, Site: g.site, Realm: func(dst Reg) {
 		g.a.Load(dst, RDI, ncRT)
-		g.a.Load(dst, dst, rtRel(0))
+		g.a.Load(dst, dst, offRtRealm)
 	}}
 }

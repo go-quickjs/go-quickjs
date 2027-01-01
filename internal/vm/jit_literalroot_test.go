@@ -31,7 +31,7 @@ func TestJITLiteralRootMovedIsPlannedAnew(t *testing.T) {
 		rts := regNativeRuntimes(t, literalRootSrc)
 		r := rts[0]
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("lit"))
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		call := func(n int) {
 			t.Helper()
 			for range n {
@@ -138,9 +138,9 @@ func TestJITLiteralOfNoKeysPlannedAnewInARerun(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return fn, fn.Object().fn().closure
+					return fn, r.objFn(fn.Object()).closure
 				}
-				args := []Value{Str(NewString("x")), Float(100)}
+				args := []Value{Str(r.newString("x")), Float(100)}
 				compiled := func(not *jitRegEntry) *jitRegEntry {
 					t.Helper()
 					fn, cl := mk()

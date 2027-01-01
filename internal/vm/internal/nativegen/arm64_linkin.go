@@ -3,6 +3,7 @@ package nativegen
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
@@ -20,11 +21,9 @@ var (
 	}()
 )
 
-// Each architecture's registers lie in InSave below its other words, and
-// its float registers in InSaveF.
 func init() {
-	if len(linkSavedARM) > saveLocals || len(linkSaved) > saveLocals || len(linkSavedF) > abi.InSaveWords || len(linkSavedX) > abi.InSaveWords {
-		panic("nativegen: the In words' InSave too small for linkTail's registers")
+	if len(linkSavedARM) > saveLocals || len(linkSavedF) > abi.InSaveWords {
+		panic("nativegen: the In words' InSave too small for arm64 linkTail's registers")
 	}
 }
 
@@ -69,7 +68,7 @@ func (g *armGen) linkIn() {
 	a.Load(rD, rS, offRtStackTop)
 	a.Store(rCtx, scr(sBase), rD)
 	a.Load(rT, rS, offRtStack)
-	a.AddLsl(rC, rT, rD, 4)
+	a.AddLsl(rC, rT, rD, 3)
 	a.Store(rCtx, scr(sV1), rC)
 	g.linkCall(false, fail, failN)
 	g.linkFail(false, fail, failN, failEarly)
@@ -123,7 +122,7 @@ func (g *armGen) linkTail() {
 	a.Store(Reg(0), abi.OffStack, rD)
 	a.Load(rT, Reg(0), abi.OffStackBase)
 	a.Op(Sub, rD, Reg(1), rT, true)
-	a.ShiftImm(Lsr, rD, rD, 4, true)
+	a.ShiftImm(Lsr, rD, rD, 3, true)
 	a.Load(rT, Reg(0), abi.OffStackTop)
 	a.Store(rT, 0, rD)
 	g.jitLevel(failEarly)
@@ -142,7 +141,7 @@ func (g *armGen) linkTail() {
 	a.AddImm(rD, rK, int64(abi.OffGoArgs), true)
 	a.Store(rCtx, scr(sV1), rD)
 	a.Load(rD, rJ, saveAt(saveTop))
-	a.AddImm(rD, rD, 2, true)
+	a.AddImm(rD, rD, bytecode.RFrameRecRegs, true)
 	a.Store(rCtx, scr(sBase), rD)
 	g.linkCall(true, fail, failN)
 	g.linkFail(true, fail, failN, failEarly)
@@ -154,21 +153,12 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 	// The callee, as amd64's.
 	a.Load(rC, rCtx, scr(sV1))
 	a.Load(r9, rC, 0)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, fail)
-	a.Load(rS, rC, 8)
-	a.LoadU16(rD, rS, offObjFlags)
-	a.TstImm(rD, uint64(objHasData), false)
-	a.BCond(EQ, fail)
-	a.Load(rD, rS, sizeObj+offExtData)
-	g.cmpMem(rD, rCtx, ncFuncT)
-	a.BCond(NE, fail)
-	a.Load(rD, rS, sizeObj+offExtData+8)
+	g.valToFuncData(rD, r9, r8, fail)
 	a.LoadU8(r8, rD, offFDBound)
 	a.Cbnz(r8, fail, false)
-	a.Load(rT, rD, off("funcData.extra"))
+	a.Load(rT, rD, offFDExtra)
 	a.Cbnz(rT, fail, true)
-	a.Load(rC, rD, offFdClosure)
+	a.Load(rC, rD, offFDClosure)
 	a.Cbz(rC, fail, true)
 	a.Store(rCtx, scr(sV0), rC)
 	a.Load(rS, rCtx, ncRT)
@@ -224,9 +214,15 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 	a.LoadU8(rD, r9, off("regCode.coerceThis"))
 	a.Cbz(rD, thisOK, false)
 	a.Load(rD, rCtx, scr(sV1))
-	a.Load(rD, rD, 16)
-	g.cmpMem(rD, rCtx, ncObjBits)
-	a.BCond(NE, fail)
+	recvOff := int32(8)
+	if tail {
+		recvOff = 16 // GoArgs[1].Num
+	}
+	a.Load(rD, rD, recvOff)
+	a.Load(rT, rCtx, ncObjBits)
+	a.Op(Eor, rT, rD, rT, true)
+	a.ShiftImm(Lsr, rT, rT, 32, true)
+	a.Cbnz(rT, fail, true)
 	a.Bind(thisOK)
 	// Room past the window, a frame, no interrupt due, as amd64's.
 	a.Load(rD, rCtx, scr(sBase))
@@ -255,7 +251,7 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 	a.Store(rD, abi.OffInBaseTop, rT)
 	a.Load(rT, rCtx, scr(sBase))
 	a.Load(rC, r9, offRtStack)
-	a.AddLsl(rC, rC, rT, 4)
+	a.AddLsl(rC, rC, rT, 3)
 	a.Store(rCtx, scr(sWin), rC)
 	goArgs := func(i int32) func() {
 		return func() {
@@ -264,6 +260,24 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 		}
 	}
 	if tail {
+		// Raise stackHigh past the window slots linkTail writes before enter
+		// can bail to failN.
+		a.Load(r8, rCtx, scr(sRC))
+		a.LoadS32(rC, r8, offRCParams)
+		a.Load(rW, rCtx, scr(sArgc))
+		a.Cmp(rW, rC, true)
+		minOK := a.NewLabel()
+		a.BCond(LE, minOK)
+		a.MovRR(rW, rC)
+		a.Bind(minOK)
+		a.Store(rCtx, scr(sEnd), rW)
+		a.AddImm(rW, rW, 2, true)
+		g.addMem(rW, rCtx, scr(sBase))
+		hiOK := a.NewLabel()
+		g.cmpMem(rW, r9, offRtStackHigh)
+		a.BCond(LE, hiOK)
+		a.Store(r9, offRtStackHigh, rW)
+		a.Bind(hiOK)
 		g.jitCopy(0, goArgs(0))
 	}
 	// A plain call's this, a method's linkTail's receiver, as amd64's.
@@ -282,10 +296,7 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 	a.Bind(undef)
 	a.Load(rW, rCtx, scr(sWin))
 	a.Load(r8, rCtx, ncUndef)
-	a.Store(rW, 16, r8)
-	a.AddImm(rW, rW, 24, true)
-	a.MovImm(rC, 0)
-	g.ptrTo()
+	a.Store(rW, 8, r8)
 	a.B(thisDone)
 	a.Bind(own)
 	if tail {
@@ -316,8 +327,8 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 		}, func() {
 			a.Load(rD, rCtx, scr(sI))
 			a.Load(rW, rCtx, scr(sWin))
-			a.AddLsl(rW, rW, rD, 4)
-			a.AddImm(rW, rW, 32, true)
+			a.AddLsl(rW, rW, rD, 3)
+			a.AddImm(rW, rW, 16, true)
 		})
 		g.incMem(rCtx, scr(sI), 1)
 		a.B(next)
@@ -330,17 +341,20 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offERC), true)
 	a.Load(rC, rCtx, scr(sRC))
 	g.ptrTo()
+	a.Load(rC, rCtx, scr(sV1))
+	a.LoadU32(rC, rC, 0)
+	a.Store32(rCtx, off("nativeCtx.jitE")+offECallee, rC)
 	a.AddImm(rC, rCtx, int64(off("nativeCtx.jitE")), true)
 	a.Load(rS, rCtx, scr(sWin))
 	a.MovImm(r9, uint64(regCallEnter))
 	a.Load(rW, rCtx, scr(sArgc))
 	a.ShiftImm(Lsl, rW, rW, 8, true)
-	g.jitting, g.linking, g.entFast, g.callCount = true, true, true, off("jitState.linkIns")
+	g.jitting, g.linking, g.callCount = true, true, off("jitState.linkIns")
 	if tail {
 		g.callCount = off("jitState.linkTails")
 	}
 	g.enter(enterCall, failN)
-	g.jitting, g.linking, g.entFast, g.callCount = false, false, false, 0
+	g.jitting, g.linking, g.callCount = false, false, 0
 	g.linkLaid()
 }
 
@@ -392,7 +406,7 @@ func (g *armGen) linkFail(tail bool, fail, failN, failEarly Label) {
 
 // linkBack is amd64's: the return of a callee linkIn ran to the call's
 // continuation as every native callee's return leaves it (mir's
-// returnTail): the value in x15 and x17, x4 the window that ended, x1 and
+// returnTail): the 8-byte value in x15, x4 the window that ended, x1 and
 // x2 the level's window and operands' first, x0 and x5 its context, on at
 // x16, the call's continuation (InLinkRet).
 func (g *armGen) linkBack() {
@@ -400,7 +414,7 @@ func (g *armGen) linkBack() {
 	a.Bind(g.linkBackL)
 	var after Label
 	g.contIn(&after)
-	g.callerState(1)
+	g.callerState()
 	a.Bind(after)
 	a.Load(r9, rCtx, ncRT)
 	a.Store(r9, offRtBackEdges, rBud)
@@ -408,7 +422,7 @@ func (g *armGen) linkBack() {
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rC, rD, abi.OffIn)
 	a.Load(rC, rC, abi.OffInBaseTop)
-	a.Store(r9, offRtStackTop, rC)
+	g.storeStackTop(r9, rC, rT)
 	g.jitRestore()
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rS, rD, abi.OffIn)
@@ -430,9 +444,8 @@ func (g *armGen) linkBack() {
 	a.Store(r8, abi.OffInLinkRet, ZR)
 	a.Load(r8, r8, abi.OffInBaseTop)
 	a.Load(rT, rD, abi.OffStackBase)
-	a.AddLsl(r8, rT, r8, 4)
+	a.AddLsl(r8, rT, r8, 3)
 	a.Load(Reg(15), rCtx, scr(sV0))
-	a.Load(Reg(17), rCtx, scr(sV1))
 	a.MovRR(Reg(0), rD)
 	a.MovRR(r9, Reg(0))
 	a.Load(Reg(1), Reg(0), abi.OffLocals)
@@ -444,9 +457,9 @@ func (g *armGen) linkBack() {
 // linkLaid is amd64's: what linkIn's and linkBack's copies left out of
 // line, past them.
 func (g *armGen) linkLaid() {
-	for len(g.calls) != 0 || len(g.near) != 0 {
-		fs := append(g.near, g.calls...)
-		g.near, g.calls = nil, nil
+	for len(g.late) != 0 || len(g.calls) != 0 || len(g.near) != 0 {
+		fs := append(append(g.late, g.near...), g.calls...)
+		g.late, g.near, g.calls = nil, nil, nil
 		for _, f := range fs {
 			f()
 		}

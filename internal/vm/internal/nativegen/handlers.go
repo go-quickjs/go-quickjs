@@ -79,6 +79,7 @@ var handlerOps = []bytecode.ROp{
 	bytecode.RArgsLen, bytecode.RAppend,
 	bytecode.RLit,
 	bytecode.RWithGetThis, bytecode.RWithGet, bytecode.RWithPop,
+	bytecode.RNewArrayK,
 }
 
 // handlerOrder checks that order, the operations an emitter laid out

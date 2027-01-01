@@ -20,64 +20,7 @@ import (
 // collector idle and as while it marks: the same answers, the same exits
 // marking or not, and none of the operations a path is for where the
 // program meets only what the path answers.
-
-// nativeWarmExits is how often a fast case's operation may exit while
-// the caches it reads fill, in a run of a thousand of it; a test whose
-// fast case grows what it writes to raises it for the growth's exits.
-var nativeWarmExits int64 = 8
-
-// nativeCheck runs src by the Go table and by the native handlers,
-// marking and not, and fails on a different answer or different exits;
-// where fast is non-empty, it runs fastSrc natively too and fails where
-// any of those operations exited past their caches' filling.
-func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
-	t.Helper()
-	nativeCounting(t)
-	want := nativeRunSrc(t, src, false)
-	var exits [2][256]int64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			before := nativeExitOps(t)
-			if got := nativeRunSrc(t, src, true); got != want {
-				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
-			}
-			after := nativeExitOps(t)
-			for op := range after {
-				exits[i][op] = after[op] - before[op]
-			}
-		}
-	})
-	nativeMarking(t, false)
-	if exits[0] != exits[1] {
-		for op := range exits[0] {
-			if exits[0][op] != exits[1][op] {
-				t.Errorf("%s: %d exits, %d while marking", bytecode.ROp(op), exits[0][op], exits[1][op])
-			}
-		}
-	}
-	if len(fast) == 0 {
-		return
-	}
-	want = nativeRunSrc(t, fastSrc, false)
-	var before, after [256]int64
-	nativeStill(t, "the fast case", func() {
-		before = nativeExitOps(t)
-		if got := nativeRunSrc(t, fastSrc, true); got != want {
-			t.Errorf("native fast case: %s, want %s", got, want)
-		}
-		after = nativeExitOps(t)
-	})
-	for _, op := range fast {
-		// A few while the caches fill, none after.
-		if n := after[op] - before[op]; n > nativeWarmExits {
-			t.Errorf("%s exited %d times", op, n)
-		}
-	}
-	if atomic.LoadInt64(&nativeCountsOf(t).enters) == 0 {
-		t.Error("nothing ran natively")
-	}
-}
+// nativeWarmExits and nativeCheck live in native_test.go.
 
 // TestRegNativeExitCalls runs instructions the code leaves to Go by its
 // call of their Go handlers (nativeCallH): handlers that go on, that give
@@ -693,8 +636,7 @@ func TestRegNativeExitSlow(t *testing.T) {
 }
 
 // Keep references at both ends of a generator's window and move them
-// between yields. The saved values and the running frame must agree
-// through both the whole-value copy and the write barrier.
+// between yields. The saved values and the running frame must agree.
 func TestRegNativeGenWindow(t *testing.T) {
 	// Serial: nativeCheck holds the collector to compare exits.
 	nativeCheck(t, `
@@ -1154,14 +1096,14 @@ func TestRegNativeArrayLength(t *testing.T) {
 			t.Fatal(err)
 		}
 		if n := after[bytecode.RSetProp] - before[bytecode.RSetProp]; n > nativeWarmExits {
-			t.Errorf("marking %v: set_prop exited %d times", marking, n)
+			countErrorf(t, "marking %v: set_prop exited %d times", marking, n)
 		}
-		es := v.Object().extAt().elems
+		es := r.objElemsRoom(v.Object())
 		if len(es) != 1 {
 			t.Fatalf("marking %v: %d elements, want 1", marking, len(es))
 		}
 		for i, e := range es[1:6:6] {
-			if e != (Value{}) {
+			if e != 0 && e != elemHole && e != Undefined {
 				t.Errorf("marking %v: slot %d past the length holds %v", marking, i+1, e)
 			}
 		}
@@ -1237,7 +1179,7 @@ func TestNativeComparesRunsNoCycleCame(t *testing.T) {
 			cycle := marking && attempt == 0
 			fn := compileForTest(t, src)
 			r := newTestRuntime(t, nativeConfig(true))
-			r.global.setOwnRaw(r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
+			r.objSetOwnRaw(r.global, r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
 				if cycle {
 					nativeSettled()
 				}
@@ -1245,7 +1187,7 @@ func TestNativeComparesRunsNoCycleCame(t *testing.T) {
 			})), propDefault)
 			before := nativeExitOps(t)[bytecode.RCallW]
 			v, err := r.Run(fn)
-			if err != nil || v.String().Go() != polyStoreWant {
+			if err != nil || r.strGo(v.String()) != polyStoreWant {
 				t.Fatalf("marking %v: %v, %v; want %s", marking, v, err, polyStoreWant)
 			}
 			exits[attempt][i] = nativeExitOps(t)[bytecode.RCallW] - before
@@ -1255,13 +1197,13 @@ func TestNativeComparesRunsNoCycleCame(t *testing.T) {
 	})
 	nativeMarking(t, false)
 	if compared != 2 {
-		t.Fatalf("compared the runs of attempt %d, not of the second, after the first's cycle", compared)
+		countFatalf(t, "compared the runs of attempt %d, not of the second, after the first's cycle", compared)
 	}
 	if e := exits[0]; e[1]-e[0] != 3 {
-		t.Errorf("the first attempt, a cycle in its marking run: call_w %d exits, %d while marking; want 3 more, a miss at each of the loop's call sites", e[0], e[1])
+		countErrorf(t, "the first attempt, a cycle in its marking run: call_w %d exits, %d while marking; want 3 more, a miss at each of the loop's call sites", e[0], e[1])
 	}
 	if e := exits[1]; e[0] != e[1] {
-		t.Errorf("the second attempt: call_w %d exits, %d while marking", e[0], e[1])
+		countErrorf(t, "the second attempt: call_w %d exits, %d while marking", e[0], e[1])
 	}
 }
 
@@ -1348,10 +1290,10 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 					r := newTestRuntime(t, nativeConfig(native))
 					defer r.Close()
 					dda := r.NewObject()
-					dda.MarkHTMLDDA()
-					r.global.setOwnRaw(r.atoms.intern("dda"), Obj(dda), propDefault)
+					r.MarkHTMLDDA(dda)
+					r.objSetOwnRaw(r.global, r.atoms.intern("dda"), Obj(dda), propDefault)
 					v, err := r.Run(compileForTest(t, source.String()))
-					if err != nil || v.String().Go() != want {
+					if err != nil || r.strGo(v.String()) != want {
 						t.Errorf("native %v, marking %v: got %v, %v; want %s", native, marking, v, err, want)
 					}
 					if native {
@@ -1363,11 +1305,11 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 						loop.WriteString("if (!captures.obj() && !captures.number() && !captures.undef()) sum++; } String(sum)")
 						before := atomic.LoadInt64(&nativeCountsOf(t).calls)
 						v, err := r.Run(compileForTest(t, loop.String()))
-						if err != nil || v.String().Go() != "10000" {
+						if err != nil || r.strGo(v.String()) != "10000" {
 							t.Errorf("marking %v: fast predicates got %v, %v", marking, v, err)
 						}
 						if n := atomic.LoadInt64(&nativeCountsOf(t).calls) - before; n > 96 {
-							t.Errorf("marking %v: entered %d frames for typeof predicates", marking, n)
+							countErrorf(t, "marking %v: entered %d frames for typeof predicates", marking, n)
 						}
 					}
 					v, err = r.Run(compileForTest(t, `
@@ -1377,7 +1319,7 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 	function numeric(x) { return typeof x === "number" ? 1 : 0 }
 	function negated(x) { return !(typeof x === "number") }
 	[number(), other(), second(), numeric(1), numeric("1"), negated(1), negated("1")].join()`))
-					if err != nil || v.String().Go() != "false,true,false,1,0,false,true" {
+					if err != nil || r.strGo(v.String()) != "false,true,false,1,0,false,true" {
 						t.Errorf("missing arguments and result forms: got %v, %v", v, err)
 					}
 					v, err = r.Run(compileForTest(t, `
@@ -1389,7 +1331,7 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 	 return error + "," + predicate();
 	}
 	checkTDZ()`))
-					if err != nil || v.String().Go() != "ReferenceError,false" {
+					if err != nil || r.strGo(v.String()) != "ReferenceError,false" {
 						t.Errorf("TDZ predicate: got %v, %v", v, err)
 					}
 				})
@@ -1767,4 +1709,66 @@ func TestRegNativeWithPop(t *testing.T) {
 		}
 		String(sum)`
 	nativeCheck(t, src, src, bytecode.RWithPop)
+}
+
+// What the engine's heap lays out in more than one way is read and written
+// natively in each: an addition whose chain a validity cell answers for,
+// whose entry has no layout of a prototype (propCache.s1); typeof's
+// strings, the heap's own from the start; a constructor whose values are
+// apart from the object, instanceof's right side.
+func TestRegNativeHeapLayouts(t *testing.T) {
+	// Serial: counts native exits (nativeCounting).
+	t.Run("add-by-cell", func(t *testing.T) {
+		const src = `
+function P1() {} function P2() {} function P3() {} function P4() {}
+P2.prototype = new P1; P3.prototype = new P2; P4.prototype = new P3;
+function fill(o, i) { o.a = i; o.b = i + 1; return o.a + o.b }
+var n = 0;
+for (var i = 0; i < 2000; i++) n += fill(new P4, i);
+Object.defineProperty(P1.prototype, "b", { set(v) { n += 0.5 }, configurable: true });
+var o = new P4; fill(o, 1);
+n + "," + Object.keys(o).join()`
+		const fast = `
+function P1() {} function P2() {} function P3() {} function P4() {}
+P2.prototype = new P1; P3.prototype = new P2; P4.prototype = new P3;
+function fill(o, i) { o.a = i; o.b = i + 1; return o.a + o.b }
+var n = 0;
+for (var i = 0; i < 2000; i++) n += fill(new P4, i);
+String(n)`
+		nativeCheck(t, src, fast, bytecode.RSetProp)
+	})
+	t.Run("typeof", func(t *testing.T) {
+		const src = `
+var vals = [1, 0.5, NaN, "s", "", true, null, undefined, {}, [], function() {}, class {}, Symbol(), 1n, 1n << 80n], s = "";
+function type(v) { var t = typeof v; s = t; return t.length }
+var n = 0, all = "";
+for (var i = 0; i < 100; i++) for (var j = 0; j < vals.length; j++) n += type(vals[j]);
+for (var v of vals) { type(v); all += s + "," }
+n + all + typeof new Proxy(function() {}, {})`
+		nativeCheck(t, src, src, bytecode.RTypeof)
+	})
+	t.Run("instanceof-statics", func(t *testing.T) {
+		const src = `
+function A() {} function B() {} class C extends B {}
+for (var f of [A, B, C]) for (var i = 0; i < 9; i++) f["s" + i] = i;
+function is(o, f) { return o instanceof f ? 1 : 0 }
+var objs = [new A, new B, new C, {}, 3, "s", null], n = "", fs = [A, B, C];
+for (var i = 0; i < 100; i++) { n = ""; for (var o of objs) for (var f of fs) n += is(o, f) }
+n`
+		nativeCheck(t, src, src, bytecode.RInstanceOf)
+	})
+	t.Run("typed-elements", func(t *testing.T) {
+		const src = `
+function get(a, i) { return a[i] }
+function set(a, i, v) { a[i] = v }
+var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array];
+var all = [];
+for (var K of kinds) {
+	var a = new K(8), s = 0;
+	for (var i = 0; i < 1000; i++) { set(a, i & 7, i * 3.5 - 300); s += get(a, i & 7) }
+	all.push(s + ":" + a.join());
+}
+all.join("/")`
+		nativeCheck(t, src, src, bytecode.RGetIndex, bytecode.RSetIndex)
+	})
 }

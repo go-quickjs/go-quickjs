@@ -32,23 +32,24 @@ type deferredModule struct{ m *Module }
 
 // deferredNamespaceObject returns the module's deferred namespace, building it
 // on first use.
-func (r *Runtime) deferredNamespaceObject(m *Module) (*Object, error) {
-	if m.deferredNS != nil {
+func (r *Runtime) deferredNamespaceObject(m *Module) (Object, error) {
+	if m.deferredNS != 0 {
 		return m.deferredNS, nil
 	}
 	ns, err := r.buildNamespace(m, true)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	m.deferredNS = ns
+	r.touchModule(m)
 	return ns, nil
 }
 
 // touchDeferred runs the module a deferred namespace stands for, if the key
 // being asked about is one that does: any string but "then". It does nothing
 // for any other object.
-func (r *Runtime) touchDeferred(o *Object, key Atom) error {
-	d, ok := o.dataOf().(*deferredModule)
+func (r *Runtime) touchDeferred(o Object, key Atom) error {
+	d, ok := r.objData(o).(*deferredModule)
 	if !ok || r.atoms.IsSymbol(key) || r.atoms.name(key) == "then" {
 		return nil
 	}
@@ -57,8 +58,8 @@ func (r *Runtime) touchDeferred(o *Object, key Atom) error {
 
 // touchDeferredKeys runs the module a deferred namespace stands for, because
 // its keys are being asked for -- which, unlike a single key, always does.
-func (r *Runtime) touchDeferredKeys(o *Object) error {
-	d, ok := o.dataOf().(*deferredModule)
+func (r *Runtime) touchDeferredKeys(o Object) error {
+	d, ok := r.objData(o).(*deferredModule)
 	if !ok {
 		return nil
 	}
@@ -78,7 +79,7 @@ func (r *Runtime) ensureDeferredEvaluation(m *Module) error {
 	if err != nil {
 		return err
 	}
-	if p, ok := done.Object().dataOf().(*promiseData); ok && p.state == promiseRejected {
+	if p, ok := r.objData(done.Object()).(*promiseData); ok && p.state == promiseRejected {
 		p.handled = true
 		return r.throw(p.value)
 	}
@@ -116,7 +117,7 @@ func (r *Runtime) RequireModule(specifier, referrer string) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p, ok := done.Object().dataOf().(*promiseData); ok && p.state == promiseRejected {
+	if p, ok := r.objData(done.Object()).(*promiseData); ok && p.state == promiseRejected {
 		p.handled = true
 		return nil, r.throw(p.value)
 	}
@@ -254,99 +255,146 @@ func (r *Runtime) evaluationList(m *Module) []*Module {
 // importDeferred settles import.defer()'s promise: it loads and links the
 // module, runs what of its graph awaits at the top level, and hands back its
 // deferred namespace.
-func (r *Runtime) importDeferred(request, referrer string, result *Object) {
-	r.enqueueJob(func() {
-		r.whenFetched(request, referrer, func(err error) {
-			var mod *Module
-			if err == nil {
-				mod, err = r.loadDependency(request, referrer)
-			}
-			if err == nil {
-				err = r.Link(mod)
-			}
-			if err != nil {
-				r.rejectPromise(result, thrownValue(r.wrapEvalError(err)))
-				return
-			}
-			settle := func() {
-				ns, err := r.deferredNamespaceObject(mod)
-				if err != nil {
-					r.rejectPromise(result, thrownValue(r.wrapEvalError(err)))
-					return
-				}
-				r.resolvePromise(result, Obj(ns))
-			}
-			async := r.gatherAsyncDependencies(mod, map[*Module]bool{}, nil)
-			if len(async) == 0 {
-				settle()
-				return
-			}
-			// What awaits at the top level is run now, and the namespace handed
-			// over once all of it has finished.
-			pending := len(async)
-			failed := false
-			for _, dep := range async {
-				done, err := r.EvaluateModule(dep)
-				if err != nil {
-					r.rejectPromise(result, thrownValue(err))
-					return
-				}
-				r.awaitThen(done, func(rt *Runtime, _ Value) {
-					if pending--; pending == 0 && !failed {
-						settle()
-					}
-				}, func(rt *Runtime, reason Value) {
-					if !failed {
-						failed = true
-						rt.rejectPromise(result, reason)
-					}
-				})
-			}
-		})
+func (r *Runtime) importDeferred(request, referrer string, result Object) {
+	r.microtasks = append(r.microtasks, job{
+		kind:  jobImportDeferred,
+		realm: r.Realm,
+		ctx:   r.asyncCtx,
+		obj:   result,
+		str0:  request,
+		str1:  referrer,
 	})
+}
+
+type deferredAsyncDepsState struct {
+	mod     *Module
+	result  Object
+	pending int
+	failed  bool
+}
+
+func (st *deferredAsyncDepsState) settle(rt *Runtime) {
+	ns, err := rt.deferredNamespaceObject(st.mod)
+	if err != nil {
+		rt.rejectPromise(st.result, rt.thrownValue(rt.wrapEvalError(err)))
+		return
+	}
+	rt.resolvePromise(st.result, Obj(ns))
+}
+
+func (st *deferredAsyncDepsState) onFulfilled(rt *Runtime, _ Value) {
+	if st.pending--; st.pending == 0 && !st.failed {
+		st.settle(rt)
+	}
+}
+
+func (st *deferredAsyncDepsState) onRejected(rt *Runtime, reason Value) {
+	if !st.failed {
+		st.failed = true
+		rt.rejectPromise(st.result, reason)
+	}
+}
+
+func (r *Runtime) runImportDeferred(request, referrer string, result Object) {
+	r.whenFetched(request, referrer, fetchContinuation{
+		kind:     fetchContDeferred,
+		request:  request,
+		referrer: referrer,
+		result:   result,
+	})
+}
+
+func (r *Runtime) runImportDeferredFetched(request, referrer string, result Object, err error) {
+	var mod *Module
+	if err == nil {
+		mod, err = r.loadDependency(request, referrer)
+	}
+	if err == nil {
+		err = r.Link(mod)
+	}
+	if err != nil {
+		r.rejectPromise(result, r.thrownValue(r.wrapEvalError(err)))
+		return
+	}
+	st := &deferredAsyncDepsState{mod: mod, result: result}
+	async := r.gatherAsyncDependencies(mod, map[*Module]bool{}, nil)
+	if len(async) == 0 {
+		st.settle(r)
+		return
+	}
+	// What awaits at the top level is run now, and the namespace handed
+	// over once all of it has finished.
+	st.pending = len(async)
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdPayload(st)
+	for _, dep := range async {
+		done, err := r.EvaluateModule(dep)
+		if err != nil {
+			r.rejectPromise(result, r.thrownValue(err))
+			return
+		}
+		r.awaitThenState(done, st)
+	}
 }
 
 // importSource settles import.source()'s promise with a module's source,
 // once the module is found, or rejects as linking a static source import of
 // it fails.
-func (r *Runtime) importSource(request, referrer string, result *Object) {
-	r.enqueueJob(func() {
-		// What the module requests is not wanted.
-		r.whenFetched(bytecode.SourceRequest(request), referrer, func(err error) {
-			var mod *Module
-			if err == nil {
-				mod, err = r.loadDependency(request, referrer)
-			}
-			if err == nil {
-				var s Value
-				if s, err = hostModuleSource(r, mod); err == nil {
-					r.resolvePromise(result, s)
-					return
-				}
-			}
-			r.rejectPromise(result, thrownValue(r.wrapEvalError(err)))
-		})
+func (r *Runtime) importSource(request, referrer string, result Object) {
+	r.microtasks = append(r.microtasks, job{
+		kind:  jobImportSource,
+		realm: r.Realm,
+		ctx:   r.asyncCtx,
+		obj:   result,
+		str0:  request,
+		str1:  referrer,
 	})
+}
+
+func (r *Runtime) runImportSource(request, referrer string, result Object) {
+	// What the module requests is not wanted.
+	r.whenFetched(bytecode.SourceRequest(request), referrer, fetchContinuation{
+		kind:     fetchContSource,
+		request:  request,
+		referrer: referrer,
+		result:   result,
+	})
+}
+
+func (r *Runtime) runImportSourceFetched(request, referrer string, result Object, err error) {
+	var mod *Module
+	if err == nil {
+		mod, err = r.loadDependency(request, referrer)
+	}
+	if err == nil {
+		var s Value
+		if s, err = hostModuleSource(r, mod); err == nil {
+			r.resolvePromise(result, s)
+			return
+		}
+	}
+	r.rejectPromise(result, r.thrownValue(r.wrapEvalError(err)))
 }
 
 // initModuleSource defines %AbstractModuleSource%, what the module source
 // classes of a host extend. It is abstract, and not a global: a host reaches
 // it through the Runtime.
 func (r *Runtime) initModuleSource() {
-	proto := newObject(r.proto.object, ClassObject)
+	proto := r.newObj(r.proto.object, ClassObject)
 	r.abstractModuleSource = r.newCtor("AbstractModuleSource", 0, proto,
 		func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return Undefined, rt.throwTypeError("AbstractModuleSource is abstract and cannot be constructed")
 		})
-	r.global.deleteOwn(r.atoms.intern("AbstractModuleSource"))
+	r.objDeleteOwn(r.global, r.atoms.intern("AbstractModuleSource"))
 	// Its tag names the class of a module source -- a host's, which says
 	// (HostModuleSourceClass) -- and nothing that is not one has a class.
 	get := r.newNativeFunc("get [Symbol.toStringTag]", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return hostModuleSourceTag(this), nil
+		return hostModuleSourceTag(rt, this), nil
 	})
-	r.defineAccessor(proto, r.atoms.internSymbol(r.wellKnown.toStringTag), get, nil, propConfigurable)
+	r.defineAccessor(proto, r.atoms.internSymbol(r.wellKnown.toStringTag), get, 0, propConfigurable)
 }
 
 // AbstractModuleSource returns %AbstractModuleSource%, the constructor a host's
 // module source classes extend. It is not a property of the global object.
-func (r *Runtime) AbstractModuleSource() *Object { return r.abstractModuleSource }
+func (r *Runtime) AbstractModuleSource() Object { return r.abstractModuleSource }

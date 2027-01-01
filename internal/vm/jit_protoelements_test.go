@@ -179,7 +179,7 @@ func protoElementsRun(t *testing.T, src, tier, way string, builtin bool) (got, n
 		if err != nil {
 			t.Fatalf("%s: %s: %v", tier, code, err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	noBreak = run("work(200, none) + ',' + calls")
 	for range 2 {
@@ -192,7 +192,7 @@ func protoElementsRun(t *testing.T, src, tier, way string, builtin bool) (got, n
 		}
 	case "optimized":
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.invalid {
 			t.Fatal("optimized: work has no valid code")
 		}
@@ -284,7 +284,7 @@ func TestJITNoElementsBreaks(t *testing.T) {
 				change := func(r *Runtime) {
 					t.Helper()
 					if tc.change == "" {
-						re := r.NewRealm()
+						re := keepRealm(t, r)
 						if _, err := r.RunIn(re, compileForTest(t, "Array.prototype[0] = 'x'; Object.prototype[1] = 'y'")); err != nil {
 							t.Fatal(err)
 						}
@@ -302,7 +302,7 @@ func TestJITNoElementsBreaks(t *testing.T) {
 					if err != nil {
 						return "threw " + err.Error()
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				ref := newTestRuntime(t, Config{}.withNative(false))
 				defer ref.Close()
@@ -319,7 +319,7 @@ func TestJITNoElementsBreaks(t *testing.T) {
 					show(r, warm)
 				}
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-				cl := fn.Object().fn().closure
+				cl := r.objFn(fn.Object()).closure
 				e := cl.closureCode.jitReg
 				if e == nil || e.code == nil || e.invalid || !e.code.NoElements() {
 					t.Fatal("work has no valid code that depends on the no-elements protector")
@@ -333,7 +333,7 @@ func TestJITNoElementsBreaks(t *testing.T) {
 				if tc.breaks && (!e.invalid || r.jit.depBreaks == breaks) || tc.name == "other-realm" && (e.invalid || r.jit.depBreaks != breaks) {
 					t.Fatalf("after the change, work's code invalid %v, %d codes invalidated; want broken %v", e.invalid, r.jit.depBreaks-breaks, tc.breaks)
 				}
-				watched := r.proto.array.flags&r.proto.object.flags&objElemsWatched != 0
+				watched := r.objFlags(r.proto.array)&r.objFlags(r.proto.object)&objElemsWatched != 0
 				if watched == tc.breaks {
 					t.Fatalf("the prototypes watched %v after the change", watched)
 				}

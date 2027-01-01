@@ -12,6 +12,9 @@ type CPU struct {
 	Round bool
 	// AVX enables three-operand scalar AVX arithmetic on amd64.
 	AVX bool
+	// BMI2 says amd64 has RORX, which moves a word's upper half into
+	// another register's lower one in one instruction.
+	BMI2 bool
 	// PadJCC pads amd64 jumps and conditional jumps off 32-byte
 	// boundaries on Intel Skylake-family CPUs affected by the JCC
 	// erratum.

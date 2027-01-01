@@ -268,7 +268,7 @@ func TestKeyedStoreSemantics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("got\n%s\nwant\n%s", got, c.want)
 			}
 		})
@@ -297,7 +297,7 @@ func TestKeyedStoreCacheHits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		c := r.regOf(cl)
 		sites := 0
 		for pc, w := range c.rc.Code {
@@ -310,7 +310,7 @@ func TestKeyedStoreCacheHits(t *testing.T) {
 				t.Fatalf("%s: the keyed store at %d has no site", name, pc)
 			}
 			if e.fills != 4 {
-				t.Errorf("%s: the site was filled %d times, want 4", name, e.fills)
+				countErrorf(t, "%s: the site was filled %d times, want 4", name, e.fills)
 			}
 			seen := map[Atom]bool{}
 			for _, x := range append([]propCache{*e}, polyEntries(e)...) {
@@ -321,7 +321,7 @@ func TestKeyedStoreCacheHits(t *testing.T) {
 				seen[x.next.key] = true
 			}
 			if len(seen) != 4 {
-				t.Errorf("%s: the site holds %d keys, want 4", name, len(seen))
+				countErrorf(t, "%s: the site holds %d keys, want 4", name, len(seen))
 			}
 		}
 		if sites != 1 {

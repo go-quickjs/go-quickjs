@@ -4,10 +4,8 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
-	"weak"
 )
 
 // deadRegsSetup's functions run a loop long enough to be entered natively
@@ -62,29 +60,29 @@ const deadRegsSetup = `
 // deadRegsRuntime is a runtime that has run deadRegsSetup, its JIT at the
 // runtime's own thresholds, so that the loops are entered natively at their
 // headers, and big's arrays known by their weak pointers.
-func deadRegsRuntime(t *testing.T, jit bool, made *[]weak.Pointer[Object]) *Runtime {
+func deadRegsRuntime(t *testing.T, jit bool, made *[]*heapWeakObj) *Runtime {
 	t.Helper()
 	r := newTestRuntime(t, Config{JIT: jit})
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	if jit {
 		jitDefaultsForTest(r)
 	}
-	r.global.setOwnRaw(r.atoms.intern("big"), Obj(r.newNativeFunc("big", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("big"), Obj(r.newNativeFunc("big", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		a := rt.newArrayFrom(make([]Value, 1<<16))
-		*made = append(*made, weak.Make(a))
+		*made = append(*made, watchObject(rt, a))
 		return Obj(a), nil
 	})), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("consume"), Obj(r.newNativeFunc("consume", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("consume"), Obj(r.newNativeFunc("consume", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return Undefined, nil
 	})), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("check"), Obj(r.newNativeFunc("check", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		runtime.GC()
-		runtime.GC()
+	r.objSetOwnRaw(r.global, r.atoms.intern("check"), Obj(r.newNativeFunc("check", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		collectApart(rt)
+		collectApart(rt)
 		last := (*made)[len(*made)-1]
-		if last.Value() != nil {
-			return Str(NewString("kept")), nil
+		if last.alive() {
+			return Str(rt.newString("kept")), nil
 		}
-		return Str(NewString("collected")), nil
+		return Str(rt.newString("collected")), nil
 	})), propDefault)
 	if _, err := r.Run(compileForTest(t, deadRegsSetup)); err != nil {
 		t.Fatal(err)
@@ -109,16 +107,24 @@ func TestJITDeadRegistersClearedAtEntry(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	var made, wantMade []weak.Pointer[Object]
+	var made, wantMade []*heapWeakObj
 	r := deadRegsRuntime(t, true, &made)
 	want := deadRegsRuntime(t, false, &wantMade)
+	// The interpreter clears a call's window at the loop's first check after a
+	// collection of either collector, and check's own come at the loop's end:
+	// it is told of one before. Native code clears what is dead as it is
+	// entered, told or not.
+	sweepCue(want)
+	if _, err := want.Run(compileForTest(t, `cue()`)); err != nil {
+		t.Fatal(err)
+	}
 	for _, src := range []string{`f(200000)`, `f(200000)`} {
 		for _, rt := range []*Runtime{want, r} {
 			v, err := rt.Run(compileForTest(t, "''+("+src+")"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "collected" {
+			if got := rt.strGo(v.String()); got != "collected" {
 				t.Errorf("%s (JIT %v): big's array %s by the loop's end, want collected", src, rt == r, got)
 			}
 		}
@@ -136,7 +142,7 @@ func TestJITDeadRegistersClearedAtEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Errorf("%s: got %s, interpreter %s", src, got, want)
 		}
 	}

@@ -66,7 +66,6 @@ const (
 	x4  Reg = 4
 	x5  Reg = 5
 	x6  Reg = 6
-	wbf Reg = 7
 	x8  Reg = 8
 	x9  Reg = 9
 	x10 Reg = 10
@@ -310,22 +309,13 @@ func (c *Compiler) words(l Label, v ...uint64) {
 	a.Data64(v...)
 }
 
-// ldSlot and ldPtr are dst = register r's number word and its pointer
-// word, in the frame.
+// ldSlot is dst = register r's 8-byte Value slot, in the frame.
 func (c *Compiler) ldSlot(dst Reg, r uint16) { c.a.Load(dst, rgs, slotOff(r)) }
-
-func (c *Compiler) ldPtr(dst Reg, r uint16) { c.a.Load(dst, rgs, slotOff(r)+8) }
 
 // cmpMem sets the flags for r - the 64 bits at [base + disp], by x6.
 func (c *Compiler) cmpMem(r, base Reg, disp int32) {
 	c.a.Load(x6, base, disp)
 	c.a.Cmp(r, x6, true)
-}
-
-// isObject goes to miss where w is not an object's number word.
-func (c *Compiler) isObject(w Reg, miss Label) {
-	c.cmpMem(w, ctx, c.l.CtxObjBits)
-	c.a.BCond(NE, miss)
 }
 
 // fconst is x = the int v, a number: FMOV's immediate where it has one,
@@ -342,21 +332,6 @@ func (c *Compiler) fconst(x XReg, v int64) {
 	}
 	a.MovImm(x6, uint64(v))
 	a.Scvtf(x, x6, true)
-}
-
-// testMarking goes to marking while the collector marks: the barrier flag
-// the last return from Go read.
-func (c *Compiler) testMarking(marking Label) { c.a.Cbnz(wbf, marking, false) }
-
-// storeCall jumps to the context's routine at ctx+store, which stores x1
-// at [x0] through the collector's barrier, its way back, cont, in x16;
-// every register but the pinned ones, which the caller puts back from the
-// context, is gone after it, and the barrier flag is read again.
-func (c *Compiler) storeCall(cont Label) {
-	a := &c.a
-	a.AdrJump(x16, cont)
-	a.Load(x17, ctx, c.l.CtxStore)
-	a.Br(x17)
 }
 
 // link is lnk = back, the way back of a routine jumped to next.
@@ -390,10 +365,6 @@ func init() {
 	coldFns[ckTypeofOdd] = (*Compiler).layTypeofOdd
 	coldFns[ckStepEnd] = (*Compiler).layStepEnd
 	coldFns[ckCharCodeWide] = (*Compiler).layCharCodeWide
-	coldFns[ckBigStoreWide] = (*Compiler).layBigStoreWide
-	coldFns[ckBigWordsWide] = (*Compiler).layBigWordsWide
-	coldFns[ckZeroWords] = (*Compiler).layZeroWords
-	coldFns[ckClearRoutine] = (*Compiler).layClearRoutine
 	coldFns[ckPrimRoutine] = (*Compiler).layPrimRoutine
 	coldFns[ckProtoRoutine] = (*Compiler).layProtoRoutine
 	coldFns[ckMegaWriteRoutine] = (*Compiler).layMegaWriteRoutine
@@ -403,7 +374,6 @@ func init() {
 	coldFns[ckAppendRoutine] = (*Compiler).layAppendRoutine
 	coldFns[ckStrEqRoutine] = (*Compiler).layStrEqRoutine
 	coldFns[ckSetRoutine] = (*Compiler).laySetRoutine
-	coldFns[ckSlotStoreRoutine] = (*Compiler).laySlotStoreRoutine
 	coldFns[ckLearnRoutine] = (*Compiler).layLearnRoutine
 	coldFns[ckWide32Routine] = (*Compiler).layWide32Routine
 	coldFns[ckLearn] = (*Compiler).layLearn
@@ -412,7 +382,6 @@ func init() {
 	coldFns[ckNaNWord] = (*Compiler).layNaNWord
 	coldFns[ckOwnedCont] = (*Compiler).layOwnedCont
 	coldFns[ckPrimMethod] = (*Compiler).layPrimMethod
-	coldFns[ckRecvStore] = (*Compiler).layRecvStore
 	coldFns[ckRoutine2] = (*Compiler).layRoutine2
 	coldFns[ckSpent] = (*Compiler).laySpent
 	coldFns[ckToHandler] = (*Compiler).layToHandler

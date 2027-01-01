@@ -14,18 +14,18 @@ package vm
 // leafForward, which only calls it.
 //
 //go:noinline
-func (r *Runtime) fwdCache(cl *closure, site int, o *Object, key Atom) *propCache {
+func (r *Runtime) fwdCache(cl *closure, site int, o Object, key Atom) *propCache {
 	c := &cl.ic[site]
 	if c.fills < maxCacheFills {
 		return c
 	}
 	t := r.fwdSite(cl, o)
-	if t.holder(o) == nil && t.fills < maxCacheFills && o.flags&objPolyProto == 0 {
+	if r.cacheHolder(t, o) == 0 && t.fills < maxCacheFills && r.objFlags(o)&objPolyProto == 0 {
 		// Unless one of the entry's others answers (poly), which native
 		// code reads too: the shapes that meet in an entry had each been
 		// filled again at every construction, its fills spent in the
 		// first few hundred of them.
-		if e, _ := t.polyEntry(o); e == nil {
+		if e, _ := r.polyEntry(t, o, r.objShape(o)); e == nil {
 			r.fillScratch(t, o, key, false)
 		}
 	}
@@ -46,7 +46,7 @@ const fwdWays = 16
 // in an entry take turns, and past maxCacheFills it gives up to the
 // realm's shared cache as a site does. The table is made at the first read
 // that needs it, so that a template that is no forwarder holds a nil.
-func (r *Runtime) fwdSite(cl *closure, o *Object) *propCache {
+func (r *Runtime) fwdSite(cl *closure, o Object) *propCache {
 	t := cl.fwd
 	if t == nil {
 		t = new([fwdWays]propCache)
@@ -55,5 +55,5 @@ func (r *Runtime) fwdSite(cl *closure, o *Object) *propCache {
 		}
 		cl.fwd = t
 	}
-	return &t[o.shape.number()%fwdWays]
+	return &t[r.objShape(o).number()%fwdWays]
 }

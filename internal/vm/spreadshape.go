@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Object spread into the empty object its literal just made -- {...src},
 // {...src, x: 1} -- by adopting the layout such a spread makes, as V8's
 // CloneObjectIC gives the clone the map it keeps for the source's map.
@@ -68,42 +70,44 @@ type spreadLayouts struct {
 // counts a literal's.
 //
 //go:noinline
-func spreadShaped[_ any](r *Runtime, t, o *Object, c *forInKeys) bool {
+func spreadShaped[_ any](r *Runtime, t, o Object, c *forInKeys) bool {
 	n := len(c.atoms)
-	from := t.shape
-	if t.valn != 0 || t.class != ClassObject || t.flags&(objExtensible|objPolyProto|objHasExt) != objExtensible ||
+	from := r.objShape(t)
+	if r.objValn(t) != 0 || r.objClass(t) != ClassObject || r.objFlags(t)&(objExtensible|objPolyProto|objHasExt) != objExtensible ||
 		n == 0 || from == nil || from.n != 0 || from.unique || from.loose || from.tree == nil || from.tree.building ||
-		int(o.valn) != int(o.shape.n) {
-		if t.class == ClassObject && n > 1 {
+		int(r.objValn(o)) != int(r.objShape(o).n) {
+		if r.objClass(t) == ClassObject && n > 1 {
 			// The table grows once rather than at every doubling.
-			t.reserveProps(int(t.valn) + n)
+			r.objReserveProps(t, int(r.objValn(t))+n)
 		}
 		return false
 	}
-	to, block := spreadLayout[struct{}](c, o, from)
+	to, block := spreadLayout[struct{}](r, c, o, from)
 	if to == nil {
 		if n > 1 {
-			t.reserveProps(n)
+			r.objReserveProps(t, n)
 		}
 		return false
 	}
-	t.reserveTable(n)
-	dst := t.vals()[:n]
-	if src := o.vals(); block {
-		copy(dst, src[:n])
+	r.objReserveProps(t, n)
+	r.heap.ObjSetValn(heap.Ref(t), uint32(n))
+	src := r.objVals(o)
+	if block {
+		for i := 0; i < n; i++ {
+			r.storeProp(t, int32(i), src[i])
+		}
 	} else {
 		for i, j := range c.slots {
-			dst[i] = src[j]
+			r.storeProp(t, int32(i), src[j])
 		}
 	}
-	t.valn = uint32(n)
-	t.shape = to
-	t.noteApart(apartReserved)
+	r.objSetShape(t, to)
+	r.objNoteApart(t, apartReserved)
 	if to.index == nil && n > linearScanLimit {
-		t.buildIndex()
+		r.objBuildIndex(t)
 	}
 	if verifyShapes {
-		checkShape(t)
+		r.checkShape(t)
 	}
 	return true
 }
@@ -114,8 +118,9 @@ func spreadShaped[_ any](r *Runtime, t, o *Object, c *forInKeys) bool {
 // definitions would take and kept, where from's prototype is on the chain
 // of o's layout's. It is nil where it is not kept and where the tree holds
 // no such layout.
-func spreadLayout[_ any](c *forInKeys, o *Object, from *shape) (*shape, bool) {
-	side := o.shape.side
+func spreadLayout[_ any](r *Runtime, c *forInKeys, o Object, from *shape) (*shape, bool) {
+	os := r.objShape(o)
+	side := os.side
 	sp := side.spread
 	if sp != nil {
 		for i, f := range sp.from {
@@ -124,11 +129,11 @@ func spreadLayout[_ any](c *forInKeys, o *Object, from *shape) (*shape, bool) {
 			}
 		}
 	}
-	p := o.shape.proto
-	for p != nil && p != from.proto {
-		p = p.proto()
+	p := os.proto
+	for p != 0 && p != from.proto {
+		p = r.objProto(p)
 	}
-	if p == nil {
+	if p == 0 {
 		return nil, false
 	}
 	to := from

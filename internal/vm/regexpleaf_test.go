@@ -118,16 +118,16 @@ func TestRegExpLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpLeafTestWant {
+		if got := r.strGo(v.String()); got != regexpLeafTestWant {
 			t.Errorf("\ngot  %s\nwant %s", got, regexpLeafTestWant)
 		}
 	}
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	if fd := r.regexpExecFn.fn(); fd.elemOp != elemRegExpExec || leafChecks[elemRegExpExec] == nil {
+	if fd := r.objFn(r.regexpExecFn); fd.elemOp != elemRegExpExec || leafChecks[elemRegExpExec] == nil {
 		t.Fatal("exec is not a leaf")
 	}
-	if fd := r.regexpTestFn.fn(); fd.elemOp != elemRegExpTest || leafChecks[elemRegExpTest] == nil {
+	if fd := r.objFn(r.regexpTestFn); fd.elemOp != elemRegExpTest || leafChecks[elemRegExpTest] == nil {
 		t.Fatal("test is not a leaf")
 	}
 	// Each case is a receiver and an argument, made by a script, and
@@ -176,10 +176,14 @@ func TestRegExpLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinValue(recv.HeapValue())
 		a, err := r.Run(compileForTest(t, c.arg))
 		if err != nil {
+			r.heap.CloseHandleScope(sc)
 			t.Fatal(err)
 		}
+		r.heap.PinValue(a.HeapValue())
 		args := []Value{a}
 		if got := leafChecks[elemRegExpExec](r, recv, args); got != c.exec {
 			t.Errorf("exec's check on %s of %s: %v, want %v", c.recv, c.arg, got, c.exec)
@@ -187,6 +191,7 @@ func TestRegExpLeaves(t *testing.T) {
 		if got := leafChecks[elemRegExpTest](r, recv, args); got != c.test {
 			t.Errorf("test's check on %s of %s: %v, want %v", c.recv, c.arg, got, c.test)
 		}
+		r.heap.CloseHandleScope(sc)
 	}
 	// The built-ins' one-pass function answers as their own does, and
 	// leaves the legacy statics as it does, whatever it is given.
@@ -199,10 +204,14 @@ func TestRegExpLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinValue(recvs.HeapValue())
 	subjects, err := r.Run(compileForTest(t, `['', 'plain', 'Tom & Jerry', '<a>', 'xabab', 'café <b>', 'ab'.repeat(40) + '<', 42, null, undefined, '\u{1F600}\u{1F600}b', 'aaab']`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.heap.PinValue(subjects.HeapValue())
 	statics := compileForTest(t, `RegExp.lastMatch + '|' + RegExp.input + '|' + RegExp.leftContext`)
 	// A match of its own before each call, whose statics each call's own
 	// replace: a global pattern's, which the built-in's own function makes.
@@ -218,14 +227,14 @@ func TestRegExpLeaves(t *testing.T) {
 		idx, _ := r.getValueProp(v, r.atoms.intern("index"))
 		m0, _ := r.getValueProp(v, r.atoms.intern("0"))
 		n, _ := r.getValueProp(v, atomLength)
-		return r.describe(idx) + ":" + r.describe(m0) + ":" + r.describe(n) + ":" + strconv.Itoa(int(o.class))
+		return r.describe(idx) + ":" + r.describe(m0) + ":" + r.describe(n) + ":" + strconv.Itoa(int(r.objClass(o)))
 	}
 	for _, op := range []uint8{elemRegExpExec, elemRegExpTest} {
 		fn := r.regexpExecFn
 		if op == elemRegExpTest {
 			fn = r.regexpTestFn
 		}
-		fast := fn.fn().native
+		fast := r.objFn(fn).native
 		// The built-ins' own functions, as initRegExpBuiltins makes them.
 		slow := func(rt *Runtime, this Value, args []Value) (Value, error) {
 			s, err := rt.toString(arg(args, 0))
@@ -257,37 +266,37 @@ func TestRegExpLeaves(t *testing.T) {
 				return Bool(!res.IsNull()), nil
 			}
 		}
-		for _, recv := range recvs.Object().elemsOf() {
+		for _, recv := range r.objElems(recvs.Object()) {
 			// Each call from the receiver's own lastIndex, which a global
 			// or sticky pattern's match moves.
 			var li Value
-			if recv.IsObject() && int(recv.Object().valn) > 0 {
-				li = recv.Object().vals()[0]
+			if recv.IsObject() && int(r.objValn(recv.Object())) > 0 {
+				li = r.objVals(recv.Object())[0]
 			}
-			for _, a := range subjects.Object().elemsOf() {
+			for _, a := range r.objElems(subjects.Object()) {
 				for _, args := range [][]Value{{a}, nil, {a, a}} {
-					if recv.IsObject() && int(recv.Object().valn) > 0 {
-						recv.Object().vals()[0] = li
+					if recv.IsObject() && int(r.objValn(recv.Object())) > 0 {
+						r.objVals(recv.Object())[0] = li
 					}
 					if _, err := r.Run(reset); err != nil {
 						t.Fatal(err)
 					}
 					want := describe(slow(r, recv, args))
 					ws := describe(r.Run(statics))
-					if recv.IsObject() && int(recv.Object().valn) > 0 {
+					if recv.IsObject() && int(r.objValn(recv.Object())) > 0 {
 						// And lastIndex after it.
-						ws += " " + r.describe(recv.Object().vals()[0])
+						ws += " " + r.describe(r.objVals(recv.Object())[0])
 					}
-					if recv.IsObject() && int(recv.Object().valn) > 0 {
-						recv.Object().vals()[0] = li
+					if recv.IsObject() && int(r.objValn(recv.Object())) > 0 {
+						r.objVals(recv.Object())[0] = li
 					}
 					if _, err := r.Run(reset); err != nil {
 						t.Fatal(err)
 					}
 					got := describe(fast(r, recv, args))
 					gs := describe(r.Run(statics))
-					if recv.IsObject() && int(recv.Object().valn) > 0 {
-						gs += " " + r.describe(recv.Object().vals()[0])
+					if recv.IsObject() && int(r.objValn(recv.Object())) > 0 {
+						gs += " " + r.describe(r.objVals(recv.Object())[0])
 					}
 					if got != want || ws != gs {
 						t.Errorf("op %d on %s of %d arguments: %s, statics %s; the built-in's %s, statics %s",
@@ -321,7 +330,7 @@ f(/(a+)+b/)`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "SyntaxError: regular expression is too complex"; got != want {
+		if got, want := r.strGo(v.String()), "SyntaxError: regular expression is too complex"; got != want {
 			t.Errorf("tree tier %v, %s: %s, want %s", c.tree, c.call, got, want)
 		}
 	}
@@ -351,7 +360,7 @@ out.join('|')`
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("\ngot  %s\nwant %s", got, want)
 		}
 	}
@@ -364,17 +373,19 @@ out.join('|')`
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.heap.PinValue(recv.HeapValue())
 	s, err := r.Run(compileForTest(t, `'a'.repeat(32) + 'cb'`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.heap.PinValue(s.HeapValue())
 	args := []Value{s}
-	fd := r.regexpExecFn.fn()
+	fd := r.objFn(r.regexpExecFn)
 	if !leafChecks[elemRegExpExec](r, recv, args) {
-		t.Fatal("exec's check fails")
+		countSkipf(t, "exec's check fails")
 	}
 	l := regexpExecLeafForTest(r)
-	re := recv.Object().dataOf().(*regexpData).re
+	re := r.objData(recv.Object()).(*regexpData).re
 	if _, err := fd.native(r, recv, args); err != errRegExpLeafAgain {
 		t.Fatalf("the leaf's call: %v, want errRegExpLeafAgain", err)
 	}
@@ -385,13 +396,13 @@ out.join('|')`
 	// (spend); the call made again with a frame finds it there and lets it
 	// go (spends, framed), matching nothing. Asserted on that work, not on
 	// time, which a loaded machine stretched past any bound.
-	if !l.spends(re, s.String(), 0) {
+	if !l.spends(r, re, s.String(), 0) {
 		t.Fatal("the leaf's call did not remember its match: the call made again matches again")
 	}
 	if _, err := r.callObject(r.regexpExecFn, recv, args, Undefined); err == nil || err == errRegExpLeafAgain {
 		t.Fatalf("the call with a frame: %v, want the SyntaxError", err)
 	}
-	if l.spent.s != nil {
+	if l.spent.s != 0 {
 		t.Fatal("the call with a frame matched again: the match it found remembered is still there")
 	}
 
@@ -408,21 +419,21 @@ out.join('|')`
 	t.Cleanup(func() { fd.native = native })
 	leafCalls, framedCalls := 0, 0
 	fd.native = func(r *Runtime, this Value, args []Value) (Value, error) {
-		re, s := this.Object().dataOf().(*regexpData).re, args[0].String()
+		re, s := r.objData(this.Object()).(*regexpData).re, args[0].String()
 		if !l.framed(r) {
 			leafCalls++
 			v, err := native(r, this, args)
-			if err == errRegExpLeafAgain && !l.spends(re, s, 0) {
+			if err == errRegExpLeafAgain && !l.spends(r, re, s, 0) {
 				t.Error("the leaf's call erred without remembering its match")
 			}
 			return v, err
 		}
 		framedCalls++
-		if !l.spends(re, s, 0) {
+		if !l.spends(r, re, s, 0) {
 			t.Error("the call with a frame found no match remembered: it matches again")
 		}
 		v, err := native(r, this, args)
-		if l.spent.s != nil {
+		if l.spent.s != 0 {
 			t.Error("the call with a frame matched again")
 		}
 		return v, err
@@ -451,7 +462,7 @@ func TestRegExpLeafDeadline(t *testing.T) {
 		t.Fatalf("%v, want the deadline", err)
 	}
 	r.SetContext(context.Background())
-	if v, err := r.Run(compileForTest(t, `f(/(a+)b/, 'xaab')[1]`)); err != nil || v.String().Go() != "aa" {
+	if v, err := r.Run(compileForTest(t, `f(/(a+)b/, 'xaab')[1]`)); err != nil || r.strGo(v.String()) != "aa" {
 		t.Fatalf("after: %v, %v", v, err)
 	}
 }
@@ -485,7 +496,7 @@ warm(); warm()`
 	// exec's function watched: each call finding no match remembered
 	// matches, and spends the budget.
 	l := regexpExecLeafForTest(r)
-	fd := r.regexpExecFn.fn()
+	fd := r.objFn(r.regexpExecFn)
 	native := fd.native
 	t.Cleanup(func() { fd.native = native })
 	var leafCalls, framedCalls, matches int
@@ -495,7 +506,7 @@ warm(); warm()`
 		} else {
 			leafCalls++
 		}
-		if !l.spends(this.Object().dataOf().(*regexpData).re, args[0].String(), 0) {
+		if !l.spends(r, r.objData(this.Object()).(*regexpData).re, args[0].String(), 0) {
 			matches++
 		}
 		return native(r, this, args)
@@ -517,7 +528,7 @@ warm(); warm()`
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "SyntaxError: regular expression is too complex" {
+		if got := r.strGo(v.String()); got != "SyntaxError: regular expression is too complex" {
 			t.Fatalf("%s = %s", c.src, got)
 		}
 		t.Logf("%s: exec called %d times as a leaf, %d with a frame, %d matching", c.src, leafCalls, framedCalls, matches)

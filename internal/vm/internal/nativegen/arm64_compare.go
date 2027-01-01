@@ -61,26 +61,19 @@ func (g *armGen) jitCompare() {
 	for i := range 2 {
 		num, prim, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
 		a.Load(r8, rK, abi.OffGoArgs+16*int32(i))
-		g.cmpMem(r8, rCtx, ncObjBits)
-		a.BCond(NE, num)
+		g.cmpObject(r8, r9, num)
 		a.AddImm(rS, rS, 1, true)
 		a.B(next)
 		a.Bind(num)
 		g.cmpNumber(r8, r9, prim)
 		a.B(next)
 		a.Bind(prim)
-		if i == 0 {
-			g.cmpFreeze()
-		}
-		a.MovImm(r9, tagBase|uint64(KindSymbol))
-		a.Cmp(r8, r9, true)
-		a.BCond(EQ, toGo)
+		g.cmpSymbol(r8, r9, rT, toGo)
 		a.CmpImm(rD, int64(ir.Eq), true)
 		a.BCond(NE, next)
 		g.cmpMem(r8, rCtx, ncUndef)
 		a.BCond(EQ, toGo)
-		a.MovImm(r9, tagBase|uint64(KindNull))
-		a.Cmp(r8, r9, true)
+		g.cmpMem(r8, rCtx, ncNull)
 		a.BCond(EQ, toGo)
 		a.Bind(next)
 	}
@@ -93,8 +86,7 @@ func (g *armGen) jitCompare() {
 	for i := range 2 {
 		done := a.NewLabel()
 		a.Load(r8, rK, abi.OffGoArgs+16*int32(i))
-		g.cmpMem(r8, rCtx, ncObjBits)
-		a.BCond(NE, done)
+		g.cmpObject(r8, r9, done)
 		g.cmpConvert(i, toGo)
 		a.Bind(done)
 	}
@@ -115,22 +107,43 @@ func (g *armGen) jitCompare() {
 	g.cmpDeep(shallow, toGo)
 }
 
-// cmpFreeze is amd64's: r8 the left operand's word, rK the level's context
-// and rCtx its native context; it uses r9 and rT.
-func (g *armGen) cmpFreeze() {
+// cmpObject is amd64's: on past it where the Value x is an object's, to no
+// where not, t its scratch, rCtx the native context.
+func (g *armGen) cmpObject(x, t Reg, no Label) {
 	a := g.a
-	frozen := a.NewLabel()
-	a.MovImm(r9, tagBase|uint64(KindString))
-	a.Cmp(r8, r9, true)
-	a.BCond(NE, frozen)
-	a.Load(r9, rK, abi.OffGoArgs+16)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, frozen)
-	a.Load(r9, rK, abi.OffGoArgs+8)
-	a.LoadU8(rT, r9, offStrBuilding)
-	a.Cbz(rT, frozen, false)
-	a.Store8(r9, offStrBuilding, ZR)
-	a.Bind(frozen)
+	a.Load(t, rCtx, ncObjBits)
+	a.Op(Eor, t, x, t, true)
+	a.ShiftImm(Lsr, t, t, 32, true)
+	a.Cbnz(t, no, true)
+}
+
+// cmpSymbol is amd64's: to yes where the Value x is a symbol's; t and u its
+// scratch.
+func (g *armGen) cmpSymbol(x, t, u Reg, yes Label) {
+	a := g.a
+	a.ShiftImm(Lsr, t, x, 32, true)
+	a.MovImm(u, symbolBits>>32)
+	a.Cmp(t, u, true)
+	a.BCond(EQ, yes)
+}
+
+// cmpShape is amd64's: in dst the record number of the shape of the object
+// at o, to fail where it has none.
+func (g *armGen) cmpShape(dst, o Reg) {
+	a := g.a
+	a.LoadU32(dst, o, offHdrAux32)
+}
+
+// cmpShapeIs is amd64's: on where the shape the cache names at m past base
+// is of record number id, to fail where not or where it names none; t its
+// scratch.
+func (g *armGen) cmpShapeIs(id, base Reg, m int32, t Reg, fail Label) {
+	a := g.a
+	a.Load(t, base, m)
+	a.Cbz(t, fail, true)
+	a.LoadU32(t, t, offShapeRecordID)
+	a.Cmp(id, t, false)
+	a.BCond(NE, fail)
 }
 
 // cmpNumber is amd64's: on past it where x is a number's word, to fail
@@ -153,20 +166,20 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 		at = off("jitCmpCache.op1")
 	}
 	sym, val, str := at+off("jitCmpOperand.sym"), at+off("jitCmpOperand.val"), at+off("jitCmpOperand.str")
-	a.Load(rS, rK, abi.OffGoArgs+16*int32(i)+8)
+	a.LoadU32(rS, rK, abi.OffGoArgs+16*int32(i))
+	a.Cbz(rS, fail, false)
+	g.refToPtr(rS, rS, r8)
 	a.Load(rC, rK, abi.OffIn)
 	a.Load(rJ, rC, abi.OffInCmpSt)
 	a.Load(rJ, rJ, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
 	a.LoadU8(rD, rJ, at+off("jitCmpOperand.way"))
 	a.Store(rC, abi.OffInCmpWay, rD)
-	a.Load(r8, rS, off("Object.shape"))
-	a.Cbz(r8, fail, true)
+	g.cmpShape(r8, rS)
 	absent := func() {
-		g.cmpMem(r8, rJ, sym+off("propCache.shape"))
-		a.BCond(NE, fail)
+		g.cmpShapeIs(r8, rJ, sym+off("propCache.shape"), r9, fail)
 		a.Load(r9, rJ, sym+off("propCache.cell"))
 		a.Cbz(r9, fail, true)
-		a.LoadU8(rT, r9, off("protoCell.valid"))
+		a.LoadU8(rT, r9, offCellValid)
 		a.Cbz(rT, fail, false)
 	}
 	other, more, toString, call := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -192,31 +205,29 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 		fn string
 	}{{sym, "toPrim"}, {val, "method"}} {
 		g.cmpHolder(m.c, fail)
-		a.Load(r8, rC, 8)
+		a.Load(r8, rC, 0)
 		g.cmpMem(r8, rJ, at+off("jitCmpOperand."+m.fn))
 		a.BCond(NE, fail)
-		a.Load(r8, rS, off("Object.shape"))
+		a.LoadU32(r8, rS, offHdrAux32)
 	}
-	a.LoadU8(rD, rS, offObjClass)
+	a.LoadU8(rD, rS, offHdrKind)
 	a.CmpImm(rD, int64(ClassDate), false)
 	a.BCond(NE, fail)
-	a.LoadU16(rD, rS, offObjFlags)
-	a.AndImm(rT, rD, uint64(objHasExt), false)
-	a.Cbz(rT, fail, false)
-	a.AndImm(rT, rD, uint64(objHasData), false)
-	a.Cbnz(rT, fail, false)
-	a.LoadF(0, rS, off("dateObject.d"))
-	g.canon(0)
+	// The date is its payload, as amd64's.
+	a.Load(rD, rS, offExoticExtern)
+	a.Cbz(rD, fail, true)
+	a.Load(rD, rD, offESData+8)
+	a.LoadF(0, rD, 0)
 	a.FMovFromF(r9, 0)
 	a.B(got)
 	// Object.prototype.valueOf, then toString's.
 	a.Bind(toString)
 	absent()
 	g.cmpHolder(val, fail)
-	a.Load(r8, rC, 8)
+	a.Load(r8, rC, 0)
 	g.cmpMem(r8, rJ, off("jitCmpCache.valueOf"))
 	a.BCond(NE, fail)
-	a.Load(r8, rS, off("Object.shape"))
+	a.LoadU32(r8, rS, offHdrAux32)
 	g.cmpHolder(str, fail)
 	a.Bind(call)
 	cont, leaf, getter, leafVal := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -232,40 +243,42 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	// operand's.
 	a.Bind(leaf)
 	a.BCond(EQ, fail)
-	a.Load(rC, r9, offRCLeafVal+8)
 	a.Load(r9, r9, offRCLeafVal)
 	a.Bind(leafVal)
 	prim := a.NewLabel()
 	g.cmpNumber(r9, rD, prim)
 	a.B(got)
 	a.Bind(prim)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(EQ, fail)
-	a.MovImm(rD, tagBase|uint64(KindSymbol))
-	a.Cmp(r9, rD, true)
-	a.BCond(EQ, fail)
+	notObj := a.NewLabel()
+	g.cmpObject(r9, rD, notObj)
+	a.B(fail)
+	a.Bind(notObj)
+	g.cmpSymbol(r9, rD, rT, fail)
 	if i == 0 {
-		a.Load(rD, rK, abi.OffGoArgs+16)
-		g.cmpMem(rD, rCtx, ncObjBits)
-		a.BCond(EQ, fail)
+		alone := a.NewLabel()
+		a.Load(r8, rK, abi.OffGoArgs+16)
+		g.cmpObject(r8, rD, alone)
+		a.B(fail)
+		a.Bind(alone)
 	}
 	a.Store(rK, abi.OffGoArgs+16*int32(i), r9)
-	a.Store(rK, abi.OffGoArgs+16*int32(i)+8, rC)
+	a.Store(rK, abi.OffGoArgs+16*int32(i)+8, ZR)
 	a.B(fail)
 	a.Bind(getter)
 	a.Load(r8, r8, offCCIC)
 	a.MovImm(rT, uint64(size("propCache")))
 	a.Mul(rD, rD, rT)
 	a.Op(Add, r8, r8, rD, true)
-	a.Load(rS, rK, abi.OffGoArgs+16*int32(i)+8)
-	a.Load(r9, r8, off("propCache.ownShape"))
-	g.cmpMem(r9, rS, offObjShape)
-	a.BCond(NE, fail)
+	a.LoadU32(rS, rK, abi.OffGoArgs+16*int32(i))
+	g.refToPtr(rS, rS, rT)
+	g.cmpShape(rD, rS)
+	g.cmpShapeIs(rD, r8, off("propCache.ownShape"), r9, fail)
+	a.LoadU32(rS, rS, offObjVals)
+	a.Cbz(rS, fail, false)
+	g.refToPtr(rS, rS, rT)
 	a.LoadS32(rD, r8, off("propCache.idx"))
-	a.Load(rT, rS, off("Object.valp"))
-	a.AddLsl(rD, rT, rD, 4)
+	a.AddLsl(rD, rS, rD, 3)
 	a.Load(r9, rD, 0)
-	a.Load(rC, rD, 8)
 	a.B(leafVal)
 	a.Bind(cont)
 	// The native context's level this again, which jitBack gave back.
@@ -276,7 +289,7 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	a.Load(r8, rC, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
 	// As amd64's: the frame's slot Keep past the operands' first.
 	a.Load(r9, rK, abi.OffStack)
-	a.AddLsl(r8, r9, r8, 4)
+	a.AddLsl(r8, r9, r8, 3)
 	a.Load(r9, r8, 0)
 	g.cmpNumber(r9, rD, fail)
 	a.Load(rT, rK, abi.OffIn)
@@ -295,33 +308,35 @@ func (g *armGen) cmpHolder(c int32, fail Label) {
 	a := g.a
 	pc := func(f string) int32 { return c + off("propCache."+f) }
 	noCell, proto1, have := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.cmpMem(r8, rJ, pc("shape"))
-	a.BCond(NE, fail)
+	g.cmpShapeIs(r8, rJ, pc("shape"), r9, fail)
 	a.Load(r9, rJ, pc("cell"))
 	a.Cbz(r9, noCell, true)
-	a.LoadU8(rT, r9, off("protoCell.valid"))
+	a.LoadU8(rT, r9, offCellValid)
 	a.Cbz(rT, fail, false)
-	a.Load(rD, rJ, pc("p2"))
+	a.LoadU32(rD, rJ, pc("p2"))
+	a.Cbz(rD, fail, false)
+	g.refToPtr(rD, rD, r9)
 	a.B(have)
 	a.Bind(noCell)
-	a.Load(rD, rJ, pc("p1"))
-	a.Cbnz(rD, proto1, true)
+	a.LoadU32(rD, rJ, pc("p1"))
+	a.Cbnz(rD, proto1, false)
 	a.MovRR(rD, rS)
 	a.B(have)
 	a.Bind(proto1)
-	a.Load(r9, rD, off("Object.shape"))
-	g.cmpMem(r9, rJ, pc("s1"))
-	a.BCond(NE, fail)
-	a.Load(r9, rJ, pc("p2"))
-	a.Cbz(r9, have, true)
-	a.Load(r8, r9, off("Object.shape"))
-	g.cmpMem(r8, rJ, pc("s2"))
-	a.BCond(NE, fail)
-	a.MovRR(rD, r9)
+	g.refToPtr(rD, rD, r9)
+	g.cmpShape(r8, rD)
+	g.cmpShapeIs(r8, rJ, pc("s1"), r9, fail)
+	a.LoadU32(r9, rJ, pc("p2"))
+	a.Cbz(r9, have, false)
+	g.refToPtr(rD, r9, r8)
+	g.cmpShape(r8, rD)
+	g.cmpShapeIs(r8, rJ, pc("s2"), r9, fail)
 	a.Bind(have)
-	a.Load(rC, rD, off("Object.valp"))
+	a.LoadU32(rC, rD, offObjVals)
+	a.Cbz(rC, fail, false)
+	g.refToPtr(rC, rC, r8)
 	a.LoadS32(r8, rJ, pc("idx"))
-	a.AddLsl(rC, rC, r8, 4)
+	a.AddLsl(rC, rC, r8, 3)
 }
 
 // cmpLeafRoom is amd64's: rC the comparison's description; it uses rT.
@@ -405,16 +420,8 @@ func (g *armGen) cmpNumbers(toGo Label) {
 	a.Bind(store)
 	a.Load(r8, rC, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
 	a.Load(rW, rK, abi.OffStack)
-	a.AddLsl(r8, rW, r8, 4)
+	a.AddLsl(r8, rW, r8, 3)
 	a.Store(r8, 0, r9)
-	a.AddImm(rW, r8, 8, true)
-	// The pointer word through the barrier, in the handlers' state.
-	a.Load(rWB, rCtx, ncWB)
-	a.LoadU8(rWB, rWB, 0)
-	a.Load(rIP, rCtx, ncIP)
-	a.Load(rBud, rCtx, ncBudget)
-	a.MovImm(rC, 0)
-	g.ptrTo()
 	a.Load(rD, rCtx, ncRT)
 	a.Load(rD, rD, rtRel(off("Runtime.jit")))
 	g.incMem(rD, off("jitState.jitCmps"), 1)
@@ -530,4 +537,13 @@ func (g *armGen) cmpNoInt64(r Reg, fail Label) {
 	a.BCond(VS, fail)
 	a.CmpImm(r, -1, true)
 	a.BCond(VS, fail)
+}
+
+// int32Out makes x the 32-bit integer in r's low half, signed or not.
+func (g *armGen) int32Out(x FReg, r Reg, unsigned bool) {
+	if unsigned {
+		g.a.Ucvtf(x, r, false)
+	} else {
+		g.a.Scvtf(x, r, false)
+	}
 }

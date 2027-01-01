@@ -185,6 +185,7 @@ func TestConformance(t *testing.T) {
 				}
 				if *allocReport > 0 {
 					var before, after runtime.MemStats
+					// Go's alone: what the log names is a test's use of it; the peak is the process's.
 					runtime.ReadMemStats(&before)
 					var jitStats vm.JITStats
 					res, reason := runOne(suite, tests[i], forcedFeatures, &jitStats)
@@ -378,9 +379,14 @@ func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 // failure naming the first crash of a compiler of the JIT's where rt
 // noted one (vm.Runtime's JITCrashesAtEnd): a compile a panic ended in is a
 // refusal outside package vm's tests, which a test that passed had passed
-// by, under -conformance.jit unseen.
+// by, under -conformance.jit unseen. A runtime an internal error closed has
+// no VM any longer: a failure, whatever error the test expects.
 func jitCrashOutcome(rt *quickjs.Runtime, res result, reason string) (result, string) {
-	if n, list := hostaccess.VM(rt).JITCrashesAtEnd(); n != 0 {
+	r := hostaccess.VM(rt)
+	if r == nil {
+		return resultFail, strings.TrimSpace("the runtime closed itself: " + reason)
+	}
+	if n, list := r.JITCrashesAtEnd(); n != 0 {
 		return resultFail, hostaccess.JITCrashesError(n, list)
 	}
 	return res, reason
@@ -476,7 +482,11 @@ func runWith(suite *conformance.Suite, tc *conformance.Test, forcedFeatures map[
 	if tc.Meta.Flags["CanBlockIsFalse"] {
 		rt.SetCanBlock(false)
 	}
-	defer func() { *jitStats = hostaccess.VM(rt).JITStats() }()
+	defer func() {
+		if r := hostaccess.VM(rt); r != nil {
+			*jitStats = r.JITStats()
+		}
+	}()
 	// Agents are runtimes of their own, stopped when the test is over.
 	agents := newAgentPool(newRuntime)
 	defer agents.stop()

@@ -34,7 +34,7 @@ func chainBreakRun(t *testing.T, body string, warm int, between func(r *Runtime)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		eval(src + "; ''")
 		var out [3]string
@@ -104,7 +104,7 @@ func TestJITDeleteBreaksAsker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "600,303,6" {
+	if got := r.strGo(v.String()); got != "600,303,6" {
 		t.Errorf("got %s, want 600,303,6", got)
 	}
 	if r.jit.depBreaks == 0 {
@@ -132,7 +132,7 @@ func TestJITDeleteMadeBreaksAsker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "6,6,,k" {
+	if got := r.strGo(v.String()); got != "6,6,,k" {
 		t.Errorf("got %s, want 6,6,,k", got)
 	}
 	if r.jit.depBreaks == 0 {
@@ -172,7 +172,7 @@ func TestJITDeleteWatchedRepeated(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if got := v.String().Go(); got != want {
+						if got := r.strGo(v.String()); got != want {
 							t.Fatalf("got %s, want %s", got, want)
 						}
 					}
@@ -184,7 +184,7 @@ func TestJITDeleteWatchedRepeated(t *testing.T) {
 						for (let i = 0; i < 60; i++) reads(new A, holed);
 						let n = 0; for (let i = 0; i < 60; i++) n += deletes(`+on+`, 100);
 						[n, reads(new A, holed)].join()`, "6000,12")
-					if !jitBreaksCode(r.proto.array) {
+					if !r.jitBreaksCode(r.proto.array) {
 						t.Error("no code depends on Array.prototype")
 					}
 					before, hosts, breaks := r.JITStats(), r.RegNativeStats().HostOps["delete"], r.jit.depBreaks

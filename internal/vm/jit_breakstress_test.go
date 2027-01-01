@@ -49,15 +49,16 @@ func init() {
 	})
 }
 
-// TestMain prints, under QJS_JIT_STRESS's break=N, what the switch did in
+func init() { testMainEnds = append(testMainEnds, breakStressEnd) }
+
+// breakStressEnd prints, under QJS_JIT_STRESS's break=N, what the switch did in
 // the tests' runtimes, and for each test whose runtimes have the optimizing
 // tier the entries of native code, the visits and the breaks. It fails where
 // a check of the switch's found something, where such a test entered no
 // native code and testdata/break_no_native.txt gives no reason -- the switch
 // tried nothing there -- and where a run of the whole package broke nothing;
 // one of a few tests (-run) may visit too few places.
-func TestMain(m *testing.M) {
-	rc := m.Run()
+func breakStressEnd(rc int) int {
 	if report, ok := JITBreakReport(); report != "" {
 		fmt.Println(report)
 		lines, idle := breakTestLines()
@@ -73,7 +74,7 @@ func TestMain(m *testing.M) {
 			rc = max(rc, 1)
 		}
 	}
-	os.Exit(rc)
+	return rc
 }
 
 // breakTestLines is a line a test of what the switch counted in it, and the
@@ -132,7 +133,7 @@ function step(k) { return calls + ' ' + live(4) + ' ' + calls }`
 // their answers.
 func breakStressRun(t *testing.T, r *Runtime, source string, steps int) string {
 	t.Helper()
-	r.global.setOwnRaw(r.atoms.intern("mark"), Obj(r.newNativeFunc("mark", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("mark"), Obj(r.newNativeFunc("mark", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		r.jitBreakMarked()
 		return Undefined, nil
 	})), propWritable|propConfigurable)
@@ -145,7 +146,7 @@ func breakStressRun(t *testing.T, r *Runtime, source string, steps int) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintln(&out, v.String().Go())
+		fmt.Fprintln(&out, r.strGo(v.String()))
 	}
 	return out.String()
 }
@@ -187,13 +188,13 @@ func TestJITBreakStress(t *testing.T) {
 				b := r.jitTest.breaks
 				if n == jitBreakNever {
 					if b.visits == [jitBreakPlaces]uint64{} || b.codes != 0 {
-						t.Errorf("visits %v, %d codes broken; want some and none", b.visits, b.codes)
+						countErrorf(t, "visits %v, %d codes broken; want some and none", b.visits, b.codes)
 					}
 				} else if b.codes == 0 || b.sent == 0 && r.runNative {
 					// Without the native handlers, which record what a site's
 					// operands are, a conversion of an object leaves whole at an
 					// exit: no level may wait at its call for a break to find.
-					t.Errorf("%d codes broken, %d levels sent out; want some of each", b.codes, b.sent)
+					countErrorf(t, "%d codes broken, %d levels sent out; want some of each", b.codes, b.sent)
 				}
 			})
 		}

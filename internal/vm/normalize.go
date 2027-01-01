@@ -69,8 +69,8 @@ const maxDecomposition = 18
 // at least the composition forms', which only compose what decomposing
 // made. A string short enough that no form can take it past the limit is
 // not walked.
-func normalizedTooLong(n *intl.Normalizer, s *String, form intl.NormalizationForm) bool {
-	if s.length <= maxStringLength/maxDecomposition {
+func (r *Runtime) normalizedTooLong(n *intl.Normalizer, s String, form intl.NormalizationForm) bool {
+	if r.strLen(s) <= maxStringLength/maxDecomposition {
 		return false
 	}
 	decompose := intl.NFD
@@ -79,7 +79,7 @@ func normalizedTooLong(n *intl.Normalizer, s *String, form intl.NormalizationFor
 	}
 	units := make(map[rune]int)
 	total := 0
-	str := s.Go()
+	str := r.strFlatView(s)
 	for i := 0; i < len(str); {
 		r, size := wtf8.DecodeRune(str[i:])
 		i += size

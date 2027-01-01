@@ -39,7 +39,7 @@ func exoticSitesCheck(t *testing.T, r *Runtime, part string, rounds int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Split(v.String().Go(), "\n")
+	got := strings.Split(r.strGo(v.String()), "\n")
 	if len(got) != len(want) {
 		t.Fatalf("%d lines, want %d", len(got), len(want))
 	}

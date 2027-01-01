@@ -131,7 +131,7 @@ func TestJITRegConstructionEmptyPool(t *testing.T) {
 			t.Fatal("run constructs from no pool")
 		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		if ne := r.jitRegCompileFor(cl, cl.reg, e.key, false); ne == nil || ne.code == nil {
 			t.Fatal("run not compiled again")
 		}
@@ -251,15 +251,15 @@ func TestJITRegDerivedConstructorWarms(t *testing.T) {
 			run()
 		}
 		if e := regCodeNamed(t, r, "run"); e == nil || e.code == nil {
-			t.Fatal("run has no code")
+			countFatalf(t, "run has no code")
 		}
 		for _, name := range []string{"S", "T"} {
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-			if !fn.IsObject() || fn.Object().fn() == nil {
+			if !fn.IsObject() || r.objFn(fn.Object()) == nil {
 				t.Fatalf("%s is no function", name)
 			}
-			if !r.jitRegHas(fn.Object().fn().closure) {
-				t.Errorf("%s not compiled once its budget was spent", name)
+			if !r.jitRegHas(r.objFn(fn.Object()).closure) {
+				countErrorf(t, "%s not compiled once its budget was spent", name)
 			}
 		}
 		before := r.RegNativeStats()
@@ -269,11 +269,11 @@ func TestJITRegDerivedConstructorWarms(t *testing.T) {
 		after := r.RegNativeStats()
 		for k, n := range after.GoCallOps {
 			if (strings.HasPrefix(k, "new_w") || strings.HasPrefix(k, "super_call")) && n != before.GoCallOps[k] {
-				t.Errorf("%d calls of Go %s once warm; want none", n-before.GoCallOps[k], k)
+				countErrorf(t, "%d calls of Go %s once warm; want none", n-before.GoCallOps[k], k)
 			}
 		}
 		if n := after.HostOps["new_w"] - before.HostOps["new_w"]; n != 0 {
-			t.Errorf("%d constructions left native code; want none", n)
+			countErrorf(t, "%d constructions left native code; want none", n)
 		}
 	}
 	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })

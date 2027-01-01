@@ -287,7 +287,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	spillMoreCollect(r)
 	linearFirstCall(r, name, args(r), feed)
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	key := r.jitRegKeyOf(cl)
 	e := r.jit.regCache[key]
 	if e == nil || e.p == nil {
@@ -295,6 +295,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	}
 	var ms runtime.MemStats
 	alloc := func() uint64 {
+		// Go's alone: a compile makes nothing of the engine's.
 		runtime.ReadMemStats(&ms)
 		return ms.TotalAlloc
 	}
@@ -349,7 +350,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	c.values = f.NumValues()
 	a2 := alloc()
 	opts := mir.Settings()
-	opts.CheckAllocations = false
+	opts.CheckAllocations, opts.PoisonSpills = false, false
 	mc, err := mir.CompileWith(new(mir.Workspace), f, jitEncoding, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -471,7 +472,7 @@ func TestJITCompileLinear(t *testing.T) {
 		{"blocks", linearBlocksSource, plain, false},
 		{"guards", linearGuardsSource, plain, false},
 		{"spill", func(name string, n int) string { return spillMoreHelpers + spillMoreSource(name, n, 150) }, func(r *Runtime) []Value {
-			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}
+			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(r.newString("pp")), Float(2)}
 		}, false},
 		{"loops", linearLoopsSource, plain, false},
 		{"deep", linearDeepSource(false), plain, false},
@@ -587,7 +588,15 @@ func TestJITCompileLinear(t *testing.T) {
 					if p == mir.PhaseEmit || p == mir.PhaseEncode {
 						bytesBound = 20
 					}
-					if b.bytes[i][p] > bytesBound*max(s.bytes[i][p], 1<<10) {
+					few := max(s.bytes[i][p], 1<<10)
+					if p == mir.PhaseEncode {
+						// Padding the hot jumps grows the code by itself, once
+						// or not at all where the emission left the room: a
+						// matter of a few bytes, and of an eighth of what the
+						// emission allocated.
+						few = max(few, s.bytes[i][mir.PhaseEmit]/8)
+					}
+					if b.bytes[i][p] > bytesBound*few {
 						t.Errorf("%s, the compile's %s: eight times the values allocated %.1f times the bytes", v.name, p, float64(b.bytes[i][p])/float64(max(s.bytes[i][p], 1)))
 					}
 				}
@@ -624,12 +633,15 @@ func TestJITCompileLinear(t *testing.T) {
 		}
 		t.Logf("Optimize: %.1f MB at 150 closures, %.1f MB at 1,200", float64(bytes[0])/(1<<20), float64(bytes[1])/(1<<20))
 		// The verifier compares the sets with those lists, made beside them:
-		// 63.8 times the memory there, 15.7 MB to 1,003.9 MB, as the
-		// closures times the calls are 64 times as many. More is growth of
-		// the check's own, or under it.
+		// 78.2 times the memory there, 12.8 MB to 1,003.9 MB. The closures
+		// times the calls are 64 times as many, but of the 150 some are not
+		// made at all, as many as an exit's records have room for
+		// (abi.MaxRecords; 63.8 times with room for 320), and of the 1,200
+		// none, so that the lists have 90 times the entries. More is growth
+		// of the check's own, or under it.
 		bound := uint64(16)
 		if verifyWindows {
-			bound = 72
+			bound = 88
 		}
 		if bytes[1] > bound*bytes[0] {
 			t.Errorf("Optimize: eight times the closures took %.1f times the memory", float64(bytes[1])/float64(bytes[0]))
@@ -731,7 +743,7 @@ func TestJITCompileEstimateLinear(t *testing.T) {
 				t.Fatalf("not the default budget: %d", r.jitBudget())
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(sh.name))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			est := jitCompileBytes(cl.fn)
 			if o := old(cl.fn); o <= 8<<20 {
 				t.Fatalf("%d instructions of %d slots: the old estimate, %d, compiled it already", len(firstReg(cl.fn).rc.Code), firstReg(cl.fn).rc.NumRegs, o)

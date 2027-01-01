@@ -46,7 +46,7 @@ func TestJITPropertyCreationAgreesWithNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != propCreateWant {
+		if got := r.strGo(v.String()); got != propCreateWant {
 			t.Errorf("round %d: the JIT's answer differs from Node's:\n%s", i, got)
 		}
 	}
@@ -55,7 +55,7 @@ func TestJITPropertyCreationAgreesWithNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "11747500:0,1,2,3,4,5,6,7,8,9,a,b,c,d,e,f,g,h,i,j,s1"; got != want {
+	if got, want := r.strGo(v.String()), "11747500:0,1,2,3,4,5,6,7,8,9,a,b,c,d,e,f,g,h,i,j,s1"; got != want {
 		t.Errorf("sum(fill(500)) = %s, want %s", got, want)
 	}
 	if jitKeyedWritesForTest(t, r, "fill") == 0 {

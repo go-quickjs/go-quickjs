@@ -159,19 +159,19 @@ func testJITSlowLoopGoesBackNative(t *testing.T, call string) {
 	r := jitAgreesForTest(t, setup, rounds...)
 	each := jitNativeForTest(t, r, "each")
 	if !each.entrySlow {
-		t.Fatalf("each was not judged slow at its short entries: %+v", each.ssaStats)
+		countFatalf(t, "each was not judged slow at its short entries: %+v", each.ssaStats)
 	}
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	osrs, work, serial := r.jit.osrs, each.ssaStats.work, each.ssaSerial
-	if v, err := r.Run(compileForTest(t, `''+long(dbl)`)); err != nil || v.String().Go() != "12735920" {
+	if v, err := r.Run(compileForTest(t, `''+long(dbl)`)); err != nil || r.strGo(v.String()) != "12735920" {
 		t.Fatalf("long(dbl) = %v, %v; want 12735920", v, err)
 	}
 	if r.jit.osrs == osrs && each.ssaSerial == serial {
-		t.Errorf("each's long loop, left once, was not taken back natively: no code for the loop, nor its code compiled again")
+		countErrorf(t, "each's long loop, left once, was not taken back natively: no code for the loop, nor its code compiled again")
 	}
 	// Most of the loop's iterations native: its work.
 	if n := each.ssaStats.work - work; n < 25000 {
-		t.Errorf("each ran %d of its long loop's 50000 iterations natively, want most", n)
+		countErrorf(t, "each ran %d of its long loop's 50000 iterations natively, want most", n)
 	}
 }

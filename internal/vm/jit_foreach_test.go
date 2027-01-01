@@ -150,14 +150,14 @@ func TestJITForEachAfterCallback(t *testing.T) {
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("invalidateVisit"), Obj(rt.newNativeFunc("invalidateVisit", 0,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("invalidateVisit"), Obj(rt.newNativeFunc("invalidateVisit", 0,
 			func(rt *Runtime, this Value, args []Value) (Value, error) {
 				if rt != r || rt.jit == nil {
 					return Undefined, nil
 				}
 				for k, x := range rt.jit.regCache {
-					if fn := k.Value(); fn != nil && len(args) == 1 && fn.Name == args[0].String().Go() && x.code != nil {
-						fd := rt.global.getOwn(rt.atoms.intern(fn.Name)).value().Object().fn()
+					if fn := k.Value(); fn != nil && len(args) == 1 && fn.Name == rt.strGo(args[0].String()) && x.code != nil {
+						fd := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern(fn.Name)).value().Object())
 						rt.jitRegInvalidate(fd.closure, x, "test", jitTierSite{nil, -1, -1})
 					}
 				}
@@ -177,7 +177,7 @@ func TestJITForEachAfterCallback(t *testing.T) {
 		src = "''+(" + src + ")"
 		wv, werr := want.Run(compileForTest(t, src))
 		gv, gerr := r.Run(compileForTest(t, src))
-		if werr != nil || gerr != nil || gv.String().Go() != wv.String().Go() {
+		if werr != nil || gerr != nil || r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("round %d (%s): %v, %v; interpreter %v, %v", i, src, gv, gerr, wv, werr)
 		}
 	}

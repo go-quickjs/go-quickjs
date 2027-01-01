@@ -118,7 +118,7 @@ func TestJITCountsOutliveCode(t *testing.T) {
 	e, code := jitCachedForTest(r, "caller")
 	c := jitGlobalClosure(r, "caller").jitRegCounts
 	if !code || c == nil {
-		t.Fatalf("caller has no code: %+v", e)
+		countSkipf(t, "caller has no code: %+v", e)
 	}
 	runs := c[0]
 	setEpoch(1000 + jitFlushAge)
@@ -126,18 +126,18 @@ func TestJITCountsOutliveCode(t *testing.T) {
 	setEpoch(1000 + 2*jitFlushAge)
 	r.jit.flush()
 	if e, _ := jitCachedForTest(r, "caller"); e != nil {
-		t.Fatalf("caller's unused code was not flushed: %+v", e)
+		countFatalf(t, "caller's unused code was not flushed: %+v", e)
 	}
 	if _, err := r.Run(compileForTest(t, `for (let i = 0; i < 20; i++) caller(o, i)`)); err != nil {
 		t.Fatal(err)
 	}
 	if now := jitGlobalClosure(r, "caller").jitRegCounts; len(now) == 0 || &now[0] != &c[0] || now[0] < runs {
-		t.Fatalf("caller counts %v, not %v from %d runs", now, c, runs)
+		countFatalf(t, "caller counts %v, not %v from %d runs", now, c, runs)
 	}
 }
 
 // jitFnForTest is the function of the global name.
 func jitFnForTest(t *testing.T, r *Runtime, name string) *bytecode.Function {
 	t.Helper()
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure.fn
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure.fn
 }

@@ -70,8 +70,8 @@ func TestJITTypeofNative(t *testing.T) {
 			jitDefaultsForTest(r)
 			for _, rt := range []*Runtime{want, r} {
 				dda := rt.NewObject()
-				dda.MarkHTMLDDA()
-				rt.global.setOwnRaw(rt.atoms.intern("dda"), Obj(dda), propDefault)
+				rt.MarkHTMLDDA(dda)
+				rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
 				if _, err := rt.Run(compileForTest(t, jitTypeofSrc)); err != nil {
 					t.Fatal(err)
 				}
@@ -89,7 +89,7 @@ func TestJITTypeofNative(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%s: got %q, interpreter %q", call, got, want)
 				}
 			}
@@ -108,11 +108,11 @@ func TestJITTypeofNative(t *testing.T) {
 			calls = 0
 			run(`kinds(plain, 24000)`)
 			if h, i := r.jit.hosts-hosts, r.jit.interpreted-interpreted; h != 0 || i != 0 || calls-once > 240 {
-				t.Fatalf("typeof of every kind: %d exits to Go, %d finished in the interpreter, %d calls of Go for ten times %d",
+				countFatalf(t, "typeof of every kind: %d exits to Go, %d finished in the interpreter, %d calls of Go for ten times %d",
 					h, i, calls, once)
 			}
 			if r.jit.ssaEntries == entries {
-				t.Fatal("kinds and names never ran natively")
+				countFatalf(t, "kinds and names never ran natively")
 			}
 			for range 3 {
 				run(`names(proxies)`)

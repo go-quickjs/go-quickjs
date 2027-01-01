@@ -4,7 +4,6 @@ package vm
 
 import (
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -27,18 +26,18 @@ func TestJITLeafWritesSaid(t *testing.T) {
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	fb := &jitFeedback{r: r}
-	fns := append([]*Object{r.strReplaceFn, r.strReplaceAllFn, r.strMatchFn, r.strSplitFn, r.strSearchFn, r.arrJoinFn, r.regexpExecFn, r.regexpTestFn}, r.leafFns...)
+	fns := append([]Object{r.strReplaceFn, r.strReplaceAllFn, r.strMatchFn, r.strSplitFn, r.strSearchFn, r.arrJoinFn, r.regexpExecFn, r.regexpTestFn}, r.leafFns...)
 	if len(fns) < 60 {
 		t.Errorf("%d leaves in a realm, want 60 and more", len(fns))
 	}
 	want := map[uint8]ssa.Writes{elemWeakMapSet: ssa.WritesAny, elemPush: ssa.WritesElements, elemPop: ssa.WritesElements}
 	for _, o := range fns {
-		w, ok := want[o.fn().elemOp]
+		w, ok := want[r.objFn(o).elemOp]
 		if !ok {
 			w = ssa.WritesNothing
 		}
-		if _, got := fb.LeafKind(uintptr(unsafe.Pointer(o))); got != w {
-			t.Errorf("%s: said to write %d, want %d", o.fn().name.text(), got, w)
+		if _, got := fb.LeafKind(uintptr(o)); got != w {
+			t.Errorf("%s: said to write %d, want %d", r.objFn(o).name.text(), got, w)
 		}
 	}
 }

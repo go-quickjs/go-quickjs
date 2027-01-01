@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Explicit resource management: DisposableStack, AsyncDisposableStack, and
 // the disposal they share with using declarations.
 //
@@ -24,11 +26,15 @@ type disposableResource struct {
 // disposeCapability is a stack of resources waiting to be disposed of.
 type disposeCapability struct {
 	stack []disposableResource
+	// at is what disposeResources is at work with, of the stack it has taken:
+	// one at a time, as a stack is disposed of once.
+	at syncDisposal
 }
 
 // disposableStackData is a DisposableStack's or an AsyncDisposableStack's
 // state.
 type disposableStackData struct {
+	owner    Object
 	async    bool
 	disposed bool
 	cap      *disposeCapability
@@ -83,25 +89,38 @@ func (r *Runtime) getDisposeMethod(v Value, async bool) (Value, error) {
 		if err != nil || m.IsUndefined() {
 			return m, err
 		}
-		sync := m
-		return Obj(r.newNativeFunc("", 0, func(rt *Runtime, this Value, _ []Value) (Value, error) {
-			p := rt.newPromise()
-			if _, err := rt.callScriptMethod(sync, this, nil); err != nil {
-				if _, ok := err.(*Thrown); !ok {
-					return Undefined, err
-				}
-				rt.rejectPromise(p, thrownValue(err))
-			} else {
-				rt.resolvePromise(p, Undefined)
-			}
-			return Obj(p), nil
-		})), nil
+		return Obj(r.newNativeFuncWith("", 0, asyncDisposeFromSyncFn, m)), nil
 	}
 	return r.getMethod(v, r.wellKnown.dispose)
 }
 
+func asyncDisposeFromSyncFn(rt *Runtime, this Value, _ []Value) (Value, error) {
+	sync := rt.objFn(rt.currentCallee()).capture(0)
+	p := rt.newPromise()
+	if _, err := rt.callScriptMethod(sync, this, nil); err != nil {
+		if _, ok := err.(*Thrown); !ok {
+			return Undefined, err
+		}
+		rt.rejectPromise(p, rt.thrownValue(err))
+	} else {
+		rt.resolvePromise(p, Undefined)
+	}
+	return Obj(p), nil
+}
+
+func disposeAdoptSyncFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	fd := rt.objFn(rt.currentCallee())
+	_, err := rt.call(fd.capture(0), Undefined, []Value{fd.capture(1)})
+	return Undefined, err
+}
+
+func disposeAdoptAsyncFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	fd := rt.objFn(rt.currentCallee())
+	return rt.call(fd.capture(0), Undefined, []Value{fd.capture(1)})
+}
+
 // getMethod is GetMethod: a property that must be callable if it is there.
-func (r *Runtime) getMethod(v Value, sym *Symbol) (Value, error) {
+func (r *Runtime) getMethod(v Value, sym Symbol) (Value, error) {
 	m, err := r.getValueProp(v, r.atoms.internSymbol(sym))
 	if err != nil {
 		return Undefined, err
@@ -109,8 +128,8 @@ func (r *Runtime) getMethod(v Value, sym *Symbol) (Value, error) {
 	if m.IsNullish() {
 		return Undefined, nil
 	}
-	if !isCallable(m) {
-		return Undefined, r.throwTypeError("%s is not a function", sym.Description)
+	if !r.isCallable(m) {
+		return Undefined, r.throwTypeError("%s is not a function", r.symbolDesc(sym))
 	}
 	return m, nil
 }
@@ -130,8 +149,8 @@ func (r *Runtime) suppress(completion, err error) error {
 		return completion
 	}
 	e := r.newError(errSuppressed, "An error was suppressed during disposal")
-	e.setOwnRaw(r.atoms.intern("error"), thrownValue(err), propWritable|propConfigurable)
-	e.setOwnRaw(r.atoms.intern("suppressed"), thrownValue(completion), propWritable|propConfigurable)
+	r.objSetOwnRaw(e, r.atoms.intern("error"), r.thrownValue(err), propWritable|propConfigurable)
+	r.objSetOwnRaw(e, r.atoms.intern("suppressed"), r.thrownValue(completion), propWritable|propConfigurable)
 	return r.throw(Obj(e))
 }
 
@@ -139,18 +158,36 @@ func (r *Runtime) suppress(completion, err error) error {
 // returns the completion as it stands at the end: the one it was given, or
 // what the disposers threw.
 func (r *Runtime) disposeResources(c *disposeCapability, completion error) error {
-	stack := c.stack
+	d := &c.at
+	d.stack, d.completion = c.stack, completion
 	c.stack = nil
-	for i := len(stack) - 1; i >= 0; i-- {
-		res := stack[i]
+	sc := r.openHeld()
+	r.hold(d)
+	for i := len(d.stack) - 1; i >= 0; i-- {
+		res := &d.stack[i]
 		if _, err := r.callScriptMethod(res.method, res.value, nil); err != nil {
-			completion = r.suppress(completion, err)
+			d.completion = r.suppress(d.completion, err)
 			if _, ok := err.(*Thrown); !ok {
-				return completion
+				break
 			}
 		}
 	}
+	// As callNative's, with no defer: a panic drops what is held with the
+	// entry it ends.
+	r.closeHeld(sc)
+	completion = d.completion
+	d.stack, d.completion = nil, nil
 	return completion
+}
+
+// syncDisposal is what disposeResources is at work with.
+type syncDisposal struct {
+	stack      []disposableResource
+	completion error
+}
+
+func (d *syncDisposal) traceHeld(v *heap.Visitor) {
+	(&disposeAsyncState{stack: d.stack, completion: d.completion}).TracePayload(v)
 }
 
 // disposeResourcesAsync disposes of a stack that may hold async resources,
@@ -162,50 +199,105 @@ func (r *Runtime) disposeResources(c *disposeCapability, completion error) error
 // awaited, a sync one that follows an `await using` of nothing is preceded by
 // an await, and a stack whose only async entries disposed of nothing still
 // awaits once at the end.
-func (r *Runtime) disposeResourcesAsync(c *disposeCapability, completion error, finish func(error)) {
-	stack := c.stack
-	c.stack = nil
-	needsAwait, hasAwaited := false, false
-	var step func(i int, completion error)
-	step = func(i int, completion error) {
-		for ; i >= 0; i-- {
-			res := stack[i]
-			if !res.async && needsAwait && !hasAwaited {
-				needsAwait = false
-				at := i
-				r.awaitThen(Undefined, func(rt *Runtime, _ Value) { step(at, completion) },
-					func(rt *Runtime, _ Value) { step(at, completion) })
-				return
-			}
-			if res.method.IsUndefined() {
-				needsAwait = true
-				continue
-			}
-			v, err := r.callScriptMethod(res.method, res.value, nil)
-			if err != nil {
-				completion = r.suppress(completion, err)
-				if _, ok := err.(*Thrown); !ok {
-					finish(completion)
-					return
-				}
-				continue
-			}
-			if res.async {
-				hasAwaited = true
-				next := i - 1
-				r.awaitThen(v, func(rt *Runtime, _ Value) { step(next, completion) },
-					func(rt *Runtime, reason Value) { step(next, rt.suppress(completion, rt.throw(reason))) })
-				return
-			}
+type disposeAsyncState struct {
+	stack      []disposableResource
+	idx        int
+	completion error
+	needsAwait bool
+	hasAwaited bool
+	finalAwait bool
+	promise    Object
+	hostErr    error
+	syncPhase  bool
+}
+
+func (st *disposeAsyncState) settle(r *Runtime) {
+	switch st.completion.(type) {
+	case nil:
+		r.resolvePromise(st.promise, Undefined)
+	case *Thrown:
+		r.rejectPromise(st.promise, r.thrownValue(st.completion))
+	default:
+		if st.syncPhase {
+			st.hostErr = st.completion
+		} else {
+			r.rejectPromise(st.promise, r.thrownValue(st.completion))
 		}
-		if needsAwait && !hasAwaited {
-			r.awaitThen(Undefined, func(rt *Runtime, _ Value) { finish(completion) },
-				func(rt *Runtime, _ Value) { finish(completion) })
+	}
+}
+
+func (st *disposeAsyncState) step(r *Runtime) {
+	for ; st.idx >= 0; st.idx-- {
+		res := st.stack[st.idx]
+		if !res.async && st.needsAwait && !st.hasAwaited {
+			st.needsAwait = false
+			st.syncPhase = false
+			r.awaitThenState(Undefined, st)
 			return
 		}
-		finish(completion)
+		if res.method.IsUndefined() {
+			st.needsAwait = true
+			continue
+		}
+		v, err := r.callScriptMethod(res.method, res.value, nil)
+		if err != nil {
+			st.completion = r.suppress(st.completion, err)
+			if _, ok := err.(*Thrown); !ok {
+				st.settle(r)
+				return
+			}
+			continue
+		}
+		if res.async {
+			st.hasAwaited = true
+			st.idx--
+			st.syncPhase = false
+			r.awaitThenState(v, st)
+			return
+		}
 	}
-	step(len(stack)-1, completion)
+	if st.needsAwait && !st.hasAwaited {
+		st.finalAwait = true
+		st.syncPhase = false
+		r.awaitThenState(Undefined, st)
+		return
+	}
+	st.settle(r)
+}
+
+func (st *disposeAsyncState) onFulfilled(rt *Runtime, _ Value) {
+	if st.finalAwait {
+		st.settle(rt)
+		return
+	}
+	st.step(rt)
+}
+
+func (st *disposeAsyncState) onRejected(rt *Runtime, reason Value) {
+	if st.finalAwait {
+		st.settle(rt)
+		return
+	}
+	if st.hasAwaited {
+		st.completion = rt.suppress(st.completion, rt.throw(reason))
+	}
+	st.step(rt)
+}
+
+func (r *Runtime) disposeResourcesAsync(c *disposeCapability, p Object) error {
+	stack := c.stack
+	c.stack = nil
+	st := &disposeAsyncState{
+		stack:     stack,
+		idx:       len(stack) - 1,
+		promise:   p,
+		syncPhase: true,
+	}
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	r.holdPayload(st)
+	st.step(r)
+	return st.hostErr
 }
 
 func (r *Runtime) initDisposeBuiltins() {
@@ -223,7 +315,7 @@ func (r *Runtime) initDisposeBuiltins() {
 			if ret.IsNullish() {
 				return Undefined, nil
 			}
-			if !isCallable(ret) {
+			if !rt.isCallable(ret) {
 				return Undefined, rt.throwTypeError("the iterator's return is not a function")
 			}
 			_, err = rt.call(ret, this, nil)
@@ -239,7 +331,7 @@ func (r *Runtime) initDisposeBuiltins() {
 				if _, ok := err.(*Thrown); !ok {
 					return Undefined, err
 				}
-				rt.rejectPromise(p, thrownValue(err))
+				rt.rejectPromise(p, rt.thrownValue(err))
 				return Obj(p), nil
 			}
 			ret, err := rt.getValueProp(this, atomReturn)
@@ -250,7 +342,7 @@ func (r *Runtime) initDisposeBuiltins() {
 				rt.resolvePromise(p, Undefined)
 				return Obj(p), nil
 			}
-			if !isCallable(ret) {
+			if !rt.isCallable(ret) {
 				return fail(rt.throwTypeError("the iterator's return is not a function"))
 			}
 			res, err := rt.call(ret, this, nil)
@@ -278,24 +370,24 @@ func (r *Runtime) initDisposableStack(async bool) {
 	if async {
 		name, disposeName, hint = "AsyncDisposableStack", "disposeAsync", r.wellKnown.asyncDispose
 	}
-	proto := newObject(r.proto.object, ClassObject)
-	var ctor *Object
-	ctor = r.newCtor(name, 0, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	proto := r.newObj(r.proto.object, ClassObject)
+	var ctor Object
+	ctor = r.newCtorWith(name, 0, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		if err := rt.requireNew(name); err != nil {
 			return Undefined, err
 		}
-		p, err := rt.protoFromNewTargetErr(proto)
+		p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
 		if err != nil {
 			return Undefined, err
 		}
-		o := newObjectExt(p, ClassObject, objExtensible)
-		o.setData(&disposableStackData{async: async, cap: &disposeCapability{}})
+		o := rt.newObjExt(p, ClassObject, objExtensible)
+		rt.objSetData(o, &disposableStackData{async: async, cap: &disposeCapability{}})
 		return Obj(o), nil
-	})
+	}, Obj(proto))
 
 	stackOf := func(rt *Runtime, this Value, method string) (*disposableStackData, error) {
 		if this.IsObject() {
-			if d, ok := this.Object().dataOf().(*disposableStackData); ok && d.async == async {
+			if d, ok := rt.objData(this.Object()).(*disposableStackData); ok && d.async == async {
 				return d, nil
 			}
 		}
@@ -322,7 +414,7 @@ func (r *Runtime) initDisposableStack(async bool) {
 		return Bool(d.disposed), nil
 	})
 
-	var dispose *Object
+	var dispose Object
 	if async {
 		dispose = r.defMethod(proto, disposeName, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 			// Everything, a receiver of the wrong kind included, is answered
@@ -330,7 +422,7 @@ func (r *Runtime) initDisposableStack(async bool) {
 			p := rt.newPromise()
 			d, err := stackOf(rt, this, disposeName)
 			if err != nil {
-				rt.rejectPromise(p, thrownValue(err))
+				rt.rejectPromise(p, rt.thrownValue(err))
 				return Obj(p), nil
 			}
 			if d.disposed {
@@ -338,18 +430,7 @@ func (r *Runtime) initDisposableStack(async bool) {
 				return Obj(p), nil
 			}
 			d.disposed = true
-			var hostErr error
-			rt.disposeResourcesAsync(d.cap, nil, func(completion error) {
-				switch completion.(type) {
-				case nil:
-					rt.resolvePromise(p, Undefined)
-				case *Thrown:
-					rt.rejectPromise(p, thrownValue(completion))
-				default:
-					hostErr = completion
-				}
-			})
-			if hostErr != nil {
+			if hostErr := rt.disposeResourcesAsync(d.cap, p); hostErr != nil {
 				return Undefined, hostErr
 			}
 			return Obj(p), nil
@@ -368,7 +449,7 @@ func (r *Runtime) initDisposableStack(async bool) {
 		})
 	}
 	// Symbol.dispose, or Symbol.asyncDispose, is the same function object.
-	proto.setOwnRaw(r.atoms.internSymbol(hint), Obj(dispose), propWritable|propConfigurable)
+	r.objSetOwnRaw(proto, r.atoms.internSymbol(hint), Obj(dispose), propWritable|propConfigurable)
 
 	r.defMethod(proto, "use", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		d, err := liveStackOf(rt, this, "use")
@@ -376,7 +457,11 @@ func (r *Runtime) initDisposableStack(async bool) {
 			return Undefined, err
 		}
 		v := arg(args, 0)
-		if err := rt.addDisposableResource(d.cap, v, async); err != nil {
+		err = rt.addDisposableResource(d.cap, v, async)
+		if d.owner != 0 {
+			rt.heap.ObjectBarrier(heap.Ref(d.owner))
+		}
+		if err != nil {
 			return Undefined, err
 		}
 		return v, nil
@@ -388,19 +473,20 @@ func (r *Runtime) initDisposableStack(async bool) {
 			return Undefined, err
 		}
 		v, onDispose := arg(args, 0), arg(args, 1)
-		if !isCallable(onDispose) {
+		if !rt.isCallable(onDispose) {
 			return Undefined, rt.throwTypeError("%s.prototype.adopt requires a function", name)
 		}
 		// The callback is handed the value, and for a sync stack what it
 		// returns is not kept.
-		fn := rt.newNativeFunc("", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-			res, err := rt.call(onDispose, Undefined, []Value{v})
-			if !async {
-				return Undefined, err
-			}
-			return res, err
-		})
+		adoptFn := disposeAdoptSyncFn
+		if async {
+			adoptFn = disposeAdoptAsyncFn
+		}
+		fn := rt.newNativeFuncWith("", 0, adoptFn, onDispose, v)
 		rt.addDisposeCallback(d.cap, Obj(fn), async)
+		if d.owner != 0 {
+			rt.heap.ObjectBarrier(heap.Ref(d.owner))
+		}
 		return v, nil
 	})
 
@@ -410,26 +496,29 @@ func (r *Runtime) initDisposableStack(async bool) {
 			return Undefined, err
 		}
 		onDispose := arg(args, 0)
-		if !isCallable(onDispose) {
+		if !rt.isCallable(onDispose) {
 			return Undefined, rt.throwTypeError("%s.prototype.defer requires a function", name)
 		}
 		rt.addDisposeCallback(d.cap, onDispose, async)
+		if d.owner != 0 {
+			rt.heap.ObjectBarrier(heap.Ref(d.owner))
+		}
 		return Undefined, nil
 	})
 
 	// move hands everything on the stack to a new one, which is always of
 	// the intrinsic kind, and leaves this one disposed of with nothing on it.
-	r.defMethod(proto, "move", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.defMethodWith(proto, "move", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		d, err := liveStackOf(rt, this, "move")
 		if err != nil {
 			return Undefined, err
 		}
-		o := newObjectExt(proto, ClassObject, objExtensible)
-		o.setData(&disposableStackData{async: async, cap: d.cap})
+		o := rt.newObjExt(rt.objFn(rt.currentCallee()).capture(0).Object(), ClassObject, objExtensible)
+		rt.objSetData(o, &disposableStackData{async: async, cap: d.cap})
 		d.cap = &disposeCapability{}
 		d.disposed = true
 		return Obj(o), nil
-	})
+	}, Obj(proto))
 
 	r.defToStringTag(proto, name)
 	_ = ctor

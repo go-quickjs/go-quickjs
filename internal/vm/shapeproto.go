@@ -26,26 +26,21 @@ import "unsafe"
 // object.
 //
 //go:noinline
-func protoTransition[_ any](o *Object, s *shape, p *Object) bool {
-	if s.unique || s.loose || s.tree == nil || s.tree.building || p == nil ||
-		o.flags&(objPolyProto|objGlobalBindings) != 0 {
+func (r *Runtime) protoTransition(o Object, s *shape, p Object) bool {
+	if s.unique || s.loose || s.tree == nil || s.tree.building || p == 0 ||
+		r.objFlags(o)&(objPolyProto|objGlobalBindings) != 0 {
 		return false
 	}
-	if p.flags&objProtoMet == 0 {
-		// The first object given p: one of a kind, most often, as the
-		// first object made on a prototype is (firstRoot).
-		p.flags |= objProtoMet
+	if r.objFlags(p)&objProtoMet == 0 {
+		r.objAddFlags(p, objProtoMet)
 		return false
 	}
-	root := rootFor(o.class, p)
+	root := r.rootFor(r.objClass(o), p)
 	if root == nil || root.unique || root.loose || root.tree != s.tree || root.n != 0 {
 		return false
 	}
 	c := root
 	for i := int32(0); c != nil && i < s.n; i++ {
-		// child follows a transition the tree holds, or a weak one, or
-		// grows one; it moves past a layout a sweep dropped to the one the
-		// tree holds for its keys (canonicalShape).
 		c = c.child(shapeEdge(s.keys[i]))
 	}
 	if c == nil {
@@ -54,17 +49,13 @@ func protoTransition[_ any](o *Object, s *shape, p *Object) bool {
 	if verifyShapes || shapeCheck {
 		checkProtoTransition[struct{}](s, p, root, c)
 	}
-	// s is shared, so no chain's cell rests on it (protoChanged): a cell
-	// is kept only on a prototype's own layout (chainCell).
-	o.shape = c
-	o.noteApart(apartMoved)
-	if c.index == nil && int(o.valn) > linearScanLimit {
-		// The objects of c all have this layout, so the index built from
-		// this one is theirs.
-		o.buildIndex()
+	r.objSetShape(o, c)
+	r.noteApart(o, apartMoved)
+	if c.index == nil && int(r.objValn(o)) > linearScanLimit {
+		r.objBuildIndex(o)
 	}
 	if verifyShapes {
-		checkShape(o)
+		r.checkShape(o)
 	}
 	return true
 }
@@ -77,7 +68,7 @@ func protoTransition[_ any](o *Object, s *shape, p *Object) bool {
 // on p with those keys reaches.
 //
 //go:noinline
-func checkProtoTransition[_ any](s *shape, p *Object, root, c *shape) {
+func checkProtoTransition[_ any](s *shape, p Object, root, c *shape) {
 	if c.unique || c.loose || c.proto != p || c.n != s.n || c.tree != s.tree {
 		panic("vm: a prototype's transition made a layout of another kind")
 	}

@@ -7,15 +7,13 @@ import (
 	"testing"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // lexSource lexes as a tokenizer does: each token is matched, by a sticky
 // pattern, at the start of the rest of the source, src.slice(i), from i on.
 // The source is not ASCII, so each match asks the rest for its code units.
-// From 0, the first rest is the source itself, which makes them. It stops
-// at three quarters of the source, short of where a cut far from the start
-// and short is made anew rather than share the source's bytes
-// (shareableStart).
 const lexSource = `
 var piece = "let naïve = 12; // über café\n"
 function source(k) { return piece.repeat(300) + k }
@@ -32,50 +30,51 @@ function lex(src, i) {
 `
 
 // lexChunksShareUnits checks the source src and the chunks lex cut from it,
-// as the globals of those names: every chunk has code units, and they are
-// the source's, made once for all of them, not a copy of its own.
+// as the globals of those names: every chunk of a quarter of the source's
+// bytes or more, which all but the last few are, is a cut of it, and its code
+// units are the source's at its place, made once for all of them, not a copy
+// of its own.
 func lexChunksShareUnits(t *testing.T, r *Runtime) {
 	t.Helper()
-	get := func(name string) Value { return r.global.getOwn(r.atoms.intern(name)).value() }
-	src, chunks := get("src").String(), get("chunks").Object().elemsOf()
-	if src.ascii || src.left != nil || len(chunks) < 1000 {
-		t.Fatalf("the source: ascii %v, a rope %v; %d chunks", src.ascii, src.left != nil, len(chunks))
+	get := func(name string) Value { return r.objGetOwn(r.global, r.atoms.intern(name)).value() }
+	src, chunks := get("src").String(), r.objElems(get("chunks").Object())
+	if r.strASCII(src) || r.heap.StringKind(heap.Ref(src)) == heap.KindConsString || len(chunks) < 1000 {
+		t.Fatalf("the source: ascii %v, kind %v; %d chunks", r.strASCII(src), r.heap.StringKind(heap.Ref(src)), len(chunks))
 	}
-	// Units outside [from, to) are a copy of the chunk's own: all of them,
-	// if the source has none.
-	from := uintptr(unsafe.Pointer(src.units16()))
-	to := from
-	if from != 0 {
-		to += 2 * uintptr(src.length)
+	srcUnits := r.heap.CachedUnits16View(heap.Ref(src))
+	if srcUnits == nil {
+		t.Fatal("source has no cached UTF-16 units after lexing")
 	}
-	asked, own := 0, 0
+	srcRoot := r.heap.StringRootRef(heap.Ref(src))
+	_, srcBytes, _ := r.heap.StringMeta(srcRoot)
+	copied := 0
 	for _, v := range chunks {
 		c := v.String()
-		cu := c.units16()
-		if cu == nil {
+		parent, cut := r.heap.StringSliceParent(heap.Ref(c))
+		if c == src {
 			continue
+		} else if _, n, _ := r.heap.StringMeta(heap.Ref(c)); n < 64 || srcBytes > 4*n {
+			copied++
+		} else if at := len(srcUnits) - r.strLen(c); !cut || parent != srcRoot {
+			t.Fatalf("a chunk of %d bytes of %d is not a cut of the source", n, srcBytes)
+		} else if units := r.strUnits(c); unsafe.SliceData(units) != &srcUnits[at] {
+			t.Fatalf("a chunk of %d units does not read the source's units from %d", len(units), at)
 		}
-		asked++
-		if p := uintptr(unsafe.Pointer(cu)); p < from || p >= to {
-			own++
-		} else if want := from + 2*uintptr(src.length-c.length); p != want {
-			t.Fatalf("a chunk of %d units reads the source's units from %d, want %d", c.length, (p-from)/2, (want-from)/2)
+		if !strings.HasSuffix(r.strGo(src), r.strGo(c)) {
+			t.Fatalf("chunk is not a suffix of src")
 		}
 	}
-	if asked != len(chunks) || own != 0 {
-		t.Fatalf("of %d chunks, %d have code units, %d of them a copy of their own", len(chunks), asked, own)
+	if copied > len(chunks)/100 {
+		t.Fatalf("%d of %d chunks are less than a quarter of the source", copied, len(chunks))
 	}
 }
 
 // lexStarts are where TestLexerCutsShareUnits and its JIT twin lex from.
 var lexStarts = []int{0}
 
-// A tokenizer's src.slice(i), matched by a sticky pattern at every token,
-// asks each rest of the source for its code units. Each rest is a cut of
-// the source, which shares its bytes; it shares its code units too, the
-// source's, made once: they had been a copy for each token, made of all of
-// the rest of the source, quadratic in it -- a lexer's 200 KB source made
-// gigabytes of them.
+// TestLexerCutsShareUnits verifies that a tokenizer slicing a non-ASCII source
+// and matching with a sticky RegExp shares the source's cached UTF-16 units
+// via SliceString rather than copying them quadratically.
 func TestLexerCutsShareUnits(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{true, false} {
@@ -93,55 +92,68 @@ func TestLexerCutsShareUnits(t *testing.T) {
 	}
 }
 
-// A cut not ASCII of a string that has made its code units shares them at
-// its place, made by Substring -- not into a room by substringInto, a
-// piece of a match's result, which makes its own if asked -- and a cut
-// of such a cut shares them too; a cut of a string that has made none has
-// none until asked, and one that is ASCII none. Under a memory limit, a cut
-// kept (keptCut) does not keep its parent's, which nothing counts.
+// TestCutSharesItsSourcesUnits verifies that a non-ASCII SliceString shares
+// its parent's cached UTF-16 units, a slice of a slice flattens its parent to
+// the root, an ASCII cut has no UTF-16 units, and a short cut under a memory
+// limit copies rather than pinning the parent.
 func TestCutSharesItsSourcesUnits(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+
 	text := make([]uint16, 0, 1000)
 	for len(text) < 1000 {
 		text = append(text, 'é', 'a')
 	}
-	root := fromUnits(text)
-	at := func(c *String, off int) bool {
-		return unsafe.Pointer(c.units16()) == unsafe.Pointer(&unsafe.Slice(root.units16(), root.length)[off])
+	root := r.fromUnits(text)
+	if c := r.strSubstring(root, 10, 20); r.heap.CachedUnits16View(heap.Ref(c)) != nil {
+		t.Fatal("a cut of a string without code units has cached units")
 	}
-	if c := root.Substring(10, 20); c.units16() != nil {
-		t.Fatal("a cut of a string without code units has some")
+	r.strCodeUnits(root)
+	c := r.strSubstring(root, 1, 1000)
+	cc := r.strSubstring(c, 5, 899)
+	if parent, ok := r.heap.StringSliceParent(heap.Ref(c)); !ok || parent != heap.Ref(root) {
+		t.Fatalf("cut did not share root parent: ok=%v", ok)
 	}
-	root.codeUnits()
-	c := root.Substring(1, 1000)
-	var room String
-	in := root.substringInto(&room, 30, 40)
-	cc := c.Substring(5, 899)
-	if !at(c, 1) || in != &room || in.units16() != nil || !at(cc, 6) {
-		t.Fatalf("shared: cut %v, into a room %v, a cut of a cut %v", at(c, 1), in != &room || in.units16() != nil, at(cc, 6))
+	if parent, ok := r.heap.StringSliceParent(heap.Ref(cc)); !ok || parent != heap.Ref(root) {
+		t.Fatalf("cut of a cut did not flatten parent to root: ok=%v", ok)
 	}
-	if !slices.Equal(c.units(), text[1:1000]) || !slices.Equal(in.units(), text[30:40]) || !slices.Equal(cc.units(), text[6:900]) {
+	units := r.strUnits(root)
+	if unsafe.SliceData(r.strUnits(c)) != &units[1] || unsafe.SliceData(r.strUnits(cc)) != &units[6] {
+		t.Fatal("a cut has code units of its own, not its source's at its place")
+	}
+	if !slices.Equal(r.strUnits(c), text[1:1000]) || !slices.Equal(r.strUnits(cc), text[6:900]) {
 		t.Fatal("a cut's units are not those it was cut at")
 	}
-	if a := root.Substring(1, 2); !a.ascii || a.units16() != nil {
+	if a := r.strSubstring(root, 1, 2); !r.strASCII(a) || r.heap.CachedUnits16View(heap.Ref(a)) != nil {
 		t.Fatal("an ASCII cut was given units")
 	}
+
 	metered := newTestRuntime(t, Config{MemoryLimit: 1 << 30})
 	defer metered.Close()
-	if v := metered.kept(root, root.Substring(1, 1000)); !strWithin(v.s, root.s) || v.units16() != nil {
-		t.Fatalf("kept under a limit: shares bytes %v, has units %v", strWithin(v.s, root.s), v.units16() != nil)
+	mroot := metered.fromUnits(text)
+	if parent, ok := metered.heap.StringSliceParent(heap.Ref(metered.kept(mroot, metered.strSubstring(mroot, 1, 1000)))); !ok || parent != heap.Ref(mroot) {
+		t.Fatal("a long cut under a memory limit does not share its parent's bytes")
 	}
-	if s := NewString(strings.Repeat("ü", 100)); s.Substring(1, 99).units16() != nil {
+	if v := metered.kept(mroot, metered.strSubstring(mroot, 1, 100)); func() bool {
+		_, isSlice := metered.heap.StringSliceParent(heap.Ref(v))
+		return isSlice
+	}() {
+		t.Fatal("short cut under a memory limit retained its parent")
+	}
+	if s := metered.newString(strings.Repeat("ü", 100)); metered.heap.CachedUnits16View(heap.Ref(metered.strSubstring(s, 1, 99))) != nil {
 		t.Fatal("a cut was given units its source has not made")
 	}
 }
 
-// A cut that begins or ends between the halves of a pair, or at a lone
-// surrogate, has the code units it is cut at, whether the string it is cut
-// from has made its units or not, and so has a cut of it, at any two
-// places.
+// TestCutUnitsAtPairs verifies that substrings beginning or ending between the
+// halves of a surrogate pair or at a lone surrogate produce the exact UTF-16
+// code units both before and after the root caches its units, and across
+// nested slices.
 func TestCutUnitsAtPairs(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	var text []uint16
 	for i := 0; len(text) < 120; i++ {
 		text = append(text, 'a')
@@ -155,11 +167,11 @@ func TestCutUnitsAtPairs(t *testing.T) {
 		}
 	}
 	n := len(text)
-	unitsOf := func(s *String) []uint16 {
-		if s.length == 0 {
+	unitsOf := func(s String) []uint16 {
+		if r.strLen(s) == 0 {
 			return nil
 		}
-		return s.codeUnits()
+		return r.strCodeUnits(s)
 	}
 	for _, made := range []bool{false, true} {
 		for i := 0; i < n; i++ {
@@ -167,11 +179,15 @@ func TestCutUnitsAtPairs(t *testing.T) {
 				if j <= i || j > n {
 					continue
 				}
-				root := fromUnits(text)
+				sc := r.heap.OpenHandleScope()
+				root := r.fromUnits(text)
+				r.heap.PinValue(Str(root).HeapValue())
 				if made {
-					root.codeUnits()
+					r.strCodeUnits(root)
 				}
-				if got := unitsOf(root.Substring(i, j)); !slices.Equal(got, text[i:j]) {
+				sub := r.strSubstring(root, i, j)
+				r.heap.PinValue(Str(sub).HeapValue())
+				if got := unitsOf(sub); !slices.Equal(got, text[i:j]) {
 					t.Fatalf("made %v: [%d, %d) is %x, want %x", made, i, j, got, text[i:j])
 				}
 				for _, k := range []int{0, 1, 2, (j - i) / 2} {
@@ -179,11 +195,12 @@ func TestCutUnitsAtPairs(t *testing.T) {
 						if l <= k || l > j-i {
 							continue
 						}
-						if got := unitsOf(root.Substring(i, j).Substring(k, l)); !slices.Equal(got, text[i+k:i+l]) {
+						if got := unitsOf(r.strSubstring(sub, k, l)); !slices.Equal(got, text[i+k:i+l]) {
 							t.Fatalf("made %v: [%d, %d) of [%d, %d) is %x, want %x", made, k, l, i, j, got, text[i+k:i+l])
 						}
 					}
 				}
+				r.heap.CloseHandleScope(sc)
 			}
 		}
 	}

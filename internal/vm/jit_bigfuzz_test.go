@@ -172,7 +172,7 @@ func jitBigAgrees(t *testing.T, c jitStressConfig, f string, args []string, firs
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), w.String().Go(); g != w {
+			if g, w := r.strGo(got.String()), want.strGo(w.String()); g != w {
 				t.Fatalf("f(%s), round %d: %s, interpreter %s\n%s", args, round, g, w, f)
 			}
 		}
@@ -235,7 +235,7 @@ func TestJITBigIntsRandom(t *testing.T) {
 				st := r.RegNativeStats()
 				whole += st.GoCallOps["whole add"] + st.GoCallOps["whole sub"] + st.GoCallOps["whole mul"]
 				levels += st.Levels
-				for _, w := range r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure.reg.rc.Code {
+				for _, w := range r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure.reg.rc.Code {
 					if w.ArithMarks()&bytecode.RArithOwnA != 0 {
 						owned++
 					}
@@ -277,7 +277,7 @@ func TestJITInlinedOwnedRegistersDead(t *testing.T) {
 				}
 				dead++
 				if v := r.stack[wb+reg]; v.isHeapBig() && bad == "" {
-					bad = fmt.Sprintf("register %d of %s, dead at register pc %d, holds a BigInt's tag, its pointer %p", reg, cl.fn.Name, pc, v.ref)
+					bad = fmt.Sprintf("register %d of %s, dead at register pc %d, holds a BigInt's tag, its ref %#x", reg, cl.fn.Name, pc, v.heapBigInt())
 				}
 			}
 		}

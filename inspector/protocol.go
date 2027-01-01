@@ -329,6 +329,7 @@ func (c *session) callFunctionOn(p params) (any, error) {
 	if err != nil {
 		return c.evaluated(vm.Undefined, err, p.ObjectGroup, false)
 	}
+	v.HoldValue(fn)
 	this := vm.Undefined
 	if p.ObjectID != "" {
 		r := c.objects[p.ObjectID]
@@ -343,6 +344,7 @@ func (c *session) callFunctionOn(p params) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		v.HoldValue(x)
 		args = append(args, x)
 	}
 	r, err := v.DebugCall(fn, this, args)
@@ -393,8 +395,19 @@ func (c *session) getProperties(p params) (any, error) {
 	v := c.t.vm
 	seen := map[string]bool{}
 	var internal []any
-	for o, own := r.value.Object(), true; o != nil; o, own = o.Proto(), false {
+	for o, own := r.value.Object(), true; o != 0; o, own = v.ObjProto(o), false {
 		props, slots := v.DebugProperties(o)
+		for _, s := range slots {
+			v.HoldValue(s.Value)
+		}
+		for _, dp := range props {
+			v.HoldValue(dp.Value)
+			for _, f := range []vm.Object{dp.Getter, dp.Setter} {
+				if f != 0 {
+					v.HoldValue(vm.Obj(f))
+				}
+			}
+		}
 		if own {
 			for _, s := range slots {
 				internal = append(internal, map[string]any{"name": s.Name, "value": c.remote(s.Value, group)})
@@ -402,7 +415,7 @@ func (c *session) getProperties(p params) (any, error) {
 		}
 		for _, dp := range props {
 			key := dp.Name
-			if dp.Symbol != nil {
+			if dp.Symbol != 0 {
 				key = "@@" + key
 			}
 			if seen[key] || p.AccessorsOnly && !dp.Accessor {
@@ -417,7 +430,7 @@ func (c *session) getProperties(p params) (any, error) {
 				e["value"] = c.remote(dp.Value, group)
 				e["writable"] = dp.Writable
 			}
-			if dp.Symbol != nil {
+			if dp.Symbol != 0 {
 				e["symbol"] = c.remote(vm.Sym(dp.Symbol), group)
 			}
 			result = append(result, e)
@@ -468,8 +481,8 @@ func (c *session) scopeObject(f *vm.DebugFrame, sc vm.DebugScope) map[string]any
 	return map[string]any{"type": "object", "className": "Object", "description": "Object", "objectId": id}
 }
 
-func (c *session) remoteObject(o *vm.Object, group string) map[string]any {
-	if o == nil {
+func (c *session) remoteObject(o vm.Object, group string) map[string]any {
+	if o == 0 {
 		return map[string]any{"type": "undefined"}
 	}
 	return c.remote(vm.Obj(o), group)
@@ -525,11 +538,11 @@ func (c *session) byValue(v vm.Value) map[string]any {
 		o["unserializableValue"] = d.Unserializable
 		return o
 	}
-	o["value"] = c.plain(v, 0, map[*vm.Object]bool{})
+	o["value"] = c.plain(v, 0, map[vm.Object]bool{})
 	return o
 }
 
-func (c *session) plain(v vm.Value, depth int, seen map[*vm.Object]bool) any {
+func (c *session) plain(v vm.Value, depth int, seen map[vm.Object]bool) any {
 	switch {
 	case v.IsUndefined(), v.IsNull(), v.IsSymbol():
 		return nil
@@ -541,18 +554,18 @@ func (c *session) plain(v vm.Value, depth int, seen map[*vm.Object]bool) any {
 		}
 		return nil
 	case v.IsString():
-		return v.String().Go()
+		return c.t.vm.StrCopyGo(v.String())
 	case v.IsBigInt():
 		return c.t.vm.DebugDescribe(v).Description
 	}
 	o := v.Object()
-	if seen[o] || depth > 20 || o.IsCallable() {
+	if seen[o] || depth > 20 || c.t.vm.IsCallable(v) {
 		return nil
 	}
 	seen[o] = true
 	defer delete(seen, o)
 	props, _ := c.t.vm.DebugProperties(o)
-	if o.IsArray() {
+	if c.t.vm.IsArray(v) {
 		out := []any{}
 		for _, dp := range props {
 			if _, err := strconv.ParseUint(dp.Name, 10, 32); err == nil && !dp.Accessor {
@@ -563,7 +576,7 @@ func (c *session) plain(v vm.Value, depth int, seen map[*vm.Object]bool) any {
 	}
 	out := map[string]any{}
 	for _, dp := range props {
-		if dp.Enumerable && !dp.Accessor && dp.Symbol == nil {
+		if dp.Enumerable && !dp.Accessor && dp.Symbol == 0 {
 			out[dp.Name] = c.plain(dp.Value, depth+1, seen)
 		}
 	}

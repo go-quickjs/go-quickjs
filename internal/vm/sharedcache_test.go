@@ -43,7 +43,7 @@ func TestSharedCacheMegamorphic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answers = append(answers, v.String().Go())
+		answers = append(answers, r.strGo(v.String()))
 	}
 	// Node's answer, and the interpreter's before the cache was of pairs.
 	const want = "0k0-;1base-;2base-;3base2;4base2;5k52;6b|0k0-;1B-;2B-;3B2;4B2;5k52;6B2;7B-;8B-;9B|0k0-;1B-;2B-;3three2;4B2;5k52;6B2;7B-;8B-;9B-;10k102;11B2;12|0k0-;1B-;2B-;3three2;4B2;5B2;6B2;7B-;8B-;9B-;10k102;11B2;12B2;13B2;14B-;15k15-;1|-1921851682"
@@ -74,18 +74,18 @@ func TestSharedCachePairKeepsBoth(t *testing.T) {
 		mix := (s.number() ^ uint64(x)<<24) * 0x9e3779b97f4a7c15
 		return uintptr(mix>>(64-sharedCacheBits)) &^ 1
 	}
-	byPair := map[uintptr][]*Object{}
-	var two [][]*Object
+	byPair := map[uintptr][]Object{}
+	var two [][]Object
 	for i := 0; len(two) < 2 && i < 20000; i++ {
-		p := newObject(r.proto.object, ClassObject)
-		p.setOwnRaw(x, Int(7), propDefault)
+		p := r.newObj(r.proto.object, ClassObject)
+		r.objSetOwnRaw(p, x, Int(7), propDefault)
 		r.ensureProtoShape(p)
 		// The first object made on p keeps p in its table, a layout no
 		// entry is made for: the second has p in its layout.
-		newObject(p, ClassObject)
-		o := newObject(p, ClassObject)
+		r.newObj(p, ClassObject)
+		o := r.newObj(p, ClassObject)
 		s := r.ensureShape(o)
-		if s == nil || s.unique || o.flags&objPolyProto != 0 || r.dictObject(o) {
+		if s == nil || s.unique || r.objFlags(o)&objPolyProto != 0 || r.dictObject(o) {
 			t.Fatalf("object %d: no shared layout", i)
 		}
 		k := pairOf(s)
@@ -98,13 +98,13 @@ func TestSharedCachePairKeepsBoth(t *testing.T) {
 		t.Fatal("no two pairs of two layouts")
 	}
 	a, b, c, d := two[0][0], two[0][1], two[1][0], two[1][1]
-	held := func(o *Object) bool {
-		i := pairOf(o.shape)
-		return r.shared != nil && (r.shared[i].shape == o.shape && r.shared[i].key == x || r.shared[i+1].shape == o.shape && r.shared[i+1].key == x)
+	held := func(o Object) bool {
+		i := pairOf(r.objShape(o))
+		return r.shared != nil && (r.shared[i].shape == r.objShape(o) && r.shared[i].key == x || r.shared[i+1].shape == r.objShape(o) && r.shared[i+1].key == x)
 	}
 	misses := 0
 	for round := 0; round < 8; round++ {
-		for _, o := range []*Object{a, c, b, d} {
+		for _, o := range []Object{a, c, b, d} {
 			if round > 0 && !held(o) {
 				misses++
 			}

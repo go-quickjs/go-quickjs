@@ -3,6 +3,7 @@ package vm
 import (
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // A delete of a primitive's property deletes from its wrapper, as ToObject
@@ -35,7 +36,7 @@ func TestDeletePrimitiveProperty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
@@ -149,11 +150,12 @@ func TestDeleteLastKey(t *testing.T) {
 			for _, c := range cases {
 				t.Run(c.name, func(t *testing.T) {
 					t.Parallel()
-					v, err := made(t).Run(compileForTest(t, c.src))
+					r := made(t)
+					v, err := r.Run(compileForTest(t, c.src))
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != c.want {
+					if got := r.strGo(v.String()); got != c.want {
 						t.Errorf("got %s, want %s", got, c.want)
 					}
 				})
@@ -174,11 +176,11 @@ func TestDeleteLastKey(t *testing.T) {
 				}
 				for _, name := range []string{"near", "far"} {
 					o := globalObject(r, name)
-					if o.valn != 1 || o.valc < 2 || o.shape.unique {
-						t.Fatalf("%s: %d values of room %d, its own layout %v; want 1 of a shared one, and room", name, o.valn, o.valc, o.shape.unique)
+					if r.objValn(o) != 1 || r.objValc(o) < 2 || r.objShape(o).unique {
+						t.Fatalf("%s: %d values of room %d, its own layout %v; want 1 of a shared one, and room", name, r.objValn(o), r.objValc(o), r.objShape(o).unique)
 					}
-					for i, v := range o.vals()[1:o.valc] {
-						if v != (Value{}) {
+					for i, v := range unsafe.Slice(unsafe.SliceData(r.objVals(o)), r.objValc(o))[1:] {
+						if v != Undefined && v != 0 {
 							t.Errorf("%s: %v left in place %d", name, v, i+1)
 						}
 					}

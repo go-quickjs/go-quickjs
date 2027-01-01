@@ -96,7 +96,7 @@ func TestDataViewLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != dataViewTestWant {
+		if got := r.strGo(v.String()); got != dataViewTestWant {
 			t.Errorf("\ngot  %s\nwant %s", got, dataViewTestWant)
 		}
 		v, err = r.Run(compileForTest(t, dataViewImmutableSrc))
@@ -104,7 +104,7 @@ func TestDataViewLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "5,TypeError,TypeError,5 5,TypeError,TypeError,5 5,TypeError,TypeError,5"; got != want {
+		if got, want := r.strGo(v.String()), "5,TypeError,TypeError,5 5,TypeError,TypeError,5 5,TypeError,TypeError,5"; got != want {
 			t.Errorf("immutable buffer: got %s, want %s", got, want)
 		}
 	}
@@ -119,7 +119,7 @@ func TestDataViewLeaves(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fd := v.Object().fn(); fd == nil || fd.elemOp != op || leafOps[op] == nil {
+			if fd := r.objFn(v.Object()); fd == nil || fd.elemOp != op || leafOps[op] == nil {
 				t.Errorf("%s is not the leaf %d", name, op)
 			}
 		}

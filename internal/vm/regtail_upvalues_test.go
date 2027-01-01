@@ -31,7 +31,7 @@ func TestRegTailToClosesUpvalues(t *testing.T) {
 	fn := compileForTest(t, src)
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	r.global.setOwnRaw(r.atoms.intern("maxOpen"), r.NewFunction("maxOpen", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("maxOpen"), r.NewFunction("maxOpen", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		most := 0
 		for d := 0; d < r.frameDepth; d++ {
 			most = max(most, len(r.frameAt(d).openUpvalues))
@@ -43,7 +43,7 @@ func TestRegTailToClosesUpvalues(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "2 3000,2500,2000,1500,1000,500"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Fatalf("got %q, want %q: a frame given to its callee in place keeps the upvalues of the calls before open", got, want)
 	}
 }

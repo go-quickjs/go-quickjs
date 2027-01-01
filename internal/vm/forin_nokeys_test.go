@@ -30,7 +30,7 @@ func TestForInNoKeys(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, forInNoKeysSetup+"; var res; for (var i = 0; i < 300; i++) res = run(); res"))
-	if err != nil || v.String().Go() != forInNoKeysWant {
+	if err != nil || r.strGo(v.String()) != forInNoKeysWant {
 		t.Fatalf("run() = %v, %v; want %s", v, err, forInNoKeysWant)
 	}
 }

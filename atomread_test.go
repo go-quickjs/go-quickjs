@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // TestReadingKeysKeepsNothing pins that reading, testing and deleting
@@ -16,7 +17,7 @@ func TestReadingKeysKeepsNothing(t *testing.T) {
 	if _, err := rt.Eval(`var o = {present: 1}`); err != nil {
 		t.Fatal(err)
 	}
-	before := heapInUse()
+	before := hostaccess.Live(rt)
 	v, err := rt.Eval(`
 		let found = 0;
 		for (let i = 0; i < 2e6; i++) {
@@ -29,7 +30,7 @@ func TestReadingKeysKeepsNothing(t *testing.T) {
 	if err != nil || v.Int() != 0 {
 		t.Fatalf("= %v, %v", v, err)
 	}
-	if kept := heapInUse() - before; kept > 16<<20 {
+	if kept := hostaccess.Live(rt) - before; kept > 16<<20 {
 		t.Errorf("%d MB kept after reading two million new keys", kept>>20)
 	}
 }

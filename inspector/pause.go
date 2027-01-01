@@ -86,7 +86,7 @@ func (t *Target) conditionsHold(p *vm.DebugPause) bool {
 			return true
 		}
 		v, err := p.Frames[0].Evaluate(cond)
-		if err == nil && v.Truthy() {
+		if err == nil && t.vm.Truthy(v) {
 			return true
 		}
 	}
@@ -114,7 +114,7 @@ func (c *session) pausedParams(p *vm.DebugPause) map[string]any {
 			kind := map[vm.ScopeKind]string{vm.ScopeLocal: "local", vm.ScopeClosure: "closure",
 				vm.ScopeWith: "with", vm.ScopeScript: "script", vm.ScopeGlobal: "global"}[sc.Kind]
 			var obj map[string]any
-			if sc.Object != nil {
+			if sc.Object != 0 {
 				obj = c.remote(vm.Obj(sc.Object), "backtrace")
 			} else {
 				obj = c.scopeObject(f, sc)

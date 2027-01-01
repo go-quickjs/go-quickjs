@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/arch/x86/x86asm"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -21,10 +20,8 @@ import (
 // within the instructions, and one for every value given code -- what
 // jitprof maps a profile's samples by. Without it, there are none.
 func TestMirAnnotated(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.WriteBarrier = 0
 	n := 0
 	for _, src := range jsCorpus {
 		for i, p := range lowered(t, src) {

@@ -81,8 +81,8 @@ import (
 //
 // A captured binding's place is the binding as its cell names it
 // (OpUpvalueCell): the code's own captured binding, its own captured
-// local, or an inlined callee's binding of the closure whose cells are at
-// a constant address. Its value is what a load of it read or a write to
+// local, or an inlined callee's binding of a function that is a
+// constant. Its value is what a load of it read or a write to
 // it stored, until a write to any captured binding's cell, a call that
 // may run script -- which may assign it, through a closure or, where the
 // binding is a sloppy function's parameter, its mapped arguments object --
@@ -481,15 +481,22 @@ type keyTable struct {
 	entries []keyEntry
 	n       int
 	mask    uint64
+	grown   int // the size put last grew it to
 	stamp   uint32
 	_       [0]func() // never compared: no equality function
 }
 
-// reset empties t, sized for about n keys.
+// reset empties t, sized for about n keys. Where n falls short of what comes,
+// put grows t in memory of its own: a table kept from the compile before, or
+// from the walk before, that has the memory begins at up to four times the
+// size, so that the same keys do not have it grown once more each time.
 func (t *keyTable) reset(n int) {
 	size := 16
 	for size < 2*n {
 		size <<= 1
+	}
+	if t.grown > size && t.grown <= cap(t.entries) {
+		size = min(t.grown, 4*size)
 	}
 	t.n, t.mask = 0, uint64(size-1)
 	if cap(t.entries) < size {
@@ -533,7 +540,7 @@ func (t *keyTable) put(at int, key [2]uint64, v int32) {
 	}
 	old, oldStamp := t.entries, t.stamp
 	size := 2 * len(old)
-	t.entries, t.mask, t.stamp = make([]keyEntry, size), uint64(size-1), 1
+	t.entries, t.mask, t.stamp, t.grown = make([]keyEntry, size), uint64(size-1), 1, size
 	for i := range old {
 		if e := &old[i]; e.stamp == oldStamp {
 			j, _ := t.find(e.key)

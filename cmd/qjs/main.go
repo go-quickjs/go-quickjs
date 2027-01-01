@@ -1497,7 +1497,8 @@ bounds:
                           the baseline tier (Node's --no-sparkplug)
       --no-gc-yield       at one P, never pause the script while the
                           collector marks (by default it pauses where no
-                          other goroutine is runnable)
+                          other goroutine is runnable); deprecated, goes
+                          in v0.52.0
       --no-code-generation   remove eval and the Function constructor
 
 compatibility:

@@ -47,7 +47,7 @@ func TestEarlyResultBeforeDisposal(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", src, err)
 				}
-				if got := v.String().Go(); got != tt.want {
+				if got := r.strGo(v.String()); got != tt.want {
 					t.Errorf("%s: got %s, want %s", src, got, tt.want)
 				}
 				r.Close()

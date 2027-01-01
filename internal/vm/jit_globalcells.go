@@ -6,6 +6,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -76,11 +77,11 @@ type globalCell struct {
 	_    [0]func() // never compared: no equality function
 }
 
-// globalBits is a Value's words, which hold nothing.
-type globalBits [unsafe.Sizeof(Value{}) / unsafe.Sizeof(uintptr(0))]uintptr
+// globalBits is a Value's word, which holds no Go pointer.
+type globalBits uint64
 
-// bitsOf is v's words.
-func bitsOf(v Value) globalBits { return *(*globalBits)(unsafe.Pointer(&v)) }
+// bitsOf is v's raw 64-bit word.
+func bitsOf(v Value) globalBits { return globalBits(v) }
 
 // notSame is the words of the mark of the dead zone, which no code assigns.
 var notSame = bitsOf(uninitialized)
@@ -101,8 +102,8 @@ func (c *globalCell) varies() bool { return c == variesCell || c == brokenCell }
 // too, which may be turned on later: the caches filled until then have a
 // write of no constant binding.
 func (r *Runtime) armGlobalCells() {
-	for _, g := range [...]*Object{r.global, r.globalLex} {
-		if g == nil || g.class != ClassObject || r.shapes.building {
+	for _, g := range [...]Object{r.global, r.globalLex} {
+		if g == 0 || r.objClass(g) != ClassObject || r.shapes.building {
 			continue
 		}
 		s := r.ensureProtoShape(g)
@@ -111,19 +112,20 @@ func (r *Runtime) armGlobalCells() {
 		}
 		if !s.unique {
 			s.marks |= shapeSeen
-			g.layoutChanged()
+			r.layoutChanged(g)
 		}
-		sideOf[struct{}](g.shape).globals = &globalCells{r: r, cells: map[Atom]*globalCell{}}
+		sideOf[struct{}](r.objShape(g)).globals = &globalCells{r: r, cells: map[Atom]*globalCell{}}
 	}
 }
 
 // globalCellsOf is o's cells, or nil where it has none: it is no realm's
 // global object or globalLex.
-func globalCellsOf(o *Object) *globalCells {
-	if o.shape == nil || o.shape.side == nil {
+func (r *Runtime) globalCellsOf(o Object) *globalCells {
+	s := r.objShape(o)
+	if s == nil || s.side == nil {
 		return nil
 	}
-	return o.shape.side.globals
+	return s.side.globals
 }
 
 // vary marks the binding of key one that varies, and breaks the code that
@@ -150,63 +152,65 @@ func (g *globalCells) vary(key Atom) {
 
 // globalWritten is written's for an object whose bindings have cells: v is
 // to be assigned to the property at position i of o.
-func globalWritten(o *Object, i int32, v Value) {
-	if globalUnset(o, i) {
+func (r *Runtime) globalWritten(o Object, i int32, v Value) {
+	if r.globalUnset(o, i) {
 		return
 	}
-	if !o.vals()[i].sameBits(v) {
-		o.shape.side.globals.vary(o.shape.keys[i].key)
+	if !r.objVals(o)[i].sameBits(v) {
+		s := r.objShape(o)
+		s.side.globals.vary(s.keys[i].key)
 	}
 }
 
 // globalRedefined is globalWritten for a binding about to be defined again
 // or deleted, which no value it had before keeps constant.
-func globalRedefined(o *Object, i int32) {
-	if !globalUnset(o, i) {
-		o.shape.side.globals.vary(o.shape.keys[i].key)
+func (r *Runtime) globalRedefined(o Object, i int32) {
+	if !r.globalUnset(o, i) {
+		s := r.objShape(o)
+		s.side.globals.vary(s.keys[i].key)
 	}
 }
 
 // globalUnset says that the binding at position i of o has no value yet,
 // which no code relies on: its first is what it may be constant as.
-func globalUnset(o *Object, i int32) bool {
-	was := o.vals()[i]
-	return (was.IsUndefined() || was.IsUninitialized()) && !o.shape.keys[i].isAccessor()
+func (r *Runtime) globalUnset(o Object, i int32) bool {
+	was := r.objVals(o)[i]
+	return (was.IsUndefined() || was.IsUninitialized()) && !r.objShape(o).keys[i].isAccessor()
 }
 
 // globalDeleted is globalRedefined for a binding of o, a realm's global
 // object, about to be deleted, whose cell it lets go of where that broke no
 // code. A script-level lexical binding is never deleted.
-func globalDeleted(o *Object, i int32) {
-	g := globalCellsOf(o)
+func (r *Runtime) globalDeleted(o Object, i int32) {
+	g := r.globalCellsOf(o)
 	if g == nil {
 		return
 	}
-	globalRedefined(o, i)
-	if key := o.shape.keys[i].key; g.cells[key] == variesCell {
+	r.globalRedefined(o, i)
+	if key := r.objShape(o).keys[i].key; g.cells[key] == variesCell {
 		delete(g.cells, key)
 	}
 }
 
 // globalVaries reports whether a write of the binding key of o may be
 // made with nothing told: o keeps no cells, or the binding varies.
-func globalVaries(o *Object, key Atom) bool {
-	g := globalCellsOf(o)
+func (r *Runtime) globalVaries(o Object, key Atom) bool {
+	g := r.globalCellsOf(o)
 	return g == nil || g.cells[key].varies()
 }
 
 // globalShadowed ends the constancy of the binding key of o, which a
 // script-level lexical binding shadows from now on.
-func globalShadowed(o *Object, key Atom) {
-	if g := globalCellsOf(o); g != nil {
+func (r *Runtime) globalShadowed(o Object, key Atom) {
+	if g := r.globalCellsOf(o); g != nil {
 		g.vary(key)
 	}
 }
 
 // globalsShadowed is globalShadowed of every binding of o, a realm's global
 // object: code reads the realm's globals as a context's from now on.
-func globalsShadowed(o *Object) {
-	if g := globalCellsOf(o); g != nil {
+func (r *Runtime) globalsShadowed(o Object) {
+	if g := r.globalCellsOf(o); g != nil {
 		for key := range g.cells {
 			g.vary(key)
 		}
@@ -218,12 +222,13 @@ func globalsShadowed(o *Object) {
 // no other or, read-only and not configurable, can have none from now on.
 // nil otherwise. The cell has the value's words and, for code that reads it,
 // the value.
-func globalConstant(o *Object, i int32, reads bool) *globalCell {
-	g := globalCellsOf(o)
+func (r *Runtime) globalConstant(o Object, i int32, reads bool) *globalCell {
+	g := r.globalCellsOf(o)
 	if g == nil {
 		return nil
 	}
-	p, v := o.shape.keys[i], o.vals()[i]
+	s := r.objShape(o)
+	p, v := s.keys[i], r.objVals(o)[i]
 	if p.flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || v.IsUndefined() || v.IsUninitialized() {
 		return nil
 	}
@@ -246,6 +251,9 @@ func globalConstant(o *Object, i int32, reads bool) *globalCell {
 	c.recorded.set(true)
 	if reads {
 		c.value = v
+		if s.recordID != 0 {
+			r.heap.TouchRecord(heap.RecordShape, s.recordID)
+		}
 	}
 	return c
 }
@@ -268,21 +276,21 @@ func globalsLetGo(cells []unsafe.Pointer) {
 // staying constant: the code is compiled again once it does not, the store
 // then its own. One that has no value yet, which no code has taken to be
 // constant, varies from now on.
-func jitWritesGlobal(site *ssa.GlobalSite, o *Object, name Atom, i int32) {
-	if globalVaries(o, name) {
+func (r *Runtime) jitWritesGlobal(site *ssa.GlobalSite, o Object, name Atom, i int32) {
+	if r.globalVaries(o, name) {
 		return
 	}
-	if c := globalConstant(o, i, false); c != nil {
+	if c := r.globalConstant(o, i, false); c != nil {
 		site.Valid, site.Same = unsafe.Pointer(c), true
-		site.Value, site.Number = uintptr(unsafe.Pointer(&c.same)), o.vals()[i].IsNumber()
+		site.Value, site.Number = uintptr(unsafe.Pointer(&c.same)), r.objVals(o)[i].IsNumber()
 		return
 	}
-	globalCellsOf(o).vary(name)
+	r.globalCellsOf(o).vary(name)
 }
 
 // jitConstantGlobal has site, a read's of the binding of c, depend on c and
 // take its value from it.
-func jitConstantGlobal(site *ssa.GlobalSite, c *globalCell) {
+func (r *Runtime) jitConstantGlobal(site *ssa.GlobalSite, c *globalCell) {
 	site.Valid = unsafe.Pointer(c)
 	switch v := c.value; {
 	case v.IsNumber():
@@ -294,7 +302,8 @@ func jitConstantGlobal(site *ssa.GlobalSite, c *globalCell) {
 	default:
 		site.Value = uintptr(unsafe.Pointer(&c.value))
 		if v.IsObject() {
-			site.Object, site.Function = uintptr(unsafe.Pointer(v.Object())), v.Object().class == ClassFunction
+			o := v.Object()
+			site.Object, site.Function = uintptr(o), r.objClass(o) == ClassFunction
 		}
 	}
 }
@@ -308,16 +317,16 @@ func (g *globalCells) hasCode(key Atom) bool {
 
 // checkGlobalCells panics where a constant binding's cell is not what o's
 // table has, in a build with the quickjs_verify tag.
-func checkGlobalCells(o *Object) {
-	g := globalCellsOf(o)
+func (r *Runtime) checkGlobalCells(o Object) {
+	g := r.globalCellsOf(o)
 	if g == nil {
 		return
 	}
 	for key, c := range g.cells {
-		if c.varies() || !c.valid || !c.recorded.on() && (verifyShapes || c.same == (globalBits{})) {
+		if c.varies() || !c.valid || !c.recorded.on() && (verifyShapes || c.same == 0) {
 			continue
 		}
-		if i := o.findOwn(key); i < 0 || bitsOf(o.vals()[i]) != c.same || !c.value.IsUndefined() && !o.vals()[i].sameBits(c.value) {
+		if i := r.objFindOwn(o, key); i < 0 || bitsOf(r.objVals(o)[i]) != c.same || !c.value.IsUndefined() && !r.objVals(o)[i].sameBits(c.value) {
 			panic("a constant global's value has changed: " + g.r.atoms.name(key))
 		}
 	}

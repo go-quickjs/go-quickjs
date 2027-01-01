@@ -21,13 +21,13 @@ func TestJITContextKeepsStringShape(t *testing.T) {
 	r.jitStress = jitStressConfig{}
 	r.SetJITWarmUp(1, 1)
 	looked := false
-	r.global.setOwnRaw(r.atoms.intern("look"), Obj(r.newNativeFunc("look", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
 		p := r.proto.str
-		was := weak.Make(p.shape)
+		was := weak.Make(r.objShape(p))
 		if _, err := r.Call(args[0], Undefined, nil); err != nil {
 			return Undefined, err
 		}
-		if p.shape == was.Value() {
+		if r.objShape(p) == was.Value() {
 			return Undefined, nil // Not changed yet.
 		}
 		clear(r.primProps[:]) // An entry may have the shape too, until another is written over it.
@@ -35,7 +35,7 @@ func TestJITContextKeepsStringShape(t *testing.T) {
 			runtime.GC()
 		}
 		for _, c := range r.jit.ssaCtxs {
-			if c.StringProto == unsafe.Pointer(p) && c.StringShape != unsafe.Pointer(p.shape) {
+			if c.StringProto == uintptr(p) && c.StringShape != unsafe.Pointer(r.objShape(p)) {
 				looked = true
 				if was.Value() == nil {
 					t.Error("a context has a shape of String.prototype that was collected")
@@ -57,7 +57,7 @@ func TestJITContextKeepsStringShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "394" {
+	if got := r.strGo(v.String()); got != "394" {
 		t.Errorf("got %s, want 394", got)
 	}
 	if !looked {
@@ -75,10 +75,10 @@ func TestStringPrototypeKeepsItsPlaces(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	p, key := r.proto.str, r.atoms.intern("charCodeAt")
-	if !p.shape.unique || p.shape.loose {
+	if !r.objShape(p).unique || r.objShape(p).loose {
 		t.Fatal("String.prototype's layout is not its own once the realm is made")
 	}
-	at, n := p.findOwn(key), int32(p.valn)
+	at, n := r.objFindOwn(p, key), int32(r.objValn(p))
 	if at < 0 {
 		t.Fatal("String.prototype has no charCodeAt")
 	}
@@ -90,10 +90,10 @@ func TestStringPrototypeKeepsItsPlaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "undefined 97" {
+	if got := r.strGo(v.String()); got != "undefined 97" {
 		t.Errorf("got %s, want undefined 97", got)
 	}
-	if p.shape.keys[at].flags&propDeleted == 0 || p.findOwn(r.atoms.intern("other")) != n {
-		t.Errorf("place %d of %d, charCodeAt's, holds %s; other is at %d", at, n, r.atoms.name(p.shape.keys[at].key), p.findOwn(r.atoms.intern("other")))
+	if r.objShape(p).keys[at].flags&propDeleted == 0 || r.objFindOwn(p, r.atoms.intern("other")) != n {
+		t.Errorf("place %d of %d, charCodeAt's, holds %s; other is at %d", at, n, r.atoms.name(r.objShape(p).keys[at].key), r.objFindOwn(p, r.atoms.intern("other")))
 	}
 }

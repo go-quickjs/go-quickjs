@@ -78,7 +78,7 @@ func TestJITRegPushLeaf(t *testing.T) {
 				want int
 			}{{"pushes", 4}, {"frozen", 1}} {
 				v, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
-				cl := v.Object().fn().closure
+				cl := r.objFn(v.Object()).closure
 				e := r.jitRegFor(cl, cl.reg)
 				if e == nil || e.p == nil {
 					t.Fatalf("%s: not compiled: %+v", c.name, e)
@@ -150,7 +150,7 @@ func TestJITPushLeanAndLoadElim(t *testing.T) {
 			if v, ok := jitViewForTest(r, jitGlobalClosure(r, "pushObjs")); !ok || v.e.ssaStats.entries == 0 {
 				t.Fatalf("pushObjs did not run natively")
 			}
-			if v, err := r.Run(compileForTest(t, `runAll()`)); err != nil || v.String().Go() != "980|90:1020" {
+			if v, err := r.Run(compileForTest(t, `runAll()`)); err != nil || r.strGo(v.String()) != "980|90:1020" {
 				t.Fatalf("runAll() = %v, %v; want 980|90:1020", v, err)
 			}
 		})

@@ -38,7 +38,7 @@ func stretchNativeForTest(t *testing.T, name string, e *jitRegEntry) {
 	t.Helper()
 	l := e.life
 	if l.entrySlow || l.slowCalls != 0 || l.ssaStats.entries == 0 {
-		t.Errorf("%s judged slow: entrySlow %v, %d calls not entered, %d entries, work %d", name, l.entrySlow, l.slowCalls, l.ssaStats.entries, l.ssaStats.work)
+		countErrorf(t, "%s judged slow: entrySlow %v, %d calls not entered, %d entries, work %d", name, l.entrySlow, l.slowCalls, l.ssaStats.entries, l.ssaStats.work)
 	}
 }
 

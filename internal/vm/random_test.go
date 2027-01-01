@@ -46,7 +46,7 @@ func TestMathRandomSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Split(v.String().Go(), ",")
+	got := strings.Split(r.strGo(v.String()), ",")
 	made := xorshift128(s0, s1, 256)
 	for i, g := range got {
 		block, k := i/mathRandomCache, i%mathRandomCache
@@ -84,7 +84,7 @@ func TestMathRandomFramelessOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Split(v.String().Go(), ",")
+	got := strings.Split(r.strGo(v.String()), ",")
 	made := xorshift128(s0, s1, 320)
 	for i, g := range got {
 		block, k := i/mathRandomCache, i%mathRandomCache
@@ -124,11 +124,11 @@ func TestMathRandomRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.String().Go() == w.String().Go() {
+	if r.strGo(v.String()) == other.strGo(w.String()) {
 		t.Fatal("two runtimes drew the same 1000 numbers")
 	}
 	sum := 0.0
-	for _, s := range strings.Split(v.String().Go(), ",") {
+	for _, s := range strings.Split(r.strGo(v.String()), ",") {
 		f := parseFloatForTest(t, s)
 		if f < 0 || f >= 1 || f*(1<<53) != math.Trunc(f*(1<<53)) {
 			t.Fatalf("Math.random() gave %v", f)

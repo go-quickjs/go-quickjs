@@ -52,7 +52,7 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 	if _, err := r.Run(prog); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("work")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("work")).value().Object()).closure
 	if cl.fn.RegCode() == nil {
 		t.Fatal("work has no register code")
 	}
@@ -69,8 +69,8 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 	if _, err := ssa.BuildWith(p, f); err != nil {
 		t.Fatalf("the SSA build of work's register program: %v", err)
 	}
-	pt := r.global.getOwn(r.atoms.intern("pt")).value().Object()
-	shape := uintptr(unsafe.Pointer(pt.shape))
+	pt := r.objGetOwn(r.global, r.atoms.intern("pt")).value().Object()
+	shape := uintptr(unsafe.Pointer(r.objShape(pt)))
 	globals := r.global
 	var reads, writes, gets, sets, calls, natives, strs, bigs int
 	for pc, in := range p.Code {
@@ -106,7 +106,7 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 				t.Fatalf("pc %d (%s): no global site", pc, cl.fn.RegCode().Format(int(p.Origin[pc])))
 			}
 			name := r.atoms.name(Atom(site.Key))
-			if i := globals.findOwn(r.atoms.intern(name)); i < 0 || site.Index != i {
+			if i := r.objFindOwn(globals, r.atoms.intern(name)); i < 0 || site.Index != i {
 				t.Errorf("pc %d: %s's global site %+v, want index %d", pc, name, site, i)
 			}
 			if in.Op == ir.BindingWrite {
@@ -123,12 +123,12 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 				continue
 			}
 			callee, ccl, known := f.callTarget(pc)
-			if known && ccl == nil && callee != nil && !method {
+			if known && ccl == nil && callee != 0 && !method {
 				// Number(big), a built-in's.
 				natives++
 				continue
 			}
-			if !ok || argc != int(w.X()) || method != (w.Op() == bytecode.RCallMW) || !known || ccl == nil || callee == nil {
+			if !ok || argc != int(w.X()) || method != (w.Op() == bytecode.RCallMW) || !known || ccl == nil || callee == 0 {
 				t.Errorf("pc %d: call %s: shape %d %v %v, target %v", pc, cl.fn.RegCode().Format(int(p.Origin[pc])), argc, method, ok, known)
 				continue
 			}
@@ -171,7 +171,7 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 				want = native
 			}
 			if len(sites) != 1 || sites[0].Go != want || sites[0].Argc != int(w.X()) || sites[0].Method != (w.Op() == bytecode.RCallMW) ||
-				want == native && (sites[0].Window != p.Code[pc].Left.Slot+1 || sites[0].Callee != uintptr(unsafe.Pointer(cl.regCalls[w.C()].callee)) || sites[0].Entry == 0) {
+				want == native && (sites[0].Window != p.Code[pc].Left.Slot+1 || sites[0].Callee != uintptr(cl.regCalls[w.C()].callee) || sites[0].Entry == 0) {
 				t.Errorf("pc %d: call %s: sites %+v", pc, cl.fn.RegCode().Format(int(p.Origin[pc])), sites)
 			}
 		case bytecode.RTypeof, bytecode.RInstanceOf, bytecode.RInstanceOfNext:
@@ -190,6 +190,6 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 }
 
 // findOwnIndexForTest is the index of o's own property name.
-func (o *Object) findOwnIndexForTest(r *Runtime, name string) int {
-	return int(o.findOwn(r.atoms.intern(name)))
+func (o Object) findOwnIndexForTest(r *Runtime, name string) int {
+	return int(r.objFindOwn(o, r.atoms.intern(name)))
 }

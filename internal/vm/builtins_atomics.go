@@ -18,8 +18,8 @@ import (
 
 // sharedBufferOf recovers a shared buffer from a receiver.
 func (r *Runtime) sharedBufferOf(this Value, name string) (*arrayBufferData, error) {
-	if this.IsObject() && this.Object().class == ClassArrayBuffer {
-		if b, ok := this.Object().dataOf().(*arrayBufferData); ok && b.shared {
+	if this.IsObject() && r.objClass(this.Object()) == ClassArrayBuffer {
+		if b, ok := r.objData(this.Object()).(*arrayBufferData); ok && b.shared {
 			b.sharedMemory()
 			return b, nil
 		}
@@ -28,7 +28,7 @@ func (r *Runtime) sharedBufferOf(this Value, name string) (*arrayBufferData, err
 }
 
 func (r *Runtime) initSharedArrayBufferBuiltins() {
-	proto := newObject(r.proto.object, ClassObject)
+	proto := r.newObj(r.proto.object, ClassObject)
 	r.proto.sharedArrayBuffer = proto
 
 	ctor := r.newCtor("SharedArrayBuffer", 1, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -55,7 +55,7 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 				}
 			}
 		}
-		p, err := rt.protoFromNewTargetErr(proto)
+		p, err := rt.protoFromNewTargetErr(rt.proto.sharedArrayBuffer)
 		if err != nil {
 			return Undefined, err
 		}
@@ -68,13 +68,13 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 		if err := rt.reserveMemory(int(n)); err != nil {
 			return Undefined, err
 		}
-		o := newObject(p, ClassArrayBuffer)
+		o := rt.newObj(p, ClassArrayBuffer)
 		m := newSharedMemory(int(n), max)
 		b := &arrayBufferData{bytes: m.bytes(), shared: true, block: m}
 		if max >= 0 {
 			b.resizable, b.maxByteLength = true, max
 		}
-		o.setData(b)
+		rt.objSetData(o, b)
 		return Obj(o), nil
 	})
 	r.defSpecies(ctor)
@@ -131,7 +131,7 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 				return Undefined, err
 			}
 			b.sharedMemory()
-			rt.bufferChanged()
+			rt.bufferChanged(this.Object(), b)
 			return Undefined, nil
 		}
 		n, err := rt.toIndex(arg(args, 0))
@@ -153,7 +153,7 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 			return Undefined, rt.throwRangeError("a SharedArrayBuffer cannot shrink")
 		}
 		b.sharedMemory()
-		rt.bufferChanged()
+		rt.bufferChanged(this.Object(), b)
 		return Undefined, nil
 	})
 
@@ -181,10 +181,10 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		if !res.IsObject() || res.Object().class != ClassArrayBuffer {
+		if !res.IsObject() || rt.objClass(res.Object()) != ClassArrayBuffer {
 			return Undefined, rt.throwTypeError("the species did not return a SharedArrayBuffer")
 		}
-		out, ok := res.Object().dataOf().(*arrayBufferData)
+		out, ok := rt.objData(res.Object()).(*arrayBufferData)
 		if !ok || !out.shared {
 			return Undefined, rt.throwTypeError("the species did not return a SharedArrayBuffer")
 		}
@@ -203,8 +203,8 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 }
 
 func (r *Runtime) initAtomicsBuiltins() {
-	a := newObject(r.proto.object, ClassObject)
-	keyOrder[struct{}](r, a, nil, "Atomics")
+	a := r.newObj(r.proto.object, ClassObject)
+	keyOrder[struct{}](r, a, 0, "Atomics")
 	r.defValue(r.global, "Atomics", Obj(a))
 	r.defToStringTag(a, "Atomics")
 
@@ -227,7 +227,7 @@ func (r *Runtime) initAtomicsBuiltins() {
 			size := t.info().size
 			if st := t.storage(); st.block != nil {
 				old := sharedUpdate(st.bytes, at, size, func(old uint64) uint64 { return op(old, v) })
-				return intElemFromBits(t.kind, old), nil
+				return rt.intElemFromBits(t.kind, old), nil
 			}
 			old := t.getElem(t.atomicIndex(at))
 			b := t.storage().bytes[at : at+size]
@@ -268,7 +268,7 @@ func (r *Runtime) initAtomicsBuiltins() {
 				}
 				return old
 			})
-			return intElemFromBits(t.kind, old), nil
+			return rt.intElemFromBits(t.kind, old), nil
 		}
 		old := t.getElem(t.atomicIndex(at))
 		b := t.storage().bytes[at : at+size]
@@ -287,7 +287,7 @@ func (r *Runtime) initAtomicsBuiltins() {
 			return Undefined, err
 		}
 		if st := t.storage(); st.block != nil {
-			return intElemFromBits(t.kind, sharedLoad(st.bytes, at, t.info().size)), nil
+			return rt.intElemFromBits(t.kind, sharedLoad(st.bytes, at, t.info().size)), nil
 		}
 		return t.getElem(t.atomicIndex(at)), nil
 	})
@@ -346,15 +346,15 @@ func (r *Runtime) initAtomicsBuiltins() {
 		waited, notified := t.storage().block.wait(at, t.info().size, v, timeout, rt.ctxDone, rt.abort)
 		switch {
 		case !waited:
-			return Str(NewString("not-equal")), nil
+			return Str(rt.newString("not-equal")), nil
 		case notified:
-			return Str(NewString("ok")), nil
+			return Str(rt.newString("ok")), nil
 		}
 		// The host stopping the agent is not a timeout.
 		if err := rt.aborted(); err != nil {
 			return Undefined, rt.stop(err)
 		}
-		return Str(NewString("timed-out")), nil
+		return Str(rt.newString("timed-out")), nil
 	})
 
 	// waitAsync is wait without blocking: it answers at once when the value
@@ -378,15 +378,18 @@ func (r *Runtime) initAtomicsBuiltins() {
 		if !math.IsNaN(q) {
 			timeout = math.Max(q, 0)
 		}
-		result := newObject(rt.proto.object, ClassObject)
+		result := rt.newObj(rt.proto.object, ClassObject)
 		p := rt.newPromise()
+		slotID := rt.allocWaitAsyncPromise(p)
 		var w *waiter
 		ready := make(chan struct{})
+		// Cross-goroutine deliver captures ONLY slotID (a uint32), never the
+		// promise *Object (docs/engine-heap-design.md, "Func values").
 		deliver := func(outcome string) {
 			// A notify may tell the waiter before waitAsync has returned it.
 			<-ready
 			rt.asyncWaits.done(w)
-			rt.postFromElsewhere(func() { rt.resolvePromise(p, Str(NewString(outcome))) })
+			rt.postFromElsewhere(func() { rt.resolveAsyncWait(slotID, outcome) })
 		}
 		mem := t.storage().block
 		w, now := mem.waitAsync(at, t.info().size, v, timeout, deliver)
@@ -395,12 +398,13 @@ func (r *Runtime) initAtomicsBuiltins() {
 		}
 		close(ready)
 		if now != "" {
-			result.setOwnRaw(rt.atoms.intern("async"), False, propWritable|propEnumerable|propConfigurable)
-			result.setOwnRaw(atomValue, Str(NewString(now)), propWritable|propEnumerable|propConfigurable)
+			rt.takeWaitAsyncPromise(slotID)
+			rt.objSetOwnRaw(result, rt.atoms.intern("async"), False, propWritable|propEnumerable|propConfigurable)
+			rt.objSetOwnRaw(result, atomValue, Str(rt.newString(now)), propWritable|propEnumerable|propConfigurable)
 			return Obj(result), nil
 		}
-		result.setOwnRaw(rt.atoms.intern("async"), True, propWritable|propEnumerable|propConfigurable)
-		result.setOwnRaw(atomValue, Obj(p), propWritable|propEnumerable|propConfigurable)
+		rt.objSetOwnRaw(result, rt.atoms.intern("async"), True, propWritable|propEnumerable|propConfigurable)
+		rt.objSetOwnRaw(result, atomValue, Obj(p), propWritable|propEnumerable|propConfigurable)
 		return Obj(result), nil
 	})
 
@@ -500,11 +504,11 @@ func (t *typedArrayData) atomicIndex(at int) int {
 // as a value and as the bits to store.
 func (r *Runtime) atomicOperand(t *typedArrayData, v Value) (Value, uint64, error) {
 	if t.info().big {
-		b, err := r.toBigIntOperand(v)
+		bv, err := r.toBigIntOperandVal(v)
 		if err != nil {
 			return Undefined, 0, err
 		}
-		return Big(b), bigLowUint64(b), nil
+		return bv, r.bigLow64(bv), nil
 	}
 	n, err := r.toInteger(v)
 	if err != nil {
@@ -530,7 +534,7 @@ func (r *Runtime) atomicWaitOperand(t *typedArrayData, v Value) (Value, uint64, 
 }
 
 // intElemFromBits is the value an integer element's bits hold.
-func intElemFromBits(kind elemType, bits uint64) Value {
+func (r *Runtime) intElemFromBits(kind elemType, bits uint64) Value {
 	switch kind {
 	case elemInt8:
 		return Int(int(int8(bits)))
@@ -545,9 +549,9 @@ func intElemFromBits(kind elemType, bits uint64) Value {
 	case elemUint32:
 		return Uint32(uint32(bits))
 	case elemBigInt64:
-		return shortBig(int64(bits))
+		return r.shortBig(int64(bits))
 	case elemBigUint64:
-		return bigFromUint64(bits)
+		return r.bigFromUint64(bits)
 	}
 	return Undefined
 }

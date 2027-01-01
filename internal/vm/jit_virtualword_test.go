@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -85,8 +84,8 @@ func TestJITVirtualWordInADouble(t *testing.T) {
 				src := "''+(both(1) + both(1.5) + both('s') + both(7))"
 				wv, werr := want.Run(compileForTest(t, src))
 				gv, gerr := r.Run(compileForTest(t, src))
-				if werr != nil || gerr != nil || wv.String().Go() != gv.String().Go() {
-					t.Fatalf("stress deopt=%d, run %d: %q, %v; the interpreter's %q, %v", deopt, k, gv.String().Go(), gerr, wv.String().Go(), werr)
+				if werr != nil || gerr != nil || want.strGo(wv.String()) != r.strGo(gv.String()) {
+					t.Fatalf("stress deopt=%d, run %d: %q, %v; the interpreter's %q, %v", deopt, k, r.strGo(gv.String()), gerr, want.strGo(wv.String()), werr)
 				}
 			}
 		}
@@ -120,7 +119,7 @@ func TestJITSnapshotLeftAsItIs(t *testing.T) {
 		fill := func() {
 			end := min(len(r.stack), r.stackTop+4096)
 			for i := r.stackTop; i < end; i++ {
-				r.stack[i] = Value{num: math.Float64frombits(abi.VirtualWord(1+i%12, i%5))}
+				r.stack[i] = Value(abi.VirtualWord(1+i%12, i%5))
 			}
 			// Written past the stack's top: the high water raised past it,
 			// so that the run's end clears it and the stack goes back to the
@@ -133,8 +132,8 @@ func TestJITSnapshotLeftAsItIs(t *testing.T) {
 			fill()
 			gv, gerr := r.Run(compileForTest(t, src))
 			wv, werr := want.Run(compileForTest(t, src))
-			if werr != nil || gerr != nil || wv.String().Go() != gv.String().Go() {
-				t.Fatalf("%s: %q, %v; the interpreter's %q, %v", src, gv.String().Go(), gerr, wv.String().Go(), werr)
+			if werr != nil || gerr != nil || want.strGo(wv.String()) != r.strGo(gv.String()) {
+				t.Fatalf("%s: %q, %v; the interpreter's %q, %v", src, r.strGo(gv.String()), gerr, want.strGo(wv.String()), werr)
 			}
 		}
 		if r.RegNativeStats().Materialized == before {

@@ -5,12 +5,14 @@ import (
 	"sync/atomic"
 )
 
-// Stale stack slots and the collector.
+// Stale stack slots and the collectors: the engine heap's, which finds what
+// the slots' values name, and Go's, which finds what a frame's own record
+// does.
 //
 // A value popped off the operand stack, or left in the window of a frame that
 // has returned, stays in its slot until something writes over it: clearing
-// every slot as it is vacated costs a write barrier each, which was the
-// interpreter's largest cost. endTurn clears what is left once a turn is
+// every slot as it is vacated costs a store each. endTurn clears what is
+// left once a turn is
 // over. But a turn can last as long as the program -- a benchmark suite, a
 // server's loop -- and a stale slot keeps what it holds reachable, and what
 // that reaches: one node of a linked structure that was removed from it can
@@ -20,7 +22,7 @@ import (
 // depth to reuse, and holds its call's receiver and closure the same way.
 //
 // So the stale slots a loop's back edge can see are cleared once each time
-// the collector has run: the slots above the running frame's operands, the
+// either collector has run: the slots above the running frame's operands, the
 // windows of the frames that have returned, and what those frames hold. What
 // a stale slot keeps alive is then collectable one cycle later, rather than
 // at the end of the turn, and the clearing costs once a cycle rather than
@@ -32,7 +34,8 @@ import (
 //
 // docs/calls.md, "What a returned call leaves", lists what there is.
 
-// gcEpoch counts the collector's cycles, as far as a finalizer can see them.
+// gcEpoch counts the cycles of Go's collector, as far as a finalizer can see
+// them; the engine heap's are its own to count (heap.Heap's GCCycles).
 var gcEpoch atomic.Uint32
 
 // gcSentinel is an object that is garbage as soon as it is made: its
@@ -48,8 +51,8 @@ func newGCSentinel() {
 	})
 }
 
-// sweepStaleSlots releases the WeakMaps that have gone, and clears the
-// stack's stale slots when the collector has run since it last did: those
+// sweepStaleSlots lets go of what a turn leaves (turnLeftovers), and clears the
+// stack's stale slots when either collector has run since it last did: those
 // above sp, the running frame's operand stack pointer, whose window ends at
 // stackTop, and the windows of the frames that have returned, up to the
 // highest the stack has reached. Native code's sp is the stack's top itself:
@@ -66,14 +69,17 @@ func newGCSentinel() {
 // stack: TestJITManySlots' 40-argument call left six arguments so. Only
 // endTurn, where nothing runs, lowers it.
 func (r *Runtime) sweepStaleSlots(sp int) {
-	// The WeakMaps the collector has found gone are reported a little after
-	// it has run, and are released as soon as they are.
-	r.releaseDeadWeakMaps()
+	turnLeftovers[struct{}](r)
 	e := gcEpoch.Load()
-	if e == r.sweptEpoch {
+	he := uint64(0)
+	if r.heap != nil {
+		he = r.heap.GCCycles()
+	}
+	if e == r.sweptEpoch && he == r.sweptHeapEpoch {
 		return
 	}
 	r.sweptEpoch = e
+	r.sweptHeapEpoch = he
 	// The call caches and the realms' go once a cycle too
 	// (releaseRegCallsAtCycle).
 	r.releaseRegCallsAtCycle()
@@ -84,10 +90,14 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 		r.jitSweepNote(sp)
 	}
 	if sp < r.stackTop {
-		clear(r.stack[sp:r.stackTop])
+		for i := sp; i < r.stackTop; i++ {
+			r.stack[i] = Undefined
+		}
 	}
 	if r.stackHigh > r.stackTop {
-		clear(r.stack[r.stackTop:r.stackHigh])
+		for i := r.stackTop; i < r.stackHigh; i++ {
+			r.stack[i] = Undefined
+		}
 	}
 	r.clearReturnedFrames()
 	// A frame that runs has its record from calls that have returned, and
@@ -141,11 +151,11 @@ var jitReturnedToHost func(r *Runtime)
 func (r *Runtime) clearReturnedFrames() {
 	for i := r.frameDepth; i < r.frameHigh; i++ {
 		f := r.frameAt(i)
-		f.cl, f.locals, f.args, f.callee, f.thisRef = nil, nil, nil, nil, nil
-		f.this, f.newTarget = Value{}, Value{}
+		f.cl, f.locals, f.args, f.callee, f.thisRef = nil, nil, nil, 0, nil
+		f.this, f.newTarget = Undefined, Undefined
 		f.regKind = 0
-		f.evalVars, f.withScopes = nil, nil
-		f.scope[0] = nil
+		f.evalVars, f.withScopes = 0, nil
+		f.scope[0] = 0
 		clear(f.openUpvalues[:cap(f.openUpvalues)])
 		f.openUpvalues = f.openUpvalues[:0]
 	}

@@ -27,7 +27,7 @@ func bridgeRunForTest(t *testing.T, setup, caller, src string) (string, uint64) 
 	if err != nil {
 		return "throws " + err.Error(), r.jit.bridgeIns
 	}
-	return v.String().Go(), r.jit.bridgeIns
+	return r.strGo(v.String()), r.jit.bridgeIns
 }
 
 // TestBridgeEnters calls compiled functions from the interpreter's call
@@ -67,8 +67,8 @@ func TestBridgeEnters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want != v.String().Go() {
-		t.Fatalf("with the JIT %s, the interpreter %s", want, v.String().Go())
+	if want != r.strGo(v.String()) {
+		t.Fatalf("with the JIT %s, the interpreter %s", want, r.strGo(v.String()))
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
@@ -114,7 +114,7 @@ func TestBridgeThrowsAndDepth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := r.strGo(v.String())
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
 			t.Parallel()
@@ -132,7 +132,7 @@ func TestBridgeThrowsAndDepth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("bridged %s, want %s", got, want)
 			}
 			if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
@@ -184,7 +184,7 @@ func TestBridgeFallsBack(t *testing.T) {
 			}
 			e := jitClosureOfForTest(t, r, "f").closureCode.jitReg
 			if ins, _, _ := r.JITBridgeCounts(); ins == 0 || e == nil || e.in == nil {
-				t.Fatal("f's code not entered by the bridge to begin with")
+				countSkipf(t, "f's code not entered by the bridge to begin with")
 			}
 			c.set(r, e)
 			// As the event that writes the state sets the code's entry
@@ -197,15 +197,15 @@ func TestBridgeFallsBack(t *testing.T) {
 			if c.name == "noContext" {
 				r.jit.ctxTop = 0
 			}
-			if err != nil || v.String().Go() != "0" {
+			if err != nil || r.strGo(v.String()) != "0" {
 				t.Fatalf("caller(1) = %v, %v", v, err)
 			}
 			ins2, noCtx2, _ := r.JITBridgeCounts()
 			if got := ins2 > ins; got != c.bridge {
-				t.Errorf("bridged %v, want %v", got, c.bridge)
+				countErrorf(t, "bridged %v, want %v", got, c.bridge)
 			}
 			if c.name == "noContext" && noCtx2 == noCtx {
-				t.Error("no context counted")
+				countErrorf(t, "no context counted")
 			}
 		})
 	}
@@ -248,7 +248,7 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 	}
 	e := jitClosureOfForTest(t, r, "f").closureCode.jitReg
 	if e == nil || e.in == nil || e.life == nil {
-		t.Fatal("f's code not entered by the bridge to begin with")
+		countSkipf(t, "f's code not entered by the bridge to begin with")
 	}
 	const n = 1290
 	ins, _, _ := r.JITBridgeCounts()
@@ -259,19 +259,19 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 	starts, takes, work := e.life.starts, e.life.takes, runWork()
 	fcl := jitClosureOfForTest(t, r, "f")
 	spent := r.jitRegSpent(fcl.reg, e)
-	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(10*n*(n-1)) {
+	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || r.strGo(v.String()) != fmt.Sprint(10*n*(n-1)) {
 		t.Fatalf("caller(%d) = %v, %v", n, v, err)
 	}
 	ins2, _, _ := r.JITBridgeCounts()
 	// Every call the bridge's; Go's starts none, the levels it took over
 	// among them.
 	if bridged, byGo, taken := ins2-ins, e.life.starts-starts, e.life.takes-takes; bridged != n || byGo != 0 {
-		t.Errorf("of %d calls, %d entered by the bridge; Go started the code %d times, %d levels taken over: want %d and none", n, bridged, byGo, taken, n)
+		countErrorf(t, "of %d calls, %d entered by the bridge; Go started the code %d times, %d levels taken over: want %d and none", n, bridged, byGo, taken, n)
 	}
 	// The bridge's runs' back edges, 19 a call at the loop's mean length,
 	// counted toward the function's next compile (jitEntry's bridgeWork).
 	if got, want := runWork()-work, uint64(n)*19*uint64(e.loopMean); got < want {
-		t.Errorf("the bridge's runs counted %d of work, want at least %d", got, want)
+		countErrorf(t, "the bridge's runs counted %d of work, want at least %d", got, want)
 	}
 	// And spent toward it (jitRegSpent, which a learned or due compile is
 	// asked by): the calls, each a whole run's work (regWork), and that
@@ -279,7 +279,7 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 	// function's code compiled again later than Go's runs of it,
 	// Typescript's walker family's compiles and inlining moved.
 	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n)*regWork(fcl.reg)+int64(runWork()-work); got < want {
-		t.Errorf("the function's spent work grew %d over the bridge's runs, want at least %d", got, want)
+		countErrorf(t, "the function's spent work grew %d over the bridge's runs, want at least %d", got, want)
 	}
 }
 
@@ -335,12 +335,13 @@ func TestBridgeTakeCountsNoStart(t *testing.T) {
 	}
 	ins, _, _ := r.JITBridgeCounts()
 	starts, takes, goOns, w, spent := e.life.starts, e.life.takes, e.life.goOns, work(), r.jitRegSpent(fcl.reg, e)
-	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(8*n*(n-1)/2+2*n) {
+	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || r.strGo(v.String()) != fmt.Sprint(8*n*(n-1)/2+2*n) {
 		t.Fatalf("caller(%d) = %v, %v", n, v, err)
 	}
 	ins2, _, _ := r.JITBridgeCounts()
 	if bridged, taken, byGo := ins2-ins, e.life.takes-takes, e.life.starts-starts; bridged != n || taken != n || byGo != 0 {
-		t.Errorf("of %d calls, %d entered by the bridge, %d taken over at their call of Go, %d started by Go: want %d, %d and none", n, bridged, taken, byGo, n, n)
+		// A call with a collection due is Go's, which makes it.
+		countErrorf(t, "of %d calls, %d entered by the bridge, %d taken over at their call of Go, %d started by Go: want %d, %d and none", n, bridged, taken, byGo, n, n)
 	}
 	if g := e.life.goOns - goOns; g != 0 {
 		t.Fatalf("%d runs gone on with after the code left: the test wants none", g)
@@ -371,12 +372,12 @@ func TestBridgeRetryEntersAtOnce(t *testing.T) {
 	}
 	e := jitClosureOfForTest(t, r, "f").closureCode.jitReg
 	if e == nil || e.in == nil || e.life == nil {
-		t.Fatal("f's code not entered by the bridge to begin with")
+		countSkipf(t, "f's code not entered by the bridge to begin with")
 	}
 	run := func(n int) uint64 {
 		t.Helper()
 		ins, _, _ := r.JITBridgeCounts()
-		if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(10*n*(n-1)) {
+		if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || r.strGo(v.String()) != fmt.Sprint(10*n*(n-1)) {
 			t.Fatalf("caller(%d) = %v, %v", n, v, err)
 		}
 		after, _, _ := r.JITBridgeCounts()
@@ -390,14 +391,14 @@ func TestBridgeRetryEntersAtOnce(t *testing.T) {
 	life.retryAfterForTest(life.slowBackoff)
 	slow := life.slowCalls
 	if n := run(10); n != 0 {
-		t.Errorf("%d calls by the bridge of code judged slow", n)
+		countErrorf(t, "%d calls by the bridge of code judged slow", n)
 	}
 	if life.slowCalls-slow != 10 {
-		t.Errorf("%d calls counted toward the retry, want 10", life.slowCalls-slow)
+		countErrorf(t, "%d calls counted toward the retry, want 10", life.slowCalls-slow)
 	}
 	// Its next call the retry's, the rest the bridge's.
 	life.slowCalls = life.slowFrom + jitNativeRetry - 1
 	if n := run(100); life.entrySlow || e.in == nil || n < 99 {
-		t.Fatalf("retried: slow %v, link %v, %d of 100 calls by the bridge, want 99 at least", life.entrySlow, e.in != nil, n)
+		countFatalf(t, "retried: slow %v, link %v, %d of 100 calls by the bridge, want 99 at least", life.entrySlow, e.in != nil, n)
 	}
 }

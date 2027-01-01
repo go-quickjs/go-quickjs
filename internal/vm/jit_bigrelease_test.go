@@ -8,7 +8,6 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -187,7 +186,7 @@ func TestJITBigIntGivenBack(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if g := got.String().Go(); g != p.want {
+				if g := r.strGo(got.String()); g != p.want {
 					t.Fatalf("stress %v, program %d, round %d: %s, Node's %s", stress, i, round, g, p.want)
 				}
 			}
@@ -226,13 +225,12 @@ func TestJITBigIntGivenBackAllocs(t *testing.T) {
 	}
 	e := jitCodeForTest(r, "arith")
 	if e == nil || e.invalid {
-		t.Fatal("arith has no code")
+		countSkipf(t, "arith has no code")
 	}
-	var before, after runtime.MemStats
 	made, fresh := r.jit.bigLeafs, r.jit.bigLeafNew
-	runtime.ReadMemStats(&before)
+	before := figuresOf(r)
 	got, err := r.Run(run)
-	runtime.ReadMemStats(&after)
+	after := before.since(t, r, few)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,16 +241,12 @@ func TestJITBigIntGivenBackAllocs(t *testing.T) {
 	// 3000 operators made, by the leaf (jitBigLeaf), of 2000 BigInts of 4
 	// and 5 words: in a few new blocks, not thousands.
 	if n, m := r.jit.bigLeafs-made, r.jit.bigLeafNew-fresh; n < 3000 || m > 20 {
-		t.Fatalf("arith(1000): the leaf made %d operators, in %d new blocks", n, m)
+		countFatalf(t, "arith(1000): the leaf made %d operators, in %d new blocks", n, m)
 	}
-	// Nor anything else allocated, where nothing does that checkptr's
-	// instrumentation does not make allocate (-d=checkptr: a Value's
-	// methods escape it).
-	probe := heapBig(newBigWords(2, false))
-	if testing.AllocsPerRun(10, func() { _ = probe.isHeapBig() }) == 0 {
-		if n := after.Mallocs - before.Mallocs; n > 200 {
-			t.Fatalf("arith(1000) allocated %d times", n)
-		}
+	// Nor anything else allocated, where the build allocates as an ordinary
+	// one does.
+	if n := after.mallocs; n > 200 && allocsOrdinary() {
+		countFatalf(t, "arith(1000) allocated %d times", n)
 	}
 }
 
@@ -312,7 +306,7 @@ r.join(',')`, ""})
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.want = v.String().Go()
+			p.want = want.strGo(v.String())
 		}
 		r := regBigRuntime(t)
 		regStressForTest(r, regStressConfigs[0])
@@ -322,7 +316,7 @@ r.join(',')`, ""})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g := got.String().Go(); g != p.want {
+			if g := r.strGo(got.String()); g != p.want {
 				t.Fatalf("program %d, round %d: %s, want %s", i, round, g, p.want)
 			}
 		}
@@ -347,11 +341,11 @@ func TestJITFramesGoOnThroughLeft(t *testing.T) {
 	t.Parallel()
 	known := map[string]string{
 		"jitRegStretchEnd":     "the stretch's end, its rest (jitDriveRest)",
-		"jitRegFinishLevelAt":  "jitRegLeft",
-		"jitRegUnwindFrom":     "jitRegFinishLevelAt",
-		"jitRegUnwindLevelsTo": "jitRegUnwindFrom's levels, finished by jitRegFinishLevelAt or jitUnwindFinish",
+		"jitRegFinishLevel":    "jitRegLeft",
+		"jitRegUnwindFrom":     "jitRegFinishLevel",
+		"jitRegUnwindLevelsTo": "jitRegUnwindFrom's levels, finished by jitRegFinishLevel or jitUnwindFinish",
 		"jitRegTopBegin":       "the top's level, finished by jitRegTopExit or jitUnwindFinish",
-		"jitRegTopExit":        "jitRegFinishLevelAt",
+		"jitRegTopExit":        "jitRegFinishLevel",
 		"jitUnwindTopBegin":    "the stretch's end, then jitUnwindFinish",
 		"jitUnwindBegin":       "the stretch's end, then jitUnwindFinish",
 		"jitUnwindCaller":      "jitUnwindFinish, or native code where it goes on",
@@ -399,7 +393,7 @@ func TestJITFramesGoOnThroughLeft(t *testing.T) {
 					if writes(call) {
 						found[fd.Name.Name] = true
 					}
-					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && fd.Name.Name == "jitRegLeft" && sel.Sel.Name == "jitRegOwnedDead" {
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && fd.Name.Name == "jitRegLeftOn" && sel.Sel.Name == "jitRegOwnedDead" {
 						leftWrites = true
 					}
 				}

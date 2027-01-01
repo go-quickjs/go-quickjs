@@ -11,8 +11,12 @@ func (t *atomTable) names(a Atom, name string) bool {
 		idx, ok := arrayIndexOf(name)
 		return ok && idx == a.Index()
 	}
-	e := t.entry(a)
-	return e.sym == nil && e.name == name
+	e := t.at(a)
+	if e.dead {
+		t.deadAtom("compared", a-t.baseLen())
+		return false
+	}
+	return e.sym == 0 && e.name == name
 }
 
 // isName reports whether a is the atom of the string key name, and no
@@ -23,6 +27,10 @@ func (t *atomTable) isName(a Atom, name string) bool {
 	if a.IsIndex() {
 		return false
 	}
-	e := t.entry(a)
-	return e.sym == nil && e.name == name
+	e := t.at(a)
+	if e.dead {
+		t.deadAtom("compared", a-t.baseLen())
+		return false
+	}
+	return e.sym == 0 && e.name == name
 }

@@ -159,7 +159,7 @@ type typedArrayData struct {
 	// stays where the property is deleted: Go answers either way.
 	ownLength bool
 
-	buffer     *Object
+	buffer     Object
 	byteOffset int
 	// fixedLength is the view's length in elements, unless tracking is set:
 	// a view made over a resizable buffer with no length of its own covers
@@ -172,12 +172,16 @@ type typedArrayData struct {
 	// does what end is made of.
 	st  *arrayBufferData
 	end int
+	rt  *Runtime
 }
 
 func (t *typedArrayData) info() elemInfo { return elemInfos[t.kind] }
 
 func (t *typedArrayData) storage() *arrayBufferData {
-	b, _ := t.buffer.dataOf().(*arrayBufferData)
+	b := t.st
+	if b == nil {
+		b, _ = t.rt.objData(t.buffer).(*arrayBufferData)
+	}
 	if b != nil && b.block != nil {
 		b.sharedMemory()
 	}
@@ -267,10 +271,10 @@ func (t *typedArrayData) outOfBounds() bool {
 // buffer is still there, which the size getters need: a detached view is empty
 // rather than an error.
 func (r *Runtime) typedArrayDataOf(this Value, name string) (*typedArrayData, error) {
-	if !this.IsObject() || this.Object().class != ClassTypedArray {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassTypedArray {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	t, ok := this.Object().dataOf().(*typedArrayData)
+	t, ok := r.objData(this.Object()).(*typedArrayData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized typed array", name)
 	}
@@ -329,10 +333,10 @@ func (r *Runtime) requireMutable(t *typedArrayData) error {
 // typedArraySlot is typedArrayOf without the detachment check, for the few
 // methods that convert an argument first and only then look at the buffer.
 func (r *Runtime) typedArraySlot(this Value, name string) (*typedArrayData, error) {
-	if !this.IsObject() || this.Object().class != ClassTypedArray {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassTypedArray {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	t, ok := this.Object().dataOf().(*typedArrayData)
+	t, ok := r.objData(this.Object()).(*typedArrayData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized typed array", name)
 	}
@@ -341,7 +345,7 @@ func (r *Runtime) typedArraySlot(this Value, name string) (*typedArrayData, erro
 
 // getElem reads one element as a JavaScript value.
 func (t *typedArrayData) getElem(i int) Value {
-	// A fixed view keeps its storage and end, as for typedRead. A
+	// A fixed view keeps its storage and end, as for read. A
 	// callback can resize or detach the buffer, so check that the
 	// whole view still fits and take its bytes anew on every read.
 	var b []byte
@@ -353,7 +357,7 @@ func (t *typedArrayData) getElem(i int) Value {
 	} else {
 		// A length-tracking view, or a fixed view whose storage has
 		// not been cached, as one made by the host may be.
-		st, _ := t.buffer.dataOf().(*arrayBufferData)
+		st, _ := t.rt.objData(t.buffer).(*arrayBufferData)
 		if uint(i) >= uint(t.countIn(st)) {
 			return Undefined
 		}
@@ -379,9 +383,9 @@ func (t *typedArrayData) getElem(i int) Value {
 	case elemFloat64:
 		return Float(math.Float64frombits(binary.LittleEndian.Uint64(b[i<<3:])))
 	case elemBigInt64:
-		return shortBig(int64(binary.LittleEndian.Uint64(b[i<<3:])))
+		return t.rt.shortBig(int64(binary.LittleEndian.Uint64(b[i<<3:])))
 	case elemBigUint64:
-		return bigFromUint64(binary.LittleEndian.Uint64(b[i<<3:]))
+		return t.rt.bigFromUint64(binary.LittleEndian.Uint64(b[i<<3:]))
 	}
 	return Undefined
 }
@@ -405,7 +409,7 @@ func (r *Runtime) setElem(t *typedArrayData, i int, v Value) error {
 			return err
 		}
 	} else if v.IsNumber() {
-		n = v.num
+		n = v.Number()
 	} else {
 		var err error
 		if n, err = r.toNumber(v); err != nil {
@@ -415,7 +419,7 @@ func (r *Runtime) setElem(t *typedArrayData, i int, v Value) error {
 
 	// Re-measured after the conversion, because the conversion may have taken
 	// the buffer away.
-	st, _ := t.buffer.dataOf().(*arrayBufferData)
+	st, _ := r.objData(t.buffer).(*arrayBufferData)
 	shift := elemShifts[t.kind&15] & 7
 	var off int
 	if st != nil && !t.tracking && uint(i) < uint(t.fixedLength) && t.byteOffset+t.fixedLength<<shift <= len(st.bytes) {
@@ -431,7 +435,7 @@ func (r *Runtime) setElem(t *typedArrayData, i int, v Value) error {
 	b := st.bytes
 
 	if big {
-		binary.LittleEndian.PutUint64(b[off:], bigLow64(bv))
+		binary.LittleEndian.PutUint64(b[off:], r.bigLow64(bv))
 		return nil
 	}
 
@@ -506,7 +510,7 @@ func (rt *Runtime) typedArrayCallback(this Value, args []Value, kind int, method
 		return Undefined, err
 	}
 	cb := arg(args, 0)
-	if !isCallable(cb) {
+	if !rt.isCallable(cb) {
 		return Undefined, rt.throwTypeError("%s requires a function", method)
 	}
 	thisArg := arg(args, 1)
@@ -580,7 +584,10 @@ func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thi
 // that element.
 func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thisArg, this Value, n, kind int) (Value, error) {
 	backwards := kind == tcFindLast || kind == tcFindLastIndex
-	var kept []Value
+	var kept heldList
+	if kind == tcFilter {
+		kept = rt.newHeldList()
+	}
 	argv, direct := elementArgs(ready, this)
 	for k := 0; k < n; k++ {
 		i := k
@@ -602,7 +609,7 @@ func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thi
 		if err != nil {
 			return Undefined, err
 		}
-		if !truthy(res) {
+		if !rt.Truthy(res) {
 			if kind == tcEvery {
 				return False, nil
 			}
@@ -610,7 +617,7 @@ func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thi
 		}
 		switch kind {
 		case tcFilter:
-			kept = append(kept, el)
+			kept.add(el)
 		case tcFind, tcFindLast:
 			return el, nil
 		case tcFindIndex, tcFindLastIndex:
@@ -621,7 +628,7 @@ func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thi
 	}
 	switch kind {
 	case tcFilter:
-		return rt.fillTypedArrayLike(this, t, kept)
+		return rt.fillTypedArrayLike(this, t, kept.values())
 	case tcSome:
 		return False, nil
 	case tcEvery:

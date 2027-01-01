@@ -13,7 +13,7 @@ import (
 // TestColorKeepsHolderListedLater colors keep cells where a held cell's
 // holder is itself a held cell listed after it (c.heldCells): x2 is read
 // from the object x1 is a cell of, and x1 from the object keep cell 0
-// holds. A value whose pointer word is x2's keeps cell 0 live while it is,
+// holds. A value whose source is x2's keeps cell 0 live while it is,
 // so cell 0 and cell 1, written while that value is live, are given cells
 // of their own. A single pass over the held cells in their order had found
 // x2's set before x1's was made -- empty -- and given both keeps one cell,
@@ -59,13 +59,13 @@ func TestColorKeepsHolderListedLater(t *testing.T) {
 }
 
 // TestColorKeepsJoinCheckReadsState colors keep cells past a call that a
-// join check follows: x, a value of the call's state whose pointer word is
-// in keep cell a, is read by the code no more after the call, but a check
+// join check follows: x, a value of the call's state whose source is
+// keep cell a, is read by the code no more after the call, but a check
 // that fails leaves at the call's state (abi.ExitJoinLeft), whose
-// description Go expands at the check and reads x's words from a's cell
-// (callWord's ExitKeepWord, callShadow's ExitKeepAddr). So b, a keep
-// written between the call and the check, is given a cell of its own; in
-// one, it had overwritten x's words before the check read them.
+// description Go expands at the check and reads x's word from a's cell
+// (callWord's ExitKeepWord). So b, a keep written between the call and the
+// check, is given a cell of its own; in one, it had overwritten x's word
+// before the check read it.
 func TestColorKeepsJoinCheckReadsState(t *testing.T) {
 	t.Parallel()
 	for _, nk := range []int{2, 64, 65} {
@@ -125,24 +125,19 @@ func TestColorKeepsJoinCheckReadsState(t *testing.T) {
 
 // TestColorKeepsUnwrittenKeepHasNoCell colors the keep cells of a function
 // one of whose keeps no value writes or reads -- a call built, then dropped
-// with its block -- where a loop's polls have a rehome plan: the keep is
-// given no cell, and the plan empties none. Taken for cell 0, it had been
-// listed as a dead keep's, and with no cell given, cell 0 was the level's
-// header's first word, which each rehome then emptied: a construction's
-// unfed deoptimization after an on-stack replacement's loop had native
-// code read its captured bindings' array as nil.
+// with its block: the keep is given no cell. Taken for cell 0 where none is
+// given, it is the level's header's first word, its captured bindings'
+// array.
 func TestColorKeepsUnwrittenKeepHasNoCell(t *testing.T) {
 	t.Parallel()
 	c := keepColorCore(t)
 	f := c.f
 	f.Keeps = 1
-	plan := &rehomePlan{}
-	c.rehomes = []*rehomePlan{plan}
 	if err := c.colorKeeps(nil, nil, make([]int, f.NumValues()), nil); err != nil {
 		t.Fatal(err)
 	}
-	if f.Keeps != 0 || plan.keeps != 0 {
-		t.Errorf("%d cells given, %d a rehome may empty; want none of either", f.Keeps, plan.keeps)
+	if f.Keeps != 0 || len(c.keepIvs) != 0 {
+		t.Errorf("%d cells given, %d the maps may name; want none of either", f.Keeps, len(c.keepIvs))
 	}
 }
 
@@ -169,7 +164,7 @@ func keepColorCore(t *testing.T) *core {
 		t.Fatal(err)
 	}
 	ssa.Optimize(f)
-	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+	enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 	c, err := prepare(nil, f, enc, Settings(), amd64Regs)
 	if err != nil {
 		t.Fatal(err)

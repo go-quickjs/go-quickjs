@@ -54,7 +54,7 @@ func templateCodeOf(t *testing.T, r *Runtime, i string) *closure {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.Object().fn().closure
+	return r.objFn(v.Object()).closure
 }
 
 // A program run again in a runtime has templates of its own, with no
@@ -136,8 +136,8 @@ func templateCodeKnown(r *Runtime, fn *bytecode.Function) (byCode, code bool) {
 			continue
 		}
 		code = true
-		if slices.Contains(e.keep.fns, fn) && !slices.ContainsFunc(e.keep.holders, func(o *Object) bool {
-			fd := o.fn()
+		if slices.Contains(e.keep.fns, fn) && !slices.ContainsFunc(e.keep.holders, func(o Object) bool {
+			fd := r.objFn(o)
 			return fd != nil && fd.closure != nil && fd.closure.fn == fn
 		}) {
 			byCode = true

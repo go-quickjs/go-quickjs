@@ -134,7 +134,7 @@ func TestJITFoldsKnownBranches(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", src, err)
 					}
-					if got := v.String().Go(); got != x.want {
+					if got := r.strGo(v.String()); got != x.want {
 						t.Fatalf("%+v: %s = %q, want %q", c, src, got, x.want)
 					}
 				}
@@ -231,7 +231,7 @@ func TestJITFoldsFirstTurnsBreak(t *testing.T) {
 		src := c.f + `; let a; for (let j = 0; j < 4; j++) { a = []; for (let k = 0; k < 5; k++) a.push(f(k)) } a.join()`
 		r := newTestRuntime(t, Config{})
 		v, err := r.Run(compileForTest(t, src))
-		if err != nil || v.String().Go() != c.want {
+		if err != nil || r.strGo(v.String()) != c.want {
 			t.Errorf("%s\ninterpreted: %v, %v, want %s", c.f, v, err, c.want)
 		}
 		r.Close()

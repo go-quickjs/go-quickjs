@@ -1,0 +1,219 @@
+package vm
+
+import (
+	"os"
+	"reflect"
+	"runtime"
+	"strings"
+)
+
+// Where the check of how Go lays out a goroutine's stack has failed, no
+// collection reads it (heap.ScansStack). Go code that waits for script may
+// have references in variables that nothing else has, so that one is made only
+// while none such waits: the calls under way, which Go lists, are all of
+// functions known to have none (holdsNothing). A built-in is not among them,
+// nor an operator's slow path; the interpreter's calls of a function are, and
+// so a script's own loops collect.
+//
+// It costs the runtimes that do scan nothing. Those that do not walk the
+// goroutine's calls when a collection is due.
+
+// mayCollect reports whether a collection may be made here, as far as what Go
+// code may hold goes.
+func (r *Runtime) mayCollect() bool {
+	return r.heap.NoGC() == 0 && (r.heap.ScansStack() || r.nothingHeld(""))
+}
+
+// noStackScanDefault has every runtime of the process run as where the check has
+// failed, for a tool's or a test run's sake; a test says so of a runtime
+// (testConfig).
+var noStackScanDefault = os.Getenv("QJS_NOSTACKSCAN") == "1"
+
+// nothingHeld reports whether every function of the engine under way, down to
+// the outermost entry of the host's (EnterEntry), holds no reference that a
+// collection would not find. Below that entry are the host's own functions,
+// whose Values have roots. Where entry is not "", it is the function of an
+// entry about to be made, and what is asked of is what the host's code that
+// makes it was called by.
+func (r *Runtime) nothingHeld(entry string) bool {
+	if !engineNamed {
+		return false
+	}
+	var pcs [64]uintptr
+	for skip := 2; ; skip += len(pcs) {
+		n := runtime.Callers(skip, pcs[:])
+		for _, pc := range pcs[:n] {
+			name, known := r.unlisted[pc]
+			if !known {
+				name = unlistedAt(pc)
+				if r.unlisted == nil {
+					r.unlisted = map[uintptr]string{}
+				}
+				r.unlisted[pc] = name
+			}
+			switch {
+			case name == "":
+			case entry != "":
+				if name == entry {
+					entry = ""
+				}
+			default:
+				return name == r.entered || r.entered != "" && strings.HasPrefix(name, r.entered+".")
+			}
+		}
+		if n < len(pcs) {
+			// An entry not met is another goroutine's.
+			return entry == "" && (r.entryDepth == 0 || r.entered == "")
+		}
+	}
+}
+
+// enteredBy is the function of the public API that makes an entry
+// (EnterEntry), for the outermost of which nothingHeld looks.
+func enteredBy() string {
+	var pcs [16]uintptr
+	for _, pc := range pcs[:runtime.Callers(2, pcs[:])] {
+		if name := unlistedAt(pc); name != "" && !strings.HasSuffix(name, ".enterHost") {
+			return name
+		}
+	}
+	return ""
+}
+
+const enginePath = "github.com/go-quickjs/go-quickjs"
+
+// engineNamed is false in a program whose functions have been given other names
+// (an obfuscator does), where nothing tells the engine's from the host's.
+var engineNamed = strings.HasPrefix(goFuncName((*Runtime).InRealm), enginePath)
+
+// goFuncName is the name a list of calls has for the function fn.
+func goFuncName(fn any) string { return runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name() }
+
+// unlistedAt is the function of the engine, without enginePath, that is under
+// way where a call returns to pc, and "" where that is the host's or known to
+// hold nothing.
+func unlistedAt(pc uintptr) string {
+	frames := runtime.CallersFrames([]uintptr{pc})
+	for more := true; more; {
+		var f runtime.Frame
+		f, more = frames.Next()
+		if name, ok := strings.CutPrefix(f.Function, enginePath); ok && !holdsNothing[name] {
+			return name
+		}
+	}
+	return ""
+}
+
+// holdsNothing are the functions that keep, over a call that may run script,
+// only what the frames, the value stack or a handle have too. A function that
+// is not here holds collections off for as long as it is under way, which is
+// always safe: one is added once each of its calls has been read.
+var holdsNothing = map[string]bool{
+	// A script, its frames and the loop that runs them.
+	"/internal/vm.(*Runtime).Run":               true,
+	"/internal/vm.(*Runtime).RunIn":             true,
+	"/internal/vm.(*Runtime).InRealm":           true,
+	"/internal/vm.RunProgram[...]":              true,
+	"/internal/vm.(*Runtime).Call":              true,
+	"/internal/vm.(*Runtime).Construct":         true,
+	"/internal/vm.(*Runtime).run":               true,
+	"/internal/vm.(*Runtime).runFD":             true,
+	"/internal/vm.(*Runtime).regRunFD":          true,
+	"/internal/vm.(*Runtime).regEnterScoped":    true,
+	"/internal/vm.(*Runtime).regEnterW":         true,
+	"/internal/vm.(*Runtime).regRestartRun":     true,
+	"/internal/vm.(*Runtime).runReg":            true,
+	"/internal/vm.(*Runtime).nativeRun":         true,
+	"/internal/vm.(*Runtime).nativeLoop":        true,
+	"/internal/vm.(*Runtime).nativeDrive":       true,
+	"/internal/vm.(*Runtime).nativeEnd":         true,
+	"/internal/vm.(*Runtime).nativeEndFrame":    true,
+	"/internal/vm.(*Runtime).nativeRestart":     true,
+	"/internal/vm.(*Runtime).nativeRestartDeep": true,
+	"/internal/vm.nativeCallH":                  true,
+	"/internal/vm.nativeCallMiss":               true,
+
+	// What a build with the JIT runs a function through, compiled or not: a
+	// runtime whose collector cannot read the stack has no compiled code.
+	"/internal/vm.(*Runtime).jitRegEnter": true,
+	"/internal/vm.(*Runtime).runRegFor":   true,
+
+	// The polls of a back edge.
+	"/internal/vm.(*Runtime).regBackEdge": true,
+	"/internal/vm.regJumpSlow":            true,
+	"/internal/vm.rsJmp":                  true,
+	"/internal/vm.rsJump":                 true,
+	"/internal/vm.rsTruth":                true,
+	"/internal/vm.rsJBool":                true,
+	"/internal/vm.rsCompare":              true,
+	"/internal/vm.rsStrictEq":             true,
+	"/internal/vm.rsJTypeof":              true,
+	"/internal/vm.rsNull":                 true,
+
+	// Calls: the callee and what it is given are in its frame.
+	"/internal/vm.(*Runtime).regCallMiss":    true,
+	"/internal/vm.(*Runtime).regCallSlow":    true,
+	"/internal/vm.(*Runtime).regCallThrough": true,
+	"/internal/vm.(*Runtime).regCall":        true,
+	"/internal/vm.(*Runtime).regDirect":      true,
+	"/internal/vm.(*Runtime).callThrough":    true,
+	"/internal/vm.(*Runtime).callDirect":     true,
+	"/internal/vm.(*Runtime).call":           true,
+	"/internal/vm.(*Runtime).callObject":     true,
+	"/internal/vm.(*Runtime).callClosure":    true,
+	"/internal/vm.(*Runtime).callBound":      true,
+	"/internal/vm.rhCallW":                   true,
+	"/internal/vm.rhCallWT":                  true,
+
+	// Constructors: the object made is in a handle.
+	"/internal/vm.(*Runtime).regConstruct":         true,
+	"/internal/vm.(*Runtime).construct":            true,
+	"/internal/vm.(*Runtime).constructWithTarget":  true,
+	"/internal/vm.(*Runtime).initInstanceElements": true,
+	"/internal/vm.rsNewW":                          true,
+
+	// Async functions, which the jobs under way have, and the jobs.
+	"/internal/vm.(*Runtime).regGenCall":    true,
+	"/internal/vm.(*Runtime).regAsyncRun":   true,
+	"/internal/vm.(*Runtime).runAsync":      true,
+	"/internal/vm.(*Runtime).stepAsync":     true,
+	"/internal/vm.(*Runtime).resume":        true,
+	"/internal/vm.(*Runtime).resumeFull":    true,
+	"/internal/vm.(*Runtime).resumeAwait":   true,
+	"/internal/vm.(*Runtime).regGenResume":  true,
+	"/internal/vm.(*Runtime).regGenRun":     true,
+	"/internal/vm.(*Runtime).DrainJobs":     true,
+	"/internal/vm.(*Runtime).runMicrotasks": true,
+	"/internal/vm.(*Runtime).runJob":        true,
+	"/internal/vm.(*job).call":              true,
+	"/internal/vm.(*Runtime).runHostJob":    true,
+	"/internal/vm.(*Runtime).hostCall":      true,
+	".(*AsyncWork).Post.func1":              true,
+
+	// Modules, which the runtime's list has.
+	"/internal/vm.(*Runtime).Link":                  true,
+	"/internal/vm.(*Runtime).linkLoaded":            true,
+	"/internal/vm.(*Runtime).EvaluateModule":        true,
+	"/internal/vm.(*Runtime).innerModuleEvaluation": true,
+	"/internal/vm.(*Runtime).executeModuleBody":     true,
+	"/internal/vm.(*Runtime).executeAsyncModule":    true,
+
+	// The question itself, and an entry's.
+	"/internal/vm.(*Runtime).EnterEntry":     true,
+	"/internal/vm.(*Runtime).enterGoroutine": true,
+	"/internal/vm.(*Runtime).entrySafepoint": true,
+	"/internal/vm.(*EntryGuard).exit":        true,
+	"/internal/vm.(*EntryGuard).Exit":        true,
+	"/internal/vm.(*EntryGuard).ExitTo":      true,
+	"/internal/vm.enteredBy":                 true,
+	"/internal/vm.(*Runtime).safepointGC":    true,
+	"/internal/vm.(*Runtime).spaceSpent":     true,
+	"/internal/vm.(*Runtime).mayCollect":     true,
+	"/internal/vm.(*Runtime).GC":             true,
+}
+
+// listHoldsNothing lists a function that is a variable's value, which has a
+// name of the compiler's.
+func listHoldsNothing(fn any) {
+	holdsNothing[strings.TrimPrefix(goFuncName(fn), enginePath)] = true
+}

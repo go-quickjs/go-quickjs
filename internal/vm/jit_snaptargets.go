@@ -121,7 +121,7 @@ type jitTargetGenMake struct {
 	_     [0]func()
 	rpc   int32
 	bound bool
-	o     *Object
+	o     Object
 	m     jitGenMakeFact
 }
 
@@ -137,7 +137,7 @@ type jitTargetHidden struct {
 // jitTargetSuper is superTarget's answer for active's super() of argc
 // arguments.
 type jitTargetSuper struct {
-	active, p, skip *Object
+	active, p, skip Object
 	argc            int
 	cl              *closure
 }
@@ -145,7 +145,7 @@ type jitTargetSuper struct {
 // jitTargetKey is a target by its function object, closure and register
 // code.
 type jitTargetKey struct {
-	o  *Object
+	o  Object
 	cl *closure
 	rc *regCode
 }
@@ -169,14 +169,14 @@ type jitTargetReg struct {
 	// o, frc and f are the last facts of a target of cl the gather took
 	// (factsOf), where known.
 	known bool
-	o     *Object
+	o     Object
 	frc   *regCode
 	f     jitCallFacts
 }
 
 // jitTargetConstruct is a construction's facts with o of argc arguments.
 type jitTargetConstruct struct {
-	o    *Object
+	o    Object
 	argc int
 	c    jitCallConstruct
 }
@@ -200,17 +200,17 @@ func init() {
 	jitSnapAskedAt = append(jitSnapAskedAt, jitTargetsAskedAt)
 }
 
-// jitLearnedCopy is a copy of l's lists' headers, nativeCalls and inlines
-// cut to their lengths, so that an append to them makes a list of their
-// own: a derivation's, which leaves the backing arrays l and its exits
-// append to as they are.
+// jitLearnedCopy is a copy of l's learned lists so a worker's reads and
+// appends are isolated from concurrent appends and weak-ref sweeps on the
+// runtime's goroutine (sweepJITLearnedWeak mutates jitWeakObj fields in place).
 func jitLearnedCopy(l *jitEntry) *jitEntry {
 	if l == nil || l.jitLearned == nil {
 		return nil
 	}
 	c := *l.jitLearned
-	c.nativeCalls = slices.Clip(c.nativeCalls)
-	c.inlines = slices.Clip(c.inlines)
+	c.lists, c.young = nil, 0
+	c.nativeCalls = slices.Clone(c.nativeCalls)
+	c.inlines = slices.Clone(c.inlines)
 	return &jitEntry{jitLearned: &c}
 }
 
@@ -291,10 +291,10 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 					// the call enters, or G of G.call(...).
 					t.target(s, r, e.callee, e.cl, e.rc, argc)
 					if jitRegCallKind(e) && e.cl != nil {
-						t.target(s, r, nil, e.cl, e.cl.reg, argc)
+						t.target(s, r, 0, e.cl, e.cl.reg, argc)
 					}
-				} else if method && argc >= 1 && e.callee != nil && e.kind&^regCallMarks == regCallNative {
-					if fd := e.callee.fn(); fd != nil && fd.elemOp == elemPush {
+				} else if method && e.callee != 0 && e.kind&^regCallMarks == regCallNative {
+					if fd := r.objFn(e.callee); fd != nil && fd.elemOp == elemPush {
 						pushes = true
 					}
 				}
@@ -306,7 +306,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 					if fe.cl != nil && (!fe.via || method && argc >= 1) {
 						t.target(s, r, fe.o, fe.cl, fe.cl.reg, argc)
 						if !fe.via {
-							t.target(s, r, nil, fe.cl, fe.cl.reg, argc)
+							t.target(s, r, 0, fe.cl, fe.cl.reg, argc)
 						}
 					}
 				}
@@ -314,11 +314,11 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			if x := t.site(rpc, w); x != nil {
 				for _, c := range x.seen {
 					t.target(s, r, c.o, c.cl, c.cl.reg, argc)
-					t.target(s, r, nil, c.cl, c.cl.reg, argc)
+					t.target(s, r, 0, c.cl, c.cl.reg, argc)
 				}
 				if x.cl != nil && x.rc != nil {
 					t.target(s, r, x.now, x.cl, x.rc, argc)
-					t.target(s, r, nil, x.cl, x.cl.reg, argc)
+					t.target(s, r, 0, x.cl, x.cl.reg, argc)
 				}
 			}
 			if op == bytecode.RCallMW && rpc < len(rc.Marks) && rc.Marks[rpc]&(bytecode.RMarkLitArg|bytecode.RMarkLitRecv) != 0 {
@@ -358,7 +358,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 				if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.active.set() && !x.dead() {
 					argc := int(w.B())
 					active := x.activeClass()
-					if active == nil {
+					if active == 0 {
 						// Died since: as never learned.
 						continue
 					}
@@ -394,12 +394,12 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// Its template's too, of no object, which the call names once
 			// the asking learns it by its code (jitLearnedByCode) -- the
 			// closure it met alive or not.
-			t.target(s, r, nil, tm, tm.reg, argc)
+			t.target(s, r, 0, tm, tm.reg, argc)
 		}
 		// Each read once, as the call's question reads them (callTargets).
 		xcl, o, byCode := x.target()
 		parent := x.parentClass()
-		if o == nil && !byCode || xcl == nil && x.cl.set() || parent == nil && x.parent.set() {
+		if o == 0 && !byCode || xcl == nil && x.cl.set() || parent == 0 && x.parent.set() {
 			continue
 		}
 		if x.pool != nil {
@@ -426,15 +426,24 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			continue
 		}
 		t.target(s, r, o, xcl, xcl.reg, argc)
-		if o != nil && !x.via {
-			t.target(s, r, nil, xcl, xcl.reg, argc)
+		if o != 0 && !x.via {
+			t.target(s, r, 0, xcl, xcl.reg, argc)
 		}
 	}
 	for i := range l.viaLeaves {
 		// A leaf called through call, whose kind the snapshot asks ahead
 		// (jitRegSnapshotOf's LeafKind) of what a ViaLeaf may answer.
-		if x := &l.viaLeaves[i]; jitViaLeafCallable(x.obj, t.realm.realm) {
-			s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(x.obj)))
+		x := &l.viaLeaves[i]
+		if x.obj != 0 {
+			if d.fns == nil {
+				d.fns = map[Object]*funcData{}
+			}
+			if _, ok := d.fns[x.obj]; !ok {
+				d.fns[x.obj] = r.objFn(x.obj)
+			}
+		}
+		if r.jitViaLeafCallable(x.obj, t.realm.realm) {
+			s.root.leaves = append(s.root.leaves, uintptr(x.obj))
 		}
 	}
 }
@@ -476,7 +485,7 @@ func (t *jitTargetsData) seed(fb *jitRegFeedback, rpc int, w bytecode.RInstr) {
 		return
 	}
 	n := len(l.nativeCalls)
-	if o := fb.regConstructorNow(rpc, int(w.A())); o != nil {
+	if o := fb.regConstructorNow(rpc, int(w.A())); o != 0 {
 		fb.fb.r.jitRegSeedConstruct(l, int32(rpc), o, argc)
 	}
 	if !inline && len(l.nativeCalls) > n {
@@ -532,7 +541,7 @@ func (t *jitTargetsData) viaLeafAt(rpc int32) bool {
 // which a target the derivation learns is called with (regCallTargets'
 // last loop); and the link of cl where native callers may call it so,
 // through Function.prototype.call too.
-func (t *jitTargetsData) target(s *jitSnapshot, r *Runtime, o *Object, cl *closure, rc *regCode, argc int) {
+func (t *jitTargetsData) target(s *jitSnapshot, r *Runtime, o Object, cl *closure, rc *regCode, argc int) {
 	reg := &t.regs[t.regAtOf(s, r, cl)]
 	var f jitCallFacts
 	if rc != nil {
@@ -557,7 +566,7 @@ func (t *jitTargetsData) target(s *jitSnapshot, r *Runtime, o *Object, cl *closu
 // the object most of a closure's calls call. They do not change while the
 // gather runs: nothing of the script's runs, and register code made
 // meanwhile is another rc.
-func (t *jitTargetsData) factsOf(r *Runtime, reg *jitTargetReg, o *Object, rc *regCode) jitCallFacts {
+func (t *jitTargetsData) factsOf(r *Runtime, reg *jitTargetReg, o Object, rc *regCode) jitCallFacts {
 	if reg.known && reg.o == o && reg.frc == rc {
 		return reg.f
 	}
@@ -644,7 +653,7 @@ func (c jitCallCopy) callFeed(site int) jitCallFeedView {
 	return jitCallFeedView{}
 }
 
-func (c jitCallCopy) target(o *Object, cl *closure, rc *regCode) jitCallFacts {
+func (c jitCallCopy) target(o Object, cl *closure, rc *regCode) jitCallFacts {
 	if rc == nil {
 		return jitCallFacts{}
 	}
@@ -653,6 +662,10 @@ func (c jitCallCopy) target(o *Object, cl *closure, rc *regCode) jitCallFacts {
 		panic("jit: a snapshot's derivation of a call met a target its gather did not take")
 	}
 	return f
+}
+
+func (c jitCallCopy) fnOf(o Object) *funcData {
+	return c.s.d.calls.fnOf(o)
 }
 
 func (c jitCallCopy) reg(cl *closure) *regCode {
@@ -716,7 +729,7 @@ func (c jitCallCopy) seenCallees(rpc int, w bytecode.RInstr) []jitCallee {
 	return x.seen
 }
 
-func (c jitCallCopy) now(rpc int, w bytecode.RInstr, method bool) (*Object, *closure, *regCode) {
+func (c jitCallCopy) now(rpc int, w bytecode.RInstr, method bool) (Object, *closure, *regCode) {
 	x := c.data().site(rpc, w)
 	if x == nil || !x.asked {
 		panic("jit: a snapshot's derivation of a call met a binding its gather did not read")
@@ -724,7 +737,7 @@ func (c jitCallCopy) now(rpc int, w bytecode.RInstr, method bool) (*Object, *clo
 	return x.now, x.cl, x.rc
 }
 
-func (c jitCallCopy) construct(o *Object, argc int) jitCallConstruct {
+func (c jitCallCopy) construct(o Object, argc int) jitCallConstruct {
 	for _, x := range c.data().constructs {
 		if x.o == o && x.argc == argc {
 			return x.c
@@ -771,7 +784,7 @@ func (c jitCallCopy) genNext(rpc int) ([]*closure, *abi.ObjectPool) {
 	panic("jit: a snapshot's derivation met a step its gather did not take")
 }
 
-func (c jitCallCopy) genMake(rpc int, o *Object) jitGenMakeFact {
+func (c jitCallCopy) genMake(rpc int, o Object) jitGenMakeFact {
 	for _, x := range c.data().genMakes {
 		if int(x.rpc) == rpc && x.o == o {
 			return x.m
@@ -780,7 +793,7 @@ func (c jitCallCopy) genMake(rpc int, o *Object) jitGenMakeFact {
 	panic("jit: a snapshot's derivation met a generator's call its gather did not take")
 }
 
-func (c jitCallCopy) superTarget(active *Object, argc int) (*Object, *Object, *closure) {
+func (c jitCallCopy) superTarget(active Object, argc int) (Object, Object, *closure) {
 	for _, x := range c.data().supers {
 		if x.active == active && x.argc == argc {
 			return x.p, x.skip, x.cl
@@ -823,7 +836,7 @@ func (t *jitTargetsData) late(fb *jitRegFeedback) {
 	// the callee an Inline inlined at the PC (its inlines), and learned
 	// the binding's function there too, unlike the asking.
 	l := t.live
-	t.lateNative, t.lateInline = l.nativeCalls, l.inlines
+	t.lateNative, t.lateInline = slices.Clone(l.nativeCalls), slices.Clone(l.inlines)
 	t.learned = jitLearnedCopy(l)
 	t.nNative, t.nInline = len(t.learned.nativeCalls), len(t.learned.inlines)
 	t.resumed, t.failed = l.resumed, l.failedEntries
@@ -950,6 +963,7 @@ func jitTargetsFinish(s *jitSnapshot) {
 		t.prepare()
 	}
 	l := t.live
+	l.took()
 	l.nativeCalls = t.natives.finish(l.nativeCalls, t.nNative)
 	l.inlines = t.inlines.finish(l.inlines, t.nInline)
 }
@@ -1068,7 +1082,7 @@ type jitCallSiteFact struct {
 	rpc int32
 	// asked marks a site whose binding was read (now).
 	asked bool
-	now   *Object
+	now   Object
 	cl    *closure
 	rc    *regCode
 	// seen are the method call's seen callees, where seenAsked; none

@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A runtime waiting while the collector marks, where the process has one P
@@ -32,13 +34,14 @@ func TestGCYieldEndsUnderBackToBackCollections(t *testing.T) {
 	}()
 	defer func() { close(stop); <-done }()
 	defer paceCollectorNow(t, 1)()
-	r := newTestRuntime(t, Config{})
+	// Its own heap has no checks, whose looks would take the time.
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}})
 	defer r.Close()
 	within(t, 30*time.Second, "a loop beside back-to-back collections", func() {
 		v, err := r.Run(compileForTest(t, `(function () { let s = 0; for (let i = 0; i < 1e6; i++) { const o = {i, a: [i]}; s = (s + o.a[0]) | 0 } return "" + s })()`))
 		if err != nil {
 			t.Error(err)
-		} else if got := v.String().Go(); got != "1783293664" {
+		} else if got := r.strGo(v.String()); got != "1783293664" {
 			t.Errorf("= %s", got)
 		}
 	})

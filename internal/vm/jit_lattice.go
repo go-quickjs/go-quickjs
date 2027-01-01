@@ -79,19 +79,19 @@ func jitLatticeUnknown(cl *closure) {
 // jitLatticeKind is v's kind, as the feedback dispatcher's handlers find
 // it (nativegen's latticeKind).
 func jitLatticeKind(v Value) abi.Operands {
-	bits := math.Float64bits(v.num)
+	bits := uint64(v)
 	switch {
 	case v.IsNumber():
-		if f := v.num; f >= math.MinInt32 && f <= math.MaxInt32 && f == math.Trunc(f) && bits != 1<<63 {
+		if f := v.Number(); f >= math.MinInt32 && f <= math.MaxInt32 && f == math.Trunc(f) && bits != 1<<63 {
 			return abi.OperandInt32
 		}
 		return abi.OperandNumber
-	case bits >= shortIntBase:
+	case v.isShortBig():
 		return abi.OperandBigInt64
-	case bits >= heapBigBits:
+	case v.isHeapBig():
 		return abi.OperandBigInt
 	}
-	switch Kind(bits & 0xFF) {
+	switch v.Kind() {
 	case KindUndefined, KindNull, KindBool:
 		return abi.OperandOddball
 	case KindString:

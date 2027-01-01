@@ -85,7 +85,7 @@ func TestJITBackEdgePhisNotSpilled(t *testing.T) {
 	}
 	for range 3 {
 		v, err := r.Run(compileForTest(t, `run(20)`))
-		if err != nil || !v.IsString() || v.String().Go() != jitListWant(20) {
+		if err != nil || !v.IsString() || r.strGo(v.String()) != jitListWant(20) {
 			t.Fatalf("run(20) = %v, %v", v, err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestJITBackEdgePhisNotSpilled(t *testing.T) {
 					}
 					for range 3 {
 						v, err := r.Run(compileForTest(t, `run(4)`))
-						if err != nil || !v.IsString() || v.String().Go() != jitListWant(4) {
+						if err != nil || !v.IsString() || r.strGo(v.String()) != jitListWant(4) {
 							t.Fatalf("run(4) = %v, %v", v, err)
 						}
 					}

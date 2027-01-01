@@ -11,6 +11,7 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Resolver is what DNS asks names of. *net.Resolver is one -- the system's,
@@ -73,6 +74,9 @@ type DNS struct {
 // record's time to live. A TXT record is one string, its pieces joined. A
 // service is answered by its port's number rather than its name.
 func Names(rt *quickjs.Runtime, cfg *DNS) error {
+	if err := hostaccess.Usable(rt); err != nil {
+		return err
+	}
 	if cfg == nil {
 		cfg = &DNS{}
 	}

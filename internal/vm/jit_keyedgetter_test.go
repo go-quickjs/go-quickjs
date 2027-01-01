@@ -64,8 +64,8 @@ func TestJITKeyedOwnGetterCalledNatively(t *testing.T) {
 				r := keyedGetterWarmed(t, c.warm)
 				e := jitNativeForTest(t, r, c.loop)
 				before, st0 := e.ssaStats, r.RegNativeStats()
-				if v, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || v.String().Go() != c.want {
-					t.Fatalf("%s = %s, %v; want %s", c.run, v.String().Go(), err, c.want)
+				if v, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || r.strGo(v.String()) != c.want {
+					t.Fatalf("%s = %s, %v; want %s", c.run, r.strGo(v.String()), err, c.want)
 				}
 				st, st1 := e.ssaStats, r.RegNativeStats()
 				if st.goCalls != before.goCalls || st.hosts != before.hosts || st.guards != before.guards {
@@ -111,7 +111,7 @@ func keyedGetterWarmed(t *testing.T, warm string) *Runtime {
 	for _, src := range append([]string{keyedGetterSetup}, slices.Repeat([]string{"''+(" + warm + ")"}, 12)...) {
 		wv, werr := want.Run(compileForTest(t, src))
 		gv, gerr := r.Run(compileForTest(t, src))
-		if werr != nil || gerr != nil || wv.IsString() && gv.String().Go() != wv.String().Go() {
+		if werr != nil || gerr != nil || wv.IsString() && r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("%s: %v, %v; interpreter %v, %v", warm, gv, gerr, wv, werr)
 		}
 	}

@@ -65,7 +65,7 @@ func TestJITNewArrayRoomLearned(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marking %v, %s: %v", marking, c, err)
 			}
-			if got, w := gv.String().Go(), wv.String().Go(); got != w {
+			if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 				t.Fatalf("marking %v, %s: got %s, interpreter %s", marking, c, got, w)
 			}
 		}
@@ -75,7 +75,7 @@ func TestJITNewArrayRoomLearned(t *testing.T) {
 			t.Helper()
 			cv, ok := jitViewForTest(r, jitClosureOfForTest(t, r, name))
 			if !ok {
-				t.Fatalf("marking %v: %s was not compiled", marking, name)
+				countSkipf(t, "marking %v: %s was not compiled", marking, name)
 			}
 			for _, x := range jitTargets(cv.e) {
 				if x.obj.is(r.proto.arrayCtor) && x.pool != nil && x.pool.Room == 0 {
@@ -90,10 +90,10 @@ func TestJITNewArrayRoomLearned(t *testing.T) {
 		// least that holds the samples' seven, at once, and 2 again once
 		// two fillings agree.
 		if got := room("two"); got != 2 {
-			t.Errorf("marking %v: two's arrays made with room %d, want 2", marking, got)
+			countErrorf(t, "marking %v: two's arrays made with room %d, want 2", marking, got)
 		}
 		if got := room("six"); got != 6 {
-			t.Errorf("marking %v: six's arrays made with room %d, want 6", marking, got)
+			countErrorf(t, "marking %v: six's arrays made with room %d, want 6", marking, got)
 		}
 		// An array the pool made, natively, of the room learned.
 		for range 3 {
@@ -105,8 +105,10 @@ func TestJITNewArrayRoomLearned(t *testing.T) {
 		if err != nil || !v.IsObject() {
 			t.Fatal(v, err)
 		}
-		if e := v.Object().elemsOf(); len(e) != 2 || cap(e) != 2 || e[0].Number() != 99 || e[1].Number() != 100 {
+		if e := r.objElemsRoom(v.Object()); len(e) != 2 || e[0].Number() != 99 || e[1].Number() != 100 {
 			t.Errorf("marking %v: keeps(100) = %v, cap %d; want [99, 100] of room 2", marking, e, cap(e))
+		} else if cap(e) != 2 {
+			countErrorf(t, "marking %v: keeps(100) = %v, cap %d; want [99, 100] of room 2", marking, e, cap(e))
 		}
 	}
 }

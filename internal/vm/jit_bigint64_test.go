@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -106,8 +107,8 @@ func TestJITBigInt64(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	// The collector marks now and then, so that boxes are written through
-	// Go's write barrier too.
+	// Go's collector marks now and then, so that what is stored of Go's
+	// pointers as boxes are made goes through Go's write barrier too.
 	var stop atomic.Bool
 	done := make(chan struct{})
 	go func() {
@@ -128,7 +129,7 @@ func TestJITBigInt64(t *testing.T) {
 	// Native BigInt sites that held: some of each function's are learned
 	// and none failed since.
 	for _, name := range []string{"squares", "down", "stores"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := jitCodeForTest(r, name)
 		if e == nil {
 			t.Fatalf("%s has no code", name)
@@ -212,5 +213,41 @@ func TestJITBigIntDivideInCallee(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A loop's BigInt that only the values after the loop take is not boxed at
+// each turn: the phi where the ways out of the loop meet takes the unboxed
+// value (ssa's unboxBigPhis). Past the 50 bits a value holds, a box is an
+// allocation: thousands of turns had made thousands.
+func TestJITBigIntBoxedAfterItsLoop(t *testing.T) {
+	// Serial: it holds the collector, to count what the heap gives.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `var out;
+		function sum(n) { let s = 0n, a = 1n << 24n; for (let i = 0; i < n; i++) { s += a * a; a += 1n } out = s; return n }
+		function hash(n) { let h = 0xcbf29ce484222325n; for (let i = 0; i < n; i++) h = BigInt.asUintN(64, (h ^ BigInt(i & 127)) * 0x100000001b3n); out = h; return n }
+		function neg(n, k) { let s = -(1n << 60n); for (let i = 0; i < n; i++) s -= 3n; if (k) s = 1n << 55n; out = s; return n }
+		function read(f, n, k) { f(n, k); return Number(out % 1000003n) }`
+	r := jitDefaultRuns(t, setup, slices.Repeat([]string{`read(sum, 3000)`, `read(hash, 3000)`, `read(neg, 3000, false)`, `read(neg, 0, true)`}, 20)...)
+	r.jitDrain()
+	defer holdCollectorNow(t)()
+	for _, call := range []string{`sum(%d)`, `hash(%d)`, `neg(%d, false)`} {
+		grew := func(n int) (made uint64) {
+			src := compileForTest(t, fmt.Sprintf(call, n))
+			uncollected(t, r, fmt.Sprintf(call, n), func() {
+				was := r.heap.TotalAllocatedBytes()
+				if _, err := r.Run(src); err != nil {
+					t.Fatal(err)
+				}
+				made = r.heap.TotalAllocatedBytes() - was
+			})
+			return made
+		}
+		grew(3000)
+		if few, many := grew(300), grew(9000); many > few+8700*24/10 {
+			countErrorf(t, "%s: %d bytes for 300 turns, %d for 9000: a box at each turn", call, few, many)
+		}
 	}
 }

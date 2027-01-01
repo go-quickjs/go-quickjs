@@ -53,7 +53,7 @@ stringundefined;string1;string1;stringundefined;
 true
 object11;object0undefined;
 object0undefined;object11;object11;object0undefined;`
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
@@ -192,7 +192,7 @@ func callThroughRounds(t *testing.T, r *Runtime) {
 		if err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
-		if got := v.String().Go(); got != "ok" {
+		if got := r.strGo(v.String()); got != "ok" {
 			t.Fatalf("round %d:\n%s", i, got)
 		}
 	}

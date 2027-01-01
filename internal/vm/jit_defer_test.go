@@ -32,7 +32,7 @@ func TestJITRegDeferredWarmsUpAgain(t *testing.T) {
 	if _, err := r.Run(fn); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("f39")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f39")).value().Object()).closure
 	s := r.jit
 	life := s.regLearned[r.jitRegKeyOf(cl)]
 	if life == nil || !life.deferred || life.generation != s.generation || cl.closureCode.jitReg != nil {

@@ -38,15 +38,11 @@ func (bigTyped) BigIntFailed(int) bool                  { return false }
 // A BigInt typed array's element read natively (ssa.OpBigElemRead), as an
 // Int64 or a Uint64, keeps the rules for each target.
 func TestMirBigTypedRead(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000006, String: 0xFFF8000000000004, Symbol: 0xFFF8000000000005,
-		ShortBigTag: 0xFFFA000000000000, ShortBigLowBits: 48, ShortBigHigh: 0x100000000,
-		ShortBigWideTag: 0xFFF9000000000000, ShortBigWideHigh: 0x200000000,
-		HeapBigTag: 0xFFF8800000000000, ObjectFlags: 2, ObjectClass: 1, ClassArray: 3,
-		TypedElems: 0, TypedLength: 8, TypedEpoch: 16, TypedKind: 24,
-		UndefinedCell: 0x60000, StoreRef: 0x70000, CallGo: 0x72000}
+	enc := verifyEnc()
+	enc.Mega, enc.WriteBarrier = false, 0
+	enc.ObjectFlags, enc.ObjectClass, enc.ClassArray = 2, 1, 3
+	enc.TypedElems, enc.TypedLength, enc.TypedEpoch, enc.TypedKind = 0, 8, 16, 24
+	enc.CallGo = 0x72000
 	reads := map[ssa.Type]int{}
 	for i, src := range bigTypedCorpus {
 		prog, err := parser.Parse(src, parser.Options{})

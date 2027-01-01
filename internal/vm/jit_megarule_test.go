@@ -40,7 +40,7 @@ var one = make(1), all = make(40);
 				run(`read(one, 1)`)
 			}
 			v, _ := r.GetProp(Obj(r.Global()), r.Intern("read"))
-			cl := v.Object().fn().closure
+			cl := r.objFn(v.Object()).closure
 			var site *propCache
 			for i := range cl.ic {
 				if c := &cl.ic[i]; c.shape != nil && c.shape != noShape && !c.getter {

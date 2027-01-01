@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -164,7 +165,7 @@ func jitAgreesForwardForTest(t *testing.T, stress jitStressConfig, setup string,
 		if err != nil {
 			return "", err
 		}
-		return v.String().Go(), nil
+		return rt.strGo(v.String()), nil
 	}
 	for i, src := range rounds {
 		src = "''+(" + src + ")"
@@ -241,7 +242,7 @@ func TestJITForwardingCallsNative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), fmt.Sprint(1000*999/2+1000+8*(1000*999/2+2000)); got != want {
+	if got, want := r.strGo(v.String()), fmt.Sprint(1000*999/2+1000+8*(1000*999/2+2000)); got != want {
 		t.Fatalf("loop(1000) = %s, want %s", got, want)
 	}
 	for i, name := range names {
@@ -254,7 +255,7 @@ func TestJITForwardingCallsNative(t *testing.T) {
 			t.Errorf("f2, inlined in loop's code: %d runs of it for loop(1000), want 0", n)
 		}
 	}
-	if v, err := r.Run(compileForTest(t, "''+many(50)")); err != nil || v.String().Go() != fmt.Sprint(50*49/2+50) {
+	if v, err := r.Run(compileForTest(t, "''+many(50)")); err != nil || r.strGo(v.String()) != fmt.Sprint(50*49/2+50) {
 		t.Fatalf("many(50) = %v, %v", v, err)
 	}
 }
@@ -297,13 +298,13 @@ func TestJITForwardingCalleeFunction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), fmt.Sprint(8*(1000*999/2+3000)); got != want {
+			if got, want := r.strGo(v.String()), fmt.Sprint(8*(1000*999/2+3000)); got != want {
 				t.Fatalf("loop(1000) = %s, want %s", got, want)
 			}
 			if n := jitNativeOrCalleeCodeForTest(t, r, "own").e.ssaStats.goCalls - before; n != 0 {
 				t.Errorf("own: %d calls of Go for loop(1000)'s forwards, want 0", n)
 			}
-			if v, err := r.Run(compileForTest(t, "throws()")); err != nil || v.String().Go() != "t2" {
+			if v, err := r.Run(compileForTest(t, "throws()")); err != nil || r.strGo(v.String()) != "t2" {
 				t.Fatalf("throws() = %v, %v, want t2", v, err)
 			}
 		})
@@ -644,7 +645,9 @@ func TestJITArgcInPlace(t *testing.T) {
 
 // The functions of applyMadeSrc, whose apply_args hands on an arguments
 // object a program's own apply was given and changed: the code hands on the
-// frame's arguments only while no object of them was made.
+// frame's arguments only while no object of them was made. With null as the
+// built-in's this, and with an object, for which alone the native handler
+// enters the function itself.
 func TestJITForwardOfAMadeArgumentsObject(t *testing.T) {
 	t.Parallel()
 	jitOSRAtCompileForTest(t)
@@ -652,16 +655,19 @@ func TestJITForwardOfAMadeArgumentsObject(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, stress := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
-		t.Run(fmt.Sprintf("stress=%v", stress != jitStressConfig{}), func(t *testing.T) {
-			t.Parallel()
-			r := jitAgreesForwardForTest(t, stress, applyMadeSrc, "made(40)", "made(40)", "made(3)")
-			v, err := r.Run(compileForTest(t, "made(40)"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := v.String().Go(); got != applyMadeWant {
-				t.Errorf("got  %s\nwant %s", got, applyMadeWant)
-			}
-		})
+		for _, this := range []string{"null", "ways"} {
+			t.Run(fmt.Sprintf("stress=%v/%s", stress != jitStressConfig{}, this), func(t *testing.T) {
+				t.Parallel()
+				src := strings.ReplaceAll(applyMadeSrc, "show.apply(null,", "show.apply("+this+",")
+				r := jitAgreesForwardForTest(t, stress, src, "made(40)", "made(40)", "made(3)")
+				v, err := r.Run(compileForTest(t, "made(40)"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := r.strGo(v.String()); got != applyMadeWant {
+					t.Errorf("got  %s\nwant %s", got, applyMadeWant)
+				}
+			})
+		}
 	}
 }

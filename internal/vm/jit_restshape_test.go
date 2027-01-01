@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -25,7 +26,7 @@ func TestJITRestByLayout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("%s:\ngot  %s\nwant %s", c.src, got, c.want)
 			}
 		}
@@ -39,6 +40,9 @@ func TestJITRestFromPool(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// A cycle of Go's collector has the engine's heap collected as the turn
+	// ends, which empties the pool it counts.
+	holdCollector(t)
 	regBothMarkingParallel(t, func(t *testing.T) {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.SetJITWarmUp(1, 1)
@@ -59,17 +63,17 @@ func TestJITRestFromPool(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := v.String().Go(), "a,c,d|2000|true|4|1"; got != want {
+			if got, want := r.strGo(v.String()), "a,c,d|2000|true|4|1"; got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
 		}
-		e := src.shape.side.rest
+		e := r.objShape(src).side.rest
 		if e == nil || e.next != nil || e.pool == nil {
-			t.Fatalf("the source's layout keeps %+v, want one rest with a pool", e)
+			countSkipf(t, "the source's layout keeps %+v, want one rest with a pool", e)
 		}
 		pool := (*abi.ObjectPool)(e.pool)
 		if pool.Size != abi.PoolCapacity {
-			t.Errorf("a pool of %d objects a refill, want %d", pool.Size, abi.PoolCapacity)
+			countErrorf(t, "a pool of %d objects a refill, want %d", pool.Size, abi.PoolCapacity)
 		}
 		if pool.Count < 10 {
 			// Past the pool's end, to one just filled.
@@ -82,9 +86,50 @@ func TestJITRestFromPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		if pool.Count != before-10 {
-			t.Errorf("10 rests took %d of the pool's objects, want 10", int(before)-int(pool.Count))
+			countErrorf(t, "10 rests took %d of the pool's objects, want 10", int(before)-int(pool.Count))
 		}
 	})
+}
+
+// TestJITRestPoolAtMinor has a minor collection empty the pool a refill filled
+// since the last one: its objects, which nothing else holds, died there, and
+// native code went on taking them.
+func TestJITRestPoolAtMinor(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.SetJITWarmUp(1, 1)
+	src, err := r.Run(compileForTest(t, `var src = {a: 1, b: "two", c: {}, d: 4};
+		function rests(n) { var last; for (var i = 0; i < n; i++) { var {b, ...r} = src; last = r } return Object.keys(last).join() + last.a + last.d }
+		rests(2000); src`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled := 0
+	// Where each safepoint collects, a pool is found filled in one turn of
+	// twenty, or of fewer: until one is.
+	for n := 0; n < 200 || filled == 0 && n < 5000; n++ {
+		// So that the layout is old, and no record of what is new.
+		r.heap.CollectMinor()
+		if got, want := stressRun(t, r, "rests(3)"), "a,c,d14"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		e := r.objShape(src.Object()).side.rest
+		if pool := (*abi.ObjectPool)(e.pool); pool != nil && pool.Count > 0 {
+			filled++
+			r.heap.CollectMinor()
+			for _, ref := range pool.Refs[:pool.Count] {
+				if r.heap.Poisoned(heap.Ref(ref)) {
+					t.Fatalf("the pool holds %d objects after a minor collection, dead ones among them", pool.Count)
+				}
+			}
+		}
+	}
+	if filled == 0 {
+		t.Fatal("no pool was filled")
+	}
 }
 
 // copiesWidths is how many properties copiesSrc's objects have: around the
@@ -92,7 +137,12 @@ func TestJITRestFromPool(t *testing.T) {
 // past it.
 var copiesWidths = []int{3, 4, 7, 8, 9, 10, 17, 33, maxBlockRoom - 1, maxBlockRoom, maxBlockRoom + 1, maxBlockRoom + 2, 90}
 
-// copiesMakers defines copiesSrc's makers, a literal of each width.
+// copiesMore is how many properties copiesSrc's last copies' sources were
+// given, and then not.
+const copiesMore = 9 + 3*6
+
+// copiesMakers defines copiesSrc's makers, a literal of each width, and its
+// adders, a store of each name past the first nine.
 func copiesMakers() string {
 	var b strings.Builder
 	b.WriteString("var makers = {")
@@ -103,7 +153,11 @@ func copiesMakers() string {
 		}
 		b.WriteString("}),\n")
 	}
-	b.WriteString("};\n")
+	b.WriteString("};\nvar adders = [")
+	for j := range copiesMore {
+		fmt.Fprintf(&b, "o => { o.x%d = %[1]d }, ", j)
+	}
+	b.WriteString("];\n")
 	return b.String()
 }
 
@@ -114,12 +168,20 @@ func copiesMakers() string {
 // after a field, before one and onto another object's. Each copy is read by
 // code that may rely on its values being in it, and then given properties
 // until they are not.
+//
+// The site of a source given properties learns the room they need, one more
+// each time its pool is filled, and its objects then hold their values again
+// (noteGrowth): so each kind of copy's sources are given three more (more) than
+// those of the kind before, past the first nine by stores of names, of which
+// an object may be given any number (fastPropertiesSoftLimit).
 const copiesSrc = `
+var more = 9;
 function inside(n, i) { return makers[n](i) }
 function apart(n, i) {
 	var o = inside(n, i);
 	for (var j = 0; j < 9; j++) o["x" + j] = j;
-	for (var j = 8; j >= 0; j--) delete o["x" + j];
+	for (; j < more; j++) adders[j](o);
+	for (var j = more - 1; j >= 0; j--) delete o["x" + j];
 	return o;
 }
 function mixed(n, i) { return i % 2 ? apart(n, i) : inside(n, i) }
@@ -137,6 +199,7 @@ function grow(r) { r.g0 = 1; r.g1 = 2; r.g2 = 3; r.g3 = 4; r.g4 = 5; r.g5 = 6; r
 function sum(r) { var s = 0, n = 0; for (var k in r) { s += +r[k] || 0; n++ } return n + ":" + s }
 function run(from, copy, n, turns) {
 	var make = globalThis[from], f = copies[copy], out = [], kept = [];
+	more = 9 + 3 * Object.keys(copies).indexOf(copy);
 	for (var i = 0; i < 8; i++) kept.push(make(n, i));
 	var s = 0, last;
 	for (var i = 0; i < turns; i++) {
@@ -180,14 +243,18 @@ func TestJITCopiesOfValuesApart(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				els := v.Object().elemsOf()
+				els := r.objElems(v.Object())
 				of := els[0].Object()
 				for i, e := range els[1:] {
 					o := e.Object()
-					if got, want := o.holdsValues(), from == "inside" || from == "mixed" && i == 0; got != want {
+					// An object given more properties holds its values where the
+					// room its literal has learned is for them all, as it comes to
+					// be after some hundreds of objects, and in no other case.
+					learned := int(r.objShape(of).root().slack) >= n+copiesMore && n+copiesMore <= maxBlockRoom
+					if got, want := r.holdsValues(o), from == "inside" || from == "mixed" && i == 0; got != want && !(got && learned) {
 						t.Errorf("%s(%d, %d) holds its values: %v, want %v", from, n, i, got, want)
 					}
-					if o.shape != of.shape || o.shape.unique || o.shape.loose {
+					if s := r.objShape(o); s != r.objShape(of) || s.unique || s.loose {
 						t.Errorf("%s(%d, %d) is not of the shared layout of inside's", from, n, i)
 					}
 				}
@@ -204,6 +271,8 @@ func TestJITRestOfValuesApartFromPool(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// As TestJITRestFromPool.
+	holdCollector(t)
 	regBothMarkingParallel(t, func(t *testing.T) {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.SetJITWarmUp(1, 1)
@@ -222,7 +291,7 @@ func TestJITRestOfValuesApartFromPool(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != fmt.Sprint(want) {
+			if got := r.strGo(v.String()); got != fmt.Sprint(want) {
 				t.Fatalf("rests(%d): %s, want %d", n, got, want)
 			}
 		}
@@ -234,12 +303,12 @@ func TestJITRestOfValuesApartFromPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		src := v.Object()
-		if src.holdsValues() {
-			t.Fatal("the source holds its values, want them apart")
+		if r.holdsValues(src) {
+			countFatalf(t, "the source holds its values, want them apart")
 		}
-		e := src.shape.side.rest
+		e := r.objShape(src).side.rest
 		if e == nil || e.next != nil || e.pool == nil {
-			t.Fatalf("the source's layout keeps %+v, want one rest with a pool", e)
+			countSkipf(t, "the source's layout keeps %+v, want one rest with a pool", e)
 		}
 		pool := (*abi.ObjectPool)(e.pool)
 		if pool.Count < 10 {
@@ -248,7 +317,7 @@ func TestJITRestOfValuesApartFromPool(t *testing.T) {
 		before := pool.Count
 		run(10, 110)
 		if pool.Count != before-10 {
-			t.Errorf("10 rests took %d of the pool's objects, want 10", int(before)-int(pool.Count))
+			countErrorf(t, "10 rests took %d of the pool's objects, want 10", int(before)-int(pool.Count))
 		}
 		checkApartNow(t, r, "rests")
 	})

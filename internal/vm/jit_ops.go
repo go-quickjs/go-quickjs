@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -52,7 +53,7 @@ func (f *jitRegFeedback) regChainValue(rpc, reg, n int) (Value, bool) {
 		if !ok || !recv.IsObject() {
 			return Undefined, false
 		}
-		prop := recv.Object().getOwnVisible(cl.names[f.rc.SiteName[site]])
+		prop := f.fb.r.objGetOwnVisible(recv.Object(), cl.names[f.rc.SiteName[site]])
 		if !prop.ok() || prop.flags()&propAccessor != 0 {
 			return Undefined, false
 		}
@@ -65,10 +66,11 @@ func (f *jitRegFeedback) regChainValue(rpc, reg, n int) (Value, bool) {
 		return f.fb.r.jitGlobalValue(cl, name)
 	case bytecode.RGetUpval, bytecode.RGetUpvalCheck:
 		k := int(w.BC())
-		if k >= len(cl.upvalues) || cl.upvalues[k] == nil {
+		caps := f.fb.r.someCaptures(cl)
+		if k >= len(caps) || caps[k] == 0 {
 			return Undefined, false
 		}
-		if v := cl.upvalues[k].get(); !v.IsUninitialized() {
+		if v := f.fb.r.getUpval(caps[k]); !v.IsUninitialized() {
 			return v, true
 		}
 	}
@@ -94,7 +96,7 @@ func (f *jitRegFeedback) InstanceOf(pc int) (ssa.InstanceOfSite, bool) {
 // register pc rpc, an instanceof's, of the register code alone: the
 // snapshot asks it so, by register pc (jit_snapinstanceof.go).
 func (f *jitRegFeedback) instanceOfAt(rpc int, w bytecode.RInstr) (ssa.InstanceOfSite, bool) {
-	if w.Op() != bytecode.RInstanceOf && w.Op() != bytecode.RInstanceOfNext || f.fb.r.hasInstanceFn == nil {
+	if w.Op() != bytecode.RInstanceOf && w.Op() != bytecode.RInstanceOfNext || f.fb.r.hasInstanceFn == 0 {
 		return ssa.InstanceOfSite{}, false
 	}
 	if v, ok := f.regDefined(rpc, int(w.C())); ok && v.IsObject() {
@@ -156,12 +158,12 @@ func (r *Runtime) jitRegCallMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	switch a := wb + int(w.A()) + 2; {
 	case !callee.IsObject():
 		return
-	case op == bytecode.RCallMW && w.X() == 2 && r.strReplaceFn != nil && callee.Object() == r.strReplaceFn:
+	case op == bytecode.RCallMW && w.X() == 2 && r.strReplaceFn != 0 && callee.Object() == r.strReplaceFn:
 		// The replace leaf's (Leaf), of a pattern that is no RegExp or a
 		// template that is no string -- s.replace('b', f) -- which its
 		// check never takes: left so, the call left native code at every
 		// call.
-		if pat, tmpl := r.stack[a], r.stack[a+1]; pat.IsObject() && pat.Object().class == ClassRegExp && tmpl.IsString() {
+		if pat, tmpl := r.stack[a], r.stack[a+1]; pat.IsObject() && r.objClass(pat.Object()) == ClassRegExp && tmpl.IsString() {
 			return
 		}
 	default:
@@ -259,11 +261,11 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int, st *abi.GoCallState)
 			if sp := uintptr(jitLevelOf(ctx).Stack()); sp != 0 {
 				if slot := st.Frame.Header[abi.LevelClosure]; slot >= 0 && len(r.stack) != 0 {
 					base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
-					const vs = unsafe.Sizeof(Value{})
+					const vs = unsafe.Sizeof(Value(0))
 					if sp >= base {
 						if off := sp - base; off < uintptr(len(r.stack))*vs && off&(vs-1) == 0 {
 							if si := int(off/vs) + int(slot); si < len(r.stack) {
-								cl = (*closure)(r.stack[si].ref)
+								cl = *(**closure)(unsafe.Pointer(&r.stack[si]))
 							}
 						}
 					}
@@ -330,7 +332,7 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int, st *abi.GoCallState)
 // length native code makes (jitArrayRoom), which needs nothing run: the
 // next compile takes its arrays from a pool (regAllocSite), the code stale
 // from here. It reports whether it learned it.
-func (r *Runtime) jitRegAllocSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, w bytecode.RInstr, o *Object) bool {
+func (r *Runtime) jitRegAllocSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, w bytecode.RInstr, o Object) bool {
 	// The length, in the window's register past the receiver's, the call
 	// having written its result elsewhere: the frame's as an exit wrote it.
 	n := Undefined
@@ -344,17 +346,17 @@ func (r *Runtime) jitRegAllocSeen(f *frame, c *regCode, e *jitRegEntry, rpc int,
 // given: at a call of Go native code made, its operand, which the frame's
 // register may not hold, native code keeping values in the frame's
 // registers as it found them.
-func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecode.RInstr, o *Object, n Value) bool {
+func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecode.RInstr, o Object, n Value) bool {
 	argc := int(w.X())
 	if argc > 16 {
 		return false
 	}
 	room := 0
 	if argc == 1 {
-		if !n.IsNumber() || n.num < 0 || n.num != math.Trunc(n.num) {
+		if !n.IsNumber() || n.Number() < 0 || n.Number() != math.Trunc(n.Number()) {
 			return false
 		}
-		if room = jitArrayRoom(n.num); room == 0 {
+		if room = jitArrayRoom(n.Number()); room == 0 {
 			return false
 		}
 	} else if argc >= 2 {
@@ -371,6 +373,7 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 	if argc >= 1 {
 		pool = r.jitNewArrayPool(o, room)
 	}
+	l.took()
 	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: jitWeakObjOf(o), pool: pool})
 	r.jitRegReopt(f.cl, e)
 	return true
@@ -405,7 +408,7 @@ func (q *jitCallCtx) allocSite(rpc int, w bytecode.RInstr, argc int) (ssa.CallSi
 		}
 		k := src.keep()
 		k.holders, k.pools = append(k.holders, arrayCtor), append(k.pools, x.pool)
-		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(arrayCtor)), ThisSlot: -1,
+		return ssa.CallSite{Callee: uintptr(arrayCtor), ThisSlot: -1,
 			Pool: uintptr(unsafe.Pointer(x.pool)), Alloc: true, Array: true,
 			PoolRoom: uint8(min(src.poolRoom(x.pool), 255)), Argc: argc}, true
 	}
@@ -425,7 +428,9 @@ func (f *jitRegFeedback) Closure(pc int) (ssa.ClosureSite, bool) {
 	if !ok || op != ir.Closure || !jitClosureAsked(fb, w) {
 		return ssa.ClosureSite{}, false
 	}
-	return jitClosureOf(f.p, f.rc, fb.cl.consts, pc, func(rpc, k int) (*abi.ObjectPool, bool) {
+	return jitClosureOf(f.p, f.rc, fb.cl.consts, pc, func(rpc, k int) *closure {
+		return fb.r.templateOf(fb.cl.consts[k])
+	}, func(rpc, k int) (*abi.ObjectPool, bool) {
 		l := fb.r.jitRegClosureLiteral(fb.e, fb.cl, rpc, k)
 		if l == nil {
 			return nil, false
@@ -443,7 +448,7 @@ func jitClosureAsked(fb *jitFeedback, w bytecode.RInstr) bool {
 		return false
 	}
 	k := int(w.BC())
-	return k < len(fb.cl.consts) && !jitNeedsMaker(fb.cl.consts[k]) && fb.cl.consts[k].template() != nil
+	return k < len(fb.cl.consts) && !fb.r.jitNeedsMaker(fb.cl.consts[k]) && fb.r.templateOf(fb.cl.consts[k]) != nil
 }
 
 // jitClosureOf is Closure's answer at the program's instruction pc of p,
@@ -451,13 +456,13 @@ func jitClosureAsked(fb *jitFeedback, w bytecode.RInstr) bool {
 // and pool made by literal (jitRegClosureLiteral), of the register pc and
 // the constant: of the live state, or a snapshot's gather's, which made it
 // by register pc.
-func jitClosureOf(p *ir.Program, rc *bytecode.RegCode, consts []Value, pc int, literal func(rpc, k int) (*abi.ObjectPool, bool)) (ssa.ClosureSite, bool) {
+func jitClosureOf(p *ir.Program, rc *bytecode.RegCode, consts []Value, pc int, tplOf func(rpc, k int) *closure, literal func(rpc, k int) (*abi.ObjectPool, bool)) (ssa.ClosureSite, bool) {
 	w := rc.Code[p.Origin[pc]]
 	k := int(w.BC())
 	if k >= len(consts) || k >= len(rc.Caps) {
 		return ssa.ClosureSite{}, false
 	}
-	t := consts[k].template()
+	t := tplOf(int(p.Origin[pc]), k)
 	if t == nil {
 		return ssa.ClosureSite{}, false
 	}
@@ -491,7 +496,8 @@ func jitClosureOf(p *ir.Program, rc *bytecode.RegCode, consts []Value, pc int, l
 	// register 1 the value bound (jitRegThisBound), so that capturing the
 	// value is exact.
 	arrow := t.fn.Kind == bytecode.KindArrow
-	return ssa.ClosureSite{Pool: uintptr(unsafe.Pointer(pool)), Captures: caps, LexThis: arrow, LexThisReg: arrow}, true
+	return ssa.ClosureSite{Pool: uintptr(unsafe.Pointer(pool)), Captures: caps, LexThis: arrow, LexThisReg: arrow,
+		LexThisAt: int32(heap.ArrowThisAt(len(caps)))}, true
 }
 
 // jitRegClosureLiteral is the pool of closures of cl's constant k, its
@@ -505,7 +511,8 @@ func (r *Runtime) jitRegClosureLiteral(e *jitEntry, cl *closure, rpc, k int) *ji
 	}
 	tmpl := cl.consts[k]
 	// A pool holds closures of it by the several.
-	tmpl.template().made.Store(2)
+	r.templateOf(tmpl).made.Store(2)
+	e.took()
 	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), fn: cl.fn, tmpl: tmpl, env: cl.env})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(&jitPoolSource{tmpl: tmpl, fn: cl.fn, env: cl.env})
@@ -524,7 +531,11 @@ func (f *jitRegFeedback) CellsPool() (uintptr, []int32, bool) {
 	if fb.e != nil && fb.root == nil && fb.cl != nil {
 		pool = &fb.e.cellsPool
 	}
-	return jitCellsPoolOf(f.p, pool, fb.keep())
+	addr, cells, ok := jitCellsPoolOf(f.p, pool, fb.keep())
+	if ok && pool != nil && *pool != nil && (*pool).Count == 0 {
+		fb.r.jitFillCells(*pool)
+	}
+	return addr, cells, ok
 }
 
 // jitCellsPoolOf is CellsPool's answer of the program p, of the pool *pool
@@ -547,7 +558,6 @@ func jitCellsPoolOf(p *ir.Program, pool **abi.ObjectPool, k *jitFeedback) (uintp
 	}
 	if *pool == nil {
 		*pool = &abi.ObjectPool{Size: abi.PoolSize, Cells: uint64(len(regs))}
-		jitFillCells(*pool)
 	}
 	k.pools = append(k.pools, *pool)
 	return uintptr(unsafe.Pointer(*pool)), cells, true
@@ -578,7 +588,7 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 			return false
 		}
 		a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
-		if a.IsObject() && a.Object().class == ClassObject && jitGrowBreaks(a.Object(), 1) {
+		if a.IsObject() && r.objClass(a.Object()) == ClassObject && r.jitGrowBreaks(a.Object(), 1) {
 			return false
 		}
 		switch op {
@@ -595,27 +605,27 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 			}
 		case bytecode.RSetFuncName:
 			if a.IsObject() {
-				if fd := a.Object().fn(); fd != nil {
-					fd.name = nameOf(functionNameFromKey(b, uint32(regAt(c.code, rpc).C())))
+				if fd := r.ownFn(a.Object()); fd != nil {
+					fd.name = nameOf(r.functionNameFromKey(b, uint32(regAt(c.code, rpc).C())))
+					r.heap.ObjectBarrier(heap.Ref(a.Object()))
 				}
 			}
 		case bytecode.RSetHomeObject:
 			if a.IsObject() && b.IsObject() {
-				if fd := a.Object().fn(); fd != nil {
-					fd.setHomeObject(b.Object())
-				}
+				r.setHome(a.Object(), b.Object())
 			}
 		case bytecode.RSetFieldInit:
 			if a.IsObject() && b.IsObject() {
-				if fd := a.Object().fn(); fd != nil {
+				if fd := r.ownFn(a.Object()); fd != nil {
 					fd.setFieldInit(b.Object())
+					r.heap.ObjectBarrier(heap.Ref(a.Object()))
 				}
 			}
 		default:
 			if a.IsObject() {
 				key := regName(cl, c, rpc, regAt(c.code, rpc).C())
 				r.materializeFunctionProp(a.Object(), key)
-				a.Object().setOwnRaw(key, b, propWritable|propConfigurable)
+				r.objSetOwnRaw(a.Object(), key, b, propWritable|propConfigurable)
 			}
 		}
 		*jitGoKept(ctx) = Undefined
@@ -626,25 +636,26 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 		}
 		v := jitGoArg(ctx, 0)
 		if v.IsString() {
-			*jitGoKept(ctx) = Int(v.String().Len())
+			*jitGoKept(ctx) = Int(r.strLen(v.String()))
 			return true
 		}
 		if v.IsObject() {
 			o := v.Object()
-			if o.class == ClassArray {
-				*jitGoKept(ctx) = Uint32(o.arrayLength())
+			cls := r.objClass(o)
+			if cls == ClassArray {
+				*jitGoKept(ctx) = Uint32(r.objArrayLength(o))
 				return true
 			}
-			if o.class == ClassObject {
-				if idx := o.findOwn(atomLength); idx >= 0 {
-					if p := (ownProp{o, idx}); p.flags()&propAccessor == 0 {
-						*jitGoKept(ctx) = p.value()
+			if cls == ClassObject {
+				if idx := r.objFindOwn(o, atomLength); idx >= 0 {
+					if r.objShape(o).keys[idx].flags&propAccessor == 0 {
+						*jitGoKept(ctx) = r.objValAt(o, int(idx))
 						return true
 					}
 					return false
 				}
 			}
-			if o.class == ClassFunction {
+			if cls == ClassFunction {
 				// One whose length was deleted, most often: a prototype's,
 				// which no code here reads through the megamorphic cache.
 				if res, ok := r.jitFuncLengthOf(o); ok {
@@ -690,7 +701,8 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 	if n < 1 || n != jitcompile.GoOperands(in.Op, in.A) {
 		return false
 	}
-	args := jitGoArgsView(ctx, 0, n)
+	var argBuf [abi.MaxGoArgs]Value
+	args := jitGoArgsInto(ctx, argBuf[:], 0, n)
 	v, ok := r.jitOpFrameless(nil, in, args)
 	if !ok {
 		return false
@@ -727,8 +739,8 @@ func (q *jitCallCtx) wholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 		// runtime's cache of how generators iterate (mir's genForOf); Go
 		// makes any other, an array's without a frame (jitForOfPlain).
 		site.ForOf = true
-		if realm.genNextFn != nil && realm.genIterFn != nil {
-			site.GenIter, site.GenIterFn, site.GenNext = realm.genIteration, uintptr(unsafe.Pointer(realm.genIterFn)), uintptr(unsafe.Pointer(realm.genNextFn))
+		if realm.genNextFn != 0 && realm.genIterFn != 0 {
+			site.GenIter, site.GenIterFn, site.GenNext = realm.genIteration, uintptr(realm.genIterFn), uintptr(realm.genNextFn)
 		}
 	case argc == 1 && op == bytecode.RForInStart:
 		// A for...in's cursor, of the object, which Go makes without a
@@ -744,7 +756,7 @@ func (q *jitCallCtx) wholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 		// An object pattern's rest, of the source and the keys left out,
 		// by the source's layout (restshape.go). The realm's Object.prototype
 		// is what it was made with: a compile in the background may read it.
-		site.ObjectRest = uintptr(unsafe.Pointer(realm.realm.proto.object))
+		site.ObjectRest = uintptr(realm.realm.proto.object)
 	case argc != 2:
 		return nil
 	case op == bytecode.RDefineField:
@@ -797,7 +809,7 @@ func (r *Runtime) jitRegReadSeen(f *frame, c *regCode, run jitRegRun, rpc int, r
 	if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
 		if (op.plain() || op.method) && recv.IsObject() {
 			o := recv.Object()
-			if a, ok := r.jitOwnAccessorCaseOf(o, o.shape, op.key, false); ok {
+			if a, ok := r.jitOwnAccessorCaseOf(o, r.objShape(o), op.key, false); ok {
 				if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
 					r.jitRegReopt(f.cl, run.e)
 				}
@@ -838,12 +850,12 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 		return false
 	}
 	recv, key := jitGoArg(ctx, 0), Atom(ctx.GoOp>>abi.GoOpIndexShift)
-	if key == atomName && recv.IsObject() && recv.Object().synthesizes(key) {
+	if key == atomName && recv.IsObject() && r.objSynthesizes(recv.Object(), key) {
 		// A function's own name, made at its first read, which native code
 		// finds from then on; one made already is read by code that does
 		// not look there yet, which learns to (jitOwnNameSeen).
-		if fd := recv.Object().fn(); fd != nil && !fd.name.made() {
-			*jitGoKept(ctx) = fd.nameValue()
+		if fd := r.objFn(recv.Object()); fd != nil && !fd.name.made() {
+			*jitGoKept(ctx) = r.nameValue(recv.Object(), fd)
 			return true
 		}
 		return false
@@ -858,9 +870,9 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 		// prototype chain runs no script and teaches jitRegReadSeen /
 		// jitPolySeenOp nothing; return undefined without building a frame.
 		if recv.IsObject() {
-			if o := recv.Object(); o.class == ClassArray && !key.IsIndex() && key != atomLength {
-				for p := o; p != nil; p = p.proto() {
-					if !shapeClass(p.class) || p.synthesizes(key) || p.findOwn(key) >= 0 {
+			if o := recv.Object(); r.objClass(o) == ClassArray && !key.IsIndex() && key != atomLength {
+				for p := o; p != 0; p = r.objProto(p) {
+					if !shapeClass(r.objClass(p)) || r.objSynthesizes(p, key) || r.objFindOwn(p, key) >= 0 {
 						return false
 					}
 				}
@@ -887,27 +899,32 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 // it, would have made its length a property (settleOwnNames), found by a
 // search of its table at every read after. An accessor's and a proxy's it
 // leaves to a frame.
-func (r *Runtime) jitFuncLengthOf(o *Object) (Value, bool) {
-	h := o
-	for depth := 0; h != nil && h.class == ClassFunction; h, depth = h.proto(), depth+1 {
+func (r *Runtime) jitFuncLengthOf(o Object) (Value, bool) {
+	for depth := 0; o != 0; depth++ {
+		h := r.head(o)
+		if headClass(h) != ClassFunction {
+			break
+		}
 		if depth > maxChainDepth {
 			return Undefined, false
 		}
-		if h.synthesizes(atomLength) {
-			fd := h.fn()
-			if fd == nil {
+		fd, _ := r.refs.Payload(h).(*funcData)
+		if fd == nil {
+			return Undefined, false
+		}
+		if !fd.propsMaterialized {
+			return Int(int(fd.length)), true // not in its table yet (objSynthesizes)
+		}
+		s := r.headShape(h)
+		if j := s.find(int(r.refs.PropsLen(h)), atomLength); j >= 0 {
+			if s.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return Undefined, false
 			}
-			return Int(int(fd.length)), true
+			return r.headVal(h, j), true
 		}
-		if j := h.findOwn(atomLength); j >= 0 {
-			if h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
-				return Undefined, false
-			}
-			return h.vals()[j], true
-		}
+		o = r.headProto(h, s)
 	}
-	return r.jitTableRead(h, atomLength)
+	return r.jitTableRead(o, atomLength)
 }
 
 // jitMegaFilled fills the megamorphic cache for a read of key from recv and
@@ -926,21 +943,22 @@ func (r *Runtime) jitMegaFilled(recv Value, key Atom) bool {
 func (r *Runtime) jitMegaFillRead(recv Value, key Atom) (*Value, bool) {
 	if !recv.IsObject() {
 		proto := r.jitPrimProto(recv, key)
-		if proto == nil {
+		if proto == 0 {
 			return nil, false
 		}
 		r.jitMegaFillPrim(recv, key)
 		return nil, r.jit.megaAnswers(proto, key)
 	}
 	o := recv.Object()
-	if o.class != ClassObject && o.class != ClassFunction {
+	cls := r.objClass(o)
+	if cls != ClassObject && cls != ClassFunction {
 		return nil, false
 	}
 	r.jit.megaFill(o, key)
 	if slot, absent := r.jitMegaProtoSlot(o, key); slot != nil {
 		return slot, true
 	} else if absent {
-		return &Undefined, true
+		return &jitUndefinedCell, true
 	}
 	return nil, r.jit.megaAnswers(o, key)
 }
@@ -1000,8 +1018,8 @@ func (f *jitRegFeedback) PureBody() bool {
 // right after gen_entry -- and keeps no arguments; no arguments object, no
 // direct eval, no receiver coerced that its body reads, no rare part; its
 // prototype its own data property holding an object.
-func (r *Runtime) jitRegGenMakeable(o *Object, cl *closure) bool {
-	fd := o.fn()
+func (r *Runtime) jitRegGenMakeable(o Object, cl *closure) bool {
+	fd := r.objFn(o)
 	if fd == nil || fd.native != nil || fd.bound || fd.arrow || fd.closure == nil || fd.closure.realm != r.Realm || cl == nil ||
 		fd.closure.scope() != cl.scope() || r.debug != nil {
 		return false
@@ -1012,10 +1030,10 @@ func (r *Runtime) jitRegGenMakeable(o *Object, cl *closure) bool {
 		!fn.Generator || fn.Async || fn.UsesArguments || fn.HasDirectEval || fn.UsesThis && fn.CoerceThis {
 		return false
 	}
-	if x := fd.extra; x != nil && (len(x.with()) != 0 || x.lexThisRef != nil || x.evalVars() != nil) {
+	if x := fd.extra; x != nil && (len(x.with()) != 0 || x.lexThisRef != nil || x.evalVars() != 0) {
 		return false
 	}
-	p := o.getOwn(atomPrototype)
+	p := r.objGetOwn(o, atomPrototype)
 	return p.ok() && p.flags()&(propAccessor|propPrivate|propDeleted) == 0 && p.value().IsObject()
 }
 
@@ -1029,7 +1047,7 @@ func (r *Runtime) jitRegGenMakeSeen(f *frame, e *jitRegEntry, rpc int, callee Va
 		return
 	}
 	o := callee.Object()
-	if fd := o.fn(); fd == nil || fd.closure == nil || !fd.closure.fn.Generator {
+	if fd := r.objFn(o); fd == nil || fd.closure == nil || !fd.closure.fn.Generator {
 		return
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
@@ -1042,6 +1060,7 @@ func (r *Runtime) jitRegGenMakeSeen(f *frame, e *jitRegEntry, rpc int, callee Va
 		}
 	}
 	if r.jitRegGenMakeable(o, f.cl) {
+		l.took()
 		l.genMakes = append(l.genMakes, jitGenMake{pc: int32(rpc), obj: o})
 		r.jitRegGenLearned(f.cl, e)
 	}
@@ -1081,7 +1100,7 @@ func (q *jitCallCtx) genMakeSite(rpc int, site *ssa.CallSite) {
 		k.pools, k.holders = append(k.pools, m.pool), append(k.holders, o)
 		c := m.c
 		from := int(c.genFrom)
-		site.GenMake, site.Pool, site.ProtoIndex, site.ProtoKey = uintptr(unsafe.Pointer(o)), uintptr(unsafe.Pointer(m.pool)), m.protoIndex, uint32(atomPrototype)
+		site.GenMake, site.Pool, site.ProtoIndex, site.ProtoKey = uintptr(o), uintptr(unsafe.Pointer(m.pool)), m.protoIndex, uint32(atomPrototype)
 		site.Params, site.LocalCount, site.GenArgAt = int(c.params), int(c.numRegs)-from, 2-from
 		if from == 0 {
 			site.GenThisAt = 2
@@ -1094,14 +1113,14 @@ func (q *jitCallCtx) genMakeSite(rpc int, site *ssa.CallSite) {
 // the code learned it calls there, makes natively (jitGenMakeFact): its
 // generators' pool, made at its first ask, where o is one native code may
 // make generators of.
-func (f *jitRegFeedback) regGenMakeOf(rpc int, o *Object) jitGenMakeFact {
+func (f *jitRegFeedback) regGenMakeOf(rpc int, o Object) jitGenMakeFact {
 	fb := f.fb
 	if !fb.r.jitRegGenMakeable(o, fb.cl) {
 		return jitGenMakeFact{}
 	}
 	pool := fb.r.jitGenMakePool(fb.e, rpc, o)
-	i := o.findOwn(atomPrototype)
-	c := fb.r.regGenOf(o.fn().closure, o)
+	i := fb.r.objFindOwn(o, atomPrototype)
+	c := fb.r.regGenOf(fb.r.objFn(o).closure, o)
 	if pool == nil || i < 0 || c == nil {
 		return jitGenMakeFact{}
 	}
@@ -1123,7 +1142,7 @@ func (f *jitRegFeedback) regGenMakeOf(rpc int, o *Object) jitGenMakeFact {
 // a loop's /x/.exec(s), the leaf's call each time round, had a RegExp made
 // by every pool's refill of all of its RegExps.
 func (r *Runtime) jitRegExpLeafGive(pool *abi.ObjectPool, test bool, recv Value, args []Value) {
-	if len(args) > 0 && args[0].IsObject() || r.regexpLitMethod(false) == nil || test && r.regexpLitMethod(true) == nil {
+	if len(args) > 0 && args[0].IsObject() || r.regexpLitMethod(false) == 0 || test && r.regexpLitMethod(true) == 0 {
 		return
 	}
 	r.jitRegExpPoolGive(pool, recv)
@@ -1138,19 +1157,20 @@ func (r *Runtime) jitRegExpLeafGive(pool *abi.ObjectPool, test bool, recv Value,
 // added, RegExp.prototype as the realm built it; the pool not full.
 func (r *Runtime) jitRegExpPoolGive(pool *abi.ObjectPool, recv Value) {
 	if !recv.IsObject() || pool.Count >= pool.Size || pool.Count >= abi.PoolCapacity ||
-		r.regexpProtoShape == nil || r.proto.regexp.shape != r.regexpProtoShape {
+		r.regexpProtoShape == nil || r.objShape(r.proto.regexp) != r.regexpProtoShape {
 		return
 	}
 	src := (*jitPoolSource)(pool.Source)
 	o := recv.Object()
-	if src == nil || src.lit == nil || o.proto() != (*Object)(pool.Proto) || o.class != ClassRegExp || int(o.valn) != 1 {
+	if src == nil || src.lit == nil || r.objProto(o) != Object(pool.ProtoRef) || r.objClass(o) != ClassRegExp || int(r.objValn(o)) != 1 {
 		return
 	}
-	ro := (*regexpObject)(unsafe.Pointer(o))
-	if ro.rd.re != &ro.re || ro.rd.realm != r.Realm || ro.side.data != any(&ro.rd) || ro.re.Source() != src.lit.Str {
+	rd, ok := r.objData(o).(*regexpData)
+	if !ok || rd == nil || rd.re != &rd.inlineRe || rd.realm != r.Realm || rd.re.Source() != src.lit.Str {
 		return
 	}
-	o.vals()[0] = Int(0)
-	pool.Objects[pool.Count] = unsafe.Pointer(o)
+	r.storeProp(o, 0, Int(0))
+	pool.Refs[pool.Count] = uint32(o)
 	pool.Count++
+	r.jit.young.pool(pool)
 }

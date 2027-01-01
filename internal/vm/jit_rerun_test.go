@@ -31,7 +31,7 @@ func TestJITProgramRerunsKeepLayouts(t *testing.T) {
 		if got := runProgramForTest(t, r, fn).Number(); got != 4506000 {
 			t.Fatalf("run %d: got %v", run, got)
 		}
-		cl := globalObject(r, "make").fn().closure
+		cl := r.objFn(globalObject(r, "make")).closure
 		found := 0
 		// Register code's literals, which its functions' states that
 		// outlive their compiles hold (jitRegFeedback's literalAt), by

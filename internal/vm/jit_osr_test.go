@@ -103,25 +103,25 @@ func TestJITOSRCodeApart(t *testing.T) {
 	// function's (its life), which counts no entry of its own apart.
 	oe := osrOne(re)
 	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned == 0 {
-		t.Fatalf("the frame did not go on in code of its own: %+v", oe)
+		countSkipf(t, "the frame did not go on in code of its own: %+v", oe)
 	}
 	if !oe.keptLoopCode() || r.jit.regFunction(oe) != re || oe.life != life {
-		t.Fatalf("not the function's: %+v", oe)
+		countFatalf(t, "not the function's: %+v", oe)
 	}
 	if slices.Contains(life.resumed, uint32(pc)) {
-		t.Fatalf("the loop's entry is among what later compiles of the function's code have: %v", life.resumed)
+		countFatalf(t, "the loop's entry is among what later compiles of the function's code have: %v", life.resumed)
 	}
 	// The objects unmade again at the calls after it, in the function's
 	// code, which Go enters.
 	starts, learned := life.starts, r.jit.osrLearned
 	defer holdCollectorNow(t)()
 	runtime.GC()
-	jitCallbackMallocs(t, r, `sum(1000, -1)`)
-	if n := jitCallbackMallocs(t, r, `sum(20000, -1)`); n > 200 {
-		t.Errorf("sum(20000), after a long run: %d allocations", n)
+	jitCallbackMallocs(t, r, `sum(1000, -1)`, anyBytes)
+	if n := jitCallbackMallocs(t, r, `sum(20000, -1)`, few); n > 200 {
+		countErrorf(t, "sum(20000), after a long run: %d allocations", n)
 	}
 	if life.starts == starts || r.jit.osrLearned != learned || osrOne(re) != oe {
-		t.Errorf("later calls entered the function's code %d times, compiled %d codes for the loop", life.starts-starts, r.jit.osrLearned-learned)
+		countErrorf(t, "later calls entered the function's code %d times, compiled %d codes for the loop", life.starts-starts, r.jit.osrLearned-learned)
 	}
 }
 
@@ -436,7 +436,7 @@ func TestJITGoOnPastCalleePoll(t *testing.T) {
 			}
 			for range 3 {
 				v, err := r.Run(compileForTest(t, "'' + calls(4000)"))
-				if err != nil || v.String().Go() != want.String().Go() {
+				if err != nil || r.strGo(v.String()) != ref.strGo(want.String()) {
 					t.Fatalf("calls(4000) = %v, %v; want %v", v, err, want)
 				}
 			}

@@ -23,9 +23,9 @@ import (
 
 // A routine's number: its place in Layout's Routines.
 const (
-	rBarrier = iota
-	rClear
-	rSlotStore
+	rObjBarrier = iota
+	rPropBarrier
+	rElemBarrier
 	rSet
 	rSetAdd
 	rTyped
@@ -102,9 +102,9 @@ func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	// write-back writes, whatever the code that reaches them holds.
 	c.maxX, c.wbRegs = cacheRegs[len(cacheRegs)-1], len(cacheRegs)
 	var labels [NumRoutines]Label
-	labels[rBarrier] = c.barrierRoutine()
-	labels[rClear] = c.clearRoutine()
-	labels[rSlotStore] = c.slotStoreRoutine()
+	labels[rObjBarrier] = c.objBarrierRoutine()
+	labels[rPropBarrier] = c.propBarrierRoutine()
+	labels[rElemBarrier] = c.elemBarrierRoutine()
 	labels[rSet] = c.setRoutine()
 	labels[rSetAdd] = c.setAdd
 	labels[rTyped] = c.typedRoutine()

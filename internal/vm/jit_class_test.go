@@ -99,8 +99,8 @@ func TestJITClassConstructorsNative(t *testing.T) {
 		}
 	}
 	jitNativeForTest(t, r, "chain")
-	node := r.global.getOwn(r.atoms.intern("Node")).value().Object().fn().closure
+	node := r.objFn(r.objGetOwn(r.global, r.atoms.intern("Node")).value().Object()).closure
 	if !slices.Contains(inlined, uintptr(unsafe.Pointer(node))) {
-		t.Errorf("chain inlines %#x, not Node's constructor %p", inlined, node)
+		countErrorf(t, "chain inlines %#x, not Node's constructor %p", inlined, node)
 	}
 }

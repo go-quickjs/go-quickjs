@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // TestJITOperandOrder is TestOperandOrder in the JIT's tiers.
 func TestJITOperandOrder(t *testing.T) {
@@ -68,6 +71,24 @@ func TestJITEarlyResult(t *testing.T) {
 func TestJITClassOrder(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "class_order", "classOrder()")
+}
+
+// TestJITFunctionPartsGivenLate is TestFunctionPartsGivenLate in the JIT's
+// tiers.
+func TestJITFunctionPartsGivenLate(t *testing.T) {
+	t.Parallel()
+	for _, baseline := range []bool{true, false} {
+		t.Run(fmt.Sprintf("baseline tier %v", baseline), func(t *testing.T) {
+			t.Parallel()
+			functionPartsGivenLate(t, Config{JIT: true}.withNative(true), func(r *Runtime) {
+				if baseline {
+					r.SetJITBaselineFirst(true)
+				} else {
+					r.jitStress = jitStressConfig{threshold: true}
+				}
+			})
+		})
+	}
 }
 
 // TestJITBindingCopies is TestBindingCopies in the JIT's tiers.

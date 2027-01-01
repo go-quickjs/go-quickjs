@@ -181,12 +181,21 @@ func TestJITRegExpLiteralCalls(t *testing.T) {
 			}
 			rts := regNativeRuntimes(t, regLitSrc)
 			rts[0].SetJITWarmUp(1, 1)
-			run := func(name string, args ...Value) {
+			run := func(name string, args ...any) {
 				t.Helper()
 				var got [2]string
 				for i, r := range rts {
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-					v, err := r.Call(fn, Undefined, args)
+					rargs := make([]Value, len(args))
+					for j, a := range args {
+						switch x := a.(type) {
+						case Value:
+							rargs[j] = x
+						case string:
+							rargs[j] = Str(r.newString(x))
+						}
+					}
+					v, err := r.Call(fn, Undefined, rargs)
 					got[i] = regNativeShow(r, v, err)
 				}
 				if got[0] != got[1] {
@@ -194,7 +203,7 @@ func TestJITRegExpLiteralCalls(t *testing.T) {
 				}
 			}
 			for range 6 {
-				run("lits", Float(3000), Str(NewString("abbc")))
+				run("lits", Float(3000), "abbc")
 			}
 			// Of 54,000 made: all were left to Go before; now only where a
 			// pool runs out, or before the code is compiled.
@@ -203,11 +212,11 @@ func TestJITRegExpLiteralCalls(t *testing.T) {
 			}
 			run("swap")
 			for range 3 {
-				run("lits", Float(500), Str(NewString("abb")))
+				run("lits", Float(500), "abb")
 			}
 			run("getter")
 			for range 3 {
-				run("lits", Float(500), Str(NewString("abbc")))
+				run("lits", Float(500), "abbc")
 			}
 			t.Logf("%+v", rts[0].RegNativeStats())
 		})
@@ -252,7 +261,7 @@ func TestJITRegExecReuseLeaf(t *testing.T) {
 			rts := regNativeRuntimes(t, regReuseSrc)
 			rts[0].SetJITWarmUp(1, 1)
 			fn, _ := rts[0].GetProp(Obj(rts[0].Global()), rts[0].Intern("execs"))
-			rc := fn.Object().fn().closure.fn.RegCode()
+			rc := rts[0].objFn(fn.Object()).closure.fn.RegCode()
 			reuse := false
 			for _, m := range rc.Marks {
 				reuse = reuse || m&bytecode.RMarkReuse != 0
@@ -264,7 +273,7 @@ func TestJITRegExecReuseLeaf(t *testing.T) {
 			for i, r := range rts {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("execs"))
 				for range 8 {
-					v, err := r.Call(fn, Undefined, []Value{Float(2000), Str(NewString("x 12-ab "))})
+					v, err := r.Call(fn, Undefined, []Value{Float(2000), Str(r.newString("x 12-ab "))})
 					got[i] = regNativeShow(r, v, err)
 				}
 			}

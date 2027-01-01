@@ -13,6 +13,8 @@ import (
 // pairs, and lone surrogates of either half.
 func TestSubjectSlice(t *testing.T) {
 	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	pool := []uint16{'a', 'z', 0xE9, 0x7FF, 0x800, 0x4E00, 0xFFFF, 0xD83D, 0xDE00, 0xD800, 0xDC00}
 	rng := rand.New(rand.NewSource(1))
 	for round := 0; round < 200; round++ {
@@ -20,11 +22,12 @@ func TestSubjectSlice(t *testing.T) {
 		for i := range units {
 			units[i] = pool[rng.Intn(len(pool))]
 		}
-		s := fromUnits(units)
-		if s.ascii {
+		s := r.fromUnits(units)
+		if r.strASCII(s) {
 			continue
 		}
-		j := subjectOf(s)
+		var j subject
+		j.read(r, s)
 		for step := 0; step < 60; step++ {
 			i, k := rng.Intn(len(units)+1), rng.Intn(len(units)+1)
 			if i > k {

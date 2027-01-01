@@ -212,6 +212,10 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s 
 				defer func() { said = recover() }()
 				r.Run(compileForTest(t, `caller(50)`))
 			}()
+			// The check of the heap as the test ends walks the levels, the
+			// breach's among them, and so does the release that follows it.
+			r.jitTest.selfStrict = false
+			r.test.leaveFailed = func(any, []byte) {}
 			if took != 1 {
 				t.Fatalf("Go took %d levels, want the first to stop the engine: the test tests nothing", took)
 			}

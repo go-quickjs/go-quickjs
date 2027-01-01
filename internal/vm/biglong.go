@@ -64,7 +64,7 @@ func (r *Runtime) bigInterrupt() error {
 
 // bigMulLong is bigOp's product of x and y, together bignum.Long words or
 // more, into blk's z, a square for sq.
-func (r *Runtime) bigMulLong(blk *BigInt, z []uint, neg bool, x, y []uint, sq bool) (Value, error) {
+func (r *Runtime) bigMulLong(blk BigInt, z []uint, neg bool, x, y []uint, sq bool) (Value, error) {
 	var err error
 	if sq {
 		z, err = bignum.SqrChecked(z, x, r.bigCheck())
@@ -74,7 +74,7 @@ func (r *Runtime) bigMulLong(blk *BigInt, z []uint, neg bool, x, y []uint, sq bo
 	if err != nil {
 		return Undefined, err
 	}
-	return bigDone(blk, neg, z), nil
+	return r.bigDone(blk, neg, z), nil
 }
 
 // bigDivLong is bigOp's quotient or remainder, op's, of x, of bignum.Long
@@ -116,38 +116,46 @@ func (r *Runtime) bigPowLong(neg bool, acc, sq, t []uint, e uint64) (Value, erro
 		}
 		sq = append(sq[:0], p...)
 	}
-	return bigOf(neg, acc), nil
+	return r.bigOf(neg, acc), nil
 }
 
 // bigLong reports whether v is a BigInt of bignum.Long words or more.
-func bigLong(v Value) bool {
+func (r *Runtime) bigLong(v Value) bool {
 	if !v.isHeapBig() {
 		return false
 	}
-	_, x := heapParts(v)
+	_, x := r.heapParts(v)
 	return len(x) >= bignum.Long
 }
 
 // bigStringOf is bigString, a long BigInt's digits written by bignum's
 // checked conversion.
-func (r *Runtime) bigStringOf(v Value, base int) (*String, error) {
-	if !bigLong(v) {
-		return bigString(v, base), nil
+func (r *Runtime) bigStringOf(v Value, base int) (String, error) {
+	if !r.bigLong(v) {
+		return r.bigString(v, base), nil
 	}
-	neg, x := heapParts(v)
+	neg, x := r.heapParts(v)
 	b, err := bignum.AppendChecked(nil, neg, x, base, r.bigCheck())
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	return asciiString(b), nil
+	return r.asciiString(b), nil
 }
 
 // stringToBigInt is StringToBigInt, a long string's digits read by
 // bignum's checked conversion.
-func (r *Runtime) stringToBigInt(s string) (*BigInt, bool, error) {
+func (r *Runtime) stringToBigInt(s string) (Value, bool, error) {
 	if len(s) < bignum.Long {
-		b, ok := StringToBigInt(s)
-		return b, ok, nil
+		return r.stringToBigIntValChecked(s, nil)
 	}
-	return stringToBigIntChecked(s, r.bigCheck())
+	return r.stringToBigIntValChecked(s, r.bigCheck())
+}
+
+// strToBigInt is stringToBigInt of a string, whose text is read where it lies
+// but for a long one's, during whose conversion the host may be asked.
+func (r *Runtime) strToBigInt(s String) (Value, bool, error) {
+	if r.strByteLen(s) < bignum.Long {
+		return r.stringToBigInt(r.strFlatView(s))
+	}
+	return r.stringToBigInt(r.strGo(s))
 }

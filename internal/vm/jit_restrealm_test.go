@@ -17,7 +17,7 @@ import "testing"
 func TestJITRestOfAnotherRealm(t *testing.T) {
 	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	other := r.NewRealm()
+	other := keepRealm(t, r)
 	if _, err := r.RunIn(other, compileForTest(t, `
 		var OP = Object.prototype
 		function make() { return function (o, k) { const { [k]: _, ...x } = o; return x } }
@@ -47,7 +47,7 @@ func TestJITRestOfAnotherRealm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "0,0,0,0" {
+		if got := r.strGo(v.String()); got != "0,0,0,0" {
 			t.Errorf("round %d: rests of the wrong realm by the caller's own function, the other realm's kept one and its new ones, and rests of wrong values: %s, want 0,0,0,0", i, got)
 		}
 	}

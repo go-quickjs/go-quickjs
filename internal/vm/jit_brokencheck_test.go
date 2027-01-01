@@ -15,6 +15,9 @@ import (
 // of the compiler's work hold.
 var jitBrokenChecksLane = os.Getenv("QJS_TEST_BROKENCHECKS") == "1"
 
+// brokenCheckRuns counts the codes that ask.
+var brokenCheckRuns = testCheckRuns("broken")
+
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.checkBroken = jitBrokenChecksLane })
 	// A test fails if any of its runtimes' code that asks went on after a
@@ -24,6 +27,7 @@ func init() {
 		r.jitTest.brokenAsked = asked
 		tb.Cleanup(func() {
 			n := 0
+			brokenCheckRuns.Add(uint64(len(*asked)))
 			for _, b := range *asked {
 				if atomic.LoadUint32(&b[1]) != 0 {
 					n++

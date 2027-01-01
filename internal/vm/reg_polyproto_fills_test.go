@@ -23,11 +23,11 @@ func TestPolyProtoMissesGiveUp(t *testing.T) {
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			v, err := r.Run(compileForTest(t, src))
-			if err != nil || v.String().Go() != "4950" {
+			if err != nil || r.strGo(v.String()) != "4950" {
 				t.Fatalf("= %v, %v", v, err)
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			site := -1
 			for _, w := range r.regOf(cl).rc.Code {
 				if w.Op() == bytecode.RGetProp || w.Op() == bytecode.RGetPropNext {
@@ -38,7 +38,7 @@ func TestPolyProtoMissesGiveUp(t *testing.T) {
 				t.Fatal("no get_prop in f")
 			}
 			if n := cl.ic[site].fills; n < maxCacheFills {
-				t.Errorf("the site's fills after 100 misses: %d, want %d (given up)", n, maxCacheFills)
+				countErrorf(t, "the site's fills after 100 misses: %d, want %d (given up)", n, maxCacheFills)
 			}
 		})
 	}

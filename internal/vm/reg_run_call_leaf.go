@@ -11,7 +11,7 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // regDirect is callDirect's call of a function regPlan has given its
 // register code of the form's own layout: its window is made at the top of
 // the stack and run there. callDirect has counted the call.
-func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, args []Value) (Value, error) {
+func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args []Value) (Value, error) {
 	if regReportOn {
 		regNoteCross(regCrossDirect, c.fn, "")
 	}
@@ -36,13 +36,13 @@ func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, arg
 			for i, a := range args[:m] {
 				w[i] = a
 			}
-			if v, ok := r.regLeafRun(fd.closure, c, base, m); ok {
+			if v, ok := r.regLeafRun(o, fd.closure, c, base, m); ok {
 				return v, nil
 			}
 		}
 	case regLeafPure:
 		if fd.closure.pureMiss < pureMissLimit {
-			if v, ok := r.pureCall(fd, this, args); ok {
+			if v, ok := r.pureCall(o, fd, this, args); ok {
 				return v, nil
 			}
 		}
@@ -54,7 +54,7 @@ func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, arg
 		}
 	}
 	if fd.arrow {
-		this = fd.extra.lexThis
+		this = r.arrowThis(o)
 	} else if c.coerceThis && !this.IsObject() {
 		if !this.IsNullish() {
 			// The this made an object as runFD makes it.
@@ -90,21 +90,21 @@ func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, arg
 // callDirect makes one: Math's functions, push and pop and the native
 // leaves answered without a frame where their checks pass, anything else
 // with the built-in's frame. Its value goes to R[B].
-func (r *Runtime) regNative(o *Object, w bytecode.RInstr, wb int) error {
+func (r *Runtime) regNative(o Object, w bytecode.RInstr, wb int) error {
 	base := wb + int(w.A())
 	args := r.stack[base+2 : base+2+int(w.X())]
 	this := Undefined
 	if w.Op().MethodCall() {
 		this = r.stack[base+1]
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	v, ok := Undefined, false
 	if fd.mathOp != 0 {
-		v, ok = mathCall(fd.mathOp, args)
+		v, ok = r.mathCall(fd.mathOp, args)
 	} else if op := fd.elemOp; op >= elemNativeFirst {
 		if r.meter == nil && leafChecks[op](r, this, args) {
 			var err error
-			v, err = fd.native(r, this, args)
+			v, err = r.callNative(fd, this, args)
 			ok = err == nil
 		}
 	} else if op != 0 {
@@ -118,7 +118,7 @@ func (r *Runtime) regNative(o *Object, w bytecode.RInstr, wb int) error {
 			return err
 		}
 		var err error
-		v, err = fd.native(r, this, args)
+		v, err = r.callNative(fd, this, args)
 		r.frameDepth--
 		if r.meter != nil && err == nil {
 			err = r.chargeResult(v)
@@ -131,13 +131,13 @@ func (r *Runtime) regNative(o *Object, w bytecode.RInstr, wb int) error {
 	return nil
 }
 
-// regLeafRun runs cl's register code c, a regLeafCode body, in the window
+// regLeafRun runs the function o's register code c, cl's, a regLeafCode body, in the window
 // at base, where the callee, its this and argc arguments are, without a
 // frame: an arithmetic operation of what is no number gives up, before any
 // store, and the call is then made with one. It is the frameless evaluator
 // of a pure body (pureCallAt) for the register form, whose instructions
 // are fewer, dispatched by a switch of their own (regLeafOp).
-func (r *Runtime) regLeafRun(cl *closure, c *regCode, base, argc int) (Value, bool) {
+func (r *Runtime) regLeafRun(o Object, cl *closure, c *regCode, base, argc int) (Value, bool) {
 	if cl.pureMiss >= pureMissLimit || r.interruptCounter <= 1 {
 		// An interrupt due is a frame's to count, which checks it: a run
 		// with no frame counts none, and the call handler, which leaves a
@@ -160,57 +160,57 @@ func (r *Runtime) regLeafRun(cl *closure, c *regCode, base, argc int) (Value, bo
 	var held [regLeafStores]regHeld
 	n := 0
 	for i := range c.leafOps {
-		o := &c.leafOps[i]
-		switch o.op {
+		op := &c.leafOps[i]
+		switch op.op {
 		case rlMove:
-			regs[o.a] = regs[o.b]
+			regs[op.a] = regs[op.b]
 		case rlLoad:
-			regs[o.a] = o.k
+			regs[op.a] = op.k
 		case rlGetUp:
-			regs[o.a] = cl.upvalues[o.b].get()
+			regs[op.a] = r.getUpval(r.upvalAt(o, uint32(op.b)))
 		case rlSetUp:
-			held[n] = regHeld{cl.upvalues[o.b].slot, regs[o.a]}
+			held[n] = regHeld{u: r.upvalAt(o, uint32(op.b)), v: regs[op.a]}
 			n++
 		case rlAdd:
-			a, b := regs[o.b], regs[o.c]
+			a, b := regs[op.b], regs[op.c]
 			if !a.IsNumber() || !b.IsNumber() {
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() + b.Number())
+			regs[op.a] = regNum(a.Number() + b.Number())
 		case rlSub:
-			a, b := regs[o.b], regs[o.c]
+			a, b := regs[op.b], regs[op.c]
 			if !a.IsNumber() || !b.IsNumber() {
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() - b.Number())
+			regs[op.a] = regNum(a.Number() - b.Number())
 		case rlMul:
-			a, b := regs[o.b], regs[o.c]
+			a, b := regs[op.b], regs[op.c]
 			if !a.IsNumber() || !b.IsNumber() {
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() * b.Number())
+			regs[op.a] = regNum(a.Number() * b.Number())
 		case rlAddK:
-			a := regs[o.b]
+			a := regs[op.b]
 			if !a.IsNumber() {
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() + o.k.num)
+			regs[op.a] = regNum(a.Number() + op.k.Number())
 		case rlMulK:
-			a := regs[o.b]
+			a := regs[op.b]
 			if !a.IsNumber() {
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() * o.k.num)
+			regs[op.a] = regNum(a.Number() * op.k.Number())
 		case rlRet:
-			regLeafStore(held[:n])
-			return regs[o.a], true
+			r.regLeafStore(held[:n])
+			return regs[op.a], true
 		case rlRetUndef:
-			regLeafStore(held[:n])
+			r.regLeafStore(held[:n])
 			return Undefined, true
 		}
 	}
@@ -221,8 +221,8 @@ func (r *Runtime) regLeafRun(cl *closure, c *regCode, base, argc int) (Value, bo
 // registers.
 //
 //go:noinline
-func regCloseUpvalues(f *frame) {
+func (r *Runtime) regCloseUpvalues(f *frame) {
 	for _, u := range f.openUpvalues {
-		u.close()
+		r.closeUpval(u)
 	}
 }

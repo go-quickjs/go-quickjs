@@ -9,6 +9,30 @@ import (
 	"testing"
 )
 
+// CmpMem8 compares a byte in memory with an immediate, and Rorx rotates
+// without touching the flags: their encodings.
+func TestCmpMem8Rorx(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		emit func(a *Asm)
+		want []byte
+	}{
+		{func(a *Asm) { a.CmpMem8(RCX, 0, 0x1A) }, []byte{0x80, 0x79, 0, 0x1A}},
+		{func(a *Asm) { a.CmpMem8(R11, 5, 0xFF) }, []byte{0x41, 0x80, 0x7B, 0x05, 0xFF}},
+		{func(a *Asm) { a.CmpMem8(R12, 0x100, 1) }, []byte{0x41, 0x80, 0xBC, 0x24, 0, 1, 0, 0, 1}},
+		{func(a *Asm) { a.Rorx(RAX, RCX, 32) }, []byte{0xC4, 0xE3, 0xFB, 0xF0, 0xC1, 0x20}},
+		{func(a *Asm) { a.Rorx(R11, RCX, 32) }, []byte{0xC4, 0x63, 0xFB, 0xF0, 0xD9, 0x20}},
+		{func(a *Asm) { a.Rorx(RCX, R12, 32) }, []byte{0xC4, 0xC3, 0xFB, 0xF0, 0xCC, 0x20}},
+		{func(a *Asm) { a.Rorx(R11, R9, 7) }, []byte{0xC4, 0x43, 0xFB, 0xF0, 0xD9, 0x07}},
+	} {
+		var a Asm
+		if c.emit(&a); !bytes.Equal(a.buf, c.want) {
+			t.Errorf("% x, want % x", a.buf, c.want)
+		}
+	}
+}
+
 // An address takes ten bytes whatever its value, so that code's length
 // does not depend on where memory is: never MovImm's shorter forms for a
 // value of 32 bits.
@@ -497,6 +521,10 @@ func TestLea32(t *testing.T) {
 	a.LeaIdx32(RDX, RAX, RCX, 1, 0)
 	// lea r10d, [r8 + r9*1] -> 47 8d 14 08
 	a.LeaIdx32(R10, R8, R9, 1, 0)
+	// cmp dword [rax + rcx*8 + 8], 5 -> 83 7c c8 08 05
+	a.CmpIdx32Imm8(RAX, RCX, 8, 8, 5)
+	// cmp dword [r8 + r9*8 + 8], 64 -> 43 83 7c c8 08 40
+	a.CmpIdx32Imm8(R8, R9, 8, 8, 64)
 	code, err := a.Finish()
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
@@ -506,6 +534,8 @@ func TestLea32(t *testing.T) {
 		0x45, 0x8d, 0x41, 0x01,
 		0x8d, 0x14, 0x08,
 		0x47, 0x8d, 0x14, 0x08,
+		0x83, 0x7c, 0xc8, 0x08, 0x05,
+		0x43, 0x83, 0x7c, 0xc8, 0x08, 0x40,
 	}
 	if !bytes.Equal(code, want) {
 		t.Fatalf("got %x, want %x", code, want)

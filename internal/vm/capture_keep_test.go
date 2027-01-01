@@ -1,9 +1,7 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
-	"weak"
 )
 
 // TestCaptureCellsKeepNoFunction pins what a binding a closure shares keeps
@@ -28,19 +26,19 @@ func TestCaptureCellsKeepNoFunction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var gone []weak.Pointer[Object]
-			for _, g := range v.Object().elemsOf() {
-				gone = append(gone, weak.Make(g.Object()))
+			var gone []*heapWeakObj
+			for _, g := range r.objElems(v.Object()) {
+				gone = append(gone, watchObject(r, g.Object()))
 			}
 			v = Undefined
 			if _, err := r.Run(compileForTest(t, `gets = undefined; for (var i = 0; i < kept.length; i++) kept[i](i); kept.length`)); err != nil {
 				t.Fatal(err)
 			}
-			runtime.GC()
-			runtime.GC()
+			r.Heap().CollectMajor()
+			r.Heap().CollectMajor()
 			live := 0
 			for _, w := range gone {
-				if w.Value() != nil {
+				if w.alive() {
 					live++
 				}
 			}
@@ -48,7 +46,6 @@ func TestCaptureCellsKeepNoFunction(t *testing.T) {
 			if live > 1 {
 				t.Errorf("%d of %d dropped readers kept alive by the cells their writers share", live, len(gone))
 			}
-			runtime.KeepAlive(r)
 		})
 	}
 }

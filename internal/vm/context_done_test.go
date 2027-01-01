@@ -73,17 +73,21 @@ func TestContextDoneAskedOnce(t *testing.T) {
 	for _, m := range contextModes() {
 		t.Run(m.name, func(t *testing.T) {
 			t.Parallel()
-			run := func(ctx context.Context, src string) (Value, error) {
+			run := func(ctx context.Context, src string) (string, error) {
 				r := newTestRuntime(t, m.cfg)
 				defer r.Close()
 				r.SetContext(ctx)
-				return r.Run(compileForTest(t, src))
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					return "", err
+				}
+				return r.strGo(v.String()), nil
 			}
 			// Another channel later, closed: the first, open, is what the
 			// program is checked on, and it runs to its end.
 			c := &countingCtx{Context: context.Background(), first: make(chan struct{}), later: make(chan struct{})}
 			close(c.later)
-			if v, err := run(c, bounded); err != nil || v.String().Go() != "-1127226208" {
+			if v, err := run(c, bounded); err != nil || v != "-1127226208" {
 				t.Errorf("Done() closed at its later calls: %v %v, want the program's end", v, err)
 			}
 			if d, e := c.counts(); d != 1 || e != 0 {
@@ -101,7 +105,7 @@ func TestContextDoneAskedOnce(t *testing.T) {
 			}
 			// A nil Done(): never checked, the program runs to its end.
 			c = &countingCtx{Context: context.Background()}
-			if v, err := run(c, bounded); err != nil || v.String().Go() != "-1127226208" {
+			if v, err := run(c, bounded); err != nil || v != "-1127226208" {
 				t.Errorf("nil Done(): %v %v, want the program's end", v, err)
 			}
 			if d, e := c.counts(); d != 1 || e != 0 {

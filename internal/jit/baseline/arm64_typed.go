@@ -28,13 +28,8 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 	ldF := func(dst XReg, r uint16) { a.LoadF(dst, rgs, slotOff(r)) }
 	stI := func(src Reg) { a.Store(rgs, slotOff(A), src) }
 	stF := func(src XReg) { a.StoreF(rgs, slotOff(A), src) }
-	// box stores the number in x to Value A, where it holds no pointer.
-	box := func(x XReg) {
-		miss := c.miss(pc, w)
-		c.ldPtr(x6, A)
-		a.Cbnz(x6, miss, true)
-		stF(x)
-	}
+	// box stores the float64 in x, a Value as it is, to A.
+	box := func(x XReg) { stF(x) }
 	intOp := func(alu a64.ALU, imm bool) {
 		ldI(x5, B)
 		switch {
@@ -400,6 +395,9 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 			addr(3, out)
 			a.LoadF(0, x3, 0)
 		}
+		// A NaN of the heap's may have a reference's tag for its bits.
+		a.FCmp(0, 0)
+		a.BCond(VS, out)
 		stF(0)
 		c.laterK(coldItem{f: ckTypedOutNaN, l: labs(out, done), r: [2]uint16{A}})
 		a.Bind(done)
@@ -433,11 +431,9 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 		c.toInt32(x4, 0)
 		stI(x4)
 	case bytecode.TGSetI, bytecode.TGSetF:
-		// A cell that holds no pointer, its number word written.
+		// A module variable's cell: float64 has no heap ref, so no write barrier.
 		miss := c.miss(pc, w)
 		c.upvalAddr(w.BC(), miss)
-		a.Load(x6, x3, 8)
-		a.Cbnz(x6, miss, true)
 		if op == bytecode.TGSetI {
 			ldI(x5, A)
 			a.Scvtf(0, x5, false)

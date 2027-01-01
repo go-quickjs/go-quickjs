@@ -25,9 +25,11 @@ func freshCodeRuns(t *testing.T, r *Runtime, n int, src func(i int) string) (ali
 			t.Fatal(err)
 		}
 		if i%1000 == 999 {
+			r.heap.CollectMajor()
 			runtime.GC()
 		}
 	}
+	r.heap.CollectMajor()
 	runtime.GC()
 	for _, w := range refs {
 		if w.Value() != nil {
@@ -121,7 +123,10 @@ func TestTemplateObjectsByRealm(t *testing.T) {
 	defer r.Close()
 	fn := compileForTest(t, "(s => s)`in a realm`")
 	a, b := r.NewRealm(), r.NewRealm()
-	run := func(re *Realm) *Object {
+	ra, rb := r.NewRealmRoot(a), r.NewRealmRoot(b)
+	defer r.ReleaseHostRoot(ra)
+	defer r.ReleaseHostRoot(rb)
+	run := func(re *Realm) Object {
 		t.Helper()
 		v, err := r.RunIn(re, fn)
 		if err != nil {
@@ -129,7 +134,12 @@ func TestTemplateObjectsByRealm(t *testing.T) {
 		}
 		return v.Object()
 	}
-	x, y := run(a), run(b)
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	x := run(a)
+	r.heap.PinValue(Obj(x).HeapValue())
+	y := run(b)
+	r.heap.PinValue(Obj(y).HeapValue())
 	if x == y {
 		t.Error("two realms share a template object")
 	}
@@ -145,7 +155,7 @@ func TestTemplateEntryOfACollectedFunction(t *testing.T) {
 	defer r.Close()
 	fn := compileForTest(t, "(s => s)`new`")
 	other := compileForTest(t, "(s => s)`old`")
-	stale := &Object{}
+	stale := keepValue(t, r, Obj(r.NewObject())).Object()
 	dead := func() weak.Pointer[bytecode.Function] {
 		f := new(bytecode.Function)
 		w := weak.Make(f)
@@ -155,13 +165,13 @@ func TestTemplateEntryOfACollectedFunction(t *testing.T) {
 	for w := dead; w.Value() != nil; {
 		runtime.GC()
 	}
-	for _, s := range []*templateSites{{fn: dead, objects: []*Object{stale}}, {fn: weak.Make(other), objects: []*Object{stale}}} {
+	for _, s := range []*templateSites{{fn: dead, objects: []Object{stale}}, {fn: weak.Make(other), objects: []Object{stale}}} {
 		r.templateCache[uintptr(unsafe.Pointer(fn))] = s
 		v, err := r.Run(fn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o := v.Object(); o == stale || !o.IsArray() {
+		if o := v.Object(); o == stale || !r.objIsArray(o) {
 			t.Errorf("site given another function's template object: %v", v)
 		}
 	}
@@ -187,7 +197,7 @@ func TestProtoUsersOfGoneCode(t *testing.T) {
 		return `{ class A { m() { return this.absent } }; new A().m(); new A().m(); new A().m() }`
 	})
 	users := 0
-	if info := infoOf[struct{}](r.proto.object.shape); info != nil {
+	if info := infoOf[struct{}](r.objShape(r.proto.object)); info != nil {
 		users = len(info.users)
 	}
 	if users > runs/2 {

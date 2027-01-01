@@ -5,7 +5,6 @@ package vm
 import (
 	"runtime"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -36,7 +35,7 @@ func TestJITRegExpLeaves(t *testing.T) {
 			rounds = append(rounds, "loop(200)", "escs(200)")
 		}
 		r := jitAgreesForTest(t, regexpLeafTestSrc, rounds...)
-		exec, test := uintptr(unsafe.Pointer(r.regexpExecFn)), uintptr(unsafe.Pointer(r.regexpTestFn))
+		exec, test := uintptr(r.regexpExecFn), uintptr(r.regexpTestFn)
 		for _, c := range []struct {
 			name        string
 			execs, test int
@@ -68,7 +67,7 @@ func TestJITRegExpLeaves(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.src, got, c.want)
 			}
 			if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < c.leaves {
@@ -98,7 +97,7 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 		rounds = append(rounds, "find(200)", "booms(100)")
 	}
 	r := jitAgreesForTest(t, setup, rounds...)
-	exec := uintptr(unsafe.Pointer(r.regexpExecFn))
+	exec := uintptr(r.regexpExecFn)
 	leaves := 0
 	for _, st := range jitNativeCodeForTest(t, r, "find").code.GoCallStates() {
 		if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == exec {
@@ -115,7 +114,7 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "2400 aab,aa|SyntaxError: regular expression is too complex|100"; got != want {
+	if got, want := r.strGo(v.String()), "2400 aab,aa|SyntaxError: regular expression is too complex|100"; got != want {
 		t.Errorf("= %s, want %s", got, want)
 	}
 	if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < 200 {
@@ -128,7 +127,7 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 	r = jitAgreesForTest(t, setup, "find(200)", "find(200)", "find(200)")
 	leaves = 0
 	for _, st := range jitNativeCodeForTest(t, r, "find").code.GoCallStates() {
-		if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(unsafe.Pointer(r.regexpExecFn)) {
+		if ssa.GoOp(st.Op&0xff) == ssa.GoLeaf && st.Leaf == uintptr(r.regexpExecFn) {
 			leaves++
 		}
 	}
@@ -176,7 +175,7 @@ function costly() { var g = /(a+)+b/g; try { return Exec(g, 'a'.repeat(30) + 'c'
 			t.Fatal(err)
 		}
 		after := r.JITStats()
-		if got, want := v.String().Go(), regexpStatefulWant; got != want {
+		if got, want := r.strGo(v.String()), regexpStatefulWant; got != want {
 			t.Errorf("marking %v: run(10000) = %s, want the interpreter's (and Node's) %s", marking, got, want)
 		}
 		if exits := after.Hosts - before.Hosts; exits != 0 || after.Interpreted != before.Interpreted {

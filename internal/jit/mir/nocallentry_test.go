@@ -65,7 +65,7 @@ func TestNoCallEntryRefused(t *testing.T) {
 		if n := nativeCallsWindowed(f, tc.window); n == 0 {
 			t.Fatalf("%s: the build made no native call", tc.name)
 		}
-		enc := abi.Encoding{ValueSize: 16, StoreRef: 1}
+		enc := abi.Encoding{ValueSize: 8, StoreRef: 1}
 		if tc.callGo {
 			enc.CallGo = 1
 		}

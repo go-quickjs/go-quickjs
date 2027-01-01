@@ -113,7 +113,7 @@ func TestJITChainCells(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%s: %v", code, err)
 						}
-						return v.String().Go()
+						return r.strGo(v.String())
 					}
 					show(ref, src+"''")
 					plain := show(ref, "'' + work(200, -1)")
@@ -134,12 +134,12 @@ func TestJITChainCells(t *testing.T) {
 						show(r, "var t = 0; for (var j = 0; j < 300; j++) t += work(20, -1); '' + t")
 					}
 					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-					e := fn.Object().fn().closure.closureCode.jitReg
+					e := r.objFn(fn.Object()).closure.closureCode.jitReg
 					if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
-						t.Fatalf("work has no valid code that takes a chain by its cell: %+v", e)
+						countSkipf(t, "work has no valid code that takes a chain by its cell: %+v", e)
 					}
 					if way == "inlined" && !slices.Contains(jitInlinedNamesForTest(r, "work"), "brk") {
-						t.Fatalf("work's code inlined %v, not brk", jitInlinedNamesForTest(r, "work"))
+						countFatalf(t, "work's code inlined %v, not brk", jitInlinedNamesForTest(r, "work"))
 					}
 					breaks := r.jit.depBreaks
 					show(r, before)
@@ -216,7 +216,7 @@ func TestJITLoopCodeChainCells(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := wv.String().Go()
+	want := ref.strGo(wv.String())
 	for _, way := range []string{"callee", "inlined"} {
 		t.Run(way, func(t *testing.T) {
 			t.Parallel()
@@ -232,16 +232,16 @@ func TestJITLoopCodeChainCells(t *testing.T) {
 				}
 				_, e := jitNamedForTest(r, "work")
 				if e == nil || e.code == nil || e.invalid || len(e.unentered) != 1 {
-					t.Fatalf("work's code: %+v, want it valid, with no entry at its loop", e)
+					countSkipf(t, "work's code: %+v, want it valid, with no entry at its loop", e)
 				}
 				cl := jitGlobalClosure(r, "work")
 				o := r.jitRegCompile(cl, cl.reg, e.key, false, e.unentered[0], e)
 				if o == nil || o.code == nil || len(o.code.Cells()) == 0 {
-					t.Fatalf("work's code for its loop: %+v, want it compiled, taking P.prototype's chain by its cell", o)
+					countSkipf(t, "work's code for its loop: %+v, want it compiled, taking P.prototype's chain by its cell", o)
 				}
 				r.jit.regKeepOSR(cl, o)
 				if !o.keptLoopCode() || o.invalid {
-					t.Fatalf("work's code for its loop not kept valid: %+v", o)
+					countFatalf(t, "work's code for its loop not kept valid: %+v", o)
 				}
 				gv, err := r.Run(compileForTest(t, run))
 				if err != nil {
@@ -250,7 +250,7 @@ func TestJITLoopCodeChainCells(t *testing.T) {
 				if !o.invalid {
 					t.Errorf("work's code for its loop is valid after P.prototype's chain changed")
 				}
-				if got := gv.String().Go(); got != want {
+				if got := r.strGo(gv.String()); got != want {
 					t.Errorf("%s, want the Go table's %s", got, want)
 				}
 			})

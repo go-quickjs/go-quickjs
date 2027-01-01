@@ -46,7 +46,7 @@ func TestJITDataViewLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String().Go(), "83413RangeError"; got != want {
+		if got, want := r.strGo(v.String()), "83413RangeError"; got != want {
 			t.Errorf("marking %v: mix(mv, 200) = %s, want Node's %s", marking, got, want)
 		}
 		if got := r.jit.leafFast - fast; got < 11*200 || e.ssaStats.goCalls-calls > 4 {

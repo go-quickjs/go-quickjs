@@ -56,8 +56,8 @@ func jitExecReuse[_ any](f *jitRegFeedback, pc int, fn uintptr) uint32 {
 // answered: c is that register code, own whether it is the program's and
 // its function's (jitReuseOwn), execFn the realm's exec -- as the feedback
 // reads them live, or a snapshot's gather took them.
-func jitExecReuseOf(c *regCode, own bool, p *ir.Program, execFn *Object, pc int, fn uintptr) uint32 {
-	if c == nil || pc >= len(p.Origin) || execFn == nil || uintptr(unsafe.Pointer(execFn)) != fn || !own {
+func jitExecReuseOf(c *regCode, own bool, p *ir.Program, execFn Object, pc int, fn uintptr) uint32 {
+	if c == nil || pc >= len(p.Origin) || execFn == 0 || uintptr(execFn) != fn || !own {
 		return 0
 	}
 	rpc := int(p.Origin[pc])
@@ -99,8 +99,8 @@ func jitReuseSite[_ any](c *regCode, rpc int) *execReuseSite {
 //go:noinline
 func jitRegExpResultForm[_ any](r *Runtime, form *jitLeafForm, st *abi.GoCallState) {
 	if st.Unused {
-		form.native = jitRegExpDeadNative[struct{}](r, (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf))), form.native)
-	} else if fd := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf))).fn(); fd.elemOp == elemRegExpExec {
+		form.native = jitRegExpDeadNative[struct{}](r, Object(st.Leaf), form.native)
+	} else if fd := r.objFn(Object(st.Leaf)); fd != nil && fd.elemOp == elemRegExpExec {
 		jitReuseForm[struct{}](form, st)
 	}
 }
@@ -121,27 +121,31 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 	if st.Inline != 0 {
 		return
 	}
-	native, at, first := form.native, st.Reuse, form.first
+	native, at := form.native, st.Reuse
 	var site *execReuseSite
-	// unfit is the address of the RegExp the form's last call found its
+	// unfit is the ref of the RegExp the form's last call found its
 	// array would be new of however the leaf were told (jitReuseFits): the
-	// calls after on it are made at once, at one comparison. It is an
-	// address, so as not to keep the RegExp alive: one freed, its memory
-	// another's, is that other's made untold until a call on a third.
-	var unfit uintptr
-	form.native = func(r *Runtime, this Value, args []Value) (Value, error) {
-		if uintptr(this.ref) == unfit {
+	// calls after on it are made at once, at one comparison. It is a ref,
+	// so as not to keep the RegExp alive: one freed, its slot another's,
+	// is that other's made untold until a call on a third.
+	var unfit Object
+	form.wantsCtx = true
+	form.native = func(r *Runtime, this Value, args []Value) (Value, error) { // gcroot: unfit is compared alone
+		if this.IsObject() && this.Object() == unfit {
 			return native(r, this, args)
 		}
-		// The call's context, whose GoArgs from first are args: jitLeafGo
-		// alone calls a form's function.
-		ctx := (*abi.Context)(unsafe.Add(unsafe.Pointer(unsafe.SliceData(args)), -int(abi.OffGoArgs)-first*int(unsafe.Sizeof(abi.GoArg{}))))
+		// The call's context, stored on form by jitLeafGo right before
+		// invoking form.native.
+		ctx := form.curCtx
+		if ctx == nil {
+			return native(r, this, args)
+		}
 		if site == nil {
 			c := jitReuseSiteOf[struct{}](r, ctx, at)
 			if c == nil || c.strs && at&1 == 0 {
 				// None, or one whose pieces' local the code reads past
 				// the call (ExecReuse): plain from now.
-				form.reuseNone = true
+				form.reuseNone, form.wantsCtx, form.curCtx = true, false, nil
 				form.native = native
 				return native(r, this, args)
 			}
@@ -155,12 +159,12 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 		if r.regexpExecDead == nil || !this.IsObject() || r.meter != nil || r.debug != nil || jitLevelOf(ctx).Locals() == nil {
 			return native(r, this, args)
 		}
-		d, ok := this.Object().dataOf().(*regexpData)
+		d, ok := r.objData(this.Object()).(*regexpData)
 		if ok && !jitReuseFits[struct{}](site, d.re) {
 			// Nothing to tell: the array would be new. A site may call
 			// exec on several RegExps, a function's parameter's, some
 			// of which fit: asked again at a call on another.
-			unfit = uintptr(this.ref)
+			unfit = this.Object()
 			return native(r, this, args)
 		}
 		l := execReuseLeaf[struct{}](r)
@@ -176,15 +180,15 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			e := &tb.e[(uintptr(site.slot)^uintptr(n))%uintptr(len(tb.e))]
 			// Compared as addresses: no pointer made of a slot not known to
 			// be the stack's (jitStackWord).
-			if e.site == site && uintptr(unsafe.Pointer(e.held)) != uintptr(jitLevelOf(ctx).Locals())+uintptr(site.l)*unsafe.Sizeof(Value{}) {
+			if e.site == site && uintptr(unsafe.Pointer(e.held)) != uintptr(jitLevelOf(ctx).Locals())+uintptr(site.l)*unsafe.Sizeof(Value(0)) {
 				*e = execReuseEntry{}
 			}
 		}
 		n := max(site.l, site.s) + 1
-		l.reuse = execReuseCall{site: site, recv: this.Object(), locals: unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), n)}
+		l.reuse.set(site, this.Object(), unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), n))
 		v, err := native(r, this, args)
 		if l.reuse.site != nil {
-			l.reuse = execReuseCall{}
+			l.reuse.set(nil, 0, nil)
 		}
 		return v, err
 	}

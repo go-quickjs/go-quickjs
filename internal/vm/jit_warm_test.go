@@ -123,7 +123,7 @@ func TestJITRegSuspendNative(t *testing.T) {
 				}
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("sum"))
-			e := r.jit.regCache[r.jitRegKeyOf(fn.Object().fn().closure)]
+			e := r.jit.regCache[r.jitRegKeyOf(r.objFn(fn.Object()).closure)]
 			if e == nil || e.code == nil {
 				t.Fatal("sum not compiled")
 			}
@@ -155,7 +155,7 @@ func TestJITRegGenLearnedJudgedAfresh(t *testing.T) {
 			t.Fatalf("pairs: %s", regNativeShow(r, v, err))
 		}
 	}
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	e := r.jit.regCache[r.jitRegKeyOf(cl)]
 	if e == nil || e.code == nil {
 		t.Fatal("pairs not compiled")
@@ -238,7 +238,7 @@ func TestJITRegCallRepeatsInvalidates(t *testing.T) {
 			}
 			r := rts[0]
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("sites"))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
 			st := r.RegNativeStats()
 			for why, n := range st.Ended {
@@ -282,7 +282,7 @@ func TestJITRegCallSettlesTogether(t *testing.T) {
 	}
 	r := rts[0]
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("late"))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	rpc := -1
 	for pc, w := range cl.reg.rc.Code {
 		if w.Op() == bytecode.RCallMW {
@@ -293,7 +293,7 @@ func TestJITRegCallSettlesTogether(t *testing.T) {
 	var xs []jitInline
 	for k := range 4 {
 		o, _ := r.GetProp(arr, r.Intern(fmt.Sprint(k)))
-		xs = append(xs, jitLearn(int32(rpc), o.Object().fn().closure, o.Object()))
+		xs = append(xs, jitLearn(int32(rpc), r.objFn(o.Object()).closure, o.Object()))
 	}
 	l := &jitEntry{jitLearned: &jitLearned{}}
 	// Met twice, the first: the count goes on, kept once.
@@ -516,7 +516,7 @@ func TestJITRegSmallCalleeAtColdCall(t *testing.T) {
 			rts[0].jitStress = jitStressConfig{}
 			rare := func(r *Runtime) *closure {
 				fv, _ := r.GetProp(Obj(r.Global()), r.Intern("rare"))
-				return fv.Object().fn().closure
+				return r.objFn(fv.Object()).closure
 			}
 			{
 				r := rts[0]
@@ -546,7 +546,7 @@ func TestJITRegSmallCalleeAtColdCall(t *testing.T) {
 			}
 			inlined := func(name string) map[string]bool {
 				fv, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-				cl := fv.Object().fn().closure
+				cl := r.objFn(fv.Object()).closure
 				e := r.jit.regCache[r.jitRegKeyOf(cl)]
 				if e == nil || e.p == nil {
 					t.Fatalf("%s not compiled", name)

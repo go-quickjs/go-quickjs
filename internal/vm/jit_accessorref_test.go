@@ -38,8 +38,8 @@ func TestJITAccessorReferenceRead(t *testing.T) {
 	for _, c := range []struct{ name, run, want string }{{"selves", "selves(4000)", "4000"}, {"boxes", "boxes(4000)", "10000:4"}} {
 		e := jitNativeForTest(t, r, c.name)
 		before := e.ssaStats
-		if v, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || v.String().Go() != c.want {
-			t.Fatalf("%s = %s, %v; want %s", c.run, v.String().Go(), err, c.want)
+		if v, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || r.strGo(v.String()) != c.want {
+			t.Fatalf("%s = %s, %v; want %s", c.run, r.strGo(v.String()), err, c.want)
 		}
 		st := e.ssaStats
 		if st.work-before.work < 1000 || st.hosts != before.hosts || st.guards != before.guards || st.goCalls != before.goCalls || st.ended != before.ended {

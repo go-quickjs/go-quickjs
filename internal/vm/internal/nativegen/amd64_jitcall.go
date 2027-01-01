@@ -33,27 +33,7 @@ const leafGetThis = int32(bytecode.RGetProp) | int32(bytecode.LeafGetThis)<<8
 // comparison or an operator converts by.
 func jitCmpConst(name string) int32 { return int32(lay.konst(name)) }
 
-// jitCallSpec is what a builtin's native Call (jitCall) is given: the
-// level's In word holding the builtin's call's description (an
-// abi.GoCallState, which jitBack takes as a call of Go's: its keep cell,
-// where the answer goes), the level's context's offset of the receiver's
-// Value, the level's In word that says, while the callee's frames run,
-// what the builtin was doing (stageAs, 0 where the call is refused or
-// done), and the jitState's count of the calls it made.
-type jitCallSpec struct {
-	desc, recv, stage, stageAs, count int32
-	// way is the level's In word whose low bit says the function is given
-	// one argument, the Value at arg past the description's LeafForm.
-	way, arg int32
-	// check says the level's native context was only taken (jitTake):
-	// once the callee is found to need a frame (no leaf), the level is
-	// checked as jitIn checks one (jitLevel), taken again with its depth,
-	// failing where it may not call by the handlers; and the inlined frames
-	// it is made from are counted there, by its description (inlinedFrames).
-	check bool
-}
-
-// jitCall is the native Call of the function whose Value RCX addresses,
+// jitCall is the native Call of the function whose 8-byte Value RCX addresses,
 // RDI the level's context and R10 its native context, the scratch's
 // sSaved the inlined frames it is made from (inlinedFrames; s.check has it
 // written once a frame is needed): its this the
@@ -73,22 +53,13 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	failN, plain, bridged, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Store(R10, scr(sV1), RCX)
 	a.Load(R9, RCX, 0)
-	a.CmpMem(R9, R10, ncObjBits, true)
-	a.Jcc(CondNE, fail)
-	a.Load(RSI, RCX, 8)
-	a.LoadU16(RDX, RSI, offObjFlags)
-	a.OpImm(And, RDX, int32(objHasData), false)
-	a.Jcc(CondE, fail)
-	a.Load(RDX, RSI, sizeObj+offExtData)
-	a.CmpMem(RDX, R10, ncFuncT, true)
-	a.Jcc(CondNE, fail)
-	a.Load(RDX, RSI, sizeObj+offExtData+8)
+	g.valToFuncDataCtx(R10, RDX, R9, R8, fail)
 	a.LoadU8(R8, RDX, offFDBound)
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondNE, fail)
-	a.CmpMemImm8(RDX, off("funcData.extra"), 0)
+	a.CmpMemImm8(RDX, offFDExtra, 0)
 	a.Jcc(CondNE, fail)
-	a.Load(RCX, RDX, offFdClosure)
+	a.Load(RCX, RDX, offFDClosure)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, fail)
 	a.Store(R10, scr(sV0), RCX)
@@ -140,7 +111,7 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	}
 	// Room, a frame, no interrupt due, as jitIn's.
 	a.Load(RDX, RSI, offRtStackTop)
-	a.Lea(RDX, RDX, 2)
+	a.Lea(RDX, RDX, bytecode.RFrameRecRegs)
 	a.Store(R10, scr(sBase), RDX)
 	a.LoadS32(R8, R9, offRCNumRegs)
 	a.Op(Add, R8, RDX, true)
@@ -164,11 +135,10 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.LeaLabel(RAX, cont)
 	a.Store(RDI, abi.OffGoResume, RAX)
 	g.jitSetUp()
-	// The callee's window at the base: its function, its this, each
-	// pointer word through the barrier while the collector marks; enter
-	// makes its bindings undefined.
+	// The callee's window at the base: its function, its this and its
+	// argument; enter makes its bindings undefined.
 	a.Load(RDX, RDI, scr(sBase))
-	a.ShiftImm(Shl, RDX, 4, true)
+	a.ShiftImm(Shl, RDX, 3, true)
 	a.AddMem(RDX, R9, offRtStack)
 	a.Store(RDI, scr(sWin), RDX)
 	g.jitCopy(0, func() { a.Load(RCX, RDI, scr(sV1)) })
@@ -205,6 +175,10 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offERC)
 	a.Load(RCX, RDI, scr(sRC))
 	g.ptrTo()
+	// The callee's Ref, for the frame's record.
+	a.Load(RCX, RDI, scr(sV1))
+	a.LoadU32(RCX, RCX, 0)
+	a.Store32(RDI, off("nativeCtx.jitE")+offECallee, RCX)
 	// The argument count where a call's instruction keeps it, RAX.
 	argc := func() {
 		a.Load(RAX, RDI, scr(sArgc))
@@ -283,13 +257,13 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.Jcc(CondNE, failN)
 	a.Bind(plain)
 	inputs()
-	g.jitting, g.entFast, g.callCount = true, true, s.count
+	g.jitting, g.callCount = true, s.count
 	g.enter(enterCall, failN)
 	a.Bind(bridged)
 	argc()
 	g.bridging = true
 	g.enter(enterCall, failN)
-	g.jitting, g.entFast, g.bridging, g.callCount = false, false, false, 0
+	g.jitting, g.bridging, g.callCount = false, false, 0
 	for len(g.late) != 0 || len(g.calls) != 0 || len(g.near) != 0 {
 		fs := append(append(g.late, g.near...), g.calls...)
 		g.late, g.near, g.calls = nil, nil, nil

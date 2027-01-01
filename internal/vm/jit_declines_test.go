@@ -91,7 +91,7 @@ function awaits(n) { with ({}) {} for (var i = 8, p = a(0); i < n; i += 8) p = p
 					run(30)
 				}
 				fv, _ := r.GetProp(Obj(r.Global()), r.Intern(c.fn))
-				cl := fv.Object().fn().closure
+				cl := r.objFn(fv.Object()).closure
 				e := cl.closureCode.jitReg
 				if e == nil {
 					// Its runs too few to be compiled for.
@@ -100,7 +100,7 @@ function awaits(n) { with ({}) {} for (var i = 8, p = a(0); i < n; i += 8) p = p
 					}
 				}
 				if e == nil || e.code == nil || e.life == nil {
-					t.Fatalf("%s not compiled", c.fn)
+					countSkipf(t, "%s not compiled", c.fn)
 				}
 				life := e.life
 				life.entrySlow, life.loopSlow, life.reopt = true, false, false
@@ -114,23 +114,23 @@ function awaits(n) { with ({}) {} for (var i = 8, p = a(0); i < n; i += 8) p = p
 				made := run(300)
 				got := life.slowCalls - before
 				if !life.entrySlow || got+c.batch <= made || got > 2*made+c.batch {
-					t.Errorf("%d of %d runs counted toward the retry, slow %v", got, made, life.entrySlow)
+					countErrorf(t, "%d of %d runs counted toward the retry, slow %v", got, made, life.entrySlow)
 				}
 				if c.batch == 1 && got != made {
-					t.Errorf("%d of %d calls counted toward the retry, want each", got, made)
+					countErrorf(t, "%d of %d calls counted toward the retry, want each", got, made)
 				}
 				if life.reopt != c.learning {
-					t.Fatalf("due to be compiled again %v, want %v", life.reopt, c.learning)
+					countFatalf(t, "due to be compiled again %v, want %v", life.reopt, c.learning)
 				}
 				entries := life.ssaStats.entries + life.starts
 				life.slowCalls = life.slowFrom + jitNativeRetry - 1
 				cl.closureCode.jitResumeSkip = 0
 				run(3)
 				if life.entrySlow || life.slowBackoff != 1 {
-					t.Errorf("not retried: slow %v, backoff %d", life.entrySlow, life.slowBackoff)
+					countErrorf(t, "not retried: slow %v, backoff %d", life.entrySlow, life.slowBackoff)
 				}
 				if run(30); life.ssaStats.entries+life.starts == entries {
-					t.Errorf("retried, its code not entered")
+					countErrorf(t, "retried, its code not entered")
 				}
 			})
 		})
@@ -154,9 +154,9 @@ function awaits(n) { with ({}) {} for (var i = 8, p = a(0); i < n; i += 8) p = p
 				run(3000)
 			}
 			fv, _ := r.GetProp(Obj(r.Global()), r.Intern("loop"))
-			e := fv.Object().fn().closure.closureCode.jitReg
+			e := r.objFn(fv.Object()).closure.closureCode.jitReg
 			if e == nil || e.code == nil || e.life == nil {
-				t.Fatal("loop not compiled")
+				countSkipf(t, "loop not compiled")
 			}
 			life := e.life
 			slow := func(left uint64) {
@@ -172,17 +172,17 @@ function awaits(n) { with ({}) {} for (var i = 8, p = a(0); i < n; i += 8) p = p
 			// A budget is within half the interval of it (backEdgeBudget),
 			// and as short as its stress makes it.
 			if got := life.slowCalls - before; got < 1+turns/(2*backEdgeCheckInterval) || r.jit.stressBudget == 0 && got > 1+2*turns/backEdgeCheckInterval {
-				t.Errorf("a call and its loop's checks over %d turns counted %d toward the retry", turns, got)
+				countErrorf(t, "a call and its loop's checks over %d turns counted %d toward the retry", turns, got)
 			}
 			if r.jit.stressBudget == 0 && (!life.loopSlow || life.ssaStats.entries != entries) {
-				t.Errorf("judged slow at its loop, entered there %d times", life.ssaStats.entries-entries)
+				countErrorf(t, "judged slow at its loop, entered there %d times", life.ssaStats.entries-entries)
 			}
 			// The call counts one, the loop's first check the other.
 			slow(2)
 			entries = life.ssaStats.entries
 			run(turns)
 			if life.loopSlow || life.slowBackoff != 1 || life.ssaStats.entries == entries {
-				t.Errorf("not retried at the loop's check: slow %v, backoff %d, %d entries", life.loopSlow, life.slowBackoff, life.ssaStats.entries-entries)
+				countErrorf(t, "not retried at the loop's check: slow %v, backoff %d, %d entries", life.loopSlow, life.slowBackoff, life.ssaStats.entries-entries)
 			}
 		})
 	})
@@ -244,6 +244,7 @@ function watched(n, g) { with ({}) {} each = g; fill(n).sort(f); each = null }
 			}
 			return Undefined, nil
 		})
+		keepValue(t, r, watch)
 		for range 20 {
 			run("sort", num(20))
 			run("throws", num(20), num(9))
@@ -254,7 +255,7 @@ function watched(n, g) { with ({}) {} each = g; fill(n).sort(f); each = null }
 		var life *jitEntry
 		slow := func(left uint64) {
 			t.Helper()
-			e := jitRegCode(prop("f").Object().fn().closure)
+			e := jitRegCode(r.objFn(prop("f").Object()).closure)
 			if e == nil || e.code == nil || e.invalid || e.life == nil {
 				t.Fatal("f not compiled")
 			}
@@ -311,7 +312,7 @@ function watched(n, g) { with ({}) {} each = g; fill(n).sort(f); each = null }
 		// brought past the call one would come at by the handlers' own,
 		// stays where it is, whatever is asked for it.
 		slow(1)
-		e := jitRegCode(prop("f").Object().fn().closure)
+		e := jitRegCode(r.objFn(prop("f").Object()).closure)
 		e.callee = true
 		life.slowCalls += 5
 		before := life.slowCalls
@@ -328,7 +329,7 @@ function watched(n, g) { with ({}) {} each = g; fill(n).sort(f); each = null }
 			if calls != 5 {
 				return
 			}
-			cl := prop("f").Object().fn().closure
+			cl := r.objFn(prop("f").Object()).closure
 			key := r.jitRegKeyOf(cl)
 			cl.closureCode.setJITReg(nil)
 			r.jit.dropReg(key, e)

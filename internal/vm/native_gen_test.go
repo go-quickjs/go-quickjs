@@ -77,7 +77,16 @@ func TestRegNativeGenerated(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the package to read its layout")
 	}
-	files, unread, err := nativegen.GenerateReadable()
+	var (
+		files  []nativegen.File
+		unread []string
+		err    error
+	)
+	if jitBuilt {
+		files, unread, err = nativegen.GenerateReadable()
+	} else {
+		files, err = nativegen.GeneratePlainAndTyped()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

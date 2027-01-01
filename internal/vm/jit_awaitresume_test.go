@@ -50,7 +50,7 @@ func TestJITAwaitResumesInCode(t *testing.T) {
 			var got [2]string
 			for i, rt := range rts {
 				fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("run"))
-				if _, err := rt.Call(fn, Undefined, []Value{Str(NewString(name)), Float(float64(n))}); err != nil {
+				if _, err := rt.Call(fn, Undefined, []Value{Str(rt.newString(name)), Float(float64(n))}); err != nil {
 					t.Fatal(err)
 				}
 				if err := rt.DrainJobs(); err != nil {

@@ -151,7 +151,7 @@ func keptArgsForTest(t *testing.T, src, want, long string) {
 			if i == 1 {
 				want = long
 			}
-			got, lines := strings.Split(v.String().Go(), "\n"), strings.Split(want, "\n")
+			got, lines := strings.Split(r.strGo(v.String()), "\n"), strings.Split(want, "\n")
 			for k, line := range lines {
 				if k >= len(got) || got[k] != line {
 					t.Errorf("%s: got %q, want %q", src, got[min(k, len(got)-1)], line)
@@ -388,7 +388,7 @@ func keptArgsAnswer(t *testing.T, r *Runtime, src, want string) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got  %s\nwant %s\n%s", got, want, src)
 	}
 }
@@ -532,6 +532,17 @@ func TestMappedArgumentsAreMarked(t *testing.T) {
 							return true
 						})
 					}
+				case *ast.CallExpr:
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "objAddFlags" {
+						for _, arg := range n.Args[1:] {
+							ast.Inspect(arg, func(n ast.Node) bool {
+								if id, ok := n.(*ast.Ident); ok && id.Name == "objMappedArguments" {
+									got[fn.Name.Name+" sets the flag"] = true
+								}
+								return true
+							})
+						}
+					}
 				case *ast.AssignStmt:
 					if n.Tok != token.OR_ASSIGN && n.Tok != token.ASSIGN {
 						return true
@@ -567,7 +578,7 @@ func TestMappedArgumentsAreMarked(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.Object().fn().closure
+		return r.objFn(v.Object()).closure
 	}
 	for _, c := range []struct {
 		src    string
@@ -585,10 +596,10 @@ func TestMappedArgumentsAreMarked(t *testing.T) {
 		cl := fn(c.src)
 		f := &frame{cl: cl, args: []Value{Int(1), Int(2)}, locals: make([]Value, cl.fn.LocalCount)}
 		o := r.newArgumentsObject(f)
-		if out := f.argumentsAreOut(); out != c.marked {
+		if out := r.argumentsAreOut(f); out != c.marked {
 			t.Errorf("%s: its frame marked %v, want %v", c.src, out, c.marked)
 		}
-		if o.flags&objMappedArguments != 0 && !c.marked {
+		if r.objFlags(o)&objMappedArguments != 0 && !c.marked {
 			if !cl.fn.LetsArgumentsOut() {
 				t.Errorf("%s: a mapped object given away, its frame not marked", c.src)
 			}
@@ -598,20 +609,17 @@ func TestMappedArgumentsAreMarked(t *testing.T) {
 		}
 		n := len(f.openUpvalues)
 		if c.marked {
-			f.letArgumentsOut(o)
+			r.letArgumentsOut(f, o)
 		}
 		if len(f.openUpvalues) != n {
 			t.Errorf("%s: marked twice", c.src)
 		}
 		for _, u := range f.openUpvalues {
-			u.close()
+			r.closeUpval(u)
 		}
-		if f.argumentsAreOut() {
+		if r.argumentsAreOut(f) {
 			t.Errorf("%s: marked once its cells are closed", c.src)
 		}
-	}
-	if argumentsOut != (Value{}) {
-		t.Error("something was written where the mark's cells are open")
 	}
 }
 
@@ -644,9 +652,9 @@ func TestJITUnaliasedArgumentsStayNative(t *testing.T) {
 		}
 		return n
 	}
-	rows := r.global.getOwn(r.atoms.intern("rows")).value().Object()
+	rows := r.objGetOwn(r.global, r.atoms.intern("rows")).value().Object()
 	stats := func(name string) jitSSAStats {
-		cl := rows.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(rows, r.atoms.intern(name)).value().Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.invalid || e.code == nil {
 			t.Fatalf("%s has no native code", name)
@@ -770,7 +778,7 @@ func TestJITKeptArgumentsRandom(t *testing.T) {
 					t.Fatalf("seed %d: %v\n%s", seed, err, src)
 				}
 				if s != src {
-					got = v.String().Go()
+					got = r.strGo(v.String())
 				}
 			}
 			r.Close()

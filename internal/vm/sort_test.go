@@ -21,6 +21,7 @@ func TestStableSortBuffer(t *testing.T) {
 			}
 		}
 		if allocsOrdinary() {
+			// Go's alone: what is sorted is a slice of Go's.
 			allocs := testing.AllocsPerRun(20, func() {
 				if n == insertionRun {
 					v[0], v[1] = v[1], v[0]

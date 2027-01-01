@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -42,33 +43,55 @@ func compileAlone(f *ssa.Func, opts mir.Options) (*mir.Code, error) {
 	return mir.CompileAMD64With(f, testEncoding, opts)
 }
 
-// testValue is a VM value's layout: a number word and a pointer word.
-type testValue struct {
-	num uint64
-	ref unsafe.Pointer
-}
+// testValue is a VM value's 8-byte NaN-boxed layout (heap.Value).
+type testValue = heap.Value
 
-const testTagBase = 0xFFF8000000000000
-
-// testUpvalue is a captured binding's cell, as far as native code reads it.
-type testUpvalue struct{ slot *testValue }
+const testTagBase = heap.TagBase
 
 // testPoison fills a frame's entries where captured bindings are numbered,
 // which native code must never read or write: their values are in cells.
-var testPoison = testValue{num: 0x0123456789abcdef}
+var testPoison = testValue(0x0123456789abcdef)
 
-// testString is a string's layout as far as native code reads it.
-type testString struct {
-	s           string
-	left, right *testString
-	length      int
-	ascii       bool
-	u16         *uint16
+// testCage is a minimal 8-byte-aligned engine-heap cage backed by a Go slice,
+// holding heap.ObjectHeader, ArrayHeader, ValueArrayHeader, StringHeader,
+// CellHeader, and AccessorObj instances at deterministic compressed Refs.
+type testCage struct {
+	words []uint64
+	next  uint32
+}
+
+func newTestCage() *testCage {
+	return &testCage{words: make([]uint64, 4096), next: 1}
+}
+
+func (c *testCage) base() uintptr {
+	return uintptr(unsafe.Pointer(&c.words[0]))
+}
+
+func (c *testCage) alloc(bytes int) heap.Ref {
+	w := uint32((bytes + 7) / 8)
+	if w == 0 {
+		w = 1
+	}
+	if int(c.next+w) > len(c.words) {
+		panic("testCage exhausted")
+	}
+	r := heap.Ref(c.next)
+	c.next += w
+	return r
+}
+
+func (c *testCage) ptr(r heap.Ref) unsafe.Pointer {
+	return unsafe.Pointer(&c.words[r])
+}
+
+func (c *testCage) valPtr(r heap.Ref) *testValue {
+	return (*testValue)(unsafe.Pointer(&c.words[r]))
 }
 
 // testText is a string's spec: its code units, and how it is held -- flat
 // ASCII, flat with its UTF-16 units cached, flat without them (which
-// native code leaves to Go), or a rope (likewise).
+// native code leaves to Go unless fixed 3-byte WTF-8), or a rope (likewise).
 type testText struct {
 	units []uint16
 	form  int
@@ -124,57 +147,40 @@ func testWTF8(units []uint16) string {
 // the String.prototype that holds it.
 const testCharCodeAt = 6
 
-var testStringShape = &testShape{keys: []testKey{{key: 15}}}
+// testBaseShapes holds the fixed shapes shared by every test cage, indexed by
+// recordID (entry 0 is nil). Each nativeHeap clones this slice so ad-hoc shapes
+// do not grow a global table.
+var testBaseShapes = []*testShape{nil}
 
-// testObject is an object's layout as far as native code reads it: its
-// side fields are right after it, which testFlagExt says it has, as an
-// array always does.
-type testObject struct {
-	class uint8
-	flags uint8
-	shape *testShape
-	// valp holds the properties' values as an Object does: valn of them,
-	// in room for valc, a pointer and two 32-bit counts rather than a
-	// slice, so that native code reading a count as a word would read the
-	// other count with it.
-	valp       *testValue
-	valn, valc uint32
-	testObjectExt
+func registerBaseShape(s *testShape) *testShape {
+	s.recordID = uint32(len(testBaseShapes))
+	testBaseShapes = append(testBaseShapes, s)
+	return s
 }
 
-// proto is the object's prototype, its shape's, as an Object's is: nil for
-// one with no shape.
-func (o *testObject) proto() *testObject {
-	if o.shape != nil {
-		return o.shape.proto
-	}
-	return nil
-}
-
-// vals is the object's property values as a slice.
-func (o *testObject) vals() []testValue { return unsafe.Slice(o.valp, o.valc)[:o.valn] }
-
-// setVals makes s the object's property values.
-func (o *testObject) setVals(s []testValue) {
-	o.valp, o.valn, o.valc = unsafe.SliceData(s), uint32(len(s)), uint32(cap(s))
-}
-
-// shapeID is the object's shape's address, which native code compares with
-// a site's.
-func (o *testObject) shapeID() uintptr { return uintptr(unsafe.Pointer(o.shape)) }
+var testStringShape = registerBaseShape(&testShape{keys: []testKey{{key: 15}}})
 
 // testShape is a shape as far as native code reads one: its properties'
 // keys and flags, at their values' positions in an object of it. An object
 // with properties has one: one of testShapes, which sites name, or one of
 // its own, which none do.
 type testShape struct {
-	keys []testKey
+	recordID uint32
+	keys     []testKey
 	// num is the shape's number, which the caches hash it by
 	// (abi.Encoding's ShapeNum).
 	num uint32
-	// proto is the prototype of the shape's objects, which a shape
+	// proto is the prototype Ref of the shape's objects, which a shape
 	// settles, as the VM's does (abi.Encoding's ShapeProto).
-	proto *testObject
+	proto heap.Ref
+}
+
+// shapeID is the shape's address, which property sites name.
+func (s *testShape) shapeID() uintptr {
+	if s == nil {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(s))
 }
 
 // testKey is a property's key and flags.
@@ -192,25 +198,76 @@ func newTestShape(keys []uint32, flags []uint8) *testShape {
 	return s
 }
 
-// testObjectExt is an object's side fields (abi.Encoding's ObjectExt).
-type testObjectExt struct {
-	elems    []testValue
-	arrayLen uint32
+// testBaseRefs holds the deterministic engine-heap Refs allocated at the start
+// of every testCage for testHolders, testPair, and the accessor functions.
+type testBaseRefs struct {
+	getter, setter, other heap.Ref
+	pair                  heap.Ref
+	holders               [2]heap.Ref
 }
 
-// testHolders are the prototypes test objects may have, which property
+var testHolderShapes = [2]*testShape{
+	registerBaseShape(newTestShape([]uint32{12, 13}, []uint8{testWritable, 0})),
+	registerBaseShape(newTestShape([]uint32{11, testAccessorKey}, []uint8{testWritable, testAccessor})),
+}
+
+// initBaseObjects allocates the shared prototype holders and accessor objects
+// at the start of c so every test cage places them at identical compressed Refs.
+func initBaseObjects(c *testCage) testBaseRefs {
+	var r testBaseRefs
+	r.getter = c.alloc(heap.ObjectHdrSize)
+	(*heap.ObjectHeader)(c.ptr(r.getter)).Kind = heap.KindObject
+	(*heap.ObjectHeader)(c.ptr(r.getter)).Flags = heap.FlagLogged
+
+	r.setter = c.alloc(heap.ObjectHdrSize)
+	(*heap.ObjectHeader)(c.ptr(r.setter)).Kind = heap.KindObject
+	(*heap.ObjectHeader)(c.ptr(r.setter)).Flags = heap.FlagLogged
+
+	r.other = c.alloc(heap.ObjectHdrSize)
+	(*heap.ObjectHeader)(c.ptr(r.other)).Kind = heap.KindObject
+	(*heap.ObjectHeader)(c.ptr(r.other)).Flags = heap.FlagLogged
+
+	r.pair = c.alloc(heap.AccessorSize)
+	pair := (*heap.AccessorObj)(c.ptr(r.pair))
+	pair.Kind = heap.KindAccessor
+	pair.Flags = heap.FlagLogged
+	pair.Getter = r.getter
+	pair.Setter = r.setter
+
+	// Holder 0: two inline properties (key 12 = 7, key 13 = true).
+	r.holders[0] = c.alloc(heap.ObjectHdrSize + 2*heap.ValueSize)
+	h0 := (*heap.ObjectHeader)(c.ptr(r.holders[0]))
+	h0.Kind = heap.KindObject
+	h0.Flags = heap.FlagLogged
+	h0.Aux32 = testHolderShapes[0].recordID
+	h0.Vals = r.holders[0] + heap.ObjectHdrSize/8
+	h0.InlineCap = 2
+	h0.Valn = 2
+	*c.valPtr(h0.Vals) = heap.Value(math.Float64bits(7))
+	*c.valPtr(h0.Vals + 1) = heap.True
+
+	// Holder 1: two inline properties (key 11 = -2, key 16 = Accessor(pair)).
+	r.holders[1] = c.alloc(heap.ObjectHdrSize + 2*heap.ValueSize)
+	h1 := (*heap.ObjectHeader)(c.ptr(r.holders[1]))
+	h1.Kind = heap.KindObject
+	h1.Flags = heap.FlagLogged
+	h1.Aux32 = testHolderShapes[1].recordID
+	h1.Vals = r.holders[1] + heap.ObjectHdrSize/8
+	h1.InlineCap = 2
+	h1.Valn = 2
+	*c.valPtr(h1.Vals) = heap.Value(math.Float64bits(-2))
+	*c.valPtr(h1.Vals + 1) = heap.Value(heap.TagAccessor | uint64(r.pair))
+	return r
+}
+
+// testHolders are the prototype Refs test objects may have, which property
 // sites may name (ssa.Holder): the first's prototype is the second. Their
-// addresses do not change, as the VM's are kept alive; native code only
-// reads them, and their properties hold numbers and booleans, the same in
-// every heap.
-var testHolders = func() *[2]testObject {
-	h := new([2]testObject)
-	h[0] = testObject{shape: newTestShape([]uint32{12, 13}, []uint8{testWritable, 0})}
-	h[0].shape.proto = &h[1]
-	h[0].setVals([]testValue{{num: math.Float64bits(7)}, {num: testEncoding.True}})
-	h[1] = testObject{shape: newTestShape([]uint32{11, testAccessorKey}, []uint8{testWritable, testAccessor})}
-	h[1].setVals([]testValue{{num: math.Float64bits(-2)}, {num: testTagBase | 9, ref: unsafe.Pointer(&testPair)}})
-	return h
+// compressed Refs are identical in every testCage; native code only reads them,
+// and their properties hold numbers and booleans, the same in every heap.
+var testBase = func() testBaseRefs {
+	r := initBaseObjects(newTestCage())
+	testHolderShapes[0].proto = r.holders[1]
+	return r
 }()
 
 // testHolderValues are testHolders' properties' values, as the SSA
@@ -219,16 +276,9 @@ var testHolders = func() *[2]testObject {
 var testHolderValues = [2][]ir.Value{{ir.Float(7), ir.Bool(true)}, {ir.Float(-2), {Kind: ir.Opaque, Bits: 98}}}
 
 // testAccessorKey is the key of testHolders[1]'s accessor, testPair, whose
-// getter and setter are testGetter and testSetter: objects of no kind,
-// which native code only compares (ssa.OpAccessorIs).
+// getter and setter are testBase.getter and testBase.setter: objects of no
+// kind, which native code only compares (ssa.OpAccessorIs).
 const testAccessorKey = 16
-
-type testAccessorPair struct{ getter, setter unsafe.Pointer }
-
-var (
-	testGetter, testSetter, testOther byte
-	testPair                          = testAccessorPair{unsafe.Pointer(&testGetter), unsafe.Pointer(&testSetter)}
-)
 
 // testAccessorSite is an accessor's site (ssa.AccessorSite): a read of
 // testHolders[1]'s accessor, or a write, from a receiver of one of
@@ -237,8 +287,8 @@ var (
 // number or its receiver, the setter nothing -- callees with nothing to
 // leave for, whose frames an exit never makes.
 func testAccessorSite(g *rand.Rand, write bool) ssa.AccessorSite {
-	h0 := ssa.Holder{Object: uintptr(unsafe.Pointer(&testHolders[0])), Shape: testHolders[0].shapeID()}
-	h1 := ssa.Holder{Object: uintptr(unsafe.Pointer(&testHolders[1])), Shape: testHolders[1].shapeID()}
+	h0 := ssa.Holder{Object: uintptr(testBase.holders[0]), Shape: testHolderShapes[0].shapeID()}
+	h1 := ssa.Holder{Object: uintptr(testBase.holders[1]), Shape: testHolderShapes[1].shapeID()}
 	site := ssa.PropertySite{Key: testAccessorKey, Shape: testShapes[g.IntN(len(testShapes))].shape, Index: 1,
 		Holders: [2]ssa.Holder{h0, h1}}
 	if g.IntN(3) == 0 {
@@ -247,12 +297,12 @@ func testAccessorSite(g *rand.Rand, write bool) ssa.AccessorSite {
 			site.Cases = []ssa.PropertyCase{{Shape: o, Index: 1, Holders: site.Holders}}
 		}
 	}
-	fn := &testGetter
+	fn := testBase.getter
 	if write {
-		fn = &testSetter
+		fn = testBase.setter
 	}
 	if g.IntN(4) == 0 {
-		fn = &testOther
+		fn = testBase.other
 	}
 	ret := ir.Literal(ir.Float(5))
 	callee := &ir.Program{Locals: 1}
@@ -267,9 +317,9 @@ func testAccessorSite(g *rand.Rand, write bool) ssa.AccessorSite {
 	}
 	callee.Code = []ir.Instruction{{Op: ir.Return, Left: ret}}
 	callee.Maps = []ir.StateMap{{PC: 0}}
-	in := &ssa.InlineSite{Program: callee, Feedback: layout{}, Callee: uintptr(unsafe.Pointer(fn)), Argc: b2i(write), Method: true,
+	in := &ssa.InlineSite{Program: callee, Feedback: layout{}, Callee: uintptr(fn), Argc: b2i(write), Method: true,
 		Params: b2i(write), ThisSlot: this}
-	return ssa.AccessorSite{Property: site, Function: uintptr(unsafe.Pointer(fn)), Setter: write, Inline: in}
+	return ssa.AccessorSite{Property: site, Function: uintptr(fn), Setter: write, Inline: in}
 }
 
 // b2i is 1 for true, 0 for false.
@@ -287,20 +337,20 @@ func b2i(b bool) int {
 func testHolderSite(r *rand.Rand) site {
 	sh := testShapes[r.IntN(len(testShapes))]
 	s := site{Shape: sh.shape}
-	h0 := ssa.Holder{Object: uintptr(unsafe.Pointer(&testHolders[0])), Shape: testHolders[0].shapeID()}
-	h1 := ssa.Holder{Object: uintptr(unsafe.Pointer(&testHolders[1])), Shape: testHolders[1].shapeID()}
+	h0 := ssa.Holder{Object: uintptr(testBase.holders[0]), Shape: testHolderShapes[0].shapeID()}
+	h1 := ssa.Holder{Object: uintptr(testBase.holders[1]), Shape: testHolderShapes[1].shapeID()}
 	if r.IntN(2) == 0 {
-		i := r.IntN(len(testHolders[0].vals()))
-		s.Key, s.Index, s.Holders = testHolders[0].shape.keys[i].key, int32(i), [2]ssa.Holder{h0}
+		i := r.IntN(len(testHolderShapes[0].keys))
+		s.Key, s.Index, s.Holders = testHolderShapes[0].keys[i].key, int32(i), [2]ssa.Holder{h0}
 	} else {
-		s.Key, s.Index, s.Holders = testHolders[1].shape.keys[0].key, 0, [2]ssa.Holder{h0, h1}
+		s.Key, s.Index, s.Holders = testHolderShapes[1].keys[0].key, 0, [2]ssa.Holder{h0, h1}
 	}
 	if r.IntN(5) == 0 {
 		last := 0
 		if s.Holders[1].Object != 0 {
 			last = 1
 		}
-		s.Holders[last].Shape = 0x9000
+		s.Holders[last].Shape = testStaleShape.shapeID()
 	}
 	if r.IntN(2) == 0 {
 		for _, o := range testShapes {
@@ -334,10 +384,11 @@ var testShapes = func() []testShapeSpec {
 		// first holder's, which a site found on a prototype has receivers
 		// inherit from (testHolderSite).
 		for j := range specs[i].byProto {
-			specs[i].byProto[j] = newTestShape(specs[i].keys, specs[i].flags)
+			s := registerBaseShape(newTestShape(specs[i].keys, specs[i].flags))
 			if j > 0 {
-				specs[i].byProto[j].proto = &testHolders[j-1]
+				s.proto = testBase.holders[j-1]
 			}
+			specs[i].byProto[j] = s
 		}
 		specs[i].s = specs[i].byProto[1]
 		specs[i].shape = uintptr(unsafe.Pointer(specs[i].s))
@@ -352,7 +403,7 @@ type testShapeSpec struct {
 	flags []uint8
 	// byProto is the spec's shape for an object of no prototype and for
 	// one of each of testHolders; s is the first holder's.
-	byProto [1 + len(testHolders)]*testShape
+	byProto [1 + len(testBase.holders)]*testShape
 }
 
 // testBarrier is the harness's write-barrier flag (abi.Encoding's
@@ -367,11 +418,14 @@ const testFlagHTMLDDA = 0x40
 const testFlagExt = 0x10
 
 const (
-	testClassObject = 0
-	testClassArray  = 2
-	testFlagSparse  = 4
+	testClassObject   = uint8(heap.KindObject)
+	testClassArray    = uint8(heap.KindArray)
+	testClassFunction = uint8(heap.KindFunction)
+	testFlagSparse    = 4
+)
 
-	// A property's flags.
+// A property's flags.
+const (
 	testWritable = 1 << iota
 	testAccessor
 	testDeleted
@@ -382,44 +436,86 @@ const (
 // testFlags are the flags a shapeless object's properties have.
 var testFlags = []uint8{testWritable, testWritable, 0, testAccessor, testDeleted, testPrivate | testWritable, testUninit | testWritable}
 
-// testEncoding mirrors the VM's tags (internal/vm/value.go), and its
-// objects as testObject lays them out.
+// testEncoding mirrors the VM's 8-byte NaN-boxed engine-heap tags and layouts
+// (internal/vm/jit_ssa.go).
 var testEncoding = abi.Encoding{
-	ValueSize: 16, NumOffset: 0, RefOffset: 8,
-	Undefined: testTagBase | 1, Null: testTagBase | 2,
-	True: testTagBase | 1<<8 | 3, False: testTagBase | 3,
-	Uninitialized: testTagBase | 8, CanonicalNaN: 0x7FF8000000000000,
-	Object:      testTagBase | 7,
-	ObjectClass: int32(unsafe.Offsetof(testObject{}.class)), ObjectFlags: int32(unsafe.Offsetof(testObject{}.flags)),
-	ObjectExt: int32(unsafe.Offsetof(testObject{}.testObjectExt)), ExtElems: int32(unsafe.Offsetof(testObjectExt{}.elems)),
-	ObjectArrayLen: int32(unsafe.Offsetof(testObject{}.testObjectExt) + unsafe.Offsetof(testObjectExt{}.arrayLen)),
-	ObjectElems:    int32(unsafe.Offsetof(testObject{}.testObjectExt) + unsafe.Offsetof(testObjectExt{}.elems)),
-	ClassArray:     testClassArray, FlagSparse: testFlagSparse, FlagHTMLDDA: testFlagHTMLDDA, FlagExt: testFlagExt,
-	FlagData:    testFlagExt,
-	UpvalueSlot: int32(unsafe.Offsetof(testUpvalue{}.slot)),
-	String:      testTagBase | 4, StringData: int32(unsafe.Offsetof(testString{}.s)),
-	StringLeft: int32(unsafe.Offsetof(testString{}.left)), StringLength: int32(unsafe.Offsetof(testString{}.length)),
-	StringASCII: int32(unsafe.Offsetof(testString{}.ascii)), StringU16: int32(unsafe.Offsetof(testString{}.u16)),
-	ObjectShape: int32(unsafe.Offsetof(testObject{}.shape)), ObjectProps: int32(unsafe.Offsetof(testObject{}.valp)),
-	ObjectPropsLen: int32(unsafe.Offsetof(testObject{}.valn)), ObjectPropsCap: int32(unsafe.Offsetof(testObject{}.valc)),
-	ShapeProto:   int32(unsafe.Offsetof(testShape{}.proto)),
-	ShapeNum:     int32(unsafe.Offsetof(testShape{}.num)),
-	WriteBarrier: uint64(uintptr(unsafe.Pointer(&testBarrier))),
-	StoreRef:     StoreRef(),
-	ShapeKeys:    int32(unsafe.Offsetof(testShape{}.keys)), KeySize: int32(unsafe.Sizeof(testKey{})),
-	PropertyKey: int32(unsafe.Offsetof(testKey{}.key)), PropertyFlags: int32(unsafe.Offsetof(testKey{}.flags)),
-	ClassObject: testClassObject, PropNotData: testAccessor | testDeleted | testPrivate,
-	PropNotWritable: testAccessor | testDeleted | testPrivate | testUninit | testWritable, PropWritable: testWritable,
-	PropUninit: testUninit,
-	Mega:       true,
+	ValueSize:         heap.ValueSize,
+	NumOffset:         0,
+	HeapRefPrefix:     heap.HeapRefPrefix,
+	TagBase:           heap.TagBase,
+	TagObject:         heap.TagObject,
+	TagString:         heap.TagString,
+	TagSymbol:         heap.TagSymbol,
+	TagHeapBigInt:     heap.TagHeapBigInt,
+	TagAccessor:       heap.TagAccessor,
+	TagCell:           heap.TagCell,
+	ShortBigBase:      heap.ShortBigIntBase,
+	HeaderKind:        int32(unsafe.Offsetof(heap.Header{}.Kind)),
+	HeaderFlags:       int32(unsafe.Offsetof(heap.Header{}.Flags)),
+	HeaderAux16:       int32(unsafe.Offsetof(heap.Header{}.Aux16)),
+	HeaderAux32:       int32(unsafe.Offsetof(heap.Header{}.Aux32)),
+	ObjVals:           int32(unsafe.Offsetof(heap.ObjectHeader{}.Vals)),
+	ObjValn:           int32(unsafe.Offsetof(heap.ObjectHeader{}.Valn)),
+	ObjInlineCap:      int32(unsafe.Offsetof(heap.ObjectHeader{}.InlineCap)),
+	ArrElems:          int32(unsafe.Offsetof(heap.ArrayHeader{}.Elems)),
+	ArrLen:            int32(unsafe.Offsetof(heap.ArrayHeader{}.Length)),
+	ArrArrayLen:       int32(unsafe.Offsetof(heap.ArrayHeader{}.ArrayLen)),
+	VAAllocCap:        int32(unsafe.Offsetof(heap.ValueArrayHeader{}.AllocCap)),
+	VAInitLen:         int32(unsafe.Offsetof(heap.ValueArrayHeader{}.InitLen)),
+	ValueArrayHdrSize: heap.ValueArrayHdrSize,
+	CellValue:         int32(unsafe.Offsetof(heap.CellHeader{}.Value)),
+	StrLength:         int32(unsafe.Offsetof(heap.StringHeader{}.Length)),
+	StrByteLen:        int32(unsafe.Offsetof(heap.StringHeader{}.ByteLen)),
+	StringHdrSize:     heap.StringHdrSize,
+	KindFlatASCII:     uint8(heap.KindFlatASCIIString),
+	ShapeRecordID:     int32(unsafe.Offsetof(testShape{}.recordID)),
+	FlagLogged:        heap.FlagLogged,
+	FlagCarded:        heap.FlagCarded,
+	FlagHasExtern:     heap.FlagHasExtern,
+	CardShift:         heap.CardShift,
+	MaxImmixObjSize:   heap.MaxImmixObjSize,
+	Undefined:         uint64(heap.Undefined),
+	Null:              uint64(heap.Null),
+	True:              uint64(heap.True),
+	False:             uint64(heap.False),
+	Uninitialized:     uint64(heap.Uninitialized),
+	Hole:              uint64(heap.Hole),
+	CanonicalNaN:      0x7FF8000000000000,
+	ObjectClass:       int32(unsafe.Offsetof(heap.ObjectHeader{}.Kind)),
+	ObjectFlags:       int32(unsafe.Offsetof(heap.ObjectHeader{}.Aux16)),
+	ClassArray:        testClassArray,
+	ClassFunction:     testClassFunction,
+	FlagSparse:        testFlagSparse,
+	FlagHTMLDDA:       testFlagHTMLDDA,
+	FlagExt:           testFlagExt,
+	FlagData:          testFlagExt,
+	ObjectShape:       int32(unsafe.Offsetof(heap.ObjectHeader{}.Aux32)),
+	ObjectProps:       int32(unsafe.Offsetof(heap.ObjectHeader{}.Vals)),
+	ObjectPropsLen:    int32(unsafe.Offsetof(heap.ObjectHeader{}.Valn)),
+	ShapeProto:        int32(unsafe.Offsetof(testShape{}.proto)),
+	ShapeNum:          int32(unsafe.Offsetof(testShape{}.num)),
+	WriteBarrier:      uint64(uintptr(unsafe.Pointer(&testBarrier))),
+	StoreRef:          StoreRef(),
+	CPU:               abi.HostCPU(),
+	ShapeKeys:         int32(unsafe.Offsetof(testShape{}.keys)),
+	KeySize:           int32(unsafe.Sizeof(testKey{})),
+	PropertyKey:       int32(unsafe.Offsetof(testKey{}.key)),
+	PropertyFlags:     int32(unsafe.Offsetof(testKey{}.flags)),
+	ClassObject:       testClassObject,
+	PropNotData:       testAccessor | testDeleted | testPrivate,
+	PropNotWritable:   testAccessor | testDeleted | testPrivate | testUninit | testWritable,
+	PropWritable:      testWritable,
+	PropUninit:        testUninit,
+	Mega:              true,
 	// The cell a read of a property no object has finds (abi.MegaAbsent).
-	UndefinedCell: uint64(uintptr(unsafe.Pointer(&testUndefinedCell))),
-	Accessor:      testTagBase | 9, AccessorGetter: int32(unsafe.Offsetof(testAccessorPair{}.getter)),
-	AccessorSetter: int32(unsafe.Offsetof(testAccessorPair{}.setter)),
+	UndefinedCell:  uint64(uintptr(unsafe.Pointer(&testUndefinedCell))),
+	Accessor:       heap.TagAccessor,
+	AccessorGetter: int32(unsafe.Offsetof(heap.AccessorObj{}.Getter)),
+	AccessorSetter: int32(unsafe.Offsetof(heap.AccessorObj{}.Setter)),
 }
 
 // testUndefinedCell holds undefined, which nothing writes.
-var testUndefinedCell = testValue{num: testTagBase | 1}
+var testUndefinedCell = heap.Undefined
 
 // testMegaOverride, if not nil, is the megamorphic cache every heap's code
 // probes, a test's own.
@@ -427,7 +523,7 @@ var testMegaOverride *abi.MegaCache
 
 // testStaleShape is a shape no object has, which a stale cache entry
 // names for a prototype.
-var testStaleShape testShape
+var testStaleShape = registerBaseShape(&testShape{})
 
 // testMegas are megamorphic caches (abi.MegaCache) the harness's code
 // probes, as the VM's Go fills its: an empty one; and, for receivers of
@@ -440,7 +536,7 @@ var testMegas = func() [3]*abi.MegaCache {
 	var out [3]*abi.MegaCache
 	g := rand.New(rand.NewPCG(7, 8))
 	put := func(m *abi.MegaCache, n abi.MegaEntry) {
-		set := m[abi.MegaSet(uint64((*testShape)(n.Shape).num), n.Key):][:abi.MegaWays]
+		set := m[abi.MegaSet(n.Shape, n.Key):][:abi.MegaWays]
 		at := len(set) - 1
 		for w := range set {
 			if set[w].Shape == n.Shape && set[w].Key == n.Key {
@@ -451,12 +547,11 @@ var testMegas = func() [3]*abi.MegaCache {
 		copy(set[1:at+1], set[:at])
 		set[0] = n
 	}
-	link := func(i int, stale bool) abi.MegaLink {
-		l := abi.MegaLink{Shape: unsafe.Pointer(testHolders[i].shape)}
+	link := func(i int, stale bool) uint32 {
 		if stale {
-			l.Shape = unsafe.Pointer(&testStaleShape)
+			return testStaleShape.recordID
 		}
-		return l
+		return testHolderShapes[i].recordID
 	}
 	for v := range out {
 		m := new(abi.MegaCache)
@@ -471,28 +566,35 @@ var testMegas = func() [3]*abi.MegaCache {
 					if spec.flags[i]&testEncoding.PropNotWritable == testWritable {
 						idx |= abi.MegaWritable
 					}
-					put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: key, Index: idx})
+					put(m, abi.MegaEntry{Shape: spec.s.recordID, Key: key, Index: idx})
 				}
 			}
-			for j, k := range testHolders[0].shape.keys {
+			for j, k := range testHolderShapes[0].keys {
 				if g.IntN(2) == 0 {
-					put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: k.key, Index: uint32(j),
-						Chain: unsafe.Pointer(&abi.MegaChain{link(0, g.IntN(4) == 0)})})
+					e := abi.MegaEntry{Shape: spec.s.recordID, Key: k.key, Index: uint32(j) | abi.MegaFar}
+					if stale := g.IntN(4) == 0; g.IntN(2) == 0 {
+						e.Chain = unsafe.Pointer(&abi.MegaChain{link(0, stale)})
+					} else {
+						// As the VM names a holder that is the first prototype.
+						e.Index |= abi.MegaNear
+						e.Next = abi.MegaNearNext(uint32(testBase.holders[0]), link(0, stale))
+					}
+					put(m, e)
 				}
 			}
 			if g.IntN(2) == 0 {
-				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: testHolders[1].shape.keys[0].key, Index: 0,
+				put(m, abi.MegaEntry{Shape: spec.s.recordID, Key: testHolderShapes[1].keys[0].key, Index: abi.MegaFar,
 					Chain: unsafe.Pointer(&abi.MegaChain{link(0, false), link(1, g.IntN(4) == 0)})})
 			}
 			// Key 14, which nothing has: absent along no prototype, along
 			// the second holder, or along both.
 			switch g.IntN(4) {
 			case 0:
-				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{})})
+				put(m, abi.MegaEntry{Shape: spec.s.recordID, Key: 14, Index: abi.MegaAbsent | abi.MegaFar, Chain: unsafe.Pointer(&abi.MegaChain{})})
 			case 1:
-				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{link(1, g.IntN(4) == 0)})})
+				put(m, abi.MegaEntry{Shape: spec.s.recordID, Key: 14, Index: abi.MegaAbsent | abi.MegaFar, Chain: unsafe.Pointer(&abi.MegaChain{link(1, g.IntN(4) == 0)})})
 			case 2:
-				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent,
+				put(m, abi.MegaEntry{Shape: spec.s.recordID, Key: 14, Index: abi.MegaAbsent | abi.MegaFar,
 					Chain: unsafe.Pointer(&abi.MegaChain{link(0, g.IntN(4) == 0), link(1, false)})})
 			}
 		}
@@ -507,7 +609,7 @@ var testMegas = func() [3]*abi.MegaCache {
 type testHeap []testArray
 
 type testArray struct {
-	cells  []uint64 // number words
+	cells  []uint64 // values' words
 	length uint64
 	array  bool
 	shape  int // into testShapes, or -1 for none
@@ -515,7 +617,7 @@ type testArray struct {
 	// whether the context has charCodeAt: the global object's spec has them.
 	texts     []testText
 	intrinsic bool
-	keys      []uint32 // the table's keys, flags and values' number words
+	keys      []uint32 // the table's keys, flags and values' words
 	flags     []uint8
 	props     []ir.Value
 	// htmldda gives the object Annex B's [[IsHTMLDDA]].
@@ -533,7 +635,7 @@ func randomTestHeap(r *rand.Rand) testHeap {
 		for j := range a.cells {
 			switch k := r.IntN(6); {
 			case i == 1 && k == 0:
-				a.cells[j] = testEncoding.Uninitialized
+				a.cells[j] = testEncoding.Hole
 			case i == 1 && k == 1:
 				a.cells[j] = testEncoding.True
 			default:
@@ -598,20 +700,31 @@ func randomTestHeap(r *rand.Rand) testHeap {
 	return h
 }
 
-// nativeHeap is a heap's objects. Native code reads them; the evaluators
-// read and write the same cells through views. Every other handle refers to
-// an object that is not an array, and every string to text, each its own,
-// so that a reference copied from the wrong slot shows.
+// nativeHeap is a heap's objects laid out in an 8-byte engine-heap testCage.
+// Native code reads them via ctx.CageBase and ctx.ShapeTable; the SSA
+// evaluator reads and writes shadow views. Every other handle refers to an
+// object that is not an array, and every string to text, each its own, so that
+// a reference copied from the wrong slot shows.
 type nativeHeap struct {
-	objects []testObject
-	others  [8]testObject
-	texts   [8]testString
-	specs   []testText // handles 5 and 6's
-	// intrinsic is the context's charCodeAt cell, and strProto the
-	// String.prototype native code reads the method in (abi.Context's
+	cage       *testCage
+	shapeTable []*testShape
+	objects    []heap.Ref
+	shapes     []*testShape
+	objFlags   []uint16
+	objClass   []uint8
+	objElems   []heap.Ref
+	objVals    []heap.Ref
+	objValn    []int
+	evalElems  [][][2]uint64 // 16-byte stride shadow cells for ssa.EvaluateHeap's ir.ArrayView
+	arrayLens  []uint32
+	others     [8]heap.Ref
+	texts      [8]heap.Ref
+	specs      []testText // handles 5 and 6's
+	// intrinsic is the context's charCodeAt value, and strProto the
+	// String.prototype Ref native code reads the method in (abi.Context's
 	// StringProto): its one property holds the intrinsic.
 	intrinsic testValue
-	strProto  testObject
+	strProto  heap.Ref
 	// evaluated is the objects' property values for the SSA evaluator.
 	evaluated [][]ir.Value
 	// lexNames is the names script-level lexical bindings have, a bit for
@@ -621,10 +734,82 @@ type nativeHeap struct {
 	mega *abi.MegaCache
 }
 
+func (n *nativeHeap) registerShape(s *testShape) *testShape {
+	if s.recordID == 0 {
+		s.recordID = uint32(len(n.shapeTable))
+		n.shapeTable = append(n.shapeTable, s)
+	}
+	return s
+}
+
+func (n *nativeHeap) allocString(t testText) heap.Ref {
+	c := n.cage
+	switch t.form {
+	case textASCII:
+		ref := c.alloc(heap.StringHdrSize + len(t.units))
+		sh := (*heap.StringHeader)(c.ptr(ref))
+		sh.Kind = heap.KindFlatASCIIString
+		sh.Flags = heap.FlagLogged
+		sh.Length = uint32(len(t.units))
+		sh.ByteLen = uint32(len(t.units))
+		if len(t.units) > 0 {
+			dst := unsafe.Slice((*byte)(unsafe.Add(c.ptr(ref), heap.StringHdrSize)), len(t.units))
+			for j, u := range t.units {
+				dst[j] = byte(u)
+			}
+		}
+		return ref
+	case textCached, textUncached:
+		wtf8 := testWTF8(t.units)
+		var u16Ref heap.Ref
+		if t.form == textCached && len(t.units) > 0 {
+			u16Ref = c.alloc(heap.RawArrayHdrSize + len(t.units)*2)
+			rh := (*heap.RawArrayHeader)(c.ptr(u16Ref))
+			rh.Kind = heap.KindRawArray
+			rh.Flags = heap.FlagLogged
+			rh.ByteCap = uint32(len(t.units) * 2)
+			rh.ByteLen = uint32(len(t.units) * 2)
+			dst := unsafe.Slice((*uint16)(unsafe.Add(c.ptr(u16Ref), heap.RawArrayHdrSize)), len(t.units))
+			copy(dst, t.units)
+		}
+		ref := c.alloc(heap.FlatUTF8DataOffset + len(wtf8))
+		sh := (*heap.StringHeader)(c.ptr(ref))
+		sh.Kind = heap.KindFlatUTF8String
+		sh.Flags = heap.FlagLogged
+		sh.Length = uint32(len(t.units))
+		sh.ByteLen = uint32(len(wtf8))
+		*(*heap.Ref)(unsafe.Add(c.ptr(ref), heap.StringHdrSize)) = u16Ref
+		if len(wtf8) > 0 {
+			dst := unsafe.Slice((*byte)(unsafe.Add(c.ptr(ref), heap.FlatUTF8DataOffset)), len(wtf8))
+			copy(dst, wtf8)
+		}
+		return ref
+	default: // textRope
+		ref := c.alloc(heap.ConsStringSize)
+		cs := (*heap.ConsStringObj)(c.ptr(ref))
+		cs.Kind = heap.KindConsString
+		cs.Flags = heap.FlagLogged
+		cs.Length = uint32(len(t.units))
+		return ref
+	}
+}
+
 func (h testHeap) native() *nativeHeap {
-	// The objects are made first, at the addresses they keep, so that
-	// properties can refer to them.
-	n := &nativeHeap{objects: make([]testObject, len(h))}
+	c := newTestCage()
+	initBaseObjects(c)
+	n := &nativeHeap{
+		cage:       c,
+		shapeTable: append([]*testShape(nil), testBaseShapes...),
+		objects:    make([]heap.Ref, len(h)),
+		shapes:     make([]*testShape, len(h)),
+		objFlags:   make([]uint16, len(h)),
+		objClass:   make([]uint8, len(h)),
+		objElems:   make([]heap.Ref, len(h)),
+		objVals:    make([]heap.Ref, len(h)),
+		objValn:    make([]int, len(h)),
+		evalElems:  make([][][2]uint64, len(h)),
+		arrayLens:  make([]uint32, len(h)),
+	}
 	if len(h) > 0 {
 		// Chosen by the spec, which draws nothing more.
 		n.mega = testMegas[len(h[0].cells)%len(testMegas)]
@@ -632,40 +817,127 @@ func (h testHeap) native() *nativeHeap {
 	if testMegaOverride != nil {
 		n.mega = testMegaOverride
 	}
+	// Allocate every object, other, and string first at stable Refs so that
+	// properties can refer to any of them.
+	for i := range n.others {
+		ref := c.alloc(heap.ObjectHdrSize)
+		oh := (*heap.ObjectHeader)(c.ptr(ref))
+		oh.Kind = heap.KindObject
+		oh.Flags = heap.FlagLogged
+		n.others[i] = ref
+	}
+	for i := range n.texts {
+		if len(h) > 4 && i >= 5 && i < 5+len(h[4].texts) {
+			n.texts[i] = n.allocString(h[4].texts[i-5])
+		} else {
+			n.texts[i] = n.allocString(testText{form: textASCII})
+		}
+	}
 	for i, a := range h {
-		o := &n.objects[i]
-		o.elems = make([]testValue, len(a.cells))
-		for j, c := range a.cells {
-			o.elems[j].num = c
-		}
-		if a.array {
-			o.class = testClassArray
-		}
+		var flags uint16
+		var arrLen uint32 = uint32(len(a.cells))
 		if a.length > uint64(len(a.cells)) {
-			o.flags, o.arrayLen = testFlagSparse, uint32(a.length)
+			flags |= testFlagSparse
+			arrLen = uint32(a.length)
 		}
-		if a.array || len(a.cells) > 0 || o.flags&testFlagSparse != 0 {
-			o.flags |= testFlagExt
+		if a.array || len(a.cells) > 0 || flags&testFlagSparse != 0 {
+			flags |= testFlagExt
 		}
 		if a.htmldda {
-			o.flags |= testFlagHTMLDDA
+			flags |= testFlagHTMLDDA
 		}
+		n.objFlags[i] = flags
+		n.arrayLens[i] = arrLen
+		var sh *testShape
 		if a.shape >= 0 && slices.Equal(testShapes[a.shape].keys, a.keys) && slices.Equal(testShapes[a.shape].flags, a.flags) {
-			// Of its prototype: a site's shape where that is the first
-			// holder.
-			o.shape = testShapes[a.shape].byProto[max(a.proto, -1)+1]
+			// Of its prototype: a site's shape where that is the first holder.
+			sh = testShapes[a.shape].byProto[max(a.proto, -1)+1]
 		} else if len(a.props) > 0 || a.proto >= 0 {
 			// A layout of its own, which no site names: a shapeless
 			// object's, or one a test says is of another shape than its
 			// keys are. An object with a prototype has one, which says it.
-			o.shape = newTestShape(a.keys, a.flags)
+			sh = newTestShape(a.keys, a.flags)
 			if a.proto >= 0 {
-				o.shape.proto = &testHolders[a.proto]
+				sh.proto = testBase.holders[a.proto]
 			}
+			n.registerShape(sh)
 		}
-		o.setVals(make([]testValue, len(a.props)))
+		n.shapes[i] = sh
+		if a.array {
+			n.objClass[i] = testClassArray
+			ref := c.alloc(heap.ArrayHdrSize)
+			ah := (*heap.ArrayHeader)(c.ptr(ref))
+			ah.Kind = heap.KindArray
+			ah.Flags = heap.FlagLogged
+			ah.Aux16 = flags
+			if sh != nil {
+				ah.Aux32 = sh.recordID
+			}
+			ah.Length = uint32(len(a.cells))
+			ah.ArrayLen = arrLen
+			if len(a.cells) > 0 {
+				vaRef := c.alloc(heap.ValueArrayHdrSize + len(a.cells)*heap.ValueSize)
+				va := (*heap.ValueArrayHeader)(c.ptr(vaRef))
+				va.Kind = heap.KindValueArray
+				va.Flags = heap.FlagLogged
+				va.AllocCap = uint32(len(a.cells))
+				va.InitLen = uint32(len(a.cells))
+				elem0 := vaRef + heap.ValueArrayHdrSize/8
+				ah.Elems = elem0
+				n.objElems[i] = elem0
+				ev := make([][2]uint64, len(a.cells))
+				for j, w := range a.cells {
+					*c.valPtr(elem0 + heap.Ref(j)) = heap.Value(w)
+					ev[j][0] = w
+				}
+				n.evalElems[i] = ev
+			}
+			if len(a.props) > 0 {
+				psRef := c.alloc(heap.ValueArrayHdrSize + len(a.props)*heap.ValueSize)
+				ps := (*heap.ValueArrayHeader)(c.ptr(psRef))
+				ps.Kind = heap.KindPropStore
+				ps.Flags = heap.FlagLogged
+				ps.AllocCap = uint32(len(a.props))
+				ps.InitLen = uint32(len(a.props))
+				val0 := psRef + heap.ValueArrayHdrSize/8
+				ah.Vals = val0
+				ah.Valn = 255
+				n.objVals[i] = val0
+				n.objValn[i] = len(a.props)
+			}
+			n.objects[i] = ref
+		} else {
+			n.objClass[i] = testClassObject
+			ref := c.alloc(heap.ObjectHdrSize + len(a.props)*heap.ValueSize)
+			oh := (*heap.ObjectHeader)(c.ptr(ref))
+			oh.Kind = heap.KindObject
+			oh.Flags = heap.FlagLogged
+			oh.Aux16 = flags
+			if sh != nil {
+				oh.Aux32 = sh.recordID
+			}
+			if len(a.props) > 0 {
+				val0 := ref + heap.ObjectHdrSize/8
+				oh.Vals = val0
+				oh.InlineCap = uint8(len(a.props))
+				oh.Valn = uint8(len(a.props))
+				n.objVals[i] = val0
+				n.objValn[i] = len(a.props)
+			}
+			if len(a.cells) > 0 {
+				ev := make([][2]uint64, len(a.cells))
+				for j, w := range a.cells {
+					ev[j][0] = w
+				}
+				n.evalElems[i] = ev
+			}
+			n.objects[i] = ref
+		}
+	}
+	// Populate property values now that every object Ref is known.
+	for i, a := range h {
 		for j, v := range a.props {
-			o.vals()[j] = n.word(v)
+			*c.valPtr(n.objVals[i] + heap.Ref(j)) = n.word(v)
 		}
 		n.evaluated = append(n.evaluated, slices.Clone(a.props))
 	}
@@ -676,33 +948,18 @@ func (h testHeap) native() *nativeHeap {
 	if len(h) > 4 {
 		n.lexNames = []uint64{h[4].length << 10}
 		n.specs = h[4].texts
-		for i, t := range h[4].texts {
-			s := &n.texts[5+i]
-			s.length = len(t.units)
-			switch t.form {
-			case textASCII:
-				b := make([]byte, len(t.units))
-				for j, u := range t.units {
-					b[j] = byte(u)
-				}
-				s.s, s.ascii = string(b), true
-			case textCached:
-				s.s = testWTF8(t.units)
-				if len(t.units) > 0 {
-					s.u16 = &slices.Clone(t.units)[0]
-				}
-			case textUncached:
-				s.s = testWTF8(t.units)
-			case textRope:
-				// A rope's flags are valid, as the VM's are; its UTF-8 is not.
-				s.left, s.right = &testString{}, &testString{}
-				s.ascii = !slices.ContainsFunc(t.units, func(u uint16) bool { return u >= 0x80 })
-			}
-		}
 		if h[4].intrinsic {
 			n.intrinsic = n.word(ir.Value{Kind: ir.Opaque, Bits: testCharCodeAt})
-			n.strProto = testObject{shape: testStringShape}
-			n.strProto.setVals([]testValue{n.intrinsic})
+			spRef := c.alloc(heap.ObjectHdrSize + heap.ValueSize)
+			sp := (*heap.ObjectHeader)(c.ptr(spRef))
+			sp.Kind = heap.KindObject
+			sp.Flags = heap.FlagLogged
+			sp.Aux32 = testStringShape.recordID
+			sp.Vals = spRef + heap.ObjectHdrSize/8
+			sp.InlineCap = 1
+			sp.Valn = 1
+			*c.valPtr(sp.Vals) = n.intrinsic
+			n.strProto = spRef
 		}
 	}
 	return n
@@ -713,23 +970,28 @@ func (h testHeap) native() *nativeHeap {
 func (n *nativeHeap) heap() ssa.Heap {
 	h := ssa.Heap{Arrays: n.views(), Word: testWordValue, Holders: map[uintptr]*ssa.Object{}, Mega: n.mega}
 	h.Accessors = map[*ir.Value]ssa.Accessor{}
-	for i := range testHolders {
-		o := &testHolders[i]
-		m := &ssa.Object{Shape: o.shapeID(), Proto: uintptr(unsafe.Pointer(o.proto())), Props: slices.Clone(testHolderValues[i])}
-		h.Holders[uintptr(unsafe.Pointer(o))] = m
-		for j, k := range o.shape.keys {
+	for i := range testBase.holders {
+		sh := testHolderShapes[i]
+		m := &ssa.Object{Shape: sh.shapeID(), ShapeID: sh.recordID, Proto: uintptr(sh.proto), Props: slices.Clone(testHolderValues[i])}
+		h.Holders[uintptr(testBase.holders[i])] = m
+		for j, k := range sh.keys {
 			if k.flags&testAccessor != 0 {
-				h.Accessors[&m.Props[j]] = ssa.Accessor{Getter: uintptr(unsafe.Pointer(&testGetter)), Setter: uintptr(unsafe.Pointer(&testSetter))}
+				h.Accessors[&m.Props[j]] = ssa.Accessor{Getter: uintptr(testBase.getter), Setter: uintptr(testBase.setter)}
 			}
 		}
 	}
 	for i := range n.objects {
-		o := &n.objects[i]
-		e := ssa.Object{Shape: o.shapeID(), Ordinary: o.class == testClassObject, Props: n.evaluated[i], HTMLDDA: o.flags&testFlagHTMLDDA != 0,
-			Proto: uintptr(unsafe.Pointer(o.proto()))}
+		sh := n.shapes[i]
+		var proto uintptr
+		var id uint32
+		if sh != nil {
+			proto, id = uintptr(sh.proto), sh.recordID
+		}
+		e := ssa.Object{Shape: sh.shapeID(), ShapeID: id, Ordinary: n.objClass[i] == testClassObject, Props: n.evaluated[i], HTMLDDA: n.objFlags[i]&testFlagHTMLDDA != 0,
+			Proto: proto}
 		var keys []testKey
-		if o.shape != nil {
-			keys = o.shape.keys[:len(o.vals())]
+		if sh != nil {
+			keys = sh.keys[:n.objValn[i]]
 		}
 		for _, p := range keys {
 			e.Keys = append(e.Keys, p.key)
@@ -742,11 +1004,13 @@ func (n *nativeHeap) heap() ssa.Heap {
 	if len(h.Objects) > 4 {
 		h.Strings = map[uint64]ssa.String{}
 		for i, t := range n.specs {
-			// Read natively when flat and at hand: ASCII, or cached.
-			flat := t.form == textASCII || t.form == textCached || len(t.units) == 0 && t.form != textRope
+			// Read natively when flat and at hand: ASCII, cached UTF-16, empty
+			// flat string, or uncached fixed 3-byte WTF-8 (ByteLen == 3*Length).
+			flat := t.form == textASCII || t.form == textCached ||
+				(t.form == textUncached && (len(t.units) == 0 || len(testWTF8(t.units)) == 3*len(t.units)))
 			h.Strings[uint64(5+i)] = ssa.String{Units: t.units, Flat: flat, Rope: t.form == textRope}
 		}
-		if n.intrinsic.ref != nil {
+		if n.intrinsic != 0 {
 			h.CharCodeAt = &ir.Value{Kind: ir.Opaque, Bits: testCharCodeAt}
 		}
 		h.Global, h.Lexical = &h.Objects[4], map[uint32]bool{}
@@ -763,15 +1027,15 @@ func (n *nativeHeap) heap() ssa.Heap {
 func (n *nativeHeap) views() []ir.ArrayView {
 	vs := make([]ir.ArrayView, 256)
 	for i := range n.objects {
-		o := &n.objects[i]
-		v := ir.ArrayView{DenseLength: uint64(len(o.elems)), Length: uint64(len(o.elems))}
-		if o.flags&testFlagSparse != 0 && uint64(o.arrayLen) > v.Length {
-			v.Length = uint64(o.arrayLen)
+		ev := n.evalElems[i]
+		v := ir.ArrayView{DenseLength: uint64(len(ev)), Length: uint64(len(ev))}
+		if n.objFlags[i]&testFlagSparse != 0 && uint64(n.arrayLens[i]) > v.Length {
+			v.Length = uint64(n.arrayLens[i])
 		}
-		if len(o.elems) > 0 {
-			v.Data = unsafe.Pointer(&o.elems[0])
+		if len(ev) > 0 {
+			v.Data = unsafe.Pointer(&ev[0][0])
 		}
-		if o.class != testClassArray {
+		if n.objClass[i] != testClassArray {
 			// The VM grants no view of an object that is not an array.
 			continue
 		}
@@ -785,11 +1049,16 @@ func (n *nativeHeap) views() []ir.ArrayView {
 // evaluator's: elements, and properties.
 func (n *nativeHeap) same(m *nativeHeap) bool {
 	for i := range n.objects {
-		if !slices.Equal(n.objects[i].elems, m.objects[i].elems) {
-			return false
+		ev := m.evalElems[i]
+		if n.objClass[i] == testClassArray && len(ev) > 0 {
+			for j := range ev {
+				if uint64(*n.cage.valPtr(n.objElems[i] + heap.Ref(j))) != ev[j][0] {
+					return false
+				}
+			}
 		}
-		for j, v := range n.objects[i].vals() {
-			if v != n.word(m.evaluated[i][j]) {
+		for j := range n.objValn[i] {
+			if *n.cage.valPtr(n.objVals[i] + heap.Ref(j)) != n.word(m.evaluated[i][j]) {
 				return false
 			}
 		}
@@ -810,7 +1079,7 @@ func testWordValue(w uint64) ir.Value {
 		return ir.Bool(true)
 	case testEncoding.False:
 		return ir.Bool(false)
-	case testEncoding.Uninitialized:
+	case testEncoding.Uninitialized, testEncoding.Hole:
 		return ir.Value{Kind: ir.Uninitialized}
 	}
 	return ir.Value{Kind: ir.Number, Bits: w}
@@ -820,40 +1089,42 @@ func (n *nativeHeap) word(v ir.Value) testValue {
 	switch v.Kind {
 	case ir.Number:
 		if math.IsNaN(math.Float64frombits(v.Bits)) {
-			return testValue{num: testEncoding.CanonicalNaN}
+			return testValue(testEncoding.CanonicalNaN)
 		}
-		return testValue{num: v.Bits}
+		return testValue(v.Bits)
 	case ir.Undefined:
-		return testValue{num: testEncoding.Undefined}
+		return testValue(testEncoding.Undefined)
 	case ir.Null:
-		return testValue{num: testEncoding.Null}
+		return testValue(testEncoding.Null)
 	case ir.Boolean:
 		if v.Bits != 0 {
-			return testValue{num: testEncoding.True}
+			return testValue(testEncoding.True)
 		}
-		return testValue{num: testEncoding.False}
+		return testValue(testEncoding.False)
 	case ir.Uninitialized:
-		return testValue{num: testEncoding.Uninitialized}
+		return testValue(testEncoding.Uninitialized)
 	}
-	// A reference: every object has one word, as in the VM, and so here does
-	// every string; the pointer tells them apart.
+	// A reference: 8-byte NaN-boxed TagString|Ref or TagObject|Ref.
 	if v.Kind == ir.String {
-		return testValue{num: testEncoding.String, ref: unsafe.Pointer(&n.texts[v.Bits%8])}
+		return testValue(heap.TagString | uint64(n.texts[v.Bits%8]))
 	}
 	if v.Bits < uint64(len(n.objects)) {
-		return testValue{num: testEncoding.Object, ref: unsafe.Pointer(&n.objects[v.Bits])}
+		return testValue(heap.TagObject | uint64(n.objects[v.Bits]))
 	}
-	return testValue{num: testEncoding.Object, ref: unsafe.Pointer(&n.others[v.Bits%8])}
+	return testValue(heap.TagObject | uint64(n.others[v.Bits%8]))
 }
 
-// referenceExits counts the harness's exit records -- references copied,
-// primitives stored over references, sources known only at run time, and
-// among them heap cells, the Go applied, the rest the records native
-// code applied itself (mir's recordsTail), marked those of them it applied
-// while the collector marked -- returned references, and exits that left
-// their frames to Go (abi.ExitTable), so that the test can tell it reaches
-// them.
-var referenceExits struct{ copies, scalars, maybes, cells, returns, tables, marked int }
+// isHeapRef reports whether w is an 8-byte NaN-boxed engine-heap reference.
+func isHeapRef(w testValue) bool {
+	return uint64(w)>>48 == heap.HeapRefPrefix
+}
+
+// referenceExits counts the harness's exit records -- values Go applied, and
+// those native code applied itself (mir's recordsTail), marked those of
+// them it applied while the collector marked -- returned references, and
+// exits that left their frames to Go (abi.ExitTable), so that the test can
+// tell it reaches them.
+var referenceExits struct{ records, returns, tables, marked int }
 
 // noRecord is what the harness fills the context's records' slots with
 // before a run, so that it finds those an exit's code wrote, and applied
@@ -865,39 +1136,14 @@ const noRecord = ^uint64(0)
 // them, in order from the first.
 func nativeRecords(ctx *abi.Context) {
 	for i := range ctx.Record {
-		r := ctx.Record[i].Slot
-		if r == noRecord {
+		if ctx.Record[i].Slot == noRecord {
 			return
 		}
-		switch {
-		case r&abi.RecordScalar != 0:
-			referenceExits.scalars++
-		case r&abi.RecordMaybe != 0:
-			referenceExits.maybes++
-		default:
-			referenceExits.copies++
-		}
+		referenceExits.records++
 		if testBarrier != 0 {
 			referenceExits.marked++
 		}
 	}
-}
-
-// source is the value a run-time source names (origin.go): the value at
-// its address, one of the state's slots or a heap cell, which it counts; nil
-// for a primitive's 0. word holds the source, as native code wrote it.
-func source(word *uint64, at func(int) *testValue, slots int) *testValue {
-	if *word == 0 {
-		return nil
-	}
-	v := *(**testValue)(unsafe.Pointer(word))
-	for i := range slots {
-		if at(i) == v {
-			return v
-		}
-	}
-	referenceExits.cells++
-	return v
 }
 
 // applyRecords does what Go does with an exit's records (abi.Record),
@@ -908,36 +1154,14 @@ func applyRecords(ctx *abi.Context, at func(int) *testValue, slots int) error {
 		return fmt.Errorf("%d records for %d slots", n, slots)
 	}
 	seen := map[uint64]bool{}
-	src := make([]testValue, n)
 	for i, r := range ctx.Record[:n] {
-		slot := r.Slot &^ (abi.RecordScalar | abi.RecordMaybe)
-		if slot >= uint64(slots) || seen[slot] {
-			return fmt.Errorf("record %d: slot %d of %d, or twice", i, slot, slots)
+		slot := r.Slot &^ abi.RecordScalar
+		if r.Slot&abi.RecordScalar == 0 || slot >= uint64(slots) || seen[slot] {
+			return fmt.Errorf("record %d: slot %#x of %d, or twice", i, r.Slot, slots)
 		}
 		seen[slot] = true
-		switch {
-		case r.Slot&abi.RecordScalar != 0:
-			if at(int(slot)).ref == nil {
-				return fmt.Errorf("record %d stores into slot %d, which holds no reference", i, slot)
-			}
-			src[i] = testValue{num: r.Word}
-			referenceExits.scalars++
-		case r.Slot&abi.RecordMaybe != 0:
-			src[i] = testValue{num: r.Word}
-			if v := source(&ctx.Record[i].Arg, at, slots); v != nil && v.ref != nil {
-				src[i] = *v
-			}
-			referenceExits.maybes++
-		default:
-			if r.Arg >= uint64(slots) || at(int(r.Arg)).ref == nil {
-				return fmt.Errorf("record %d copies slot %d, which holds no reference", i, r.Arg)
-			}
-			src[i] = *at(int(r.Arg))
-			referenceExits.copies++
-		}
-	}
-	for i, r := range ctx.Record[:n] {
-		*at(int(r.Slot &^ (abi.RecordScalar | abi.RecordMaybe))) = src[i]
+		*at(int(slot)) = testValue(r.Word)
+		referenceExits.records++
 	}
 	return nil
 }
@@ -1076,7 +1300,7 @@ func ssaTestProgram(r *rand.Rand) (*ir.Program, layout) {
 						s.Key, s.Shape, s.Index = sh.keys[i], sh.shape, int32(i)
 					}
 				case 1:
-					s.Shape = 0x9000
+					s.Shape = testStaleShape.shapeID()
 				}
 				// A read sometimes found its property on a prototype.
 				if in.Op != ir.PropertyWrite && r.IntN(3) == 0 {
@@ -1248,9 +1472,9 @@ func onHeap[T any](v T) *T { return &v }
 // nativeMismatch enters native code and the SSA evaluator at pc on the same
 // slots, with polls every poll back-edges (0: none), and describes any
 // difference in exit, return word or frame; "" if there is none.
-func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHeap) string {
+func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, th testHeap) string {
 	f := c.f
-	nh, eh := heap.native(), heap.native()
+	nh, eh := th.native(), th.native()
 	// The frame's room past its operands' first -- its values, homes and
 	// spill slots (mir's Code.FramePast) -- and one more value past it,
 	// the address of the stack's top within the frame's allocation where
@@ -1261,25 +1485,35 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	// The level's words besides the context, which every exit to Go
 	// writes the header's copy in (abi.HeaderKept), as the VM gives each
 	// context.
-	ctx := &abi.Context{}
+	ctx := &abi.Context{
+		CageBase:   nh.cage.base(),
+		ShapeTable: uintptr(unsafe.Pointer(&nh.shapeTable[0])),
+	}
 	ctxIn := onHeap(abi.InWords{})
 	ctx.SetIns(ctxIn)
 	defer runtime.KeepAlive(ctxIn)
+	defer runtime.KeepAlive(nh.cage)
+	defer runtime.KeepAlive(&nh.shapeTable)
 	ctx.SetConsts(&testEncoding)
 	this := (*testValue)(unsafe.Pointer(&ctx.This))
 	// A register program's scratch slots, the last Scratch of its Locals,
 	// are below the context's Stack, in the frame as an operand is.
 	bound := f.Locals - f.Scratch
-	captured := make([]testValue, bound-f.FrameLocals)
-	cells := make([]*testUpvalue, len(captured))
+	cells := make([]heap.Ref, bound-f.FrameLocals)
 	for i, v := range slots {
 		frame[i] = nh.word(v)
 		if k := i - f.FrameLocals; k >= 0 && i < bound {
-			captured[k], frame[i] = frame[i], testPoison
-			cells[k] = &testUpvalue{slot: &captured[k]}
+			cellRef := nh.cage.alloc(heap.CellSize)
+			ch := (*heap.CellHeader)(nh.cage.ptr(cellRef))
+			ch.Kind = heap.KindCell
+			ch.Flags = heap.FlagLogged
+			ch.Aux32 = uint32(cellRef + 1)
+			ch.Value = frame[i]
+			frame[i] = testPoison
+			cells[k] = cellRef
 			if i == f.ThisSlot {
-				*this = captured[k]
-				captured[k] = testPoison
+				*this = ch.Value
+				ch.Value = testPoison
 			}
 		}
 	}
@@ -1288,7 +1522,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 			return this
 		}
 		if k := i - f.FrameLocals; k >= 0 && i < bound {
-			return &captured[k]
+			return nh.cage.valPtr(cells[k] + 1)
 		}
 		return &frame[i]
 	}
@@ -1316,7 +1550,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	}
 	// Room past the frame for an inlined callee's (ssa.OpFrameRoom), and
 	// contexts past this one: the VM's stack, as the harness's, is ample.
-	ctx.Stack = unsafe.Add(unsafe.Pointer(unsafe.SliceData(frame)), f.Locals*16)
+	ctx.Stack = unsafe.Add(unsafe.Pointer(unsafe.SliceData(frame)), f.Locals*heap.ValueSize)
 	ctx.StackBase, ctx.StackEnd, ctx.Bounds = unsafe.Pointer(unsafe.SliceData(frame)), uint64(len(frame)+1024), &abi.Bounds{LevelLimit: 64, DepthLimit: 64 << abi.DepthShift, DepthTail: 32 << abi.DepthShift}
 	if len(cells) > 0 {
 		// The captured bindings' cells, in the frame's header, where the
@@ -1324,12 +1558,13 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 		if p := abi.HeaderWord(ctx.Stack, c.mc.Frame, abi.LevelUpvalues); p != nil {
 			*(*unsafe.Pointer)(unsafe.Pointer(p)) = unsafe.Pointer(&cells[0])
 		}
+		defer runtime.KeepAlive(cells)
 	}
 	if len(nh.objects) > 4 {
-		ctx.Global, ctx.LexNames = unsafe.Pointer(&nh.objects[4]), unsafe.Pointer(&nh.lexNames)
+		ctx.Global, ctx.LexNames = uintptr(nh.objects[4]), unsafe.Pointer(&nh.lexNames)
 		*(*testValue)(unsafe.Pointer(&ctx.CharCodeAt)) = nh.intrinsic
-		if nh.intrinsic.ref != nil {
-			ctx.StringProto, ctx.StringShape = unsafe.Pointer(&nh.strProto), unsafe.Pointer(testStringShape)
+		if nh.intrinsic != 0 {
+			ctx.StringProto, ctx.StringShape = uintptr(nh.strProto), unsafe.Pointer(testStringShape)
 			ctx.CharCodeAtOffset = 0
 		}
 	}
@@ -1347,16 +1582,19 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	ApplyExit(ctx)
 	got := ir.Exit{Kind: exitNames[ctx.ExitKind], State: ir.StateMap{PC: uint32(ctx.ExitPC), Depth: int(ctx.ExitDepth)}}
 	report := func(why string) string {
+		captured := make([]testValue, len(cells))
+		for k, cr := range cells {
+			captured[k] = *nh.cage.valPtr(cr + 1)
+		}
 		return fmt.Sprintf("%s: from pc %d, poll %d, slots %v, heap %v, %d frame locals, receiver %d\nssa    %+v slots %v\nnative %+v ret %#x frame %v captured %v receiver %v",
-			why, pc, poll, slots, heap, f.FrameLocals, f.ThisSlot, wantExit, want, got, ctx.Ret, frame, captured, *this)
+			why, pc, poll, slots, th, f.FrameLocals, f.ThisSlot, wantExit, want, got, ctx.Ret, frame, captured, *this)
 	}
 	if got.Kind != wantExit.Kind {
 		return report("exit kind")
 	}
 	if got.Kind == ir.Returned {
-		ret := testValue{num: ctx.Ret}
-		if v := source(&ctx.RetFrom, at, f.Locals); v != nil && v.ref != nil {
-			ret = *v
+		ret := testValue(ctx.Ret)
+		if isHeapRef(ret) {
 			referenceExits.returns++
 		}
 		if ret != nh.word(wantExit.Value) {
@@ -1532,7 +1770,7 @@ func TestSSANativeMatchesEvaluator(t *testing.T) {
 		t.Fatalf("only %d programs compiled", compiled)
 	}
 	t.Logf("%d programs; exits with references: %+v", compiled, referenceExits)
-	if referenceExits.copies == 0 || referenceExits.scalars == 0 || referenceExits.maybes == 0 || referenceExits.cells == 0 || referenceExits.returns == 0 || referenceExits.tables == 0 || referenceExits.marked == 0 {
+	if referenceExits.records == 0 || referenceExits.returns == 0 || referenceExits.tables == 0 || referenceExits.marked == 0 {
 		t.Fatalf("some kind of record or reference return never happened: %+v", referenceExits)
 	}
 }
@@ -1940,11 +2178,8 @@ func TestSSANativeEquality(t *testing.T) {
 				t.Fatalf("strict %v, %v == %v = %v, want %v", strict, tc.x, tc.y, exit.Value, equal)
 			}
 		}
-		// Two strings, handles 5 and 6, of one length: the same content
-		// in two strings, flat in any form, is equal, compared by bytes a
-		// word at a time and then one at a time; a byte that differs in
-		// either part, or byte lengths that differ, make them unequal; a
-		// rope, and strings longer than abi.MaxEqualUnits, go to Go.
+		// Two distinct engine-heap strings (handles 5 and 6) defer to Go
+		// (GoEqual / HostExit) under both strict and loose equality.
 		units := func(s string) []uint16 { return utf16.Encode([]rune(s)) }
 		wide := func(n int, last uint16) []uint16 {
 			u := make([]uint16, n)
@@ -2007,7 +2242,7 @@ func TestSSANativeElementCells(t *testing.T) {
 	}
 	defer c.code.Close()
 	heap := testHeap{
-		{cells: []uint64{math.Float64bits(1), testEncoding.Uninitialized, testEncoding.True, math.Float64bits(4.5)}, array: true, shape: -1},
+		{cells: []uint64{math.Float64bits(1), testEncoding.Hole, testEncoding.True, math.Float64bits(4.5)}, array: true, shape: -1},
 		{cells: []uint64{math.Float64bits(2)}, shape: -1},
 	}
 	for _, tc := range []struct {
@@ -2386,7 +2621,7 @@ func TestSSAKeepsManyValues(t *testing.T) {
 	}
 }
 
-// isTestReference reports a value with a pointer word.
+// isTestReference reports a value that is a reference.
 func isTestReference(v ir.Value) bool { return v.Kind == ir.Opaque || v.Kind == ir.String }
 
 // A read whose receiver is of a shape its site was not compiled for looks
@@ -2404,19 +2639,19 @@ func isTestReference(v ir.Value) bool { return v.Kind == ir.Opaque || v.Kind == 
 // evaluator says.
 func TestSSANativeMegamorphic(t *testing.T) {
 	s0, s1 := testShapes[0], testShapes[1]
-	link := func(i int, shape unsafe.Pointer) abi.MegaLink {
+	link := func(i int, shape *testShape) uint32 {
 		if shape == nil {
-			shape = unsafe.Pointer(testHolders[i].shape)
+			shape = testHolderShapes[i]
 		}
-		return abi.MegaLink{Shape: shape}
+		return shape.recordID
 	}
 	m := new(abi.MegaCache)
 	for _, e := range []abi.MegaEntry{
-		{Shape: unsafe.Pointer(s1.s), Key: 12, Index: 0, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil)})},
-		{Shape: unsafe.Pointer(s1.s), Key: 13, Index: 1, Chain: unsafe.Pointer(&abi.MegaChain{link(0, unsafe.Pointer(&testStaleShape))})},
-		{Shape: unsafe.Pointer(s1.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil), link(1, nil)})},
+		{Shape: s1.s.recordID, Key: 12, Index: abi.MegaFar, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil)})},
+		{Shape: s1.s.recordID, Key: 13, Index: abi.MegaFar | 1, Chain: unsafe.Pointer(&abi.MegaChain{link(0, testStaleShape)})},
+		{Shape: s1.s.recordID, Key: 14, Index: abi.MegaAbsent | abi.MegaFar, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil), link(1, nil)})},
 	} {
-		set := m[abi.MegaSet(uint64((*testShape)(e.Shape).num), e.Key):][:abi.MegaWays]
+		set := m[abi.MegaSet(e.Shape, e.Key):][:abi.MegaWays]
 		copy(set[1:], set)
 		set[0] = e
 	}
@@ -2479,8 +2714,8 @@ func TestSSANativeMegamorphic(t *testing.T) {
 	}
 }
 
-// A loop's state holds a checked pointer, whose tag an exit restores.
-// The original reference source also remains available to the poll.
+// A loop's state holds a checked object Ref, whose TagObject prefix an exit
+// restores. The original reference source also remains available to the poll.
 func TestGuardedObjectExitLocations(t *testing.T) {
 	t.Parallel()
 	var locals [1]testValue
@@ -2489,42 +2724,20 @@ func TestGuardedObjectExitLocations(t *testing.T) {
 		d:      &abi.ExitFrame{FrameLocals: 1, Locals: 1, SpillBase: 1},
 		locals: unsafe.Pointer(&locals[0]), stack: unsafe.Pointer(&stack[0])}
 	for _, kind := range []uint8{abi.ExitObjectReg, abi.ExitObjectSpill} {
-		object := unsafe.Pointer(&testEncoding)
+		const objRef uint32 = 42
 		at := f.reg(1)
 		if kind == abi.ExitObjectSpill {
 			at = f.spill(1)
 		}
-		*at = uint64(uintptr(object))
+		*at = uint64(objRef)
 		loc := abi.ExitLoc{Kind: kind, N: 1}
-		dst, word, ref, ok := f.value(&abi.ExitSlot{Slot: 0, Value: loc})
-		if !ok || dst != f.locals || word != testEncoding.Object || ref != object || f.word(loc) != word {
-			t.Fatalf("kind %d: dst %p, word %#x, ref %p, present %t", kind, dst, word, ref, ok)
+		dst, word, heapBig, _, ok := f.value(&abi.ExitSlot{Slot: 0, Value: loc})
+		wantWord := testEncoding.TagObject | uint64(objRef)
+		if !ok || heapBig || dst != f.locals || word != wantWord || f.word(loc) != wantWord {
+			t.Fatalf("kind %d: dst %p, word %#x (want %#x), present %t", kind, dst, word, wantWord, ok)
 		}
 		*at = 0
 	}
-}
-
-func TestPropertyTableExitLocations(t *testing.T) {
-	t.Parallel()
-	var locals [1]testValue
-	var stack [3]testValue
-	table := [3]testValue{{num: 1}, {num: 2}, {num: testEncoding.Object, ref: unsafe.Pointer(&testEncoding)}}
-	f := exitFrame{ctx: new(abi.Context), enc: &testEncoding,
-		d:      &abi.ExitFrame{FrameLocals: 1, Locals: 1, SpillBase: 1},
-		locals: unsafe.Pointer(&locals[0]), stack: unsafe.Pointer(&stack[0])}
-	for _, kind := range []uint8{abi.ExitTableReg, abi.ExitTableSpill} {
-		at := f.reg(1)
-		if kind == abi.ExitTableSpill {
-			at = f.spill(1)
-		}
-		*at = uint64(uintptr(unsafe.Pointer(&table[0])))
-		dst, tag, ref, ok := f.value(&abi.ExitSlot{Slot: 0,
-			Shadow: abi.ExitLoc{Kind: kind, N: 2<<16 | 1}})
-		if !ok || dst != f.locals || tag != table[2].num || ref != table[2].ref {
-			t.Fatalf("kind %d: dst %p, tag %#x, ref %p, present %t", kind, dst, tag, ref, ok)
-		}
-	}
-	runtime.KeepAlive(&table)
 }
 
 func TestCompactExitClearsDeadSlots(t *testing.T) {
@@ -2536,9 +2749,8 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 		}
 		return h
 	}
-	var dummy int64
-	stale := testValue{num: testTagBase | 0x207, ref: unsafe.Pointer(&dummy)}
-	undef := testValue{num: testEncoding.Undefined}
+	stale := testValue(heap.TagObject | 0x207)
+	undef := testValue(testEncoding.Undefined)
 
 	t.Run("ApplyExit", func(t *testing.T) {
 		t.Parallel()
@@ -2560,16 +2772,15 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[3])))
 		ctx.Regs[3] = 0x4024000000000000
 		ApplyExit(ctx)
-		if want := (testValue{num: 0x4024000000000000}); slots[3] != want {
-			t.Fatalf("live slot[3] = %+v, want %+v", slots[3], want)
+		if want := testValue(0x4024000000000000); slots[3] != want {
+			t.Fatalf("live slot[3] = %#x, want %#x", slots[3], want)
 		}
 		for _, i := range []int{2, 4, 5, 6, 7, 8} {
 			if slots[i] != undef {
-				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+				t.Fatalf("dead slot[%d] = %#x, want %#x", i, slots[i], undef)
 			}
 		}
 		runtime.KeepAlive(desc)
-		runtime.KeepAlive(&dummy)
 	})
 
 	t.Run("ExpandCall", func(t *testing.T) {
@@ -2601,23 +2812,22 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			CallState: uintptr(unsafe.Pointer(st)),
 		}
 		ExpandCall(ctx)
-		if ctx.Records != 1 || ctx.Record[0].Word != stale.num {
-			t.Fatalf("record[0] = (%d, %#x), want (1, %#x)", ctx.Records, ctx.Record[0].Word, stale.num)
+		if ctx.Records != 1 || ctx.Record[0].Word != uint64(stale) {
+			t.Fatalf("record[0] = (%d, %#x), want (1, %#x)", ctx.Records, ctx.Record[0].Word, uint64(stale))
 		}
 		for i := 2; i < 6; i++ {
 			if slots[i] != undef {
-				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+				t.Fatalf("dead slot[%d] = %#x, want %#x", i, slots[i], undef)
 			}
 		}
 		runtime.KeepAlive(st)
-		runtime.KeepAlive(&dummy)
 	})
 
 	t.Run("FrameArgs", func(t *testing.T) {
 		t.Parallel()
 		var slots [12]testValue
-		arg0 := testValue{num: 0x3ff0000000000000}
-		arg1 := testValue{num: 0x4000000000000000}
+		arg0 := testValue(0x3ff0000000000000)
+		arg1 := testValue(0x4000000000000000)
 		slots[2], slots[3] = arg0, arg1
 		slots[4], slots[5] = stale, stale
 		hdr := newHeader()
@@ -2628,8 +2838,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			Header: hdr,
 			Enc:    &testEncoding,
 		}
-		slots[5].num = 2 // argc=2 at header slot stack+1
-		slots[5].ref = nil
+		slots[5] = 2 // argc=2 at header slot stack+1
 		desc := onHeap(abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Kind: uint32(abi.ExitDeopt), PC: 3})
 		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
 		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
@@ -2642,14 +2851,12 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			t.Fatalf("compact dead slots[4..5] = %+v, want %+v", slots[4:6], []testValue{undef, undef})
 		}
 		runtime.KeepAlive(desc)
-		runtime.KeepAlive(&dummy)
 	})
 
 	t.Run("ApplyExitShadowSameAddr", func(t *testing.T) {
 		t.Parallel()
 		var slots [12]testValue
-		var liveObj int64
-		live := testValue{num: testEncoding.Object, ref: unsafe.Pointer(&liveObj)}
+		live := testValue(heap.TagObject | 0x33)
 		for _, i := range []int{2, 4, 5} {
 			slots[i] = stale
 		}
@@ -2662,7 +2869,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			Slots: []abi.ExitSlot{{
 				Slot:   3,
 				Origin: -1,
-				Shadow: abi.ExitLoc{Kind: abi.ExitKeepAddr, N: 1},
+				Value:  abi.ExitLoc{Kind: abi.ExitKeepWord, N: 1},
 			}},
 			Tree: []uint32{0, 1<<1 | 1, 0},
 		}
@@ -2672,23 +2879,20 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[2])))
 		ApplyExit(ctx)
 		if slots[3] != live {
-			t.Fatalf("live slot[3] = %+v, want %+v", slots[3], live)
+			t.Fatalf("live slot[3] = %#x, want %#x", slots[3], live)
 		}
 		for _, i := range []int{2, 4, 5} {
 			if slots[i] != undef {
-				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+				t.Fatalf("dead slot[%d] = %#x, want %#x", i, slots[i], undef)
 			}
 		}
 		runtime.KeepAlive(desc)
-		runtime.KeepAlive(&liveObj)
-		runtime.KeepAlive(&dummy)
 	})
 
 	t.Run("ApplyExitOriginSameAddr", func(t *testing.T) {
 		t.Parallel()
 		var slots [12]testValue
-		var liveObj int64
-		live := testValue{num: testEncoding.Object, ref: unsafe.Pointer(&liveObj)}
+		live := testValue(heap.TagObject | 0x33)
 		for _, i := range []int{2, 4, 5} {
 			slots[i] = stale
 		}
@@ -2702,6 +2906,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			Slots: []abi.ExitSlot{{
 				Slot:   3,
 				Origin: 3,
+				Value:  abi.ExitLoc{Kind: abi.ExitSlotWord, N: 3},
 				Load:   true,
 			}},
 			Tree: []uint32{0, 1<<1 | 1, 0},
@@ -2712,16 +2917,14 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[2])))
 		ApplyExit(ctx)
 		if slots[3] != live {
-			t.Fatalf("live slot[3] = %+v, want %+v", slots[3], live)
+			t.Fatalf("live slot[3] = %#x, want %#x", slots[3], live)
 		}
 		for _, i := range []int{2, 4, 5} {
 			if slots[i] != undef {
-				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+				t.Fatalf("dead slot[%d] = %#x, want %#x", i, slots[i], undef)
 			}
 		}
 		runtime.KeepAlive(desc)
-		runtime.KeepAlive(&liveObj)
-		runtime.KeepAlive(&dummy)
 	})
 }
 

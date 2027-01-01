@@ -159,7 +159,7 @@ func TestJITByCodeRealm(t *testing.T) {
 	})
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	setup := compileForTest(t, byCodeSetup)
-	other := r.NewRealm()
+	other := keepRealm(t, r)
 	for _, re := range []*Realm{r.Realm, other} {
 		if _, err := r.RunIn(re, setup); err != nil {
 			t.Fatal(err)
@@ -183,7 +183,7 @@ func TestJITByCodeRealm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fd := f.Object().fn(); fd == nil || fd.closure == nil || fd.closure.realm == r.Realm {
+	if fd := r.objFn(f.Object()); fd == nil || fd.closure == nil || fd.closure.realm == r.Realm {
 		t.Fatal("mul(7) is not a closure of the other realm")
 	}
 	for range 20 {
@@ -227,7 +227,7 @@ func TestJITLearningIgnoresCollections(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	learned := func(r *Runtime, name string) string {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		l := r.jit.regLearned[r.jitRegKeyOf(cl)]
 		if l == nil || l.jitLearned == nil {
 			return "none"
@@ -324,7 +324,7 @@ func TestJITByCodeWriteBreaksAsker(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", code, err)
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		ref := newTestRuntime(t, Config{}.withNative(false))
 		defer ref.Close()
@@ -352,7 +352,7 @@ func TestJITByCodeWriteBreaksAsker(t *testing.T) {
 			show(r, "var t = 0; for (var j = 0; j < 300; j++) t += work(20, -1); '' + t")
 		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-		e := fn.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fn.Object()).closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
 			t.Fatalf("work has no valid code taking a chain by its cell: %+v", e)
 		}
@@ -569,7 +569,7 @@ func TestJITCallsCompareOneClosure(t *testing.T) {
 			})
 			both := jitBothForTest(t, setup)
 			for _, r := range []*Runtime{both.want, both.jit} {
-				other := r.NewRealm()
+				other := keepRealm(t, r)
 				if _, err := r.RunIn(other, compileForTest(t, "var z = 1000; function add(k) { return function (x) { return x + k } }\nfunction mul(k) { return function (x) { return x * k + this.z } }\nvar add4 = add(4), mul4 = mul(4)")); err != nil {
 					t.Fatal(err)
 				}

@@ -4,6 +4,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Generators and async functions as register code
@@ -30,7 +31,7 @@ import (
 // that code cannot run in: a derived constructor's this the code does not
 // read through its binding. The with objects and the eval's variables
 // around it are the frame's (frameRare), kept across a suspension.
-func (r *Runtime) regGenOf(cl *closure, callee *Object) *regCode {
+func (r *Runtime) regGenOf(cl *closure, callee Object) *regCode {
 	c := cl.reg
 	if c == nil {
 		c = r.regOf(cl)
@@ -38,8 +39,8 @@ func (r *Runtime) regGenOf(cl *closure, callee *Object) *regCode {
 	if c == nil || !c.wide || !c.suspends {
 		return nil
 	}
-	if callee != nil {
-		if fd := callee.fn(); fd != nil {
+	if callee != 0 {
+		if fd := r.objFn(callee); fd != nil {
 			if x := fd.extra; x != nil && x.lexThisRef != nil && !c.rc.ThisRef {
 				return nil
 			}
@@ -53,7 +54,7 @@ func (r *Runtime) regGenOf(cl *closure, callee *Object) *regCode {
 // generator's parameters bound at once, up to end_params, which suspends
 // it. An async function's are bound by its first resumption, which runs
 // at once (runAsync), an error rejecting its promise.
-func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Value, callee *Object, async bool, newTarget Value) (*Object, error) {
+func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Value, callee Object, async bool, newTarget Value) (Object, error) {
 	fn := cl.fn
 	n := int(c.numRegs)
 	kept := 0
@@ -69,19 +70,19 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 	// The window's registers from genFrom: the callee's and this's, which
 	// a resumption makes again, kept only where the code needs them kept.
 	from := int(c.genFrom)
-	gobj, vals := genAlloc(n-from+kept, room)
+	gobj, g, vals := genAlloc(r, n-from+kept, room)
 	var fd *funcData
-	if callee != nil {
-		if fd = callee.fn(); fd != nil && fd.arrow {
+	if callee != 0 {
+		if fd = r.objFn(callee); fd != nil && fd.arrow {
 			// An arrow's this is its surroundings', its frame's as a
 			// call's is: the generator's this is this's register,
 			// which a resumption makes again from it (genFrom).
-			this = fd.extra.lexThis
+			this = r.arrowThis(callee)
 		}
 	}
 	if from == 0 {
 		vals[0], vals[1] = Undefined, this
-		if callee != nil {
+		if callee != 0 {
 			vals[0] = Obj(callee)
 		}
 	}
@@ -93,18 +94,13 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 		w[i-from] = Undefined
 	}
 	copy(vals[n-from:], args[:kept])
-	gobj.Object = Object{class: ClassGenerator, flags: objExtensible}
-	g := &gobj.g
-	*g = generator{
-		cl:     cl,
-		this:   this,
-		callee: callee,
-		vals:   vals,
-		nargs:  uint32(kept),
-		async:  async,
-		room:   g.room,
-		reg:    true,
-	}
+	g.cl = cl
+	g.this = this
+	g.callee = callee
+	g.vals = vals
+	g.nargs = uint32(kept)
+	g.async = async
+	g.reg = true
 	if !newTarget.IsUndefined() {
 		g.rareOf().newTarget = newTarget
 	}
@@ -120,16 +116,22 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 		if w := fd.extra.with(); len(w) > 0 {
 			g.rareOf().withScopes = w[:len(w):len(w)]
 		}
-		if ev := fd.extra.evalVars(); ev != nil {
+		if ev := fd.extra.evalVars(); ev != 0 {
 			g.rareOf().evalVars = ev
 		}
 	}
 	if fn.HasDirectEval {
-		ev := newObject(nil, ClassObject)
-		ev.flags |= objEvalVars
+		ev := r.newObj(0, ClassObject)
+		r.objAddFlags(ev, objEvalVars)
 		g.rareOf().evalVars = ev
 		w := g.withScopes()
 		g.rareOf().withScopes = append(w[:len(w):len(w)], ev)
+	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinRef(heap.Ref(gobj))
+	if callee != 0 {
+		r.heap.PinRef(heap.Ref(callee))
 	}
 	if fn.Generator {
 		if w := regAt(c.code, 1); w.Op() == bytecode.REndParams {
@@ -137,25 +139,30 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 			// gen_entry: the body starts past it.
 			g.pc = 2
 		} else if _, _, err := r.regGenRun(g, c, 0); err != nil {
-			return nil, err
+			return 0, err
 		}
 	}
 	proto := r.proto.generator
 	if async {
 		proto = r.proto.asyncGenerator
 	}
-	if callee != nil && fn.Generator {
-		if p := callee.getOwn(atomPrototype); p.ok() && p.flags()&(propAccessor|propPrivate|propDeleted) == 0 {
-			if p.value().IsObject() {
-				proto = p.value().Object()
+	if callee != 0 && fn.Generator {
+		h := r.head(callee)
+		s := r.headShape(h)
+		if i := s.find(int(r.refs.PropsLen(h)), atomPrototype); i >= 0 && s.keys[i].flags&(propAccessor|propPrivate|propDeleted) == 0 {
+			if v := r.headVal(h, i); v.IsObject() {
+				proto = v.Object()
 			}
 		} else if custom, err := r.getValueProp(Obj(callee), atomPrototype); err == nil &&
 			custom.IsObject() {
 			proto = custom.Object()
 		}
 	}
-	gobj.setProto(proto)
-	return &gobj.Object, nil
+	// Nothing has seen the object: it has no property, and a layout of no
+	// prototype, which objSetProto would change so.
+	r.objSetShape(gobj, r.rootFor(ClassGenerator, proto))
+	r.heap.ObjectBarrier(heap.Ref(gobj))
+	return gobj, nil
 }
 
 // regGenResume is resumeFrame for a generator of register code that has
@@ -176,7 +183,7 @@ func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resum
 		// vals keeps the window's registers from genFrom.
 		a := int(w.A()) - int(c.genFrom)
 		if w.Op() == bytecode.RYield {
-			g.vals[a] = sent
+			r.genWriteVal(g, a, sent)
 			switch mode {
 			case resumeThrow:
 				start = -start
@@ -188,13 +195,13 @@ func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resum
 		} else {
 			switch w.Op() {
 			case bytecode.RAwait:
-				g.vals[a] = sent
+				r.genWriteVal(g, a, sent)
 				if mode == resumeThrow {
 					start = -start
 				}
 			case bytecode.RYieldStar:
-				g.vals[a] = sent
-				g.vals[a+1] = Int(int(mode))
+				r.genWriteVal(g, a, sent)
+				r.genWriteVal(g, a+1, Int(int(mode)))
 				// The delegation's next turn: its iter_resume, which
 				// regGenRun makes, past the jump back to it.
 				if j := regAt(c.code, start); j.Op() == bytecode.RJmp {
@@ -263,7 +270,7 @@ func (r *Runtime) regGenStep(st *iterState, g *generator) (Value, bool, error) {
 	gn := r.genNextFn
 	f := &r.cur[off]
 	f.cl = nil
-	f.native = gn.fn().name
+	f.native = r.objFn(gn).name.text()
 	f.this = st.iter
 	f.newTarget = Undefined
 	f.callee = gn
@@ -294,7 +301,7 @@ func (r *Runtime) regGenStep(st *iterState, g *generator) (Value, bool, error) {
 		st.done = true
 		return Undefined, false, err
 	}
-	if done.Truthy() {
+	if r.Truthy(done) {
 		st.done = true
 		return Undefined, false, nil
 	}
@@ -314,6 +321,15 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	if r.frameDepth >= r.maxFrames {
 		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
 	}
+	n := int(c.numRegs)
+	base := r.stackTop
+	top := base + n
+	if top > len(r.stack) {
+		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
+	}
+	// Until the end, without a defer: a panic that passes here closes the
+	// runtime.
+	r.activeGens = append(r.activeGens, g)
 	skip := jitResumeSkipped(g.cl)
 	has := jitBuilt && !skip && r.jitRegHas(g.cl)
 	if !has && !skip && r.jitOn() {
@@ -323,16 +339,8 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 		r.jitRegResumed(g.cl, c)
 		has = jitBuilt && r.jitRegHas(g.cl)
 	}
-	n := int(c.numRegs)
-	base := r.stackTop
-	top := base + n
-	if top > len(r.stack) {
-		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
-	}
 	r.stackTop = top
-	if top > r.stackHigh {
-		r.stackHigh = top
-	}
+	r.stackWritten(top)
 	w := r.stack[base:top:top]
 	from := int(c.genFrom)
 	saved := g.vals[: n-from : n-from]
@@ -341,12 +349,14 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	if from != 0 {
 		// The callee's register and this's, which the generator keeps.
 		w[0], w[1] = Undefined, g.this
-		if cal := g.callee; cal != nil {
+		if cal := g.callee; cal != 0 {
 			w[0] = Obj(cal)
 		}
 	}
-	ups := g.savedUpvalues()
-	regMoveUps(ups, saved, kept)
+	var ups []upvalue
+	if g.saved != nil {
+		ups = r.resumeGenUpvalues(g, kept, base+from)
+	}
 	f := r.pushFrame()
 	f.cl = g.cl
 	f.locals = nil
@@ -363,8 +373,8 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	f.callee = g.callee
 	f.args = g.vals[n-from:]
 	f.handlers, f.openUpvalues = nil, ups
-	g.frameRare(f)
-	f.native = funcName{}
+	g.frameRare(r, f)
+	f.native = ""
 	// A resumption that goes on runs from its pc; one that throws runs
 	// gen_entry, which throws at the suspension.
 	f.savedSP = 0
@@ -401,12 +411,12 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 		g.saveWith(f.withScopes)
 		regCopyWindow(saved, kept)
 		if ups := f.openUpvalues; len(ups) != 0 || g.saved != nil {
-			regMoveUps(ups, kept, saved)
-			g.keep(ups)
+			r.suspendGenUpvalues(g, ups, kept)
 		}
+		r.heap.ObjectBarrier(heap.Ref(g.self))
 	} else {
 		for _, u := range f.openUpvalues {
-			u.close()
+			r.closeUpval(u)
 		}
 		g.saved = nil
 	}
@@ -415,6 +425,9 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	f.detachSuspended()
 	r.frameDepth--
 	r.stackTop = base
+	last := len(r.activeGens) - 1
+	r.activeGens[last] = nil
+	r.activeGens = r.activeGens[:last]
 	return v, sig, err
 }
 
@@ -424,8 +437,8 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 // copied at every suspension and resumption: up to 16 are copied as two
 // blocks of a fixed size, from the start and up to the end, which overlap
 // where the length is none of theirs. The compiler makes each block moves in
-// place, with one look at the collector's flag for its pointers, where copy
-// calls typedslicecopy and memmove. Both sides being n long, neither block
+// place, the values being words with no pointer, where copy calls memmove.
+// Both sides being n long, neither block
 // goes past either; the two sides are never one allocation, as the blocks'
 // copies require.
 func regCopyWindow(dst, src []Value) {
@@ -435,7 +448,7 @@ func regCopyWindow(dst, src []Value) {
 		return
 	}
 	d, q := unsafe.Pointer(&dst[0]), unsafe.Pointer(&src[0])
-	const size = unsafe.Sizeof(Value{})
+	const size = unsafe.Sizeof(Value(0))
 	switch at := uintptr(n) * size; {
 	case n >= 8:
 		*(*regBlock8)(d) = *(*regBlock8)(q)
@@ -488,15 +501,15 @@ func (r *Runtime) regYield(f *frame, v Value, pc int) error {
 // its realm's intrinsic next, or nil: the delegation steps it directly
 // (regDelegateNext).
 func (r *Runtime) regDelegate(st *iterState) *generator {
-	if st.forIn || st.arr != nil || !st.iter.IsObject() || !st.next.IsObject() {
+	if st.forIn || st.arr != 0 || !st.iter.IsObject() || !st.next.IsObject() {
 		return nil
 	}
 	n, it := st.next.Object(), st.iter.Object()
-	if fd := n.fn(); fd == nil || fd.iterNext != iterNextGenerator || fd.realm != nil && fd.realm != r.Realm ||
-		it.class != ClassGenerator {
+	if fd := r.objFn(n); fd == nil || fd.iterNext != iterNextGenerator || fd.realm != nil && fd.realm != r.Realm ||
+		r.objClass(it) != ClassGenerator {
 		return nil
 	}
-	return genOf(it)
+	return r.genOf(it)
 }
 
 // regDelegateNext is iter_resume of a synchronous yield* whose delegate,
@@ -516,7 +529,7 @@ func (r *Runtime) regDelegateNext(f *frame, k *regKept, w bytecode.RInstr, regs 
 		return err
 	}
 	n := st.next.Object()
-	if err := r.nativeFrame(n, n.fn(), st.iter, nil, Undefined); err != nil {
+	if err := r.nativeFrame(n, r.objFn(n), st.iter, nil, Undefined); err != nil {
 		return err
 	}
 	got, err := r.resumeFull(g, regs[w.C()], resumeNext)
@@ -566,19 +579,75 @@ func (r *Runtime) regGenDelegate(f *frame, c *regCode, start int, has bool) (Val
 	return r.runReg(f, c, k.pc)
 }
 
-// regMoveUps points each of ups open on a register of window from at the
-// same register of window to.
-func regMoveUps(ups []*upvalue, from, to []Value) {
-	if len(ups) == 0 || len(from) == 0 {
-		return
+// genWriteVal writes v to g.vals[idx] and, if that register is captured by
+// a suspended cell, updates the closed cell as well.
+func (r *Runtime) genWriteVal(g *generator, idx int, v Value) {
+	g.vals[idx] = v
+	if g.saved != nil {
+		r.genWriteSaved(g, idx, v)
 	}
-	lo := uintptr(unsafe.Pointer(unsafe.SliceData(from)))
-	size := unsafe.Sizeof(Value{})
-	for _, u := range ups {
-		if i := (uintptr(unsafe.Pointer(u.slot)) - lo) / size; i < uintptr(len(from)) {
-			u.slot = &to[i]
+	if v.IsHeapRef() {
+		r.heap.ObjectBarrier(heap.Ref(g.self))
+	}
+}
+
+// genWriteSaved is genWriteVal's write to the cell of a captured register.
+//
+//go:noinline
+func (r *Runtime) genWriteSaved(g *generator, idx int, v Value) {
+	for _, su := range g.saved.openUpvalues {
+		if su.idx == uint32(idx) {
+			r.storeUpval(su.u, v)
 		}
 	}
+}
+
+// suspendGenUpvalues closes every open cell pointing into kept and records
+// its register index on g.saved so that suspended generators hold zero open
+// cells and inner closures can read/write through the closed cell safely.
+func (r *Runtime) suspendGenUpvalues(g *generator, ups []upvalue, kept []Value) {
+	if len(ups) == 0 {
+		g.keep(nil)
+		return
+	}
+	lo := uintptr(unsafe.Pointer(unsafe.SliceData(kept)))
+	size := unsafe.Sizeof(Value(0))
+	saved := make([]genUpval, 0, len(ups))
+	for _, u := range ups {
+		if r.isArgumentsOutCell(u) {
+			saved = append(saved, genUpval{u: u, idx: ^uint32(0)})
+			continue
+		}
+		if r.upvalIsOpen(u) {
+			p := uintptr(unsafe.Pointer(r.upvalSlotPtr(u)))
+			if i := (p - lo) / size; i < uintptr(len(kept)) {
+				r.closeUpval(u)
+				saved = append(saved, genUpval{u: u, idx: uint32(i)})
+				continue
+			}
+		}
+	}
+	g.keep(saved)
+}
+
+// resumeGenUpvalues reopens g's saved cells onto the ValueStack starting at
+// stackBase and copies any values mutated while suspended back into kept.
+func (r *Runtime) resumeGenUpvalues(g *generator, kept []Value, stackBase int) []upvalue {
+	saved := g.savedUpvalues()
+	if len(saved) == 0 {
+		return nil
+	}
+	ups := make([]upvalue, len(saved))
+	for i, su := range saved {
+		if su.idx == ^uint32(0) {
+			ups[i] = su.u
+			continue
+		}
+		kept[su.idx] = r.upvalRead(su.u)
+		r.heap.ReopenCell(heap.Ref(su.u), r.heapStack.SlotRef(uint32(stackBase+int(su.idx))))
+		ups[i] = su.u
+	}
+	return ups
 }
 
 // regGenEntry is gen_entry.
@@ -629,7 +698,7 @@ func (r *Runtime) regSuspend(f *frame, c *regCode, k *regKept, w bytecode.RInstr
 // regIterResume is iter_resume.
 func (r *Runtime) regIterResume(f *frame, c *regCode, k *regKept, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	if !c.fn.Async && resumeMode(regs[w.C()+1].Number()) == resumeNext {
-		if st := cursorOf(regs[w.B()]); st != nil {
+		if st := r.cursorOf(regs[w.B()]); st != nil {
 			if g := r.regDelegate(st); g != nil {
 				return r.regDelegateNext(f, k, w, regs, st, g)
 			}
@@ -656,7 +725,7 @@ func (r *Runtime) regIterUnpackDelegate(f *frame, c *regCode, k *regKept, w byte
 	if err != nil {
 		return err
 	}
-	if done.Truthy() || c.fn.Async {
+	if r.Truthy(done) || c.fn.Async {
 		v, err := r.getValueProp(res, atomValue)
 		if err != nil {
 			return err
@@ -664,7 +733,7 @@ func (r *Runtime) regIterUnpackDelegate(f *frame, c *regCode, k *regKept, w byte
 		res = v
 	}
 	regs[w.A()] = res
-	if !done.Truthy() {
+	if !r.Truthy(done) {
 		k.pc++
 	}
 	return nil
@@ -692,7 +761,7 @@ func (r *Runtime) regIterResult(f *frame, c *regCode, k *regKept, w bytecode.RIn
 		return r.throwTypeError("an iterator result must be an object")
 	}
 	done, err := r.getValueProp(res, atomDone)
-	if err != nil || done.Truthy() {
+	if err != nil || r.Truthy(done) {
 		return err
 	}
 	v, err := r.getValueProp(res, atomValue)
@@ -729,14 +798,14 @@ func (r *Runtime) regSettled(v Value) (Value, bool) {
 		return v, true
 	}
 	o := v.Object()
-	if o.class != ClassPromise || o.proto() != r.proto.promise || o.getOwn(atomConstructor).ok() {
+	if r.objClass(o) != ClassPromise || r.objProto(o) != r.proto.promise || r.objGetOwn(o, atomConstructor).ok() {
 		return Undefined, false
 	}
-	if p := o.proto().getOwn(atomConstructor); !p.ok() || p.flags()&(propAccessor|propPrivate) != 0 ||
+	if p := r.objGetOwn(r.objProto(o), atomConstructor); !p.ok() || p.flags()&(propAccessor|propPrivate) != 0 ||
 		!p.value().IsObject() || p.value().Object() != r.promiseCtor {
 		return Undefined, false
 	}
-	if d, ok := o.dataOf().(*promiseData); ok && d.state == promiseFulfilled {
+	if d, ok := r.objData(o).(*promiseData); ok && d.state == promiseFulfilled {
 		return d.value, true
 	}
 	return Undefined, false
@@ -789,12 +858,15 @@ func (r *Runtime) regGenNext(g *generator) (resumeResult, error) {
 // The function keeps no arguments (regCode.args), has no direct eval and
 // nothing of its surroundings (funcData.extra): no with objects, eval
 // variables, lexical this or new.target to keep.
-func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, base, argc int) Value {
+func (r *Runtime) regAsyncRun(o Object, cl *closure, c *regCode, this Value, base, argc int) Value {
 	p := r.newPromise()
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Obj(p).HeapValue())
+	defer r.heap.CloseHandleScope(sc)
 	n := int(c.numRegs)
 	top := base + n
 	if r.frameDepth >= r.maxFrames || top > len(r.stack) {
-		r.rejectPromise(p, thrownValue(r.throwRangeError("maximum call stack size exceeded")))
+		r.rejectPromise(p, r.thrownValue(r.throwRangeError("maximum call stack size exceeded")))
 		return Obj(p)
 	}
 	skip := jitResumeSkipped(cl)
@@ -831,8 +903,8 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	f.newTarget, f.thisRef, f.evalVars, f.withScopes = Undefined, nil, nil, nil
-	f.native = funcName{}
+	f.newTarget, f.thisRef, f.evalVars, f.withScopes = Undefined, nil, 0, nil
+	f.native = ""
 	f.savedSP = 0
 	f.paramsOnly = false
 	f.regKind = 0
@@ -850,28 +922,23 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 		// the frame's from genFrom and its captures moved there, as
 		// regGenRun suspends one.
 		from := int(c.genFrom)
-		gobj, vals := genAlloc(n-from, genAsyncKind)
-		gobj.Object = Object{class: ClassGenerator, flags: objExtensible}
-		g := &gobj.g
-		*g = generator{
-			cl:     cl,
-			this:   this,
-			callee: o,
-			vals:   vals,
-			async:  true,
-			room:   g.room,
-			reg:    true,
-		}
-		gobj.setProto(r.proto.asyncGenerator)
+		gobj, g, vals := genAlloc(r, n-from, genAsyncKind)
+		g.cl = cl
+		g.this = this
+		g.callee = o
+		g.vals = vals
+		g.async = true
+		g.reg = true
+		r.objSetShape(gobj, r.rootFor(ClassGenerator, r.proto.asyncGenerator)) // as newRegGenerator
 		*g.promiseOf() = p
 		g.pc = uint32(f.savedSP)
 		g.saveWith(f.withScopes)
 		kept := w[from:]
 		regCopyWindow(vals[:n-from], kept)
 		if ups := f.openUpvalues; len(ups) != 0 {
-			regMoveUps(ups, kept, vals[:n-from])
-			g.keep(ups)
+			r.suspendGenUpvalues(g, ups, kept)
 		}
+		r.heap.ObjectBarrier(heap.Ref(gobj))
 		g.state = genSuspendedYield
 		g.started = true
 		g.delegating = s.delegate
@@ -881,17 +948,19 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 		f.detachSuspended()
 		r.frameDepth--
 		r.stackTop = saved
+		r.heap.PinValue(Obj(gobj).HeapValue())
+		r.heap.PinValue(sent.HeapValue())
 		r.awaitValue(sent, g, awaitAsync)
 		return Obj(p)
 	}
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	f.savedSP = 0
 	r.frameDepth--
 	r.stackTop = saved
 	if err != nil {
-		r.rejectPromise(p, thrownValue(err))
+		r.rejectPromise(p, r.thrownValue(err))
 	} else {
 		r.resolvePromise(p, v)
 	}

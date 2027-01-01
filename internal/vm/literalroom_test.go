@@ -5,16 +5,16 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // emptySiteOf is the cache entry of the first {} of the function the global
 // name holds: its site's record (literalkeys.go).
 func emptySiteOf(t testing.TB, r *Runtime, name string) *propCache {
 	t.Helper()
-	cl := globalObject(r, name).fn().closure
+	cl := r.objFn(globalObject(r, name)).closure
 	if rc := cl.fn.RegCompiled(); rc != nil {
 		for _, w := range rc.Code {
 			if w.Op() == bytecode.RNewObject && w.B() == 0 && int(w.C()) < len(cl.ic) {
@@ -56,21 +56,21 @@ func TestEmptySiteLearnsItsRoom(t *testing.T) {
 				var other = (function () { return {} })();`)); err != nil {
 				t.Fatal(err)
 			}
-			objs := globalObject(r, "objs").elemsOf()
+			objs := r.objElems(globalObject(r, "objs"))
 			for _, k := range []int{2, 3, 8, 199} {
 				o := objs[k].Object()
-				if o.valn != 11 || o.valc != 11 || o.shape.unique || o.shape.loose || o.shape.root().rootClass != emptyRootClass {
-					t.Errorf("object %d: %d properties in room for %d (unique %v)", k, o.valn, o.valc, o.shape.unique)
+				if r.objValn(o) != 11 || r.objValc(o) != 11 || r.objShape(o).unique || r.objShape(o).loose || r.objShape(o).root().rootClass != emptyRootClass {
+					countErrorf(t, "object %d: %d properties in room for %d (unique %v)", k, r.objValn(o), r.objValc(o), r.objShape(o).unique)
 				}
 			}
 			if ic := emptySiteOf(t, r, "mk"); emptySiteNames(ic) != 11 || ic.fills != 0 {
-				t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
+				countErrorf(t, "the site's record: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
 			}
-			if o := globalObject(r, "other"); o.valc != emptyLiteralRoom {
-				t.Errorf("another site's {} made with room for %d, want %d", o.valc, emptyLiteralRoom)
+			if o := globalObject(r, "other"); r.objValc(o) != emptyLiteralRoom {
+				countErrorf(t, "another site's {} made with room for %d, want %d", r.objValc(o), emptyLiteralRoom)
 			}
-			if root := objs[199].Object().shape.root(); root.slack != emptyLiteralRoom {
-				t.Errorf("the realm's root for {} has room %d, want %d", root.slack, emptyLiteralRoom)
+			if root := r.objShape(objs[199].Object()).root(); root.slack != emptyLiteralRoom {
+				countErrorf(t, "the realm's root for {} has room %d, want %d", root.slack, emptyLiteralRoom)
 			}
 			if r.siteSamples != nil {
 				t.Errorf("the turn's end left %d samples", len(r.siteSamples))
@@ -95,13 +95,13 @@ func TestEmptySiteAllocations(t *testing.T) {
 			}
 			const n = 1000
 			call := compileForTest(t, fmt.Sprintf("loop(%d)", n))
-			per := testing.AllocsPerRun(20, func() {
+			per := allocsPerRun(t, r, 20, n*(heap.ObjectHdrSize+11*heap.ValueSize+heap.ValueArrayHdrSize+10*heap.ValueSize)+few, func() {
 				if v, err := r.Run(call); err != nil || v.Number() != 10 {
 					t.Fatalf("got %v, %v", v, err)
 				}
 			}) / n
 			if per > 3.05 {
-				t.Errorf("%.3f allocations an object, want 3", per)
+				countErrorf(t, "%.3f allocations an object, want 3", per)
 			}
 		})
 	}
@@ -119,7 +119,7 @@ func TestEmptySiteTableTeachesNothing(t *testing.T) {
 		var last; for (var j = 0; j < 20; j++) last = table();`)); err != nil {
 		t.Fatal(err)
 	}
-	if o := globalObject(r, "last"); !o.shape.unique && !o.shape.loose {
+	if o := globalObject(r, "last"); !r.objShape(o).unique && !r.objShape(o).loose {
 		t.Fatalf("a table of 100 names is no dictionary")
 	}
 	if ic := emptySiteOf(t, r, "table"); emptySiteNames(ic) != emptyLiteralRoom || ic.fills != 0 {
@@ -149,8 +149,8 @@ func TestEmptySiteRecursiveBuilder(t *testing.T) {
 	if ic := emptySiteOf(t, r, "tree"); emptySiteNames(ic) != 6 || ic.fills != 0 {
 		t.Errorf("the builder's site: room %d, %d samples left, want 6 and settled", emptySiteNames(ic), ic.fills)
 	}
-	if o := globalObject(r, "t"); o.valn != 8 {
-		t.Errorf("the root node: %d properties, want 8", o.valn)
+	if o := globalObject(r, "t"); r.objValn(o) != 8 {
+		t.Errorf("the root node: %d properties, want 8", r.objValn(o))
 	}
 }
 
@@ -192,17 +192,17 @@ func TestEmptySiteSettles(t *testing.T) {
 	if emptySiteNames(ic) != 30 || ic.fills != 0 {
 		t.Errorf("a site of 3 and 30: room %d, %d samples left, want 30 and settled", emptySiteNames(ic), ic.fills)
 	}
-	if o := globalObject(r, "after"); o.valn != 3 || o.valc != 30 {
-		t.Errorf("an object of three after settling: room %d, want 30", o.valc)
+	if o := globalObject(r, "after"); r.objValn(o) != 3 || r.objValc(o) != 30 {
+		t.Errorf("an object of three after settling: room %d, want 30", r.objValc(o))
 	}
-	if o := globalObject(r, "later"); o.valn != 40 {
-		t.Errorf("an object of forty after settling: %d properties", o.valn)
+	if o := globalObject(r, "later"); r.objValn(o) != 40 {
+		t.Errorf("an object of forty after settling: %d properties", r.objValn(o))
 	}
 	if ic := emptySiteOf(t, r, "huge"); emptySiteNames(ic) != maxRoom || ic.fills != 0 {
 		t.Errorf("a site of 300: room %d, %d samples left, want %d and settled", emptySiteNames(ic), ic.fills, maxRoom)
 	}
-	if o := globalObject(r, "h"); o.valn != 300 {
-		t.Errorf("an object of 300: %d properties", o.valn)
+	if o := globalObject(r, "h"); r.objValn(o) != 300 {
+		t.Errorf("an object of 300: %d properties", r.objValn(o))
 	}
 }
 
@@ -227,7 +227,7 @@ func waitCollection(t testing.TB) {
 func TestEmptySampleLetGo(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	var w weak.Pointer[Object]
+	var w *heapWeakObj
 	held := -1
 	set := func(name string, f func(r *Runtime, this Value, args []Value) (Value, error)) {
 		if err := r.SetProp(Obj(r.Global()), r.Intern(name), r.NewFunction(name, 0, f)); err != nil {
@@ -235,7 +235,7 @@ func TestEmptySampleLetGo(t *testing.T) {
 		}
 	}
 	set("note", func(r *Runtime, this Value, args []Value) (Value, error) {
-		w = weak.Make(args[0].Object())
+		w = watchObject(r, args[0].Object())
 		held = len(r.siteSamples)
 		return Undefined, nil
 	})
@@ -252,10 +252,8 @@ func TestEmptySampleLetGo(t *testing.T) {
 	var collected bool
 	set("check", func(r *Runtime, this Value, args []Value) (Value, error) {
 		afterSweep = len(r.siteSamples)
-		for i := 0; i < 10 && w.Value() != nil; i++ {
-			runtime.GC()
-		}
-		collected = w.Value() == nil
+		collectApart(r)
+		collected = !w.alive()
 		return Undefined, nil
 	})
 	if _, err := r.Run(compileForTest(t, `
@@ -286,10 +284,8 @@ func TestEmptySampleLetGo(t *testing.T) {
 	if r.siteSamples != nil {
 		t.Errorf("the turn's end left %d samples", len(r.siteSamples))
 	}
-	for i := 0; i < 10 && w.Value() != nil; i++ {
-		runtime.GC()
-	}
-	if w.Value() != nil {
+	collectApart(r)
+	if w.alive() {
 		t.Errorf("a sample let go at the turn's end was not collected")
 	}
 }
@@ -309,13 +305,13 @@ func TestEmptySamplesBounded(t *testing.T) {
 		}
 	}
 	set("probe", func(r *Runtime, this Value, args []Value) (Value, error) {
-		fns := args[0].Object().elemsOf()
-		lasts := args[1].Object().elemsOf()
+		fns := r.objElems(args[0].Object())
+		lasts := r.objElems(args[1].Object())
 		if len(r.siteSamples) != len(fns) {
 			bad = append(bad, fmt.Sprintf("%d samples for %d sites", len(r.siteSamples), len(fns)))
 		}
 		for i, f := range fns {
-			cl := f.Object().fn().closure
+			cl := r.objFn(f.Object()).closure
 			for _, w := range cl.fn.RegCompiled().Code {
 				if w.Op() == bytecode.RNewObject {
 					if s := r.siteSamples[&cl.ic[w.C()]]; s.o != lasts[i].Object() {
@@ -358,7 +354,7 @@ func TestEmptySamplesBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, b := range bad[:min(len(bad), 5)] {
-		t.Error(b)
+		countErrorf(t, "%s", b)
 	}
 	if _, err := r.Run(compileForTest(t, `
 		var many = `+sites(3000)+`;
@@ -387,7 +383,7 @@ func TestEmptySiteRealms(t *testing.T) {
 	var sites []*propCache
 	var names []int
 	for _, k := range []int{5, 12} {
-		re := r.NewRealm()
+		re := keepRealm(t, r)
 		if _, err := r.RunIn(re, fn); err != nil {
 			t.Fatal(err)
 		}
@@ -395,10 +391,12 @@ func TestEmptySiteRealms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o := v.Object(); o.proto() != re.proto.object || int(o.valc) != k {
-			t.Fatalf("realm of %d: room %d", k, o.valc)
+		if o := v.Object(); r.objProto(o) != re.proto.object {
+			t.Fatalf("realm of %d: an object of another prototype than its realm's, room %d", k, r.objValc(o))
+		} else if int(r.objValc(o)) != k {
+			countFatalf(t, "realm of %d: room %d", k, r.objValc(o))
 		}
-		cl := re.global.getOwn(r.atoms.intern("mk")).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(re.global, r.atoms.intern("mk")).value().Object()).closure
 		for _, w := range cl.fn.RegCompiled().Code {
 			if w.Op() == bytecode.RNewObject {
 				sites = append(sites, &cl.ic[w.C()])
@@ -409,7 +407,7 @@ func TestEmptySiteRealms(t *testing.T) {
 		}
 	}
 	if len(sites) != 2 || sites[0] == sites[1] || names[0] != 5 || names[1] != 12 {
-		t.Errorf("the realms' sites did not learn apart")
+		countErrorf(t, "the realms' sites did not learn apart")
 	}
 }
 
@@ -421,21 +419,21 @@ func TestEmptySiteProgramRerun(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	fn := compileForTest(t, propCreateBody+`var a = mk(), b = mk(), c = mk(); a`)
-	if o := runProgramForTest(t, r, fn).Object(); o.valc == 11 {
+	if o := runProgramForTest(t, r, fn).Object(); r.objValc(o) == 11 {
 		t.Fatalf("a first run's first object made with room for 11")
 	}
 	for run := 1; run < 4; run++ {
-		if o := runProgramForTest(t, r, fn).Object(); o.valn != 11 || o.valc != 11 {
-			t.Errorf("run %d's first object: %d properties in room for %d, want 11 in 11", run, o.valn, o.valc)
+		if o := runProgramForTest(t, r, fn).Object(); r.objValn(o) != 11 || r.objValc(o) != 11 {
+			countErrorf(t, "run %d's first object: %d properties in room for %d, want 11 in 11", run, r.objValn(o), r.objValc(o))
 		}
 	}
-	re := r.NewRealm()
-	var o *Object
+	re := keepRealm(t, r)
+	var o Object
 	r.InRealm(re, func() { o = runProgramForTest(t, r, fn).Object() })
-	if o.valc == 11 {
+	if r.objValc(o) == 11 {
 		t.Errorf("another realm's first run took this realm's room")
 	}
-	if v, err := r.Run(compileForTest(t, propCreateBody+`mk()`)); err != nil || v.Object().valc == 11 {
+	if v, err := r.Run(compileForTest(t, propCreateBody+`mk()`)); err != nil || r.objValc(v.Object()) == 11 {
 		t.Errorf("code run anew took a Program's room: %v", err)
 	}
 }
@@ -464,17 +462,16 @@ func TestEmptySiteVaryingBytes(t *testing.T) {
 	const n = 10000
 	for _, k := range []int{3, 30} {
 		call := compileForTest(t, fmt.Sprintf("loop(%d, %d)", n, k))
-		var a, b runtime.MemStats
 		runtime.GC()
-		runtime.ReadMemStats(&a)
+		a := figuresOf(r)
 		v, err := r.Run(call)
-		runtime.ReadMemStats(&b)
+		b := a.since(t, r, n*(heap.ObjectHdrSize+30*heap.ValueSize)+few)
 		if err != nil {
 			t.Fatal(err)
 		}
-		bytes, allocs := float64(b.TotalAlloc-a.TotalAlloc)/n, float64(b.Mallocs-a.Mallocs)/n
-		if o := v.Object(); o.valc != 30 || bytes > 520 || allocs > 2.05 {
-			t.Errorf("objects of %d: room %d, %.1f bytes and %.2f allocations an object, want 30 and at most 520 and 2", k, o.valc, bytes, allocs)
+		bytes, allocs := float64(b.bytes)/n, float64(b.mallocs)/n
+		if o := v.Object(); r.objValc(o) != 30 || bytes > 520 || allocs > 2.05 {
+			countErrorf(t, "objects of %d: room %d, %.1f bytes and %.2f allocations an object, want 30 and at most 520 and 2", k, r.objValc(o), bytes, allocs)
 		}
 	}
 }

@@ -1,3 +1,5 @@
+//go:build arm64
+
 #include "go_asm.h"
 #include "funcdata.h"
 #include "textflag.h"
@@ -31,24 +33,33 @@ at:
 	MOVD nativeCtx_ic(R25), R22
 	MOVD nativeCtx_budget(R25), R23
 	MOVD nativeCtx_tagBase(R25), R24
+	MOVD nativeCtx_cageBase(R25), R14
+	MOVD nativeCtx_objBits(R25), R13
 	JMP (R17)
 
 // nativeStoreRef stores the pointer in R1 at the slot in R0 by
-// nativeStoreRefGo, with the write barrier, and goes on at R16, the
-// context in R25 kept and the barrier flag in R7 refreshed.
+// nativeStoreRefGo, with the write barrier, and goes on at R16, R19 to R25
+// kept and the barrier flag in R7 refreshed.
 TEXT ·nativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
-	SUB $48, RSP
+	SUB $96, RSP
 	NO_LOCAL_POINTERS
 	MOVD R30, 0(RSP)
 	STP (R0, R1), 8(RSP)
 	STP (R25, R16), 24(RSP)
+	STP (R19, R20), 40(RSP)
+	STP (R21, R22), 56(RSP)
+	STP (R23, R24), 72(RSP)
 	BL ·nativeStoreRefGo(SB)
-	MOVD 32(RSP), R16
-	MOVD 24(RSP), R25
+	LDP 72(RSP), (R23, R24)
+	LDP 56(RSP), (R21, R22)
+	LDP 40(RSP), (R19, R20)
+	LDP 24(RSP), (R25, R16)
 	MOVD 0(RSP), R30
-	ADD $48, RSP
+	ADD $96, RSP
 	MOVD nativeCtx_wb(R25), R7
 	MOVBU (R7), R7
+	MOVD nativeCtx_cageBase(R25), R14
+	MOVD nativeCtx_objBits(R25), R13
 	JMP (R16)
 
 TEXT ·nativeStoreRefAddr(SB), NOSPLIT, $0-8
@@ -57,7 +68,7 @@ TEXT ·nativeStoreRefAddr(SB), NOSPLIT, $0-8
 	RET
 
 // nativeStoreRefClobber is nativeStoreRef with junk first in every register
-// but its arguments', the context's and those the code never touches.
+// but its arguments', those it keeps and those the code never touches.
 TEXT ·nativeStoreRefClobber(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD $0x7ff5a5a5a5a5a5a5, R2
 	MOVD R2, R3
@@ -74,12 +85,6 @@ TEXT ·nativeStoreRefClobber(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD R2, R14
 	MOVD R2, R15
 	MOVD R2, R17
-	MOVD R2, R19
-	MOVD R2, R20
-	MOVD R2, R21
-	MOVD R2, R22
-	MOVD R2, R23
-	MOVD R2, R24
 	MOVD R2, R26
 	FMOVD R2, F0
 	FMOVD R2, F1
@@ -148,6 +153,8 @@ TEXT ·nativeCallH(SB), NOSPLIT|NOFRAME, $0-0
 	ADD $64, RSP
 	MOVD nativeCtx_wb(R25), R7
 	MOVBU (R7), R7
+	MOVD nativeCtx_cageBase(R25), R14
+	MOVD nativeCtx_objBits(R25), R13
 	MOVD nativeCtx_after(R25), R16
 	JMP (R16)
 
@@ -163,5 +170,67 @@ TEXT ·nativeBridgeNoCode(SB), NOSPLIT|NOFRAME, $0-0
 
 TEXT ·nativeBridgeNoAddr(SB), NOSPLIT, $0-8
 	MOVD $·nativeBridgeNoCode(SB), R0
+	MOVD R0, ret+0(FP)
+	RET
+
+// nativeRememberObj calls nativeRememberObjGo(ctx, owner) for the StickyImmix
+// object barrier when FlagLogged is 0. owner Ref is in R1, return address in
+// R16, context in R25. Preserves R19-R25, R30 and refreshes R7.
+TEXT ·nativeRememberObj(SB), NOSPLIT|NOFRAME, $0-0
+	SUB $96, RSP
+	NO_LOCAL_POINTERS
+	MOVD R30, 0(RSP)
+	STP (R25, R1), 8(RSP)
+	STP (R25, R16), 24(RSP)
+	STP (R19, R20), 40(RSP)
+	STP (R21, R22), 56(RSP)
+	STP (R23, R24), 72(RSP)
+	BL ·nativeRememberObjGo(SB)
+	LDP 72(RSP), (R23, R24)
+	LDP 56(RSP), (R21, R22)
+	LDP 40(RSP), (R19, R20)
+	LDP 24(RSP), (R25, R16)
+	MOVD 0(RSP), R30
+	ADD $96, RSP
+	MOVD nativeCtx_wb(R25), R7
+	MOVBU (R7), R7
+	MOVD nativeCtx_cageBase(R25), R14
+	MOVD nativeCtx_objBits(R25), R13
+	JMP (R16)
+
+TEXT ·nativeRememberObjAddr(SB), NOSPLIT, $0-8
+	MOVD $·nativeRememberObj(SB), R0
+	MOVD R0, ret+0(FP)
+	RET
+
+// nativeElemBarrier calls nativeElemBarrierGo(ctx, store, idx) for the
+// StickyImmix element barrier on ValueArray / PropStore. store Ref is in R0,
+// idx in R1, return address in R16, context in R25. Preserves R19-R25, R30
+// and refreshes R7.
+TEXT ·nativeElemBarrier(SB), NOSPLIT|NOFRAME, $0-0
+	SUB $112, RSP
+	NO_LOCAL_POINTERS
+	MOVD R30, 0(RSP)
+	MOVD R25, 8(RSP)
+	STP (R0, R1), 16(RSP)
+	STP (R25, R16), 32(RSP)
+	STP (R19, R20), 48(RSP)
+	STP (R21, R22), 64(RSP)
+	STP (R23, R24), 80(RSP)
+	BL ·nativeElemBarrierGo(SB)
+	LDP 80(RSP), (R23, R24)
+	LDP 64(RSP), (R21, R22)
+	LDP 48(RSP), (R19, R20)
+	LDP 32(RSP), (R25, R16)
+	MOVD 0(RSP), R30
+	ADD $112, RSP
+	MOVD nativeCtx_wb(R25), R7
+	MOVBU (R7), R7
+	MOVD nativeCtx_cageBase(R25), R14
+	MOVD nativeCtx_objBits(R25), R13
+	JMP (R16)
+
+TEXT ·nativeElemBarrierAddr(SB), NOSPLIT, $0-8
+	MOVD $·nativeElemBarrier(SB), R0
 	MOVD R0, ret+0(FP)
 	RET

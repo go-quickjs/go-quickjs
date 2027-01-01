@@ -1,9 +1,11 @@
 package vm
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The capability can outlive disposal in a register. Neither its first
@@ -23,7 +25,7 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 		if err := r.regNewDispose(bytecode.MakeR(bytecode.RNewDispose, 0, 0, 0, 0), regs, async); err != nil {
 			t.Fatal(err)
 		}
-		scope := regs[0].Object().dataOf().(*usingScope)
+		scope := r.objData(regs[0].Object()).(*usingScope)
 		regs[1] = resource
 		if async {
 			for range 2 {
@@ -46,8 +48,64 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 				t.Fatalf("dispose: %v", err)
 			}
 		}
-		if scope.cap.stack != nil || scope.step != nil || scope.first[0].value.ref != nil || scope.first[0].method.ref != nil {
+		if at := &scope.cap.at; scope.cap.stack != nil || at.stack != nil || at.completion != nil || scope.step != nil || scope.first[0].value.IsHeapRef() || scope.first[0].method.IsHeapRef() {
 			t.Fatalf("async %v: scope kept a resource", async)
+		}
+	}
+}
+
+// What a disposal is at work with lies in its stack's capability, one for each
+// (disposeCapability's at): a disposer that disposes of the same stack again
+// finds it disposed of, one that disposes of another stack or runs a using scope,
+// of the same function too, has that one's, and what each throws is folded into
+// its own disposal's completion.
+func TestDisposalInsideADisposal(t *testing.T) {
+	t.Parallel()
+	const src = `(() => {
+		const log = [];
+		function f(n) { using r = { [Symbol.dispose]() { if (n) f(n - 1); log.push("f" + n) } } }
+		function D(s) { return { [Symbol.dispose]() { throw new Error(s) } } }
+		function h() { using a = D("ha"), b = D("hb"); throw new Error("body") }
+		const stack = new DisposableStack();
+		stack.defer(() => { log.push("first") });
+		stack.defer(() => {
+			stack.dispose();
+			log.push("again " + stack.disposed);
+			try { stack.defer(() => {}) } catch (e) { log.push(e.name) }
+		});
+		stack.defer(() => {
+			const other = new DisposableStack();
+			other.defer(() => { log.push("other"); throw new Error("o") });
+			try { other.dispose() } catch (e) { log.push(e.message) }
+			throw new Error("a");
+		});
+		stack.defer(() => {
+			f(3);
+			try { h() } catch (e) { log.push(e.error.message, e.suppressed.error.message, e.suppressed.suppressed.message) }
+			throw new Error("b");
+		});
+		try { stack.dispose() } catch (e) { log.push(e.name, e.error.message, e.suppressed.message) }
+		stack.dispose();
+		return log.join(" ");
+	})()`
+	const want = "f0 f1 f2 f3 ha hb body other o again true ReferenceError first SuppressedError a b"
+	for _, stress := range []heap.Stress{0, heap.StressMinor, heap.StressMajor} {
+		for _, jit := range []bool{false, jitBuilt} {
+			t.Run(fmt.Sprintf("stress=%v/jit=%v", stress, jit), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{JIT: jit, test: &testConfig{heapChecks: &heap.Checks{Stress: stress, Poison: true}}})
+				defer r.Close()
+				fn := compileForTest(t, src)
+				for i := range 20 {
+					v, err := r.Run(fn)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := r.strGo(v.String()); got != want {
+						t.Fatalf("run %d: %q, want %q", i, got, want)
+					}
+				}
+			})
 		}
 	}
 }
@@ -62,7 +120,7 @@ func TestUsingScopeReuse(t *testing.T) {
 		run := func(src, want string) {
 			t.Helper()
 			v, err := r.Run(compileForTest(t, src))
-			if err != nil || v.String().Go() != want {
+			if err != nil || r.strGo(v.String()) != want {
 				t.Fatalf("jit %v: got %v, %v, want %q", jit, v, err, want)
 			}
 		}
@@ -83,7 +141,7 @@ func TestUsingScopeReuse(t *testing.T) {
 			t.Fatal("no spare scope after disposal")
 		}
 		run(`var it = hold(); it.next(); use("y"); log`, "xy")
-		if r.usingFree != spare || spare.cap.stack != nil || spare.first[0].value.ref != nil {
+		if r.usingFree != spare || spare.cap.stack != nil || spare.first[0].value.IsHeapRef() {
 			t.Fatal("suspension took the spare scope or reuse kept a resource")
 		}
 		run(`

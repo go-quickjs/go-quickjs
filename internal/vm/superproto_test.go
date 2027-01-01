@@ -90,7 +90,7 @@ func superProtoCheck(t *testing.T, r *Runtime) {
 			if err != nil {
 				t.Fatalf("%s: %v", src, err)
 			}
-			if got := v.String().Go(); got != q[1] {
+			if got := r.strGo(v.String()); got != q[1] {
 				t.Errorf("%s: %s, want %s", src, got, q[1])
 			}
 		}
@@ -161,7 +161,7 @@ func TestSuperPrototypeUnbound(t *testing.T) {
 			const want = "throws:proto,RangeError,ReferenceError,proto,body,object,object " +
 				"twice:proto,body,proto,body,ReferenceError,true,object " +
 				"returns:object none:ReferenceError primitive:proto,body,TypeError"
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got  %s\nwant %s", got, want)
 			}
 		})
@@ -224,7 +224,7 @@ func superAgainCheck(t *testing.T, r *Runtime) {
 		t.Fatal(err)
 	}
 	const own, other = "2,false,true,true,true,k | 2,false,true,true,true,km", "1,false,true,true,0"
-	if got, want := v.String().Go(), own+" "+own+" "+other+" "+other; got != want {
+	if got, want := r.strGo(v.String()), own+" "+own+" "+other+" "+other; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

@@ -38,7 +38,7 @@ func TestBridgeLevelOfOldCode(t *testing.T) {
 				r := newTestRuntime(t, Config{JIT: jit}.withNative(true))
 				defer r.Close()
 				old := 0
-				r.global.setOwnRaw(r.atoms.intern("again"), Obj(r.newNativeFunc("again", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("again"), Obj(r.newNativeFunc("again", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 					s := r.jit
 					if s == nil || old != 0 || len(s.bridges) == 0 {
 						return Undefined, nil
@@ -52,7 +52,7 @@ func TestBridgeLevelOfOldCode(t *testing.T) {
 					jobs := len(s.regJobs)
 					r.jitRegReoptimize(cl, cl.reg, e, -1)
 					if len(s.regJobs) != jobs+1 {
-						t.Error("no compile in the background asked for")
+						countErrorf(t, "no compile in the background asked for")
 						return Undefined, nil
 					}
 					<-s.regJobs[jobs].done
@@ -63,7 +63,7 @@ func TestBridgeLevelOfOldCode(t *testing.T) {
 					old++
 					return Undefined, nil
 				})), propDefault)
-				r.global.setOwnRaw(r.atoms.intern("host"), Obj(r.newNativeFunc("host", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("host"), Obj(r.newNativeFunc("host", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 					return args[0], nil
 				})), propDefault)
 				if jit {
@@ -92,9 +92,9 @@ func TestBridgeLevelOfOldCode(t *testing.T) {
 					t.Fatal(err)
 				}
 				if jit && old == 0 {
-					t.Error("no level the bridge entered waited while its function's code was replaced")
+					countErrorf(t, "no level the bridge entered waited while its function's code was replaced")
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			if got, want := run(true), run(false); got != want {
 				t.Errorf("got %s, want %s", got, want)

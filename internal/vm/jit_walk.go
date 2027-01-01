@@ -6,15 +6,18 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // The levels of native calls by their frame records. A level a native
-// call of optimized code entered has its record below its window, which
-// its call entry wrote (mir's frameRecord): the continuation, where its
-// return goes in its caller's code, in the first slot's number word; its
-// caller's operands' first, the call word (mir's callWord), in the
-// second's; and its caller's window in the second's pointer word. The
+// call of optimized code entered has its record below its window, four
+// slots (bytecode.RFrameRecRegs), which its call entry wrote (mir's
+// frameRecord): the continuation, where its return goes in its caller's
+// code, in the first; the handlers' caller's closure, which such an entry
+// leaves as it was, in the second; its caller's operands' first, the call
+// word (mir's callWord), in the third; and its caller's window in the
+// fourth. The
 // continuation lies in the caller's code, and the call marker the code
 // laid just before it names the code and the call (jitRegWalk): the
 // code, its frame and the call's state are the
@@ -86,26 +89,22 @@ type jitWalked struct {
 	lazy          bool
 }
 
-// jitSlotWord is the number word of the VM's slot p, read in place: a
-// frame record's continuation, a slot's raw word. Not math.Float64bits of
-// a copy, whose argument checkptr's instrumentation moves to the heap,
-// an allocation at every read (TestJITCalledClosuresAllocate and its
-// siblings under -d=checkptr).
-func jitSlotWord(p *Value) uint64 { return *(*uint64)(unsafe.Pointer(&p.num)) }
+// jitSlotWord is the word of the VM's slot p: a frame record's
+// continuation, a slot's raw word.
+func jitSlotWord(p *Value) uint64 { return uint64(*p) }
 
-// jitSetSlotWord writes w as the number word of the VM's slot p, in place
-// (jitSlotWord).
-func jitSetSlotWord(p *Value, w uint64) { *(*uint64)(unsafe.Pointer(&p.num)) = w }
+// jitSetSlotWord writes w as the word of the VM's slot p.
+func jitSetSlotWord(p *Value, w uint64) { *p = Value(w) }
 
-// jitRegWalk is the level whose native call made the level whose window
-// is at index wb of the VM's stack, from the frame record below it, and
-// whether it is one: false where the record's continuation is in no
-// optimized code placed, or names no call of it.
-func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
-	if wb < 2 || wb > len(r.stack) {
-		return jitWalked{}, false
-	}
-	ret := uintptr(jitSlotWord(&r.stack[wb-2]))
+// jitSlotPtr reads the word of frame-record slot p as an address.
+func jitSlotPtr(p *Value) unsafe.Pointer {
+	w := uintptr(*p)
+	return nativePtr(&w)
+}
+
+// jitCallAt is the code that holds the continuation ret of a native call, or
+// its lazy prefix, and the call's state, or nils where it is no such.
+func (r *Runtime) jitCallAt(ret uintptr) (*jitRegEntry, *abi.CallState) {
 	// The call marker before the continuation, where it lies in a chunk
 	// of the runtime's code range that holds code (Arena's CodeWord): the
 	// code's id, which names its entry (regSelves), and the call's index
@@ -123,20 +122,32 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 		}
 	}
 	if st == nil {
-		e = nil
+		return nil, nil
 	}
+	return e, st
+}
+
+// jitRegWalk is the level whose native call made the level whose window
+// is at index wb of the VM's stack, from the frame record below it, and
+// whether it is one: false where the record's continuation is in no
+// optimized code placed, or names no call of it.
+func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
+	if wb < bytecode.RFrameRecRegs || wb > len(r.stack) {
+		return jitWalked{}, false
+	}
+	ret := uintptr(jitSlotWord(&r.stack[wb-bytecode.RFrameRecRegs]))
+	e, st := r.jitCallAt(ret)
 	if h := r.jitTest.markerCheck; h != nil {
 		h(r, ret, e, st)
 	}
 	if st == nil {
 		return jitWalked{}, false
 	}
-	call := &r.stack[wb-1]
 	return jitWalked{
 		e:      e,
 		st:     st,
-		window: uintptr(call.ref),
-		stack:  uintptr(jitSlotWord(call)),
+		window: uintptr(jitSlotWord(&r.stack[wb-1])),
+		stack:  uintptr(jitSlotWord(&r.stack[wb-2])),
 		lazy:   ret == e.code.Start()+uintptr(st.Lazy),
 	}, true
 }
