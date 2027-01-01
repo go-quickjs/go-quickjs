@@ -1329,22 +1329,33 @@ func (a *Asm) Op(op ALU, dst, n, m Reg, wide bool) {
 	a.emit(uint32(op) | sf(wide) | uint32(m)<<16 | uint32(n)<<5 | uint32(dst))
 }
 
+// checkShift refuses a shift past the largest a form takes, whose upper bits
+// would be another field's, or lost.
+func checkShift(s, most uint8) {
+	if s > most {
+		panic("arm64: a shift past the form's largest")
+	}
+}
+
 // AddLsl is dst = n + m<<s, 64 bits (ADD, shifted register): an index
 // scaled and added in one.
 func (a *Asm) AddLsl(dst, n, m Reg, s uint8) {
-	a.emit(uint32(Add) | sf(true) | uint32(m)<<16 | uint32(s&63)<<10 | uint32(n)<<5 | uint32(dst))
+	checkShift(s, 63)
+	a.emit(uint32(Add) | sf(true) | uint32(m)<<16 | uint32(s)<<10 | uint32(n)<<5 | uint32(dst))
 }
 
 // AddUxtw is dst = n + uint64(uint32(m))<<s, 64 bits (ADD, extended register,
 // UXTW, 0 <= s <= 4): zero-extends a 32-bit compressed heap Ref and scales it
 // onto the cage base in one instruction.
 func (a *Asm) AddUxtw(dst, n, m Reg, s uint8) {
-	a.emit(0x8B204000 | uint32(m)<<16 | uint32(s&7)<<10 | uint32(n)<<5 | uint32(dst))
+	checkShift(s, 4)
+	a.emit(0x8B204000 | uint32(m)<<16 | uint32(s)<<10 | uint32(n)<<5 | uint32(dst))
 }
 
 // EorLsl is dst = n ^ m<<s, 64 bits (EOR, shifted register).
 func (a *Asm) EorLsl(dst, n, m Reg, s uint8) {
-	a.emit(uint32(Eor) | sf(true) | uint32(m)<<16 | uint32(s&63)<<10 | uint32(n)<<5 | uint32(dst))
+	checkShift(s, 63)
+	a.emit(uint32(Eor) | sf(true) | uint32(m)<<16 | uint32(s)<<10 | uint32(n)<<5 | uint32(dst))
 }
 
 // Sxtw is dst = n's low 32 bits, sign-extended to 64 (SBFM #0, #31).

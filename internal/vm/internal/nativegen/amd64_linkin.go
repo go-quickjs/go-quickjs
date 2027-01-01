@@ -297,11 +297,7 @@ func (g *nativeGen) linkCall(tail bool, fail, failN Label) {
 		recvOff = 16 // GoArgs[1].Num
 	}
 	a.Load(RDX, RDX, recvOff)
-	a.Load(R8, R10, ncObjBits)
-	a.Op(Xor, R8, RDX, true)
-	a.MovRR32(RDX, R8)
-	a.Op(Cmp, R8, RDX, true)
-	a.Jcc(CondNE, fail)
+	g.checkTagRef(RDX, RDX, R8, objTagHigh, fail)
 	a.Bind(thisOK)
 	// Room for the callee's registers past the window; a frame past the
 	// depth in the block at hand; no interrupt due: what enter would leave

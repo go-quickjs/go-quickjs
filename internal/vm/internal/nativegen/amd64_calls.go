@@ -33,11 +33,7 @@ func (g *nativeGen) call(method bool) {
 	g.decA(RDX)
 	a.LeaIdx(RSI, R12, RDX, 1, 0)
 	a.Load(R9, RSI, 0)
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(RDX, R8)
-	a.Op(Cmp, R8, RDX, true)
-	a.Jcc(CondNE, g.exit)
+	g.checkTagRef(RDX, R9, R8, objTagHigh, g.exit)
 	a.LoadU32(R8, RCX, offECallee)
 	a.Op(Cmp, RDX, R8, false)
 	a.Jcc(CondNE, tmpl)
@@ -60,11 +56,7 @@ func (g *nativeGen) call(method bool) {
 	a.Jcc(CondNE, builtin)
 	// Verify receiver win[1] is TagObject.
 	a.Load(R8, RSI, 8)
-	a.Load(RDX, RDI, ncObjBits)
-	a.Op(Xor, RDX, R8, true)
-	a.MovRR32(R8, RDX)
-	a.Op(Cmp, RDX, R8, true)
-	a.Jcc(CondNE, g.exit)
+	g.checkTagRef(R8, R8, RDX, objTagHigh, g.exit)
 	a.Jmp(enterFrame)
 
 	// Builtin cached: inline Array.prototype.push/pop, str/more intrinsics,
@@ -119,13 +111,7 @@ func (g *nativeGen) call(method bool) {
 			a.Op(Test, R8, R8, true)
 			a.Jcc(CondNE, builtinSlow)
 			a.Load(R9, RSI, 8) // win[1]
-			a.Load(RDX, RDI, ncObjBits)
-			a.Op(Xor, RDX, R9, true)
-			a.MovRR32(R8, RDX)
-			a.Op(Cmp, RDX, R8, true)
-			a.Jcc(CondNE, builtinSlow)
-			a.Op(Test, R8, R8, false)
-			a.Jcc(CondE, builtinSlow)
+			g.checkTagRef(R8, R9, RDX, objTagHigh, builtinSlow)
 			a.Store(RDI, scr(sE), R8) // arrRef
 			a.Store(RDI, scr(sWin), RSI)
 			base := g.cage(RCX)
@@ -291,13 +277,7 @@ func (g *nativeGen) call(method bool) {
 			a.Op(Test, R8, R8, true)
 			a.Jcc(CondNE, builtinSlow)
 			a.Load(R9, RSI, 8)
-			a.Load(RDX, RDI, ncObjBits)
-			a.Op(Xor, RDX, R9, true)
-			a.MovRR32(R8, RDX)
-			a.Op(Cmp, RDX, R8, true)
-			a.Jcc(CondNE, builtinSlow)
-			a.Op(Test, R8, R8, false)
-			a.Jcc(CondE, builtinSlow)
+			g.checkTagRef(R8, R9, RDX, objTagHigh, builtinSlow)
 			base = g.cage(RCX)
 			a.LeaIdx(RSI, base, R8, 8, 0)
 			a.LoadU8(R9, RSI, offHdrKind)
@@ -1021,11 +1001,7 @@ func (g *nativeGen) ret(undef bool) {
 		if undef {
 			a.Jmp(g.exit)
 		} else {
-			a.Load(RAX, RDI, ncObjBits)
-			a.Op(Xor, RAX, R9, true)
-			a.MovRR32(RDX, RAX)
-			a.Op(Cmp, RAX, RDX, true)
-			a.Jcc(CondNE, g.exit)
+			g.checkTagRef(RDX, R9, RAX, objTagHigh, g.exit)
 		}
 		// Clear nf.thisRef (and thisBinding.value if cellThis) before returning.
 		a.Store(RDI, scr(sV0), R9)
@@ -1045,10 +1021,7 @@ func (g *nativeGen) ret(undef bool) {
 		a.Bind(plainCtor)
 		// Non-object return from a base constructor returns win[1] (this).
 		if !undef {
-			a.Load(RAX, RDI, ncObjBits)
-			a.Op(Xor, RAX, R9, true)
-			a.MovRR32(RDX, RAX)
-			a.Op(Cmp, RAX, RDX, true)
+			g.tagged(RAX, R9, objTagHigh)
 			a.Jcc(CondE, haveObj)
 		}
 		a.Load(RDX, RDI, ncRC)
@@ -1336,11 +1309,7 @@ func (g *nativeGen) newSite() {
 	g.decA(RDX)
 	a.LeaIdx(RSI, R12, RDX, 1, 0)
 	a.Load(R9, RSI, 0)
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(RDX, R8)
-	a.Op(Cmp, R8, RDX, true)
-	a.Jcc(CondNE, g.exit)
+	g.checkTagRef(RDX, R9, R8, objTagHigh, g.exit)
 	a.LoadU32(R8, RCX, offECallee)
 	a.Op(Cmp, RDX, R8, false)
 	a.Jcc(CondNE, g.exit)
@@ -1817,11 +1786,7 @@ func (g *nativeGen) through() {
 	a.Jcc(CondNE, miss)
 	// win[1] must be TagObject with Ref == e.callee.
 	a.Load(R9, RSI, 8)
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(RDX, R8)
-	a.Op(Cmp, R8, RDX, true)
-	a.Jcc(CondNE, miss)
+	g.checkTagRef(RDX, R9, R8, objTagHigh, miss)
 	a.LoadU32(R8, RCX, offECallee)
 	a.Op(Cmp, RDX, R8, false)
 	a.Jcc(CondNE, miss)
@@ -1850,11 +1815,7 @@ func (g *nativeGen) through() {
 	a.Jcc(CondNE, miss)
 	// Verify win[2] (new this) is TagObject.
 	a.Load(R8, RSI, 16)
-	a.Load(RDX, RDI, ncObjBits)
-	a.Op(Xor, RDX, R8, true)
-	a.MovRR32(R8, RDX)
-	a.Op(Cmp, RDX, R8, true)
-	a.Jcc(CondNE, miss)
+	g.checkTagRef(R8, R8, RDX, objTagHigh, miss)
 	a.Bind(ok)
 	a.OpImm(Add, RSI, 8, true)
 	if !g.owned {

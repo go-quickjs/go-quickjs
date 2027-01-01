@@ -314,6 +314,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"deepWaysLog":     uint64(deepWaysLog),
 		"ClassProxy":      uint64(ClassProxy),
 		"siteOwnNames":    uint64(siteOwnNames),
+		"siteDerived":     uint64(siteDerived),
 		"ClassRegExp":     uint64(ClassRegExp),
 		"hasCacheBits":    uint64(hasCacheBits),
 		"hasCacheMul":     uint64(hasCacheMul),

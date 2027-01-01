@@ -528,6 +528,10 @@ func TestLea32(t *testing.T) {
 	a.CmpIdx32Imm8(RAX, RCX, 8, 8, 5)
 	// cmp dword [r8 + r9*8 + 8], 64 -> 43 83 7c c8 08 40
 	a.CmpIdx32Imm8(R8, R9, 8, 8, 64)
+	// cmp rcx, [rax + rdx*1] -> 48 3b 0c 10
+	a.CmpIdx(RCX, RAX, RDX, 1, 0)
+	// cmp r10, [r12 + r9*8 + 8] -> 4f 3b 54 cc 08
+	a.CmpIdx(R10, R12, R9, 8, 8)
 	code, err := a.Finish()
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
@@ -539,6 +543,8 @@ func TestLea32(t *testing.T) {
 		0x47, 0x8d, 0x14, 0x08,
 		0x83, 0x7c, 0xc8, 0x08, 0x05,
 		0x43, 0x83, 0x7c, 0xc8, 0x08, 0x40,
+		0x48, 0x3b, 0x0c, 0x10,
+		0x4f, 0x3b, 0x54, 0xcc, 0x08,
 	}
 	if !bytes.Equal(code, want) {
 		t.Fatalf("got %x, want %x", code, want)
@@ -713,7 +719,7 @@ func TestControlRecord(t *testing.T) {
 	a.Bind(l)
 	a.LeaLabel(RAX, m)
 	a.Align(16)
-	for _, f := range []func(){func() { a.JmpReg(RAX) }, func() { a.JmpMem(RDI, 8) }, func() { a.JmpIdx(RAX, RCX, 3, 0) }} {
+	for _, f := range []func(){func() { a.JmpReg(RAX) }, func() { a.JmpMem(RDI, 8) }, func() { a.JmpIdx(RAX, RCX, 8, 0) }} {
 		wantLeaves = append(wantLeaves, int32(a.Len()))
 		f()
 	}
@@ -762,4 +768,26 @@ func TestBindTwice(t *testing.T) {
 		}
 	}()
 	a.Bind(l)
+}
+
+// TestRefusesScale: a scale the form does not take is a panic, where it was
+// another address.
+func TestRefusesScale(t *testing.T) {
+	t.Parallel()
+	for name, f := range map[string]func(a *Asm){
+		"a shift of 4":  func(a *Asm) { a.LoadU32IdxScaled(RAX, RBX, RCX, 4, 0) },
+		"a shift of 8":  func(a *Asm) { a.LoadSDIdxScaled(0, RBX, RCX, 8, 0) },
+		"a scale of 0":  func(a *Asm) { a.LoadIdx(RAX, RBX, RCX, 0, 0) },
+		"a scale of 3":  func(a *Asm) { a.LeaIdx(RAX, RBX, RCX, 3, 0) },
+		"a scale of 16": func(a *Asm) { a.StoreIdx(RBX, RCX, 16, 0, RAX) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: assembled", name)
+				}
+			}()
+			f(new(Asm))
+		}()
+	}
 }

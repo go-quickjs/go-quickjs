@@ -119,15 +119,10 @@ func (g *nativeGen) strIntrinsic(other, light Label) {
 	// data bind makes anew.
 	// The receiver (win[1]) a non-null string, the argument (win[2]) a number.
 	a.Load(R9, RSI, 8)
-	g.checkTagRef(RDX, R9, RCX, ncStrBits, light)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, light)
+	g.checkTagRef(RDX, R9, RCX, strTagHigh, light)
 	g.refToPtr(RDX, RDX, RCX)
 	a.Store(RDI, scr(sV0), RDX)
-	a.Load(R9, RSI, 16)
-	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondAE, light)
-	a.LoadSD(0, RSI, 16)
+	g.numAt(0, RSI, 16, light)
 	a.OpImm(Cmp, R8, elemStrCharCodeAt-elemStrAt, false)
 	a.Jcc(CondNE, code)
 	g.charCodeUnit(light, g.storeB)
@@ -190,16 +185,12 @@ func (g *nativeGen) moreIntrinsics(other, light Label) {
 
 	// Require flat ASCII receiver (win[1]) and flat ASCII needle (win[2]).
 	a.Load(R9, RSI, 8)
-	g.checkTagRef(RDX, R9, RCX, ncStrBits, light)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, light)
+	g.checkTagRef(RDX, R9, RCX, strTagHigh, light)
 	g.refToPtr(RDX, RDX, RCX) // subjPtr
 	g.flatASCIICheck(RDX, RCX, light)
 
 	a.Load(R9, RSI, 16)
-	g.checkTagRef(RCX, R9, RAX, ncStrBits, light)
-	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondE, light)
+	g.checkTagRef(RCX, R9, RAX, strTagHigh, light)
 	g.refToPtr(RCX, RCX, RAX) // needlePtr
 	g.flatASCIICheck(RCX, RAX, light)
 
@@ -319,11 +310,9 @@ func (g *nativeGen) moreIntrinsics(other, light Label) {
 	g.objectFromVal(RDX, RCX, R9, light) // roPtr in RDX
 	a.Store(RDI, scr(sV1), RDX)
 	a.Load(R9, RSI, 16)
-	g.checkTagRef(RCX, R9, RAX, ncStrBits, light) // subjRef in RCX
-	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondE, light)
-	a.Store(RDI, scr(sV0), RCX) // subjRef (uint32)
-	g.refToPtr(RCX, RCX, RAX)   // subjPtr
+	g.checkTagRef(RCX, R9, RAX, strTagHigh, light) // subjRef in RCX
+	a.Store(RDI, scr(sV0), RCX)                    // subjRef (uint32)
+	g.refToPtr(RCX, RCX, RAX)                      // subjPtr
 	g.flatASCIICheck(RCX, RAX, light)
 
 	// Validate intrinsic RegExp, pristine RegExp.prototype, same realm, numeric lastIndex.
@@ -404,9 +393,7 @@ func (g *nativeGen) moreIntrinsics(other, light Label) {
 	g.goCallRoom(searchTicks, searchFrames, light)
 	// win[1] = flat ASCII String (subj), win[2] = RegExp Object (ro).
 	a.Load(R9, RSI, 8)
-	g.checkTagRef(RCX, R9, RAX, ncStrBits, light) // subjRef
-	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondE, light)
+	g.checkTagRef(RCX, R9, RAX, strTagHigh, light) // subjRef
 	a.Store(RDI, scr(sV0), RCX)
 	g.refToPtr(RCX, RCX, RAX) // subjPtr
 	g.flatASCIICheck(RCX, RAX, light)
@@ -465,7 +452,7 @@ func (g *nativeGen) moreIntrinsics(other, light Label) {
 	a.Load(R9, RSI, 16)
 	a.CmpMem(R9, RDI, ncUndef, true)
 	a.Jcc(CondE, sepOK)
-	g.checkTagRef(RCX, R9, RAX, ncStrBits, light)
+	g.checkTagRef(RCX, R9, RAX, strTagHigh, light)
 	a.Bind(sepOK)
 	// The call's tick in Go and one for each element it reads
 	// (arrayLike.get), spent at the answer.
@@ -483,7 +470,7 @@ func (g *nativeGen) moreIntrinsics(other, light Label) {
 	g.refToPtr(RDX, RDX, RCX)
 	a.Load(R9, RDX, 0) // elems[0]
 	joinNotStr := a.NewLabel()
-	g.checkTagRef(R8, R9, RCX, ncStrBits, joinNotStr)
+	g.checkTagRef(R8, R9, RCX, strTagHigh, joinNotStr)
 	g.goCallSpend(joinTicks+1, joinFrames, light)
 	a.Load(RAX, RBX, 0)
 	g.storeRegB(R9)
@@ -964,9 +951,7 @@ func (g *nativeGen) regexpLitTest() {
 	// Argument regs[A+2] (8-byte Value at A*8 + 16) must be a flat ASCII string.
 	g.decA(RDX)
 	a.LoadIdx(R9, R12, RDX, 1, 16)
-	g.checkTagRef(RCX, R9, RSI, ncStrBits, g.exit)
-	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(RCX, R9, RSI, strTagHigh, g.exit)
 	a.Store(RDI, scr(sV0), RCX) // subjRef (uint32)
 	g.refToPtr(RCX, RCX, RSI)   // subjPtr
 	g.flatASCIICheck(RCX, RSI, g.exit)
@@ -1140,18 +1125,14 @@ func (g *nativeGen) appendStr() {
 	// Validate R[A] is a non-null TagString -> refA in sV0, ptrA in RSI.
 	g.decA(RDX)
 	a.LoadIdx(R9, R12, RDX, 1, 0)
-	g.checkTagRef(R8, R9, RCX, ncStrBits, g.exit)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(R8, R9, RCX, strTagHigh, g.exit)
 	a.Store(RDI, scr(sV0), R8)
 	g.refToPtr(RSI, R8, RCX)
 
 	// Validate R[B] is a non-null TagString -> refB in sV1, ptrB in RDX.
 	g.decB(RDX)
 	a.LoadIdx(R9, R12, RDX, 1, 0)
-	g.checkTagRef(R8, R9, RCX, ncStrBits, g.exit)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(R8, R9, RCX, strTagHigh, g.exit)
 	a.Store(RDI, scr(sV1), R8)
 	g.refToPtr(RDX, R8, RCX)
 

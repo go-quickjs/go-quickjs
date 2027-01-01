@@ -41,6 +41,9 @@ func (a *Asm) modrmSIB(reg byte, base, index Reg, scale uint8, disp int32) {
 	if index == RSP {
 		panic("amd64: RSP cannot be an index")
 	}
+	if scale > 3 {
+		panic("amd64: an index's scale is given as its shift")
+	}
 	short := disp == int32(int8(disp))
 	mod := byte(0x80)
 	if short {

@@ -203,8 +203,9 @@ const bound = Ks[0].bind(null)
 bound.prototype = {}
 const none = function () {}
 none.prototype = 5
-const sets = { one: [Ks[0]], derived: [D], a: [A], four: [A, B, C, Ks[2]], seven: Ks, bound: [Ks[0], bound], none: [Ks[0], none] }, objects = {}
-for (const k in sets) objects[k] = sets[k].map(K => K === bound || K === none ? {} : new K)
+const arrow = () => 1; arrow.x = 1; arrow.y = 2; arrow.prototype = {}
+const sets = { one: [Ks[0]], arrow: [arrow], derived: [D], a: [A], four: [A, B, C, Ks[2]], seven: Ks, bound: [Ks[0], bound], none: [Ks[0], none] }, objects = {}
+for (const k in sets) objects[k] = sets[k].map(K => K === bound || K === none ? {} : Object.create(K.prototype))
 function loop(vs, Ks, n) {
   let c = 0
   for (let i = 0; i < n; i++) { const k = i % Ks.length; if (vs[k] instanceof Ks[k]) c++; if (5 instanceof Ks[k]) c++ }
@@ -218,6 +219,7 @@ function loop(vs, Ks, n) {
 	}{
 		{"one", "loop(objects.one, sets.one, 9000)", "0", "loop(objects.one, sets.one, 1200)", true, 0},
 		{"derived", "loop(objects.derived, sets.derived, 9000)", "0", "loop(objects.derived, sets.derived, 1200)", true, 0},
+		{"a prototype after other keys", "loop(objects.arrow, sets.arrow, 9000)", "0", "loop(objects.arrow, sets.arrow, 1200)", true, 0},
 		{"four", "loop(objects.four, sets.four, 9000)", "0", "loop(objects.four, sets.four, 1200)", true, 0},
 		{"four, three late", "loop(objects.a, sets.a, 9000)", "loop(objects.four, sets.four, 900)", "loop(objects.four, sets.four, 1200)", true, 6},
 		{"seven", "loop(objects.seven, sets.seven, 9000)", "0", "loop(objects.seven, sets.seven, 1200)", false, 0},

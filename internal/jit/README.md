@@ -1240,10 +1240,10 @@ replacement took into
 native code ends at a return of the interpreter's (`jitRegLoop`), and
 counts. Nor does Go's dispatcher count, where it runs register frames in
 place of the native handlers (`QJS_NONATIVE`, a verifying build): no
-frequency is known there. Its additions, subtractions, multiplications and
+frequency is known there. Its binary operators of BigInts and
 compare-and-branches of two registers (`nativegen`'s `feedbackBigOps`),
-which plain's handlers make of two BigInts held in their Values with no
-Go, look at their operands first: two such BigInts at a site with no mark
+which plain's handlers make of two BigInts of up to 64 bits with no
+Go, look at their operands first: two BigInts at a site with no mark
 of any kind in its register code's `bigSeen` leave the instruction to Go,
 the exit stub through the table, whose handler makes it and marks the site
 by what it met (`regBigOf`); anything else goes on in plain's handler. A

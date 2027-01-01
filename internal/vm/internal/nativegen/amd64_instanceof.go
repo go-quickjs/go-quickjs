@@ -22,11 +22,10 @@ func (g *nativeGen) instanceOfMode(branch bool) {
 
 // checkUnboundFunc validates that the Object at objPtr is a non-bound
 // ClassFunction with a valid *funcData extern slot, jumping to fail
-// otherwise. Preserves objPtr and RCX; clobbers R8, R9, RAX.
+// otherwise. Preserves objPtr, RCX and RDX; clobbers R8 and R9.
 func (g *nativeGen) checkUnboundFunc(objPtr Reg, fail Label) {
 	a := g.a
-	a.LoadU8(R8, objPtr, offHdrKind)
-	a.OpImm(Cmp, R8, int32(ClassFunction), false)
+	a.CmpMem8(objPtr, offHdrKind, uint8(ClassFunction))
 	a.Jcc(CondNE, fail)
 	a.Load(R8, objPtr, offFuncExtern)
 	a.Op(Test, R8, R8, true)
@@ -35,8 +34,7 @@ func (g *nativeGen) checkUnboundFunc(objPtr Reg, fail Label) {
 	a.CmpMem(R9, RDI, ncFuncType, true)
 	a.Jcc(CondNE, fail)
 	a.Load(R8, R8, offESData+8)
-	a.LoadU8(R9, R8, offFDBound)
-	a.Op(Test, R9, R9, false)
+	a.CmpMem8(R8, offFDBound, 0)
 	a.Jcc(CondNE, fail)
 }
 
@@ -55,7 +53,6 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 		g.decC(RDX)
 		g.objectOr(RSI, R8, RDX, R9, onExit)
 	}
-	a.Store(RDI, scr(sE), RSI)
 	// The site, Aux[pc]: &ic[Aux[pc]]. A global read has just read
 	// its own through the same pointer.
 	if !known {
@@ -72,8 +69,7 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 	a.ShiftImm(Shr, RCX, 1, true)
 	a.Op(Add, R8, RCX, true)
 	a.LoadU32(RCX, R8, 0)
-	a.MovImm(R8, uint64(sizePropCache))
-	a.Imul(RCX, R8)
+	a.ImulImm(RCX, RCX, sizePropCache, true)
 	a.Op(Add, RCX, R15, true)
 	// Fast path: cached instanceProto slot on the site (instanceOfSite),
 	// falling straight through to value on a hit; miss path is out of line.
@@ -93,7 +89,6 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 		a.Op(Cmp, R8, R9, true)
 		a.Jcc(CondNE, onExit)
 		// A function, not bound.
-		a.Load(RSI, RDI, scr(sE))
 		g.checkUnboundFunc(RSI, onExit)
 		// Its own prototype, a data property holding an object: its key
 		// found in its table, of at most 16 keys, its values in the object
@@ -131,13 +126,7 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 		a.Jcc(CondE, onExit)
 		g.refToPtr(R8, R8, R9)
 		a.LoadIdx(R9, R8, RCX, 8, 0)
-		a.Load(R8, RDI, ncObjBits)
-		a.Op(Xor, R8, R9, true)
-		a.MovRR32(RCX, R8)
-		a.Op(Cmp, R8, RCX, true)
-		a.Jcc(CondNE, onExit)
-		a.Op(Test, RCX, RCX, false)
-		a.Jcc(CondE, onExit)
+		g.checkTagRef(RCX, R9, R8, objTagHigh, onExit)
 		a.Jmp(value)
 	})
 	// The value: a primitive is no instance; an object's prototypes are
@@ -145,15 +134,10 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 	a.Bind(value)
 	a.Load(RAX, RBX, 0)
 	g.decB(RDX)
-	a.LoadIdx(R9, R12, RDX, 1, 0)
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(RDX, R8)
-	a.Op(Cmp, R8, RDX, true)
+	a.LoadU32Idx(R9, R12, RDX, 4)
+	a.OpImm(Cmp, R9, int32(objTagHigh), false)
 	a.Jcc(CondNE, no)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, no)
-	a.MovRR32(R8, RDX) // curObj Ref in R8
+	a.LoadU32Idx(R8, R12, RDX, 0) // curObj Ref in R8
 	a.Load(R9, RDI, ncRT)
 	a.Load(RSI, R9, offRtShapeTable)
 	base := g.cage(RDX)
@@ -182,11 +166,10 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondE, no)
 	a.LeaIdx(R9, base, R8, 8, 0)
-	a.Load(R9, R9, 0)
-	a.OpMem(Xor, R9, RDI, ncObjBits, true)
-	a.MovRR32(R8, R9)
-	a.Op(Cmp, R9, R8, true)
+	a.LoadU32(R8, R9, 4)
+	a.OpImm(Cmp, R8, int32(objTagHigh), false)
 	a.Jcc(CondNE, no)
+	a.LoadU32(R8, R9, 0)
 	a.Jmp(have)
 	if branch {
 		a.Bind(yes)
@@ -226,16 +209,41 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 // site, RSI the constructor's cage pointer. The site's shape proves an
 // immutable inherited Symbol.hasInstance and a plain prototype property;
 // the function's identity need not match: its kind and bound flag are
-// checked, and its prototype read anew, then walked for at value. With
-// no slot, or another shape, it falls back to miss for Symbol.hasInstance
-// lookup through the site's propCache.
+// checked, and its prototype read anew, then walked for at value. A slot
+// marked siteDerived is of a constructor whose own prototype has no
+// Symbol.hasInstance either, a derived class's: there the shape proves only
+// what that prototype is, and the rest of the chain is asked, out of line,
+// what the entry says of it: the shape of the one object before the holder,
+// or the chain's validity cell. With no slot, or another shape, it falls
+// back to miss for Symbol.hasInstance lookup through the site's propCache.
 func (g *nativeGen) instanceOfSite(miss, onExit Label) {
 	a := g.a
-	a.LoadU16(RDX, RCX, offPCInstanceProto)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, miss)
-	a.LoadU16(R8, RSI, offHdrAux16)
-	a.OpImm(And, R8, int32(objPolyProto), false)
+	other, proved := a.NewLabel(), a.NewLabel()
+	a.LoadS16(RDX, RCX, offPCInstanceProto)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondLE, other)
+	a.Bind(proved)
+	g.late = append(g.late, func() {
+		a.Bind(other)
+		a.Jcc(CondE, miss)
+		cell := a.NewLabel()
+		a.OpImm(And, RDX, int32(siteDerived-1), false)
+		a.Load(R8, RCX, offPCCell)
+		a.Op(Test, R8, R8, true)
+		a.Jcc(CondNE, cell)
+		a.LoadU32(R8, RCX, offPCP1)
+		g.refToPtr(R8, R8, R9)
+		a.Load(R9, RCX, offPCS1)
+		a.LoadU32(R9, R9, offShapeRecordID)
+		a.CmpMem(R9, R8, offHdrAux32, false)
+		a.Jcc(CondE, proved)
+		a.Jmp(miss)
+		a.Bind(cell)
+		a.CmpMem8(R8, offCellValid, 0)
+		a.Jcc(CondNE, proved)
+		a.Jmp(miss)
+	})
+	a.TestMem8(RSI, offHdrAux16+1, uint8(objPolyProto>>8))
 	a.Jcc(CondNE, miss)
 	// The slot is noted for a layout, of a number that is not 0, and goes
 	// with it (cacheSweep.prop, refill).
@@ -249,14 +257,10 @@ func (g *nativeGen) instanceOfSite(miss, onExit Label) {
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondE, onExit)
 	g.refToPtr(R8, R8, R9)
-	a.LoadIdx(R9, R8, RDX, 8, 0)
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(RCX, R8)
-	a.Op(Cmp, R8, RCX, true)
+	a.LoadU32IdxScaled(R9, R8, RDX, 3, 4)
+	a.OpImm(Cmp, R9, int32(objTagHigh), false)
 	a.Jcc(CondNE, onExit)
-	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondE, onExit)
+	a.LoadU32IdxScaled(RCX, R8, RDX, 3, 0)
 }
 
 // instanceOfReadSlot resolves the Symbol.hasInstance slot at site RCX on
@@ -408,10 +412,7 @@ func (g *nativeGen) argsIndex() {
 	a := g.a
 	g.decB(RDX)
 	a.LoadIdx(R9, R12, RDX, 1, 0)
-	a.Load(RCX, RDI, ncObjBits)
-	a.Op(Xor, RCX, R9, true)
-	a.MovRR32(R8, RCX)
-	a.Op(Cmp, RCX, R8, true)
+	g.tagged(RCX, R9, objTagHigh)
 	a.Jcc(CondE, g.exit)
 	g.decC(RDX)
 	g.num(0, RDX)

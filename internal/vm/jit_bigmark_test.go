@@ -9,9 +9,13 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
-// regBigMarkSrc's loop adds, subtracts, multiplies and compares BigInts of
-// the int64 range, which the register interpreter's native handlers make
-// themselves, beside a loop counter's compare of numbers.
+func init() {
+	bigEntries = func(r *Runtime) uint64 { return r.RegNativeStats().Entries }
+}
+
+// regBigMarkSrc's loop makes the operators of BigInts of the int64 range that
+// the register interpreter's native handlers make themselves, and compares
+// them, beside a loop counter's compare of numbers.
 const regBigMarkSrc = `
 function big(n) {
 	let a = 1n, b = 3n, s = 0n, c = 0
@@ -19,6 +23,8 @@ function big(n) {
 		s = s + a * b - a
 		if (s < b) c++
 		if (a >= s) c += 2
+		let q = ((a << 2n) >> 2n | 0n) ^ 0n
+		s = s + (q - a) + q / b * 0n % 7n + (q & 0n)
 		a = a + 1n
 	}
 	return String(s) + ":" + c
@@ -86,14 +92,15 @@ func TestJITRegNativeBigIntMarks(t *testing.T) {
 				if k == 0 && cl.closureCode.jitReg != nil {
 					t.Fatal("big compiled before its marks were looked at")
 				}
-				// Of each operator, the sites marked and not: every add,
-				// subtract and multiply, and the compares of BigInts, but
-				// not the loop's i < n, of numbers.
+				// Of each operator, the sites marked and not: every
+				// operator, and the compares of BigInts, but not the
+				// loop's i < n, of numbers.
 				marked, unmarked := map[string]int{}, map[string]int{}
 				for pc, w := range cl.reg.rc.Code {
 					kind := ""
 					switch w.Op() {
-					case bytecode.RAdd, bytecode.RSub, bytecode.RMul:
+					case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RBitAnd,
+						bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr:
 						kind = w.Op().String()
 					case bytecode.RJLt, bytecode.RJNLt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
 						bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt:
@@ -116,6 +123,11 @@ func TestJITRegNativeBigIntMarks(t *testing.T) {
 						t.Errorf("without the JIT, sites marked: %v", marked)
 					}
 					continue
+				}
+				for op, n := range map[string]int{"bin": 2, "bit_and": 1, "bit_or": 1, "bit_xor": 1, "shl": 1, "shr": 1} {
+					if marked[op] != n || unmarked[op] != 0 {
+						t.Errorf("%s: %d sites marked and %d not, want %d and 0", op, marked[op], unmarked[op], n)
+					}
 				}
 				if marked["add"] < 2 || marked["sub"] < 1 || marked["mul"] < 1 || unmarked["add"]+unmarked["sub"]+unmarked["mul"] != 0 ||
 					marked["compare"] < 2 || unmarked["compare"] < 1 {

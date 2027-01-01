@@ -65,13 +65,7 @@ func (g *nativeGen) switchW() {
 	a.Jmp(to)
 	// Tagged value: string, boolean, null, or none for anything else.
 	a.Bind(str)
-	a.Load(RCX, RDI, ncStrBits)
-	a.Op(Xor, RCX, R9, true)
-	a.MovRR32(RDX, RCX)
-	a.Op(Cmp, RCX, RDX, true)
-	a.Jcc(CondNE, notStr)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(RDX, R9, RCX, strTagHigh, notStr)
 	a.Jmp(isStr)
 	// A boolean's case or null's (other); anything else has none.
 	a.Bind(notStr)

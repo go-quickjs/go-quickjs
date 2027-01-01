@@ -125,13 +125,7 @@ func (g *nativeGen) valToFuncDataCtx(ctx, dst, val, tmp Reg, fail Label) {
 		panic("nativegen: amd64 valToFuncDataCtx: ctx, dst, tmp must be distinct")
 	}
 	a := g.a
-	a.Load(tmp, ctx, ncObjBits)
-	a.Op(Xor, tmp, val, true)
-	a.MovRR32(dst, tmp)
-	a.Op(Cmp, tmp, dst, true)
-	a.Jcc(CondNE, fail)
-	a.Op(Test, dst, dst, false)
-	a.Jcc(CondE, fail)
+	g.checkTagRef(dst, val, tmp, objTagHigh, fail)
 	g.refToPtrCtx(ctx, dst, dst, tmp)
 	a.LoadU8(tmp, dst, offHdrKind)
 	a.OpImm(Cmp, tmp, int32(ClassFunction), false)
@@ -235,19 +229,33 @@ func (g *nativeGen) taken(off Reg) {
 }
 
 // num loads the float64 at register offset off into x, or exits if tagged.
-// It leaves the word in R9, and reads x from memory rather than from R9: a
-// number the last instruction stored comes from the store straight to x, where
-// through R9 a loop's counter waits some three or four cycles longer a turn.
+// It compares the word where it is and reads x from there, not through a
+// general register: a number the last instruction stored comes from the store
+// straight to x, where through one a loop's counter waits some three or four
+// cycles longer a turn.
 func (g *nativeGen) num(x XReg, off Reg) {
 	g.numOr(x, off, g.exit)
 }
 
 func (g *nativeGen) numOr(x XReg, off Reg, miss Label) {
+	g.numIdx(x, R12, off, 1, 0, miss)
+}
+
+// numIdx is numOr for the Value at base + index*scale + disp.
+func (g *nativeGen) numIdx(x XReg, base, index Reg, scale uint8, disp int32, miss Label) {
 	a := g.a
-	a.LoadIdx(R9, R12, off, 1, 0)
-	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondAE, miss)
-	a.LoadSDIdx(x, R12, off, 0)
+	a.CmpIdx(R10, base, index, scale, disp)
+	a.Jcc(CondBE, miss)
+	shift := map[uint8]uint8{1: 0, 2: 1, 4: 2, 8: 3}[scale]
+	a.LoadSDIdxScaled(x, base, index, shift, disp)
+}
+
+// numAt is numOr for the Value at base + disp.
+func (g *nativeGen) numAt(x XReg, base Reg, disp int32, miss Label) {
+	a := g.a
+	a.CmpMem(R10, base, disp, true)
+	a.Jcc(CondBE, miss)
+	a.LoadSD(x, base, disp)
 }
 
 // numMem loads the float64 at register offset off into x, or jumps to miss if
@@ -342,15 +350,30 @@ func (g *nativeGen) refToPtrCtx(ctx, dst, ref, tmp Reg) {
 	a.LeaIdx(dst, tmp, ref, 8, 0)
 }
 
-// checkTagRef verifies val has tag at tagOff (e.g. ncObjBits, ncStrBits),
-// puts the uint32 Ref in refDst, and jumps to miss otherwise. tmp is scratch.
-func (g *nativeGen) checkTagRef(refDst, val, tmp Reg, tagOff int32, miss Label) {
-	a := g.a
-	a.Load(tmp, RDI, tagOff)
-	a.Op(Xor, tmp, val, true)
-	a.MovRR32(refDst, tmp)
-	a.Op(Cmp, tmp, refDst, true)
+// tagged compares the tag of the Value in val, its high half, with tag
+// (objTagHigh and the like). tmp, which is not val, is left with the tag.
+func (g *nativeGen) tagged(tmp, val Reg, tag tagHalf) { taggedAMD64(g.a, tmp, val, tag) }
+
+func taggedAMD64(a *Asm, tmp, val Reg, tag tagHalf) {
+	if tmp == val {
+		panic("nativegen: amd64 tagged: the tag's register is the value's too")
+	}
+	a.MovRR(tmp, val)
+	a.ShiftImm(Shr, tmp, 32, true)
+	a.OpImm(Cmp, tmp, int32(tag), false)
+}
+
+// checkTagRef puts the reference of the Value in val in refDst, which may be
+// val, where its tag is tag, and jumps to miss otherwise with val as it
+// was. tmp is as tagged leaves it.
+func (g *nativeGen) checkTagRef(refDst, val, tmp Reg, tag tagHalf, miss Label) {
+	checkTagRefAMD64(g.a, refDst, val, tmp, tag, miss)
+}
+
+func checkTagRefAMD64(a *Asm, refDst, val, tmp Reg, tag tagHalf, miss Label) {
+	taggedAMD64(a, tmp, val, tag)
 	a.Jcc(CondNE, miss)
+	a.MovRR32(refDst, val)
 }
 
 // object loads R[off] as an Object: puts objPtr in ptrDst and objRef (uint32) in refDst.
@@ -360,19 +383,33 @@ func (g *nativeGen) object(ptrDst, refDst, off, tmp Reg) {
 }
 
 func (g *nativeGen) objectOr(ptrDst, refDst, off, tmp Reg, miss Label) {
-	// The two halves by themselves: the tag, then the reference.
 	a := g.a
-	a.LoadU32Idx(tmp, R12, off, 4)
-	a.OpImm(Cmp, tmp, objTagHigh, false)
-	a.Jcc(CondNE, miss)
-	a.LoadU32Idx(refDst, R12, off, 0)
+	g.objectRef(refDst, off, tmp, miss)
 	base := g.cage(ptrDst)
 	a.LeaIdx(ptrDst, base, refDst, 8, 0)
 }
 
-// objTagHigh is an object Value's high half, its tag; the low half is its
-// reference, never 0.
-const objTagHigh = int32(int64(heap.TagObject>>32) - 1<<32)
+// objectRef loads the reference of R[off], an object, into refDst, or jumps to
+// miss. tmp is scratch.
+func (g *nativeGen) objectRef(refDst, off, tmp Reg, miss Label) {
+	// The two halves by themselves: the tag, then the reference.
+	a := g.a
+	a.LoadU32Idx(tmp, R12, off, 4)
+	a.OpImm(Cmp, tmp, int32(objTagHigh), false)
+	a.Jcc(CondNE, miss)
+	a.LoadU32Idx(refDst, R12, off, 0)
+}
+
+// A tagHalf is the high half of a Value that has a reference, its tag; the low
+// half is the reference, never 0.
+type tagHalf int32
+
+const (
+	objTagHigh = tagHalf(int64(heap.TagObject>>32) - 1<<32)
+	strTagHigh = tagHalf(int64(heap.TagString>>32) - 1<<32)
+	symTagHigh = tagHalf(int64(heap.TagSymbol>>32) - 1<<32)
+	bigTagHigh = tagHalf(int64(heap.TagHeapBigInt>>32) - 1<<32)
+)
 
 // objectFromVal is objectOr for the Value in val, which is kept unless refDst
 // is val; ptrDst is neither.
@@ -383,7 +420,7 @@ func (g *nativeGen) objectFromVal(ptrDst, refDst, val Reg, miss Label) {
 	}
 	a.MovRR(ptrDst, val)
 	a.ShiftImm(Shr, ptrDst, 32, true)
-	a.OpImm(Cmp, ptrDst, objTagHigh, false)
+	a.OpImm(Cmp, ptrDst, int32(objTagHigh), false)
 	a.Jcc(CondNE, miss)
 	a.MovRR32(refDst, val)
 	base := g.cage(ptrDst)
@@ -627,14 +664,20 @@ func (g *nativeGen) ownSlot(slotDst, objPtr Reg, miss Label) {
 // slot address in RCX (or exiting). Handles ownShape, prototype holders (p1/p2/cell),
 // polymorphic entries (propPoly), megamorphic Realm.shared, and small-table own scan.
 func (g *nativeGen) readSlot(objPtr Reg) {
-	g.readSlotOr(objPtr, g.exit)
+	g.readSlotOr(objPtr, g.exit, false)
 }
 
-func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
+// readSlotOr is readSlot, or, with value set, the read itself: of the object
+// whose reference is in R8, the property's value in R9. An object the site has
+// met is read then with no address made of a reference on the way: a walk of a
+// list, which waits for each load, does so for no more than the loads. Its
+// address is in objPtr from a miss on, and RDX is scratch.
+func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 	a := g.a
 	miss, poly, checkEntry, hit, holder, checkCell, p2check, loadSlot :=
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	met, have := miss, a.NewLabel()
 	mega := onMiss
 	if g.megaMiss != 0 {
 		mega = g.megaMiss
@@ -642,16 +685,35 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 	}
 
 	// Fast path: ownShape hit, as ownSlot's.
-	a.LoadU32(R9, objPtr, offHdrAux32)
-	a.CmpMem(R9, RCX, offPCOwnShapeID, false)
-	a.Jcc(CondNE, miss)
-	a.LoadU32(R8, objPtr, offObjVals)
-	a.LoadS32(R9, RCX, offPCIdx)
-	base := g.cage(RCX)
-	a.Op(Add, R8, R9, true)
-	a.LeaIdx(RCX, base, R8, 8, 0)
+	if value {
+		met = a.NewLabel()
+		base := g.cage(objPtr)
+		a.LoadU32IdxScaled(R9, base, R8, 3, offHdrAux32)
+		a.CmpMem(R9, RCX, offPCOwnShapeID, false)
+		a.Jcc(CondNE, met)
+		a.LoadU32IdxScaled(R8, base, R8, 3, offObjVals)
+		a.LoadS32(RDX, RCX, offPCIdx)
+		a.Op(Add, R8, RDX, true)
+		a.LoadIdx(R9, base, R8, 8, 0)
+	} else {
+		a.LoadU32(R9, objPtr, offHdrAux32)
+		a.CmpMem(R9, RCX, offPCOwnShapeID, false)
+		a.Jcc(CondNE, met)
+		a.LoadU32(R8, objPtr, offObjVals)
+		a.LoadS32(R9, RCX, offPCIdx)
+		base := g.cage(RCX)
+		a.Op(Add, R8, R9, true)
+		a.LeaIdx(RCX, base, R8, 8, 0)
+	}
 
 	g.late = append(g.late, func() {
+		if value {
+			a.Bind(hit)
+			a.Load(R9, RCX, 0)
+			a.Jmp(have)
+			a.Bind(met)
+			g.refToPtr(objPtr, R8, RDX)
+		}
 		// Check primary entry (may be prototype read) or poly entries.
 		a.Bind(miss)
 		a.Op(Test, R9, R9, false)
@@ -752,7 +814,11 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 		a.LeaIdx(RCX, RCX, R9, 8, 0)
 		a.Jmp(hit)
 	})
-	a.Bind(hit)
+	if value {
+		a.Bind(have)
+	} else {
+		a.Bind(hit)
+	}
 }
 
 // arith emits float64 arithmetic: kind 0 = R[A]=R[B] op R[C], kind 1 = R[A]=R[B] op SC,
@@ -824,12 +890,22 @@ func (g *nativeGen) bitImm(body func(), unsigned ...bool) {
 	g.storeA(0)
 }
 
-func (g *nativeGen) bitReg(body func(), unsigned ...bool) {
+// bitReg is R[A] = R[B] op R[C] of two numbers' int32s, by body, and of two
+// BigInts by bigBits; op is OpUShr for none, which they do not have.
+func (g *nativeGen) bitReg(op bytecode.Op, body func(), unsigned ...bool) {
 	a := g.a
+	big := g.exit
+	if op != bytecode.OpUShr {
+		big = a.NewLabel()
+		g.outOfLine(func() {
+			a.Bind(big)
+			g.bigBits(op)
+		})
+	}
 	g.decB(RSI)
-	g.num(0, RSI)
+	g.numOr(0, RSI, big)
 	g.decC(RDX)
-	g.num(1, RDX)
+	g.numOr(1, RDX, big)
 	g.toInt32(R9, 0)
 	g.toInt32(RCX, 1)
 	body()
@@ -872,11 +948,15 @@ func (g *nativeGen) arithI32(op SSE, imm bool) {
 
 func (g *nativeGen) binOp() {
 	a := g.a
-	div, rem := a.NewLabel(), a.NewLabel()
+	div, rem, big := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.outOfLine(func() {
+		a.Bind(big)
+		g.bigBin()
+	})
 	g.decB(RDX)
-	g.num(0, RDX)
+	g.numOr(0, RDX, big)
 	g.decC(RSI)
-	g.num(1, RSI)
+	g.numOr(1, RSI, big)
 	a.MovRR32(R8, RAX)
 	a.ShiftImm(Shr, R8, 8, false)
 	a.OpImm(And, R8, 0xFF, false)
@@ -992,10 +1072,7 @@ func (g *nativeGen) cmpU(cond Cond) {
 	g.decB(RCX)
 	a.ShiftImm(Shr, RCX, 3, true)
 	g.upvalSlot(RSI, R8, R9, RCX)
-	a.Load(R9, RSI, 0)
-	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondAE, big)
-	a.LoadSD(1, RSI, 0)
+	g.numAt(1, RSI, 0, big)
 	a.SSEOp(UcomiSD, 1, 0)
 	a.Jcc(cond, tk)
 	g.next()
@@ -1041,10 +1118,7 @@ func (g *nativeGen) stepCmp(kind int, cond Cond, dec bool) {
 		a.LeaIdx(R8, base, R9, 8, 0)
 		a.LoadU32(R9, R8, offHdrAux32)
 		a.LeaIdx(RSI, base, R9, 8, 0)
-		a.Load(R9, RSI, 0)
-		a.Op(Cmp, R9, R10, true)
-		a.Jcc(CondAE, partner)
-		a.LoadSD(1, RSI, 0)
+		g.numAt(1, RSI, 0, partner)
 	}
 	if dec {
 		// jgt_imm / jge_imm: compare A vs B
@@ -1187,11 +1261,7 @@ func (g *nativeGen) looseEq(jumpIfEq bool) {
 		a.CmpMem(other, RDI, ncNull, true)
 		a.Jcc(CondE, eq)
 		// If other is an object, check HTMLDDA; otherwise not equal.
-		a.Load(RCX, RDI, ncObjBits)
-		a.Op(Xor, RCX, other, true)
-		a.MovRR32(RDX, RCX)
-		a.Op(Cmp, RCX, RDX, true)
-		a.Jcc(CondNE, ne)
+		g.checkTagRef(RDX, other, RCX, objTagHigh, ne)
 		g.refToPtr(RCX, RDX, RSI)
 		a.LoadU16(RCX, RCX, offHdrAux16)
 		a.OpImm(And, RCX, int32(objHTMLDDA), false)

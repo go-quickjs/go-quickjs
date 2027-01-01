@@ -60,17 +60,17 @@ func (g *nativeGen) loadShape(dst, obj, tmp Reg, fail Label) {
 	a.Jcc(CondE, fail)
 }
 
-// megaReadSlot is readSlot at a read's site whose misses, the site having
+// megaReadValue is readSlotOr's read of a value at a read's site whose misses, the site having
 // given up, are megaRead's: get_prop's and get_method's, get_method_w's and
 // get_prop_next's two -- each a megaRead of its own, laid out after every
 // other code, the index's finding after them all (megaIdx), as the
 // handlers were given them.
-func (g *nativeGen) megaReadSlot() {
+func (g *nativeGen) megaReadValue() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
 	g.megaMiss = miss
 	g.noteMegaEntry(miss)
-	g.readSlot(RSI)
+	g.readSlotOr(RSI, g.exit, true)
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
 	// A function's name last, of an object megaRead has found to be no
@@ -103,7 +103,7 @@ func (g *nativeGen) noteMegaEntry(l Label) {
 	}
 }
 
-// megaRead is a read's miss at a site that has given up (megaReadSlot),
+// megaRead is a read's miss at a site that has given up (megaReadValue),
 // from readSlot at miss, the object in RSI and the instruction in RAX: the
 // read answered by the realm's shared cache (vm's sharedProp), its pair of
 // entries for the object's shape and the key, the entry's holder found as

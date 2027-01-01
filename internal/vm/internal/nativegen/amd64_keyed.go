@@ -22,9 +22,7 @@ func (g *nativeGen) keyedStore() {
 	a := g.a
 	poly, loop, next, own, trans, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The key (TagString Ref in R9), its atom in EAX.
-	g.checkTagRef(R9, R9, RCX, ncStrBits, g.exit)
-	a.Op(Test, R9, R9, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(R9, R9, RCX, strTagHigh, g.exit)
 	g.keySet(RCX, R9, RDX)
 	g.keyFind(RCX, R9, g.exit)
 	a.LoadU8(RDX, RCX, off("keyAtom.none"))

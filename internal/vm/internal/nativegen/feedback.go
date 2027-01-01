@@ -122,8 +122,8 @@ func feedbackEdges() int32 {
 	return ccRel(off("closureCode.jitRegEdges"))
 }
 
-// The BigInt marks. plain's handlers add, subtract, multiply and compare
-// two BigInts of 64 bits (bigArith, bigCmp) without the
+// The BigInt marks. plain's handlers make the operators of two BigInts of 64
+// bits and compare them (bigArith, bigBits, bigBin, bigCmp) without the
 // interpreter's Go, whose slow path marks the operator's register pc as
 // one that met BigInts (package vm's regBigOf, regCode's bigSeen), which
 // the JIT's first compile reads (regBigSeen): unmarked, a site met BigInts
@@ -142,6 +142,7 @@ func feedbackEdges() int32 {
 // compare-and-branches of two registers.
 var feedbackBigOps = []bytecode.ROp{
 	bytecode.RAdd, bytecode.RSub, bytecode.RMul,
+	bytecode.RBin, bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr,
 	bytecode.RJLt, bytecode.RJNLt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
 	bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt,
 }
@@ -152,7 +153,7 @@ func feedbackMarksBig(op bytecode.ROp) (marks, ab bool) {
 	if !slices.Contains(feedbackBigOps, op) {
 		return false, false
 	}
-	return true, op != bytecode.RAdd && op != bytecode.RSub && op != bytecode.RMul
+	return true, op.Lattice() == bytecode.LatticeAB
 }
 
 // feedbackBigSeen is the offset of the marks' pointer in the context's

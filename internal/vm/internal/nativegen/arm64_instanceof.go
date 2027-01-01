@@ -48,7 +48,6 @@ func (g *armGen) instanceOfBody(branch, known bool) {
 		a.Load(r9, rD, 0)
 		g.objectFromVal(rS, r8, r9, onExit)
 	}
-	a.Store(rCtx, scr(sE), rS)
 	// The site, Aux[pc]: &ic[Aux[pc]]. A global read has just read
 	// its own through the same pointer.
 	if !known {
@@ -82,7 +81,6 @@ func (g *armGen) instanceOfBody(branch, known bool) {
 		a.Cmp(r8, r9, true)
 		a.BCond(NE, onExit)
 		// A function, not bound.
-		a.Load(rS, rCtx, scr(sE))
 		g.checkUnboundFunc(rS, onExit)
 		// Its own prototype, a data property holding an object, found in its
 		// table, of at most 16 keys, its values in the object or apart.
@@ -207,8 +205,31 @@ func (g *armGen) instanceOfBody(branch, known bool) {
 // instanceOfSite is amd64's: rC the site, rS the constructor's cage pointer.
 func (g *armGen) instanceOfSite(miss, onExit Label) {
 	a := g.a
-	a.LoadU16(rD, rC, offPCInstanceProto)
-	a.Cbz(rD, miss, false)
+	other, proved := a.NewLabel(), a.NewLabel()
+	a.LoadS16(rD, rC, offPCInstanceProto)
+	a.CmpImm(rD, 0, true)
+	a.BCond(LE, other)
+	a.Bind(proved)
+	g.late = append(g.late, func() {
+		a.Bind(other)
+		a.BCond(EQ, miss)
+		cell := a.NewLabel()
+		a.AndImm(rD, rD, uint64(siteDerived-1), true)
+		a.Load(r8, rC, offPCCell)
+		a.Cbnz(r8, cell, true)
+		a.LoadU32(r8, rC, offPCP1)
+		a.AddUxtw(r8, rCage, r8, 3)
+		a.LoadU32(r8, r8, offHdrAux32)
+		a.Load(r9, rC, offPCS1)
+		a.LoadU32(r9, r9, offShapeRecordID)
+		a.Cmp(r8, r9, false)
+		a.BCond(EQ, proved)
+		a.B(miss)
+		a.Bind(cell)
+		a.LoadU8(r8, r8, offCellValid)
+		a.Cbnz(r8, proved, false)
+		a.B(miss)
+	})
 	a.LoadU16(r8, rS, offHdrAux16)
 	a.TstImm(r8, uint64(objPolyProto), false)
 	a.BCond(NE, miss)

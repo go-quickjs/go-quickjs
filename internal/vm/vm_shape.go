@@ -1730,7 +1730,9 @@ type propCache struct {
 	fills uint8
 	// instanceProto is an instanceof site's constructor's own prototype
 	// data slot plus one, or zero before noteInstanceOfSite proves it.
-	// Its shape proves the inherited Symbol.hasInstance is immutable; the
+	// Its shape proves the inherited Symbol.hasInstance is immutable, or,
+	// where siteDerived marks the slot, its shape and what the entry says
+	// of the chain past the constructor's prototype; the
 	// native handler still checks that the function is not bound. These
 	// two bytes occupy the entry's padding. A property read's site has no
 	// such slot, and siteOwnNames there once it has read the name of a
@@ -1751,8 +1753,14 @@ type propCache struct {
 }
 
 // siteSlot is propCache.instanceProto's: a position in a table plus one, 0
-// for none, or siteOwnNames.
+// for none, with siteDerived or without, or siteOwnNames.
 type siteSlot uint16
+
+// siteDerived marks the slot of a constructor that inherits
+// Symbol.hasInstance from past its own prototype: a derived class. It is the
+// type's sign bit, by which the native handlers tell the slots apart, and no
+// position with it is siteOwnNames (noteInstanceOfSite).
+const siteDerived siteSlot = 1 << 15
 
 // siteOwnNames marks a site that has read the name of a function that
 // answers it itself (funcData's propsMaterialized). Such a function's name

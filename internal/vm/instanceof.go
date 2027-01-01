@@ -118,7 +118,47 @@ func (r *Runtime) noteInstanceOfSite(ic *propCache, c Object) {
 		return
 	}
 	e := &r.ctorsKnown[instanceOfSlot(c)]
-	if e.ctor == c && e.shape == r.objShape(c) && uint32(e.idx) < uint32(siteOwnNames-1) {
-		ic.instanceProto = siteSlot(e.idx + 1)
+	if e.ctor == c && e.shape == r.objShape(c) {
+		if uint32(e.idx) < uint32(siteDerived-1) {
+			ic.instanceProto = siteSlot(e.idx + 1)
+		}
+		return
 	}
+	r.noteDerivedSite(ic, c)
+}
+
+// noteDerivedSite is noteInstanceOfSite for a constructor c whose prototype
+// inherits Symbol.hasInstance in its turn, a derived class: c's layout, which
+// is ic's, names its prototype and no more, and ic's entry says what proves
+// the chain from there to the property's holder, the layout of the one object
+// between them or the chain's validity cell. While that holds, no object
+// before the holder has a Symbol.hasInstance, and the holder's is the realm's
+// for good, being neither writable nor configurable.
+func (r *Runtime) noteDerivedSite(ic *propCache, c Object) {
+	if ic.p1 == 0 || ic.p2 == 0 && ic.cell == nil || ic.getter || ic.next != nil {
+		return
+	}
+	s := ic.shape
+	if s == dictShape || s.loose || r.objFlags(c)&objPolyProto != 0 {
+		return
+	}
+	if fd := r.objFn(c); fd == nil || fd.bound {
+		return
+	}
+	h := r.cacheHeld(ic, c)
+	if h == 0 || h == absentHolder || r.objClass(h) == ClassProxy {
+		return
+	}
+	k := &r.objShape(h).keys[ic.idx]
+	if k.key != r.hasInstanceAtom || k.flags&(propAccessor|propWritable|propConfigurable|propDeleted|propUninit) != 0 {
+		return
+	}
+	if hv := r.objValAt(h, int(ic.idx)); !hv.IsObject() || hv.Object() != r.hasInstanceFn {
+		return
+	}
+	i := r.objFindOwn(c, atomPrototype)
+	if i < 0 || uint32(i) >= uint32(siteDerived-2) || s.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		return
+	}
+	ic.instanceProto = siteSlot(i+1) | siteDerived
 }

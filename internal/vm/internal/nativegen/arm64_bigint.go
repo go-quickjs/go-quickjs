@@ -1,6 +1,7 @@
 package nativegen
 
 import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
@@ -118,6 +119,82 @@ func (g *armGen) bigArith(op FOp) {
 		a.Cmp(rT, r8, true)
 		a.BCond(NE, g.exit)
 	}
+	g.bigStoreA()
+}
+
+// bigBits is amd64's: a bitwise operator, or a shift of a count from 0 to 63.
+func (g *armGen) bigBits(op bytecode.Op) {
+	a := g.a
+	shift := op == bytecode.OpShl || op == bytecode.OpShr
+	g.bigOperands(!shift)
+	switch op {
+	case bytecode.OpBitAnd, bytecode.OpBitOr, bytecode.OpBitXor:
+		alu := map[bytecode.Op]ALU{bytecode.OpBitAnd: And, bytecode.OpBitOr: Orr, bytecode.OpBitXor: Eor}[op]
+		a.Op(alu, r9, r9, rS, true)
+		a.Op(alu, r8, r8, rC, true)
+	case bytecode.OpShl, bytecode.OpShr:
+		a.CmpImm(rS, 63, true)
+		a.BCond(HI, g.exit)
+		if op == bytecode.OpShr {
+			a.Op(Eor, r9, r9, r8, true)
+			a.ShiftReg(Lsr, r9, r9, rS, true)
+			a.Op(Eor, r9, r9, r8, true)
+			break
+		}
+		g.bigSign(r9, r8)
+		a.ShiftReg(Lsl, rD, r9, rS, true)
+		a.ShiftReg(Lsr, rT, rD, rS, true)
+		a.Cmp(rT, r9, true)
+		a.BCond(NE, g.exit)
+		a.MovRR(r9, rD)
+		g.bigSign(r9, r8)
+	}
+	g.bigStoreA()
+}
+
+// bigSign is amd64's: a magnitude of a 128-bit integer sign:r, and back.
+func (g *armGen) bigSign(r, sign Reg) {
+	g.a.Op(Eor, r, r, sign, true)
+	g.a.Op(Sub, r, r, sign, true)
+}
+
+// bigOperands loads R[B] as the 128-bit integer r8:r9 and R[C] as rC:rS.
+func (g *armGen) bigOperands(wide bool) {
+	a := g.a
+	g.regB(r9)
+	a.Load(r9, r9, 0)
+	g.regC(rS)
+	a.Load(rS, rS, 0)
+	g.bigWords(r9, r8, true)
+	g.bigWords(rS, rC, wide)
+}
+
+// bigBin is amd64's: bin's quotient or remainder of two BigInts.
+func (g *armGen) bigBin() {
+	a := g.a
+	rem, signed, some := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.LoadU8(rT, rIP, 1)
+	a.AddImm(rT, rT, -int64(bytecode.OpDiv), false)
+	a.CmpImm(rT, int64(bytecode.OpMod-bytecode.OpDiv), false)
+	a.BCond(HI, g.exit)
+	g.bigOperands(true)
+	g.bigSign(r9, r8)
+	g.bigSign(rS, rC)
+	a.Cbz(rS, g.exit, true)
+	a.Udiv(rD, r9, rS)
+	a.LoadU8(rT, rIP, 1)
+	a.CmpImm(rT, int64(bytecode.OpDiv), false)
+	a.BCond(NE, rem)
+	a.MovRR(r9, rD)
+	a.Op(Eor, r8, r8, rC, true)
+	a.B(signed)
+	a.Bind(rem)
+	a.Msub(r9, rD, rS, r9) // of the dividend's sign
+	a.Bind(signed)
+	a.Cbnz(r9, some, true)
+	a.MovImm(r8, 0)
+	a.Bind(some)
+	g.bigSign(r9, r8)
 	g.bigStoreA()
 }
 

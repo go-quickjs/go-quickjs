@@ -196,15 +196,7 @@ func (a *Asm) rr2(pfx byte, w bool, op, reg, rm byte) {
 // disp] with reg into b at i, as modrmIdx emits them, and reports where
 // they end.
 func idxAt(b []byte, i int, reg byte, base, index Reg, scale uint8, disp int32) int {
-	var ss byte
-	switch scale {
-	case 2:
-		ss = 1
-	case 4:
-		ss = 2
-	case 8:
-		ss = 3
-	}
+	ss := scaleBits(scale)
 	b[i+1] = ss<<6 | byte(index&7)<<3 | byte(base&7)
 	m := (reg&7)<<3 | 4
 	switch {

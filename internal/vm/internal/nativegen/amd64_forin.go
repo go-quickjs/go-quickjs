@@ -244,9 +244,7 @@ func (g *nativeGen) keyFind(set, s Reg, miss Label) {
 func (g *nativeGen) keyIndex() {
 	a := g.a
 	digits, loop := a.NewLabel(), a.NewLabel()
-	g.checkTagRef(R8, R9, RCX, ncStrBits, g.exit)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(R8, R9, RCX, strTagHigh, g.exit)
 	g.refToPtr(R9, R8, RCX)
 	a.LoadU32(RCX, R9, offStrLength)
 	a.Op(Test, RCX, RCX, false)

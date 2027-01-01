@@ -1,6 +1,7 @@
 package nativegen
 
 import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
@@ -20,9 +21,7 @@ func (g *nativeGen) bigWords(lo, hi Reg, wide bool) {
 	a.ShiftImm(Sar, hi, 63, true)
 	a.Jmp(done)
 	a.Bind(onHeap)
-	g.checkTagRef(hi, lo, RCX, ncHeapBigBits, g.exit)
-	a.Op(Test, hi, hi, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(hi, lo, RCX, bigTagHigh, g.exit)
 	g.refToPtr(hi, hi, RCX)
 	a.LoadU32(RCX, hi, offHdrAux32) // limbs
 	a.OpImm(Cmp, RCX, 1, false)
@@ -122,6 +121,101 @@ func (g *nativeGen) bigArith(op SSE) {
 		a.MovRR(R8, R9)
 		a.ShiftImm(Sar, R8, 63, true)
 	}
+	g.bigStoreA()
+}
+
+// bigBits is R[A] = R[B] op R[C] of two BigInts bigWords takes, op a bitwise
+// operator or a shift, one of a count from 0 to 63; a shift to the left whose
+// magnitude is past 64 bits, and anything else, exits.
+func (g *nativeGen) bigBits(op bytecode.Op) {
+	a := g.a
+	shift := op == bytecode.OpShl || op == bytecode.OpShr
+	g.bigOperands(!shift)
+	switch op {
+	case bytecode.OpBitAnd, bytecode.OpBitOr, bytecode.OpBitXor:
+		alu := map[bytecode.Op]ALU{bytecode.OpBitAnd: And, bytecode.OpBitOr: Or, bytecode.OpBitXor: Xor}[op]
+		a.Op(alu, R9, RSI, true)
+		a.Op(alu, R8, RAX, true)
+	case bytecode.OpShl, bytecode.OpShr:
+		a.OpImm(Cmp, RSI, 63, true)
+		a.Jcc(CondA, g.exit)
+		a.MovRR(RCX, RSI)
+		if op == bytecode.OpShr {
+			// The bits below 0's from a negative one's complement, which
+			// is 0 or more.
+			a.Op(Xor, R9, R8, true)
+			a.ShiftCL(Shr, R9, true)
+			a.Op(Xor, R9, R8, true)
+			break
+		}
+		// The magnitude, which the shift back must give again.
+		g.bigSign(R9, R8)
+		a.MovRR(RDX, R9)
+		a.ShiftCL(Shl, R9, true)
+		a.MovRR(RAX, R9)
+		a.ShiftCL(Shr, RAX, true)
+		a.Op(Cmp, RAX, RDX, true)
+		a.Jcc(CondNE, g.exit)
+		g.bigSign(R9, R8)
+	}
+	g.bigStoreA()
+}
+
+// bigSign makes of the 128-bit integer sign:r, sign all its high word, the
+// magnitude in r, and of a magnitude, not 0 where sign is set, the integer.
+func (g *nativeGen) bigSign(r, sign Reg) {
+	g.a.Op(Xor, r, sign, true)
+	g.a.Op(Sub, r, sign, true)
+}
+
+// bigOperands loads R[B] as the 128-bit integer R8:R9 and R[C] as RAX:RSI
+// (bigWords); with wide not set, R[C] is of the int64 range. RAX is the
+// instruction before and no more after.
+func (g *nativeGen) bigOperands(wide bool) {
+	a := g.a
+	g.decB(R9)
+	a.LoadIdx(R9, R12, R9, 1, 0)
+	g.decC(RSI)
+	a.LoadIdx(RSI, R12, RSI, 1, 0)
+	g.bigWords(R9, R8, true)
+	g.bigWords(RSI, RAX, wide)
+}
+
+// bigBin is bin's R[A] = R[B] op R[C], op X, of two BigInts bigWords takes: a
+// quotient or a remainder, truncated, of a divisor that is not 0. Anything
+// else exits.
+func (g *nativeGen) bigBin() {
+	a := g.a
+	rem, signed := a.NewLabel(), a.NewLabel()
+	a.LoadU8(RCX, RBX, 1)
+	a.OpImm(Sub, RCX, int32(bytecode.OpDiv), false)
+	a.OpImm(Cmp, RCX, int32(bytecode.OpMod-bytecode.OpDiv), false)
+	a.Jcc(CondA, g.exit)
+	g.bigOperands(true)
+	// The magnitudes, RCX the divisor's sign.
+	g.bigSign(R9, R8)
+	a.MovRR(RCX, RAX)
+	g.bigSign(RSI, RCX)
+	a.Op(Test, RSI, RSI, true)
+	a.Jcc(CondE, g.exit)
+	a.MovRR(RAX, R9)
+	a.Op(Xor, RDX, RDX, false)
+	a.Div(RSI)
+	a.LoadU8(RSI, RBX, 1)
+	a.OpImm(Cmp, RSI, int32(bytecode.OpDiv), false)
+	a.Jcc(CondNE, rem)
+	a.MovRR(R9, RAX)
+	a.Op(Xor, R8, RCX, true)
+	a.Jmp(signed)
+	a.Bind(rem)
+	a.MovRR(R9, RDX) // of the dividend's sign
+	a.Bind(signed)
+	some := a.NewLabel()
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondNE, some)
+	a.Op(Xor, R8, R8, false)
+	a.Bind(some)
+	g.bigSign(R9, R8)
 	g.bigStoreA()
 }
 

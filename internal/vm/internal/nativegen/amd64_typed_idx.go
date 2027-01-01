@@ -253,9 +253,7 @@ func (g *nativeGen) typedBigWrite(obj, idx Reg) {
 
 	// HeapBigInt: read low 64-bit limb and negate if negative.
 	a.Bind(heapBig)
-	g.checkTagRef(R8, R9, RDX, ncHeapBigBits, g.exit)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(R8, R9, RDX, bigTagHigh, g.exit)
 	g.refToPtr(R8, R8, RDX)
 	a.Op(Xor, R9, R9, false)
 	a.LoadU32(RDX, R8, offHdrAux32) // limb count

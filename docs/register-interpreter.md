@@ -856,8 +856,9 @@ store by its keyed site's entries
 shorter, as `setArrayLength` truncates it (nativegen's `arrayLength`: a longer one, a
 value that is no length and storage a literal shares are Go's), `o.n +=`, `in` by the realm's cache and by an array's
 elements, `typeof` and `jtypeof`, a template's parts, `length`, dense
-arrays' and typed arrays' elements (every kind but Float16), `+`, `-` and `*`
-of BigInts of up to 64 bits, their compare-and-branches of two registers and
+arrays' and typed arrays' elements (every kind but Float16), the binary
+operators of BigInts of up to 64 bits but `**`, a division by zero and a shift
+of a count past 63 or whose answer is longer, their compare-and-branches of two registers and
 of a register and an upvalue, and their `===` and `!==`, a string's `charCodeAt`
 (fused, or the built-in a method call's site has cached) and the built-ins
 `codePointAt`, `at` and `charAt` a method call's site has cached,
@@ -885,6 +886,13 @@ when the constructor's remembered shape proves its inherited
 property holds data. A matching shape and an ordinary, unbound function
 then need no property lookup: the handler reads the current prototype
 value and walks the instance's chain, leaving proxies and errors to Go.
+A derived class's constructor inherits the intrinsic from past its own
+prototype, the parent class, which its shape names but says nothing of. Its
+slot carries a mark (`siteDerived`), and the handler then asks the cache's
+entry for the rest, out of line: the parent's shape where the entry has one,
+or else the validity cell of the chain from the parent up. A static
+`Symbol.hasInstance` given to any class on the way, or a new prototype of
+one, fails that check, and Go looks again.
 Refilling the property cache clears the slot; collecting the runtime's
 shared constructor cache leaves it intact. The probe uses the site's
 already computed address, so a miss does not repeat that lookup. This

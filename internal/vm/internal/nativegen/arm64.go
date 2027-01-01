@@ -702,12 +702,21 @@ func (g *armGen) bitImm(body func(), unsigned ...bool) {
 	g.storeA(0)
 }
 
-func (g *armGen) bitReg(body func(), unsigned ...bool) {
+// bitReg is amd64's: of two numbers' int32s by body, of two BigInts by bigBits.
+func (g *armGen) bitReg(op bytecode.Op, body func(), unsigned ...bool) {
 	a := g.a
+	big := g.exit
+	if op != bytecode.OpUShr {
+		big = a.NewLabel()
+		g.outOfLine(func() {
+			a.Bind(big)
+			g.bigBits(op)
+		})
+	}
 	g.regB(rS)
-	g.num(0, rS)
+	g.numOr(0, rS, big)
 	g.regC(rD)
-	g.num(1, rD)
+	g.numOr(1, rD, big)
 	g.toInt32(r9, 0)
 	g.toInt32(rC, 1)
 	body()
@@ -750,11 +759,15 @@ func (g *armGen) arithI32(op FOp, imm bool) {
 
 func (g *armGen) binOp() {
 	a := g.a
-	div := a.NewLabel()
+	div, big := a.NewLabel(), a.NewLabel()
+	g.outOfLine(func() {
+		a.Bind(big)
+		g.bigBin()
+	})
 	g.regB(rD)
-	g.num(0, rD)
+	g.numOr(0, rD, big)
 	g.regC(rS)
-	g.num(1, rS)
+	g.numOr(1, rS, big)
 	a.Ubfx(r8, rW, 8, 8)
 	a.CmpImm(r8, int64(bytecode.OpDiv), false)
 	a.BCond(EQ, div)

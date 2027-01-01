@@ -387,10 +387,7 @@ func typedAMD64(v *variant) (*block, error) {
 	h(bytecode.TStF64, func() { storeI(3, a.Store) })
 	h(bytecode.TGGetI, func() {
 		cell()
-		a.Load(R9, RSI, 0)
-		a.Op(Cmp, R9, R10, true)
-		a.Jcc(CondAE, g.exit)
-		a.LoadSD(0, RSI, 0)
+		g.numAt(0, RSI, 0, g.exit)
 		g.toInt32(R8, 0)
 		stI(R8)
 	})

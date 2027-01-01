@@ -416,3 +416,23 @@ func TestFjcvtzs(t *testing.T) {
 		t.Fatalf("fjcvtzs w3, d4: got %08x", a.buf)
 	}
 }
+
+// TestRefusesShift: a shift the form does not take is a panic, where it was
+// another address.
+func TestRefusesShift(t *testing.T) {
+	t.Parallel()
+	for name, f := range map[string]func(a *Asm){
+		"AddLsl by 64": func(a *Asm) { a.AddLsl(0, 1, 2, 64) },
+		"EorLsl by 64": func(a *Asm) { a.EorLsl(0, 1, 2, 64) },
+		"AddUxtw by 5": func(a *Asm) { a.AddUxtw(0, 1, 2, 5) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: assembled", name)
+				}
+			}()
+			f(new(Asm))
+		}()
+	}
+}

@@ -110,6 +110,9 @@ var (
 	// atomLength is the key length (arrayLength), and siteOwnNames the mark
 	// of a site that reads functions' names (vm's propCache.instanceProto).
 	atomLength, siteOwnNames int32
+	// siteDerived marks the slot of an instanceof site's constructor that
+	// inherits Symbol.hasInstance from past its own prototype.
+	siteDerived int32
 
 	hasCacheBits uint8
 	hasCacheMul  uint64
@@ -217,7 +220,7 @@ func loadConsts() {
 		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
 		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
-		{&atomLength, "atomLength"}, {&siteOwnNames, "siteOwnNames"}, {&propWritable, "propWritable"},
+		{&atomLength, "atomLength"}, {&siteOwnNames, "siteOwnNames"}, {&siteDerived, "siteDerived"}, {&propWritable, "propWritable"},
 		{&propDeleted, "propDeleted"}, {&slotEmpty, "slotEmpty"}, {&slotHomeShift, "slotHomeShift"},
 		{&maxBlockRoom, "maxBlockRoom"}, {&sharedGiveUp, "sharedGiveUp"},
 		{&typeUndefined, "typeUndefined"}, {&typeObject, "typeObject"}, {&typeBoolean, "typeBoolean"},

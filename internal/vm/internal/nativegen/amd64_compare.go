@@ -117,12 +117,7 @@ func (g *nativeGen) jitCompare() {
 // cmpObject goes on where the Value x is an object's, to no where not: its
 // tag above its 32-bit Ref, R10 the native context. It uses t and u.
 func (g *nativeGen) cmpObject(x, t, u Reg, no Label) {
-	a := g.a
-	a.Load(t, R10, ncObjBits)
-	a.Op(Xor, t, x, true)
-	a.MovRR32(u, t)
-	a.Op(Cmp, t, u, true)
-	a.Jcc(CondNE, no)
+	g.checkTagRef(u, x, t, objTagHigh, no)
 }
 
 // cmpSymbol goes to yes where the Value x is a symbol's. It uses t.
