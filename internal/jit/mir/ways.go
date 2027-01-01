@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // The check of the spill slots against the code itself (checks): that
@@ -22,10 +23,16 @@ import (
 // was stored where it took the address, as does a refusal's or a catch's that
 // Go goes back to in its stead (also). Code that no way leads to is not looked at:
 // the emitter lays a cold path for a test that it has left out.
+//
+// What a native call saves its registers to counts as not stored to where the
+// call begins (slotsSpent), whatever an earlier call has saved there: a state
+// that names the slot is given this call's word on every way to where it is
+// read, the call of Go in the call's stead included (goFrames).
 
 // wayLog is what the check is told of a compile's code.
 type wayLog struct {
 	slots []waySlot
+	spent []waySlot
 	calls []wayCall
 	binds []wayBind
 	jumps []wayJump
@@ -42,7 +49,7 @@ type waySlot struct {
 }
 
 // wayCall is a call that comes back at label back, what is live over it at map,
-// and for a native call its state.
+// and for a native call, or a call of Go made from inlined frames, its state.
 type wayCall struct {
 	back int32
 	live **abi.SafepointMap
@@ -81,6 +88,20 @@ func (c *core) slotLoaded(slot, n, at int) {
 	}
 }
 
+// slotsSpent notes that what the slots native call v saves its registers to
+// have is an earlier call's from the code's place at on, where v begins.
+func (c *core) slotsSpent(v *ssa.Value, at int) {
+	for _, sv := range c.savesOf(v) {
+		if sv.frame != 0 {
+			continue
+		}
+		c.ways.spent = append(c.ways.spent, waySlot{pos: int32(at), slot: int32(sv.slot)})
+		if sv.wide {
+			c.ways.spent = append(c.ways.spent, waySlot{pos: int32(at), slot: int32(sv.slot + 1)})
+		}
+	}
+}
+
 // waysIn notes the ways into the code from outside: its entries, by PC, and the
 // others' places, -1 for one that the code does not have.
 func (c *core) waysIn(entries map[int]int, others ...int) {
@@ -104,6 +125,7 @@ type wayEvent struct {
 const (
 	wayIn = iota
 	wayLabel
+	waySpent
 	wayLoad
 	wayGo
 	wayEnd
@@ -133,7 +155,7 @@ func (c *core) checkWays() {
 	}
 	// In the order of their places, those of one place in that of their kinds,
 	// and of one kind as they were noted: each a number, which sorts sooner.
-	at64 := make([]uint64, 0, len(w.in)+len(w.binds)+len(w.slots)+len(w.jumps)+len(w.ends))
+	at64 := make([]uint64, 0, len(w.in)+len(w.binds)+len(w.slots)+len(w.spent)+len(w.jumps)+len(w.ends))
 	note := func(pos int32, kind uint8, i int) {
 		at64 = append(at64, uint64(uint32(pos))<<wayPosShift|uint64(kind)<<wayKindShift|uint64(i))
 	}
@@ -151,6 +173,9 @@ func (c *core) checkWays() {
 		} else {
 			note(s.pos, wayStore, i)
 		}
+	}
+	for i, s := range w.spent {
+		note(s.pos, waySpent, i)
 	}
 	for i, j := range w.jumps {
 		note(j.pos, wayGo, i)
@@ -231,6 +256,11 @@ func (c *core) checkWays() {
 			now[s/64] |= 1 << uint(s%64)
 		}
 	}
+	spend := func(e wayEvent) {
+		if s := w.spent[e.at].slot; int(s) < c.spills {
+			now[s/64] &^= 1 << uint(s%64)
+		}
+	}
 	// The blocks whose ways are new since they were last gone through, in the
 	// order found: gone through in turn over and over, code of n additions, each
 	// with its cold path at the end, which goes back to the next, took n rounds.
@@ -252,8 +282,11 @@ func (c *core) checkWays() {
 		queued[i] = false
 		copy(now, stored[i*words:])
 		for _, e := range es[bs[i].from:bs[i].to] {
-			if e.kind == wayStore {
+			switch e.kind {
+			case wayStore:
 				store(e)
+			case waySpent:
+				spend(e)
 			}
 		}
 		for _, s := range bs[i].succs {
@@ -289,6 +322,8 @@ func (c *core) checkWays() {
 			switch e.kind {
 			case wayStore:
 				store(e)
+			case waySpent:
+				spend(e)
 			case wayLoad:
 				if s := int(w.slots[e.at].slot); s < c.spills && !has(s) {
 					panic(&AllocationError{fmt.Sprintf("the code at %#x loads spill slot %d, which nothing has stored to%s", e.pos, s, w.wayTo(bs, es, i, bs[i].from+k, int32(s)))})
@@ -334,15 +369,19 @@ func (c *core) eachSlot(x *wayCall, fn func(s int, what string)) {
 }
 
 // wayTo says a way to event k of block b on which slot is not stored to, from a
-// way into the code.
+// way into the code, or from where a call that saves to it begins.
 func (w *wayLog) wayTo(bs []wayBlock, es []wayEvent, b, k int, slot int32) string {
-	stores := func(i, to int) bool {
+	// Whether block i's events up to to leave it stored to, or spent.
+	stores := func(i, to int) (stored, spent bool) {
 		for _, e := range es[bs[i].from:to] {
-			if e.kind == wayStore && w.slots[e.at].slot == slot {
-				return true
+			switch {
+			case e.kind == wayStore && w.slots[e.at].slot == slot:
+				stored, spent = true, false
+			case e.kind == waySpent && w.spent[e.at].slot == slot:
+				stored, spent = false, true
 			}
 		}
-		return false
+		return stored, spent
 	}
 	preds := make([][]int32, len(bs))
 	for i := range bs {
@@ -354,11 +393,18 @@ func (w *wayLog) wayTo(bs []wayBlock, es []wayEvent, b, k int, slot int32) strin
 	seen := make([]bool, len(bs))
 	todo := []int{b}
 	seen[b], next[b] = true, -1
+	_, from := stores(b, k)
 	for len(todo) > 0 {
 		i := todo[0]
 		todo = todo[1:]
-		if bs[i].in {
+		if i != b {
+			_, from = stores(i, bs[i].to)
+		}
+		if bs[i].in || from {
 			s, n := ", coming by", 0
+			if from {
+				s = " since the call that saves to it began, coming by"
+			}
 			for x := int32(i); x >= 0; x = next[x] {
 				if n++; n > 40 {
 					s += " ..."
@@ -371,7 +417,7 @@ func (w *wayLog) wayTo(bs []wayBlock, es []wayEvent, b, k int, slot int32) strin
 			return s
 		}
 		for _, p := range preds[i] {
-			if !seen[p] && !stores(int(p), bs[p].to) {
+			if stored, _ := stores(int(p), bs[p].to); !seen[p] && !stored {
 				seen[p], next[p] = true, int32(i)
 				todo = append(todo, int(p))
 			}

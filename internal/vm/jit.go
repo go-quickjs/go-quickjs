@@ -195,6 +195,11 @@ type jitTestConfig struct {
 	// so that the package's tests' check of how many are in use for each
 	// frame asks nothing of the runtime.
 	topMoved bool
+	// poisonDead has Go, where it makes a frame native code left whole for
+	// the interpreter, write a poison to each of the frame's registers that
+	// is dead there (jitPoisonDead): the package's tests' runtimes', and
+	// every runtime's in the verifier's build.
+	poisonDead bool
 	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
 	// Stress): 0 for the process's default, -1 for none.
 	blStress int32
@@ -2808,6 +2813,11 @@ type jitState struct {
 	// from a collection's marking to its sweep, which has those of the dead name
 	// none (traceJITActiveLevels, sweepJITWeak). It is empty at any other time.
 	calleeWords []*uint64
+	// deadPoisons counts the frames jitPoisonDead wrote its poisons to, and
+	// deadLowered are the programs it took an inlined callee's liveness
+	// from: the package's tests' and the verifier's build's.
+	deadPoisons uint64
+	deadLowered map[*bytecode.RegCode]*ir.Program
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

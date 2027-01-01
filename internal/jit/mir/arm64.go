@@ -1918,6 +1918,7 @@ func (c *a64Compiler) runCold(i int) {
 		} else {
 			c.goCallOp(it.v, it.op, true)
 		}
+		c.goFrames = nil
 		c.a.B(it.l1)
 	case a64ColdWindowHighWater:
 		// As amd64's: a generic call's window past its callee's
@@ -6015,6 +6016,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	c.callV, c.callTop = v, c.a.NewLabel()
 	c.a.Bind(c.callTop)
+	c.spendSaves(v)
 	defer func() { c.callV, c.allocDone, c.callSkip = nil, 0, 0 }()
 	site := sites[0]
 	// As amd64's: a call of a function from an inlined frame runs its
@@ -6389,11 +6391,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	recClobberedD := c.callRecords(v, recs)
 	c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(a64Ctx, abi.OffCallState, a64A)
-	if goColdUsed && c.callSkip != 0 {
+	if c.callSkip != 0 && (goColdUsed || c.checks()) {
 		// As amd64's: its call of Go writes the state too.
 		at := len(c.frameRecs)
 		c.frameRecs = append(c.frameRecs, recs...)
-		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs)})
+		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs), late: !goColdUsed})
 	}
 	args, this := sp-site.Argc, calleeSlot-1
 	if site.Via != 0 {
@@ -6500,18 +6502,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		c.exitView = was
 	}
-	for _, sv := range c.savesOf(v) {
-		switch {
-		case sv.frame != 0:
-			// As amd64's: what the frame holds throughout, not saved.
-		case sv.float:
-			c.spillStoreF(sv.slot, arm64.FReg(sv.reg))
-		case sv.wide:
-			c.spillStoreWide(sv.slot, arm64.Reg(sv.reg))
-		default:
-			c.spillStore(sv.slot, arm64.Reg(sv.reg))
-		}
-	}
+	c.storeSaves(v)
+
 	// As amd64's: the callee makes its own frame and context at its call
 	// entry, the call writing what only it knows; a callee with none Go
 	// makes, from native code in code that calls Go; a call that may not
@@ -12425,6 +12417,7 @@ func (c *a64Compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 		c.callRecords(v, recs)
 		c.movImm(a64A, uint64(uintptr(unsafe.Pointer(cs))))
 		c.a.Store(a64Ctx, abi.OffCallState, a64A)
+		c.goFrames = cs
 	}
 	st, _ := c.goState(op, v.Index, v, nil)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
@@ -12434,7 +12427,7 @@ func (c *a64Compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 	} else {
 		c.goCallingLive(v, st, stub)
 	}
-	c.goCatch = 0
+	c.goCatch, c.goFrames = 0, nil
 	c.a.Load(a64A, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
 	c.setG(v, a64A)
 }
@@ -16019,11 +16012,32 @@ func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg) {
 	c.a.Store(w, -8, win)
 }
 
-// frameCallOut is amd64's: a call made from inlined frames writes its
-// state's records and address before its call of Go.
+// storeSaves is amd64's: what native call v saves of its registers, stored to
+// its slots.
+func (c *a64Compiler) storeSaves(v *ssa.Value) {
+	for _, sv := range c.savesOf(v) {
+		switch {
+		case sv.frame != 0:
+		case sv.float:
+			c.spillStoreF(sv.slot, arm64.FReg(sv.reg))
+		case sv.wide:
+			c.spillStoreWide(sv.slot, arm64.Reg(sv.reg))
+		default:
+			c.spillStore(sv.slot, arm64.Reg(sv.reg))
+		}
+	}
+}
+
+// frameCallOut is amd64's: a call made from inlined frames stores its saves
+// and writes its state's records and address before its call of Go.
 func (c *a64Compiler) frameCallOut(v *ssa.Value) {
 	for _, fc := range c.frameCalls {
 		if fc.v == v {
+			c.goFrames = fc.st
+			if fc.late {
+				return
+			}
+			c.storeSaves(v)
 			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
 			c.movImm(a64A, uint64(uintptr(unsafe.Pointer(fc.st))))
 			c.a.Store(a64Ctx, abi.OffCallState, a64A)

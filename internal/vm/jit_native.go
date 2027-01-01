@@ -3474,6 +3474,9 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
 	r.jitStackNear()
+	if (verifyWindows || r.jitTest.poisonDead) && ctx.ExitKind != abi.ExitReturn && e.p != nil && e.p.Kinds == nil {
+		r.jitPoisonDead(e.p, c, wb, e.ipc(exitPC))
+	}
 	// The frame as the interpreter may read it from here, its state
 	// written (jitRegOwnedDead).
 	r.jitRegOwnedDead(e, wb, exitPC)
@@ -8179,6 +8182,100 @@ func (r *Runtime) jitPoisonKeeps(ctx *abi.Context, e *jitRegEntry, wb int) {
 		// past the cell, so that the turn's end clears it.
 		r.stackWritten(i + 1)
 	}
+}
+
+// deadNumber and deadObject are the poisons of a dead register
+// (jitPoisonDead): a number no script computes, which arithmetic goes on
+// with, and an object at reference 0, which any use as one fails on.
+const (
+	deadNumber = Value(0x5042deadbeefdead)
+	deadObject = Value(objectBits)
+)
+
+// jitPoisonDead writes a poison to each register of the window at wb, a
+// frame of c's code, that p's liveness calls dead at its instruction ipc,
+// where the interpreter goes on: no state names a dead register, whose slot
+// holds what native code, an earlier call or the interpreter left there, and
+// an instruction that reads one all the same computes with it, rightly most
+// of the time by luck. The poison is a number at one exit and an object at
+// the next (deadNumber, deadObject): a handler's path for numbers takes the
+// one, and its slow path, which may read another register, the other. Go's
+// handlers stop at an operand that holds either, in the package's tests and
+// the verifier's build (checkDeadRead).
+//
+// The function and the receiver, registers 0 and 1, are left as they are:
+// the frame has both besides. So are the parameters of code that reads its
+// arguments as passed: the arguments lie there, where native code leaves what
+// the call wrote, dead or not (jitRegClearDead).
+func (r *Runtime) jitPoisonDead(p *ir.Program, c *regCode, wb, ipc int) {
+	if p.Live == nil || ipc < 0 {
+		return
+	}
+	s := r.jit
+	poison := deadNumber
+	if s.deadPoisons++; s.deadPoisons&1 == 0 {
+		poison = deadObject
+	}
+	first := 2
+	if rc := c.rc; rc.UsesArguments || rc.ForwardsArguments || rc.KeepsArgs {
+		first += rc.Params
+	}
+	end := min(int(c.numRegs), p.Regs, p.Live.N, len(r.stack)-wb)
+	for i := first; i < end; i++ {
+		if !p.LiveAt(ipc, i) {
+			jitSetSlotWord(&r.stack[wb+i], uint64(poison))
+		}
+	}
+	r.stackWritten(wb + end)
+}
+
+// checkDeadRead panics where a register that the instruction w at pc, which
+// Go is about to run for st, reads (bytecode.RegCode.Regs) holds a poison:
+// an exit left out of its state a register the interpreter reads.
+func checkDeadRead(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) {
+	if st == nil || st.c == nil || st.c.rc.Typed {
+		return
+	}
+	if s := st.r.jit; s == nil || s.deadPoisons == 0 {
+		return // no frame of the runtime's has had one
+	}
+	if st.pend != nil && st.pendPC == pc {
+		// A throw met during the call, which only looks for its handler.
+		return
+	}
+	rc := st.c.rc
+	rc.Regs(pc, func(reg int) {
+		if v := regs[reg]; v != deadNumber && v != deadObject {
+			return
+		}
+		if own, ok := regOwnedDest(w); ok && own == reg && int(w.B()) != reg && int(w.C()) != reg {
+			// Read only to give back a BigInt, which it is not.
+			return
+		}
+		panic(fmt.Sprintf("vm: %s at %d of %q reads register %d, which native code that left called dead", w.Op(), pc, st.cl.fn.Name, reg))
+	}, func(int) {})
+}
+
+// jitPoisonInlineDead is jitPoisonDead for the frame Go makes of an inlined
+// callee's level, of closure cl, its window at wb, that goes on at register
+// pc rpc, by the liveness its code is inlined with. The program is lowered
+// for this alone, once a function, so that what the JIT counts of its own
+// lowerings stays what it is.
+func (r *Runtime) jitPoisonInlineDead(cl *closure, wb, rpc int) {
+	s := r.jit
+	rc := cl.reg.rc
+	p := s.deadLowered[rc]
+	if p == nil {
+		var err error
+		if p, err = jitRegLowerWith(rc, cl.fn, jitLowerInline, jitcompile.Hints{KeepParams: r.nodeQuirks && !cl.fn.Strict}); err != nil {
+			panic("vm: an inlined callee's code has no lowering: " + err.Error())
+		}
+		if s.deadLowered == nil {
+			s.deadLowered = map[*bytecode.RegCode]*ir.Program{}
+		}
+		s.deadLowered[rc] = p
+	}
+	r.jitPoisonDead(p, cl.reg, wb, p.At(uint32(rpc)))
 }
 
 // jitRegOwnLevel reports whether a call of Go native code makes in ctx, of

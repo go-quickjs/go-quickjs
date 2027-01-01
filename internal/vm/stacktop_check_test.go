@@ -52,6 +52,9 @@ func checkedHandler(h regHandler) regHandler {
 		checkTailToInvariants(st, w)
 		checkFrameKind(st)
 		checkTagWord(st)
+		if checkDead != nil && st != nil {
+			checkDead(regs, w, pc, st)
+		}
 		if checkThrow != nil && w.Op() == bytecode.RThrow {
 			checkThrow(st)
 		}
@@ -91,6 +94,10 @@ func checkTagWord(st *regState) {
 // top frame's state, or nil. Only a loop's base frame's state names its
 // context itself (regState.native).
 var loopOf func(st *regState) *nativeCtx
+
+// checkDead, set by an init of the JIT's tests, checks that no register the
+// instruction reads is one that native code called dead (checkDeadRead).
+var checkDead func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 
 // checkThrow, set by an init of the JIT's tests, checks what a throw's Go
 // handler finds of the frame st's caller (directCatch).

@@ -3889,7 +3889,10 @@ func inlineCallsWith(p *ir.Program, f *Func) ([]int, bool) {
 // but for one InlineCalls takes, small and leaving nothing to Go
 // (smallLoop).
 func InlineCallsGiven(p *ir.Program, argc func(pc int) (int, bool)) (calls, given []int, ok bool) {
-	if p == nil || !p.Checked && p.Validate() != nil || inlineSize(p) > maxInline || len(p.Globals) != 0 || p.Captured != nil || p.DerivedConstructor || len(p.Handlers) != 0 {
+	if p == nil || !p.Checked && p.Validate() != nil || inlineSize(p) > maxInline || len(p.Globals) != 0 || p.Captured != nil || p.DerivedConstructor || len(p.Handlers) != 0 || p.Forwards {
+		// As inlineCallsWith's. One that hands on its context's arguments
+		// (Forwards) had passed here: nothing gives such a program, but its
+		// call would read the arguments of the frame it is inlined in.
 		return nil, nil, false
 	}
 	// Each loop, by its back edge: from its header to the branch.

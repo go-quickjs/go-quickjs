@@ -33,6 +33,10 @@ type core struct {
 	opts Options
 	// ways is what checkWays checks, in a compile that checks (checks), or nil.
 	ways *wayLog
+	// goFrames is the state of the call of Go being laid, where Go makes the
+	// frames of the inlined frames the call is made from by it, for checkWays;
+	// nil for any other.
+	goFrames *abi.CallState
 	// noElements says the code left out a check of the realm's array
 	// prototypes for elements (noElementsDep): Code's NoElements.
 	noElements bool

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -279,6 +281,7 @@ func TestJITLoopCallbackShown(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	jitFramesNamedForTest(t, func(*ssa.Func, int) {})
 	const setup = `
 		var seen = [], last
 		function keep(v) { return v }
@@ -335,6 +338,66 @@ func TestJITLoopCallbackShown(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// jitFramesNamedForTest fails t where code its runtimes compile makes a call
+// from inlined frames, which Go makes the frames of while the call runs
+// (jitRegInlinedFrames), without saying each one's function: the one the
+// inlined call checked, or, where it checked the code alone, slot 0's. It
+// tells seen of each function built and how many frames named the latter way
+// its calls are made from.
+func jitFramesNamedForTest(t *testing.T, seen func(f *ssa.Func, byCode int)) {
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			n := 0
+			for _, b := range f.Blocks {
+				for _, v := range b.Values {
+					if v.Op != ssa.OpCall || v.State == nil || !v.Calls()[0].FrameDescribed() {
+						continue
+					}
+					for in := v.State.Inline; in != nil; in = in.Parent {
+						switch {
+						case in.Callee != 0:
+						case v.State.Slot(in.Base) == nil:
+							t.Errorf("%s: a call made from an inlined frame does not say the frame's function", fn.Name)
+						default:
+							n++
+						}
+					}
+				}
+			}
+			seen(f, n)
+		}
+	})
+}
+
+// TestJITCallFramesNameTheirFunction holds a call made natively from a
+// callee inlined for its code to say which function the callee's frame is
+// of: who reads it as its caller, one of two that share their code. (A
+// loop's callback the code makes itself has nowhere to say so, and no call
+// is made natively from one: TestJITLoopCallbackShown checks the same of
+// its programs.)
+func TestJITCallFramesNameTheirFunction(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	byCode := 0
+	jitFramesNamedForTest(t, func(_ *ssa.Func, n int) { byCode += n })
+	jitAgreesForTestWith(t, jitStressConfig{}, `
+		var last, same
+		function who(x) { if (x > 0) { same += who.caller === last ? 1 : 1000; return x } return who(x + 9) }
+		function add(k) { return function (x) { return who(x) + k } }
+		function calls(n) {
+			var s = 0, fs = [add(1), add(20)]
+			same = 0
+			for (var i = 0; i < n; i++) { last = fs[i & 1]; s += last((i & 7) + 1) }
+			return s + ' ' + same
+		}
+	`, slices.Repeat([]string{"calls(300)"}, 20)...)
+	if byCode == 0 {
+		t.Error("no call is made from a frame inlined for its code")
 	}
 }
 

@@ -2083,6 +2083,7 @@ func (c *compiler) runCold(i int) {
 		} else {
 			c.goCallOp(it.v, it.op, guard, true)
 		}
+		c.goFrames = nil
 		c.a.Jmp(it.l1)
 	case amd64ColdGoRestore:
 		c.refused()
@@ -3583,6 +3584,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	c.callV, c.callTop = v, c.a.NewLabel()
 	c.a.Bind(c.callTop)
+	c.spendSaves(v)
 	defer func() { c.callV, c.allocDone, c.callSkip = nil, 0, 0 }()
 	site := sites[0]
 	// A call of a function made from an inlined frame gives its callee a
@@ -4043,11 +4045,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	recClobberedC := c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
-	if goColdUsed && c.callSkip != 0 {
+	if c.callSkip != 0 && (goColdUsed || c.checks()) {
 		// Its call of Go writes the state too (frameCallOut).
 		at := len(c.frameRecs)
 		c.frameRecs = append(c.frameRecs, recs...)
-		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs)})
+		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs), late: !goColdUsed})
 	}
 	args, this := sp-site.Argc, calleeSlot-1
 	if site.Via != 0 {
@@ -4172,17 +4174,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// What is live across the call, in registers, is saved -- but what the
 	// frame holds throughout (frameResident); nothing else is in a register
 	// from here on but what the call makes.
-	for _, sv := range c.savesOf(v) {
-		switch {
-		case sv.frame != 0:
-		case sv.float:
-			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
-		case sv.wide:
-			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
-		default:
-			c.spillStore(sv.slot, amd64.Reg(sv.reg))
-		}
-	}
+	c.storeSaves(v)
+
 	// The callee makes its own frame and context at its call entry
 	// (callEntry): the call writes what only it knows -- the arguments not
 	// written yet, the receiver, a construction's, whether a call in tail
@@ -9385,6 +9378,7 @@ func (c *compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 		c.callRecords(v, recs)
 		c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(cs))))
 		c.a.Store(regCtx, abi.OffCallState, scratchA)
+		c.goFrames = cs
 	}
 	st, _ := c.goState(op, v.Index, v, nil)
 	// Refused, it leaves, as its guard does: Go sends it there.
@@ -9395,7 +9389,7 @@ func (c *compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 	} else {
 		c.goCallingLive(v, st, stub)
 	}
-	c.goCatch = 0
+	c.goCatch, c.goFrames = 0, nil
 	c.a.Load(scratchA, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
 	c.setG(v, scratchA)
 }
@@ -18617,12 +18611,33 @@ func (c *compiler) roundSD(x amd64.XReg, mode uint8) {
 	c.a.Bind(done)
 }
 
+// storeSaves stores what native call v saves of its registers (savesOf), but
+// what the frame holds throughout (frameResident), to its slots, which v's
+// state names as the words' places while the call runs. Every register is
+// left as it was.
+func (c *compiler) storeSaves(v *ssa.Value) {
+	for _, sv := range c.savesOf(v) {
+		switch {
+		case sv.frame != 0:
+		case sv.float:
+			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
+		default:
+			c.spillStore(sv.slot, amd64.Reg(sv.reg))
+		}
+	}
+}
+
 // frameCall is a call made from inlined frames whose call of Go writes its
 // state (frameCallOut): the state, and its records, frameRecs[lo:hi].
 type frameCall struct {
 	v      *ssa.Value
 	st     *abi.CallState
 	lo, hi int
+	// late says that every way to the call of Go leaves the native one past
+	// where it has written all of it: noted for checkWays alone.
+	late bool
 }
 
 // frameCallOut writes, where v is a call made from inlined frames whose
@@ -18631,10 +18646,17 @@ type frameCall struct {
 // writes them, for the call of Go to find the frames the call is made from
 // by (the VM's jitGoFrameCall). Without it, Go had read the word as the
 // last call the run's levels made left it: every level runs in the run's
-// context, and a callee's call had written it over.
+// context, and a callee's call had written it over. The registers the call
+// saves, which the state reads in their slots, it stores first: most ways to
+// the call of Go leave the native one before it has.
 func (c *compiler) frameCallOut(v *ssa.Value) {
 	for _, fc := range c.frameCalls {
 		if fc.v == v {
+			c.goFrames = fc.st
+			if fc.late {
+				return
+			}
+			c.storeSaves(v)
 			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
 			c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(fc.st))))
 			c.a.Store(regCtx, abi.OffCallState, scratchA)

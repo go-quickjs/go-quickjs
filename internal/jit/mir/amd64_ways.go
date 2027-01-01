@@ -3,6 +3,7 @@ package mir
 import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // amd64Ways is what checkWays is to have of the code, as the assembler notes it:
@@ -78,10 +79,30 @@ func (c *compiler) endWays() {
 	}
 }
 
-// comesBack notes that a call of Go whose map is live comes back at back.
+// comesBack notes that a call of Go whose map is live comes back at back, and
+// the state that Go makes the frames it is made from by, if any (goFrames).
 func (c *compiler) comesBack(live **abi.SafepointMap, back amd64.Label) {
 	if c.ways != nil {
-		c.ways.calls = append(c.ways.calls, wayCall{back: int32(back), live: live})
+		c.ways.calls = append(c.ways.calls, wayCall{back: int32(back), live: live, call: c.goFrames})
+	}
+}
+
+// spendSaves notes, where native call v begins, that its save slots hold nothing
+// of its own yet, and has the code of a compile that poisons its slots write
+// that there, for Go to find where it makes a frame of one (IsSpillPoison).
+func (c *compiler) spendSaves(v *ssa.Value) {
+	if c.ways == nil {
+		return
+	}
+	c.slotsSpent(v, c.a.Len())
+	if !c.opts.PoisonSpills {
+		return
+	}
+	for _, sv := range c.savesOf(v) {
+		if sv.frame == 0 && sv.slot < poisonedSlots {
+			c.movImm(scratchA, SpillPoison(uint64(c.f.Self), sv.slot))
+			c.a.Store(c.spillBase(), c.spillDisp(sv.slot), scratchA)
+		}
 	}
 }
 

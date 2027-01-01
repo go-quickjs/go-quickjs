@@ -238,6 +238,10 @@ func verifyNoMarkerArgs(fd *funcData, this Value, args []Value) {
 	}
 }
 
+// verifyDeadRead is the JIT's check of what an instruction reads
+// (checkDeadRead), where the build has the JIT.
+var verifyDeadRead func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
+
 // regTableUnverified is regTable as the files before this one made it.
 var regTableUnverified [256]regHandler
 
@@ -254,6 +258,9 @@ func init() {
 		}
 		verified := func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			verifyNoMarkerRead(regs, w, pc, st)
+			if verifyDeadRead != nil {
+				verifyDeadRead(regs, w, pc, st)
+			}
 			return h(regs, w, pc, st)
 		}
 		regTable[op] = verified

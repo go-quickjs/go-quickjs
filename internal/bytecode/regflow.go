@@ -40,10 +40,15 @@ func (rc *RegCode) role(pc int) (x regRole, ok bool) {
 	case RNop, RJmp, RRetUndef, RAssignConst, RCheckGlobalLex, RCheckGlobalVar, RDefineGlobalVar,
 		RDeclareGlobalLex, RDeclareModuleLex, RCheckThis, RDeleteSuper, RCloseRegs, RGenEntry, REndParams,
 		RWithPop, RThrowRef, RDebug, RSuperForward:
-	case RMove, RInc, RDec, RUnary, RTypeof, RGetLength, RGetProp, RGetPropNext, RGetMethod, RGetIndexI,
+	case RMove, RUnary, RTypeof, RGetLength, RGetProp, RGetPropNext, RGetMethod, RGetIndexI,
 		RAddI, RSubI, RAndI, ROrI, RXorI, RShlI, RShrI, RUShrI, RMulI, RAddII32,
 		RForOfStart, RForInStart, RForAwaitOfStart, RIterStep, RIterRest, RAsyncIterNext, RAwait, RYield:
 		x.read(b)
+		x.write(a)
+	case RInc, RDec:
+		// The native handlers step the register they write, which holds
+		// what the one read was converted from.
+		x.read(b, a)
 		x.write(a)
 	case RPostInc, RPostDec:
 		x.read(b)
@@ -158,7 +163,8 @@ func (rc *RegCode) role(pc int) (x regRole, ok bool) {
 		x.read(1, b)
 		x.write(a)
 	case RImport:
-		x.lo, x.n = b, 2
+		// The specifier, and the attributes where C says there are any.
+		x.lo, x.n = b, c&3
 		x.write(a)
 	case RLit:
 		if w.X()&RLitCall != 0 {
@@ -178,6 +184,35 @@ func (rc *RegCode) role(pc int) (x regRole, ok bool) {
 		return x, false
 	}
 	return x, true
+}
+
+// Regs gives read the registers that the instruction at pc may read, by its
+// handlers of either kind, and write those it writes whenever it goes on to
+// the next, for the checks that native code leaves the interpreter all that
+// it reads. It reports whether the operation is known.
+func (rc *RegCode) Regs(pc int, read, write func(reg int)) bool {
+	x, ok := rc.role(pc)
+	for _, r := range x.reads[:x.nr] {
+		read(r)
+	}
+	unread := -1
+	switch w := rc.Code[pc]; {
+	case w.Op().MethodCall() && pc < len(rc.Marks) && rc.Marks[pc]&RMarkLitArg != 0:
+		// The argument that the call makes itself.
+		unread = int(w.A()) + 2
+	case w.Op() == RCallSpread && w.C() != 0:
+		// A plain call's receiver, which nothing writes.
+		unread = int(w.A()) + 1
+	}
+	for i := range x.n {
+		if x.lo+i != unread {
+			read(x.lo + i)
+		}
+	}
+	for _, r := range x.writes[:x.nw] {
+		write(r)
+	}
+	return ok
 }
 
 // next gives visit the instructions that may run after the one at pc, but for

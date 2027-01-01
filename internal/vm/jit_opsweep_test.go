@@ -76,10 +76,9 @@ type opSweepFn struct {
 	warm int
 }
 
-// opSweepRun runs fns, their operand at place pi, with the JIT and by the
-// interpreter.
-func opSweepRun(t *testing.T, pi int, fns []opSweepFn) {
-	t.Helper()
+// opSweepSource is the program of fns, their operand at place pi, whose value
+// is a line for each answer.
+func opSweepSource(pi int, fns []opSweepFn) string {
 	p := opSweepPlaces[pi]
 	var b strings.Builder
 	b.WriteString(opSweepHarness)
@@ -91,7 +90,15 @@ func opSweepRun(t *testing.T, pi int, fns []opSweepFn) {
 		table += fmt.Sprintf("[%v, %d],", fn.form.two, fn.warm)
 	}
 	b.WriteString(table + "];\n" + opSweepDriver)
-	code := compileForTest(t, b.String())
+	return b.String()
+}
+
+// opSweepRun runs fns, their operand at place pi, with the JIT and by the
+// interpreter.
+func opSweepRun(t *testing.T, pi int, fns []opSweepFn) {
+	t.Helper()
+	p := opSweepPlaces[pi]
+	code := compileForTest(t, opSweepSource(pi, fns))
 	run := func(cfg Config) ([]string, *Runtime) {
 		r := newTestRuntime(t, cfg.withNative(true))
 		t.Cleanup(func() { r.Close() })
@@ -153,6 +160,9 @@ var opSweepPlaces = []struct{ name, before, init, load, after string }{
 	{"acc", "f@ = function (x, y) {", "G.p = x;", "G.p", "return tell(r, G.p) };"},
 	{"args", "f@ = function (x, y) {", "", "arguments[0]", "return tell(r, x) };"},
 }
+
+// opSweepSteps is how many of opSweepForms are those of ++ and --, its first.
+const opSweepSteps = 8
 
 func opSweepForms() []opSweepForm {
 	var fs []opSweepForm
@@ -262,5 +272,5 @@ for (let i = 0; i < forms.length; i++) {
 		}
 	}
 }
-out.join("\\n");
+out.join("\n");
 `
