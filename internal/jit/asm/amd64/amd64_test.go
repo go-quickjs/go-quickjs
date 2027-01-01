@@ -532,6 +532,10 @@ func TestLea32(t *testing.T) {
 	a.CmpIdx(RCX, RAX, RDX, 1, 0)
 	// cmp r10, [r12 + r9*8 + 8] -> 4f 3b 54 cc 08
 	a.CmpIdx(R10, R12, R9, 8, 8)
+	// cmp r8d, [r14 + rsi*8 + 20] -> 45 3b 44 f6 14
+	a.CmpIdx32(R8, R14, RSI, 8, 20)
+	// cmp dword [r14 + r9*8 + 4], 0xfff80008 -> 43 81 7c ce 04 08 00 f8 ff
+	a.CmpIdx32Imm(R14, R9, 8, 4, -0x7fff8)
 	code, err := a.Finish()
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
@@ -545,6 +549,8 @@ func TestLea32(t *testing.T) {
 		0x43, 0x83, 0x7c, 0xc8, 0x08, 0x40,
 		0x48, 0x3b, 0x0c, 0x10,
 		0x4f, 0x3b, 0x54, 0xcc, 0x08,
+		0x45, 0x3b, 0x44, 0xf6, 0x14,
+		0x43, 0x81, 0x7c, 0xce, 0x04, 0x08, 0x00, 0xf8, 0xff,
 	}
 	if !bytes.Equal(code, want) {
 		t.Fatalf("got %x, want %x", code, want)

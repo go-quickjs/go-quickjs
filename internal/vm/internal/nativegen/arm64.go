@@ -379,8 +379,7 @@ func (g *armGen) objBarrier(objPtr, objRef, val Reg, done Label) {
 	slow := a.NewLabel()
 	a.LoadU8(rT, objPtr, offHdrFlags)
 	a.TstImm(rT, uint64(heapFlagLogged), false)
-	a.BCond(NE, done)
-	a.B(slow)
+	a.BCond(EQ, slow)
 	g.late = append(g.late, func() {
 		a.Bind(slow)
 		a.Cmp(val, rTag, true)
@@ -408,19 +407,35 @@ func (g *armGen) layoutBarrier(objPtr Reg, done Label) {
 	})
 }
 
+// propBarrier is amd64's: a number's store falls through to done, bound after.
 func (g *armGen) propBarrier(objPtr, idx, val Reg, done Label) {
+	g.propBarrierTo(objPtr, idx, val, done, func() { g.a.B(done) })
+}
+
+// propStored is amd64's: propBarrier and the next instruction.
+func (g *armGen) propStored(objPtr, idx, val Reg) {
+	done := g.a.NewLabel()
+	g.propBarrierTo(objPtr, idx, val, done, g.next)
+	g.a.Bind(done)
+	g.next()
+}
+
+// propBarrierTo is propBarrier with what follows a pointer's store that tells
+// Go nothing.
+func (g *armGen) propBarrierTo(objPtr, idx, val Reg, done Label, on func()) {
 	a := g.a
-	slow, ool := a.NewLabel(), a.NewLabel()
+	ptr, slow, ool := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Cmp(val, rTag, true)
-	a.BCond(LO, done)
-	a.LoadU8(rT, objPtr, offObjValn)
-	a.CmpImm(rT, 255, false)
-	a.BCond(EQ, ool)
-	a.LoadU8(rT, objPtr, offHdrFlags)
-	a.TstImm(rT, uint64(heapFlagLogged), false)
-	a.BCond(NE, done)
-	a.B(slow)
+	a.BCond(HS, ptr)
 	g.late = append(g.late, func() {
+		a.Bind(ptr)
+		a.LoadU8(rT, objPtr, offObjValn)
+		a.CmpImm(rT, 255, false)
+		a.BCond(EQ, ool)
+		a.LoadU8(rT, objPtr, offHdrFlags)
+		a.TstImm(rT, uint64(heapFlagLogged), false)
+		a.BCond(EQ, slow)
+		on()
 		a.Bind(slow)
 		a.ShiftImm(Lsr, rT, val, 48, true)
 		a.CmpImm(rT, int64(heapRefPrefix), true)
@@ -466,8 +481,7 @@ func (g *armGen) elemBarrier(storePtr, storeRef, idx, val Reg, done Label) {
 	a.TstImm(rT, uint64(heapFlagCarded), false)
 	a.BCond(NE, carded)
 	a.TstImm(rT, uint64(heapFlagLogged), false)
-	a.BCond(NE, done)
-	a.B(slow)
+	a.BCond(EQ, slow)
 	g.late = append(g.late, func() {
 		a.Bind(slow)
 		g.callRememberObj(storeRef, done)

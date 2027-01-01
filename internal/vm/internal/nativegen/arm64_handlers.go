@@ -149,7 +149,7 @@ func armEmitWith(g *armGen) (*block, error) {
 	h(bytecode.RSetGlobal, func() {
 		// Written; or, of a constant binding whose epoch the site negated
 		// (closureCode.regEpochs), compared bit-for-bit as rhSetGlobal does.
-		done, same := a.NewLabel(), a.NewLabel()
+		same := a.NewLabel()
 		g.late = append(g.late, func() {
 			a.Bind(same)
 			a.Op(Adds, rC, rC, rS, true)
@@ -166,9 +166,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.regA(rD)
 		a.Load(r9, rD, 0)
 		a.Store(rC, 0, r9)
-		g.propBarrier(rS, r8, r9, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(rS, r8, r9)
 	})
 	for _, imm := range []bool{false, true} {
 		op := bytecode.RAddProp
@@ -511,10 +509,10 @@ func armEmitWith(g *armGen) (*block, error) {
 	h(bytecode.RGetProp, getProp)
 	h(bytecode.RGetMethod, getProp)
 	h(bytecode.RSetProp, func() {
-		poly, ownStore, add, trans, length, mega, store, indexed, deep, done :=
+		poly, ownStore, add, trans, length, mega, store, indexed, deep :=
 			a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 			a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
-			a.NewLabel(), a.NewLabel()
+			a.NewLabel()
 		g.regA(rD)
 		g.objectPtr(rS, rD)
 		g.regB(rD) // &regs[B] stays in rD for poly/add/length/mega
@@ -530,9 +528,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.AddUxtw(rC, rCage, rT, 3)
 		a.AddLsl(rC, rC, r8, 3)
 		a.Store(rC, 0, r9)
-		g.propBarrier(rS, r8, r9, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(rS, r8, r9)
 		g.noteMegaEntry(mega)
 		g.late = append(g.late, func() {
 			a.Bind(add)
@@ -1252,16 +1248,13 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.storeRegA(r9)
 	})
 	h(bytecode.RSetPrivate, func() {
-		done := a.NewLabel()
 		g.regA(rS)
 		g.object(rS, r8, rS)
 		privateSlot()
 		g.regB(rD)
 		a.Load(r9, rD, 0)
 		a.Store(rC, 0, r9)
-		g.propBarrier(rS, r8, r9, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(rS, r8, r9)
 	})
 	h(bytecode.RYield, func() {
 		g.genYield()

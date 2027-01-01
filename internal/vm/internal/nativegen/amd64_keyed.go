@@ -20,7 +20,7 @@ import (
 // stores the long way and fills the cache. The C operand is the value.
 func (g *nativeGen) keyedStore() {
 	a := g.a
-	poly, loop, next, own, trans, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	poly, loop, next, own, trans := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The key (TagString Ref in R9), its atom in EAX.
 	g.checkTagRef(R9, R9, RCX, strTagHigh, g.exit)
 	g.keySet(RCX, R9, RDX)
@@ -81,9 +81,7 @@ func (g *nativeGen) keyedStore() {
 	base := g.cage(RAX)
 	a.LeaIdx(RCX, base, RCX, 8, 0)
 	a.StoreIdx(RCX, R8, 8, 0, R9)
-	g.propBarrier(RSI, R8, R9, RCX, done)
-	a.Bind(done)
-	g.next()
+	g.propStored(RSI, R8, R9, RCX)
 	// A transition: the value at the address in RDX added.
 	a.Bind(trans)
 	a.Load(RAX, RBX, 0)

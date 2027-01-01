@@ -96,10 +96,9 @@ func (g *armGen) strIntrinsic(other, light Label) {
 	a.ShiftImm(Lsr, rJ, rT, 32, true)
 	a.Cbnz(rJ, light, true)
 	a.Cbz(rT, light, false)
-	g.refToPtrFast(rD, rT)
-	a.Store(rCtx, scr(sV0), rD)
 	a.AddImm(rD, rS, 16, true)
 	g.numOr(0, rD, light)
+	g.refToPtrFast(rS, rT)
 	a.CmpImm(r8, int64(elemStrCharCodeAt-elemStrAt), false)
 	a.BCond(NE, code)
 	g.charCodeUnit(light, g.storeB)
@@ -931,18 +930,13 @@ func (g *armGen) regexpLitTest() {
 	g.regexpMatchASCII(g.exit)
 }
 
-// charCodeUnit is amd64's: the code unit of the flat string in the
-// scratch's sV0 (cage pointer) at the position the number in D0 gives,
-// stored by store, or NaN; anything else goes to miss.
+// charCodeUnit is amd64's: the code unit of the flat string at the address
+// in rS at the position the number in D0 gives, stored by store, or NaN;
+// anything else goes to miss.
 func (g *armGen) charCodeUnit(miss Label, store func(FReg)) {
 	a := g.a
-	nan, have, idx := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.FCmp(0, 0)
-	a.BCond(VC, idx)
-	a.FMovToF(0, ZR)
-	a.Bind(idx)
-	a.Fcvtzs(rC, 0)
-	a.Load(rS, rCtx, scr(sV0))
+	nan, have := a.NewLabel(), a.NewLabel()
+	a.Fcvtzs(rC, 0) // NaN is 0
 	a.LoadU32(rD, rS, offStrLength)
 	a.Cmp(rC, rD, true)
 	a.BCond(HS, nan)
@@ -957,19 +951,13 @@ func (g *armGen) charCodeUnit(miss Label, store func(FReg)) {
 }
 
 // strUnitCall is amd64's: codePointAt's, at's or charAt's answer, by op,
-// at the position the number in D0 gives of the flat string in the
-// scratch's sV0 (cage pointer), stored to register B; anything else goes to
-// miss. FCVTZS saturates, so a position of no int64 is past the string either
+// at the position the number in D0 gives of the flat string at the address
+// in rS, stored to register B; anything else goes to miss. FCVTZS saturates, so a position of no int64 is past the string either
 // way, at's below zero too.
 func (g *armGen) strUnitCall(op int32, miss Label) {
 	a := g.a
-	out, have, idx := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.FCmp(0, 0)
-	a.BCond(VC, idx)
-	a.FMovToF(0, ZR)
-	a.Bind(idx)
-	a.Fcvtzs(rC, 0)
-	a.Load(rS, rCtx, scr(sV0))
+	out, have := a.NewLabel(), a.NewLabel()
+	a.Fcvtzs(rC, 0) // NaN is 0
 	a.LoadU32(rD, rS, offStrLength)
 	if op == elemStrAt {
 		pos := a.NewLabel()

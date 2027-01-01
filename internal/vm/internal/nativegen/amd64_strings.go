@@ -119,14 +119,15 @@ func (g *nativeGen) flatEq(eq, ne Label) {
 	a.Jmp(ne)
 }
 
-// strUnit goes to have with RCX the code unit at the index in RCX, below
-// the length, of the string at the address in RSI -- where pair is set, the
-// code point of a surrogate pair that starts there, the index past the
-// string's last in scr(sEnd) -- found as CachedUnits16View and strFlatView
-// find it: a string of ASCII by its text, whichever kind it is of; another
-// by its code units, or where each is three bytes long, by those; to miss
-// where it is a rope or its code units are not made yet. RDX, RSI, R8 and,
-// with pair, R9 are its scratch, RAX is kept.
+// strUnit goes on to have, bound right after it, with RCX the code unit at the
+// index in RCX, below the length, of the string at the address in RSI -- where
+// pair is set, the code point of a surrogate pair that starts there, the index
+// past the string's last in scr(sEnd) -- found as CachedUnits16View and
+// strFlatView find it: a string of ASCII by its text, whichever kind it is of;
+// another by its code units, or where each is three bytes long, by those; to
+// miss where it is a rope or its code units are not made yet. A flat string of
+// ASCII falls through. RDX, RSI, R8 and, with pair, R9 are its scratch, RAX is
+// kept.
 func (g *nativeGen) strUnit(pair bool, miss, have Label) {
 	a := g.a
 	again, other, units := a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -134,43 +135,41 @@ func (g *nativeGen) strUnit(pair bool, miss, have Label) {
 	a.LoadU8(RDX, RSI, offHdrKind)
 	a.OpImm(Cmp, RDX, int32(heapKindFlatASCII), false)
 	a.Jcc(CondNE, other)
-	a.LeaIdx(RDX, RSI, RCX, 1, heapStringHdrSize)
-	a.LoadU8(RCX, RDX, 0)
-	a.Jmp(have)
-
-	a.Bind(other)
-	ext, slice, thin, direct := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.OpImm(Cmp, RDX, int32(heapKindFlatUTF8), false)
-	a.Jcc(CondNE, ext)
-	a.LoadU32(RDX, RSI, heapStringHdrSize) // units16 Ref
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, direct)
-	a.Bind(units)
-	g.refToPtr(RDX, RDX, R8)
-	a.LeaIdx(RDX, RDX, RCX, 2, heap.RawArrayHdrSize)
-	if pair {
-		// A high surrogate and a low one after it are a pair's code point.
-		a.MovRR(R9, RCX)
-		a.LoadU16(RCX, RDX, 0)
-		a.MovRR(R8, RCX)
-		a.OpImm(Sub, R8, 0xD800, false)
-		a.OpImm(Cmp, R8, 0x400, false)
-		a.Jcc(CondAE, have)
-		a.OpImm(Add, R9, 1, true)
-		a.CmpMem(R9, RDI, scr(sEnd), true)
-		a.Jcc(CondAE, have)
-		a.LoadU16(R9, RDX, 2)
-		a.OpImm(Sub, R9, 0xDC00, false)
-		a.OpImm(Cmp, R9, 0x400, false)
-		a.Jcc(CondAE, have)
-		a.ShiftImm(Shl, R8, 10, false)
-		a.LeaIdx(RCX, R8, R9, 1, 0x10000)
-	} else {
-		a.LoadU16(RCX, RDX, 0)
-	}
-	a.Jmp(have)
+	a.LoadU8Idx(RCX, RSI, RCX, heapStringHdrSize)
 
 	g.outOfLine(func() {
+		a.Bind(other)
+		ext, slice, thin, direct := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.OpImm(Cmp, RDX, int32(heapKindFlatUTF8), false)
+		a.Jcc(CondNE, ext)
+		a.LoadU32(RDX, RSI, heapStringHdrSize) // units16 Ref
+		a.Op(Test, RDX, RDX, false)
+		a.Jcc(CondE, direct)
+		a.Bind(units)
+		g.refToPtr(RDX, RDX, R8)
+		a.LeaIdx(RDX, RDX, RCX, 2, heap.RawArrayHdrSize)
+		if pair {
+			// A high surrogate and a low one after it are a pair's code point.
+			a.MovRR(R9, RCX)
+			a.LoadU16(RCX, RDX, 0)
+			a.MovRR(R8, RCX)
+			a.OpImm(Sub, R8, 0xD800, false)
+			a.OpImm(Cmp, R8, 0x400, false)
+			a.Jcc(CondAE, have)
+			a.OpImm(Add, R9, 1, true)
+			a.CmpMem(R9, RDI, scr(sEnd), true)
+			a.Jcc(CondAE, have)
+			a.LoadU16(R9, RDX, 2)
+			a.OpImm(Sub, R9, 0xDC00, false)
+			a.OpImm(Cmp, R9, 0x400, false)
+			a.Jcc(CondAE, have)
+			a.ShiftImm(Shl, R8, 10, false)
+			a.LeaIdx(RCX, R8, R9, 1, 0x10000)
+		} else {
+			a.LoadU16(RCX, RDX, 0)
+		}
+		a.Jmp(have)
+
 		// Its code units not made, each three bytes long: no surrogate
 		// pair among them, whose code point is of four.
 		a.Bind(direct)

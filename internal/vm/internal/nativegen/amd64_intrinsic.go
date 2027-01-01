@@ -121,8 +121,8 @@ func (g *nativeGen) strIntrinsic(other, light Label) {
 	a.Load(R9, RSI, 8)
 	g.checkTagRef(RDX, R9, RCX, strTagHigh, light)
 	g.refToPtr(RDX, RDX, RCX)
-	a.Store(RDI, scr(sV0), RDX)
 	g.numAt(0, RSI, 16, light)
+	a.MovRR(RSI, RDX)
 	a.OpImm(Cmp, R8, elemStrCharCodeAt-elemStrAt, false)
 	a.Jcc(CondNE, code)
 	g.charCodeUnit(light, g.storeB)
@@ -1001,19 +1001,28 @@ func strIntrinsicOps() {
 	}
 }
 
+// strPos makes of the number in X0 a position in RCX: truncated, NaN as 0.
+func (g *nativeGen) strPos() {
+	a := g.a
+	nan, have := a.NewLabel(), a.NewLabel()
+	a.SSEOp(UcomiSD, 0, 0)
+	a.Jcc(CondP, nan)
+	a.Cvttsd2si(RCX, 0)
+	a.Bind(have)
+	g.outOfLine(func() {
+		a.Bind(nan)
+		a.Op(Xor, RCX, RCX, false)
+		a.Jmp(have)
+	})
+}
+
 // charCodeUnit is charCodeAt's kernel: the code unit of the flat string
-// in the scratch's sV0 (cage pointer) at the position the number in X0 gives,
-// NaN as 0, truncated, stored by store as a number, or NaN past the string's
+// at the address in RSI at the position the number in X0 gives, NaN as 0, truncated, stored by store as a number, or NaN past the string's
 // length; what strUnit does not find goes to miss, before anything is written.
 func (g *nativeGen) charCodeUnit(miss Label, store func(XReg)) {
 	a := g.a
-	nan, have, idx := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.SSEOp(UcomiSD, 0, 0)
-	a.Jcc(CondNP, idx)
-	a.SSEOp(XorPD, 0, 0)
-	a.Bind(idx)
-	a.Cvttsd2si(RCX, 0)
-	a.Load(RSI, RDI, scr(sV0))
+	nan, have := a.NewLabel(), a.NewLabel()
+	g.strPos()
 	a.LoadU32(RDX, RSI, offStrLength)
 	a.Op(Cmp, RCX, RDX, true)
 	a.Jcc(CondAE, nan)
@@ -1030,7 +1039,7 @@ func (g *nativeGen) charCodeUnit(miss Label, store func(XReg)) {
 // strUnitCall is the kernel of codePointAt, at or charAt, by op, as the
 // built-in answers it: the position the number in X0 gives, NaN as 0,
 // truncated -- for at, one below zero counted from the end -- of the
-// flat string in the scratch's sV0 (cage pointer); at it codePointAt's code
+// flat string at the address in RSI; at it codePointAt's code
 // point, a surrogate pair's where one starts there, and at's and charAt's
 // string of the code unit, the runtime's own of a character below 256
 // (unitString's); past the string undefined, or charAt's empty string.
@@ -1039,13 +1048,8 @@ func (g *nativeGen) charCodeUnit(miss Label, store func(XReg)) {
 // miss, before anything is written.
 func (g *nativeGen) strUnitCall(op int32, miss Label) {
 	a := g.a
-	out, have, idx := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.SSEOp(UcomiSD, 0, 0)
-	a.Jcc(CondNP, idx)
-	a.SSEOp(XorPD, 0, 0)
-	a.Bind(idx)
-	a.Cvttsd2si(RCX, 0)
-	a.Load(RSI, RDI, scr(sV0))
+	out, have := a.NewLabel(), a.NewLabel()
+	g.strPos()
 	a.LoadU32(RDX, RSI, offStrLength)
 	if op == elemStrAt {
 		// A position below zero is the length's past it; one of no int64

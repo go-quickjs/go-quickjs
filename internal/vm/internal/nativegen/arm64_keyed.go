@@ -8,7 +8,7 @@ import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 // poly's count in rJ.
 func (g *armGen) keyedStore() {
 	a := g.a
-	poly, loop, next, own, trans, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	poly, loop, next, own, trans := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The key (TagString Ref in r9), its atom in rK.
 	a.Load(rT, rCtx, ncStrBits)
 	a.Op(Eor, rT, r9, rT, true)
@@ -63,9 +63,7 @@ func (g *armGen) keyedStore() {
 	a.AddUxtw(rC, rCage, rT, 3)
 	a.AddLsl(rC, rC, r8, 3)
 	a.Store(rC, 0, r9)
-	g.propBarrier(rS, r8, r9, done)
-	a.Bind(done)
-	g.next()
+	g.propStored(rS, r8, r9)
 	// A transition: the value at the address in rD added.
 	a.Bind(trans)
 	g.regC(rD)

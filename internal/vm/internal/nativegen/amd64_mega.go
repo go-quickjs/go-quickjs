@@ -298,12 +298,9 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	g.loadShape(R8, RSI, R9, g.exit)
 	g.props().OwnWrite(indexed, deep, func() {
 		// RAX = slot addr, R8 = prop index, RDX = &regs[B], RSI = objPtr.
-		done := a.NewLabel()
 		a.Load(R9, RDX, 0)
 		a.Store(RAX, 0, R9)
-		g.propBarrier(RSI, R8, R9, RCX, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(RSI, R8, R9, RCX)
 	})
 	// An addition the realm's cache holds, to an object extensible and of
 	// its prototype in its layout, which the cache holds none for else
@@ -420,12 +417,9 @@ func (g *nativeGen) megaWriteIndexed(indexed, deep Label) {
 	a := g.a
 	g.props().OwnWriteIndexed(indexed, deep, func() {
 		// RAX = slot addr, R8 = prop index, RDX = &regs[B], RSI = objPtr.
-		done := a.NewLabel()
 		a.Load(R9, RDX, 0)
 		a.Store(RAX, 0, R9)
-		g.propBarrier(RSI, R8, R9, RCX, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(RSI, R8, R9, RCX)
 	})
 }
 

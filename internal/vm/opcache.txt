@@ -2,5 +2,5 @@
 # native handlers"): a sum of where the native handlers of amd64 begin, and the
 # micro-benchmarks of theirs alone with more entries in a set of Zen 2's op
 # cache than it holds, each such set and its entries.
-handlers 8d1361296bd4d57a
-loops 231, 0 with an overfull set
+handlers 1f02264ba5229f4e
+loops 234, 0 with an overfull set

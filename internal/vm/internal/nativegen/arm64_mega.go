@@ -243,12 +243,9 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	g.props().OwnWrite(indexed, deep, func() {
 		// rW = slot addr, r8 = prop index, rD = &regs[B], rS = objPtr.
 		// Load cageBase from rCtx (baseline's megaStep does not pin rCage).
-		done := a.NewLabel()
 		a.Load(r9, rD, 0)
 		a.Store(rW, 0, r9)
-		g.propBarrier(rS, r8, r9, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(rS, r8, r9)
 	})
 	// An addition the realm's cache holds, as amd64's: the object's flags
 	// first.
@@ -352,12 +349,9 @@ func (g *armGen) megaWriteIndexed(indexed, deep Label) {
 	a := g.a
 	g.props().OwnWriteIndexed(indexed, deep, func() {
 		// rW = slot addr, r8 = prop index, rD = &regs[B], rS = objPtr.
-		done := a.NewLabel()
 		a.Load(r9, rD, 0)
 		a.Store(rW, 0, r9)
-		g.propBarrier(rS, r8, r9, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(rS, r8, r9)
 	})
 }
 

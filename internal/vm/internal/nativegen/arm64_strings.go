@@ -110,38 +110,37 @@ func (g *armGen) strUnit(pair bool, miss, have Label) {
 	a.BCond(NE, other)
 	a.AddImm(rD, rS, int64(heapStringHdrSize), true)
 	a.LoadU8Idx(rC, rD, rC)
-	a.B(have)
-
-	a.Bind(other)
-	ext, slice, thin, direct := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.CmpImm(rD, int64(heapKindFlatUTF8), false)
-	a.BCond(NE, ext)
-	a.LoadU32(rD, rS, heapStringHdrSize) // units16 Ref
-	a.Cbz(rD, direct, false)
-	a.Bind(units)
-	g.refToPtrFast(rD, rD)
-	a.AddLsl(rD, rD, rC, 1)
-	if pair {
-		// A high surrogate and a low one after it are a pair's code point.
-		a.AddImm(r9, rC, 1, true)
-		a.LoadU16(rC, rD, heap.RawArrayHdrSize)
-		a.AddImm(r8, rC, -0xD800, false)
-		a.CmpImm(r8, 0x400, false)
-		a.BCond(HS, have)
-		g.cmpMem(r9, rCtx, scr(sEnd))
-		a.BCond(HS, have)
-		a.LoadU16(r9, rD, heap.RawArrayHdrSize+2)
-		a.AddImm(r9, r9, -0xDC00, false)
-		a.CmpImm(r9, 0x400, false)
-		a.BCond(HS, have)
-		a.AddLsl(rC, r9, r8, 10)
-		a.AddImm(rC, rC, 0x10000, true)
-	} else {
-		a.LoadU16(rC, rD, heap.RawArrayHdrSize)
-	}
-	a.B(have)
 
 	g.outOfLine(func() {
+		a.Bind(other)
+		ext, slice, thin, direct := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.CmpImm(rD, int64(heapKindFlatUTF8), false)
+		a.BCond(NE, ext)
+		a.LoadU32(rD, rS, heapStringHdrSize) // units16 Ref
+		a.Cbz(rD, direct, false)
+		a.Bind(units)
+		g.refToPtrFast(rD, rD)
+		a.AddLsl(rD, rD, rC, 1)
+		if pair {
+			// A high surrogate and a low one after it are a pair's code point.
+			a.AddImm(r9, rC, 1, true)
+			a.LoadU16(rC, rD, heap.RawArrayHdrSize)
+			a.AddImm(r8, rC, -0xD800, false)
+			a.CmpImm(r8, 0x400, false)
+			a.BCond(HS, have)
+			g.cmpMem(r9, rCtx, scr(sEnd))
+			a.BCond(HS, have)
+			a.LoadU16(r9, rD, heap.RawArrayHdrSize+2)
+			a.AddImm(r9, r9, -0xDC00, false)
+			a.CmpImm(r9, 0x400, false)
+			a.BCond(HS, have)
+			a.AddLsl(rC, r9, r8, 10)
+			a.AddImm(rC, rC, 0x10000, true)
+		} else {
+			a.LoadU16(rC, rD, heap.RawArrayHdrSize)
+		}
+		a.B(have)
+
 		// Its code units not made, each three bytes long: no surrogate
 		// pair among them, whose code point is of four.
 		a.Bind(direct)

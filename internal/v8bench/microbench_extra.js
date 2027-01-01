@@ -8088,3 +8088,27 @@ function nest(n, outer, inner) {
 function for_of_nested(n) { return nest(n, 100, 100); }
 function for_of_nested_pairs(n) { return nest(n, 100, 2); }
 function for_of_nested_ones(n) { return nest(n, 100, 1); }
+
+function prop_write_object(n)
+{
+    var obj = { a: null, b: null, c: null, d: null }, v = { x: 1 }, j;
+    for (j = 0; j < n; j++) {
+        obj.a = v;
+        obj.b = v;
+        obj.c = v;
+        obj.d = v;
+    }
+    return n * 4;
+}
+
+function array_write_object(n)
+{
+    var tab = [], v = { x: 1 }, i, j;
+    for (i = 0; i < 10; i++)
+        tab[i] = v;
+    for (j = 0; j < n; j++) {
+        tab[0] = v; tab[1] = v; tab[2] = v; tab[3] = v; tab[4] = v;
+        tab[5] = v; tab[6] = v; tab[7] = v; tab[8] = v; tab[9] = v;
+    }
+    return n * 10;
+}

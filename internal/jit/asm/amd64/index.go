@@ -88,6 +88,13 @@ func (a *Asm) CmpIdx(r, base, index Reg, scale uint8, disp int32) {
 	a.noteFuse(n)
 }
 
+// CmpIdx32 is CmpIdx of 32 bits.
+func (a *Asm) CmpIdx32(r, base, index Reg, scale uint8, disp int32) {
+	n := len(a.buf)
+	a.idx1(false, 0x3B, byte(r), base, index, scale, disp)
+	a.noteFuse(n)
+}
+
 // CmpIdx32Imm8 compares the 32 bits at [base + index*scale + disp] with
 // imm, sign-extended.
 func (a *Asm) CmpIdx32Imm8(base, index Reg, scale uint8, disp int32, imm int8) {
@@ -95,6 +102,16 @@ func (a *Asm) CmpIdx32Imm8(base, index Reg, scale uint8, disp int32, imm int8) {
 	a.emit(0x83)
 	a.modrmIdx(7, base, index, scale, disp)
 	a.emit(byte(imm))
+}
+
+// CmpIdx32Imm is CmpIdx32Imm8 with an immediate of 32 bits.
+func (a *Asm) CmpIdx32Imm(base, index Reg, scale uint8, disp int32, imm int32) {
+	n := len(a.buf)
+	a.rexX(false, 0, byte(index), byte(base))
+	a.emit(0x81)
+	a.modrmIdx(7, base, index, scale, disp)
+	a.imm32(imm)
+	a.noteFuse(n)
 }
 
 // LeaIdx is dst = base + index*scale + disp.
