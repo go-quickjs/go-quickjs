@@ -1448,12 +1448,14 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	// the compile's marks of the calls whose targets it found.
 	e.keep = rf.fb.keep()
 	e.keep.detachScratch()
+	e.keep.names = e.keep.cl.names
 	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen, e.keep.regCallees, e.keep.found, e.keep.self = nil, nil, nil, nil, nil, nil, nil
 	e.keep.plainLinks = jitRegPlainLinks(f, e.keep.links)
 	s.young.entry(e)
 	// Its code calls through its links from now on, until it is closed
 	// (regClose).
 	s.regHoldLinks(e.keep, 1)
+	s.holdNames(e.keep.names)
 	if h := r.jitCodeHook(); h != nil {
 		// -jitcode's record of the code.
 		h(jitFunctionOf(c.fn), code.Text(), mc)
@@ -2276,6 +2278,9 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 	s.regCodeDrop(e)
 	_ = e.code.Close()
 	s.regHoldLinks(e.keep, -1)
+	if e.keep != nil {
+		s.letGoNames(e.keep.names)
+	}
 	// What the code read by address, and the calls' targets it was
 	// compiled for, go with it: the entry stays where its function's
 	// template names it until a call finds it let go of (jitRegLetGoOf),

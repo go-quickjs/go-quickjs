@@ -2855,6 +2855,10 @@ type jitState struct {
 	// regSnapMisses does, by the question and the function compiled
 	// (jitCountSnapMiss).
 	snapMissed map[string]uint64
+	// namesHeld counts, by its place among the runtime's own atoms, how many
+	// compiled codes, and compiles under way, hold a name (holdNames). Past the
+	// fields the handlers read, so that no offset moves.
+	namesHeld []uint32
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -104,6 +104,9 @@ func (r *Runtime) blAdopt(cc *closureCode, c *regCode) bool {
 // whether it did: not where cc's tables are not those the code reads.
 func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
 	b := u.b
+	if r.heap.Poisons() && !slices.Equal(cc.names, u.names) {
+		panic("vm: a function's code is given to a template whose names have other numbers than the code's")
+	}
 	n := len(c.rc.Code)
 	if b == nil || len(cc.ic) < b.icSites || len(cc.consts) < b.consts {
 		return false
@@ -640,6 +643,7 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 		cc.jitBL, cc.jitBLMap, cc.jitBLEntry, cc.jitBLOff = nil, 0, 0, 0
 	}
 	s.blBytes -= b.bytes + 4*len(b.pcmap)
+	s.letGoNames(u.names)
 	delete(s.blCodes, k)
 	delete(s.blAt, u.at)
 	if c := k.Value(); c != nil {
@@ -648,7 +652,7 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 	// Closed before u is cleared: b is u's own jitBaseline where the
 	// tier installed it (jitBLInstall), which the clearing zeroes.
 	b.code.Close()
-	u.b, u.bl, u.users = nil, jitBaseline{}, nil
+	u.b, u.bl, u.users, u.names = nil, jitBaseline{}, nil, nil
 	u.usersBuf[0] = weak.Pointer[closureCode]{}
 }
 
@@ -684,9 +688,10 @@ func (s *jitState) blDropDead(k weak.Pointer[regCode], u *blUse) {
 	delete(s.blAt, u.at)
 	if b := u.b; b != nil {
 		s.blBytes -= b.bytes + 4*len(b.pcmap)
+		s.letGoNames(u.names)
 		b.code.Close()
 	}
-	u.b, u.bl, u.users = nil, jitBaseline{}, nil
+	u.b, u.bl, u.users, u.names = nil, jitBaseline{}, nil, nil
 	u.usersBuf[0] = weak.Pointer[closureCode]{}
 }
 
@@ -708,6 +713,12 @@ type blUse struct {
 	// a drop clears.
 	users    []weak.Pointer[closureCode]
 	usersBuf [1]weak.Pointer[closureCode]
+	// names are those of the template the code was compiled from, whose
+	// numbers it compares keys with (baseline.Template's SiteKeys), held
+	// (holdNames) from its install until it is dropped: the code is given to
+	// templates made after that one has died, whose names, the same ones,
+	// must have the same numbers.
+	names []Atom
 	// at is the register code's address, blAt's key.
 	at uintptr
 	bl jitBaseline
@@ -723,6 +734,7 @@ func (s *jitState) blInstalled(cc *closureCode, c *regCode, u *blUse) {
 	s.blCodes[weak.Make(c)] = u
 	u.at = uintptr(unsafe.Pointer(c))
 	s.blAt[u.at] = struct{}{}
+	s.holdNames(u.names)
 	s.rt.blGive(cc, c, u)
 }
 

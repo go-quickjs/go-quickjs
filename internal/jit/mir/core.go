@@ -6118,6 +6118,12 @@ func (c *core) valuesEnd() int {
 	return n
 }
 
+// inlineOnly says that all of valuesEnd's slots are inlined frames': each of
+// its other kinds is asked for here as it is there.
+func (c *core) inlineOnly() bool {
+	return c.f.StackSize == 0 && !c.f.Loops && c.f.HomesEnd == 0
+}
+
 // frameSize is how many slots the frame Go enters takes in the VM's stack,
 // from its window: all its registers, its scratch slots, and pastStack.
 func (c *core) frameSize() int { return c.f.FrameLocals + c.f.Scratch + c.pastStack() }
@@ -7878,7 +7884,7 @@ func (c *core) exitLayout() *abi.ExitFrame {
 		c.exitLaid = true
 		f.FrameLocals, f.ThisSlot, f.Locals = int32(c.f.FrameLocals), int32(c.f.ThisSlot), int32(c.f.Locals)
 		f.CallRegs, f.Scratch, f.SpillBase, f.KeepBase = int32(c.callRegs()), int32(c.f.Scratch), int32(c.spillBase()), int32(c.keepBase())
-		f.ValuesEnd = int32(c.valuesEnd())
+		f.ValuesEnd, f.InlineOnly = int32(c.valuesEnd()), c.inlineOnly()
 		f.RecordsBase, f.RecRefs, f.HeaderBase = int32(c.recordsBase()), int32(c.recRefs), int32(c.headerBase())
 		f.RegHomes, f.Header, f.Enc, f.Kinds = c.regHomes, c.header, c.encoding(), c.f.Kinds
 		f.SnapAt, f.Snapshot = int32(c.pastStack()), exact(c.snapshotRegs())

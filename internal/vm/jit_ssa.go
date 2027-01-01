@@ -2331,9 +2331,15 @@ type jitFeedback struct {
 	// live is siteOf's source, the heap as it is, of the cache alone (its
 	// f always nil): a field, so that siteFrom is given a pointer to it
 	// and no copy is made on the heap for each question.
-	live   jitPropLive
-	fn     *bytecode.Function
-	cl     *closure
+	live jitPropLive
+	fn   *bytecode.Function
+	cl   *closure
+	// names, the root's, are those of the function whose code it is, from
+	// its install until it is closed (jitState.holdNames). The code compares
+	// keys with their numbers, and goes on after the template cl had, which
+	// is not kept, has died. A callee's it inlines need no holding: the code
+	// is let go of with the callee's template (jitRegKeepHasDead).
+	names  []Atom
 	shapes []*shape
 	// callee is, of an inlined callee's, the function the code checks it
 	// calls, whose captured bindings the answers are of (jitCaptures),

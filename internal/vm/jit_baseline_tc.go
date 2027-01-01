@@ -858,7 +858,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	if s.unavailable {
 		return blInput{}, false
 	}
-	u := new(blUse)
+	u := &blUse{names: cc.names}
 	u.users = u.usersBuf[:0]
 	t := baseline.Template{
 		Code:     c.rc.Code,
@@ -1264,16 +1264,14 @@ func (r *Runtime) jitBLEnqueue(cc *closureCode, c *regCode) {
 		return
 	}
 	wc := weak.Make(c)
-	queued := false
-	for _, q := range s.blQueue {
-		if q.c == wc {
-			queued = true
-			break
-		}
+	at := slices.IndexFunc(s.blQueue, func(q blQueued) bool { return q.c == wc })
+	if at < 0 {
+		at = len(s.blQueue)
+		s.blQueue = append(s.blQueue, blQueued{c: wc})
 	}
-	if !queued {
-		s.blQueue = append(s.blQueue, blQueued{cc: weak.Make(cc), c: wc})
-	}
+	// The template that asks, which runs: the one that asked before it may
+	// have died, and the batch compiles no dead one.
+	s.blQueue[at].cc = weak.Make(cc)
 	s.blQueued += len(c.rc.Code)
 	if s.blQueued >= batch {
 		r.jitBLCompileBatch()
@@ -1301,8 +1299,9 @@ func (r *Runtime) jitBLCompileBatch() {
 	ins := make([]blInput, 0, len(queue))
 	for _, q := range queue {
 		cc, c := q.cc.Value(), q.c.Value()
-		if cc == nil || c == nil {
-			// Collected while it waited.
+		if cc == nil || c == nil || cc.recordDead {
+			// Collected while it waited, or found dead by the engine's
+			// collector, which has given its names' numbers to others.
 			continue
 		}
 		if cc.jitBL != nil || s.blPending[c] || s.blCodes[q.c] != nil {
@@ -1330,6 +1329,7 @@ func (r *Runtime) jitBLCompileBatch() {
 		}
 		for _, in := range ins {
 			s.blPending[in.c] = true
+			s.holdNames(in.u.names) // until jitBLDrain, or jitBLAbandon
 		}
 		s.blJobs = append(s.blJobs, j)
 		jitWorkers.submit(j)
@@ -1572,6 +1572,7 @@ func (r *Runtime) jitBLDrain() {
 	clock := jitBLClock()
 	t0 := clock()
 	kept := s.blJobs[:0]
+	var over []*blJob
 	for _, j := range s.blJobs {
 		select {
 		case <-j.done:
@@ -1579,6 +1580,7 @@ func (r *Runtime) jitBLDrain() {
 			kept = append(kept, j)
 			continue
 		}
+		over = append(over, j)
 		for _, in := range j.ins {
 			delete(s.blPending, in.c)
 		}
@@ -1607,6 +1609,10 @@ func (r *Runtime) jitBLDrain() {
 		}
 		s.blBgTime += j.took
 	}
+	for _, j := range over {
+		// What was installed holds its own.
+		s.letGoJobNames(j)
+	}
 	clear(s.blJobs[len(kept):])
 	s.blJobs = kept
 	s.blTime += clock() - t0
@@ -1616,6 +1622,7 @@ func (r *Runtime) jitBLDrain() {
 // as it releases its JIT.
 func (s *jitState) jitBLAbandon() {
 	for _, j := range s.blJobs {
+		s.letGoJobNames(j)
 		if !j.state.CompareAndSwap(blJobRunning, blJobAbandoned) {
 			<-j.done
 			j.release()

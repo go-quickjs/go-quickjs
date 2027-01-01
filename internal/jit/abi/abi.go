@@ -1850,6 +1850,10 @@ type ExitFrame struct {
 	// slots, each of which lists its own.
 	CallRecs []CallRecord `json:"-"`
 	CallTree []uint32     `json:"-"`
+	// InlineOnly says [0, ValuesEnd) has the slots of inlined frames and no
+	// others (mir's inlineOnly): a native call made from none of them
+	// (CallState's InlineN zero) leaves nothing there for the collector.
+	InlineOnly bool `json:"-"`
 }
 
 // EachCall calls fn with each record of CallTree's node off.

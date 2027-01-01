@@ -5429,6 +5429,14 @@ window -> registers | scratch | operands, loops' slots and inlined frames, homes
        -> the stack's top: where Go, and a callee JITIn runs, place what they run
 ```
 
+Where only inlined frames use the slots up to `valuesEnd`
+(`ExitFrame.InlineOnly`), a native call made outside any of them
+(`CallState.InlineN` zero) has no values there. The stack walk skips
+these slots and clears stale references on collection. A call inside
+an inlined frame keeps them for the frame Go may have made. Calls of Go
+and code with operands, built-in loop slots or object homes keep the
+whole range.
+
 **The register snapshot.** A call of Go from inside an operation's code --
 a slow path's, a poll's, a native call's way to Go -- goes through the
 code's shared routine (mir's `savingCall`), which saves the code's
@@ -9237,7 +9245,8 @@ that names an address adds what holds it here, and there:
   generator's step does (`ssa.GenStep`'s `Fn`): a link names its function
   weakly; the closures of the callees it inlined, or
   makes in an exit's frames, or called before they had code (`inlined`,
-  `made`, `linked`); its pools; typed code's function tables;
+  `made`, `linked`); its pools; typed code's function tables; and, by their
+  numbers, the names of its own function (`names`, "The names in code");
 - the code itself (`jit.SSACode`): its exits' and calls' descriptions and the
   constant global bindings it reads;
 - its realm's intrinsics, and its runtime's cells and strings, which a run of
@@ -10352,6 +10361,25 @@ whose feedback the compile had not met, so the bits it takes as recorded
 must be the template's too (V8-like: Sparkplug's code records at every
 site). A drop takes the code from every template given it. Typed code is
 its template's alone.
+
+**The names in code.** A property site's code, of either tier, compares
+keys with the number of the name it reads (`Template.SiteKeys`, the
+sites' `Key` of ssa), and the heap frees the number of a name that a major
+collection finds nobody has, for another name to be given. The code outlives
+the template it was compiled from, whose names no collection visits once
+it has died, so it holds them itself, by one count for both tiers
+(`jitState.namesHeld`, `holdNames`, `letGoNames`), which a major collection
+visits (`visitHeldNames`): baseline code those of the template it was
+compiled from (`blUse.names`), from its install until it is dropped, and a
+batch in the background from the copy its workers compile until it is
+installed or let go of; optimized code its function's own
+(`jitFeedback.names`), from its install until it is closed. A callee
+inlined in optimized code needs none, since the code goes with that callee's
+template (`jitRegKeepHasDead`), nor does a key met at run time, which a layout
+of the code's has. A template that a collection found dead is not compiled:
+its names' numbers may be others' by then (`jitBLCompileBatch`). In a heap
+with checks the names of a template given code are compared with the code's
+(`blGive`).
 
 **Feedback.** The code's property sites feed the optimizing tier as the
 handlers' do: a miss is the handler's, which fills the site's entries,

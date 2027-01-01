@@ -1723,14 +1723,15 @@ func trailingZeros32(x uint32) int {
 // jitStackRegion describes one active JIT level's pastStack region on r.stack
 // for precise GC stack scanning in traceActiveStack.
 type jitStackRegion struct {
-	ri        int
-	end       int
-	snapEnd   int
-	fr        *abi.ExitFrame
-	sp        *abi.SafepointMap
-	snapState *abi.GoCallState
-	recRefs   int
-	self      uint32
+	ri         int
+	end        int
+	snapEnd    int
+	fr         *abi.ExitFrame
+	sp         *abi.SafepointMap
+	snapState  *abi.GoCallState
+	recRefs    int
+	self       uint32
+	deadValues bool
 }
 
 // traceActiveStack replaces conservative [0, top) ValueStack scanning when the
@@ -1792,7 +1793,7 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 			s.stackRegions = regions[:0]
 		}
 	}()
-	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState) {
+	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState, direct bool) {
 		if e == nil || e.code == nil {
 			return
 		}
@@ -1819,14 +1820,15 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 			recRefs = int(fr.RecRefs)
 		}
 		regions = append(regions, jitStackRegion{
-			ri:        ri,
-			end:       end,
-			snapEnd:   snapEnd,
-			fr:        fr,
-			sp:        sp,
-			snapState: snapSt,
-			recRefs:   recRefs,
-			self:      e.self,
+			ri:         ri,
+			end:        end,
+			snapEnd:    snapEnd,
+			fr:         fr,
+			sp:         sp,
+			snapState:  snapSt,
+			recRefs:    recRefs,
+			self:       e.self,
+			deadValues: direct && fr.InlineOnly,
 		})
 	}
 
@@ -1848,7 +1850,7 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				} else {
 					st = (*abi.GoCallState)(nativePtr(&c.GoState))
 				}
-				addRegion(l.region, l.e, st.Safepoint, -1, snapSt)
+				addRegion(l.region, l.e, st.Safepoint, -1, snapSt, false)
 			}
 		}
 		at, begins := t.at, false
@@ -1867,14 +1869,14 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				return true
 			}
 			if w.st != nil {
-				addRegion(w.stack, w.e, w.st.Safepoint, int(w.st.RecRefs), nil)
+				addRegion(w.stack, w.e, w.st.Safepoint, int(w.st.RecRefs), nil, w.st.InlineN == 0)
 			}
 			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 		}
 	})
 
 	r.jitWaiting(func(l jitScanLevel, st *abi.CallState) {
-		addRegion(l.region, l.e, st.Safepoint, int(st.RecRefs), nil)
+		addRegion(l.region, l.e, st.Safepoint, int(st.RecRefs), nil, st.InlineN == 0)
 	})
 
 	if len(regions) == 0 {
@@ -1951,7 +1953,14 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 		//    inlined callee's frame there while the code waits for a call
 		//    made from it, and script reads it: its arguments, its receiver,
 		//    a stack trace.
-		visitRange(ri, min(ri+int(fr.ValuesEnd), end))
+		// A call outside an inlined frame leaves its slots unwritten.
+		// Tracing what an earlier frame left there can keep a removed
+		// tree node and everything it ever comes to reach.
+		if reg.deadValues {
+			clearDeadRefs(ri, min(ri+int(fr.ValuesEnd), end))
+		} else {
+			visitRange(ri, min(ri+int(fr.ValuesEnd), end))
+		}
 		// 3. RegHomes: [ValuesEnd, SpillBase).
 		visitRange(ri+int(fr.ValuesEnd), min(ri+int(fr.SpillBase), end))
 		// 4. Spills: [SpillBase, KeepBase), those its call's map names and no
@@ -2465,6 +2474,58 @@ func (s *jitState) unparkedNow(e *jitRegEntry, pools []*abi.ObjectPool) {
 	}
 }
 
+// holdNames keeps names, a template's, for code compiled of it, or being
+// compiled, until letGoNames: the code has their numbers in it, and a number
+// whose name a major collection finds dead is given to another name. Code is
+// its function's and is run by templates made after the one it was compiled
+// from has died, so that the names live as long as the code does, whether a
+// template has them or not. The optimizing tier's code and the baseline
+// tier's hold theirs alike.
+func (s *jitState) holdNames(names []Atom) {
+	t := s.rt.atoms
+	base := t.baseLen()
+	for _, a := range names {
+		if t.keeps(uint32(a)) {
+			continue
+		}
+		at := int(a - base)
+		if at >= len(s.namesHeld) {
+			s.namesHeld = append(s.namesHeld, make([]uint32, max(len(t.entries), at+1)-len(s.namesHeld))...)
+		}
+		s.namesHeld[at]++
+	}
+}
+
+// letGoNames is for names, once each time they were held.
+func (s *jitState) letGoNames(names []Atom) {
+	t := s.rt.atoms
+	base := t.baseLen()
+	for _, a := range names {
+		if !t.keeps(uint32(a)) {
+			s.namesHeld[a-base]--
+		}
+	}
+}
+
+// letGoJobNames is letGoNames for each function of a baseline batch.
+func (s *jitState) letGoJobNames(j *blJob) {
+	for i := range j.ins {
+		if u := j.ins[i].u; u != nil {
+			s.letGoNames(u.names)
+		}
+	}
+}
+
+// visitHeldNames visits the names that code holds, for a major collection.
+func (s *jitState) visitHeldNames(v *heap.Visitor) {
+	base := s.rt.atoms.baseLen()
+	for at, n := range s.namesHeld {
+		if n != 0 {
+			v.VisitAtom(uint32(base) + uint32(at))
+		}
+	}
+}
+
 // traceJITRoots visits all strong JIT roots owned by r on every collection.
 // A minor collection keeps what the code and what it learned name that is
 // young, by the lists of what took it (jitYoung); a major traces only live
@@ -2601,6 +2662,7 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 	}
 	r.traceJITActiveLevels(v)
 	if v.IsMajor() || v.IsVerifying() {
+		s.visitHeldNames(v)
 		// Active bridge entries pin their running jitRegEntry.
 		for i := range s.bridges {
 			if s.bridges[i].e != 0 {
