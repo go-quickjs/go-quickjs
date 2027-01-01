@@ -5,6 +5,7 @@ package vm
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -164,8 +165,40 @@ func (r *Runtime) jitFillGens(pool *abi.ObjectPool) {
 	if r.jit != nil {
 		defer r.jit.filled(r.jit.fill(pool))
 	}
+	cl := fd.closure
+	c := r.regGenOf(cl, o)
+	proto := p.value().Object()
+	if c != nil && c.fn.Generator && !c.fn.HasDirectEval && fd.extra == nil && !fd.arrow &&
+		c.rc != nil && len(c.rc.Code) > 1 && regAt(c.code, 1).Op() == bytecode.REndParams {
+		shape := r.rootFor(ClassGenerator, proto)
+		n, from := int(c.numRegs), int(c.genFrom)
+		room := genPlainKind
+		if cl.genLoops {
+			room = genLoopKind
+		}
+		initEnd := 2 + int(c.params) + int(c.inits)
+		for i := range int(pool.Size) {
+			gobj, g, vals := genAllocShaped(r, n-from, room, shape)
+			if from == 0 {
+				vals[0], vals[1] = Obj(o), Undefined
+			}
+			for k := 2; k < initEnd; k++ {
+				vals[k-from] = Undefined
+			}
+			g.cl = cl
+			g.this = Undefined
+			g.callee = o
+			g.vals = vals
+			g.reg = true
+			g.pc = 2
+			pool.Refs[i] = uint32(gobj)
+			pool.Count = uint64(i + 1)
+		}
+		pool.ProtoRef = uint32(proto)
+		return
+	}
 	for i := range int(pool.Size) {
-		g, err := r.newGenerator(fd.closure, Undefined, nil, o, false, Undefined)
+		g, err := r.newGenerator(cl, Undefined, nil, o, false, Undefined)
 		if err != nil {
 			clear(pool.Refs[:i])
 			pool.Count = 0
@@ -174,7 +207,7 @@ func (r *Runtime) jitFillGens(pool *abi.ObjectPool) {
 		pool.Refs[i] = uint32(g)
 		pool.Count = uint64(i + 1)
 	}
-	pool.ProtoRef = uint32(p.value().Object())
+	pool.ProtoRef = uint32(proto)
 }
 
 // jitGenResult is the pool of result objects, { value, done }, a call of

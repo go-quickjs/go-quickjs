@@ -32,13 +32,17 @@ var (
 	// n arguments and locals.
 	genAlloc func(r *Runtime, n int, kind int) (Object, *generator, []Value)
 
+	// genAllocShaped is genAlloc with the generator object's shape given
+	// directly so callers with a known prototype layout skip objSetShape.
+	genAllocShaped func(r *Runtime, n int, kind int, s *shape) (Object, *generator, []Value)
+
 	// genCursor is the cursor of a loop over o, a generator whose next,
 	// the realm's, is next.
 	genCursor func(r *Runtime, o Object, next Object) Value
 )
 
 func init() {
-	genAlloc = func(r *Runtime, n int, kind int) (Object, *generator, []Value) {
+	genAllocShaped = func(r *Runtime, n int, kind int, s *shape) (Object, *generator, []Value) {
 		var g *generator
 		var vals []Value
 		var curObj Object
@@ -61,8 +65,16 @@ func init() {
 			g = &generator{}
 			vals = make([]Value, n)
 		}
-		g.self = r.newStateWith(ClassGenerator, objExtensible, g, unsafe.Sizeof(*g))
+		shapeID := uint32(heap.NoLayout)
+		if s != nil {
+			shapeID = r.layoutNumber(s)
+		}
+		g.self = r.newShapedWith(shapeID, ClassGenerator, objExtensible, g, unsafe.Sizeof(*g), uint64(unsafe.Sizeof(*g)))
 		return g.self, g, vals
+	}
+
+	genAlloc = func(r *Runtime, n int, kind int) (Object, *generator, []Value) {
+		return genAllocShaped(r, n, kind, nil)
 	}
 
 	genCursor = func(r *Runtime, o Object, next Object) Value {

@@ -8365,26 +8365,38 @@ func (c *compiler) genMake(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, slow)
 	c.poolPop()
-	c.a.MovQToX(xScratch2, scratchC) // save genObjRef
+	c.heapExoticData(scratchB, refC)
+	c.a.MovQToX(xScratch2, scratchB) // save genPtr
+	needBarrier := false
 	put := func(x *ssa.Value, off int32, vals bool) {
+		plain := c.plainStore(x)
+		if !plain {
+			needBarrier = true
+		}
 		r := c.gpr(x, scratchA)
 		c.a.MovQFromX(scratchB, xScratch2)
-		c.heapExoticData(scratchB, refB)
 		if vals {
 			c.a.Load(scratchB, scratchB, c.enc.GenVals)
 		}
 		c.a.Store(scratchB, off, r)
+		if plain {
+			c.checkPlain(x, r)
+		}
 	}
 	genMakeArgs(v, c.enc, put)
-	// Ensure genObjRef is logged if old (from pool) after writing this/args.
-	c.a.MovQFromX(scratchC, xScratch2)
-	genLogged := c.a.NewLabel()
-	c.refToPtr(scratchA, refC)
-	c.a.TestMem8(scratchA, c.enc.HeaderFlags, uint8(c.enc.FlagLogged))
-	c.a.Jcc(amd64.CondNE, genLogged)
-	c.heapRememberObj()
-	c.a.Bind(genLogged)
-	c.a.MovQFromX(scratchC, xScratch2)
+	// Ensure genObjRef is logged if old (from pool) after writing any ref arg.
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.LoadU32(scratchC, scratchB, 0)
+	if needBarrier {
+		genLogged := c.a.NewLabel()
+		c.refToPtr(scratchA, refC)
+		c.a.TestMem8(scratchA, c.enc.HeaderFlags, uint8(c.enc.FlagLogged))
+		c.a.Jcc(amd64.CondNE, genLogged)
+		c.heapRememberObj()
+		c.a.MovQFromX(scratchB, xScratch2)
+		c.a.LoadU32(scratchC, scratchB, 0)
+		c.a.Bind(genLogged)
+	}
 	c.movImm(scratchA, c.enc.TagObject)
 	c.a.Op(amd64.Or, scratchC, scratchA, true)
 	c.a.Store(c.kvr(), c.keepDisp(v.Index), scratchC)

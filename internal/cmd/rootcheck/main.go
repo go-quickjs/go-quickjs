@@ -130,7 +130,7 @@ func vmRules() rules {
 		through: set("Obj", "Str", "Sym", "Value.Object", "Value.String", "Value.HeapValue", "arg", "Grow", "Runtime.viewArrayLike"),
 		pins: set("Heap.PinValue", "Heap.PinRef", "Heap.PinRecord", "Heap.PinAtom", "Heap.PinAtoms", "Runtime.pinKeys",
 			"Runtime.hold", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
-			"Runtime.pinKey", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith"),
+			"Runtime.pinKey", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),
 		closes: set("Runtime.closeIterator", "Runtime.closeZip"),
 		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",
 			"Runtime.safepointGC", "Runtime.PollGoGC", "Runtime.DrainJobs", "heap.Heap.Safepoint", "heap.Heap.SafepointAfter", "heap.Heap.CollectMajor", "heap.Heap.CollectMinor"),

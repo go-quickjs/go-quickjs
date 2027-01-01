@@ -694,7 +694,7 @@ func vmBarrierRules() barrierRules {
 		rules:   vmRules(),
 		tracers: set("TracePayload", "TraceRecord"),
 		barriers: set("ObjectBarrier", "TouchRecord", "keyTold", "groupsTold", "touchModule", "touchRealm", "popRealm", "StoreRef",
-			"ObjSetExtern", "objSetData", "newObjWith", "newStateWith", "RegisterRecord",
+			"ObjSetExtern", "objSetData", "newObjWith", "newStateWith", "newShapedWith", "RegisterRecord",
 			// These tell of an object's payload.
 			"rememberHelper", "traceWritten", "watchForCollection", "holdRecord"),
 		records: set("Realm", "shape", "Module", "closureCode", "jitTemplate", "regCode", "Atom", "Runtime"),
@@ -703,7 +703,7 @@ func vmBarrierRules() barrierRules {
 		// The runtime's fields, and what is held until it closes: the
 		// WebAssembly namespace's state and a client's session.
 		roots:  set("Runtime", "installation", "api", "session"),
-		makers: set("newSlabFuncObject", "genAlloc", "newRecordRoom", "newUniqueShape", "newMemberCtor"),
+		makers: set("newSlabFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newMemberCtor"),
 		writers: set("Runtime.addDisposableResource", "Runtime.addDisposeCallback", "generator.keep", "generator.saveWith",
 			"Runtime.suspendGenUpvalues", "regCopyWindow", "forInAgain", "ordElems.toDict", "ordElems.maybeDense", "ordElems.copyFrom",
 			"funcData.setHomeObject", "funcData.setCtorShape", "funcData.setSuperCtor", "funcData.setFieldInit", "funcExtra.setNewTarget",

@@ -8535,30 +8535,42 @@ func (c *a64Compiler) genMake(v *ssa.Value, slow, done arm64.Label) {
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
 	c.a.Cbz(a64B, slow, true)
 	c.poolPop()
-	c.a.FMovToF(a64F2, a64C) // save genObjRef
+	c.heapExoticData(a64D, a64C)
+	c.a.FMovToF(a64F2, a64D) // save genPtr
+	needBarrier := false
 	put := func(x *ssa.Value, off int32, vals bool) {
+		plain := c.plainStore(x)
+		if !plain {
+			needBarrier = true
+		}
 		r := c.gpr(x, a64A)
 		c.a.FMovFromF(a64D, a64F2)
-		c.heapExoticData(a64D, a64D)
 		if vals {
 			c.a.Load(a64D, a64D, c.enc.GenVals)
 		}
 		c.a.Store(a64D, off, r)
+		if plain {
+			c.checkPlain(x, r)
+		}
 	}
 	genMakeArgs(v, c.enc, put)
-	// Ensure genObjRef is logged if old (from pool) after writing this/args.
-	c.a.FMovFromF(a64C, a64F2)
-	genLogged := c.a.NewLabel()
-	c.refToPtr(a64A, a64C)
-	c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
-	c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
-	c.a.BCond(arm64.NE, genLogged)
-	c.heapRememberObj()
-	c.a.Bind(genLogged)
+	// Ensure genObjRef is logged if old (from pool) after writing any ref arg.
 	c.a.FMovFromF(a64D, a64F2)
+	c.a.LoadU32(a64C, a64D, 0)
+	if needBarrier {
+		genLogged := c.a.NewLabel()
+		c.refToPtr(a64A, a64C)
+		c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
+		c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
+		c.a.BCond(arm64.NE, genLogged)
+		c.heapRememberObj()
+		c.a.FMovFromF(a64D, a64F2)
+		c.a.LoadU32(a64C, a64D, 0)
+		c.a.Bind(genLogged)
+	}
 	c.movImm(a64A, c.enc.TagObject)
-	c.a.Op(arm64.Orr, a64D, a64D, a64A, true)
-	c.a.Store(c.kvr(), c.keepDisp(v.Index), a64D)
+	c.a.Op(arm64.Orr, a64C, a64C, a64A, true)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), a64C)
 	c.a.B(done)
 }
 

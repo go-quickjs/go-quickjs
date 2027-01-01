@@ -70,15 +70,34 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 	// The window's registers from genFrom: the callee's and this's, which
 	// a resumption makes again, kept only where the code needs them kept.
 	from := int(c.genFrom)
-	gobj, g, vals := genAlloc(r, n-from+kept, room)
 	var fd *funcData
+	fastProto := Object(0)
 	if callee != 0 {
-		if fd = r.objFn(callee); fd != nil && fd.arrow {
-			// An arrow's this is its surroundings', its frame's as a
-			// call's is: the generator's this is this's register,
-			// which a resumption makes again from it (genFrom).
-			this = r.arrowThis(callee)
+		fd = r.objFn(callee)
+		if fn.Generator && !async && !fn.HasDirectEval && fd != nil && !fd.arrow &&
+			c.rc != nil && len(c.rc.Code) > 1 && regAt(c.code, 1).Op() == bytecode.REndParams {
+			h := r.head(callee)
+			s := r.headShape(h)
+			if i := s.find(int(r.refs.PropsLen(h)), atomPrototype); i >= 0 && s.keys[i].flags&(propAccessor|propPrivate|propDeleted) == 0 {
+				if v := r.headVal(h, i); v.IsObject() {
+					fastProto = v.Object()
+				}
+			}
 		}
+	}
+	var gobj Object
+	var g *generator
+	var vals []Value
+	if fastProto != 0 {
+		gobj, g, vals = genAllocShaped(r, n-from+kept, room, r.rootFor(ClassGenerator, fastProto))
+	} else {
+		gobj, g, vals = genAlloc(r, n-from+kept, room)
+	}
+	if fd != nil && fd.arrow {
+		// An arrow's this is its surroundings', its frame's as a
+		// call's is: the generator's this is this's register,
+		// which a resumption makes again from it (genFrom).
+		this = r.arrowThis(callee)
 	}
 	if from == 0 {
 		vals[0], vals[1] = Undefined, this
@@ -119,6 +138,10 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 		if ev := fd.extra.evalVars(); ev != 0 {
 			g.rareOf().evalVars = ev
 		}
+	}
+	if fastProto != 0 {
+		g.pc = 2
+		return gobj, nil
 	}
 	if fn.HasDirectEval {
 		ev := r.newObj(0, ClassObject)
