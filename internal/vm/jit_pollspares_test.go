@@ -55,6 +55,15 @@ func TestJITPollSpares(t *testing.T) {
 	run := func(t *testing.T, name string, by uint8) (v Value, polls uint64, clock int, took time.Duration) {
 		r := newTestRuntime(t, Config{JIT: true})
 		t.Cleanup(r.Close)
+		if r.heap.Forced() {
+			// An exit at each so many budgets (QJS_JIT_STRESS's deopt) has
+			// the interpreter count the rest of the run, by its own edges, so
+			// that the clock depends on which budgets those are. Where the
+			// heap is collected besides, a cycle of Go's own collector, whose
+			// calls' caches are then filled anew, moves them: two runs of one
+			// clock differ.
+			r.jitStress.deopt = 0
+		}
 		r.jitState().enc.EdgeClock = by
 		if _, err := r.Run(compileForTest(t, pollSparesSrc)); err != nil {
 			t.Fatal(err)
