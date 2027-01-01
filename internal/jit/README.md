@@ -5116,10 +5116,11 @@ of the tagged word itself. On amd64 the address needs no move from an
 allocated register. Neither guard loses its exit.
 
 For a read of a receiver's own property at a monomorphic site, the shape
-guard leaves the object, or its property table, in a scratch register, and
-the load that follows reads the value's word at the slot's displacement
-from it (`pairedCell`). At a polymorphic site each case leaves the
-address of its own slot in that register for the same load, with no
+guard leaves a base register and a displacement for the load that follows
+(`pairedCell`). On amd64 an own slot in the object uses the receiver's
+register itself, for a write and its barrier too. A property table needs
+a scratch register. At a polymorphic site each case leaves the address
+of its own slot in that scratch register for the same load, with no
 common displacement. Where every case has a protected prototype table,
 each selects the slot's Ref instead. The load indexes the cage by that
 Ref on both architectures, leaving no table address in the code.

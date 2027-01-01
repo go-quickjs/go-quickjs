@@ -1419,35 +1419,36 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 	default:
 		mono := fixedPropertyWrite(v)
 		inside := mono && c.insideDep(uintptr(v.Const.Bits))
+		var base amd64.Reg
 		var disp int32
 		if v.Type == ssa.Bool {
-			disp = c.property(v, guardLabel(c, miss))
+			base, disp = c.property(v, guardLabel(c, miss))
 		} else {
-			disp = c.property(v, guard)
+			base, disp = c.property(v, guard)
 		}
 		// Store the integer's double straight from the FP register.
 		if noRef && !c.enc.CheckRefs && c.isLazy(x) {
 			if n := i32Boxed(x); n != nil {
 				c.intToF64(xScratch0, c.gpr(n, scratchC), false)
-				c.a.StoreSD(scratchA, disp, xScratch0)
+				c.a.StoreSD(base, disp, xScratch0)
 				break
 			}
 		}
 		w := loadVal()
 		if noRef {
-			c.a.Store(scratchA, disp, w)
+			c.a.Store(base, disp, w)
 			c.checkPlain(x, w)
 			break
 		}
 		if inside {
-			// property() left ownerPtr in scratchA and disp = ObjectRoom + slot*8.
-			c.a.Store(scratchA, disp, w)
+			// The base is the owner and disp = ObjectRoom + slot*8.
+			c.a.Store(base, disp, w)
 			tell, done := c.a.NewLabel(), c.a.NewLabel()
 			// A young or already remembered owner needs no barrier,
 			// whatever word the store put in it.
-			c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
+			c.a.TestMem8(base, c.enc.HeaderFlags, c.enc.FlagLogged)
 			c.a.Jcc(amd64.CondE, tell)
-			c.addCold(amd64Cold{kind: amd64ColdInlineBarrier, r: w, l0: tell, l1: done})
+			c.addCold(amd64Cold{kind: amd64ColdInlineBarrier, r: w, i0: int32(base), l0: tell, l1: done})
 			c.a.Bind(done)
 			break
 		}

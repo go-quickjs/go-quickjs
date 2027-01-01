@@ -674,3 +674,24 @@ func TestJITMethodDispatch(t *testing.T) {
 	jitCallForTest(t, r, "work(100)", 250)
 	jitCallForTest(t, r, "work(2000)", 5000)
 }
+
+// The guard, numeric update, write barrier and paired return all use
+// the same receiver. Growing the object must still miss the guard.
+func TestJITReceiverSlots(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, `
+		const a = {n: 1, step: 2, next: null}, b = {n: 7}
+		function update(n, o, x) {
+			for (let i = 0; i < n; i++) {
+				o.n += o.step
+				o.next = x
+			}
+			return o.next
+		}
+	`)
+	both.agree(t, "update(2000, a, b).n")
+	jitNativeForTest(t, both.jit, "update")
+	jitCallForTest(t, both.jit, "update(1, a, b).n + a.n", 4010)
+	jitCallForTest(t, both.jit, "a.more = 1; update(1, a, {n: 11}).n + a.n", 4016)
+}

@@ -55,6 +55,7 @@ type compiler struct {
 	// call's pop has yet to place it (pop).
 	popEmpty     amd64.Label
 	popEmptyUsed bool
+	pairBase     amd64.Reg // base of the last paired property load
 	// consts are the words every context holds (abi.Context's Consts).
 	consts [abi.NumConsts]uint64
 	// pool is the code's own constants, placed after its last instruction
@@ -1901,7 +1902,7 @@ func (c *compiler) runCold(i int) {
 		c.a.MovQToX(xScratch2, tw)
 		c.typedWrite(it.v, it.l1, it.l2, again, true, false)
 	case amd64ColdInlineBarrier:
-		// The owner in scratchA was not logged. Only a reference
+		// The owner in i0 was not logged. Only a reference
 		// stored in it needs the collector told of the owner.
 		c.a.Bind(it.l0)
 		c.a.MovRR(scratchB, it.r)
@@ -1910,7 +1911,7 @@ func (c *compiler) runCold(i int) {
 		c.a.ShiftImm(amd64.Sar, scratchB, 48, true)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(int16(c.enc.HeapRefPrefix)), false)
 		c.a.Jcc(amd64.CondNE, it.l1)
-		c.ptrToRef(scratchC, scratchA)
+		c.ptrToRef(scratchC, amd64.Reg(it.i0))
 		c.heapRememberObjTo(it.l1)
 	case amd64ColdElemStoreBarrier:
 		// The store of a reference whose elements' store the collector may
@@ -2869,7 +2870,7 @@ func (c *compiler) returnFast(x *ssa.Value) bool {
 	if paired {
 		// Both paths need the value.
 		off = c.pairAt
-		c.a.Load(retNum, scratchA, off+c.enc.NumOffset)
+		c.a.Load(retNum, c.pairBase, off+c.enc.NumOffset)
 		if tail := x.Block.Values; tail[len(tail)-1].Op == ssa.OpCheckInit {
 			check := tail[len(tail)-1]
 			c.cmpWord(retNum, c.enc.Uninitialized)
@@ -14090,7 +14091,7 @@ func (c *compiler) clearWords(base amd64.Reg, off int32, n int) {
 // register.
 func (c *compiler) stringPropAt(v *ssa.Value) {
 	c.heapObjPropsPtr(scratchA, scratchA)
-	c.pairAt = int32(v.Index) * c.enc.ValueSize
+	c.pairBase, c.pairAt = scratchA, int32(v.Index)*c.enc.ValueSize
 	if !c.pairedCell(v) {
 		c.a.OpImm(amd64.Add, scratchA, c.pairAt, true)
 		c.setG(v, scratchA)
@@ -14127,34 +14128,23 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 	}
 }
 
-// property finds the property a property operation names and leaves the
-// address of its value in scratchA. An object of the shape the site's cache
-// knows has it at the cached index: the shape settles where it is and what
-// it is. At a megamorphic site (ssa.Value's Megamorphic) any other ordinary
-// object with a small table is searched for the key, as the VM's own small
-// objects are, the entry plain data, and writable for a write, and a
-// larger one looked for in the megamorphic cache (scan); at any other site
-// it fails, as V8's map checks deoptimize, the interpreter making the
-// operation and its cache learning the shape. It uses scratchB and
-// scratchC.
-// Its result is the displacement of the slot from scratchA.
-func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
+// property returns the base register and displacement of the slot.
+// An own slot in the object uses the receiver's register directly.
+// An unpaired cell or a search leaves the whole address in scratchA.
+func (c *compiler) property(v *ssa.Value, guard guardTo) (amd64.Reg, int32) {
 	if v.Holders() != nil || len(v.Cases()) != 0 {
-		return c.holder(v, guard)
+		return scratchA, c.holder(v, guard)
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
-		// Compute objPtr once into scratchA and reuse it for both the shape
-		// guard and slot addressing.
+		base := scratchA
 		if c.useFlags[v.Args[0].ID]&directReceiver == 0 {
-			c.addrInto(v.Args[0], scratchA)
+			base = c.addr(v.Args[0], scratchA)
 		}
-		// The shape the site knows, inline, unless an earlier operation
-		// checked it (ssa.Value's Known); any other, out of line.
 		if !v.Known {
 			scan := c.a.NewLabel()
 			if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
-				c.a.CmpMem32Imm(scratchA, c.enc.HeaderAux32, int32(id))
+				c.a.CmpMem32Imm(base, c.enc.HeaderAux32, int32(id))
 				if !v.Megamorphic() {
 					guard.jump(amd64.CondNE)
 				} else {
@@ -14171,7 +14161,7 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 				} else {
 					c.a.Jcc(amd64.CondE, scan)
 				}
-				c.a.CmpMem(scratchB, scratchA, c.enc.HeaderAux32, false)
+				c.a.CmpMem(scratchB, base, c.enc.HeaderAux32, false)
 				if !v.Megamorphic() {
 					guard.jump(amd64.CondNE)
 				} else {
@@ -14187,22 +14177,22 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
 			if slot {
 				c.a.Bind(found)
-				return at
+				return base, at
 			}
-			c.a.Lea(scratchA, scratchA, at)
+			c.a.Lea(scratchA, base, at)
 			c.a.Bind(found)
-			return 0
+			return scratchA, 0
 		}
-		c.heapObjPropsPtr(scratchA, scratchA)
+		c.heapObjPropsPtr(scratchA, base)
 		if slot {
 			c.a.Bind(found)
-			return int32(v.Index) * c.enc.ValueSize
+			return scratchA, int32(v.Index) * c.enc.ValueSize
 		}
 		if v.Index != 0 {
 			c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 		}
 		c.a.Bind(found)
-		return 0
+		return scratchA, 0
 	}
 	if !v.Megamorphic() && !v.Scans() {
 		// No shape the site knows, nor a megamorphic cache's: every
@@ -14210,7 +14200,7 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 		c.a.Op(amd64.Cmp, scratchB, scratchB, true)
 		guard.jump(amd64.CondE)
 		c.a.Bind(found)
-		return 0
+		return scratchA, 0
 	}
 	if c.looksForNames(v) {
 		// A function's own name inline, the rest out of line.
@@ -14222,7 +14212,7 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 		c.scan(v, guard, found, 0)
 	}
 	c.a.Bind(found)
-	return 0
+	return scratchA, 0
 }
 
 // looksForNames reports whether v's code looks for a function's own name
@@ -17669,8 +17659,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		})
 		c.a.Bind(on)
 	case ssa.OpPropRead:
-		disp := c.property(v, c.guardFor(v))
-		c.a.Load(scratchB, scratchA, disp+c.enc.NumOffset)
+		base, disp := c.property(v, c.guardFor(v))
+		c.a.Load(scratchB, base, disp+c.enc.NumOffset)
 		c.cmpWord(scratchB, abi.NumberLimit)
 		guard.jump(amd64.CondAE)
 		d := c.xdst(v)
@@ -17703,7 +17693,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(amd64Cold{kind: amd64ColdPropNone, l0: none, l1: found})
 			break
 		}
-		c.pairAt = c.property(v, c.guardFor(v))
+		c.pairBase, c.pairAt = c.property(v, c.guardFor(v))
 		if !c.pairedCell(v) {
 			c.setG(v, scratchA)
 		}
@@ -17933,7 +17923,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 				c.a.Load(scratchB, regCtx, abi.OffCageBase)
 				c.a.LoadIdx(d, scratchB, scratchA, 8, 0)
 			} else {
-				c.a.Load(d, scratchA, c.pairAt+c.enc.NumOffset)
+				c.a.Load(d, c.pairBase, c.pairAt+c.enc.NumOffset)
 			}
 			c.setG(v, d)
 			break
