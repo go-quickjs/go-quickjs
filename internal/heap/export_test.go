@@ -129,14 +129,17 @@ func (h *Heap) ReadHostRoot(cell *RootCell) (Value, bool) {
 		return Undefined, false
 	}
 	idx := cell.slot
-	if idx == 0 || int(idx) >= len(h.hostRoots.slots) {
-		return Undefined, false
-	}
-	s := &h.hostRoots.slots[idx]
-	if !s.inUse || s.gen != cell.gen {
+	s := h.hostRoots.at(idx)
+	if s == nil || !s.inUse || s.gen != cell.gen {
 		return Undefined, false
 	}
 	return s.val, true
+}
+
+// endNext has the slot that is given next be at the end of its generations.
+func (t *hostRootTable) endNext() {
+	c := t.nextRoom()
+	c.slots[c.free-1].gen = math.MaxUint32
 }
 
 // HostRootsRetiredCount returns how many host-root slots saturated their

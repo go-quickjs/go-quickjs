@@ -153,7 +153,9 @@ func TestHostThatDropsNothingIsNotCollected(t *testing.T) {
 	if n := h.MemoryStats().MajorGCs - before; n != 0 {
 		t.Errorf("%d collections were made of a heap that nobody had allocated in", n)
 	}
-	if got := h.HostRootsLiveCount(); got > live+1 || got > len(kept)+8 {
+	// Small values given one after another are asked about together, so that those of the
+	// last group, of 32, have yet to be.
+	if got := h.HostRootsLiveCount(); got > live+1 || got > len(kept)+8+32 {
 		t.Errorf("%d slots are in use, the host has %d values", got, len(kept))
 	}
 	evalIn(t, rt, `1`)
@@ -210,6 +212,50 @@ func TestHostThatOnlyReadsIsDrained(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+// TestHostThatIsAlwaysReadingIsDrained: a host that is within a read whenever its runtime is
+// to be looked at has the values it dropped let go of by its reads, those too that lie
+// beside one it keeps.
+func TestHostThatIsAlwaysReadingIsDrained(t *testing.T) {
+	// Serial: Go's collections
+	const given, one = 3200, 32
+	rt := quickjs.New()
+	defer rt.Close()
+	r := hostaccess.VM(rt)
+	looks := make(chan func(), 100)
+	r.IdleClock(func(_ time.Duration, f func()) { looks <- f }, false)
+	o := evalIn(t, rt, `({ n: 7 })`)
+	var kept []quickjs.Value
+	for i := range given {
+		if v := rt.NewObject(); i%one == 0 {
+			kept = append(kept, v)
+		}
+	}
+	live := func() int {
+		r.BeginUse()
+		defer r.EndUse()
+		return r.Heap().HostRootsLiveCount()
+	}
+	for end := time.Now().Add(20 * time.Second); live() > len(kept)+20; {
+		if time.Now().After(end) {
+			t.Fatalf("%d slots are in use of %d values given, %d of them kept", live(), given, len(kept))
+		}
+		runtime.GC()
+		r.BeginUse()
+		select {
+		case look := <-looks:
+			look()
+		case <-time.After(time.Millisecond):
+		}
+		r.EndUse()
+		for range 2 * given / one {
+			if v, err := o.Get("n"); err != nil || v.Int() != 7 {
+				t.Fatal(v, err)
+			}
+		}
+	}
+	runtime.KeepAlive(kept)
 }
 
 // TestReceiverDroppedByItsLastUse: a call's receiver and arguments are the host's last
@@ -349,8 +395,12 @@ func TestEveryOtherValueDropped(t *testing.T) {
 					step(i)
 				}
 			}
-			if got := h.HostRootsLiveCount(); got > len(kept)+20 {
-				t.Errorf("%d slots are in use for %d values: none was given twice", got, len(kept))
+			// Some five values are given in a step, most of them strings that are only
+			// compared. Those not let go of yet are the last group of 32, and what was
+			// given in the five of Go's cycles that may pass until a group with a value that
+			// is kept has been broken up and the others have been found dead.
+			if got := h.HostRootsLiveCount(); got > len(kept)+32+5*5 {
+				t.Errorf("%d slots are in use for %d values kept", got, len(kept))
 			}
 			for i, v := range kept {
 				if s, err := v.Get("text"); err != nil || s.String() != fmt.Sprint("text ", i) {

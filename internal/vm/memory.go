@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"runtime"
 	"runtime/metrics"
 	"sync/atomic"
 	"unsafe"
@@ -190,8 +189,7 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 			return false
 		}
 		asked = true
-		runtime.GC()
-		r.heap.SweepDroppedSinceCycle()
+		r.findDropped()
 		return true
 	}
 	for spare := 0; ; {

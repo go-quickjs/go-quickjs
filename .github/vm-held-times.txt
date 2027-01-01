@@ -223,7 +223,6 @@ TestJITDepthLimitFramelessComparison 8
 TestJITExitTeachesSharedArrow 8
 TestJITFrameFunctions 8
 TestJITFunctionNameSemantics 8
-TestJITHostCallsWithNoView 8
 TestJITLazyConstructionByDefault 8
 TestJITLearningOracle 8
 TestJITLoopCodeChainCells 8

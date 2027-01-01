@@ -43,6 +43,7 @@ var innerFar = map[string]far{
 	"heap.AllocFlatASCIIBytes: h.cage.refOf(h.cursor)":                                           start,
 	"heap.AllocFlatUTF8Bytes: h.cage.refOf(h.cursor)":                                            start,
 	"heap.AllocConsStringFlags: h.cage.refOf(h.cursor)":                                          start,
+	"heap.ObjectInRoom: h.cage.refOf(addr)":                                                      start,
 	"heap.AllocImmix: h.cage.refOf(ptr)":                                                         start,
 	"heap.allocLOSSpan: Ref(off >> refShift)":                                                    start,
 	"heap.AllocArrayOf: h.cage.refOf(addr)":                                                      start,

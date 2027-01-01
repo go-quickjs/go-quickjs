@@ -126,7 +126,7 @@ func meterPlansFor(all bool) *meterPlans {
 // evalTrees are lists of templates that a collection has something to do for,
 // which hold none of them: walked, they had a script that makes functions and
 // drops them counted as holding all it made since the last. idle other goroutines
-// write (droppedAtRest, lookIdle).
+// write (lookAtRest, lookIdle).
 var meterRootsSkipped = map[string]bool{
 	"stack": true, "frames": true, "cur": true, "meter": true, "hostJobs": true, "weakMaps": true,
 	"regFree": true, "regFreeTyped": true, "cbFree": true, "nativeCtxs": true,

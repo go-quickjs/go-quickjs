@@ -5,7 +5,6 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -67,25 +66,84 @@ func TestDroppedGoThoughCollectedInEachMark(t *testing.T) {
 	runtime.KeepAlive(marked)
 }
 
-// TestDroppedGoByCleanupsAlone: where Go marks whenever the heap would look for
-// dropped cells, and it never looks, Go's cleanups tell of them.
-func TestDroppedGoByCleanupsAlone(t *testing.T) {
+// TestDroppedGoThoughLookedForInMarksAlone: what the host has dropped is let go of though
+// it only ever comes by while Go's collector marks, whether it keeps some of the values
+// beside it or none. No look there, or one in each mark, leaves all of it: a weak pointer
+// read then keeps what it names for that cycle.
+func TestDroppedGoThoughLookedForInMarksAlone(t *testing.T) {
 	// Serial: forces collections.
-	r := newTestRuntime(t, Config{})
-	asked := 0
-	r.heap.GoMarks = func() bool { asked++; return true }
-	before := r.heap.HostRootsLiveCount()
-	const dropped = 64
-	for range dropped {
-		r.NewHostRoot(Obj(r.NewObject()))
+	var tree func(depth int) *[2]any
+	tree = func(depth int) *[2]any {
+		n := new([2]any)
+		if depth > 0 {
+			n[0], n[1] = tree(depth-1), tree(depth-1)
+		}
+		return n
 	}
-	left := dropped
-	for end := time.Now().Add(10 * time.Second); left > 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
-		runtime.GC()
-		r.GC()
-		left = r.heap.HostRootsLiveCount() - before
+	marked := tree(16) // for a mark to take a while
+	const (
+		cycles = 60
+		turn   = 64 // values given in a turn
+	)
+	for _, tc := range []struct {
+		name string
+		keep int // one in so many
+		// most is after how many looks a dropped value is gone. The first look keeps it, as
+		// it is in a mark. With one kept beside it another two show that the group outlives
+		// a whole mark, and once that is broken up, the next keeps it by itself.
+		most int
+	}{{"none kept", 0, 2}, {"one in 16 kept", 16, 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Serial: forces collections.
+			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}})
+			r.heap.GoMarks = func() bool { return true } // a mark may end between two lines here
+			var began, stop atomic.Int32
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for stop.Load() == 0 {
+					began.Add(1)
+					runtime.GC()
+				}
+			}()
+			defer func() { stop.Store(1); <-done }()
+			before := r.heap.HostRootsLiveCount()
+			var kept []*heap.RootCell
+			var given []int // by the look, how many had been given and dropped by then
+			n, freed, worst := 0, 0, 0
+			for c := began.Load(); c < cycles || len(given) < 2*tc.most && c < 20*cycles; c = began.Load() {
+				for !nativeWB.enabled {
+					runtime.Gosched()
+				}
+				for i := range turn {
+					cell := r.heap.NewHostRoot(Obj(r.NewObject()).HeapValue())
+					if tc.keep != 0 && i%tc.keep == 0 {
+						kept = append(kept, cell)
+					} else {
+						n++
+					}
+				}
+				waits := r.heap.CycleWaits()
+				freed += r.heap.SweepDroppedHostRoots()
+				if waits && !r.heap.CycleWaits() { // it has looked
+					given = append(given, n)
+				}
+				for more := true; more; { // as safepoints do, one after another
+					_, more = r.heap.LookDropped()
+				}
+				if c := len(given) - 1 - tc.most; c >= 0 {
+					worst = max(worst, r.heap.HostRootsLiveCount()-before-len(kept)-(n-given[c]))
+				}
+			}
+			t.Logf("%d values given and dropped in the marks of %d cycles with %d looks, %d let go of, %d kept", n, began.Load(), len(given), freed, len(kept))
+			if worst > 0 || freed == 0 {
+				t.Errorf("%d of %d values were kept by more than %d looks, %d let go of in all", worst, n, tc.most, freed)
+			}
+			if len(given) < 2*tc.most {
+				t.Errorf("%d looks were made in %d cycles, want %d", len(given), began.Load(), 2*tc.most)
+			}
+			runtime.KeepAlive(kept)
+		})
 	}
-	if left > 0 || asked == 0 {
-		t.Errorf("%d of %d dropped roots left, %d looks refused", left, dropped, asked)
-	}
+	runtime.KeepAlive(marked)
 }

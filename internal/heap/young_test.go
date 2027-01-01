@@ -61,7 +61,15 @@ func (g *givingHost) trees(n int) (cells []*RootCell) {
 // look has the heap collected after a cycle that has told, at a stroke or in steps.
 func (g *givingHost) look() {
 	g.t.Helper()
-	g.h.CollectMinor() // which counts what small objects have in use
+	// This counts what small objects have in use. It opens no mark in steps, though one were
+	// due: the mark that counts what is kept is the one below, which begins once what the
+	// cycle found dead is let go of.
+	if !g.h.steps.on {
+		steps := g.h.cfg.Steps
+		g.h.cfg.Steps.On = false
+		g.h.CollectMinor()
+		g.h.cfg.Steps = steps
+	}
 	if g.h.collectDropped(); g.h.steps.on != g.h.cfg.Steps.On {
 		g.t.Fatalf("a mark in steps is open: %v", g.h.steps.on)
 	}
@@ -117,7 +125,7 @@ func TestYoungValuesAreNotKept(t *testing.T) {
 				for range 7 {
 					// Both reach the script's tree, and the host's two an old one of its own.
 					g.script = append(g.script, g.tree())
-					shared = append(shared, g.h.NewHostRoot(g.script[len(g.script)-1]), g.h.NewHostRoot(g.h.hostRoots.slots[old[0].slot].val))
+					shared = append(shared, g.h.NewHostRoot(g.script[len(g.script)-1]), g.h.NewHostRoot(g.h.hostRoots.at(old[0].slot).val))
 				}
 			})
 			g.look()
@@ -192,7 +200,7 @@ func TestYoungPayloadsAreNotKept(t *testing.T) {
 			})
 			// The script comes to have them too.
 			for _, c := range shared {
-				g.script = append(g.script, g.h.hostRoots.slots[c.slot].val)
+				g.script = append(g.script, g.h.hostRoots.at(c.slot).val)
 			}
 			g.look()
 			g.ownBuffers("5 shared with the script and one with an old value", 3+4+5)
@@ -201,44 +209,6 @@ func TestYoungPayloadsAreNotKept(t *testing.T) {
 			runtime.KeepAlive(shared)
 		})
 	}
-}
-
-// TestDroppedAsAMarkOpens: Go's collector may have told of a value between the minor
-// collection after which a mark in steps is opened and the first look at the roots. The mark
-// has never been at that one: what it finds is known as if the value had gone before.
-func TestDroppedAsAMarkOpens(t *testing.T) {
-	// Serial: forces collections (runtime.GC).
-	g := newGivingHost(t, StepMode{On: true, Small: true})
-	g.script = append(g.script, g.boxes(4)...)
-	var old, young []*RootCell
-	for _, v := range g.boxes(10) {
-		old = append(old, g.h.NewHostRoot(v))
-	}
-	g.cycle(func() {})
-	g.look()
-	g.ownBuffers("10 buffers of the host's and 4 of the script's", 10+4)
-	g.cycle(func() {
-		for _, v := range g.boxes(20) {
-			young = append(young, g.h.NewHostRoot(v))
-		}
-	})
-	roots, dropped := g.h.TraceRoots, 0
-	g.h.TraceRoots = func(v *Visitor) {
-		roots(v)
-		if dropped == 0 && !g.h.steps.on {
-			for _, c := range old {
-				g.h.hostRoots.queue.push(c.slot, c.gen)
-				dropped++
-			}
-		}
-	}
-	g.look()
-	if alive := g.h.hostRoots.alive; dropped != 10 || alive >= 25*bufferSize {
-		t.Fatalf("%d were dropped, and %d MB are alive after, want 24 buffers of 16 MB", dropped, alive>>20)
-	}
-	g.ownBuffers("the 10 dropped, and 20 given", 4)
-	runtime.KeepAlive(old)
-	runtime.KeepAlive(young)
 }
 
 // TestPayloadsWhileAMarkIsOpen: a payload that grows while a mark in steps is open counts as
@@ -268,7 +238,7 @@ func TestPayloadsWhileAMarkIsOpen(t *testing.T) {
 	if !h.steps.on || !h.steps.youngDue || reads == 0 {
 		t.Fatalf("a mark is open: %v; the young values are to come: %v; the roots were read %d times", h.steps.on, h.steps.youngDue, reads)
 	}
-	h.ObjResizeExtern(h.hostRoots.slots[young[0].slot].val.Ref(), 3*bufferSize)
+	h.ObjResizeExtern(h.hostRoots.at(young[0].slot).val.Ref(), 3*bufferSize)
 	for n := 0; h.steps.on; n++ {
 		if n == 1000 {
 			t.Fatal("the mark does not end")
@@ -305,7 +275,7 @@ func TestSlotUsedAgainIsYoung(t *testing.T) {
 		}
 		again = g.trees(6)
 		for _, c := range old[6:] {
-			twice = append(twice, g.h.NewHostRoot(g.h.hostRoots.slots[c.slot].val))
+			twice = append(twice, g.h.NewHostRoot(g.h.hostRoots.at(c.slot).val))
 		}
 	})
 	for _, c := range again {
@@ -328,18 +298,18 @@ func TestYoungByACycleOfGosOwn(t *testing.T) {
 	g := newGivingHost(t, StepMode{})
 	g.cycle(func() {}) // the last that is asked for
 	g.look()
+	// Nor is any asked for from here on, by a collection of the heap's or of another's.
+	defer gopace.Hold()()
+	for !gopace.Await(waitMost) {
+	}
 	g.h.CycleSeen()
 	before := g.trees(4)
 	runtime.GC()
 	g.h.CycleSeen()
 	between := g.trees(8) // the next has not begun
-	began := gopace.Begun()
 	runtime.GC()
 	during := g.trees(16)
 	g.h.CycleSeen()
-	if gopace.Begun() != began {
-		t.Skip("another cycle was asked for meanwhile")
-	}
 	g.look()
 	g.own("8 given before the cycle, which are too many, and 16 since", 4)
 	runtime.GC()
@@ -399,7 +369,7 @@ func TestHurriedMarkKeepsTheYoung(t *testing.T) {
 			whole := func(when string) {
 				t.Helper()
 				for i, c := range append(slices.Clone(young), old...) {
-					tree := h.hostRoots.slots[c.slot].val.Ref()
+					tree := h.hostRoots.at(c.slot).val.Ref()
 					elems := (*[100]Value)(h.cage.ptrAt(h.ArrayHeader(tree).Elems))
 					for n, v := range elems {
 						if !v.IsHeapRef() {
@@ -451,13 +421,13 @@ func TestToldWhileAMarkIsOpen(t *testing.T) {
 		if h.steps.on && v.stepping {
 			// Each time the roots have just been read, one more is told of.
 			if reads < len(young) {
-				h.hostRoots.known = h.hostRoots.slots[young[reads].slot].no + 1
+				h.hostRoots.known = h.hostRoots.at(young[reads].slot).no + 1
 			}
 			reads++
 		} else if v.isMajor && left < 0 {
 			left, unknown = 0, h.hostRoots.young.own
 			for _, c := range young {
-				tree := h.hostRoots.slots[c.slot].val.Ref()
+				tree := h.hostRoots.at(c.slot).val.Ref()
 				for _, s := range (*[100]Value)(h.cage.ptrAt(h.ArrayHeader(tree).Elems)) {
 					if !h.isLiveMajor(s.Ref()) {
 						left++
@@ -465,6 +435,12 @@ func TestToldWhileAMarkIsOpen(t *testing.T) {
 				}
 			}
 		}
+	}
+	h.steps.hold = true
+	h.CollectMinor()
+	h.steps.hold = false
+	if !h.steps.on {
+		t.Fatal("no mark in steps is open")
 	}
 	g.look()
 	if reads <= len(young) || left != 0 || unknown != 0 {

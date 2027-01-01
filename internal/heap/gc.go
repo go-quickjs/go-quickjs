@@ -410,7 +410,7 @@ func (h *Heap) safepoint(steps int, force bool) {
 	if h.bgGoGCDone.Load() && h.bgGoGCDone.Swap(false) {
 		h.SweepDroppedHostRoots()
 	} else {
-		h.DrainHostRootCleanups()
+		h.LookDropped()
 	}
 	if h.cfg.Stress != 0 {
 		if !force && !h.gcDue && !h.majorDue && !h.markDue && !h.quietDue && !h.stepDue() {
@@ -1592,9 +1592,8 @@ func (h *Heap) collectMinor() {
 	v := &Visitor{h: h, isMajor: false, skipsOld: !h.lists()}
 	h.beginGoStack(false)
 
-	// Clear the stacks' and the handles' stale slots, run the cleanups of host
-	// roots, trace the strong roots and what is old and remembered.
-	h.DrainHostRootCleanups()
+	// Clear the stacks' and the handles' stale slots, trace the strong roots and what
+	// is old and remembered.
 	for _, st := range h.stacks {
 		st.prepareAndTrace(v, true)
 	}

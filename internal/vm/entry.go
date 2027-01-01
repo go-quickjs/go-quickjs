@@ -190,6 +190,9 @@ func (g *EntryGuard) exit() {
 		}
 	}
 	if r.entryDepth != 0 {
+		if r.heap.Waits() {
+			r.nestedSafepoint(g)
+		}
 		r.entered = g.prevEntered
 		return
 	}
@@ -209,10 +212,9 @@ func (g *EntryGuard) exit() {
 	r.giveUp()
 }
 
-// entrySafepoint makes the collection that is due as the outermost entry ends
-// normally with nothing of the runtime's running. A host that calls no script
-// -- it sets properties, reads them, makes values -- comes to no other
-// safepoint: a loop of them had grown the heap past any limit. It is the end
+// entrySafepoint makes the collection that is due as an entry ends normally. A host
+// that calls no script -- it sets properties, reads them, makes values -- comes to no
+// other safepoint: a loop of them had grown the heap past any limit. It is the end
 // and not the beginning, for what the entry returns is in roots by then,
 // while a method that begins may hold its receiver's value without the root.
 func (r *Runtime) entrySafepoint() {
@@ -221,6 +223,23 @@ func (r *Runtime) entrySafepoint() {
 			r.safepointGC()
 		}
 	}
+}
+
+// nestedSafepoint is entrySafepoint for an entry within another. A function of the host's
+// may make values for as long as it likes in one call of a script's. The engine's functions
+// that wait for it have what they hold where a collection finds it, as for a script that it
+// calls: on the goroutine's stack, which is read, or in roots, or they hold collections off.
+// So none is made on another goroutine than theirs.
+//
+//go:noinline
+func (r *Runtime) nestedSafepoint(g *EntryGuard) {
+	if g.active || g.foreign || r.releaseDue || r.heapClosed || r.heap.ScansStack() && g.prevG != heap.Goroutine() {
+		return
+	}
+	r.uses++ // for the stack to be read though no frame waits
+	r.entrySafepoint()
+	r.uses--
+	r.heap.Waited()
 }
 
 // EnterNoGC increments the runtime's collection-deferral depth.

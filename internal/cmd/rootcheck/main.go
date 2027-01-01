@@ -185,6 +185,16 @@ func set(names ...string) map[string]bool {
 	return m
 }
 
+// hostCode are the fields of package vm's that have code of the host's, which may call the
+// runtime again: a collection may come as such a call ends (EntryGuard.exit). Those the
+// public package gives code of its own, which calls the host's, are found by that.
+var hostCode = set("Serialize", "Transfer", "Revive", "run")
+
+// hostErrors are the functions of package vm's that ask an error of the host's for its
+// text: the public package's Error asks the runtime for that of what was thrown. All
+// others ask one of the engine's.
+var hostErrors = set("Runtime.ThrowError", "HostPromise.RejectError", "Runtime.loaderError$1")
+
 func vmRules() rules {
 	return rules{
 		refs: set("Value", "Object", "String", "Symbol", "BigInt", "upvalue", "accessor", "Atom"),

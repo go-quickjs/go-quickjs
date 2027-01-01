@@ -347,11 +347,11 @@ func TestHeapRootSlotGeneration(t *testing.T) {
 		t.Fatalf("reused slot = (%d, %d), want (%d, %d)", c2.Slot(), c2.Gen(), slot1, gen1+1)
 	}
 
-	// Duplicate release on c1 and simulated late cleanup with old (slot1, gen1)
-	// must NOT release c2.
+	// A second release of c1, and one of its slot's old generation, must NOT release c2.
 	h.ReleaseHostRoot(c1)
-	h.hostRoots.queue.push(slot1, gen1)
-	h.DrainHostRootCleanups()
+	if h.hostRoots.freeSlot(slot1, gen1) {
+		t.Errorf("slot %d was freed by its old generation %d", slot1, gen1)
+	}
 
 	got, ok := h.ReadHostRoot(c2)
 	if !ok || got != ObjectValue(obj2) {
@@ -360,7 +360,7 @@ func TestHeapRootSlotGeneration(t *testing.T) {
 	// Verify generation saturation at math.MaxUint32 permanently retires a slot
 	// (hold c2 across this block so cMax takes a fresh slot from the table).
 	defer h.ReleaseHostRoot(c2)
-	h.hostRoots.initialGenForSet = math.MaxUint32
+	h.hostRoots.endNext()
 	cMax := h.NewHostRoot(ObjectValue(obj1))
 	maxSlot := cMax.Slot()
 	if cMax.Gen() != math.MaxUint32 {
@@ -371,7 +371,6 @@ func TestHeapRootSlotGeneration(t *testing.T) {
 		t.Fatalf("HostRootsRetiredCount = %d, want 1", h.HostRootsRetiredCount())
 	}
 	// Next allocation must get a fresh slot index, NOT maxSlot.
-	h.hostRoots.initialGenForSet = 0
 	cNext := h.NewHostRoot(ObjectValue(obj2))
 	if cNext.Slot() == maxSlot {
 		t.Fatalf("retired saturated slot %d was reused", maxSlot)

@@ -3,7 +3,6 @@ package heap
 import (
 	"math"
 	"runtime"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -149,43 +148,6 @@ func (h *Heap) prepareAndTraceHandles(v *Visitor, mutateState bool) {
 
 // --- HostRoots & RootCell (docs/engine-heap-design.md, "Public values") ---
 
-type rootCleanupEntry struct {
-	slot uint32
-	gen  uint32
-}
-
-// rootCleanupQueue is a standalone thread-safe queue referenced by RootCell
-// cleanups. It holds NO pointer to *Heap or *Runtime so cleanups never keep
-// an abandoned runtime alive.
-type rootCleanupQueue struct {
-	mu      sync.Mutex
-	pending []rootCleanupEntry
-	some    atomic.Bool // whether pending has any, for drain to read alone
-	first   func()      // called for the first of them (Heap.OnDropped), on Go's goroutine for cleanups
-}
-
-func (q *rootCleanupQueue) push(slot, gen uint32) {
-	q.mu.Lock()
-	q.pending = append(q.pending, rootCleanupEntry{slot: slot, gen: gen})
-	first := !q.some.Swap(true)
-	q.mu.Unlock()
-	if first && q.first != nil {
-		q.first()
-	}
-}
-
-func (q *rootCleanupQueue) drain(dst []rootCleanupEntry) []rootCleanupEntry {
-	if !q.some.Load() {
-		return dst
-	}
-	q.mu.Lock()
-	dst = append(dst, q.pending...)
-	q.pending = q.pending[:0]
-	q.some.Store(false)
-	q.mu.Unlock()
-	return dst
-}
-
 // ClosedValue is what a RootCell knows of its value once the heap has closed,
 // recorded right before Close() unmaps the cage (docs/engine-heap-design.md, "Closing a runtime").
 type ClosedValue struct {
@@ -212,13 +174,14 @@ const (
 )
 
 // RootCell is the Go-heap handle backing a public Value, vm.Root, or Realm.
-// It names one slot of HostRoots by (slot, gen) and registers a Go cleanup.
+// It names one slot of HostRoots by (slot, gen), and is found dead by the weak pointer of
+// its group, or its own (groups.go).
 type RootCell struct {
 	slot     uint32
 	gen      uint32
 	released atomic.Bool
-	cleanup  runtime.Cleanup
 	closed   *ClosedValue
+	group    *rootGroup // nil once that is broken up, or the value let go of
 }
 
 // Released reports whether Release has already been called on this cell.
@@ -249,14 +212,36 @@ type hostRootSlot struct {
 	val      Value
 	gen      uint32
 	no       uint32 // how many had been made before it (hostRootTable.made)
-	weakCell weak.Pointer[RootCell]
 	nextFree uint32
 	inUse    bool
+	grouped  bool // the cell is in a group
+}
+
+const (
+	rootShift = 10
+	rootSlots = 1 << rootShift
+	// rootsFirst is how many the first chunk begins with.
+	rootsFirst = 16
+)
+
+// rootChunk is rootSlots of the table's slots. One that has none in use is let go of
+// after a look (giveChunks): what the host has dropped keeps its slots until a cycle of
+// Go's has told so, and the slots are alive to Go meanwhile, which lets its heap grow by
+// as much again until the next. A table that only grew had a million, with a few hundred
+// values alive.
+type rootChunk struct {
+	slots     []hostRootSlot           // Go's collector finds no pointer there
+	cells     []weak.Pointer[RootCell] // of those in use that are not grouped; it may be shorter
+	free      uint32                   // the first of a list of free ones, by its place here, plus 1
+	used      int                      // how many are in use
+	gen       uint32                   // where the generations of the slots made here begin
+	most      uint32                   // the highest that one of them has come to
+	saturated bool                     // one has come to the end of its generations: these stay
 }
 
 type hostRootTable struct {
-	slots            []hostRootSlot // slot 0 reserved/unused
-	freeHead         uint32
+	chunks           []rootChunk // of which the first stays; its slot 0 is not used
+	room             int         // no chunk before this one has a slot free
 	liveCount        int
 	retiredCount     int
 	built            map[uint32]builtRoot // by slot, what the host's realms are made of (EndBuilt)
@@ -289,15 +274,17 @@ type hostRootTable struct {
 	found, foundThen uint64 // how many Go's collector had found dropped, and by the last major collection
 	madeThen         uint64 // and what had been allocated by then
 	waitedAt         uint64 // what had been allocated when the host last waited for one
-	queue            *rootCleanupQueue
-	drainScratch     []rootCleanupEntry
-	initialGenForSet uint32 // 0 normally; tests may set near MaxUint32 for saturation tests
+	lookedAt         uint64 // the cycles counted (gopace.Passed) as the slots were last looked through (LookDropped)
+	when             Looks
+	lookFrom         int    // the chunk at which a look in parts goes on, 0 where none is under way,
+	lookBegan        uint64 // and the cycles counted as it began
+	groups           rootGroups
+	broke            bool // some were broken up since the last major collection
 }
 
 func newHostRootTable() hostRootTable {
 	return hostRootTable{
-		slots: make([]hostRootSlot, 1, 64),
-		queue: &rootCleanupQueue{},
+		chunks: []rootChunk{{gen: 1}},
 
 		cycles:   gopace.Begun(),
 		cycleAt:  math.MaxUint64,
@@ -305,98 +292,143 @@ func newHostRootTable() hostRootTable {
 	}
 }
 
-func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
-	var idx uint32
-	if t.freeHead != 0 {
-		idx = t.freeHead
-		t.freeHead = t.slots[idx].nextFree
-		t.slots[idx].nextFree = 0
-	} else {
-		idx = uint32(len(t.slots))
-		gen := t.initialGenForSet
-		if gen == 0 {
-			gen = 1
+// at is the slot idx, nil where there is none.
+func (t *hostRootTable) at(idx uint32) *hostRootSlot {
+	if c := int(idx >> rootShift); c < len(t.chunks) {
+		if slots := t.chunks[c].slots; int(idx%rootSlots) < len(slots) {
+			return &slots[idx%rootSlots]
 		}
-		t.slots = append(t.slots, hostRootSlot{gen: gen})
 	}
-	s := &t.slots[idx]
-	s.val = val
-	s.inUse, s.no = true, uint32(t.made)
-	s.weakCell = weak.Pointer[RootCell]{}
+	return nil
+}
+
+func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
+	c := &t.chunks[t.room]
+	if c.free == 0 {
+		c = t.nextRoom()
+	}
+	at := c.free - 1
+	s := &c.slots[at]
+	c.free = s.nextFree
+	c.used++
+	s.val, s.no, s.nextFree, s.inUse, s.grouped = val, uint32(t.made), 0, true, true
 	t.liveCount++
 	t.madeSinceGoGC++
 	t.made++
 	if !val.IsRecordNumber() {
 		t.given++
 	}
-	return idx, s.gen
+	return uint32(t.room)<<rootShift + at, s.gen
+}
+
+// nextRoom has room be the first chunk with a slot free, making slots if none has.
+func (t *hostRootTable) nextRoom() *rootChunk {
+	for t.chunks[t.room].free == 0 && len(t.chunks[t.room].slots) == rootSlots {
+		if t.room++; t.room == len(t.chunks) {
+			t.chunks = append(t.chunks, rootChunk{gen: 1})
+		}
+	}
+	c := &t.chunks[t.room]
+	if c.free != 0 {
+		return c
+	}
+	// The first grows to its size, for most runtimes of a host with many are given next to
+	// nothing.
+	n, size := len(c.slots), rootSlots
+	if t.room == 0 {
+		size = max(rootsFirst, min(2*n, rootSlots))
+	}
+	slots := make([]hostRootSlot, size)
+	copy(slots, c.slots)
+	for i := n; i < size; i++ {
+		slots[i].gen, slots[i].nextFree = c.gen, uint32(i+2)
+	}
+	slots[size-1].nextFree = 0
+	c.slots, c.free = slots, uint32(n+1)
+	if t.room == 0 && n == 0 {
+		c.free = 2 // no cell has the slot 0
+	}
+	return c
+}
+
+// freeBuilt is freeSlot's of what the value in the slot idx is made of, if that is noted.
+func (t *hostRootTable) freeBuilt(idx uint32) {
+	b, ok := t.built[idx]
+	if !ok {
+		return
+	}
+	t.dropped += b.bytes
+	if b.majors == t.held.majors {
+		t.held.bytes -= b.bytes
+		t.held.records -= b.records
+	}
+	delete(t.built, idx)
 }
 
 func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
-	if idx == 0 || int(idx) >= len(t.slots) {
+	s := t.at(idx)
+	if s == nil || !s.inUse || s.gen != gen {
 		return false
 	}
-	s := &t.slots[idx]
-	if !s.inUse || s.gen != gen {
-		return false
-	}
-	if b, ok := t.built[idx]; ok {
-		t.dropped += b.bytes
-		if b.majors == t.held.majors {
-			t.held.bytes -= b.bytes
-			t.held.records -= b.records
-		}
-		delete(t.built, idx)
+	if len(t.built) != 0 {
+		t.freeBuilt(idx)
 	}
 	t.freed++
 	if !t.isYoung(s) {
 		t.freedOld++
 	}
-	s.inUse = false
+	c, at := &t.chunks[idx>>rootShift], idx%rootSlots
+	if !s.grouped {
+		t.groups.single--
+		c.cells[at] = weak.Pointer[RootCell]{}
+	}
+	s.inUse, s.grouped = false, false
 	s.val = Undefined
-	s.weakCell = weak.Pointer[RootCell]{}
 	t.liveCount--
+	c.used--
 	if s.gen == math.MaxUint32 {
 		// Saturated generation: never reuse this slot again (TestHeapRootSlotGeneration).
 		t.retiredCount++
+		c.saturated = true
 		return true
 	}
 	s.gen++
-	s.nextFree = t.freeHead
-	t.freeHead = idx
+	c.most = max(c.most, s.gen)
+	s.nextFree = c.free
+	c.free = at + 1
+	t.room = min(t.room, int(idx>>rootShift))
 	return true
+}
+
+// giveChunks lets go of the chunks that have no slot in use. The slots that take their
+// place later begin where the generations of these have come to: a cell that names one of
+// these names none of those.
+func (t *hostRootTable) giveChunks() {
+	for i := 1; i < len(t.chunks); i++ {
+		if c := &t.chunks[i]; c.used == 0 && c.slots != nil && !c.saturated {
+			t.chunks[i] = rootChunk{gen: max(c.gen, c.most)}
+		}
+	}
 }
 
 // NewHostRoot allocates a host-root slot for val and returns its RootCell.
 func (h *Heap) NewHostRoot(val Value) *RootCell {
-	h.DrainHostRootCleanups()
 	h.noteCycle()
 	idx, gen := h.hostRoots.allocSlot(val)
-	cell := &RootCell{slot: idx, gen: gen}
-	h.hostRoots.slots[idx].weakCell = weak.Make(cell)
-	q := h.hostRoots.queue
-	cell.cleanup = runtime.AddCleanup(cell, func(arg struct {
-		q    *rootCleanupQueue
-		slot uint32
-		gen  uint32
-	}) {
-		arg.q.push(arg.slot, arg.gen)
-	}, struct {
-		q    *rootCleanupQueue
-		slot uint32
-		gen  uint32
-	}{q: q, slot: idx, gen: gen})
+	group := h.join(idx)
+	cell := &RootCell{slot: idx, gen: gen, group: group}
+	group.cells = append(group.cells, cell)
+	if h.hostRoots.groups.left != 0 {
+		h.breakSome(1)
+	}
 	return cell
 }
 
-// OnDropped has f called, on another goroutine, as Go's collector has found the first of
-// the cells dead that the host has dropped, and again once those have been let go of
-// (DrainHostRootCleanups). It is set before there is any, and f keeps no runtime alive.
-func (h *Heap) OnDropped(f func()) { h.hostRoots.queue.first = f }
-
-// DroppedWaits reports whether cells were found dead whose slots have not been let go
-// of yet.
-func (h *Heap) DroppedWaits() bool { return h.hostRoots.queue.some.Load() }
+// DroppedWaits reports whether cells have been found dead since the last major collection,
+// or may be by the next cycle of Go's, since groups were broken up.
+func (h *Heap) DroppedWaits() bool {
+	return h.hostRoots.found != h.hostRoots.foundThen || h.hostRoots.broke
+}
 
 // DroppedAtRest is what the host may have dropped of a heap that has just been
 // collected, for Go's collector alone to say: all that is in use, where the host has
@@ -431,7 +463,7 @@ func (h *Heap) noteAlive() {
 	t.own, t.givenThen = min(t.own, t.alive), t.given
 	t.heldThen, t.freedThen, t.asked = t.liveCount, t.freed, false
 	t.foundThen, t.unheard, t.told, t.madeThen = t.found, false, false, h.madeAll()
-	t.payloads = h.externs.goBytes
+	t.payloads, t.broke = h.externs.goBytes, false
 	t.largeThen = h.largeInUse()
 	h.noteGoal()
 	if !goMemory {
@@ -456,6 +488,7 @@ func (h *Heap) noteCycle() {
 func (h *Heap) CycleSeen() {
 	t := &h.hostRoots
 	t.seen, t.seenWas = uint32(t.made), t.seen
+	t.groups.marked, t.groups.armed = max(t.groups.marked, t.groups.armed), t.made
 }
 
 // noteLook is that a cycle of Go's has told of what the host dropped, and that the next
@@ -489,9 +522,12 @@ func (t *hostRootTable) isYoung(s *hostRootSlot) bool { return int32(s.no-t.know
 // that is known.
 func (h *Heap) markYoung(v *Visitor) {
 	t := &h.hostRoots
-	for i := 1; i < len(t.slots); i++ {
-		if s := &t.slots[i]; s.inUse && t.isYoung(s) {
-			v.VisitValue(s.val)
+	for c := range t.chunks {
+		slots := t.chunks[c].slots
+		for i := range slots {
+			if s := &slots[i]; s.inUse && t.isYoung(s) {
+				v.VisitValue(s.val)
+			}
 		}
 	}
 }
@@ -661,7 +697,7 @@ func (h *Heap) Unheard() bool { return h.hostRoots.unheard }
 func (h *Heap) caughtUp() {
 	if h.waitForGo() {
 		h.noteLook()
-		h.bgGoGCDone.Store(true)
+		h.LookSoon()
 		h.RequestMajorGC()
 	}
 }
@@ -686,12 +722,12 @@ func (h *Heap) collectDropped() bool {
 	return true
 }
 
-// DroppedFound is asked between turns while Go's collector marks, and so nothing can
-// be looked for: whether what the cleanups of the cycle before tell is worth an
-// AfterGoCycle as it is. A host whose turns are short and leave much, on Go's heap or
-// here, had the collector mark whenever it called in.
+// DroppedFound is asked while Go's collector marks, when a look is seldom made (mayLook):
+// whether there was one, of what the cycles before have found, and is worth an AfterGoCycle
+// as it is. A host whose turns are short and leave much, on Go's heap or here, had the
+// collector mark whenever it called in.
 func (h *Heap) DroppedFound() bool {
-	return !h.closed && h.DrainHostRootCleanups() != 0 && h.droppedFreed()
+	return !h.closed && h.SweepDroppedHostRoots() != 0 && h.droppedFreed()
 }
 
 // ReleaseHostRoot explicitly frees cell's slot (idempotent across copies).
@@ -702,67 +738,143 @@ func (h *Heap) ReleaseHostRoot(cell *RootCell) {
 	if !cell.released.CompareAndSwap(false, true) {
 		return
 	}
-	cell.cleanup.Stop()
+	cell.group = nil // which a copy of the value would else hold, with all in it
 	h.hostRoots.freeSlot(cell.slot, cell.gen)
 	runtime.KeepAlive(cell)
 }
 
-// DrainHostRootCleanups frees any slots whose Go cleanups have queued.
+// SweepDroppedHostRoots lets go of what the host has dropped, as far as Go's collector has
+// found it dead, and returns how many values that were. While Go marks it may look for
+// nothing (mayLook).
 //
 // It may be on another goroutine than the runtime's (CollectIdle), beside a method of a
 // public value's that has yet to take the runtime from it. So a method that has read
 // what the value names keeps the value's RootCell until it has the runtime, or is done
 // (package quickjs, Value.keep).
-func (h *Heap) DrainHostRootCleanups() int {
-	if !h.hostRoots.queue.some.Load() {
-		return 0 // most: each job of a promise asks
-	}
-	h.hostRoots.drainScratch = h.hostRoots.queue.drain(h.hostRoots.drainScratch[:0])
-	freed := 0
-	for _, e := range h.hostRoots.drainScratch {
-		if h.hostRoots.freeSlot(e.slot, e.gen) {
-			freed++
-		}
-	}
-	h.hostRoots.found += uint64(freed)
-	h.hostRoots.drainScratch = h.hostRoots.drainScratch[:0]
-	return freed
-}
-
-// SweepDroppedHostRoots drains queued cleanups AND sweeps every active slot
-// whose weak.Pointer has cleared (Rule 3: does not wait for cleanup goroutines).
-//
-// Not while Go's collector marks: a weak pointer read then keeps what it names
-// for that cycle, and where a sweep came in each of Go's cycles no dropped cell
-// was ever found dead. What the cycle finds is told by the cleanups, or by a
-// sweep after it.
 func (h *Heap) SweepDroppedHostRoots() int {
-	if h.GoMarks != nil && h.GoMarks() {
-		return h.DrainHostRootCleanups()
+	if h.hostRoots.liveCount == 0 || !h.mayLook(gopace.Passed()) {
+		return 0
 	}
 	return h.SweepDroppedSinceCycle()
+}
+
+// Looks says when weak pointers may be read that are to tell what has been dropped. The
+// zero value is ready.
+//
+// A weak pointer read while Go's collector marks keeps what it names for that cycle: where
+// a look came in each of Go's cycles no dropped cell was ever found dead. So most looks are
+// between two marks. But a host may come by in marks alone, beside a goroutine that
+// allocates all the time. So a look may be in a mark, though not before the whole mark of
+// another cycle has gone by since the last one, wherever that was. What a look in a mark has
+// kept that cycle finds dead; and who looks between marks looks in none.
+type Looks struct {
+	at uint64 // how many cycles are to be counted for one in a mark
+}
+
+// May reports whether there may be a look now, passed cycles of Go's having been counted
+// (gopace.Passed). marks says that Go marks, or may.
+func (l *Looks) May(passed uint64, marks bool) bool {
+	if l.at == 0 {
+		l.at = passed + 2
+	}
+	return !marks || passed >= l.at
+}
+
+// Made is that there has been one, or a part of one.
+func (l *Looks) Made() { l.at = gopace.Passed() + 2 }
+
+// mayLook reports whether the slots may be looked through now (Looks).
+func (h *Heap) mayLook(passed uint64) bool {
+	return h.hostRoots.when.May(passed, h.GoMarks != nil && h.GoMarks())
+}
+
+// looked is that the slots have all been looked through, which was begun with passed cycles
+// counted.
+func (h *Heap) looked(passed uint64) {
+	t := &h.hostRoots
+	t.lookedAt, t.lookFrom = passed, 0
+	t.when.Made()
+	t.groups.noteMarked(t.made, passed)
+	t.giveChunks()
 }
 
 // SweepDroppedSinceCycle is SweepDroppedHostRoots for a caller that has just had
 // Go's collector run a whole cycle (runtime.GC), and is to be told all that it
 // found. So it looks though Go marks again: the next cycle, another goroutine's or
-// Go's own, may have begun by now, and the cleanups may not have run. A cell that
+// Go's own, may have begun by now. A cell that
 // was found dead is told dead in that mark too. What the look keeps is what the
 // host has dropped since that cycle's mark, for one cycle more, and the next cycle
 // a caller has run begins after that one's end.
 func (h *Heap) SweepDroppedSinceCycle() int {
-	drained, freed := h.DrainHostRootCleanups(), 0
-	for i := 1; i < len(h.hostRoots.slots); i++ {
-		s := &h.hostRoots.slots[i]
-		if !s.inUse {
-			continue
-		}
-		if s.weakCell.Value() == nil && h.hostRoots.freeSlot(uint32(i), s.gen) {
-			freed++
+	passed := gopace.Passed()
+	freed := h.lookAtGroups() + h.freeDropped(0, len(h.hostRoots.chunks))
+	h.looked(passed)
+	return freed
+}
+
+// lookChunks is how many chunks of slots are looked through at a time by LookDropped: some
+// 50 microseconds of reading weak pointers.
+const lookChunks = 8
+
+// LookDropped looks through a part of the slots, where a cycle of Go's has ended since they
+// were last looked through, or else breaks up a few groups that are to be. It returns how
+// many slots it let go of, and whether there is more to do now.
+func (h *Heap) LookDropped() (freed int, more bool) {
+	t := &h.hostRoots
+	if t.liveCount == 0 || h.closed {
+		return 0, false
+	}
+	passed := gopace.Passed()
+	if passed == t.lookedAt || !h.mayLook(passed) {
+		h.breakSome(4)
+		return 0, t.groups.left != 0
+	}
+	from := t.lookFrom
+	if from == 0 {
+		t.lookBegan = passed
+		freed = h.lookAtGroups()
+	}
+	to := min(from+lookChunks, len(t.chunks))
+	freed += h.freeDropped(from, to)
+	if to == len(t.chunks) || t.groups.single == 0 {
+		h.looked(t.lookBegan)
+		return freed, t.groups.left != 0
+	}
+	t.lookFrom = to
+	return freed, true
+}
+
+// LookSoon has the next safepoint look through the slots, and the host's next call or read
+// come to one. It may be called on any goroutine.
+func (h *Heap) LookSoon() {
+	h.bgGoGCDone.Store(true)
+	h.wait()
+}
+
+// CycleWaits reports whether a cycle of Go's has ended since the slots were looked through,
+// where there are any.
+func (h *Heap) CycleWaits() bool {
+	return h.hostRoots.liveCount != 0 && gopace.Passed() != h.hostRoots.lookedAt
+}
+
+// freeDropped frees those of the slots of the chunks from from up to to whose cells are in
+// no group, and dead.
+func (h *Heap) freeDropped(from, to int) (freed int) {
+	t := &h.hostRoots
+	if t.groups.single == 0 {
+		return 0
+	}
+	for c := from; c < to; c++ {
+		slots, cells := t.chunks[c].slots, t.chunks[c].cells
+		for i := range cells {
+			s := &slots[i]
+			if s.inUse && !s.grouped && cells[i].Value() == nil && t.freeSlot(uint32(c<<rootShift+i), s.gen) {
+				freed++
+			}
 		}
 	}
-	h.hostRoots.found += uint64(freed)
-	return drained + freed
+	t.found += uint64(freed)
+	return freed
 }
 
 // HostRootsLiveCount returns the number of currently active host-root slots.
@@ -776,13 +888,17 @@ func (h *Heap) SnapshotHostRoots(fn func(cell *RootCell, val Value)) {
 	if h == nil || h.closed || h.Broken() || fn == nil {
 		return
 	}
-	for i := 1; i < len(h.hostRoots.slots); i++ {
-		s := &h.hostRoots.slots[i]
-		if !s.inUse {
-			continue
-		}
-		if c := s.weakCell.Value(); c != nil && !c.released.Load() {
-			fn(c, s.val)
+	h.BreakGroups() // a value that is kept is to hold no other's
+	for c := range h.hostRoots.chunks {
+		slots, cells := h.hostRoots.chunks[c].slots, h.hostRoots.chunks[c].cells
+		for i := range slots {
+			s := &slots[i]
+			if !s.inUse || s.grouped {
+				continue // one that is grouped still has been found dead
+			}
+			if c := cells[i].Value(); c != nil && !c.released.Load() {
+				fn(c, s.val)
+			}
 		}
 	}
 }
@@ -791,7 +907,7 @@ func (h *Heap) SnapshotHostRoots(fn func(cell *RootCell, val Value)) {
 // own (Rule 2 of "Values a host has dropped"), and reports false where one so
 // asked for is under way.
 func (h *Heap) triggerBackgroundGoGC() bool {
-	if !gopace.Collect(h.goGC, func() { h.bgGoGCDone.Store(true) }) {
+	if !gopace.Collect(h.goGC, h.LookSoon) {
 		return false
 	}
 	h.hostRoots.madeSinceGoGC = 0
@@ -838,18 +954,23 @@ func (h *Heap) markHostRoots(v *Visitor) {
 		return
 	}
 	t := &h.hostRoots
-	for i := 1; i < len(t.slots); i++ {
-		if s := &t.slots[i]; s.inUse && !t.isYoung(s) {
-			v.VisitValue(s.val)
+	for c := range t.chunks {
+		slots := t.chunks[c].slots
+		for i := range slots {
+			if s := &slots[i]; s.inUse && !t.isYoung(s) {
+				v.VisitValue(s.val)
+			}
 		}
 	}
 }
 
 func (h *Heap) traceHostRoots(v *Visitor) {
-	for i := 1; i < len(h.hostRoots.slots); i++ {
-		s := &h.hostRoots.slots[i]
-		if s.inUse {
-			v.VisitValue(s.val)
+	for c := range h.hostRoots.chunks {
+		slots := h.hostRoots.chunks[c].slots
+		for i := range slots {
+			if s := &slots[i]; s.inUse {
+				v.VisitValue(s.val)
+			}
 		}
 	}
 }
@@ -861,10 +982,12 @@ func (h *Heap) ForEachHostRoot(fn func(Value)) {
 	if h == nil || h.closed || fn == nil {
 		return
 	}
-	for i := 1; i < len(h.hostRoots.slots); i++ {
-		s := &h.hostRoots.slots[i]
-		if s.inUse {
-			fn(s.val)
+	for c := range h.hostRoots.chunks {
+		slots := h.hostRoots.chunks[c].slots
+		for i := range slots {
+			if s := &slots[i]; s.inUse {
+				fn(s.val)
+			}
 		}
 	}
 }

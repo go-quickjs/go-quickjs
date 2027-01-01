@@ -495,6 +495,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 					}
 				case r != nil && types.IsInterface(r.Type()):
 					for _, m := range methods[o.Name()] {
+						if types.Identical(r.Type(), errorType) && !g.outside(f) && g.outside(m) && !hostErrors[f.name] {
+							continue
+						}
 						if types.Implements(m.sig.Recv().Type(), r.Type().Underlying().(*types.Interface)) {
 							c.to = append(c.to, m)
 						}
@@ -534,7 +537,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 				}
 				if s.open {
 					c.to = append(c.to, g.like(sig)...)
-					if g.outside(f) {
+					if g.outside(f) || hostCode[o.Name()] {
 						c.sink = "the host's " + o.Name()
 					}
 				}

@@ -141,6 +141,7 @@ type Heap struct {
 	hostRoots       hostRootTable
 	hostRootGoGCs   atomic.Uint64
 	bgGoGCDone      atomic.Bool
+	waits           atomic.Bool // something may wait for a safepoint (Waits)
 	allocSinceGoGC  uint64
 	goPace          *gopace.Heap
 	nearLimit       bool    // the process's memory is near the limit the host set for Go's
@@ -338,6 +339,7 @@ func New(cfg Config) (*Heap, error) {
 	h.goStack.on = !cfg.NoStackScan && goStackError() == nil
 	h.gapped = cfg.Gaps && h.goStack.on
 	h.spans.whole = h.lists()
+	h.Waited()
 	return h, nil
 }
 
@@ -407,6 +409,7 @@ func (h *Heap) setDue() {
 
 func (h *Heap) askNow() {
 	h.gcDue = true
+	h.wait()
 	if h.noGC > 0 {
 		h.noGCReconcile = true
 	} else if h.OnDue != nil {
@@ -1067,6 +1070,22 @@ func (h *Heap) allocRawArray(byteCap uint32) (Ref, error) {
 	hdr.ByteCap = byteCap
 	hdr.ByteLen = byteCap
 	return ref, nil
+}
+
+// ObjectInRoom is AllocObjectWithFlags for an object with no slots of its own, where it has
+// room beside the last one made: it asks for no collection and no memory, and so returns
+// RefNull where there is none. What it makes is counted as what AllocObject does is, at the
+// room's end (reconcileLimit).
+func (h *Heap) ObjectInRoom(shapeID uint32, objFlags uint16) Ref {
+	addr := h.cursor
+	if ObjectHdrSize > h.limit-addr {
+		return RefNull
+	}
+	h.cursor = addr + ObjectHdrSize
+	ref := h.cage.refOf(addr)
+	obj := (*[2]uint64)(h.cage.ptrAt(ref))
+	obj[0], obj[1] = youngWord(KindObject, objFlags, shapeID), valsWord(RefNull, 0)
+	return ref
 }
 
 // AllocObject allocates an ordinary Object with inlineCap inline property slots.

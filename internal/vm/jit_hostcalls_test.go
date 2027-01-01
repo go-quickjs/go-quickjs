@@ -3,177 +3,208 @@
 package vm
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// hostCallsSetup's native callees make calls of Go on their own frames
-// (jitRegFrameOp) two levels below the run, each a level whose words the
-// run's context holds with no view made (jitRegFrameCallee): a rest
-// parameter's array, an arguments object and reads of the arguments
-// without one, new.target in a plain call and in a class's constructor,
-// closures their pools run out of, a scope's end closing a loop's
-// bindings, a derived constructor's arrow reading this; a generator whose
-// frame op reads its arguments, its level the view's way; a loop long
-// enough to poll in a callee, and calls in tail position from one. And
-// what runs no script: an iterator's return() that throws and reads its
-// own stack trace from a callee's for-of break, a generator closed in
-// place by one, and awaits in a callee, of a settled promise and of one
-// that suspends it.
+// hostCallsSetup's functions call the host's in each way that native code has for a call
+// of Go. The host's functions are: first and second, which give one of their arguments;
+// three and yes, which give 3 and true; self, which gives its this; pulled, which gives an
+// iterator's next result, and closed, its return's.
 const hostCallsSetup = `
-	function rp(a, ...r) { return r.length * 10 + a + (r[1] | 0) }
-	function rpc(x) { return rp(x, 1, 2, x) + rp(x) }
-	function frest(n) { let s = 0; for (let i = 0; i < n; i++) s += rpc(i % 7); return s }
-
-	function ao(a) { 'use strict'; return arguments.length * 100 + arguments[arguments.length - 1] }
-	function ar() { let t = 0; for (let i = 0; i < arguments.length; i++) t += arguments[i]; return t * 3 + arguments.length }
-	function aoc(x) { return ao(x, 2, x + 1) + ar(x, 4) + ar() }
-	function fargs(n) { let s = 0; for (let i = 0; i < n; i++) s += aoc(i % 9); return s }
-
-	function ntp() { return new.target === undefined ? 1 : 2 }
-	class P { constructor(x) { this.t = (new.target === P ? 10 : 20) + x } }
-	class Q extends P { constructor(x) { super(x); this.u = new.target === Q ? 1 : 3 } }
-	function ntc(x) { const p = new P(x), q = new Q(x); return ntp() + p.t + q.t + q.u }
-	function fnt(n) { let s = 0; for (let i = 0; i < n; i++) s += ntc(i % 5); return s }
-
-	function mk(x) { const a = () => x + 1, b = function () { return x * 2 }; return a() + b() }
-	function lets(x) { const fs = []; for (let i = 0; i < 3; i++) fs.push(() => i + x); let t = 0; for (const f of fs) t += f(); return t }
-	class A { constructor() { this.a = 1 } }
-	class B extends A { constructor(x) { super(); const f = () => this; this.ok = f() === this ? x : -x } }
-	function clc(x) { return mk(x) + lets(x) + new B(x).ok }
-	function fcl(n) { let s = 0; for (let i = 0; i < n; i++) s += clc(i % 11); return s }
-
-	function* ga(n) { for (let i = 0; i < n; i++) yield arguments.length + i }
-	function gac(x) { let t = 0; for (const v of ga(x % 4, 9)) t += v; return t }
-	function fgen(n) { let s = 0; for (let i = 0; i < n; i++) s += gac(i); return s }
-
-	function lp(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 7) % 1000003; return s }
-	function lpc(x) { return lp(3000 + x) }
-	function fpoll(n) { let s = 0; for (let i = 0; i < n; i++) s += lpc(i % 13); return s }
-
-	function t1(n) { 'use strict'; return n > 0 ? t2(n - 1) : 7 }
-	function t2(n) { 'use strict'; return t1(n) + 0 }
-	function tz(n) { 'use strict'; return n > 0 ? tz(n - 1) : n }
-	function tlc(x) { return t1(x % 6) + tz(x % 9) }
-	function ftail(n) { let s = 0; for (let i = 0; i < n; i++) s += tlc(i); return s }
-
-	function mkIt() {
-		let i = 0
-		return {
-			[Symbol.iterator]() { return this },
-			next() { return { value: i++, done: false } },
-			return() { throw new Error(new Error('r').stack.split('\n').slice(0, 5).map(l => l.trim()).join('|')) },
+	class Way { constructor(a) { this.a = a } }
+	Object.defineProperty(Way.prototype, 'g', { get: self, set: second }); Way.prototype.m = first;
+	const under = { __proto__: { get p() { return 0 } } }; Object.defineProperty(under.__proto__, 'h', { get: three, set: first });
+	const prim = { [Symbol.toPrimitive]: three }, val = { valueOf: three }, Has = { [Symbol.hasInstance]: yes };
+	const from = { [Symbol.iterator]: self, next: pulled, return: closed, n: 0 };
+	const bound = first.bind(null, { b: 1 }), proxy = new Proxy({ x: { v: 1 } }, { get: second3, has: yes, ownKeys: keys, getOwnPropertyDescriptor: described });
+	class Under extends Set { constructor(a) { super(a) } }
+	const boxed = (n) => { let i = 0; return { [Symbol.iterator]() { return { next() { const k = i++; return Object.defineProperty({ done: k > n, n: { v: k } }, 'value', { get: unpacked }) } } } } };
+	const got = Object.defineProperties({ n: 0 }, { [Symbol.iterator]: { get: give_self }, next: { get: give_pulled }, return: { get: give_closed } });
+	const ends = (n) => { let i = 0; return { [Symbol.iterator]() { return this }, next() { return { value: { v: i++ }, done: i > n } }, return: closed } };
+	function spreads(...a) { return first(...a) } function forwards() { return first.apply(null, arguments) }
+	function calls(n) {
+		let s = 0;
+		for (let i = 0; i < n; i++) {
+			const w = new Way({ v: i });
+			s += first({ v: i }, 't' + i).v + w.m({ v: 2 }, { u: 1 }).v + second('u' + i, { v: 'w' + i }).v.length + w.g.a.v;
+			w.g = { v: i }; under.h = { v: i }; s += under.h;
+			s += bound(i).b + spreads({ v: i }, 2).v + forwards({ v: 5 }, i).v + first(...[{ v: 1 }, i]).v + first.call(null, { v: 7 }).v;
+			s += Reflect.apply(first, null, [{ v: 1 }]).v + [{ v: 1 }, { v: 2 }].map(first)[1].v;
 		}
+		return s;
 	}
-	function brk(x) { for (const v of mkIt()) { if (v > x % 3) break } }
-	function brkc(x) { try { brk(x); return 'none' } catch (e) { return e.message } }
-	function fret(n) { let s = ''; for (let i = 0; i < n; i++) s = brkc(i) + '#' + i; return s }
+	const opens = (n) => ({ [Symbol.iterator]: self, i: 0, n, next() { return { value: { v: this.i++ }, done: this.i > this.n } }, return: closed });
+	function closes(n) { let s = 0; for (let i = 0; i < n; i++) for (const v of ends(4)) { if (v.v === 2) break; s += v.v } return s }
+	function opened(n) { let s = 0; for (let i = 0; i < n; i++) for (const v of opens(4)) { if (v.v === 2) break; s += v.v } return s }
+	const giving = { [Symbol.iterator]() { got.n = 0; return got } };
+	function given(n) { let s = 0; for (let i = 0; i < n; i++) for (const v of giving) { if (v.v === 2) break; s += v.v } return s }
+	function taken(n) { let s = 0; for (let i = 0; i < n; i++) { const [a, b] = i & 1 ? opens(3) : ends(3); s += a.v + b.v } return s }
+	function got3(n) { let s = 0; for (let i = 0; i < n; i++) { got.n = 0; for (const v of got) { if (v.v === 2) break; s += v.v } } return s }
+	function operates(n) {
+		let s = 0;
+		for (let i = 0; i < n; i++) {
+			const t = { v: 'k' + i };
+			s += prim * 2 + (prim < i ? 1 : 0) + (prim == i ? 1 : 0) + (i + prim) + -val + (val & 7) + (val >= i ? 1 : 0) + ` + "`${prim}`" + `.length;
+			s += (t instanceof Has ? 1 : 0) + ({ v: i })[prim === 0 ? 'x' : 'v'] + [1, 2, 3, { v: 4 }][prim].v + t.v.length;
+		}
+		return s;
+	}
+	function iterates(n) {
+		let s = 0;
+		for (let i = 0; i < n; i++) {
+			from.n = 0; for (const v of from) s += v.v;
+			from.n = 0; for (const v of from) { if (v.v === 2) break; s += v.v }
+			from.n = 0; const [a, b, ...c] = from; s += a.v + b.v + c.length;
+			from.n = 0; const [d] = from; s += d.v;
+			from.n = 0; s += [...from, { v: i }].at(-1).v; from.n = 1; s += first(...from).v;
+			from.n = 0; s += new Under(from).size; from.n = 1; s += new Set(from).size; new Promise(first);
+			for (const v of boxed(3)) s += v.v; const [e, f] = boxed(2); s += e.v + f.v;
+			got.n = 0; for (const v of got) { if (v.v === 2) break; s += v.v } got.n = 0; const [h] = got; s += h.v;
+			for (const v of ends(4)) { if (v.v === 2) break; s += v.v } const [g] = ends(3); s += g.v;
+			for (const k in proxy) s += k.length;
+			s += proxy.x.length;
+		}
+		return s;
+	}`
 
-	function* g3() { yield 1; yield 2; yield 3 }
-	function cl3() { const it = g3(); for (const v of it) { if (v === 1) break } const r = it.next(); return (r.done ? 1 : 0) + (r.value === undefined ? 2 : 0) }
-	function cl3c(x) { return cl3() + x }
-	function fclose(n) { let s = 0; for (let i = 0; i < n; i++) s += cl3c(i % 3); return s }
-
-	var acc = []
-	async function aw(p, x) { const v = await p; acc.push(v + x + ':' + new Error('a').stack.split('\n').slice(0, 4).map(l => l.trim()).join('|')) }
-	function awc(i) { aw(Promise.resolve(i), 1); aw(i, 2); aw(new Promise(r => r(i * 2)), 3) }
-	function fawait(n) { acc = []; for (let i = 0; i < n; i++) awc(i); return acc.length }
-`
-
-// TestJITHostCallsWithNoView holds the calls of Go on a native callee's
-// frame made from the run's context with no view of the level
-// (jitHostCall, jitRegFrameCallee), and the polls, calls in tail
-// position, iterator closes and awaits made from such a level, to the
-// interpreter's answers, exactly -- a stack trace's frames and lines
-// among them -- with the native handlers and without, the collector idle
-// and marking, and with the view checks' views made (QJS_TEST_VIEWCHECKS)
-// or not, as production runs; and requires, with no views forced, that
-// operations on a callee's frame were made from its records.
-func TestJITHostCallsWithNoView(t *testing.T) {
+// TestJITHostCallsEndWithACollection: native code calls functions of the host's in each way
+// that it has, and each makes a value by an entry of its own, at whose end a collection
+// overwrites what is dead. The results are those of a runtime that collects nothing there.
+func TestJITHostCallsEndWithACollection(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	type round struct {
-		src   string
-		drain bool
-	}
-	var rounds []round
-	for _, n := range []int{200, 400} {
-		for _, f := range []string{"frest", "fargs", "fnt", "fcl", "fgen", "fpoll", "ftail", "fret", "fclose"} {
-			rounds = append(rounds, round{src: fmt.Sprintf("%s(%d)", f, n)})
-		}
-		rounds = append(rounds, round{src: fmt.Sprintf("fawait(%d)", n), drain: true})
-	}
-	for _, marking := range jitMarkingModes() {
-		for _, native := range []bool{true, false} {
-			for _, views := range []bool{false, true} {
-				t.Run(fmt.Sprintf("marking=%v/native=%v/views=%v", marking, native, views), func(t *testing.T) {
-					t.Parallel()
-					if marking {
-						jitMarkingForTest(t)
+	kinds, native, parts := map[uint64]int{}, 0, map[uint64]int{}
+	host := func(r *Runtime, collects bool) {
+		define := func(name string, f func(this Value, args []Value) Value) {
+			fn := r.NewFunction(name, 0, func(r *Runtime, this Value, args []Value) (Value, error) {
+				if collects {
+					var ctxs []*abi.Context
+					if r.jit != nil { // which the first compile makes
+						ctxs = r.jit.ssaCtxs
 					}
-					jitTestSwitch(t, func(jc *jitTestConfig) {
-						jc.noForcedViews = !views
-						if !views {
-							// As production runs: no check that reads
-							// the levels' views (QJS_TEST_VIEWCHECKS's).
-							jc.walkCheck, jc.topCheck = nil, nil
+					for _, c := range ctxs {
+						st := jitGoCallState(c)
+						if r.jitContextIdle(c) || st == nil {
+							continue
 						}
-						if views && jc.topCheck == nil {
-							jc.topCheck = func(r *Runtime, ctx *abi.Context) {
-								if err := jitTopEndCheck(r, ctx); err != nil {
-									panic("vm: a level calls Go off the stack's top: " + err.Error())
-								}
+						native++
+						if ssa.GoOp(st.Op&0xff) == ssa.GoCall {
+							kinds[c.GoOp>>abi.GoOpKindShift&0xff]++
+							if c.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallIter {
+								parts[c.GoOp>>abi.GoOpIndexShift]++
 							}
 						}
-					})
-					want := newTestRuntime(t, Config{}.withNative(native))
-					defer func() { want.Close(); want.ReleaseClosed() }()
-					r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
-					for _, rt := range []*Runtime{want, r} {
-						if _, err := rt.Run(compileForTest(t, hostCallsSetup)); err != nil {
-							t.Fatal(err)
-						}
 					}
-					for i, rd := range rounds {
-						var got [2]string
-						for k, rt := range []*Runtime{want, r} {
-							v, err := rt.Run(compileForTest(t, "''+("+rd.src+")"))
-							if err != nil {
-								t.Fatalf("round %d (%s): %v", i, rd.src, err)
-							}
-							got[k] = rt.strGo(v.String())
-							if rd.drain {
-								if err := rt.DrainJobs(); err != nil {
-									t.Fatalf("round %d (%s): %v", i, rd.src, err)
-								}
-								v, err := rt.Run(compileForTest(t, "acc.join(',')"))
-								if err != nil {
-									t.Fatalf("round %d (%s): %v", i, rd.src, err)
-								}
-								got[k] += "/" + rt.strGo(v.String())
-							}
-						}
-						if got[1] != got[0] {
-							t.Fatalf("round %d (%s): got %.300s, interpreter %.300s", i, rd.src, got[1], got[0])
-						}
-						if strings.HasPrefix(rd.src, "fret") && !strings.Contains(got[0], "at Object.return") {
-							t.Fatalf("round %d (%s): no return() in the trace: %.300s", i, rd.src, got[0])
-						}
+					was := r.heap.MemoryStats().MajorGCs
+					g := r.EnterEntry(false, nil)
+					r.NewHostRoot(Obj(r.NewPlainObject()))
+					g.Complete()
+					g.Exit()
+					if r.heap.MemoryStats().MajorGCs == was {
+						t.Errorf("an entry within %s ended with no collection", name)
 					}
-					if r.jit.calleeFrameOps == 0 {
-						t.Errorf("no operation made on a native callee's frame")
-					}
-					if !views && r.jit.recordFrameOps == 0 {
-						t.Errorf("no operation on a native callee's frame made from its records, of %d on callees' frames", r.jit.calleeFrameOps)
-					}
-					t.Logf("frame ops %d, on callees %d, from records %d", r.jit.frameOps, r.jit.calleeFrameOps, r.jit.recordFrameOps)
-				})
+				}
+				return f(this, args), nil
+			})
+			if err := r.SetProp(Obj(r.Global()), r.Intern(name), fn); err != nil {
+				t.Fatal(err)
 			}
 		}
+		nth := func(args []Value, i int) Value {
+			if i < len(args) {
+				return args[i]
+			}
+			return Undefined
+		}
+		object := func(props ...any) Value {
+			o := Obj(r.NewPlainObject())
+			for i := 0; i < len(props); i += 2 {
+				if err := r.SetProp(o, r.Intern(props[i].(string)), props[i+1].(Value)); err != nil {
+					t.Error(err)
+				}
+			}
+			return o
+		}
+		define("first", func(_ Value, args []Value) Value { return nth(args, 0) })
+		define("second", func(_ Value, args []Value) Value { return nth(args, 1) })
+		define("second3", func(_ Value, args []Value) Value { return nth(args, 1) })
+		define("three", func(Value, []Value) Value { return Int(3) })
+		define("yes", func(Value, []Value) Value { return True })
+		define("self", func(this Value, _ []Value) Value { return this })
+		define("closed", func(Value, []Value) Value { return object() })
+		define("keys", func(Value, []Value) Value {
+			return Obj(r.NewArrayOf([]Value{Str(r.NewString("x")), Str(r.NewString("yy"))}))
+		})
+		define("described", func(Value, []Value) Value {
+			return object("value", Int(1), "enumerable", True, "configurable", True, "writable", True)
+		})
+		next := func(this Value) (Value, bool) {
+			n, err := r.GetProp(this, r.Intern("n"))
+			if err != nil {
+				t.Error(err)
+			}
+			if err := r.SetProp(this, r.Intern("n"), Float(n.Number()+1)); err != nil {
+				t.Error(err)
+			}
+			return n, n.Number() > 3
+		}
+		define("pulled", func(this Value, _ []Value) Value {
+			n, done := next(this)
+			return object("value", object("v", n), "done", Bool(done))
+		})
+		define("unpacked", func(this Value, _ []Value) Value {
+			v, err := r.GetProp(this, r.Intern("n"))
+			if err != nil {
+				t.Error(err)
+			}
+			return v
+		})
+		for _, of := range []string{"self", "pulled", "closed"} {
+			define("give_"+of, func(Value, []Value) Value {
+				fn, err := r.GetProp(Obj(r.Global()), r.Intern(of))
+				if err != nil {
+					t.Error(err)
+				}
+				return fn
+			})
+		}
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true}}})
+	want := newTestRuntime(t, Config{})
+	host(r, true)
+	host(want, false)
+	for _, rt := range []*Runtime{want, r} {
+		if _, err := entryRun(t, rt, hostCallsSetup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 4 {
+		for _, src := range []string{`calls(9)`, `operates(9)`, `iterates(5)`, `closes(20)`, `opened(20)`, `taken(20)`, `got3(20)`, `given(20)`} {
+			w, werr := entryRun(t, want, `'' + `+src)
+			v, err := entryRun(t, r, `'' + `+src)
+			if werr != nil || err != nil {
+				t.Fatalf("%s: %v, %v without the JIT", src, err, werr)
+			}
+			if got, want := r.strCopyGo(v.String()), want.strCopyGo(w.String()); got != want {
+				t.Errorf("%s: %s, want %s", src, got, want)
+			}
+		}
+	}
+	t.Logf("%d calls below native code, by kind %v, an iterator's parts %v", native, kinds, parts)
+	for kind := range uint64(abi.GoCallIter + 1) {
+		// A typeof runs nothing of the host's, nor does an operation by its opcode that these
+		// programs do not have.
+		if kinds[kind] == 0 && kind != abi.GoCallTypeOf && kind != abi.GoCallOp {
+			countErrorf(t, "no call of the host's below a call of Go of kind %d", kind)
+		}
+	}
+	if parts[abi.IterOpen] == 0 {
+		countErrorf(t, "no call of the host's as native code opens an iterator")
 	}
 }

@@ -192,12 +192,6 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		return s != nil && sharedLayout(s) == nil
 	}
 	h.OnDue = r.collectSoon
-	w := weak.Make(r)
-	h.OnDropped(func() {
-		if r := w.Value(); r != nil {
-			r.droppedAtRest()
-		}
-	})
 	if checks.Stress != 0 {
 		h.AskAgain()
 	}
@@ -538,8 +532,7 @@ func (r *Runtime) spaceSpent() {
 		r.heap.SweepDroppedHostRoots()
 		r.heap.CollectMajor()
 		if r.heap.Spent() && r.heap.HostRootsLiveCount() != 0 {
-			runtime.GC()
-			if r.heap.SweepDroppedSinceCycle() != 0 {
+			if r.findDropped() != 0 {
 				r.heap.CollectMajor()
 			}
 		}
@@ -547,6 +540,19 @@ func (r *Runtime) spaceSpent() {
 	if r.heap.Spent() && r.stopped == nil {
 		r.stop(ErrMemoryLimit)
 	}
+}
+
+// findDropped has Go's collector find all that the host has dropped by now, and lets go of
+// it: also what was given beside a value that is kept (heap.Heap.BreakGroups), for which
+// Go has to be asked twice. It returns how many values that were.
+func (r *Runtime) findDropped() int {
+	runtime.GC()
+	n := r.heap.SweepDroppedSinceCycle()
+	if r.heap.BreakGroups() {
+		runtime.GC()
+		n += r.heap.SweepDroppedSinceCycle()
+	}
+	return n
 }
 
 // NewHostRealm makes a realm for the host, and the root it holds it by.
@@ -688,7 +694,7 @@ func (r *Runtime) NewHostRoot(v Value) *heap.RootCell {
 // the host's calls ends, or its script comes to a turn (PollGoGC). Nothing is collected
 // until the next safepoint, which for a call that is not within a script is its end.
 func (r *Runtime) newHostRoot(v heap.Value) *heap.RootCell {
-	r.heap.Giving(r.toldByGo())
+	r.heap.Giving(!r.heap.Joins() && r.toldByGo())
 	return r.heap.NewHostRoot(v)
 }
 

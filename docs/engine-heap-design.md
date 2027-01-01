@@ -1443,8 +1443,8 @@ cannot read the goroutine's stack [has none](#where-the-stack-cannot-be-read).
 
 No collection comes while Go code runs that calls no function: an allocation
 only asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
-the start of a function, the end of a job or of a host's entry, wherever the
-runtime polls for an interrupt; and at any call that Go makes of a function
+the start of a function, the end of a job or of a host's entry, one within
+another's call too, wherever the runtime polls for an interrupt; and at any call that Go makes of a function
 (`checkInterruptCall`), be it another built-in, which has no safepoint of its
 own. A built-in that calls a function, by `toString`, a getter, a `Proxy` trap
 or a callback, may so find that a collection has run when the call returns.
@@ -1476,6 +1476,40 @@ above 0, the heap grows, and a collection that is due waits. It is for:
 No function lowers the count for another's frame. A host function is audited:
 it holds public values, which are roots, so that the handlers of a server run
 with `noGC` at 0. `Safepoint` with `noGC` above 0 panics.
+
+### Where the engine waits for the host
+
+A call within a host's call collects at its end as the outermost does
+(`EntryGuard.exit`, `nestedSafepoint`): a function of the host's may make and drop
+values in one call for as long as it likes (`TestWithinOneCallIsCollected`), and a
+mark in steps goes on, and ends, meanwhile (`TestMarkEndsWithinOneCall`). It asks one
+word first, whether anything may wait for a safepoint (`Heap.Waits`), which whatever
+comes to wait sets (`TestWaitsForWhatIsAsked`). None is made at the end of a call
+from another goroutine than the one that waits, whose stack could not be read, nor
+where collections are held off.
+
+That adds no place where a collection may come: a host's function could always run a
+script. What waits for one holds what it needs as it does for a script's:
+
+| Waits for the host | Holds in variables | Holds in Go's memory | Found by |
+|---|---|---|---|
+| a Go function that script calls (`wrapGoFunc`), its result's and its error's conversion | the receiver, the arguments' slice | the arguments converted, as public values | the arguments' place on the value or argument stack; a public value's root |
+| native code below such a call | nothing | registers and spills, in its context | the [maps of native frames](#maps-of-native-frames) (`TestJITHostCallsEndWithACollection`) |
+| a built-in, an operator or a getter that calls one | whatever it computes with | its lists | the goroutine's stack; [what says it holds them](#what-gos-memory-holds) (`TestHostFunctionUnderBuiltins`) |
+| the text of a map's key, a value's own conversion to script (`encodeReflect`) | the object half made | the elements before | collections are held off (`startMaking`) |
+| a Go sequence's next and its end (`encodeSeq`) | nothing before the call | the key, while the value is converted | the goroutine's stack; held off meanwhile |
+| a module loader, a module's evaluation in Go, `import.meta`'s | the module that asks, its namespaces | the graph, the modules under way, the capability | the realm's table of modules; `hold`, `PinRef` |
+| a handler of rejections or exceptions | the promise, the value thrown | the list of those to report | the handle scope around the list (`reportUnhandledRejections`) |
+| a job of the host's, `AsyncWork`'s functions | nothing | the job | the queue's own trace, the job under way with it |
+| a finalization callback that is the host's | the cell | the cells to come | the handle scope around the list (`runCleanups`) |
+| `CloneCodec`'s three functions | the object at hand | what was met, what was made | `hold` of the serializer, `HoldValues` of what is made |
+| the clock, the random source | whatever asked for the time | | collections are held off: they are to call nothing of the runtime |
+| the source maps' loader | the error whose stack is asked for | | the goroutine's stack |
+| WebAssembly's imports, streaming and modules | the arguments | what an instance refers to | the argument stack; the bridge's own roots |
+
+`internal/cmd/rootcheck` follows the calls from each of these to the host's code and
+back (`hostCode`), and `TestCallbacksMayMakeValues` has each callback of the public API
+make values, all that is dead overwritten at each one's end.
 
 ### The goroutine's stack
 
@@ -1762,7 +1796,7 @@ a `vm.Value` out of a public value nor frees a slot. These are the entries:
 | `DebugPost`, `RequestPause`, a debugger target's `Detach` | queue a function, set a flag |
 | `Serialized` and its `Copy` ([clone.go](../clone.go)) | hold bytes and tokens, no reference of a heap |
 | `Atomics.notify` in another runtime, the timeout of a `waitAsync` | queue the number of the waiter's slot |
-| the cleanup of a `RootCell` | queues the slot's number and generation |
+| the cleanup that counts Go's cycles ([passed.go](../internal/gopace/passed.go)) | adds to a count, and has the runtimes that rest [looked through](#values-a-host-has-dropped) on a goroutine, which takes each as a collection of an idle runtime does |
 | a compile's worker | reads and writes [its job](#background-compiles) alone |
 
 A `Post` to a closed runtime calls the host's function with `ErrClosed` on the
@@ -1806,7 +1840,11 @@ read or write a plain property, an element or a length, or to ask for a buffer's
 bytes, takes the word for that long alone (`ReadProp`,
 [entry_read.go](../internal/vm/entry_read.go)): it runs nothing and makes nothing, and
 wherever it would, or a collection is due, it lets go and the method makes its entry,
-which begins anew. That goes for the public
+which begins anew. An empty object is made so too (`MakeObject`,
+[entry_make.go](../internal/vm/entry_make.go)): it lies in room that is there, so that
+no collection comes while only a variable of Go's names it, and where there is none the
+method enters. What waits for the safepoint at an entry's end has it enter too, for one
+that is made within another as for an outermost one. That goes for the public
 package's methods, and for what reaches a `vm.Runtime` by `hostaccess`. What no
 collection writes, an object's kind, the bytes of a flat string, the words of a
 BigInt, is read without it. A new method that does neither is a data race that shows
@@ -2024,7 +2062,8 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   collection the heap is collected, at the next safepoint, and its idle memory
   given back, as for `Runtime.GC`. Each such collection that frees less than a
   sixteenth has the next wait twice as long, up to 32 minutes. A host function
-  that runs for minutes is not interrupted, and nothing is collected meanwhile
+  that runs for minutes is not interrupted, and nothing is collected until it calls
+  the runtime or returns
   (`TestStaleStackSlotsAreSwept`, `TestCollectedInATurnThatRunsOn`,
   `TestCollectedWhereQuiet`).
 - **An idle heap is collected on another goroutine**
@@ -2216,7 +2255,7 @@ what the last one found alive, have been allocated since that, so that many runt
 idle at once come to one cycle. What is in use of a heap whose host has been given
 values counts with it: the host may have dropped them, as the answer to its last call,
 and only a cycle tells. Where one does, the runtime is looked at once more, a second
-later (`Heap.OnDropped`, `TestIdleAnswerDropped`). Not with `GOGC=off`, and not where
+later (`lookAtResting`, `TestIdleAnswerDropped`). Not with `GOGC=off`, and not where
 more than 256 MB are to be scanned, a third of a second of CPU: a host's own gigabytes
 are left to Go's own time.
 
@@ -2821,21 +2860,28 @@ type Value struct {
 ```
 
 A primitive costs no Go allocation. A heap value has a `RootCell`, which names
-a slot of the heap's `hostRoots` ([handles.go](../internal/heap/handles.go)).
+a slot of the heap's `hostRoots` ([handles.go](../internal/heap/handles.go)). The slots
+lie in chunks of 1,024. A chunk with none in use is let go of once the slots have been
+looked through, for what the host has dropped keeps its slots until Go's collector has
+told so: a table that only grew had come to a million slots with a few hundred values
+alive, was alive itself, and had Go let its heap grow by as much again
+(`TestEmptyChunksAreLetGoOf`). The first chunk begins with 16.
 
-- **The slot** has the value and a generation. The heap holds no strong pointer
-  to the cell, only a `weak.Pointer`, so Go can find that the host dropped it.
-- **The cell** has the slot, the generation and the handle of its cleanup. The
-  cleanup (`runtime.AddCleanup`) has a small queue as its target, not the
-  runtime, which it would keep alive.
-- **Freeing a slot,** by `Release()` or when the queue is drained on the
-  runtime's goroutine, happens only if the slot's generation is the cell's.
-  Then the generation goes up before the slot is given again, so a late cleanup
-  or a second `Release()` through a copy does nothing. A slot whose generation
-  is at its largest is not used again (`TestHeapRootSlotGeneration`).
-- **`Release()`** stops the cleanup, frees the slot, and marks the cell: every
+- **The slot** has the value and a generation. The heap holds no strong pointer to the
+  cell, only a `weak.Pointer`, its own or its [group's](#values-a-host-has-dropped),
+  so Go can find that the host dropped it.
+- **The cell** has the slot, the generation and its group. It has no cleanup: to
+  register one costs as much as the weak pointer, several times all else of giving a
+  value, and tells nothing that the pointer does not.
+- **Freeing a slot,** by `Release()` or once its cell is found dead, by who has the
+  runtime, happens only if the slot's generation is the cell's. Then the generation
+  goes up before the slot is given again, so a second `Release()` through a copy does
+  nothing. A chunk made in the place of one let go of begins with the highest
+  generation that one had. A slot whose generation is at its largest is not used again
+  (`TestHeapRootSlotGeneration`).
+- **`Release()`** frees the slot, and marks the cell: every
   copy of the value now answers that it is released and does not touch the
-  slot.
+  slot. The cell names its group no more, so that a copy holds none of the others.
 - A `vm.Value` taken out is on the goroutine's stack or pinned before
   `runtime.KeepAlive` of the cell. So a callback may release a value its caller
   still works with.
@@ -2860,10 +2906,36 @@ drops each result would keep them all. So the engine looks after it:
    starts a Go collection on a goroutine of its own, one at a time in the
    process, and what that found is freed at the next safepoint. A WebAssembly
    memory is such memory: it is unmapped only when Go finds it unreachable.
-   The slots are never looked through while Go marks: a weak pointer read then
+   The slots are seldom looked through while Go marks: a weak pointer read then
    keeps its cell for that cycle, and a host that called `Runtime.GC` within
    each of Go's marks would keep all it dropped
-   (`TestDroppedGoThoughCollectedInEachMark`).
+   (`TestDroppedGoThoughCollectedInEachMark`). But a host may come by in marks alone,
+   beside a goroutine that allocates all the time. So there may be a look in a mark, but
+   not before the whole mark of another cycle has gone by since the last look, wherever
+   that one was (`Looks`): what a look in a mark has kept is found dead by that cycle, and
+   who looks between marks looks in none (`TestDroppedGoThoughLookedForInMarksAlone`,
+   `TestLookBetweenMarksKeepsOffTheNext`). That a cycle has gone by is told by one small
+   object of the process's, whose cleanup counts it and makes the next (`gopace.Passed`).
+   No count that was there does: Go's own (`MemStats.NumGC`) stops the world to be read,
+   and those of the cycles that heaps have asked for (`gopace.Begun`, `gopace.Ended`)
+   leave out all others.
+
+   To register a weak pointer costs several times what giving a value does otherwise, and
+   most values are dropped soon. So the cells of up to 32 values given one after another,
+   with no more than 256 KB allocated between the first and the last, are a **group**
+   ([groups.go](../internal/heap/groups.go)): each cell names it, it names the cells, and
+   the one weak pointer names the group, also while it is being filled. Dead, it has none
+   that is kept, and all its slots are freed. Alive after a whole mark of Go's it is
+   broken up: each of its cells has a weak pointer of its own from then on, and names it no
+   more. So one value that is kept holds those given beside it for a few of Go's cycles, and
+   none for good (`TestGroupsHoldNothingForGood`). A value of more than 256 KB has no
+   neighbours (`TestLargeValuesHaveNoNeighbours`). The groups are broken up in parts, one
+   as each value is given, four at a safepoint, those an earlier look has left first: more
+   are broken up than are made (`TestGroupsAreBrokenUpAsTheHostGoesOn`,
+   `TestOlderGroupsAreBrokenUpToo`). All are before a limit's error is told
+   (`TestDroppedBesideKeptGoAtTheLimit`), and as the runtime is closed. What was broken out
+   of a group counts as given just then: what it holds is
+   not known to be kept (`TestBrokenUpIsNotKnownToBeKept`).
 2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes
    in again (`PollGoGC`). The slots are looked through, and what they alone
    held is garbage as any other. Whether that is collected at once goes by the
@@ -2892,18 +2964,30 @@ drops each result would keep them all. So the engine looks after it:
      gone from a large heap at once calls `Runtime.GC` after `runtime.GC`.
 
    A host need not come in for a turn: it may make buffers or realms and run no
-   script, or a script may call it without end. So a cycle is looked for each
-   time the host is given a value too (`newHostRoot`, `Heap.Giving`), whoever's
-   call that is in. Only slots are let go of there, dead ones, which the value
-   given may take; the collection, if one is due by the same rules, is made at
-   the next safepoint, for a call that is not within a script its end
-   (`TestHostWithoutTurnsIsAsked`). It is due there only where the cycle told of
-   a value the host dropped, and an eighth of what is known to be the script's
-   own has been allocated since the last: a host that keeps its values or
-   releases them, and leaves garbage of its own on Go's heap, would else have
-   the script's heap marked at each cycle of that. Until that much has been, it is
-   asked again at each value given (`TestGivingAsksAgain`), and the next turn hears of
-   the cycle all the same (`TestHostThatDropsNothingIsNotCollected`).
+   script, or a script may call it without end. So a cycle is looked for each time the
+   host is given a value too (`newHostRoot`, `Heap.Giving`), whoever's call that is
+   in, but for a small one that joins others in their group. Only slots are let go of
+   there, dead ones, which the value given may take; the collection, if one is due by
+   the same rules, is made at the next safepoint, which is that call's end at the latest
+   (`TestHostWithoutTurnsIsAsked`). It is due there only where the
+   cycle told of a value the host dropped, and an eighth of what is known to be the
+   script's own has been allocated since the last: a host that keeps its values or
+   releases them, and leaves garbage of its own on Go's heap, would else have the
+   script's heap marked at each cycle of that. Until that much has been, it is asked
+   again at each value given (`TestGivingAsksAgain`), and the next turn hears of the
+   cycle all the same (`TestHostThatDropsNothingIsNotCollected`).
+
+   A script that runs on, and gives the host nothing, looks as well, at its
+   safepoints: at some thousand slots each (`LookDropped`), until it has been through
+   all of them once for the cycle.
+
+   A host may do nothing but read, which comes to no safepoint. It is looked through as an
+   idle runtime is; and where it is within a read whenever that comes by, by its next read
+   (`Heap.LookSoon`, `TestHostThatOnlyReadsIsDrained`, `TestHostThatIsAlwaysReadingIsDrained`).
+
+   A runtime that rests is looked through by the goroutine of the count above, one
+   for all that rest, and is collected a second later if any of its values was dropped
+   (`lookAtResting`, `TestRestingRuntimesAreLookedThrough`, `TestIdleAnswerDropped`).
 
    Making a realm for the host brings no collection about (`Heap.EndBuilt`).
    What a realm is made of, 200 KB, lives until the host drops it, so that a
@@ -2914,15 +2998,15 @@ drops each result would keep them all. So the engine looks after it:
    functions, which have their payload looked at and nothing else, and share one
    layout until they are given a property
    (`TestBuiltinFunctionsShareALayout`).
-3. **The weak pointers are read; cleanups are not waited for.** `runtime.GC()`
+3. **The weak pointers are read; no cleanup is waited for.** `runtime.GC()`
    returns with the weak pointers cleared and only some cleanups run. They are
-   not read while Go marks, which would keep what they name for another cycle,
-   but by who has just waited for a cycle of Go's: the next one may be marking
+   seldom read while Go marks, but always
+   by who has just waited for a cycle of Go's: the next one may be marking
    by then, and has what the last one found dead for dead too
    (`SweepDroppedSinceCycle`).
 4. **Before a script is stopped** for its [memory limit](#the-memory-limit), or
-   for [want of room](#when-memory-runs-out), Go collects once more, since the
-   host may have dropped values since
+   for [want of room](#when-memory-runs-out), Go collects once more, and again once all
+   groups are broken up, since the host may have dropped values since
    (`TestDroppedGoAtTheLimitThoughGoMarks`).
 
 ### What goes by Go's collector
@@ -3030,9 +3114,8 @@ longer drives. Some things go by its cycles all the same, and package
   mark was open, nothing the heap has grown by is known to be kept (`noteLook`,
   `TestDroppedWhileAMarkIsOpenIsNotKept`): the figure of the mark before stands until the
   next. So it is too where a mark opens between the end of Go's cycle and the turn's, and
-  has been at values that the cycle found dropped; those that are let go of as it opens,
-  before it reads the others, it has not been at (`TestDroppedAsAMarkOpens`). So that Go
-  is told in time, a
+  has been at values that the cycle found dropped: the slots are looked through before a
+  mark is opened, not as it opens. So that Go is told in time, a
   major collection is due as well once what the host may have dropped has come
   to three quarters of what a cycle is due at, `GOGC` percent of what is alive
   here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large
@@ -3289,9 +3372,9 @@ to the host, exactly once (`TestHeapDeferredCloseAllEntries`). This is apart
 from the [mapping's owner](#who-keeps-the-mapping), which only holds back the
 cleanup of a runtime nobody closed.
 
-**What is kept.** Before the runtime lets go of any of its tables, the occupied
-slots are walked through their weak pointers, and each live `RootCell` is given
-(`snapshotHostRoots`):
+**What is kept.** Before the runtime lets go of any of its tables, the occupied slots
+are walked through their weak pointers, all groups being broken up, and each live
+`RootCell` is given (`snapshotHostRoots`):
 
 | Kind | Kept |
 |---|---|

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
@@ -53,8 +54,8 @@ const (
 	idleStep = 2 * time.Millisecond
 	// idleAgain is how long after it gave way to a call a collection goes on.
 	idleAgain = 5 * time.Millisecond
-	// idleDrop is how long after Go's collector has found the first of the values dead
-	// that the host dropped the runtime is looked at, for the others to be found too.
+	// idleDrop is how long after Go's collector has found values dead that the host
+	// dropped the runtime is looked at.
 	idleDrop = time.Second
 )
 
@@ -85,8 +86,12 @@ type idleState struct {
 	// alone is how many looks in a row have found that nobody had called.
 	alone int
 	// rest is set while the runtime has no timer, or a slow one (idleLook): it has the
-	// runtime looked at soon, where values are found dropped (OnDropped).
+	// runtime looked at soon, where values are found dropped (resting).
 	rest atomic.Pointer[func()]
+	// listed says that resting has the runtime. It is resting's lock's.
+	listed bool
+	// never says that the runtime is not to be looked at, for a test (IdleClock).
+	never bool
 	// broke is the panic that ended a collection, which the host's next call is to
 	// be told (idleBroke).
 	broke *Unwound
@@ -264,8 +269,122 @@ func (r *Runtime) askIdle() {
 		r.lookIn(idleLook)
 		// Or sooner, where the host drops what the call gave it.
 		w, after, clock := weak.Make(r), r.idle.after, r.idle.clock
-		f := func() { lookAgain(w, after, idleDrop, clock) }
-		r.idle.rest.Store(&f)
+		r.rests(func() { lookAgain(w, after, idleDrop, clock) })
+	}
+}
+
+// resting are the runtimes that wait for Go's collector to find what their hosts have
+// dropped: each cycle of Go's has them looked through (cycleOver), all on one goroutine,
+// which ends. It has them by weak pointers.
+var resting struct {
+	mu    sync.Mutex
+	list  []weak.Pointer[Runtime]
+	going bool // the goroutine runs
+	at    int  // where it goes on
+	looks heap.Looks
+}
+
+func init() { gopace.EachCycle(cycleOver) }
+
+// rests has look called once values are found dropped, of a runtime that nobody calls.
+func (r *Runtime) rests(look func()) {
+	if r.idle.never {
+		return
+	}
+	r.idle.rest.Store(&look)
+	resting.mu.Lock()
+	if !r.idle.listed {
+		r.idle.listed = true
+		resting.list = append(resting.list, weak.Make(r))
+	}
+	resting.mu.Unlock()
+	gopace.Passed()
+}
+
+// cycleOver is on Go's goroutine for cleanups, after a cycle. It reports whether the next
+// is to be told of too.
+func cycleOver() bool {
+	resting.mu.Lock()
+	defer resting.mu.Unlock()
+	if len(resting.list) == 0 {
+		return false
+	}
+	if !resting.going {
+		resting.going = true
+		go lookAtResting()
+	}
+	return true
+}
+
+// lookAtResting looks through what the resting runtimes' hosts have been given. A weak
+// pointer to one, read while Go marks, keeps it for that cycle, dropped as it may be: so
+// that is as seldom as with the values themselves (heap.Looks), and the list is
+// gone on with at the next cycle.
+func lookAtResting() {
+	passed := gopace.Passed()
+	resting.mu.Lock()
+	inMark := resting.looks.May(passed, true)
+	left := len(resting.list)
+	for ; left > 0 && len(resting.list) != 0; left-- {
+		if !inMark && gopace.Marks() {
+			break
+		}
+		resting.looks.Made()
+		if resting.at >= len(resting.list) {
+			resting.at = 0
+		}
+		i := resting.at
+		r := resting.list[i].Value()
+		if r == nil || r.idle.rest.Load() == nil {
+			if r != nil {
+				r.idle.listed = false
+			}
+			last := len(resting.list) - 1
+			resting.list[i] = resting.list[last]
+			resting.list[last] = weak.Pointer[Runtime]{}
+			resting.list = resting.list[:last]
+			continue
+		}
+		resting.at++
+		resting.mu.Unlock()
+		r.lookAtRest()
+		r = nil
+		resting.mu.Lock()
+	}
+	resting.going = false
+	resting.mu.Unlock()
+}
+
+// lookAtRest looks for what the runtime's host has dropped, a cycle of Go's having ended,
+// and has the runtime looked at soon if there is any, or if somebody has it now.
+func (r *Runtime) lookAtRest() {
+	d := &r.idle
+	if !d.mu.TryLock() {
+		return // it is being collected, and looks for itself as that ends
+	}
+	was := uint32(useNone)
+	if !d.use.CompareAndSwap(useNone, useIdle) {
+		if was = useShut; !d.use.CompareAndSwap(useShut, useIdle) {
+			d.mu.Unlock()
+			r.droppedAtRest()
+			return
+		}
+	}
+	found := false
+	if r.heap != nil && !r.heapClosed && !d.never {
+		for more := true; more; {
+			var n int
+			n, more = r.heap.LookDropped()
+			found = found || n != 0
+			if more && d.wanted.Load() {
+				found, more = true, false // what is left is for later
+			}
+		}
+	}
+	d.use.Store(was)
+	d.mu.Unlock()
+	if found {
+		r.droppedAtRest()
 	}
 }
 
@@ -306,13 +425,14 @@ func lookAfter(r *Runtime, w weak.Pointer[Runtime], after func(d time.Duration, 
 
 // stopLooks is as the runtime is closed.
 func (r *Runtime) stopLooks() {
+	r.idle.rest.Store(nil)
 	if t := r.idle.timer.Swap(nil); t != nil {
 		t.Stop()
 	}
 }
 
-// droppedAtRest is called on the goroutine of Go's cleanups as one finds that the host
-// has dropped values, whose graphs an idle collection found alive if it came before.
+// droppedAtRest is called where the host has been found to have dropped values, whose
+// graphs an idle collection found alive if it came before.
 func (r *Runtime) droppedAtRest() {
 	if look := r.idle.rest.Swap(nil); look != nil {
 		(*look)()
@@ -336,7 +456,10 @@ func (r *Runtime) lookIdle(clock uint32, dropped func(clock uint32) func()) (nex
 	if d.use.CompareAndSwap(useShut, useIdle) {
 		r.heap.Open()
 	} else if !d.use.CompareAndSwap(useNone, useIdle) {
-		return idleAfter, clock // the host is in it: it is not idle
+		// The host is in it: it is not idle. It may be so each time, where it reads all
+		// the while and does nothing that comes to a safepoint.
+		r.heap.LookSoon()
+		return idleAfter, clock
 	}
 	defer func() {
 		p := recover()
@@ -360,9 +483,9 @@ func (r *Runtime) lookIdle(clock uint32, dropped func(clock uint32) func()) (nex
 	next = r.collectIdle()
 	d.clock++
 	if (next == 0 || next == idleLook) && !r.heapClosed {
-		f := dropped(d.clock)
-		if d.rest.Store(&f); r.heap.DroppedWaits() {
-			r.droppedAtRest() // which came just now, and found nothing to call
+		r.rests(dropped(d.clock))
+		if r.heap.CycleWaits() {
+			r.droppedAtRest() // it ended just now, and found nothing to call
 		}
 	}
 	return next, d.clock
@@ -388,6 +511,11 @@ func (r *Runtime) collectIdle() time.Duration {
 		// Not all of a CPU's time, which the host may have but one of.
 		return max(idleAgain, 3*time.Since(start))
 	}
+	for more := true; more; {
+		if _, more = h.LookDropped(); more && d.wanted.Load() {
+			return idleAgain
+		}
+	}
 	made := h.TotalAllocatedBytes()
 	busy := made-d.made >= idleMakes
 	d.made = made
@@ -403,7 +531,6 @@ func (r *Runtime) collectIdle() time.Duration {
 			d.alone = 0
 		}
 		if d.alone < idleLooks {
-			h.DrainHostRootCleanups()
 			return idleLook
 		}
 	}
@@ -452,6 +579,9 @@ func (r *Runtime) idleOver() {
 func (r *Runtime) IdleClock(after func(d time.Duration, f func()), eager bool) {
 	r.BeginUse()
 	defer r.EndUse()
+	if r.idle.never = after == nil && !eager; r.idle.never {
+		r.idle.rest.Store(nil)
+	}
 	if after == nil {
 		after = func(time.Duration, func()) {}
 	}

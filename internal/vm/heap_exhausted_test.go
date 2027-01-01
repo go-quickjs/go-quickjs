@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -129,6 +130,39 @@ func TestDroppedGoAtTheReserve(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestDroppedBesideKeptGoAtTheLimit: a host that keeps one in so many of the values it is
+// given and drops the others comes to its limit of memory, and the script is not stopped:
+// what lies beside a value that is kept is asked about by itself then. Nothing else runs
+// Go's collector.
+func TestDroppedBesideKeptGoAtTheLimit(t *testing.T) {
+	// Serial: forces collections, and holds the collector.
+	holdCollector(t)
+	const values, one = 60_000, 32
+	r := newTestRuntime(t, Config{MemoryLimit: 64 << 20})
+	fn := compileForTest(t, `new Array(500).fill(1)`) // 4 KB, 240 MB in all
+	run := func() (cell *heap.RootCell, err error) {
+		g := r.EnterEntry(true, nil)
+		defer g.ExitTo(&err)
+		v, err := r.Run(fn)
+		if err == nil {
+			cell = r.NewHostRoot(v)
+		}
+		g.Complete()
+		return cell, err
+	}
+	var kept []*heap.RootCell
+	for i := range values {
+		cell, err := run()
+		if err != nil {
+			t.Fatalf("value %d, with %d kept: %v (%d host roots)", i, len(kept), err, r.heap.HostRootsLiveCount())
+		}
+		if i%one == 0 {
+			kept = append(kept, cell)
+		}
+	}
+	runtime.KeepAlive(kept)
 }
 
 // TestHeapCommitRefused has the system give no more memory at some point of

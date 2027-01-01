@@ -227,6 +227,11 @@ func (r *Runtime) CheckModuleSyntax(src string) error {
 
 // NewObject returns a new empty object.
 func (r *Runtime) NewObject() Value {
+	if r != nil && !r.closed && r.rt != nil {
+		if v, root, ok := r.rt.MakeObject(); ok {
+			return Value{v: v, root: root, rt: r.rt}
+		}
+	}
 	var g vm.EntryGuard
 	ok := r.enterHost(false, &g)
 	if !ok {

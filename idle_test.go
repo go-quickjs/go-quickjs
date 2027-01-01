@@ -204,11 +204,16 @@ func TestIdleAnswerDropped(t *testing.T) {
 			t.Errorf("%d MB are in use while the host has the answer, of %d elements", n, v.Len())
 		}
 	}()
-	for len(waits) < 2 && inUse() >= 10 { // the first is of the call of Len, half a minute away
+	// The look that follows a cycle a second later is made each time: one that has ended
+	// as the collection above did asks for one too, which finds the answer alive.
+	for end := time.Now().Add(30 * time.Second); inUse() >= 10 && time.Now().Before(end); time.Sleep(time.Millisecond) {
 		runtime.GC()
-		time.Sleep(time.Millisecond)
+		for len(waits) != 0 {
+			if w := <-waits; w.d == time.Second {
+				w.look()
+			}
+		}
 	}
-	look("once the answer was dropped", time.Second)
 	if n := inUse(); n > 1 {
 		t.Errorf("%d MB are in use after the answer was dropped", n)
 	}

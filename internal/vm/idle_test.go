@@ -55,12 +55,16 @@ func (c *idleTestClock) pass() {
 	<-done
 }
 
-// run is a call of the host's that runs src.
+// run is a call of the host's that runs src. One look more is asked for where a cycle of
+// Go's, which any test may force, ends within it (lookAtRest): that is left out.
 func (c *idleTestClock) run(t *testing.T, r *Runtime, src string) {
 	t.Helper()
 	if _, err := entryRun(t, r, src); err != nil {
 		t.Fatal(err)
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.waits = slices.DeleteFunc(c.waits, func(d time.Duration) bool { return d == idleDrop })
 }
 
 // idleTestGarbage lets go of some 5 MB.
@@ -545,5 +549,92 @@ func TestEntryWithinAUse(t *testing.T) {
 				t.Errorf("%d collections within a use, %d in an entry alone", within, alone)
 			}
 		})
+	}
+}
+
+// Of the runtimes that rest those are looked at soon whose hosts have dropped values, as
+// a cycle of Go's ends, and one that somebody has just then; the others stay as they are,
+// and none is kept alive by it.
+func TestRestingRuntimesAreLookedThrough(t *testing.T) {
+	// Serial: forces collections.
+	const n = 24
+	var rs [n]*Runtime
+	var clocks [n]*idleTestClock
+	var kept []*heap.RootCell
+	for i := range rs {
+		r := newTestRuntime(t, Config{})
+		rs[i], clocks[i] = r, newIdleTestClock(r)
+		kept = append(kept, r.NewHostRoot(Obj(r.NewObject())))
+		if i%3 == 0 {
+			r.NewHostRoot(Obj(r.NewObject()))
+		}
+		clocks[i].run(t, r, `globalThis.few = [1, 2, 3].map(x => ({ x }));`)
+		if got := clocks[i].asked(); !slices.Equal(got, []time.Duration{idleLook}) {
+			t.Fatalf("asked for looks after %v, want one after %v", got, idleLook)
+		}
+	}
+	rs[1].BeginUse()
+	var asked [n][]time.Duration
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		runtime.GC()
+		all := true
+		for i := range rs {
+			asked[i] = append(asked[i], clocks[i].asked()...)
+			all = all && (len(asked[i]) != 0 || i%3 != 0 && i != 1)
+		}
+		if all || time.Now().After(end) {
+			break
+		}
+	}
+	rs[1].EndUse()
+	for i, got := range asked {
+		var want []time.Duration
+		if i%3 == 0 || i == 1 {
+			want = []time.Duration{idleDrop}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("runtime %d asked for looks after %v, want %v", i, got, want)
+		}
+	}
+	for i, r := range rs {
+		if live := r.heap.HostRootsLiveCount(); i != 1 && live != 1 {
+			t.Errorf("runtime %d has %d values, want 1", i, live)
+		}
+	}
+	runtime.KeepAlive(kept)
+
+	w := func() weak.Pointer[Runtime] {
+		r := newTestRuntime(t, Config{})
+		newIdleTestClock(r).run(t, r, `globalThis.few = 1`)
+		return weak.Make(r)
+	}()
+	for n := 0; w.Value() != nil; n++ {
+		if n == 20 {
+			t.Fatal("a runtime that rests is kept alive")
+		}
+		runtime.GC()
+	}
+}
+
+// TestNeverLookedAt: a runtime that is not to be looked at is left alone as Go's cycles end
+// too, for a test that collects by its heap to be the only one there.
+func TestNeverLookedAt(t *testing.T) {
+	// Serial: forces collections.
+	r := newTestRuntime(t, Config{})
+	r.IdleClock(nil, false)
+	if _, err := entryRun(t, r, `1`); err != nil {
+		t.Fatal(err)
+	}
+	const n = 100
+	live := r.heap.HostRootsLiveCount()
+	for range n {
+		r.NewHostRoot(Obj(r.NewObject()))
+	}
+	for range 4 {
+		runtime.GC()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := r.heap.HostRootsLiveCount() - live; got != n {
+		t.Errorf("%d of %d dropped values are left, though nobody has looked for them", got, n)
 	}
 }

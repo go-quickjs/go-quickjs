@@ -1472,7 +1472,9 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 	rt := r.rt
 	rt.SetClock(func() time.Time {
 		depth := rt.FrameDepth()
+		rt.EnterNoGC() // what asked for the time expects no collection
 		now := fn()
+		rt.LeaveNoGC()
 		hostReturned(rt, depth)
 		return now
 	})
@@ -1505,7 +1507,9 @@ type hostSource struct {
 
 func (s *hostSource) Uint64() uint64 {
 	depth := s.rt.FrameDepth()
+	s.rt.EnterNoGC() // as in SetClock
 	n := s.src.Uint64()
+	s.rt.LeaveNoGC()
 	hostReturned(s.rt, depth)
 	return n
 }

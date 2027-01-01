@@ -3,12 +3,15 @@ package quickjs_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -417,3 +420,84 @@ func TestPanickedErrorKeepsItsText(t *testing.T) {
 		t.Errorf("Eval: %v; want ErrInternal naming the exception", err)
 	}
 }
+
+// TestPanicOfTheClock checks that collections are not left held off when the
+// host's clock or random source panics. Each is called with them held off,
+// and nothing beside that call lets them go on: the end of the entry into the
+// runtime that the panic leaves does. The function panics under a script the
+// host started, and under one that a Go function runs, which recovers the
+// panic and returns. Either way the script's caller ends with ErrInternal
+// naming the panic, and the runtime is closed.
+func TestPanicOfTheClock(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		for _, of := range []struct {
+			name, src string
+			set       func(rt *quickjs.Runtime, f func())
+		}{
+			{"clock", `Date.now()`, func(rt *quickjs.Runtime, f func()) { rt.SetClock(func() time.Time { f(); return time.Time{} }) }},
+			{"clock, for a Date", `new Date().getTime()`, func(rt *quickjs.Runtime, f func()) { rt.SetClock(func() time.Time { f(); return time.Time{} }) }},
+			{"random source", `Math.random()`, func(rt *quickjs.Runtime, f func()) { rt.SetRandomSource(sourceFunc(func() uint64 { f(); return 1 })) }},
+		} {
+			for _, nested := range []bool{false, true} {
+				t.Run(fmtName(jit, of.name, fmt.Sprintf("nested %v", nested)), func(t *testing.T) {
+					t.Parallel()
+					var opts []quickjs.Option
+					if jit {
+						opts = jitOnTheSpot
+					}
+					rt := quickjs.New(opts...)
+					t.Cleanup(func() { rt.Close() })
+					h := apitest.Heap(rt)
+					panics, heldThere, heldAfter := false, 0, -1
+					of.set(rt, func() {
+						if panics {
+							heldThere = h.NoGC()
+							panicsHere()
+						}
+					})
+					if _, err := rt.Eval(`function ask() { return ` + of.src + ` } for (let i = 0; i < 300; i++) ask()`); err != nil {
+						t.Fatal(err)
+					}
+					if n := h.NoGC(); n != 0 {
+						t.Fatalf("collections are held off %d times before", n)
+					}
+					src := `ask()`
+					if nested {
+						src = `hide()`
+						rt.Set("hide", func(r *quickjs.Runtime) {
+							ask, err := r.Get("ask")
+							if err != nil {
+								t.Error(err)
+							}
+							panics = true
+							if p := recoverCall(ask); p != errSentinel {
+								t.Errorf("the Go function recovers %v, want the sentinel", p)
+							}
+							heldAfter = h.NoGC()
+						})
+					}
+					panics = !nested
+					_, err := rt.Eval(src)
+					if !errors.Is(err, quickjs.ErrInternal) || !strings.Contains(err.Error(), errSentinel.Error()) {
+						t.Errorf("the script ends with %v, want ErrInternal naming the panic", err)
+					}
+					if heldThere != 1 {
+						t.Errorf("collections are held off %d times under the host's function, want once", heldThere)
+					}
+					if n := h.NoGC(); n != 0 || nested && heldAfter != 0 {
+						t.Errorf("collections are held off %d times after the panic, %d as it was recovered", n, heldAfter)
+					}
+					if _, err := rt.Eval("1"); !errors.Is(err, quickjs.ErrClosed) {
+						t.Errorf("the runtime after: %v; want ErrClosed", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// sourceFunc is a random source of one function.
+type sourceFunc func() uint64
+
+func (f sourceFunc) Uint64() uint64 { return f() }

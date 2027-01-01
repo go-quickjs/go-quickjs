@@ -209,7 +209,7 @@ func TestRulesName(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, framed, vmBare()} {
+	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, framed, hostCode, hostErrors, vmBare()} {
 		for n := range m {
 			if strings.HasPrefix(n, "Heap.") || strings.HasPrefix(n, "heap.") || strings.HasPrefix(n, "Handle.") || strings.HasPrefix(n, "Value.") || n == "Grow" {
 				continue // the heap's, and the standard library's

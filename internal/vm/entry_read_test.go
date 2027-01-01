@@ -258,6 +258,12 @@ func TestReadThatPanics(t *testing.T) {
 		{"ReadIndex", func(r *Runtime, o Value) { r.ReadIndex(o, 3) }},
 		{"ReadBytes", func(r *Runtime, o Value) { r.ReadBytes(o) }},
 		{"WriteProp", func(r *Runtime, o Value) { r.WriteProp(o, "a", Null, false) }},
+		{"MakeObject", func(r *Runtime, o Value) {
+			was := r.proto.object
+			defer func() { r.proto.object = was }()
+			r.proto.object = Object(4096)
+			r.MakeObject()
+		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			t.Parallel()

@@ -131,11 +131,11 @@ func (h *Heap) Stressed() bool { return h.cfg.Stress != 0 }
 func (h *Heap) Forced() bool { return h.cfg.Stress != 0 || h.cfg.Steps.Every != 0 }
 
 // Due reports whether a Safepoint would collect, or let go of what the host
-// dropped, for a caller whose safepoints are not brought about (OnDue). In a
-// heap under Checks' Stress it honors dueIn and returns true immediately for
-// any real collection trigger.
+// dropped, or break up groups of its values, for a caller whose safepoints are
+// not brought about (OnDue). In a heap under Checks' Stress it honors dueIn and
+// returns true immediately for any real collection trigger.
 func (h *Heap) Due() bool {
-	if h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.bgGoGCDone.Load() {
+	if h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.hostRoots.groups.left != 0 || h.bgGoGCDone.Load() {
 		return true
 	}
 	if h.cfg.Stress != 0 {
@@ -172,11 +172,43 @@ func (h *Heap) OfGos() uint64 {
 }
 
 // Quiet reports that nothing waits for a safepoint, nor may come to: no collection is
-// asked for, no mark is open that steps are due of, and no check wants its turns. It is
-// asked by a call of the host's that ends without one, and notes that call (CalledSince).
+// asked for, no mark is open that steps are due of, no groups of the host's values are to
+// be broken up, and no check wants its turns. It is asked by a call of the host's that
+// ends without one, and notes that call (CalledSince).
 func (h *Heap) Quiet() bool {
 	h.called = true
-	return !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || h.idleWanted) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
+	return !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || h.idleWanted || h.hostRoots.groups.left != 0) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
+}
+
+// Waits reports whether anything may wait for a safepoint, for a call of the host's that
+// ends within another: whatever Quiet asks about says so once it is there (wait), but for a
+// look at the runtime at rest, and it stands until Waited finds it done.
+func (h *Heap) Waits() bool { return h != nil && h.waits.Load() }
+
+// wait says that something waits for a safepoint. It may be called on any goroutine.
+func (h *Heap) wait() {
+	if !h.waits.Load() {
+		h.waits.Store(true)
+	}
+}
+
+// Waited is called after the safepoint that Waits brought about, or where none could be
+// made. It looks at what may wait once it has said that nothing does, so that what comes
+// meanwhile, a cycle of Go's, is not missed.
+func (h *Heap) Waited() {
+	h.waits.Store(false)
+	if h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || h.hostRoots.groups.left != 0 || h.cfg.Stress != 0 || h.bgGoGCDone.Load() {
+		h.waits.Store(true)
+	}
+}
+
+// Makes is Quiet for a call that makes one object and its value for the host: NewHostRoot
+// itself sees to the groups that are to be broken up. One made within another's need not
+// ask for a look at the runtime at rest, which the other's end does; and where collections
+// are held off none is made at its end.
+func (h *Heap) Makes(outermost bool) bool {
+	h.called = true
+	return h.noGC != 0 || !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || outermost && h.idleWanted) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
 }
 
 // Asked reports whether a Safepoint would collect, or let go of what the host
@@ -217,6 +249,7 @@ func (h *Heap) AskAgain() {
 func (h *Heap) SetChecks(c Checks) {
 	h.reconcileConsumed()
 	h.cfg.Checks = c
+	h.Waited()
 	h.stressSteps = 0
 	if c.Fences {
 		h.cage.startFences(h)

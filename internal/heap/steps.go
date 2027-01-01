@@ -291,6 +291,7 @@ func (h *Heap) openMark() {
 	}
 	m.stats.Opened++
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
+	h.wait()
 	m.before, m.round, m.again, m.alloc = 0, 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
 	m.kept, m.anew, m.late, m.promoted, m.grown = 0, 0, 0, 0, 0
@@ -320,8 +321,8 @@ func (h *Heap) openMark() {
 		h.OnMajorStart()
 	}
 	h.youngWait, m.youngDue, m.onYoung, h.hostRoots.young = true, true, false, reach{}
-	h.stepRoots()
-	m.freedOld = h.hostRoots.freedOld // which it let go of before it read the others
+	m.freedOld = h.hostRoots.freedOld
+	h.stepRoots() // which lets go of none
 }
 
 // firstStep makes the first step in the pause that the mark was opened in, where
@@ -368,7 +369,6 @@ func (h *Heap) stepRoots() {
 // markRoots visits what is alive by itself, but for what the goroutine's stack
 // has.
 func (h *Heap) markRoots(v *Visitor) {
-	h.DrainHostRootCleanups()
 	for _, st := range h.stacks {
 		st.prepareAndTrace(v, true)
 	}
