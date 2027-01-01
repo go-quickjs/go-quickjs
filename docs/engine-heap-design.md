@@ -2195,7 +2195,9 @@ the runtime is collected on other goroutines without a pause, for the race detec
 to see (`TestEveryMethodBesideACollection`, `TestLibraryBesideACollection`). An
 allocation without the word is found at once in the packages around the engine, whose
 tests have the heap shut while nobody has the runtime (`vm.HeapsShut`,
-`TestAllocationWithoutTheRuntime`); package vm's own are not covered.
+`TestAllocationWithoutTheRuntime`), and so is a collection asked for there, a sweeper
+registered or the heap's checks set, but where a test has the runtime never collected at
+rest (`apitest.Heap`); package vm's own are not covered.
 
 When such a collection is made, and what it leaves, is under [What a heap keeps when
 nobody calls it](#what-a-heap-keeps-when-nobody-calls-it).

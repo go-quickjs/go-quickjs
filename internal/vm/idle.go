@@ -138,9 +138,11 @@ var idleSlots = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/4))
 
 // HeapsShut, which the module's test packages around the engine set in an init, has
 // an allocation panic in a runtime that nobody has. Without it one that comes as the
-// runtime is collected breaks the heap, and one that does not passes unseen. A read is
-// not seen. Nor is anything of package vm's own tests (newTestRuntime), which run code
-// and allocate outside any call of the host's: the check says nothing of them.
+// runtime is collected breaks the heap, and one that does not passes unseen. So has a
+// collection asked for, a sweeper registered or the heap's checks set, but where a test
+// has the runtime never looked at (IdleClock). A read is not seen. Nor is anything of
+// package vm's own tests (newTestRuntime), which run code and allocate outside any call
+// of the host's: the check says nothing of them.
 var HeapsShut bool
 
 // take has the host have the runtime.
@@ -223,7 +225,7 @@ func (r *Runtime) giveUp() {
 //
 //go:noinline
 func (r *Runtime) shut() {
-	r.heap.Shut()
+	r.heap.Shut(!r.idle.never)
 	r.idle.use.Store(useShut)
 }
 

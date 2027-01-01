@@ -441,7 +441,9 @@ func TestHeapProfilerAfterBrokenCollection(t *testing.T) {
 	})
 	next := make(chan func(), 8)
 	tg.vm.IdleClock(func(_ time.Duration, f func()) { next <- f }, true)
+	tg.vm.BeginUse()
 	tg.vm.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { panic(fault) })
+	tg.vm.EndUse()
 	looked := make(chan bool)
 	go func() { defer close(looked); (<-next)() }() // a timer's goroutine
 	<-looked

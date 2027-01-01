@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -20,8 +22,9 @@ func init() { vm.HeapsShut = true }
 
 // TestAllocationWithoutTheRuntime checks that vm.HeapsShut finds the first allocation
 // in a runtime that nobody has, a small one and one with memory of its own, and a
-// collection asked for there, and none where a call has it, or has had it and the heap is
-// open again.
+// collection asked for there, or what one goes by changed, and none where a call has it,
+// or has had it and the heap is open again. Where a test has the runtime never looked at,
+// it may collect.
 func TestAllocationWithoutTheRuntime(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()
@@ -31,6 +34,10 @@ func TestAllocationWithoutTheRuntime(t *testing.T) {
 		"an object":     func() { r.NewPlainObject() },
 		"a long string": func() { r.NewString(strings.Repeat("a", 1<<20)) },
 		"a collection":  func() { r.GC() },
+		"a minor one":   func() { r.Heap().CollectMinor() },
+		"a major one":   func() { r.Heap().CollectMajor() },
+		"a check":       func() { r.Heap().SetChecks(heap.Checks{Poison: true}) },
+		"a sweeper":     func() { r.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) {}) },
 	}
 	for name, f := range makes {
 		tell := func() (p any) {
@@ -53,6 +60,9 @@ func TestAllocationWithoutTheRuntime(t *testing.T) {
 			}
 		}
 	}
+	h := apitest.Heap(rt)
+	h.CollectMinor()
+	h.CollectMajor()
 }
 
 // The reports of a runtime's layouts take it, for a tool that asks once its scripts have

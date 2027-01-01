@@ -59,7 +59,8 @@ The tests of the packages around the engine -- `quickjs`, `stdlib`, `wasmjs`, `q
 `inspector`, `conformance`, and those of package vm that are outside the package --
 fail on an allocation in a runtime that nobody has (`vm.HeapsShut`, which each sets in
 an init): the heap has no room for the bump then, and the allocation that asks for
-some panics. They say nothing of a read, which `QJS_GC_IDLE=eager` with poison or
+some panics. So does a collection asked for, and a change of the heap's checks or
+sweepers. They say nothing of a read, which `QJS_GC_IDLE=eager` with poison or
 fences may find. **Package vm's own tests are not covered**: they run code and allocate
 in their runtimes (`newTestRuntime`) without a call of the host's, which no idle
 collection comes to unless an entry has ended.

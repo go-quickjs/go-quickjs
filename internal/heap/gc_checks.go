@@ -254,6 +254,7 @@ func (h *Heap) Checks() Checks { return h.cfg.Checks }
 // SetChecks changes h's checks. The objects made before Poison is turned on
 // are poisoned by whole lines alone.
 func (h *Heap) SetChecks(c Checks) {
+	h.askTaken()
 	h.reconcileConsumed()
 	h.cfg.Checks = c
 	h.Waited()

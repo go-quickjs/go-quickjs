@@ -242,6 +242,7 @@ func (wt *WeakTable[K]) Len() int { return len(wt.entries) }
 // RegisterWeakSweeper registers a weak-table sweep callback that each
 // collection, minor and major, calls once it knows what lives.
 func (h *Heap) RegisterWeakSweeper(fn func(isMajor bool, isLive func(Ref) bool)) {
+	h.askTaken()
 	if fn != nil {
 		h.weakSweepers = append(h.weakSweepers, fn)
 	}

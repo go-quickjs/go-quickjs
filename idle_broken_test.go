@@ -35,6 +35,13 @@ func idleLook(rt *Runtime) (look func() (again bool)) {
 	}
 }
 
+// sweeper has each collection of rt's call f.
+func sweeper(rt *Runtime, f func()) {
+	rt.rt.BeginUse()
+	defer rt.rt.EndUse()
+	rt.rt.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { f() })
+}
+
 // A panic of a collection that a timer makes is told to the host's next call, whichever
 // that is, on the host's goroutine, and leaves the runtime as one within a call does. It
 // ends no other runtime, and not the process.
@@ -51,7 +58,7 @@ func TestIdlePanicIsTheHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 		look := idleLook(rt)
-		rt.rt.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { panic(fault) })
+		sweeper(rt, func() { panic(fault) })
 		if !look() {
 			t.Fatal("no look was asked for")
 		}
@@ -154,7 +161,7 @@ func TestIdleOutOfMemory(t *testing.T) {
 			}
 			look := idleLook(rt)
 			h := rt.rt.Heap()
-			h.RegisterWeakSweeper(func(bool, func(heap.Ref) bool) {
+			sweeper(rt, func() {
 				for {
 					if _, err := h.AllocValueArray(heap.KindValueArray, 1<<17); err != nil {
 						panic(err)
@@ -304,7 +311,7 @@ func TestTryPanicBesideACollection(t *testing.T) {
 		t.Parallel()
 		rt := New()
 		look := idleLook(rt)
-		rt.rt.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { panic(fault) })
+		sweeper(rt, func() { panic(fault) })
 		ends(t, rt, fault, true, func() { look() })
 	})
 	t.Run("within a call", func(t *testing.T) {

@@ -1528,6 +1528,7 @@ func (h *Heap) EndCollections() { h.ended = true }
 // CollectMinor runs the sticky-mark minor collection in the exact 5-step order
 // docs/engine-heap-design.md has ("A minor collection").
 func (h *Heap) CollectMinor() {
+	h.askTaken()
 	if h.ended {
 		return
 	}
@@ -2025,6 +2026,7 @@ func (h *Heap) warmLOS(major bool) uint64 {
 // CollectMajor runs a full alternating-color major collection across all blocks,
 // LOS spans, and external payloads.
 func (h *Heap) CollectMajor() {
+	h.askTaken()
 	if h.ended {
 		return
 	}

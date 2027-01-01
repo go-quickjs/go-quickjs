@@ -211,7 +211,7 @@ type Heap struct {
 	ended              bool // EndCollections: no collection runs
 	busy               bool // true during allocator/GC mutations (panic safety)
 	closed             bool
-	shut               bool // nobody has the runtime, and no one may allocate (Shut)
+	shut               uint8 // nobody has the runtime, and no one may allocate: shutIdle or shutAlone (Shut)
 
 	// OnTracedSweep, in a heap that poisons what dies (Checks), is called
 	// before a major collection frees the TracedRefs its walk did not come
@@ -685,11 +685,33 @@ func (h *Heap) initHeader(ref Ref, kind Kind, flags uint8) {
 // Shut has every allocation until Open fail, where the runtime's heaps are checked for
 // it: the host has left the runtime, and from here on a collection on another goroutine
 // may change what an allocation changes. No room is left to the bump, so that the first
-// allocation comes to askIfDue, and the check costs the others nothing.
-func (h *Heap) Shut() { h.shut, h.limit = true, h.cursor }
+// allocation comes to askIfDue, and the check costs the others nothing. idle says that
+// such collections are made of it: none is then to be asked for either, nor what they go
+// by to be changed (askTaken).
+func (h *Heap) Shut(idle bool) {
+	h.shut, h.limit = shutAlone, h.cursor
+	if idle {
+		h.shut = shutIdle
+	}
+}
+
+// What Heap.shut is where it is not open.
+const (
+	shutIdle  = 1 + iota // another goroutine may collect
+	shutAlone            // none does, as a test has it
+)
+
+// askTaken panics where nobody has the runtime and another goroutine may be collecting it.
+func (h *Heap) askTaken() {
+	if h.shut == shutIdle {
+		panic(errTaken)
+	}
+}
+
+const errTaken = "heap: a collection, or a change of what it goes by, in a runtime that nobody has: it may be collected on another goroutine just then (vm.Runtime's EnterEntry and BeginUse take it)"
 
 // Open is Shut's end. The next allocation finds the bump's room again.
-func (h *Heap) Open() { h.shut = false }
+func (h *Heap) Open() { h.shut = 0 }
 
 const errShut = "heap: an allocation in a runtime that nobody has: between two calls of the host's it may be collected on another goroutine (vm.Runtime's EnterEntry and BeginUse take it)"
 
@@ -697,7 +719,7 @@ const errShut = "heap: an allocation in a runtime that nobody has: between two c
 // allocation never collects: what Go holds in locals while it allocates is no
 // root, and need not be. The collection comes at the next Safepoint.
 func (h *Heap) askIfDue(need uint64) {
-	if h.shut {
+	if h.shut != 0 {
 		panic(errShut)
 	}
 	h.reconcileConsumed()
