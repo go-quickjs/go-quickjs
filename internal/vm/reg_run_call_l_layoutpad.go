@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadLR is the layout lock's pad LR, after reg_run_call_enter.go, before reg_run_call_leaf.go: a direct call's frame and the leaf calls, regDirect, regNative and regLeafRun, past regEnterW's test of the JIT's entry.
+// layoutPadLR is the layout lock's pad LR, after reg_run_call_frame.go, before reg_run_call_leaf.go: the leaf calls, regNative and regLeafRun.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

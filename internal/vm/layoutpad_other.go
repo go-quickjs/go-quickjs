@@ -88,6 +88,9 @@ const (
 	layoutPadNB   = -1
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
+	layoutPadNCD  = -1
+	layoutPadNGCD = -1
+	layoutPadNMCD = -1
 	layoutPadNJB  = -1
 	layoutPadNGJB = -1
 	layoutPadNMJB = -1
@@ -145,6 +148,9 @@ const (
 	layoutPadNWE  = -1
 	layoutPadNGWE = -1
 	layoutPadNMWE = -1
+	layoutPadNLD  = -1
+	layoutPadNGLD = -1
+	layoutPadNMLD = -1
 	layoutPadNLR  = -1
 	layoutPadNGLR = -1
 	layoutPadNMLR = -1
