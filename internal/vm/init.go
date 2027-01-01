@@ -131,6 +131,9 @@ type testConfig struct {
 	// noStackScan has no collection read the goroutine's stack, as on a
 	// build where it cannot (heap.ScansStack).
 	noStackScan bool
+	// leavesHeld says that the runtime's entries may leave something held, which
+	// checkEntryExit does not ask about then.
+	leavesHeld bool
 	// heapChecks, if set, is the checks of the runtime's heap, in place of
 	// the process's (heapChecksDefault).
 	heapChecks *heap.Checks

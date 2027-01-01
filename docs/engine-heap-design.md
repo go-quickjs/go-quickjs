@@ -2034,6 +2034,19 @@ has a function of the host's that a script calls (`hostFunc`). In a heap that
 is checked every built-in's function is asked as it comes back, and one that
 leaves something is named there (`watchHeld`).
 
+Elsewhere the lists are looked at where a check for an interrupt comes. 65,536
+values, atoms or lists are no fault by themselves, but are noted
+(internal/vm/heldlong.go), and the outermost entry under way goes back, as it
+ends well, to what was held as it began. What the host held before stays; an
+entry within another, or within a function of the host's, lets go of nothing;
+and a generator or an async function that waits has what it needs in its own
+record (`TestLeftHeldIsLetGoOf`, `TestWaitingFunctionsHoldNothing`). What
+grows between two checks, or after an entry's last, is not noted: a hold that
+has ended by the next one is nobody's loss, and one that is left is found in the
+next entry, which goes back to its own beginning and so keeps it. A test
+fails on what an entry leaves, however little (`checkEntryExit`), and says with
+it what was noted.
+
 A method of `Array.prototype` works on a primitive as on an object that is
 made of it, which is in no frame. So that no array's call has a scope for
 that, `viewReceiver` makes no object of a primitive but refuses it, before
@@ -3755,7 +3768,7 @@ call, with values only a frame has.
 **When it is unmapped.** `Close()` has every later call answer `ErrClosed`.
 Every [entry](#go-code-and-the-collector) that can touch the heap or run script
 runs between `EnterEntry()` and a deferred `Exit()`, which count `entryDepth`.
-A close inside sets `releaseDue`, and the last `Exit` gives the heap back before it
+A close inside says so in `Runtime.atEnd` (`dueRelease`), and the last `Exit` gives the heap back before it
 returns to the host, exactly once (`TestHeapDeferredCloseAllEntries`): every page then,
 and the addresses once Go's collector has [marked
 anew](#when-its-addresses-go-back) (`TestEveryWayOutReleasesTheHeap`). This is apart

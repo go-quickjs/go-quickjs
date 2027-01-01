@@ -74,11 +74,11 @@ func TestMakeObjectLeavesToAnEntry(t *testing.T) {
 	}
 	r.unwound = nil
 	r.BeginUse()
-	r.releaseDue = true
+	r.atEnd = dueRelease
 	if made() {
 		t.Error("an object is made in a runtime that is being closed")
 	}
-	r.releaseDue = false
+	r.atEnd = 0
 	r.EndUse()
 }
 

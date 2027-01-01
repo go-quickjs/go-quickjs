@@ -230,8 +230,8 @@ func (g *EntryGuard) exit() {
 	}
 	// The safepoint finds the entry's function under way still (nothingHeld), so
 	// that r.entered stays until the next entry.
-	if r.releaseDue {
-		r.releaseClosed()
+	if r.atEnd != 0 && r.endDue(g) {
+		// The runtime is closed, and has let go of its heap.
 	} else if !g.active && r.frameDepth == 0 && r.hostCalls == 0 {
 		if r.heap == nil || !r.heap.Behind() || !r.catchUp() {
 			r.entrySafepoint()
@@ -244,6 +244,21 @@ func (g *EntryGuard) exit() {
 		}
 	}
 	r.giveUp()
+}
+
+// endDue does what waits for the end of g, an outermost entry (Runtime.atEnd), and reports
+// whether the runtime was released.
+//
+//go:noinline
+func (r *Runtime) endDue(g *EntryGuard) bool {
+	if r.atEnd&dueHeld != 0 && !r.heapClosed && r.frameDepth == 0 && r.hostCalls == 0 {
+		r.cutHeld(g)
+	}
+	if r.atEnd&dueRelease == 0 {
+		return false
+	}
+	r.releaseClosed()
+	return true
 }
 
 // entrySafepoint makes the collection that is due as an entry ends normally. A host
@@ -280,7 +295,7 @@ func (r *Runtime) catchUp() bool {
 //
 //go:noinline
 func (r *Runtime) nestedSafepoint(g *EntryGuard) {
-	if g.active || g.foreign || r.releaseDue || r.heapClosed || r.heap.ScansStack() && g.prevBelow != belowCode && g.prevG != heap.Goroutine() {
+	if g.active || g.foreign || r.atEnd&dueRelease != 0 || r.heapClosed || r.heap.ScansStack() && g.prevBelow != belowCode && g.prevG != heap.Goroutine() {
 		return
 	}
 	r.uses++ // for the stack to be read though no frame waits

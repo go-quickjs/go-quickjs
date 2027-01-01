@@ -110,7 +110,7 @@ func (r *Runtime) hostLeave(depth int) {
 	}
 	if depth == 0 && r.hostCalls == 0 {
 		r.left = true
-		if r.releaseDue {
+		if r.atEnd&dueRelease != 0 {
 			r.ReleaseClosed()
 		}
 	}

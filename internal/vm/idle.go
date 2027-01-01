@@ -201,7 +201,7 @@ func (r *Runtime) idleBroke(tell bool) {
 	if !tell || u.Value == any(ErrMemoryLimit) && r.heap.Exhausted() {
 		return
 	}
-	if r.releaseDue {
+	if r.atEnd&dueRelease != 0 {
 		r.releaseClosed()
 	}
 	r.giveUp()
@@ -259,7 +259,7 @@ func (r *Runtime) BeginClose() {
 func (r *Runtime) EndUse() {
 	r.uses--
 	if r.entryDepth--; r.entryDepth == 0 {
-		if r.releaseDue {
+		if r.atEnd&dueRelease != 0 {
 			r.releaseClosed()
 		}
 		r.giveUp()

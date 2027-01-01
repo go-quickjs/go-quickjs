@@ -12,10 +12,17 @@ import (
 func init() {
 	checkEntryExit = func(g EntryGuard) {
 		h := g.r.heap
+		if t := g.r.test; t != nil && t.leavesHeld {
+			return
+		}
 		vals, atoms := h.HandleMarks()
 		if vals != g.prevHandleValMark || atoms != g.prevHandleAtomMark || len(g.r.held) != g.prevHeld {
-			panic(fmt.Sprintf("an entry left %d values, %d atoms and %d lists held",
-				vals-g.prevHandleValMark, atoms-g.prevHandleAtomMark, len(g.r.held)-g.prevHeld))
+			long := ""
+			if l := g.r.longHeld; l.n != 0 {
+				long = fmt.Sprintf("; %d were held as %q ran", l.n, l.in)
+			}
+			panic(fmt.Sprintf("an entry left %d values, %d atoms and %d lists held%s",
+				vals-g.prevHandleValMark, atoms-g.prevHandleAtomMark, len(g.r.held)-g.prevHeld, long))
 		}
 		if !h.Waits() && h.Asked() {
 			// A cycle of Go's may have ended just now, and be about to say so.

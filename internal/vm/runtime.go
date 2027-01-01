@@ -599,8 +599,10 @@ type runtimeTail struct {
 	OnUnwound func()
 	// left says the outermost call into the runtime ended abnormally
 	// (hostLeave): what its frames were in runs no more, though the depths
-	// say otherwise. releaseDue says ReleaseClosed was called before then.
-	left, releaseDue bool
+	// say otherwise. atEnd is what waits for the outermost entry to end: dueRelease,
+	// which says ReleaseClosed was called before then, and dueHeld (noteHeld).
+	left  bool
+	atEnd uint8
 	// below is what the calls under way hold (entry_below.go).
 	below uint32
 
@@ -670,6 +672,8 @@ type runtimeTail struct {
 	given givenContext
 	// regStates are the states that Go's handlers run frames by (makeStates).
 	regStates [][]regState
+	// longHeld is what noteHeld found in the outermost entry under way.
+	longHeld longHeld
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1899,7 +1903,7 @@ func (r *Runtime) regEnterRefused(base, argc int, err error) error {
 // that call ends (hostLeave, EntryGuard's exit).
 func (r *Runtime) ReleaseClosed() {
 	if r.entryDepth > 0 {
-		r.releaseDue = true
+		r.atEnd |= dueRelease
 		return
 	}
 	r.takeToClose()
@@ -1911,10 +1915,10 @@ func (r *Runtime) ReleaseClosed() {
 // entry ends or none is under way.
 func (r *Runtime) releaseClosed() {
 	if !r.left && (r.frameDepth > 0 || r.hostCalls > 0) {
-		r.releaseDue = true
+		r.atEnd |= dueRelease
 		return
 	}
-	r.releaseDue = false
+	r.atEnd = 0
 	r.snapshotHostRoots()
 	if r.left {
 		r.releaseLeft()
@@ -2118,6 +2122,11 @@ func (r *Runtime) checkDue(c *regCode) bool {
 // one is at a safepoint (fillCalls).
 func (r *Runtime) checkInterruptNow() error {
 	r.fillCalls(interruptCheckInterval)
+	if r.atEnd&dueHeld == 0 && r.heap != nil {
+		if n := r.heldMost(); n >= heldLong {
+			r.noteHeld(n)
+		}
+	}
 	if jitBuilt {
 		// The templates whose baseline budget the handlers spent (blDue),
 		// asked for at this poll, as V8's tick enqueues them.

@@ -126,7 +126,8 @@ for {
   way's, in a function of its own. `rootcheck -scopes` finds a built-in that may
   come back with something held. A job and a function of the host's that a script
   calls have a scope; an entry of the host's that ends with more held than it
-  began with panics in every test.
+  began with panics in every test. Elsewhere it lets go of it where that is very
+  much (`internal/vm/heldlong.go`), which is no way to let go of anything.
 - **A host package** (`stdlib`, `wasm/wasmjs`) uses `OpenHeld`, `HoldValue`,
   `HoldValues`, `HoldKeys` and `CloseHeld`.
 - **Do not hold without bound in a loop.** Where a turn needs its own

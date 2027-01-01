@@ -17,7 +17,7 @@ func (r *Runtime) MakeObject() (v Value, root *heap.RootCell, made bool) {
 		r.take()
 	}
 	r.entryDepth++
-	if r.unwound != nil || r.releaseDue || r.heap == nil || r.heapClosed || !r.heap.Makes(r.entryDepth == 1) {
+	if r.unwound != nil || r.atEnd != 0 || r.heap == nil || r.heapClosed || !r.heap.Makes(r.entryDepth == 1) {
 		r.leaveRead()
 		return Undefined, nil, false
 	}

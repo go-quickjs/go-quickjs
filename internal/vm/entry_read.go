@@ -93,7 +93,7 @@ func (r *Runtime) beginRead() bool {
 		r.take()
 	}
 	r.entryDepth++
-	if r.unwound != nil || r.releaseDue || r.heap == nil || r.heapClosed || !r.heap.Quiet() {
+	if r.unwound != nil || r.atEnd != 0 || r.heap == nil || r.heapClosed || !r.heap.Quiet() {
 		r.leaveRead()
 		return false
 	}
