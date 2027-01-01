@@ -688,9 +688,12 @@ jobs:
       # compiler's (ssa, mir, lsra and the rest) have no file the JIT's tag
       # builds and run nothing natively, so that the Test jobs' runs of
       # them, with go.mod's Go and 1.27, are the same build; ssa's run again
-      # under the cross-checks. It ends with the JIT's benchmarks, each run
-      # once: for what they check of a run (a hot function entered native code,
-      # a cold one was given none), not for their times.
+      # under the cross-checks. Of the packages around the engine it runs
+      # v8bench's and stdlib's tests, some of which only the JIT's tag builds,
+      # whole: picked by name, a new one could be left out unseen.
+      # It ends with the JIT's benchmarks, each run once: for what they check
+      # of a run (a hot function entered native code, a cold one was given
+      # none), not for their times.
       - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
         if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         shell: bash
@@ -737,6 +740,7 @@ jobs:
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit || bad=1
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native || bad=1
             go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' || bad=1
+            go test -tags quickjs_jit -count=1 -timeout=10m ./internal/cmd/v8bench ./stdlib || bad=1
             { layout "" ,quickjs_jit &&
               vm 4400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'; } || bad=1
             benchmarks 58 '^BenchmarkJIT' || bad=1
@@ -745,6 +749,7 @@ jobs:
           cross_checks() {
             local bad=0 run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
             [ "$shard" != 1/2 ] || go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" || bad=1
+            [ "$shard" != 1/2 ] || go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/bytecode -run AddSubMulMarks || bad=1
             { layout "" ,quickjs_jit ,quickjs_jit,quickjs_verify &&
               vm 4050 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
             return $bad
@@ -877,7 +882,9 @@ jobs:
       # loop's head at its first back edge (WASM_JIT=osr); the JIT checked
       # against the interpreter call by call; and both again with each
       # module's native code held to 8 KiB, its code dropped and compiles
-      # refused at every turn.
+      # refused at every turn. Beside test262 is the runner's test that a crash of
+      # the JIT's compiler fails a test, and beside the scripts interpreted, that
+      # the optimizing tier builds their functions.
       #
       # On macOS the VM's tests under the stress run first, whole
       # (.github/lanes.sh, one lane after the other on 3 CPUs and 7 GB), as
@@ -898,8 +905,8 @@ jobs:
           fi
           bash .github/lanes.sh ${vm[@]+"${vm[@]}"} \
             "test262 under stress, then the spec scripts" "
-          $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
-          go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
+          $stress go test -tags quickjs_jit ./conformance -run 'TestConformance|TestJITCrash' -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
+          go test ./wasm/internal/spectest ./wasm/internal/wast ./wasm/internal/jit/opt -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
           WASM_JIT=on go test -tags quickjs_jit ./wasm/internal/spectest -count=1 -v 2>&1 | tee on.log | grep -E 'spec:|jit:|FAIL|^ok'
           WASM_JIT=eager go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee jit.log | grep -E 'spec:|jit:|FAIL|^ok'
           WASM_JIT=osr go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee osr.log | grep -E 'spec:|jit:|FAIL|^ok'
@@ -923,7 +930,8 @@ jobs:
       # change to the front end or to a built-in shows first: interpreted, on
       # Go's table of handlers, and with code compiled for a debugger. On one
       # system, as the three differ in what no system changes; a minute or two
-      # each. Every mode runs though one fails.
+      # each. Every mode runs though one fails. Beside each the parser is given
+      # test262's early errors by itself, in a second.
       - name: Run test262 interpreted, on Go's handlers and for a debugger
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -934,7 +942,7 @@ jobs:
             local name=$1
             shift
             echo "=== $name"
-            go test ./conformance -run TestConformance -count=1 -timeout 20m -v -args -conformance.required "$@" 2>&1 | tee "$name.log" | grep -E 'test262:|--- FAIL|^FAIL|^ok|no test262' || failed=1
+            go test ./conformance -run 'TestConformance|TestEarlyErrors' -count=1 -timeout 20m -v -args -conformance.required "$@" 2>&1 | tee "$name.log" | grep -E 'test262:|--- FAIL|^FAIL|^ok|no test262' || failed=1
           }
           mode interpreted
           QJS_NONATIVE=1 mode go-handlers

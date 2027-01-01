@@ -228,7 +228,7 @@ func TestArenaDiscardRefused(t *testing.T) {
 // Under the quickjs_verify build tag a range released in a chunk still in
 // use is filled with traps at the next placing, so that a stale jump into
 // it faults at once, and its pages are not given back.
-func TestArenaFillsReleasedWithTraps(t *testing.T) {
+func TestJITArenaFillsReleasedWithTraps(t *testing.T) {
 	t.Parallel()
 	if !releaseTraps {
 		t.Skip("only under the quickjs_verify build tag")
