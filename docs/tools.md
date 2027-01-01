@@ -1184,7 +1184,7 @@ stringgen (`native_run.go`'s next three), then layoutpad
   `*_layoutpad.go`, `layoutpad_*.go`, `native_a_layoutpad_*.s`,
   `native_ta_layoutpad_*.s` and `jit_l_layoutpad_*.s`; and
   `aa_layoutpad.go` and `layoutpad_*.go` in `internal/regexp`,
-  `internal/bignum`, `internal/jit`, `internal/jsnum`,
+  `internal/bignum`, `internal/jit`, `internal/jsnum`, `internal/wtf8`,
   `internal/vm/baselineroutines`, `internal/vm/regexproutines` and
   `internal/vm/stringroutines`.
   optimizing.md ("The layout lock") describes it.

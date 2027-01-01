@@ -4,6 +4,9 @@
 
 package wtf8
 
-// The layout lock has no targets for this platform: the pad is left
+// The layout lock has no targets for this platform: every pad is left
 // out.
-const layoutPadNXA = -1
+const (
+	layoutPadNXA = -1
+	layoutPadNXU = -1
+)

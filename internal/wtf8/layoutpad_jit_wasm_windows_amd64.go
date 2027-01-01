@@ -4,6 +4,9 @@
 
 package wtf8
 
-// The layout lock's lever for windows/amd64 jit+wasm (internal/vm/layoutlock.txt): its
-// pad's byte stores, -1 for the pad left out.
-const layoutPadNXA = 343
+// The layout lock's levers for windows/amd64 jit+wasm (internal/vm/layoutlock.txt): each
+// pad's byte stores, -1 for a pad left out.
+const (
+	layoutPadNXA = 124
+	layoutPadNXU = 206
+)

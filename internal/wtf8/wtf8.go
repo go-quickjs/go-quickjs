@@ -306,6 +306,11 @@ func Canonical(s string) string {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
+		// There is a byte at least: the layout lock's pad is kept in the
+		// binary, never called (internal/cmd/layoutpad's keptBy).
+		if size == 0 {
+			layoutPadXU()
+		}
 		if r == utf8.RuneError && size == 1 {
 			buf = utf8.AppendRune(buf, utf8.RuneError)
 		} else {

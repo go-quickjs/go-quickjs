@@ -41,14 +41,14 @@
 //     mallocgc's tables (runtime.mallocScanTable) in the initialized
 //     data; and bytes (DF), which it sorts before the runtime's small
 //     variables (runtime.gcphase, gcBlackenEnabled, gomaxprocs).
-//   - An outer pad (X, XF, XA, XN, XH, XO, XP, XJ, XB, XR, XS), a
+//   - An outer pad (X, XF, XU, XA, XN, XH, XO, XP, XJ, XB, XR, XS), a
 //     function pad in a package linked before vm, in the file that sorts
 //     first there, or in a file of its own sorted between two of the
 //     package's files (XA: internal/wtf8/wtf8_a_layoutpad.go, before
 //     wtf8_ascii.go; XO and XP: internal/heap/bar_layoutpad.go and
 //     vm_a_layoutpad.go)
 //     (internal/regexp/aa_layoutpad.go, internal/jsnum/aa_layoutpad.go,
-//     internal/bignum/aa_layoutpad.go,
+//     internal/wtf8/aa_layoutpad.go, internal/bignum/aa_layoutpad.go,
 //     internal/heap/aa_layoutpad.go, internal/jit/aa_layoutpad.go,
 //     internal/vm/baselineroutines/aa_layoutpad.go,
 //     internal/vm/regexproutines/aa_layoutpad.go,
@@ -57,8 +57,9 @@
 //     whole package, which a change growing the packages linked before it
 //     moves as much as vm, and which vm's pads, after it, cannot reach.
 //     XR and XS are kept by their package's Code rather than an init,
-//     XH, XO and XP by internal/heap's New and XF by internal/jsnum's
-//     FormatRadix (outer's keptBy), so that they bring no data but a page.
+//     XH, XO and XP by internal/heap's New, XF by internal/jsnum's
+//     FormatRadix and XU by internal/wtf8's Canonical (outer's keptBy),
+//     so that they bring no data but a page.
 //   - An assembly pad (H), a function of raw bytes in an assembly file
 //     sorted before the native handlers' files
 //     (native_a_layoutpad_*.s), its size a whole number of 32-byte
@@ -284,6 +285,7 @@ var outers = []outer{
 	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search", "", ""},
 	{"XF", "internal/jsnum", "jsnum", "before every file of package jsnum: a number's text, ParseShort, and with it IntDigits and AppendFloat", "FormatRadix", ""},
 	{"XA", "internal/wtf8", "wtf8", "after wtf8.go, before wtf8_ascii.go: ASCIIPrefix, JSON.stringify's strings' ASCII prefix", "", "wtf8_a_layoutpad.go"},
+	{"XU", "internal/wtf8", "wtf8", "before every file of package wtf8: the code units of a string that is not ASCII, Scan", "Canonical", ""},
 	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add", "", ""},
 	{"XH", "internal/heap", "heap", "before every file of package heap: the allocation, AllocValueArray, AllocObject and AllocExotic", "New", ""},
 	{"XO", "internal/heap", "heap", "after alloc.go, before barrier.go: the barriers, ObjectBarrier and StoreElem", "New", "bar_layoutpad.go"},
