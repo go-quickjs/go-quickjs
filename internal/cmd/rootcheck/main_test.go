@@ -1195,7 +1195,7 @@ func TestStoresPlantedInVM(t *testing.T) {
 	}
 	t.Parallel()
 	ofModule(t)
-	p, want := plantedIn(t, "builtins_extra.go", storesPlanted)
+	p, want := plantedIn(t, "iterate.go", storesPlanted)
 	_, _, sc := checkStorage(p, vmStorageRules())
 	found, _, _ := checkStores(p, sc, vmStoreRules())
 	var got []string

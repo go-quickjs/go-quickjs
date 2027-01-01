@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"math"
 	"math/bits"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -321,12 +320,19 @@ func (r *Runtime) initArrayExtras2() {
 		if err := rt.reserveElems(a.n); err != nil {
 			return Undefined, err
 		}
-		vals := slices.Clone(rt.objElems(out))
+		// A short list is the runtime's, lent to one sort at a time: a comparator that
+		// sorts a copy too finds none, and has one made.
+		vals := append(rt.sortList[:0], rt.objElems(out)...)
+		rt.sortList = nil
 		if err := rt.sortValues(vals, arg(args, 0)); err != nil {
 			return Undefined, err
 		}
 		copy(rt.objElems(out), vals)
 		rt.heap.StoreElemRange(rt.heap.ObjElemsStore(heap.Ref(out)), 0, uint32(len(vals)))
+		if cap(vals) <= 32 {
+			clear(vals)
+			rt.sortList = vals
+		}
 		return Obj(out), nil
 	})
 

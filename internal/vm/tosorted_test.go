@@ -134,3 +134,44 @@ func TestToSortedPastAStorage(t *testing.T) {
 		t.Errorf("longer than a storage: %v", err)
 	}
 }
+
+// A short list is sorted in one that the runtime keeps, which has nothing in it between two
+// sorts and is no longer than 32; a sort inside another's comparator has one of its own.
+func TestToSortedKeepsAnEmptyList(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	r.GC()
+	for _, c := range []struct {
+		src, want string
+		kept      bool
+	}{
+		{`return of(5).toSorted(by).join()`, "0,1,2,3,4", true},
+		{`return of(5).toSorted().join()`, "0,1,2,3,4", true},
+		{`return of(20).toSorted((x, y) => (of(20).toSorted((x, y) => (of(3).toSorted(), by(x, y))).join() === first(20) ? by(x, y) : NaN)).join() === first(20)`, "true", true},
+		{`try { of(5).toSorted(() => { throw 'thrown' }) } catch (e) { return e }`, "thrown", false},
+		{`return of(9).toSorted(by).join() === first(9)`, "true", true},
+		{`return of(33).toSorted(by).join() === first(33)`, "true", false},
+	} {
+		v, err := r.Run(compileForTest(t, `(() => {
+			const of = (n) => Array.from({ length: n }, (_, i) => ({ n: n - 1 - i, toString() { return String(this.n) } }));
+			const by = (x, y) => x.n - y.n, first = (n) => [...Array(n).keys()].join();
+			return String((() => { `+c.src+` })());
+		})()`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.toGoString(t, v); got != c.want {
+			t.Errorf("%s: %s, want %s", c.src, got, c.want)
+		}
+		kept := r.sortList[:cap(r.sortList)]
+		if len(kept) > 32 || (len(kept) > 0) != c.kept {
+			t.Errorf("%s: a list of %d kept", c.src, len(kept))
+		}
+		for i, v := range kept {
+			if v != 0 {
+				t.Errorf("%s: the list kept has %v at %d", c.src, v, i)
+			}
+		}
+	}
+}

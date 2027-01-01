@@ -674,6 +674,9 @@ type runtimeTail struct {
 	regStates [][]regState
 	// longHeld is what noteHeld found in the outermost entry under way.
 	longHeld longHeld
+	// sortList is an empty list that toSorted sorts a few values in, lent to
+	// one sort at a time, nil while it is: nothing is in it between two.
+	sortList []Value
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
