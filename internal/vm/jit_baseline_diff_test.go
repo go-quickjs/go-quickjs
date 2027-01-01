@@ -218,9 +218,10 @@ func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), s
 // blDiffBodies, a function of its own for each kind of warm-up, given
 // baseline code alone -- at its first call with no feedback, and at its
 // budget after its warm-up -- then called with every pair of
-// blDiffOperands; with every owned instruction a miss (the stress mode's
-// 1) and every third, and while the collector marks. The answers must be
-// the interpreter's exactly. Typed code: TestBaselineTypedDifferential.
+// blDiffOperands; with no miss forced, with every owned instruction a miss
+// (the stress mode's 1) and every third, each while the collector rests and
+// while it marks. The answers must be the interpreter's exactly. Typed code:
+// TestBaselineTypedDifferential.
 // It logs the templated operations its compiles made and those they did
 // not.
 func TestBaselineDifferential(t *testing.T) {
@@ -244,7 +245,7 @@ func TestBaselineDifferential(t *testing.T) {
 	for _, mode := range []string{"first", "budget"} {
 		for _, stress := range []int32{0, 1, 3} {
 			for _, marking := range []bool{false, true} {
-				if marking != (stress == 0) && (marking || builtWithCheckptr()) {
+				if builtWithCheckptr() && marking != (stress == 0) {
 					continue // Under checkptr as jitMarkingModes says.
 				}
 				what := fmt.Sprintf("%s/stress=%d/marking=%v", mode, stress, marking)
@@ -480,10 +481,10 @@ lines.join('\n')
 // TestBaselineTypedDifferential runs typed code's value and branch
 // templates against the typed interpreter's handlers: blTypedDiffSource's
 // module, its typed code given baseline code alone at the module's link,
-// with every owned instruction a miss (the stress mode's 1) and every
-// third, and while the collector marks. The answers must be the typed
-// interpreter's exactly. It logs the typed templated operations its
-// compiles made and those they did not.
+// with no miss forced, with every owned instruction a miss (the stress
+// mode's 1) and every third, each while the collector rests and while it
+// marks. The answers must be the typed interpreter's exactly. It logs the
+// typed templated operations its compiles made and those they did not.
 func TestBaselineTypedDifferential(t *testing.T) {
 	t.Parallel()
 	if nativeTypedBaselineTable == 0 || !blArch() {
@@ -506,9 +507,6 @@ func TestBaselineTypedDifferential(t *testing.T) {
 	seen := map[int]bool{}
 	for _, stress := range []int32{0, 1, 3} {
 		for _, marking := range []bool{false, true} {
-			if marking && stress != 0 {
-				continue
-			}
 			what := fmt.Sprintf("stress=%d/marking=%v", stress, marking)
 			t.Run(what, func(t *testing.T) {
 				// Serial: the cases add to the parent's seen
