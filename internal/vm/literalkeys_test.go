@@ -115,7 +115,9 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 		r := newTestRuntime(t, Config{})
 		r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
 			func(r *Runtime, _ Value, _ []Value) (Value, error) {
-				collectBelow(r, r.heap.CollectMajor)
+				// Apart: a word of this goroutine's stack that reads as an
+				// earlier run's f would keep f, and with it its literals' layouts.
+				collectApart(r)
 				return Undefined, nil
 			})), propDefault)
 		return r, func(i int, collect bool) {
