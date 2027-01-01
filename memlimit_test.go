@@ -17,17 +17,19 @@ func TestMemoryLimit(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 20
 	for name, src := range map[string]string{
-		"many strings":    `let a = []; for (let i = 0; i < 200; i++) a.push("x".repeat(1 << 20) + i); a.length`,
-		"many objects":    `let a = []; for (let i = 0; i < 2e6; i++) a.push({i}); a.length`,
-		"a buffer":        `new ArrayBuffer(200 * 1024 * 1024).byteLength`,
-		"a typed array":   `new Float64Array(30 * 1024 * 1024).length`,
-		"a wide string":   `"一".repeat(2 ** 27).length`,
-		"a doubled rope":  `let s = "ab".repeat(100); for (let i = 0; i < 30; i++) s += s; s.indexOf("zz")`,
-		"concat":          `let s = "ab".repeat(100); for (let i = 0; i < 30; i++) s = s.concat(s); s.indexOf("zz")`,
-		"padding":         `"x".padStart(2 ** 26).length`,
-		"a shared buffer": `new SharedArrayBuffer(200 * 1024 * 1024).byteLength`,
-		"caught":          `try { new ArrayBuffer(200 * 1024 * 1024) } catch (e) { "caught" }`,
-		"arrays":          `let a = []; for (let i = 0; i < 1e5; i++) a.push(new Array(100).fill(i)); a.length`,
+		"many strings":      `let a = []; for (let i = 0; i < 200; i++) a.push("x".repeat(1 << 20) + i); a.length`,
+		"many objects":      `let a = []; for (let i = 0; i < 2e6; i++) a.push({i}); a.length`,
+		"a buffer":          `new ArrayBuffer(200 * 1024 * 1024).byteLength`,
+		"a typed array":     `new Float64Array(30 * 1024 * 1024).length`,
+		"a wide string":     `"一".repeat(2 ** 27).length`,
+		"ropes written out": `let a = []; for (let i = 0; i < 100; i++) { const s = "x".repeat(5e5) + i + "y".repeat(5e5); s.charCodeAt(500003); a.push(s) } a.length`,
+		"wrapped symbols":   `let a = []; for (let i = 0; i < 100; i++) a.push(Object(Symbol("x".repeat(1e6) + i))); a.length`,
+		"a doubled rope":    `let s = "ab".repeat(100); for (let i = 0; i < 30; i++) s += s; s.indexOf("zz")`,
+		"concat":            `let s = "ab".repeat(100); for (let i = 0; i < 30; i++) s = s.concat(s); s.indexOf("zz")`,
+		"padding":           `"x".padStart(2 ** 26).length`,
+		"a shared buffer":   `new SharedArrayBuffer(200 * 1024 * 1024).byteLength`,
+		"caught":            `try { new ArrayBuffer(200 * 1024 * 1024) } catch (e) { "caught" }`,
+		"arrays":            `let a = []; for (let i = 0; i < 1e5; i++) a.push(new Array(100).fill(i)); a.length`,
 		// A BigInt result is reserved before it is computed, which for
 		// these would take minutes past the limit (a fuzzer's program).
 		"a squared BigInt": `let x = 5n; for (let i = 0; i < 40; i++) x = -x * x; x > 0n`,

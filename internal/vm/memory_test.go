@@ -71,6 +71,8 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 		{"a WeakSet", `let m = new WeakSet(); for (let i = 0; i < 5e4; i++) { const k = {i}; keep.push(k); m.add(k) } keep.push(m)`},
 		{"slices of strings", `const s = "abcdefghij".repeat(1000); for (let i = 0; i < 1e4; i++) keep.push(s.slice(i % 100, 9000 + i % 100))`},
 		{"ropes", `for (let i = 0; i < 1e5; i++) keep.push("some text " + i + " and more of it")`},
+		{"ropes written out", `for (let i = 0; i < 5e4; i++) { const s = "some text ".repeat(9) + i + " and more of it".repeat(9); s.charCodeAt(99); keep.push(s) }`},
+		{"non-ASCII ropes written out", `for (let i = 0; i < 1e4; i++) { const s = "é漢".repeat(30) + i + "漢é".repeat(30); s.charCodeAt(80); keep.push(s) }`},
 		{"a typed array", `keep.push(new Float64Array(1e6))`},
 		{"BigInts", `for (let i = 0; i < 5e4; i++) keep.push(2n ** 200n + BigInt(i))`},
 		{"dates", `for (let i = 0; i < 1e5; i++) keep.push(new Date(i))`},

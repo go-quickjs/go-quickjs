@@ -75,6 +75,11 @@ type memoryMeter struct {
 	suspended map[suspendedAt][]uint64
 	// begins reports whether an object begins at a reference (heap.Begins).
 	begins func(heap.Ref) bool
+	// seenLayouts is which layouts the walk has counted, by their numbers, and
+	// layout the one of the last object that has none of its own, which that of
+	// the next most often is.
+	seenLayouts refSet
+	layout      *shape
 	// realm is the realm of the function the walk counted last, which that of
 	// the next most often is.
 	realm *Realm
@@ -575,8 +580,11 @@ var keptForSpeed = map[string]bool{
 // register code, what a layout has beside its keys, which all is caches, what
 // says whether a prototype chain is as a cache or a compile found it, the
 // code that relies on something, and the regular expressions' results to use
-// again.
+// again. Layouts are among them, and their tree, since a layout is counted by
+// its objects (layouts).
 var typesForSpeed = map[string]bool{
+	"shape":          true,
+	"shapeTree":      true,
 	"regCode":        true,
 	"protoCell":      true,
 	"shapeSide":      true,
@@ -621,7 +629,7 @@ func (m *memoryMeter) function(fd *funcData) {
 		m.values = append(m.values, reflect.ValueOf(fd.cls))
 	}
 	if fd.ctorRoot != nil {
-		m.values = append(m.values, reflect.ValueOf(fd.ctorRoot))
+		m.addObject(fd.ctorRoot.proto) // the last construction's, which it keeps
 	}
 	if e := fd.extra; e != nil {
 		if e.lexThisRef != nil {
@@ -668,8 +676,9 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	if m.epoch == 0 || m.epoch == processMark {
 		m.epoch = 1
 	}
-	m.total, m.realm = 0, nil
+	m.total, m.realm, m.layout = 0, nil, nil
 	m.seenRefs.clear()
+	m.seenLayouts.clear()
 
 	// The live part of the stack and of the call stack. What lies past them
 	// is stale, and is not the script's. Active JIT frames skip dead/raw
@@ -732,7 +741,7 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	clear(m.objects[:cap(m.objects)])
 	clear(m.strings[:cap(m.strings)])
 	clear(m.values[:cap(m.values)])
-	m.in = reflect.Value{}
+	m.in, m.layout = reflect.Value{}, nil
 	return m.total
 }
 
@@ -836,7 +845,7 @@ func (m *memoryMeter) untagged(ref heap.Ref) {
 	}
 	m.checkHeld(ref)
 	switch k := m.rt.heap.Header(ref).Kind; {
-	case k <= heap.KindExotic:
+	case k <= heap.KindExotic || k.IsExoticKind():
 		m.addObject(Object(ref))
 	case k == heap.KindCell:
 		m.cell(upvalue(ref))
@@ -910,11 +919,14 @@ func (m *memoryMeter) object(r *Runtime, o Object) {
 	if ps := r.heap.ObjPropStoreRef(heap.Ref(o)); ps != heap.RefNull {
 		m.total += int64(r.heap.AllocSize(ps))
 	}
-	if s := r.objShape(o); s != nil && s.unique && s.index != nil && !s.borrowed {
-		m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
-	}
 	if s := r.objShape(o); s != nil && s.unique {
 		m.total += shapeSize + int64(cap(s.keys))*propKeySize
+		if s.index != nil && !s.borrowed {
+			m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
+		}
+	} else if s != m.layout {
+		m.layout = s
+		m.layouts(s)
 	}
 	m.addObject(r.objProto(o))
 	for _, v := range r.objVals(o) {
@@ -939,6 +951,32 @@ func (m *memoryMeter) object(r *Runtime, o Object) {
 		}
 	}
 	m.data(r, o)
+}
+
+// layouts counts the layout s, which its object shares or may come to share,
+// and those it grew from, each once: what is alive of the tree of layouts, by
+// the objects that keep it so. The tree itself, which holds layouts of no
+// object too until it is swept, is not looked into. A root without keys is the
+// engine's. An array of keys, and an index of them, is counted with the oldest
+// of the layouts that have it, from which the others grew in place (child).
+func (m *memoryMeter) layouts(s *shape) {
+	for ; s != nil && !s.unique && (s.parent != nil || s.n != 0); s = s.parent {
+		if s.recordID == 0 {
+			if m.has(unsafe.Pointer(s)) {
+				return
+			}
+		} else if !m.seenLayouts.add(heap.Ref(s.recordID)) {
+			return
+		}
+		m.total += int64(shapeBytes)
+		p := s.parent
+		if cap(s.keys) != 0 && (p == nil || unsafe.SliceData(p.keys) != unsafe.SliceData(s.keys)) {
+			m.total += int64(cap(s.keys)) * propKeySize
+		}
+		if s.index != nil && (p == nil || p.index != s.index) {
+			m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
+		}
+	}
 }
 
 // elemRecord visits an ordinary object's record of its index keys.
@@ -1021,6 +1059,11 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 				}
 			}
 		}
+	case ClassSymbolWrapper:
+		if b, ok := r.objData(o).(*symbolBox); ok && b != nil {
+			m.total += int64(unsafe.Sizeof(*b))
+			m.value(Sym(b.sym))
+		}
 	case ClassWeakRef:
 		// Its target is no reason to keep what it is.
 		m.total += int64(unsafe.Sizeof(weakRefData{}))
@@ -1087,11 +1130,18 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 	}
 }
 
-// string counts a string in r.heap: a flat one's bytes, a slice's parent, or a rope's nodes.
+// string counts a string in r.heap: a flat one's bytes, a slice's parent, a
+// rope's nodes, or, of a rope written out, its node and the text it was
+// written to. The UTF-16 code units are counted where they lie: a slice reads
+// its parent's, and the node its text's.
 func (m *memoryMeter) string(r *Runtime, s String) {
-	m.total += int64(r.heap.AllocSize(heap.Ref(s)))
-	if r.heap.CachedUnits16View(heap.Ref(s)) != nil {
-		m.total += int64(allocsize.Of(r.strLen(s) * 2))
+	m.total += int64(r.heap.AllocSize(heap.Ref(s))) + int64(r.heap.PayloadBytes(heap.Ref(s)))
+	if text, ok := r.heap.ThinStringText(heap.Ref(s)); ok {
+		m.addString(String(text))
+		return
+	}
+	if units := r.heap.Units16Of(heap.Ref(s)); units != heap.RefNull {
+		m.total += int64(r.heap.AllocSize(units))
 	}
 	if parent, ok := r.heap.StringSliceParent(heap.Ref(s)); ok {
 		m.addString(String(parent))
@@ -1172,6 +1222,12 @@ func (m *memoryMeter) generic(v reflect.Value) {
 				m.total += int64(own)
 				if prog != nil && !m.has(prog) {
 					m.total += int64(progBytes)
+				}
+				if a, ok := re.Annex().(*regexpAnnex); ok && a.r == m.rt {
+					// The text its source getter made.
+					if s, ok := m.rt.heap.ReadTracedRef(a.source); ok {
+						m.value(Value(s))
+					}
 				}
 				re = lender
 			}

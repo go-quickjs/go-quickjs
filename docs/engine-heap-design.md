@@ -3248,6 +3248,15 @@ since the last one, at a poll, and when a request would go past the limit. It
 collects nothing itself: over the limit it asks for a major collection, which
 the next safepoint makes.
 
+- **What an object refers to the walk knows by itself**, as the collector does:
+  one that it does not know would let a script hold more than its limit.
+  `TestMemoryMeterReachesWhatTheCollectorDoes` holds the walk to the
+  collector's, over an object of each kind and class that the sources declare.
+- **A layout is counted by the objects that have it,** once, with the layouts it
+  grew from, their keys and their index. The tree of layouts is not looked into:
+  what it holds until it is swept, and lets go of then, is not the script's, and
+  the count is the same before a sweep and after
+  (`TestMemoryMeterCountsLayoutsByTheirObjects`).
 - **An allocation of a size the script chose** is checked before it is made
   (`reserveMemory`, `reserveElems`, `reserveBigInt`), and what a built-in
   gathers is charged as it grows (`heldMeter`), so that one fails before the
