@@ -1753,7 +1753,12 @@ falls into a call.** What relies on that:
 
 **Every call that uses the runtime takes the word**: `EnterEntry` does, and what
 only reads it, or writes something a collection reads, is between `BeginUse` and
-`EndUse`, which may be nested in entries and contain them. That goes for the public
+`EndUse`, which may be nested in entries and contain them. What a host does most, to
+read or write a plain property, an element or a length, or to ask for a buffer's
+bytes, takes the word for that long alone (`ReadProp`,
+[entry_read.go](../internal/vm/entry_read.go)): it runs nothing and makes nothing, and
+wherever it would, or a collection is due, it lets go and the method makes its entry,
+which begins anew. That goes for the public
 package's methods, and for what reaches a `vm.Runtime` by `hostaccess`. What no
 collection writes, an object's kind, the bytes of a flat string, the words of a
 BigInt, is read without it. A new method that does neither is a data race that shows

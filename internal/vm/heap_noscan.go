@@ -199,6 +199,7 @@ var holdsNothing = map[string]bool{
 
 	// The question itself, and an entry's.
 	"/internal/vm.(*Runtime).EnterEntry":     true,
+	"/internal/vm.(*Runtime).EnterGuard":     true,
 	"/internal/vm.(*Runtime).enterGoroutine": true,
 	"/internal/vm.(*Runtime).entrySafepoint": true,
 	"/internal/vm.(*EntryGuard).exit":        true,

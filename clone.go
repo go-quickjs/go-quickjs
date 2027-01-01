@@ -92,7 +92,8 @@ func (v Value) SetCloneBrand(b CloneBrand) bool {
 	if v.rt == nil || v.closed() || b < CloneHost || b > CloneTransferOnly {
 		return false
 	}
-	g, _, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	_, ok := v.enterHost(false, &g)
 	if !ok {
 		return false
 	}
@@ -106,7 +107,8 @@ func (v Value) SetCloneBrand(b CloneBrand) bool {
 // value that cannot be cloned is a *DataCloneError, and nothing has been
 // transferred; an exception a getter throws is the *Error it is.
 func (r *Runtime) Serialize(v Value, opts *CloneOptions) (_ *Serialized, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return nil, r.closedOrInitErr()
 	}
@@ -141,7 +143,8 @@ func (r *Runtime) Serialize(v Value, opts *CloneOptions) (_ *Serialized, err err
 // host's objects. A Serialized is deserialized once; another time is
 // ErrDeserialized.
 func (r *Runtime) Deserialize(s *Serialized, codec *CloneCodec) (_ Value, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}

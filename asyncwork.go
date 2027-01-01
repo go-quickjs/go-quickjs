@@ -292,7 +292,8 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	defer runtime.KeepAlive(v)
 	var p *Promise
 	pv, err := func() (pv vm.Value, err error) {
-		g, ok := host.enterHost(false)
+		var g vm.EntryGuard
+		ok := host.enterHost(false, &g)
 		if !ok {
 			return vm.Undefined, ErrClosed
 		}

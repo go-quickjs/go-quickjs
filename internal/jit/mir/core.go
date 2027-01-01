@@ -2560,11 +2560,14 @@ type scanState struct {
 	ord       []*interval
 	rootIn    []int
 	n, floats int
-	nv        int
-	iv        []interval
-	run       []uint64
-	sclass    *spillClasses
-	saves     callSaves
+	// words are ord's of a type that may be a reference: a tagged word or an
+	// address, which the calls' maps ask for (liveChanges).
+	words  []*interval
+	nv     int
+	iv     []interval
+	run    []uint64
+	sclass *spillClasses
+	saves  callSaves
 	// spilled holds every interval that needs a slot, by register class.
 	spilled [2][]*interval
 	// Exact multi-range lifetimes for cross-block values with holes (holes.go).
@@ -4088,7 +4091,7 @@ func (c *core) allocate() error {
 	// sort (below): first, n and floats.
 	lo, hi, live := c.blockLiveness(rec, xuses, inOrder, start, end, nb)
 	first := c.ints(count + 1)
-	n, floats := 0, 0
+	n, floats, words := 0, 0, 0
 	for id := range rec {
 		r := &rec[id]
 		if r.def <= 0 {
@@ -4109,6 +4112,9 @@ func (c *core) allocate() error {
 		}
 		first[it.start+1]++
 		n++
+		if it.v.Type == ssa.Tagged || it.v.Type == ssa.Ptr {
+			words++
+		}
 		if r.slot&slotFloat != 0 {
 			floats++
 		}
@@ -4404,12 +4410,16 @@ func (c *core) allocate() error {
 	// registers' from ord's start, the floating-point registers' from ints
 	// on -- and, by place in ord, the root of each's group (rootIn).
 	ord, rootIn := c.intervalRefs(n), c.ints(n)
+	sc.words = c.intervalRefs(words)[:0]
 	at := [2]int{0, n - floats}
 	for _, it := range all {
 		// all is in order of start.
 		k := b2i(isFloat(it.v))
 		ord[at[k]], rootIn[at[k]] = it, sc.root(it.v)
 		at[k]++
+		if it.v.Type == ssa.Tagged || it.v.Type == ssa.Ptr {
+			sc.words = append(sc.words, it)
+		}
 	}
 	c.lap(PhaseHints)
 	sc.start = start

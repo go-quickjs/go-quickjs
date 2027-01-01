@@ -49,7 +49,8 @@ One collection comes from elsewhere: that of a runtime nobody is in, on [another
 goroutine](engine-heap-design.md#a-collection-while-the-host-is-away). So what a
 host can call, or a package that `hostaccess` gives the VM to, has the runtime
 first: by `EnterEntry` where it may run script, by `BeginUse` and `EndUse` where it
-only reads the runtime, or writes something a collection reads. And what reads a
+only reads the runtime, or writes something a collection reads, and by `ReadProp` and
+its like where it reads one plain value. And what reads a
 public value (its field `v`) keeps it until then (`Value.keep`). A package outside
 asks for it by `hostaccess.Pinned`, which panics where nobody has the runtime and
 keeps what it gives until the scope that is open is closed (section 2).

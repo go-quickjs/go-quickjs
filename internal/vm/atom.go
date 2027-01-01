@@ -170,6 +170,16 @@ type atomTable struct {
 	// heap's (heap.Checks' Stress), whose sweeps find the atoms that
 	// something kept without a root.
 	keepDead bool
+	// hostNames are atoms of names the host has asked for lately, until the next sweep:
+	// a host's program asks for the same few again and again. Each lies by what its name
+	// begins and ends with, and has the table's own copy of the name, so that it keeps
+	// nothing of the host's.
+	hostNames [16]hostName
+}
+
+type hostName struct {
+	name string
+	atom Atom
 }
 
 // atomBase is the names a built realm interns, with the static atoms first
@@ -382,6 +392,7 @@ func (t *atomTable) sweepDead(isLive func(heap.Ref) bool) int {
 	if dynStart < 0 {
 		dynStart = 0
 	}
+	clear(t.hostNames[:])
 	swept, names := 0, false
 	for idx := 0; idx < len(t.entries); idx++ {
 		e := &t.entries[idx]
@@ -509,6 +520,31 @@ func (t *atomTable) lookup(name string) (Atom, bool) {
 		return Atom(atomIndexTag | idx), true
 	}
 	return t.find(strKeyHash(name), name)
+}
+
+// hostAtom is intern for a name the host gives.
+func (t *atomTable) hostAtom(name string) Atom {
+	if a, ok := t.hostAtomKnown(name); ok {
+		return a
+	}
+	return t.intern(name)
+}
+
+// hostAtomKnown is lookup for a name the host gives.
+func (t *atomTable) hostAtomKnown(name string) (Atom, bool) {
+	n := len(name)
+	if n == 0 {
+		return t.lookup(name)
+	}
+	e := &t.hostNames[(uint(name[0])*5^uint(name[n-1])*3^uint(n))%uint(len(t.hostNames))]
+	if e.name == name {
+		return e.atom, true
+	}
+	a, ok := t.lookup(name)
+	if ok && !a.IsIndex() {
+		*e = hostName{t.name(a), a}
+	}
+	return a, ok
 }
 
 // internCopy interns a name that may be a slice of something much larger -- a

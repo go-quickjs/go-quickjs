@@ -171,6 +171,14 @@ func (h *Heap) OfGos() uint64 {
 	return n
 }
 
+// Quiet reports that nothing waits for a safepoint, nor may come to: no collection is
+// asked for, no mark is open that steps are due of, and no check wants its turns. It is
+// asked by a call of the host's that ends without one, and notes that call (CalledSince).
+func (h *Heap) Quiet() bool {
+	h.called = true
+	return !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || h.idleWanted) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
+}
+
 // Asked reports whether a Safepoint would collect, or let go of what the host
 // dropped, now. Unlike Due it counts nothing.
 func (h *Heap) Asked() bool {

@@ -204,6 +204,21 @@ func (r *Runtime) Call(fn Value, this Value, args []Value) (Value, error) {
 	return v, err
 }
 
+// CallPinned is Call with the arguments that are pinned in scope, but for the first skip
+// of what is.
+func (r *Runtime) CallPinned(fn, this Value, scope heap.HandleScope, skip int) (Value, error) {
+	return r.Call(fn, this, pinnedValues(r.heap.PinnedSince(scope, skip)))
+}
+
+// ConstructPinned is Construct with such arguments.
+func (r *Runtime) ConstructPinned(fn Value, scope heap.HandleScope, skip int) (Value, error) {
+	return r.Construct(fn, pinnedValues(r.heap.PinnedSince(scope, skip)))
+}
+
+func pinnedValues(vals []heap.Value) []Value {
+	return unsafe.Slice((*Value)(unsafe.SliceData(vals)), len(vals))
+}
+
 // Construct invokes a constructor from Go.
 func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
 	if r.unwound != nil {

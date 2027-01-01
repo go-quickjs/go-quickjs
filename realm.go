@@ -33,7 +33,8 @@ type Realm struct {
 // globals -- whatever Set added to the runtime's own realm -- are not in it
 // until they are set on it too.
 func (r *Runtime) NewRealm(opts ...RealmOption) (_ *Realm, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return nil, r.closedOrInitErr()
 	}
@@ -135,7 +136,8 @@ func (re *Realm) EvalFileContext(ctx context.Context, name, src string) (Value, 
 func (re *Realm) Set(name string, v any) (err error) {
 	defer runtime.KeepAlive(re)
 	r := re.rt
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}

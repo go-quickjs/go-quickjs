@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"slices"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // BufferMode says whether an ArrayBuffer made from Go memory holds a copy of
@@ -64,7 +66,8 @@ func (m BufferMode) copies() bool { return !m.external() && m != TransferMemory 
 // NewArrayBuffer returns an ArrayBuffer of b's bytes, copied, shared or
 // handed over as mode says.
 func (r *Runtime) NewArrayBuffer(b []byte, mode BufferMode) Value {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}
 	}
@@ -102,7 +105,8 @@ var littleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
 // copy is put in that order, and memory of elements wider than a byte can be
 // neither shared nor handed over: that is an error.
 func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (_ Value, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}

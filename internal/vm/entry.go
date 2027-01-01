@@ -41,36 +41,39 @@ type EntryGuard struct {
 // EnterEntry begins a guarded host entry. Unaudited entries raise noGC by 1;
 // audited entries leave noGC unchanged.
 func (r *Runtime) EnterEntry(audited bool, onAbnormal func()) EntryGuard {
+	var g EntryGuard
+	r.EnterGuard(audited, &g, onAbnormal)
+	return g
+}
+
+// EnterGuard is EnterEntry whose guard is g, a zero one, which it fills where it
+// is: a method of the public API has one for each call the host makes, on its own
+// stack.
+func (r *Runtime) EnterGuard(audited bool, g *EntryGuard, onAbnormal func()) {
 	if r == nil {
-		return EntryGuard{}
+		return
 	}
 	if r.entryDepth == 0 {
 		r.take()
 	}
-	var valMark, atomMark int
 	if r.heap != nil && !r.heapClosed {
-		valMark, atomMark = r.heap.HandleMarks()
+		g.prevHandleValMark, g.prevHandleAtomMark = r.heap.HandleMarks()
 		if r.entryDepth == 0 {
 			r.heap.Entered()
 		}
 	}
-	g := EntryGuard{
-		r:                  r,
-		active:             true,
-		audited:            audited,
-		prevNoGC:           r.noGC,
-		prevFrameDepth:     r.frameDepth,
-		prevHandleValMark:  valMark,
-		prevHandleAtomMark: atomMark,
-		prevHeld:           len(r.held),
-		onAbnormal:         onAbnormal,
-	}
+	g.r = r
+	g.active = true
+	g.audited = audited
+	g.prevNoGC = r.noGC
+	g.prevFrameDepth = r.frameDepth
+	g.prevHeld = len(r.held)
+	g.onAbnormal = onAbnormal
 	r.entryDepth++
-	r.enterGoroutine(&g)
+	r.enterGoroutine(g)
 	if !audited {
 		r.EnterNoGC()
 	}
-	return g
 }
 
 // enterGoroutine is for an entry while frames wait: a collection reads the
@@ -110,8 +113,9 @@ func (g *EntryGuard) Complete() {
 }
 
 // checkEntryExit, which the tests set, is asked at every normal end of an
-// entry: what it was entered with is what it leaves.
-var checkEntryExit func(g *EntryGuard)
+// entry: what it was entered with is what it leaves. It has a copy, since what
+// a function in a variable is given by pointer lies on Go's heap.
+var checkEntryExit func(g EntryGuard)
 
 // Exit must be deferred immediately after EnterEntry. An entry the engine's
 // heap ended for want of memory returns the zeros of its results, as one of a
@@ -163,7 +167,7 @@ func (g *EntryGuard) exit() {
 			r.LeaveNoGC()
 		}
 		if checkEntryExit != nil && !r.heapClosed {
-			checkEntryExit(g)
+			checkEntryExit(*g)
 		}
 		if !g.audited {
 			r.LeaveNoGC()
@@ -212,8 +216,10 @@ func (g *EntryGuard) exit() {
 // and not the beginning, for what the entry returns is in roots by then,
 // while a method that begins may hold its receiver's value without the root.
 func (r *Runtime) entrySafepoint() {
-	if r.heap != nil && !r.heapClosed && r.noGC == 0 && r.stopped == nil && r.heap.NoGC() == 0 && r.heap.Due() {
-		r.safepointGC()
+	if r.heap != nil && !r.heapClosed && r.noGC == 0 && r.stopped == nil && r.heap.NoGC() == 0 {
+		if !r.heap.Quiet() && r.heap.Due() {
+			r.safepointGC()
+		}
 	}
 }
 

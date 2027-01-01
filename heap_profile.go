@@ -56,7 +56,8 @@ func (r *Runtime) heapProfile() (p *vm.HeapProfile, err error) {
 	if r == nil {
 		return nil, ErrClosed
 	}
-	g, ok := r.enterHost(true)
+	var g vm.EntryGuard
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return nil, r.closedOrInitErr()
 	}

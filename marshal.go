@@ -23,7 +23,8 @@ import (
 
 // Encode converts a Go value to a JavaScript value.
 func (r *Runtime) Encode(v any) (_ Value, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -67,45 +68,64 @@ func (m making) end() {
 	}
 }
 
-// encodeValue converts a Go value into the engine's representation.
+// encodeValue converts a Go value into the engine's representation. One that is made of
+// no more than itself leaves nothing for a collection to miss, and is not held.
 func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
-	defer startMaking(rt).end()
+	if enc, ok := encodeScalar(v); ok {
+		return enc, nil
+	}
 	switch x := v.(type) {
-	case nil:
-		return vm.Null, nil
 	case Value:
 		if err := x.checkIncoming(rt); err != nil {
 			return vm.Undefined, err
 		}
 		return x.v, nil
-	case bool:
-		return vm.Bool(x), nil
 	case string:
 		return vm.Str(rt.NewString(x)), nil
+	}
+	return encodeMade(rt, v)
+}
+
+// encodeScalar is encodeValue of a value that lies in no heap, and reports whether v is
+// one.
+func encodeScalar(v any) (vm.Value, bool) {
+	switch x := v.(type) {
+	case nil:
+		return vm.Null, true
+	case bool:
+		return vm.Bool(x), true
 	case int:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case int8:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case int16:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case int32:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case int64:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case uint:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case uint8:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case uint16:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case uint32:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case uint64:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case float32:
-		return vm.Float(float64(x)), nil
+		return vm.Float(float64(x)), true
 	case float64:
-		return vm.Float(x), nil
+		return vm.Float(x), true
+	}
+	return vm.Undefined, false
+}
+
+// encodeMade is encodeValue of a value made of several.
+func encodeMade(rt *vm.Runtime, v any) (vm.Value, error) {
+	defer startMaking(rt).end()
+	switch x := v.(type) {
 	case []byte:
 		// A byte slice becomes an array of numbers, which is right for a
 		// small one. NewBytes, NewArrayBuffer and NewTypedArray make typed
@@ -485,7 +505,8 @@ func (v Value) Decode(dst any) (err error) {
 	if v.rt == nil {
 		return decodeInto(nil, v.v, rv.Elem())
 	}
-	g, _, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	_, ok := v.enterHost(false, &g)
 	if !ok {
 		return ErrClosed
 	}

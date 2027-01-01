@@ -4,13 +4,14 @@ import "github.com/go-quickjs/go-quickjs/internal/vm"
 
 // enterHost begins a guarded host entry on r, tracking nested entry depth,
 // noGC deferral for unaudited entries, a deferred ReleaseClosed, and an
-// abnormal end (a panic or runtime.Goexit), which closes r (closeBroken).
-func (r *Runtime) enterHost(audited bool) (vm.EntryGuard, bool) {
+// abnormal end (a panic or runtime.Goexit), which closes r (closeBroken). The
+// entry is g's, a zero guard of its caller's.
+func (r *Runtime) enterHost(audited bool, g *vm.EntryGuard) bool {
 	if r == nil || r.closed || r.rt == nil || r.rt.InitErr() != nil {
-		return vm.EntryGuard{}, false
+		return false
 	}
-	g := r.rt.EnterEntry(audited, r.closeBroken)
-	return g, !r.leaveBroken(&g)
+	r.rt.EnterGuard(audited, g, r.rt.OnUnwound)
+	return !r.leaveBroken(g)
 }
 
 // leaveBroken ends an entry just begun of a runtime that an idle collection has left
@@ -24,22 +25,28 @@ func (r *Runtime) leaveBroken(g *vm.EntryGuard) bool {
 	return r.closed
 }
 
-// enterHost begins a guarded host entry for a Value method on v's runtime, and keeps v
-// until it has (keep).
-func (v Value) enterHost(audited bool) (vm.EntryGuard, *Runtime, bool) {
+// enterHost begins a guarded host entry for a Value method on v's runtime, whose guard is
+// g, and keeps v until it has (keep).
+func (v Value) enterHost(audited bool, g *vm.EntryGuard) (*Runtime, bool) {
 	if v.rt == nil || v.root != nil && v.root.Released() {
-		return vm.EntryGuard{}, nil, false
+		return nil, false
 	}
 	host, _ := v.rt.Host.(*Runtime)
-	if host != nil {
-		if host.closed {
-			return vm.EntryGuard{}, host, false
-		}
-		g := v.rt.EnterEntry(audited, host.closeBroken)
-		v.keep()
-		return g, host, !host.leaveBroken(&g)
+	if host != nil && host.closed {
+		return host, false
 	}
-	g := v.rt.EnterEntry(audited, nil)
+	// A runtime of the public API's is closed by closeBroken, which it has set there.
+	v.rt.EnterGuard(audited, g, v.rt.OnUnwound)
 	v.keep()
-	return g, nil, true
+	return host, host == nil || !host.leaveBroken(g)
+}
+
+// readable reports whether v's runtime may be read (vm.Runtime.ReadProp): v has not been
+// released, nor its runtime closed. Who reads keeps v until then (keep).
+func (v Value) readable() bool {
+	if v.rt == nil || v.root == nil || v.root.Released() {
+		return false
+	}
+	host, _ := v.rt.Host.(*Runtime)
+	return host == nil || !host.closed
 }

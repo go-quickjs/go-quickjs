@@ -81,6 +81,14 @@ func (h *Heap) PinValue(v Value) Handle {
 	return Handle{idx: idx}
 }
 
+// PinnedSince is the values pinned in scope but for its first skip, where they are
+// pinned: they stay there for as long as scope is open, though more are pinned after
+// them.
+func (h *Heap) PinnedSince(scope HandleScope, skip int) []Value {
+	vals := h.handleVals[scope.valMark+skip:]
+	return vals[:len(vals):len(vals)]
+}
+
 // PinRef roots a heap Ref (boxed as ObjectValue) in the current HandleScope.
 func (h *Heap) PinRef(ref Ref) Handle {
 	return h.PinValue(ObjectValue(ref))

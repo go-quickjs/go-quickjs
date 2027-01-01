@@ -400,7 +400,7 @@ func (r *Runtime) ContextDone() <-chan struct{} { return r.ctxDone }
 func (r *Runtime) Global() Object { return r.global }
 
 // Atoms exposes the intern table so that the public API can build keys.
-func (r *Runtime) Intern(name string) Atom { return r.atoms.intern(name) }
+func (r *Runtime) Intern(name string) Atom { return r.atoms.hostAtom(name) }
 
 // AtomName returns the string form of an atom.
 func (r *Runtime) AtomName(a Atom) string { return r.atoms.name(a) }

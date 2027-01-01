@@ -747,7 +747,8 @@ func (r *Runtime) GC() {
 	if r == nil || r.closed || r.rt == nil {
 		return
 	}
-	g, ok := r.enterHost(true)
+	var g vm.EntryGuard
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return
 	}
@@ -774,7 +775,8 @@ func (r *Runtime) GC() {
 // closed, and what New had no memory for where there is no runtime to use, so that
 // ReserveMemory(0) asks whether there is one.
 func (r *Runtime) ReserveMemory(n int64) (err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
@@ -1136,7 +1138,8 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
-	g, ok := r.enterHost(true)
+	var g vm.EntryGuard
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -1339,7 +1342,11 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
-	g, ok := r.enterHost(false)
+	if got, ok := r.rt.ReadProp(vmObj(r.rt.Global()), name); ok {
+		return Value{v: got, rt: r.rt}, nil
+	}
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -1367,7 +1374,11 @@ func (r *Runtime) Set(name string, v any) (err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
-	g, ok := r.enterHost(false)
+	if val, ok := encodeScalar(v); ok && r.rt.WriteProp(vmObj(r.rt.Global()), name, val, true) {
+		return nil
+	}
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
@@ -1398,7 +1409,8 @@ func (r *Runtime) DetachArrayBuffer(v Value) (err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
@@ -1727,7 +1739,8 @@ func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source strin
 
 // evalModule is EvalModuleContext, unguarded.
 func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (v Value, err error) {
-	g, ok := r.enterHost(true)
+	var g vm.EntryGuard
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}

@@ -11,9 +11,9 @@ import (
 // hold a live reference at each, are made together once the code is laid
 // (makeMaps): the places of the calls are known then, and of the references of
 // a function, few live over one. A call notes where its map is to go (askMap,
-// askSaves), and each reference what calls it lives over, by their rank among
-// all: most live over none, and are done with. Then one walk goes from call to
-// call, with what begins and ends to live between two.
+// askSaves) and at which tick, and each reference the first call it lives over
+// and the first past it: most live over none, and are done with. Then one walk
+// goes from call to call, with what begins and ends to live between two.
 //
 // A map made as its call was laid had taken a look at every live reference,
 // calls times references in all: a function of n string additions whose strings
@@ -34,7 +34,10 @@ type mapAsk struct {
 	// saves is set, or nil.
 	v       *ssa.Value
 	p, tick int32
-	next    int32 // of the asks of its tick, 1 plus its index, or 0
+	next    int32 // of the asks of its place, 1 plus its index, or 0
+	// changes is 1 plus the index of the last change of its tick, in the ask of
+	// the tick that at finds.
+	changes int32
 	saves   bool
 }
 
@@ -42,14 +45,16 @@ type mapAsk struct {
 type mapWalk struct {
 	asks []mapAsk
 	same [][2]**abi.SafepointMap // descriptions that have another's map
-	// marks has a bit for each tick with an ask, and ranks the bits before
-	// each of its words.
+	// marks has a bit for each tick with an ask, and asked, by place, 1 plus the
+	// index of its last ask, both nil before the first. next has, by word of
+	// marks, the first tick with an ask in it or past it, or end, past them all.
 	marks valueSet
-	ranks []int32
-	// changes are what begins and ends to live, by rank: first has 1 plus the
-	// index of a rank's last.
+	asked []int32
+	next  []int32
+	end   int32
+	// changes are what begins and ends to live, a tick's one after another
+	// from its ask on (mapAsk's changes).
 	changes []mapChange
-	first   []int32
 	// values are the references read in another block than their own.
 	values []crossRef
 	// refs has, by location, how many live references are there, those without
@@ -74,7 +79,7 @@ type mapWalk struct {
 
 // mapChange is that a reference begins to live in a location, or ends to: by is
 // what it adds to the location's refs, and next the change before it of its
-// rank, 1 plus its index, or 0.
+// tick, 1 plus its index, or 0.
 type mapChange struct{ at, by, next int32 }
 
 // slotsAt is the location of slot 0, past those of the registers.
@@ -99,6 +104,7 @@ func (w *mapWalk) release() {
 	clear(w.same)
 	w.plain, w.saves, w.savesOf, w.check = nil, nil, nil, nil
 	w.asks, w.same = w.asks[:0], w.same[:0]
+	w.marks, w.asked, w.next = nil, nil, nil
 }
 
 // askMap has a map made to to of what is live at place p: at the start of a
@@ -134,9 +140,21 @@ func (c *core) ask(a mapAsk, p, kind int) {
 		// No place of the allocation's: finishCalls refuses the call.
 		return
 	}
-	a.p, a.tick = int32(p), int32(3*min(p, c.places)+kind)
 	w := &c.cs.maps.walk
+	if w.marks == nil {
+		w.end = int32(3*c.places + 3)
+		w.marks, w.asked = c.words(int(w.end)/64+1), c.int32s(c.places+1)
+	}
+	a.p = int32(p)
+	w.ask(a, min(p, c.places), kind)
+}
+
+// ask notes a, of place p's tick kind.
+func (w *mapWalk) ask(a mapAsk, p, kind int) {
+	a.tick, a.next = int32(3*p+kind), w.asked[p]
 	w.asks = append(w.asks, a)
+	w.asked[p] = int32(len(w.asks))
+	w.marks.add(int(a.tick))
 }
 
 // askSame has to be given the map that from is.
@@ -151,58 +169,80 @@ func (c *core) makeMaps() {
 	if len(w.asks) == 0 {
 		return
 	}
-	words := (3*c.places+6)/64 + 1
-	w.marks, w.ranks = c.words(words), c.int32s(words)
-	for i := range w.asks {
-		w.marks.add(int(w.asks[i].tick))
-	}
-	n := int32(0)
-	for i, m := range w.marks {
-		w.ranks[i] = n
-		n += int32(bits.OnesCount64(m))
-	}
-	w.changes, w.values, w.first = w.changes[:0], w.values[:0], c.int32s(int(n)+1)
-	asked := c.int32s(int(n))
-	for i := len(w.asks) - 1; i >= 0; i-- {
-		a := &w.asks[i]
-		r := w.rank(a.tick)
-		a.next, asked[r] = asked[r], int32(i+1)
-	}
+	w.changes, w.values = w.changes[:0], w.values[:0]
+	w.start(c.int32s(len(w.marks)))
 	c.liveChanges()
 	c.keepChanges()
 	locs := slotsAt + c.spills + c.keeps
 	w.refs, w.live, w.raw = cleared(w.refs, locs), cleared(w.live, (locs+63)/64), cleared(w.raw, (locs+63)/64)
 	c.steps += len(w.changes)
 	w.top, w.moved, w.check = 0, true, nil
-	for r, i := range asked {
-		for x := w.first[r]; x != 0; x = w.changes[x-1].next {
-			w.change(&w.changes[x-1])
+	for i, m := range w.marks {
+		for ; m != 0; m &= m - 1 {
+			tick := int32(64*i + bits.TrailingZeros64(m))
+			a := w.at(tick)
+			for x := w.asks[a-1].changes; x != 0; x = w.changes[x-1].next {
+				w.change(&w.changes[x-1])
+			}
+			c.mapsAt(tick, a)
 		}
-		c.mapsAt(i)
 	}
 	for _, p := range w.same {
 		*p[0] = *p[1]
 	}
 }
 
-// rank is how many ticks before tick have an ask.
-func (w *mapWalk) rank(tick int32) int32 {
-	i := tick >> 6
-	return w.ranks[i] + int32(bits.OnesCount64(w.marks[i]&(1<<uint(tick&63)-1)))
+// start has the walk find the ticks with an ask, which marks has, by next, of
+// marks' length.
+func (w *mapWalk) start(next []int32) {
+	w.next = next
+	to := w.end
+	for i := len(next) - 1; i >= 0; i-- {
+		if m := w.marks[i]; m != 0 {
+			to = int32(64*i + bits.TrailingZeros64(m))
+		}
+		next[i] = to
+	}
+}
+
+// at is 1 plus the index of the last ask of tick, one with an ask.
+func (w *mapWalk) at(tick int32) int32 {
+	i := w.asked[tick/3]
+	for w.asks[i-1].tick != tick {
+		i = w.asks[i-1].next
+	}
+	return i
+}
+
+// from is the first tick with an ask that is tick or past it, or end.
+func (w *mapWalk) from(tick int32) int32 {
+	i := int(tick >> 6)
+	if m := w.marks[i] >> uint(tick&63); m != 0 {
+		return tick + int32(bits.TrailingZeros64(m))
+	}
+	if i++; i < len(w.next) {
+		return w.next[i]
+	}
+	return w.end
 }
 
 // lives notes that what adds by to location at's refs does from tick on to
 // tick off: nothing where no call is between them.
 func (w *mapWalk) lives(at, by, on, off int32) {
-	if lo, hi := w.rank(on), w.rank(off); lo < hi {
+	if lo := w.from(on); lo < off {
 		w.put(lo, at, by)
-		w.put(hi, at, -by)
+		w.put(w.from(off), at, -by)
 	}
 }
 
-func (w *mapWalk) put(rank, at, by int32) {
-	w.changes = append(w.changes, mapChange{at, by, w.first[rank]})
-	w.first[rank] = int32(len(w.changes))
+// put notes a change at tick, one with an ask or, for a change that no call is
+// to see, end.
+func (w *mapWalk) put(tick, at, by int32) {
+	if tick < w.end {
+		a := &w.asks[w.at(tick)-1]
+		w.changes = append(w.changes, mapChange{at, by, a.changes})
+		a.changes = int32(len(w.changes))
+	}
 }
 
 // change makes x.
@@ -222,9 +262,9 @@ func (w *mapWalk) change(x *mapChange) {
 	}
 }
 
-// mapsAt makes the maps of the asks of one tick, i the first, of what is live
+// mapsAt makes the maps of the asks of tick, i its last (at), of what is live
 // now.
-func (c *core) mapsAt(i int32) {
+func (c *core) mapsAt(tick, i int32) {
 	w := &c.cs.maps.walk
 	if w.moved {
 		w.plain, w.saves, w.moved = nil, nil, false
@@ -232,8 +272,12 @@ func (c *core) mapsAt(i int32) {
 			w.top--
 		}
 	}
-	for ; i != 0; i = w.asks[i-1].next {
+	for i != 0 {
 		a := &w.asks[i-1]
+		i = a.next
+		if a.tick != tick {
+			continue
+		}
 		if a.call == nil && !c.opts.PoisonSpills {
 			if !a.saves && w.plain != nil {
 				*a.to = w.plain
@@ -276,28 +320,28 @@ func (c *core) mapsAt(i int32) {
 // reference in a location that is written, as wantedAt says.
 func (c *core) liveChanges() {
 	w, sc := &c.cs.maps.walk, &c.sc
-	// By block ID, 1 plus the rank of the first call in it or past it, and the
-	// place the next one starts at; none for a block with no call.
+	// By block ID, 1 plus the tick of the first call in it and the place the
+	// next one starts at; none for a block with no call.
 	at := c.int32s(2 * len(c.bstart))
 	for i, b := range c.order {
 		next := c.places
 		if i+1 < len(c.order) {
 			next = c.bstart[c.order[i+1].ID]
 		}
-		if r := w.rank(int32(3 * c.bstart[b.ID])); r != w.rank(int32(3*next)) {
-			at[2*b.ID], at[2*b.ID+1] = r+1, int32(next)
+		if tick := w.from(int32(3 * c.bstart[b.ID])); tick < int32(3*next) {
+			at[2*b.ID], at[2*b.ID+1] = tick+1, int32(next)
 		}
 	}
 	// By value ID, 1 plus the index in values.
 	byID := c.int32s(max(len(sc.rec), len(c.ivs)))
-	for _, iv := range c.scanSt.ord[:c.scanSt.n-c.scanSt.floats] {
+	for _, iv := range c.scanSt.words {
 		c.steps++
 		// Few intervals have a call in them, which their places alone say.
-		if w.rank(int32(3*iv.start)) == w.rank(int32(3*iv.end+3)) {
+		if w.from(int32(3*iv.start)) >= int32(3*iv.end+3) {
 			continue
 		}
 		x := iv.v
-		if x == nil || x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) {
+		if x == nil || x.Type == ssa.Ptr && !isRawHeapRef(x) {
 			continue
 		}
 		loc, by, ok := c.refAt(x)
@@ -329,7 +373,7 @@ func (c *core) liveChanges() {
 		if sc.live.has(b, x.ID, true) {
 			// On into the next block with a call, whose turn below ends it
 			// where it is not live into that.
-			w.put(w.rank(on), loc, by)
+			w.put(w.from(on), loc, by)
 		} else {
 			w.lives(loc, by, on, min(3*min(r.end, end)+2, 3*at[2*b+1]))
 		}
@@ -340,7 +384,7 @@ func (c *core) liveChanges() {
 	// The blocks with a call, one after another: what is live into one and was
 	// not out of the one before, which begins there, and the other way round; and
 	// what is live into it and not out of it, which ends at its last use there.
-	start, rank := int32(0), int32(0)
+	start, first := int32(0), int32(0)
 	begins := func(id int) bool {
 		if i := byID[id]; i != 0 {
 			x := &w.values[i-1]
@@ -348,14 +392,14 @@ func (c *core) liveChanges() {
 			if x.start >= start {
 				on++
 			}
-			w.put(w.rank(on), x.at, x.by)
+			w.put(w.from(on), x.at, x.by)
 		}
 		return true
 	}
 	ends := func(id int) bool {
 		if i := byID[id]; i != 0 {
 			x := &w.values[i-1]
-			w.put(rank, x.at, -x.by)
+			w.put(first, x.at, -x.by)
 		}
 		return true
 	}
@@ -363,7 +407,7 @@ func (c *core) liveChanges() {
 	dies := func(id int) bool {
 		if i := byID[id]; i != 0 {
 			x := &w.values[i-1]
-			w.put(w.rank(3*min(c.lastUse(id, block), x.end)+2), x.at, -x.by)
+			w.put(w.from(3*min(c.lastUse(id, block), x.end)+2), x.at, -x.by)
 		}
 		return true
 	}
@@ -372,7 +416,7 @@ func (c *core) liveChanges() {
 		if at[2*b.ID] == 0 {
 			continue
 		}
-		block, start, rank = b.ID, int32(c.bstart[b.ID]), at[2*b.ID]-1
+		block, start, first = b.ID, int32(c.bstart[b.ID]), at[2*b.ID]-1
 		c.steps += sc.live.changes(prev, block, begins, ends, dies)
 		prev = block
 	}

@@ -687,7 +687,7 @@ func isNoGC(name string, x *ast.CallExpr) bool {
 	switch name {
 	case "EnterNoGC", "startMaking":
 		return true
-	case "enterHost", "EnterEntry":
+	case "enterHost", "EnterEntry", "EnterGuard":
 		id, ok := unparen(x.Args[0]).(*ast.Ident)
 		return ok && id.Name == "false"
 	}

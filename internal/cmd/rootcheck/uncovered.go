@@ -53,7 +53,7 @@ func uncovered(p *pkgInfo, r rules) (out []string) {
 		f := q[0]
 		q = q[1:]
 		l := c.stretches(f.body(), func(name string, x *ast.CallExpr) bool {
-			return name == "BeginUse" || name == "BeginClose" || name == "EnterEntry" || name == "enterHost"
+			return name == "BeginUse" || name == "BeginClose" || name == "EnterEntry" || name == "EnterGuard" || name == "enterHost"
 		}, "EndUse", "Exit", "ExitTo")
 		taken[f] = l
 		for _, s := range f.calls {

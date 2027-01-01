@@ -1,7 +1,6 @@
 package mir
 
 import (
-	"math/bits"
 	"math/rand"
 	"slices"
 	"testing"
@@ -126,18 +125,27 @@ func TestMapWalk(t *testing.T) {
 	const ticks, locs, n = 3000, 200, 2000
 	rng := rand.New(rand.NewSource(1))
 	var w mapWalk
-	w.marks, w.ranks = make(valueSet, ticks/64+1), make([]int32, ticks/64+1)
+	w.marks, w.asked, w.end = make(valueSet, ticks/64+1), make([]int32, ticks/3), ticks
 	var asked []int32
 	for tick := range int32(ticks) {
-		if rng.Intn(40) == 0 {
-			w.marks.add(int(tick))
+		if rng.Intn(10) == 0 {
+			// One call or some, of places that may have others at another tick.
+			for range 1 + rng.Intn(2) {
+				w.ask(mapAsk{}, int(tick/3), int(tick%3))
+			}
 			asked = append(asked, tick)
 		}
 	}
-	for i := range w.marks[1:] {
-		w.ranks[i+1] = w.ranks[i] + int32(bits.OnesCount64(w.marks[i]))
+	w.start(make([]int32, len(w.marks)))
+	for tick := range int32(ticks) {
+		want := int32(ticks)
+		if i, _ := slices.BinarySearch(asked, tick); i < len(asked) {
+			want = asked[i]
+		}
+		if got := w.from(tick); got != want {
+			t.Fatalf("the first tick with a call from %d on is %d, want %d", tick, got, want)
+		}
 	}
-	w.first = make([]int32, len(asked)+1)
 	type life struct{ at, by, on, off int32 }
 	var lives []life
 	noted := 0
@@ -150,7 +158,10 @@ func TestMapWalk(t *testing.T) {
 		lives = append(lives, l)
 		w.lives(l.at, l.by, l.on, l.off)
 		if slices.ContainsFunc(asked, func(tick int32) bool { return l.on <= tick && tick < l.off }) {
-			noted += 2
+			noted++
+			if asked[len(asked)-1] >= l.off {
+				noted++
+			}
 		}
 	}
 	if len(w.changes) != noted || noted == 0 || noted == 2*n {
@@ -158,11 +169,8 @@ func TestMapWalk(t *testing.T) {
 	}
 	words := (locs + 63) / 64
 	w.refs, w.live, w.raw = cleared(w.refs, locs), cleared(w.live, words), cleared(w.raw, words)
-	for r, tick := range asked {
-		if got := w.rank(tick); got != int32(r) {
-			t.Fatalf("the rank of tick %d is %d, want %d", tick, got, r)
-		}
-		for x := w.first[r]; x != 0; x = w.changes[x-1].next {
+	for _, tick := range asked {
+		for x := w.asks[w.at(tick)-1].changes; x != 0; x = w.changes[x-1].next {
 			w.change(&w.changes[x-1])
 		}
 		live, raw := make([]uint64, words), make([]uint64, words)

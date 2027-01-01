@@ -49,7 +49,8 @@ import (
 // keeps the bindings it resolved, so a host that means to replace one should do
 // it before running the code that imports it.
 func (r *Runtime) SetModule(name string, exports map[string]any) (err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
@@ -77,7 +78,8 @@ func (r *Runtime) SetModule(name string, exports map[string]any) (err error) {
 // SetModuleValues is SetModule for exports that are already JavaScript values,
 // which is what a host assembling them with NewObject and friends has.
 func (r *Runtime) SetModuleValues(name string, exports map[string]Value) (err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
@@ -168,7 +170,8 @@ func (r *Runtime) RequireModule(specifier, referrer string) (Value, error) {
 
 // requireModule is RequireModule, unguarded.
 func (r *Runtime) requireModule(specifier, referrer string) (v Value, err error) {
-	g, ok := r.enterHost(true)
+	var g vm.EntryGuard
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -224,7 +227,8 @@ func (r *Runtime) CheckModuleSyntax(src string) error {
 
 // NewObject returns a new empty object.
 func (r *Runtime) NewObject() Value {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}
 	}
@@ -244,7 +248,8 @@ func (r *Runtime) NewObject() Value {
 // function, which is converted as Set converts one and called when the object
 // is. Members are added afterwards as on any other object.
 func (r *Runtime) NewHTMLDDA(call any) (_ Value, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -275,7 +280,8 @@ func (r *Runtime) NewHTMLDDA(call any) (_ Value, err error) {
 // NewArray returns a new array holding the given values, each converted as Set
 // converts one.
 func (r *Runtime) NewArray(items ...any) (_ Value, err error) {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -300,7 +306,8 @@ func (r *Runtime) NewArray(items ...any) (_ Value, err error) {
 // response. An ordinary Go byte slice converts to an array of numbers, which is
 // the right answer for a small one and the wrong one for a megabyte.
 func (r *Runtime) NewBytes(b []byte) Value {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}
 	}
@@ -319,7 +326,15 @@ func (r *Runtime) NewBytes(b []byte) Value {
 // script is promised never change, must not be written, and those of a
 // resizable one are only its bytes until the script next resizes it.
 func (v Value) Bytes() ([]byte, bool) {
-	g, _, ok := v.enterHost(false)
+	if v.readable() {
+		b, has, read := v.rt.ReadBytes(v.v)
+		v.keep()
+		if read {
+			return b, has
+		}
+	}
+	var g vm.EntryGuard
+	_, ok := v.enterHost(false, &g)
 	if !ok {
 		return nil, false
 	}
@@ -349,7 +364,8 @@ type Promise struct {
 
 // NewPromise returns a pending promise for the host to settle.
 func (r *Runtime) NewPromise() *Promise {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return &Promise{rt: r}
 	}
@@ -375,7 +391,8 @@ func (p *Promise) Resolve(v any) (err error) {
 	if p.p == nil {
 		return ErrClosed
 	}
-	g, ok := p.rt.enterHost(false)
+	var g vm.EntryGuard
+	ok := p.rt.enterHost(false, &g)
 	if !ok {
 		return p.rt.closedOrInitErr()
 	}
@@ -395,7 +412,8 @@ func (p *Promise) Reject(v any) (err error) {
 	if p.p == nil {
 		return ErrClosed
 	}
-	g, ok := p.rt.enterHost(false)
+	var g vm.EntryGuard
+	ok := p.rt.enterHost(false, &g)
 	if !ok {
 		return p.rt.closedOrInitErr()
 	}
@@ -421,7 +439,8 @@ func (p *Promise) RejectError(err error) {
 	if p.p == nil {
 		return
 	}
-	g, ok := p.rt.enterHost(false)
+	var g vm.EntryGuard
+	ok := p.rt.enterHost(false, &g)
 	if !ok {
 		return
 	}
@@ -451,7 +470,8 @@ func (r *Runtime) RunJobs() error {
 
 // runJobs is RunJobs, unguarded.
 func (r *Runtime) runJobs() (err error) {
-	g, ok := r.enterHost(true)
+	var g vm.EntryGuard
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
@@ -608,7 +628,8 @@ func (r *Runtime) Throw(v Value) error {
 // NewError builds an error object of one of the standard kinds: "Error",
 // "TypeError", "RangeError" and the rest. An unknown name gives a plain Error.
 func (r *Runtime) NewError(kind, message string) Value {
-	g, ok := r.enterHost(false)
+	var g vm.EntryGuard
+	ok := r.enterHost(false, &g)
 	if !ok {
 		return Value{}
 	}
