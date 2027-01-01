@@ -108,7 +108,12 @@ func (l jitPropLive) polyAt(rpc int) *jitPolySite {
 
 func (l jitPropLive) symbol(a Atom) Symbol { return l.r.atoms.symbol(a) }
 
+// keyName is the text of a, a key that a keyed store's site has learned: a
+// collection while the code is compiled has the name to visit (jitFeedback's
+// learned).
 func (l jitPropLive) keyName(a Atom) string {
+	k := l.f.fb.keep()
+	k.learned = append(k.learned, a)
 	if a.IsIndex() || l.r.atoms.symbol(a) != 0 {
 		return ""
 	}
@@ -675,7 +680,7 @@ func (d *jitPropData) askedAt(s *jitSnapshot, fb *jitRegFeedback, rpc int, w byt
 	case bytecode.RGetIndex:
 		// An element read that met one key's getter: a named read's
 		// accessor site (keyedAccessorAt).
-		if p := jitPolyAt(poly, rpc); p != nil && p.keyed && !p.mega && len(p.accessors) != 0 {
+		if p := jitPolyAt(poly, rpc); p != nil && p.key != nil && !p.mega && len(p.accessors) != 0 {
 			d.askKeyedAccessor(s, fb, rpc)
 		}
 		return

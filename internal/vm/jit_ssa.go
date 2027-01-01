@@ -294,11 +294,11 @@ type jitPolySite struct {
 	// accessorFns are the functions its accessors had besides their cases'
 	// own: a shape's accessor another than its case's (jitAccessorFns).
 	accessorFns []jitAccessorFn
-	// key is, on an element read's site that keyed says met a getter by a
-	// key string, that key's atom: one key, whose getters are accessors
-	// besides (jitKeyedAccessorSeen). A second key makes the site mega.
-	key   Atom
-	keyed bool
+	// key is, on an element read's site that met a getter by a key string,
+	// that key: one key, whose getters are accessors besides
+	// (jitKeyedAccessorSeen). A second key makes the site mega. nil on any
+	// other.
+	key *jitSiteKey
 	// mega marks a read that met what no case holds, which the
 	// megamorphic cache has (ssa.PropertySite's Megamorphic), or a site
 	// that met what the code cannot use (jitRegDeoptSeen); missed are the
@@ -2336,6 +2336,11 @@ type jitFeedback struct {
 	// is not kept, has died. A callee's it inlines need no holding: the code
 	// is let go of with the callee's template (jitRegKeepHasDead).
 	names []Atom
+	// learned, the root's, are the names its sites have learned and the
+	// function's template may not have: while it compiles those its questions
+	// were answered with, which a collection meanwhile visits, and of the code
+	// the names of all the numbers in it, held as names is.
+	learned []Atom
 	// baked, the root's, are the names whose numbers the code has, as they were
 	// at its install, in a heap with checks (checkCodeNames).
 	baked  []codeName

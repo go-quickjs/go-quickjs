@@ -29,6 +29,30 @@ func (r *Runtime) jitKeyAtom(k Value) (Atom, bool) {
 	return a, ok && !a.IsIndex()
 }
 
+// jitSiteKey is the key an element read's site has learned, a string: its text
+// beside its atom. The site keeps no name alive, and the number of one that has
+// died is another's in time, a string's or a symbol's.
+type jitSiteKey struct {
+	atom Atom
+	name string
+}
+
+// siteKey is the atom of the key k now, or false where no name has k's text: its
+// number while that stands for the text, or the one the text was given since.
+func (r *Runtime) siteKey(k *jitSiteKey) (Atom, bool) {
+	if k == nil {
+		return 0, false
+	}
+	if e := r.atoms.at(k.atom); !e.dead && e.sym == 0 && e.name == k.name {
+		return k.atom, true
+	}
+	a, ok := r.atoms.lookup(k.name)
+	if !ok {
+		return 0, false
+	}
+	return a, true
+}
+
 // jitKeyedAccessorSeen learns, at the element read at register pc rpc that
 // met o's property named by k, a string, as a getter's -- o's own or a
 // prototype's (jitAccessorCaseOf) -- the getter with the key's atom: a site
@@ -60,9 +84,14 @@ func (r *Runtime) jitKeyedAccessorSeen(l *jitEntry, rpc int, o Object, k Value) 
 	switch {
 	case p.mega:
 		return false
-	case !p.keyed:
-		p.key, p.keyed = atom, true
-	case p.key != atom:
+	case p.key == nil || p.key.atom != atom:
+		name := r.atoms.entry(atom).name
+		if p.key != nil && p.key.name != name {
+			p.mega = true
+			return true
+		}
+		p.key = &jitSiteKey{atom, name}
+	case r.atoms.entry(atom).name != p.key.name:
 		p.mega = true
 		return true
 	}
@@ -78,11 +107,17 @@ func (fb *jitFeedback) keyedAccessorOf(rpc int) (ssa.AccessorSite, []jitAccessor
 		return ssa.AccessorSite{}, nil, false
 	}
 	p := jitPolyAt(fb.e.poly, rpc)
-	if p == nil || p.mega || !p.keyed {
+	if p == nil || p.mega {
 		return ssa.AccessorSite{}, nil, false
 	}
+	key, ok := fb.r.siteKey(p.key)
+	if !ok {
+		return ssa.AccessorSite{}, nil, false
+	}
+	k := fb.keep()
+	k.learned = append(k.learned, key)
 	cases, fns := fb.r.jitAccessorsAt(&propCache{}, p, false)
-	a, ok := fb.accessorSiteOf(cases, fns, p.key, false)
+	a, ok := fb.accessorSiteOf(cases, fns, key, false)
 	return a, fns, ok
 }
 

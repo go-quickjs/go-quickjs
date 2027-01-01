@@ -541,6 +541,9 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 					for _, l := range unknown {
 						t.Errorf("the rule does not know the type %s: put it into nameHolders, or nameElse with the reason", l)
 					}
+					for _, l := range namesUnasked(p, nameAsked) {
+						t.Error(l)
+					}
 					for _, l := range unread {
 						t.Errorf("jitState's %s: no collection reads it, and nameState does not say why, or says so in vain", l)
 					}
@@ -631,6 +634,10 @@ func TestNamesSample(t *testing.T) {
 	}
 	if want := []string{"forgot"}; !slices.Equal(unread, want) {
 		t.Errorf("fields that no collection reads: %q, want %q", unread, want)
+	}
+	asked := namesUnasked(p, map[string]map[string]bool{"key.atom": set("Runtime.keyNow", "Runtime.keyNever")})
+	if want := []string{"nameAsked has Runtime.keyNever for key.atom, which is not used there", `names.go:164: key.atom, a name's number that keeps nothing, is used in "Runtime.keyUnasked"`}; !slices.Equal(asked, want) {
+		t.Errorf("numbers used without asking: %q, want %q", asked, want)
 	}
 	if _, blind := k.untold(p, r); len(blind) != 1 || blind["Runtime.twice, l.took"] == "" {
 		t.Errorf("calls the rule can do without: %v, want Runtime.twice's", blind)

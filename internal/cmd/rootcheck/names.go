@@ -54,8 +54,65 @@ var nameElse = map[string]string{
 	"jitCmpCache":  "a collection goes through all of them (sweepJITCmps)",
 	"megaSite":     "the turn's tables, which a collection lets go of whole (megaOwnsAway)",
 	"jitState":     "whose fields are looked at one by one (nameState)",
+	"jitSiteKey":   "a name's number that keeps nothing, and is asked before each use whether it stands for its text still (nameAsked)",
 	"jitPruneMark": "the lists of the last prune, compared by their address in Go",
 	"regCode":      "a function's program, its template's own",
+}
+
+// nameAsked are the fields that hold a name's number and keep nothing, each with the
+// functions that may read it: those that ask whether it still stands for its text.
+// Another that read it would take another name's number for it (namesUnasked).
+var nameAsked = map[string]map[string]bool{
+	"jitSiteKey.atom": set("Runtime.siteKey", "Runtime.jitKeyedAccessorSeen"),
+}
+
+// namesUnasked lists the reads and writes of the fields of asked in other functions
+// than theirs, and the functions that it has in vain.
+func namesUnasked(p *pkgInfo, asked map[string]map[string]bool) (l []string) {
+	fields, found := map[types.Object]string{}, map[string]bool{}
+	for name := range asked {
+		t, field, _ := strings.Cut(name, ".")
+		if o := p.pkg.Scope().Lookup(t); o != nil {
+			if s, ok := o.Type().Underlying().(*types.Struct); ok {
+				for v := range s.Fields() {
+					if v.Name() == field {
+						fields[v] = name
+					}
+				}
+			}
+		}
+	}
+	for _, file := range p.files {
+		for _, d := range file.Decls {
+			in := ""
+			if fd, ok := d.(*ast.FuncDecl); ok {
+				in = funcName(p.info.Defs[fd.Name].(*types.Func), p.pkg)
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				x, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				name := fields[p.info.Uses[x.Sel]]
+				if name == "" {
+					return true
+				}
+				if found[name+" in "+in] = true; !asked[name][in] {
+					l = append(l, fmt.Sprintf("%s: %s, a name's number that keeps nothing, is used in %q", p.at(x.Pos()), name, in))
+				}
+				return true
+			})
+		}
+	}
+	for _, name := range fields { // those of a type that the build has
+		for in := range asked[name] {
+			if !found[name+" in "+in] {
+				l = append(l, fmt.Sprintf("nameAsked has %s for %s, which is not used there", in, name))
+			}
+		}
+	}
+	sort.Strings(l)
+	return l
 }
 
 // nameState are the fields of jitState that hold a name and that no collection reads,

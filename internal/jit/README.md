@@ -9284,7 +9284,8 @@ that names an address adds what holds it here, and there:
   weakly; the closures of the callees it inlined, or
   makes in an exit's frames, or called before they had code (`inlined`,
   `made`, `linked`); its pools; typed code's function tables; and, by their
-  numbers, the names of its own function (`names`, "The names in code");
+  numbers, the names of its own function and those its instructions have
+  (`names`, `learned`, "The names in code");
 - the code itself (`jit.SSACode`): its exits' and calls' descriptions and the
   constant global bindings it reads;
 - its realm's intrinsics, and its runtime's cells and strings, which a run of
@@ -10411,18 +10412,25 @@ visits (`visitHeldNames`): baseline code those of the template it was
 compiled from (`blUse.names`), from its install until it is dropped, and a
 batch in the background from the copy its workers compile until it is
 installed or let go of; optimized code its function's own
-(`jitFeedback.names`), from its install until it is closed. A callee
-inlined in optimized code needs none: running code keeps its callees'
-templates (`traceJITActiveLevels`), and other code goes with them
-(`jitRegKeepHasDead`). Nor does a key met at run time, which a layout of the
-code's has. A template that a collection found dead is not compiled:
+(`jitFeedback.names`) and every one whose number its instructions have
+(`jitFeedback.learned`, of `jitNamesIn`), from its install until it is
+closed: a callee's that it inlined, and a key that a site met at run time,
+which may be no template's and which no layout need have by then -- a store
+by a constant key has no test of the key, and its number alone says which
+property it is where no layout fits. A compile under way, on the spot or in
+the background, has the keys its questions about its sites were answered
+with (`jitFeedback.learned`, `jitRefList.names`), which a collection
+meanwhile visits. A site holds no name: an element read's has the text of
+the key it met beside its number (`jitSiteKey`), and the number is asked
+whether it still stands for the text before it is used (`siteKey`).
+A template that a collection found dead is not compiled:
 its names' numbers may be others' by then (`jitBLCompileBatch`). In a heap
 with checks the names of a template given code are compared with the code's
 (`blGive`, `jitCodeOfTemplate`), and each major collection, having freed the
 numbers of dead names, looks up every one that code has in it, as the
-emitters were given it (`Template.SiteKeys`, `ssa.Func.Names`): one that is
-free, or another name's than at the code's install, is a panic that names the
-function (`checkCodeNames`).
+emitters were given it (`Template.SiteKeys`, `ssa.Func.Names`): one that the
+code does not hold, that is free, or that is another name's than at the
+code's install, is a panic that names the function (`checkCodeNames`).
 
 **Feedback.** The code's property sites feed the optimizing tier as the
 handlers' do: a miss is the handler's, which fills the site's entries,

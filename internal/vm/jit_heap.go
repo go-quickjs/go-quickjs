@@ -448,6 +448,9 @@ func traceJITFeedbackStrong(s *jitState, v *heap.Visitor, fb *jitFeedback) {
 	if fb == nil {
 		return
 	}
+	for _, a := range fb.learned {
+		v.VisitAtom(uint32(a))
+	}
 	for _, o := range fb.holders {
 		visitObjRef(v, o)
 	}
@@ -2580,6 +2583,26 @@ type codeName struct {
 	was  atomEntry
 }
 
+// jitNamesIn lists the names of the numbers that code made of f has in it
+// (ssa.Func's Names), each once, but those no collection frees.
+func (r *Runtime) jitNamesIn(f *ssa.Func) []Atom {
+	var buf [64]Atom
+	l := buf[:0]
+	f.Names(func(key uint32) {
+		if !r.atoms.keeps(key) {
+			l = append(l, Atom(key))
+		}
+	})
+	slices.Sort(l)
+	return slices.Clone(slices.Compact(l))
+}
+
+// heldName reports whether installed code holds the name a (holdNames).
+func (s *jitState) heldName(a Atom) bool {
+	at := int(a - s.rt.atoms.baseLen())
+	return s.rt.atoms.keeps(uint32(a)) || at < len(s.namesHeld) && s.namesHeld[at] != 0
+}
+
 // codeNamed adds the name of the number a to l.
 func (r *Runtime) codeNamed(l []codeName, a Atom) []codeName {
 	if r.atoms.keeps(uint32(a)) || slices.ContainsFunc(l, func(n codeName) bool { return n.atom == a }) {
@@ -2590,8 +2613,9 @@ func (r *Runtime) codeNamed(l []codeName, a Atom) []codeName {
 
 // checkCodeNames panics, in a heap with checks after a major collection has
 // freed the names nobody has, where one whose number is in code that may run
-// is among them, or the number is another name's. Whose code it is it asks a
-// weak pointer, which Go's collector may have wait, once it has found one.
+// is not held (holdNames), is among them, or the number is another name's.
+// Whose code it is it asks a weak pointer, which Go's collector may have wait,
+// once it has found one.
 func (r *Runtime) checkCodeNames() {
 	s := r.jit
 	if s == nil {
@@ -2600,7 +2624,7 @@ func (r *Runtime) checkCodeNames() {
 	dead := func(l []codeName) *codeName {
 		for i := range l {
 			n := &l[i]
-			if is := r.atoms.at(n.atom); is.dead || is.name != n.was.name || is.sym != n.was.sym {
+			if is := r.atoms.at(n.atom); is.dead || is.name != n.was.name || is.sym != n.was.sym || !s.heldName(n.atom) {
 				return n
 			}
 		}
@@ -2611,8 +2635,8 @@ func (r *Runtime) checkCodeNames() {
 		if fn != nil {
 			name = fmt.Sprintf("%q", fn.Name)
 		}
-		panic(fmt.Sprintf("vm: the %s code of %s has the number %d for the name %q (a symbol: %v), which is dead: %v, or now %q's (a symbol: %v)",
-			tier, name, n.atom, n.was.name, n.was.sym != 0, is.dead, is.name, is.sym != 0))
+		panic(fmt.Sprintf("vm: the %s code of %s has the number %d for the name %q (a symbol: %v), which is held: %v, dead: %v, or now %q's (a symbol: %v)",
+			tier, name, n.atom, n.was.name, n.was.sym != 0, s.heldName(n.atom), is.dead, is.name, is.sym != 0))
 	}
 	for k, u := range s.blCodes {
 		if u.b == nil {
@@ -2825,6 +2849,9 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 			}
 			for _, pool := range l.pools {
 				traceObjectPool(s, v, pool)
+			}
+			for _, a := range l.names {
+				v.VisitAtom(uint32(a))
 			}
 		}
 	}
@@ -4004,6 +4031,8 @@ type jitRefList struct {
 	// The compile may be all that has a pool still: its site's learning may
 	// have come to another meanwhile.
 	pools []*abi.ObjectPool
+	// names are the names its sites have learned (jitFeedback's learned).
+	names []Atom
 	// seen is what was listed last at each place a reference hashes to, and
 	// walked the structure whose references were, by its address: most are
 	// named many times over, by the snapshot's caches, its lists and those of
@@ -4051,7 +4080,7 @@ func (j *jitRegJob) collectRefs() {
 		return
 	}
 	l := jitRefLists.Get().(*jitRefList)
-	l.refs, l.seen = l.refs[:0], [512]Value{}
+	l.refs, l.names, l.seen = l.refs[:0], l.names[:0], [512]Value{}
 	defer clear(l.walked[:]) // it keeps none of them alive
 	addVal := func(v Value) {
 		hv := v.HeapValue()
@@ -4160,6 +4189,7 @@ func (j *jitRegJob) collectRefs() {
 		if fb == nil || l.met(unsafe.Pointer(fb)) {
 			return
 		}
+		l.names = append(l.names, fb.learned...)
 		for _, o := range fb.holders {
 			addObj(o)
 		}

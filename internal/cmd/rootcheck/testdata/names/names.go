@@ -152,3 +152,15 @@ func (r *Runtime) twice(l *jitLearned, o Object) {
 	l.calls[0].o = o
 	l.took()
 }
+
+// key is a name's number beside its text.
+type key struct {
+	atom uint32
+	text string
+}
+
+func (r *Runtime) keyNow(k *key) bool { return k.atom != 0 && k.text != "" }
+
+func (r *Runtime) keyUnasked(k *key) uint32 { return k.atom }
+
+func (r *Runtime) keyNever(k *key) string { return k.text }

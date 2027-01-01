@@ -1449,6 +1449,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	e.keep = rf.fb.keep()
 	e.keep.detachScratch()
 	e.keep.names = e.keep.cl.names
+	e.keep.learned = r.jitNamesIn(f)
 	if r.heap.Poisons() {
 		var baked []codeName
 		f.Names(func(key uint32) { baked = r.codeNamed(baked, Atom(key)) })
@@ -1461,6 +1462,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	// (regClose).
 	s.regHoldLinks(e.keep, 1)
 	s.holdNames(e.keep.names)
+	s.holdNames(e.keep.learned)
 	if h := r.jitCodeHook(); h != nil {
 		// -jitcode's record of the code.
 		h(jitFunctionOf(c.fn), code.Text(), mc)
@@ -2322,6 +2324,7 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 	s.regHoldLinks(e.keep, -1)
 	if e.keep != nil {
 		s.letGoNames(e.keep.names)
+		s.letGoNames(e.keep.learned)
 	}
 	// What the code read by address, and the calls' targets it was
 	// compiled for, go with it: the entry stays where its function's
@@ -5289,12 +5292,12 @@ made:
 		if err == nil && !run.e.invalid {
 			// Its getter's code for native callers, as a named read's
 			// (jitRegAccessorSeen): the site's own case.
-			if p := jitPolyAt(r.jitRegLearnedFor(f, run.e).poly, rpc); p != nil && p.keyed && len(p.accessors) != 0 {
+			if p := jitPolyAt(r.jitRegLearnedFor(f, run.e).poly, rpc); p != nil && p.key != nil && len(p.accessors) != 0 {
 				if fn := p.accessors[0].fn; fn != 0 {
 					r.jitRegKnownAccessor(f, fn)
-				} else {
+				} else if key, ok := r.siteKey(p.key); ok {
 					// Called by its code: this receiver's own.
-					r.jitRegAccessorSeen(f, &propCache{shape: noShape}, jitGoArg(ctx, 0), p.key, false)
+					r.jitRegAccessorSeen(f, &propCache{shape: noShape}, jitGoArg(ctx, 0), key, false)
 				}
 			}
 		}
