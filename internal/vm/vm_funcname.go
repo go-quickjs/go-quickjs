@@ -83,3 +83,37 @@ func (r *Runtime) ownNameAt(cl *closure, ic *propCache, o Object, key Atom) (Val
 	}
 	return Undefined, false
 }
+
+// funcLengthOf is o.length, o a function, where reading it runs nothing: up the
+// chain, the length of the first function that has one, a data property of its table
+// or what it answers itself while it has made it no property (getExoticNamed) --
+// Function.prototype's, for a class whose length was deleted. Where no function up to
+// there has one, past is the first object that is none, whose table is to be asked.
+// An accessor's it leaves to a frame, with a past of 0.
+func (r *Runtime) funcLengthOf(o Object) (v Value, past Object, ok bool) {
+	for range maxChainDepth {
+		if o == 0 {
+			break
+		}
+		h := r.head(o)
+		if headClass(h) != ClassFunction {
+			return Undefined, o, false
+		}
+		fd, _ := r.refs.Payload(h).(*funcData)
+		if fd == nil {
+			break
+		}
+		if !fd.propsMaterialized {
+			return Int(int(fd.length)), 0, true // none in its table (materializeFunctionProp)
+		}
+		s := r.headShape(h)
+		if j := s.find(int(r.refs.PropsLen(h)), atomLength); j >= 0 {
+			if s.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+				break
+			}
+			return r.headVal(h, j), 0, true
+		}
+		o = r.headProto(h, s)
+	}
+	return Undefined, 0, false
+}

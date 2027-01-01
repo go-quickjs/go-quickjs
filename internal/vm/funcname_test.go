@@ -200,6 +200,16 @@ var f = function f(a) {}, before = both(f), others = both(() => 1);
 		{"inherited, then deleted", `var o = Object.create(f), was = both(o); delete f.name; was + " " + both(o)`, "f/1/f /1/"},
 		{"a class's parent's", `class A { constructor(a) {} } class B extends A {} delete B.name; delete B.length;
 			var was = both(B); Object.defineProperty(A, "name", { value: "A2" }); was + " " + both(B)`, "A/1/A A2/1/A2"},
+		// A length read past the function whose own was deleted (funcLengthOf).
+		{"deleted, its parent's accessor", `class A { static get length() { return this === B ? 5 : 6 } } class B extends A {} delete B.length; both(B) + " " + both(A)`, "B/5/B A/6/A"},
+		{"deleted, its parent's no number", `class A { static length = "l" } class B extends A {} delete B.length; both(B)`, "B/l/B"},
+		{"deleted, its parent's changed", `class A { constructor(a) {} } class B extends A {} class C extends B {} delete B.length; delete C.length;
+			var was = both(C); Object.defineProperty(A, "length", { value: 8 }); was += " " + both(C); delete A.length; was + " " + both(C)`, "C/1/C C/8/C C/0/C"},
+		{"deleted, its prototype an object", `delete f.length; Object.setPrototypeOf(f, { length: 7 }); both(f)`, "f/7/f"},
+		{"deleted, its prototype an array", `delete f.length; Object.setPrototypeOf(f, [1, 2, 3]); both(f)`, "f/3/f"},
+		{"deleted, its prototype a proxy", `delete f.length; Object.setPrototypeOf(f, new Proxy(g => g, { get: (t, k, r) => r === f ? k : 0 })); both(f)`, "f/length/f"},
+		{"deleted, its prototype a string", `delete f.length; Object.setPrototypeOf(f, Object("four")); both(f)`, "f/4/f"},
+		{"deleted, no prototype", `delete f.length; Object.setPrototypeOf(f, null); both(f)`, "f/undefined/f"},
 		{"no prototype", `Object.setPrototypeOf(f, null); var was = both(f); delete f.name; was + " " + both(f)`, "f/1/f undefined/1/undefined"},
 		{"Function.prototype's changed", `delete f.name; var was = gn(f); Object.defineProperty(Function.prototype, "name", { value: "P" }); was + "," + both(f) + " " + both(gn)`, ",P/1/P gn/1/gn"},
 		{"a primitive and an object", `both({ name: 1, length: 2 }) + " " + both([1, 2, 3]) + " " + both("abc")`, "1/2/1 undefined/3/undefined undefined/3/undefined"},

@@ -1716,20 +1716,20 @@ func (r *Runtime) bigIntValFromFloat(f float64) (Value, bool) {
 // padPrefix writes a short result with a truncated filler. A prefix
 // always has a byte range, possibly including a final half to drop.
 // Neither end of s can form a pair with the filler. Three bytes per
-// unit bound the result, including a high surrogate at the cut.
-func (r *Runtime) padPrefix(s, pad String, need int, start bool) String {
+// unit bound the result, including a high surrogate at the cut. sLen and pLen are
+// the strings' lengths and sFlags is s's flags, 0 for the empty string's.
+func (r *Runtime) padPrefix(s, pad String, sLen, pLen int, sFlags uint16, need int, start bool) String {
 	pv := r.strFlatView(pad)
-	_, to, ascii, whole := sharedTextRange(pv, r.strLen(pad), 0, need)
+	_, to, ascii, whole := sharedTextRange(pv, pLen, 0, need)
 	f := pv[:to]
 	g := r.strFlatView(s)
 	n := len(f) + len(g)
 	if !whole {
 		n--
 	}
-	outLen := r.strLen(s) + need
 	var out String
 	var b []byte
-	if ascii && r.strASCII(s) {
+	if ascii && (sLen == 0 || sFlags&heap.StrFlagASCII != 0) {
 		out, b = r.newFlatASCII(n)
 	} else {
 		// The ends are the parts' own: s's at its side, the filler's at the
@@ -1741,11 +1741,10 @@ func (r *Runtime) padPrefix(s, pad String, need int, start bool) String {
 		if !start {
 			sEnd = heap.StrFlagStartsLow
 		}
-		if s != 0 && len(g) != 0 {
-			_, _, sf := r.refs.StringMeta(heap.Ref(s))
-			flags = flags&^sEnd | sf&sEnd
+		if sLen != 0 {
+			flags = flags&^sEnd | sFlags&sEnd
 		}
-		out, b = r.newFlatUTF8(n, outLen, flags)
+		out, b = r.newFlatUTF8(n, sLen+need, flags)
 	}
 	at := 0
 	if !start {
@@ -1755,9 +1754,12 @@ func (r *Runtime) padPrefix(s, pad String, need int, start bool) String {
 		at += copy(b[at:], f)
 	} else {
 		at += copy(b[at:], f[:to-4])
-		c, _ := wtf8.DecodeRune(f[to-4:])
-		hi, _ := utf16.EncodeRune(c)
-		at = len(wtf8.AppendRune(b[:at], hi))
+		// The high half of the character of four bytes there: its bits above
+		// the tenth, less 0x40, in the three bytes of a surrogate.
+		c := f[to-4:]
+		hi := (uint32(c[0])&7<<8 | uint32(c[1])&0x3F<<2 | uint32(c[2])&0x3F>>4) - 0x40
+		b[at], b[at+1], b[at+2] = 0xED, byte(0xA0|hi>>6), byte(0x80|hi&0x3F)
+		at += 3
 	}
 	if start {
 		copy(b[at:], g)

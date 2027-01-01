@@ -741,9 +741,8 @@ func (g *nativeGen) readSlot(objPtr Reg) {
 // address is in objPtr from a miss on, and RDX is scratch.
 func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 	a := g.a
-	miss, poly, checkEntry, hit, holder, checkCell, p2check, loadSlot :=
-		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
-		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	miss, poly, checkEntry, hit, checkCell, p2check, loadSlot := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
+		a.NewLabel(), a.NewLabel(), a.NewLabel()
 	met, have := miss, a.NewLabel()
 	mega := onMiss
 	if g.megaMiss != 0 {
@@ -774,10 +773,9 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 	}
 
 	g.late = append(g.late, func() {
+		// In the order in which a read of a prototype's property goes, a method's
+		// most often: it jumps here and back, and nowhere else.
 		if value {
-			a.Bind(hit)
-			a.Load(R9, RCX, 0)
-			a.Jmp(have)
 			a.Bind(met)
 			g.refToPtr(objPtr, R8, RDX)
 		}
@@ -785,31 +783,8 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 		a.Bind(miss)
 		a.Op(Test, R9, R9, false)
 		a.Jcc(CondE, mega)
-		a.LoadU32(R8, RCX, offPCShapeID)
-		a.Op(Cmp, R8, R9, false)
-		a.Jcc(CondE, checkEntry)
-
-		a.Bind(poly)
-		a.Load(R8, RCX, offPCPoly)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, mega)
-		a.LoadU8(RDX, R8, offPolyN)
-		a.Op(Test, RDX, RDX, false)
-		a.Jcc(CondE, mega)
-		a.AddMem(R8, RDI, ncPolyEnt)
-		loop := a.NewLabel()
-		foundPoly := a.NewLabel()
-		a.Bind(loop)
-		a.LoadU32(RCX, R8, offPCShapeID)
-		a.Op(Cmp, RCX, R9, false)
-		a.Jcc(CondE, foundPoly)
-		a.OpImm(Add, R8, sizePropCache, true)
-		a.OpImm(Sub, RDX, 1, false)
-		a.Jcc(CondNE, loop)
-		a.Jmp(mega)
-
-		a.Bind(foundPoly)
-		a.MovRR(RCX, R8)
+		a.CmpMem(R9, RCX, offPCShapeID, false)
+		a.Jcc(CondNE, poly)
 
 		// Entry in RCX matches shape; reject getters and additions (next != nil).
 		a.Bind(checkEntry)
@@ -825,33 +800,47 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 		a.Jcc(CondNE, checkCell)
 		// Check p1: 0 => own property on objPtr.
 		a.LoadU32(R8, RCX, offPCP1)
-		a.Op(Test, R8, R8, false)
-		a.Jcc(CondNE, holder)
 		a.MovRR(RDX, objPtr)
-		a.Jmp(loadSlot)
-
-		a.Bind(holder)
+		a.Op(Test, R8, R8, false)
+		a.Jcc(CondE, loadSlot)
 		// Convert p1 Ref to ptr in RDX; check s1.
 		g.refToPtr(RDX, R8, R9)
 		a.Load(R8, RCX, offPCS1)
 		a.Op(Test, R8, R8, true)
 		a.Jcc(CondE, onMiss)
 		a.LoadU32(R8, R8, offShapeRecordID)
-		a.LoadU32(R9, RDX, offHdrAux32)
-		a.Op(Cmp, R8, R9, false)
+		a.CmpMem(R8, RDX, offHdrAux32, false)
 		a.Jcc(CondNE, onMiss)
 		// Check p2 if present.
 		a.LoadU32(R8, RCX, offPCP2)
 		a.Op(Test, R8, R8, false)
-		a.Jcc(CondE, loadSlot)
+		a.Jcc(CondNE, p2check)
+
+		a.Bind(loadSlot)
+		a.LoadS32(R9, RCX, offPCIdx)
+		a.Op(Test, R9, R9, false)
+		a.Jcc(CondS, onMiss)
+		a.LoadU32(R8, RDX, offObjVals)
+		base := g.cage(RCX)
+		a.Op(Add, R8, R9, true)
+		if value {
+			a.LoadIdx(R9, base, R8, 8, 0)
+			a.Jmp(have)
+			a.Bind(hit)
+			a.Load(R9, RCX, 0)
+			a.Jmp(have)
+		} else {
+			a.LeaIdx(RCX, base, R8, 8, 0)
+			a.Jmp(hit)
+		}
+
 		a.Bind(p2check)
 		g.refToPtr(RDX, R8, R9)
 		a.Load(R8, RCX, offPCS2)
 		a.Op(Test, R8, R8, true)
 		a.Jcc(CondE, onMiss)
 		a.LoadU32(R8, R8, offShapeRecordID)
-		a.LoadU32(R9, RDX, offHdrAux32)
-		a.Op(Cmp, R8, R9, false)
+		a.CmpMem(R8, RDX, offHdrAux32, false)
 		a.Jcc(CondNE, onMiss)
 		a.Jmp(loadSlot)
 
@@ -863,23 +852,32 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 		a.LoadU32(R8, RCX, offPCP2)
 		a.Op(Test, R8, R8, false)
 		a.Jcc(CondE, onMiss)
+		absent := a.NewLabel()
 		a.OpImm(Cmp, R8, -1, false)
-		notAbsent := a.NewLabel()
-		a.Jcc(CondNE, notAbsent)
+		a.Jcc(CondE, absent)
+		g.refToPtr(RDX, R8, R9)
+		a.Jmp(loadSlot)
+		a.Bind(absent)
 		a.Lea(RCX, RDI, ncUndef)
 		a.Jmp(hit)
-		a.Bind(notAbsent)
-		g.refToPtr(RDX, R8, R9)
 
-		a.Bind(loadSlot)
-		a.LoadS32(R9, RCX, offPCIdx)
-		a.Op(Test, R9, R9, false)
-		a.Jcc(CondS, onMiss)
-		a.LoadU32(R8, RDX, offObjVals)
-		base := g.cage(RCX)
-		a.LeaIdx(RCX, base, R8, 8, 0)
-		a.LeaIdx(RCX, RCX, R9, 8, 0)
-		a.Jmp(hit)
+		// The entry of the object's shape among the site's others, in RCX.
+		a.Bind(poly)
+		a.Load(RCX, RCX, offPCPoly)
+		a.Op(Test, RCX, RCX, true)
+		a.Jcc(CondE, mega)
+		a.LoadU8(RDX, RCX, offPolyN)
+		a.Op(Test, RDX, RDX, false)
+		a.Jcc(CondE, mega)
+		a.AddMem(RCX, RDI, ncPolyEnt)
+		loop := a.NewLabel()
+		a.Bind(loop)
+		a.CmpMem(R9, RCX, offPCShapeID, false)
+		a.Jcc(CondE, checkEntry)
+		a.OpImm(Add, RCX, sizePropCache, true)
+		a.OpImm(Sub, RDX, 1, false)
+		a.Jcc(CondNE, loop)
+		a.Jmp(mega)
 	})
 	if value {
 		a.Bind(have)

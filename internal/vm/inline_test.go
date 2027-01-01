@@ -42,6 +42,7 @@ var intendedInlining = []string{
 	// The same of a header its caller has read, for the paths that ask one
 	// object more than one thing.
 	"(*Runtime).head",
+	"(*Runtime).iterCursor",
 	"(*Runtime).headShape",
 	"(*Runtime).headVal",
 	"(*Runtime).headSlot",

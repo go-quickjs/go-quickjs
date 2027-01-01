@@ -549,9 +549,8 @@ func (g *armGen) readSlot(objPtr Reg) {
 
 func (g *armGen) readSlotOr(objPtr Reg, onMiss Label) {
 	a := g.a
-	miss, poly, checkEntry, hit, holder, checkCell, p2check, loadSlot :=
-		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
-		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	miss, poly, checkEntry, hit, checkCell, p2check, loadSlot := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
+		a.NewLabel(), a.NewLabel(), a.NewLabel()
 
 	mega := onMiss
 	if g.megaMiss != 0 {
@@ -568,32 +567,12 @@ func (g *armGen) readSlotOr(objPtr Reg, onMiss Label) {
 	a.AddLsl(rC, rC, r9, 3)
 
 	g.late = append(g.late, func() {
+		// In amd64's order.
 		a.Bind(miss)
 		a.Cbz(r9, mega, false)
 		a.LoadU32(r8, rC, offPCShapeID)
 		a.Cmp(r8, r9, false)
-		a.BCond(EQ, checkEntry)
-
-		a.Bind(poly)
-		a.Load(r8, rC, offPCPoly)
-		a.Cbz(r8, mega, true)
-		a.LoadU8(rD, r8, offPolyN)
-		a.Cbz(rD, mega, false)
-		a.Load(rT, rCtx, ncPolyEnt)
-		a.Op(Add, r8, r8, rT, true)
-		loop := a.NewLabel()
-		foundPoly := a.NewLabel()
-		a.Bind(loop)
-		a.LoadU32(rT, r8, offPCShapeID)
-		a.Cmp(rT, r9, false)
-		a.BCond(EQ, foundPoly)
-		a.AddImm(r8, r8, int64(sizePropCache), true)
-		a.SubsImm(rD, rD, 1, false)
-		a.BCond(NE, loop)
-		a.B(mega)
-
-		a.Bind(foundPoly)
-		a.MovRR(rC, r8)
+		a.BCond(NE, poly)
 
 		a.Bind(checkEntry)
 		a.LoadU8(r8, rC, offPCGetter)
@@ -603,11 +582,8 @@ func (g *armGen) readSlotOr(objPtr Reg, onMiss Label) {
 		a.Load(r8, rC, offPCCell)
 		a.Cbnz(r8, checkCell, true)
 		a.LoadU32(r8, rC, offPCP1)
-		a.Cbnz(r8, holder, false)
 		a.MovRR(rD, objPtr)
-		a.B(loadSlot)
-
-		a.Bind(holder)
+		a.Cbz(r8, loadSlot, false)
 		g.refToPtr(rD, r8, r9)
 		a.Load(r8, rC, offPCS1)
 		a.Cbz(r8, onMiss, true)
@@ -616,7 +592,18 @@ func (g *armGen) readSlotOr(objPtr Reg, onMiss Label) {
 		a.Cmp(r8, r9, false)
 		a.BCond(NE, onMiss)
 		a.LoadU32(r8, rC, offPCP2)
-		a.Cbz(r8, loadSlot, false)
+		a.Cbnz(r8, p2check, false)
+
+		a.Bind(loadSlot)
+		a.LoadS32(r9, rC, offPCIdx)
+		a.CmpImm(r9, 0, true)
+		a.BCond(LT, onMiss)
+		a.LoadU32(r8, rD, offObjVals)
+		a.Load(rT, rCtx, ncCageBase)
+		a.AddLsl(rC, rT, r8, 3)
+		a.AddLsl(rC, rC, r9, 3)
+		a.B(hit)
+
 		a.Bind(p2check)
 		g.refToPtr(rD, r8, r9)
 		a.Load(r8, rC, offPCS2)
@@ -634,22 +621,30 @@ func (g *armGen) readSlotOr(objPtr Reg, onMiss Label) {
 		a.Cbz(r8, onMiss, false)
 		a.MovImm(rT, 0xffffffff)
 		a.Cmp(r8, rT, false)
-		notAbsent := a.NewLabel()
-		a.BCond(NE, notAbsent)
+		absent := a.NewLabel()
+		a.BCond(EQ, absent)
+		g.refToPtr(rD, r8, r9)
+		a.B(loadSlot)
+		a.Bind(absent)
 		a.AddImm(rC, rCtx, int64(ncUndef), true)
 		a.B(hit)
-		a.Bind(notAbsent)
-		g.refToPtr(rD, r8, r9)
 
-		a.Bind(loadSlot)
-		a.LoadS32(r9, rC, offPCIdx)
-		a.CmpImm(r9, 0, true)
-		a.BCond(LT, onMiss)
-		a.LoadU32(r8, rD, offObjVals)
-		a.Load(rT, rCtx, ncCageBase)
-		a.AddLsl(rC, rT, r8, 3)
-		a.AddLsl(rC, rC, r9, 3)
-		a.B(hit)
+		a.Bind(poly)
+		a.Load(rC, rC, offPCPoly)
+		a.Cbz(rC, mega, true)
+		a.LoadU8(rD, rC, offPolyN)
+		a.Cbz(rD, mega, false)
+		a.Load(rT, rCtx, ncPolyEnt)
+		a.Op(Add, rC, rC, rT, true)
+		loop := a.NewLabel()
+		a.Bind(loop)
+		a.LoadU32(rT, rC, offPCShapeID)
+		a.Cmp(rT, r9, false)
+		a.BCond(EQ, checkEntry)
+		a.AddImm(rC, rC, int64(sizePropCache), true)
+		a.SubsImm(rD, rD, 1, false)
+		a.BCond(NE, loop)
+		a.B(mega)
 	})
 	a.Bind(hit)
 }

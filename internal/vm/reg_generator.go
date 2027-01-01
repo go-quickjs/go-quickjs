@@ -404,7 +404,12 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start, at int, sent Value)
 	f.callee = g.callee
 	f.args = g.vals[n-from:]
 	f.handlers, f.openUpvalues = nil, ups
-	g.frameRare(r, f)
+	if g.rare == nil {
+		// frameRare's, of a generator with none of it, in place.
+		f.newTarget, f.thisRef, f.evalVars, f.withScopes = Undefined, nil, 0, nil
+	} else {
+		g.frameRare(r, f)
+	}
 	f.native = ""
 	// A resumption that goes on runs from its pc; one that throws runs
 	// gen_entry, which throws at the suspension.
@@ -444,7 +449,12 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start, at int, sent Value)
 		if ups := f.openUpvalues; len(ups) != 0 || g.saved != nil {
 			r.suspendGenUpvalues(g, ups, kept)
 		}
-		r.heap.ObjectBarrier(heap.Ref(g.self))
+		if o := heap.Ref(g.self); r.heap.Header(o).Flags&heap.FlagLogged == 0 {
+			// ObjectBarrier's test, in place, of an object every generator
+			// has from the start (genAlloc): a young one, or one told of since
+			// the last collection, is told of no more.
+			r.heap.RememberOwner(o)
+		}
 	} else {
 		for _, u := range f.openUpvalues {
 			r.closeUpval(u)
@@ -702,10 +712,10 @@ func (r *Runtime) regSuspend(f *frame, c *regCode, k *regKept, w bytecode.RInstr
 
 // regIterResume is iter_resume.
 func (r *Runtime) regIterResume(f *frame, c *regCode, k *regKept, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	if !c.fn.Async && resumeMode(regs[w.C()+1].Number()) == resumeNext {
-		if st := r.cursorOf(regs[w.B()]); st != nil {
-			if g := r.regDelegate(st); g != nil {
-				return r.regDelegateNext(f, k, w, regs, st, g)
+	if cur := regs[w.B()]; !c.fn.Async && resumeMode(regs[w.C()+1].Number()) == resumeNext && cur.IsObject() {
+		if it := r.iterCursor(cur.Object()); it != nil && it.st.idx != goneCursor {
+			if g := r.regDelegate(&it.st); g != nil {
+				return r.regDelegateNext(f, k, w, regs, &it.st, g)
 			}
 		}
 	}

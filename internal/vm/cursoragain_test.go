@@ -2,8 +2,10 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
@@ -360,6 +362,71 @@ func TestCursorReadAfterReleasePanics(t *testing.T) {
 			if stopped == 0 {
 				t.Errorf("%s of %s: no read of a cursor given back was found", name, src)
 			}
+		}
+	}
+}
+
+// TestGoneCursorStepped has the instructions that step a cursor -- iter_next, and
+// iter_resume of a yield* -- given one that was handed back and written over
+// (cursorGone): each looks the cursor up in place (iterCursor), and still finds
+// the read, as cursorOf does. A cursor whose loop goes on is stepped.
+func TestGoneCursorStepped(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	if _, err := r.Run(compileForTest(t, `
+		function loop(x) { for (const v of x) v }
+		function* delegate(x) { yield* x }
+		function* numbers() { yield 1; yield 2 }
+		loop([1]); [...delegate([1])]`)); err != nil {
+		t.Fatal(err)
+	}
+	step := func(name string, op bytecode.ROp, gone bool) (stepped Value, panicked any) {
+		cl := r.objFn(globalObject(r, name)).closure
+		pc := slices.IndexFunc(cl.reg.rc.Code, func(w bytecode.RInstr) bool { return w.Op() == op })
+		if pc < 0 {
+			t.Fatalf("%s has no %v", name, op)
+		}
+		x, err := r.Run(compileForTest(t, "numbers()"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur, err := r.startForOf(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gone {
+			r.cursorOf(cur).idx = goneCursor
+		}
+		w := regAt(cl.reg.code, pc)
+		regs := new([1 << 16]Value)
+		regs[w.B()] = cur
+		f := r.pushFrame()
+		defer func() { r.frameDepth--; panicked = recover() }()
+		f.cl, f.this, f.base = cl, Undefined, r.stackTop
+		k := &regKept{pc: pc + 1}
+		if op == bytecode.RIterNext {
+			err = r.regIterNext(f, cl.reg, k, regs)
+		} else {
+			regs[w.C()], regs[w.C()+1] = Undefined, Int(int(resumeNext))
+			err = r.regIterResume(f, cl.reg, k, w, regs)
+			if sig, ok := err.(*suspendSignal); ok {
+				return sig.value, nil
+			}
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return regs[w.A()], nil
+	}
+	for _, c := range []struct {
+		name string
+		op   bytecode.ROp
+	}{{"loop", bytecode.RIterNext}, {"delegate", bytecode.RIterResume}} {
+		if v, p := step(c.name, c.op, false); p != nil || !v.IsNumber() || v.Number() != 1 {
+			t.Errorf("%s: a cursor stepped gives %v, panic %v; want 1", c.name, v, p)
+		}
+		if _, p := step(c.name, c.op, true); p == nil {
+			t.Errorf("%s: a step of a cursor given back is not found", c.name)
 		}
 	}
 }

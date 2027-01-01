@@ -48,9 +48,9 @@ type regCallback struct {
 	// once made (jitCallbackDeclined).
 	declines, batch uint8
 	declined        *jitEntry
-	// pure is the function's data where its calls are pureCall's while that
-	// answers them, and nil elsewhere.
-	pure *funcData
+	// pure says the callback's calls are pureCall's while that answers them
+	// (callPure).
+	pure bool
 	// next is the next of the runtime's callbacks not in use (cbFree).
 	next *regCallback
 }
@@ -92,7 +92,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 		return nil
 	}
 	regBindPlan(fd, c)
-	var pure *funcData
+	pure := false
 	switch c.leaf {
 	case regLeafNone:
 	case regLeafArg, regLeafConst:
@@ -105,7 +105,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 			}
 			// Evaluated without a frame, as regDirect's: a frame of its own
 			// would count toward the function's compiles.
-			pure = fd
+			pure = fd.closure.pureMiss < pureMissLimit
 			break
 		}
 		if !(regNativeBuilt && r.runNative) && fd.closure.pureMiss < pureMissLimit {
@@ -203,11 +203,8 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 		if v, ok := r.regLeafRun(cb.o, cb.cl, c, cb.base, m); ok {
 			return v, nil
 		}
-	}
-	if cb.pure != nil && cb.cl.pureMiss < pureMissLimit {
-		if v, ok := r.pureCall(cb.o, cb.pure, cb.this, args); ok {
-			return v, nil
-		}
+	} else if cb.pure {
+		return cb.callPure(args)
 	}
 	// The window: the callee, its this, the parameters' arguments, and the
 	// parameters none was given for and the bindings past them undefined.
@@ -282,6 +279,26 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	if c.fn.HasTailCall {
 		return r.regTailEntryEnd(v, err, cb.base+int(c.numRegs))
 	}
+	return v, err
+}
+
+// callPure is call's end for a callback whose calls are pureCall's: it answers
+// the call, or has call make it with a frame, and every one from there once
+// pureCall has given up on the body pureMissLimit times. call does not come
+// back from it, which has call's other ways, the frame's above all, keep
+// nothing in memory over a call that they do not make.
+//
+//go:noinline
+func (cb *regCallback) callPure(args []Value) (Value, error) {
+	r := cb.r
+	if v, ok := r.pureCall(cb.o, r.objFn(cb.o), cb.this, args); ok {
+		return v, nil
+	}
+	// call counts the call a second time: no more often than pureCall may
+	// give up on the body.
+	cb.pure = false
+	v, err := cb.call(args)
+	cb.pure = cb.cl.pureMiss < pureMissLimit
 	return v, err
 }
 

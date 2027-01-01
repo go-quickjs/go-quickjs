@@ -37,7 +37,7 @@ func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args
 		// the rest of them unread; the body reads neither its callee's
 		// register nor its this's (regLeafLen).
 		m := min(int(c.params), len(args))
-		if base := r.stackTop; r.stackRoom(base + 2 + m) {
+		if base := r.stackTop; base+2+m <= len(r.stack) {
 			w := r.stack[base+2 : base+2+m : base+2+m]
 			for i, a := range args[:m] {
 				w[i] = a
@@ -150,7 +150,11 @@ func (r *Runtime) regLeafRun(o Object, cl *closure, c *regCode, base, argc int) 
 		return Undefined, false
 	}
 	top := base + int(c.numRegs)
-	if !r.stackRoom(top) {
+	if top > len(r.stack) {
+		// The call is then made with a frame, which has the stack grown
+		// (frameRoom). This does not: the loop below calls nothing it comes
+		// back from (TestRegLeafRunKeepsRegisters), and a call here had it
+		// keep in memory what it has in registers.
 		return Undefined, false
 	}
 	if top > r.stackHigh {

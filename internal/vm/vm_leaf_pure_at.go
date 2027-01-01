@@ -43,7 +43,11 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 	}
 	rc := c.rc
 	base := r.stackTop + depth*bytecode.PureRegs
-	if !r.stackRoom(base + bytecode.PureRegs) {
+	if base+bytecode.PureRegs > len(r.stack) {
+		// The next call has the room. This one is left to a frame: with
+		// nothing used after the growth, the function keeps nothing in
+		// memory for it.
+		r.growStack(base + bytecode.PureRegs)
 		return Undefined, false
 	}
 	if base+bytecode.PureRegs > r.stackHigh {

@@ -1334,9 +1334,18 @@ func rsPostStep(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 // written out, and a string's.
 func rhGetLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if p := &regs[w.A()]; p.isImm() {
-		if o := regs[w.B()]; o.IsObject() && st.r.objClass(o.object()) == ClassArray {
-			p.setRawFloat(float64(st.r.objArrayLength(o.object())))
-			return pc + 1
+		if o := regs[w.B()]; o.IsObject() {
+			switch st.r.objClass(o.object()) {
+			case ClassArray:
+				p.setRawFloat(float64(st.r.objArrayLength(o.object())))
+				return pc + 1
+			case ClassFunction:
+				// One whose length was deleted, and is its prototype's.
+				if v, _, ok := st.r.funcLengthOf(o.object()); ok && v.IsNumber() {
+					p.setImm(v)
+					return pc + 1
+				}
+			}
 		} else if o.IsString() {
 			p.setRawFloat(float64(st.r.strLen(o.stringUnsafe())))
 			return pc + 1

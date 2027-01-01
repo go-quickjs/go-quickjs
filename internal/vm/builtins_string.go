@@ -714,7 +714,7 @@ func (r *Runtime) padWide(s, pad String, sLen, sBytes int, sFlags uint16, pLen i
 	var filler String
 	if need <= pLen {
 		if need < pLen && need+sLen < ropeThreshold/3 && sFlags&(heap.StrFlagStartsLow|heap.StrFlagEndsHigh) == 0 {
-			return r.padPrefix(s, pad, need, atStart)
+			return r.padPrefix(s, pad, sLen, pLen, sFlags, need, atStart)
 		}
 		filler = r.kept(pad, r.strSubstring(pad, 0, need))
 	} else {

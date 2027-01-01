@@ -246,6 +246,19 @@ func (r *Runtime) cursorOf(v Value) *iterState {
 	return nil
 }
 
+// iterCursor is the cursor object o is of a loop over an iterable, a pattern or
+// a delegation, or nil for anything else, a for...in's cursor among them: what
+// an instruction that steps one asks in place, before cursorOf, whose check of
+// one given back (goneCursor) it makes itself.
+func (r *Runtime) iterCursor(o Object) *iterObject {
+	h := r.head(o)
+	if headClass(h) != ClassCursor {
+		return nil
+	}
+	d, _ := r.refs.Payload(h).(*iterObject)
+	return d
+}
+
 // startForIn snapshots the enumerable string keys of a value.
 //
 // The prototype chain is included, and a key shadowed by a nearer object is

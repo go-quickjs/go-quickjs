@@ -475,7 +475,12 @@ func (r *Runtime) regIterNext(f *frame, c *regCode, k *regKept, regs *[1 << 16]V
 	var v Value
 	var more bool
 	var err error
-	if st := r.cursorOf(cur); st != nil && !st.done {
+	var it *iterObject
+	if cur.IsObject() {
+		it = r.iterCursor(cur.Object())
+	}
+	if it != nil && !it.st.done && it.st.idx != goneCursor {
+		st := &it.st
 		if a := st.arr; a != 0 {
 			if i := st.idx; i < int(r.objArrayLen(a)) && i < len(r.objElems(a)) {
 				if x := r.objElems(a)[i]; !isHole(x) {
