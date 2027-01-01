@@ -8611,6 +8611,15 @@ called, which may have cancelled the run, or the host set a context or a
 channel. A stop from another goroutine, which writes 0 to the counter of back
 edges, is met at the end of the budget under way.
 
+A run whose code learned what to be compiled again for, or was replaced, leaves
+at a poll of a loop of its own (`jitRegReopt`, `jitRegPollOSR`), and most back
+edges may be those of the loops its turns call. So while it waits for one, a
+poll in a native callee's loop leaves no stamp, and the end of a run that Go
+entered for it clears the one that run's polls left (the VM's
+`jitRunAwaitsPoll`): each budget is a poll, and one of them comes to fall on the
+loop's own back edge. It waits for `jitPollsAwaited` polls at the most, and no
+more once the compile was refused or put off.
+
 At a poll the code goes on after, Go does once each time the collector has
 run what an interpreted back edge does (the VM's `jitPollSweep`,
 `sweepStaleSlots`): it clears the stack from its top up, the frames and the

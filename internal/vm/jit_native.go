@@ -4011,7 +4011,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	run, at := &s.regRuns[idx], r.edgeClock()
 	run.f, run.c, run.e = f, c, e
 	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = wb, uintptr(unsafe.Pointer(&r.stack[wb])), osr, at, -1, at
-	run.leave, run.gives, run.given = false, gives && resume == 0, false
+	run.leave, run.gives, run.given, run.awaited = false, gives && resume == 0, false, 0
 	run.judges = osr || e.life.loopRetried
 	run.own, run.root, run.ipc = 0, 0, ipc
 	s.regPending = jitGoPending{}
@@ -4233,6 +4233,11 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	clear(s.regGiveHeld)
 	s.regGiveHeld = s.regGiveHeld[:0]
 	r.jitRunSet(st.before)
+	if st.before.at > 0 && jitRunAwaitsPoll[struct{}](r) {
+		// The run below, which goes on next, is to come to a poll of its
+		// own: the polls made in this one, entered by Go, give it none.
+		r.edgeStamp = 0
+	}
 	s.inNC, s.bridged = st.inNC, st.bridged
 	if r.stackTop == raised {
 		r.stackTopBack(saved)
@@ -4921,7 +4926,12 @@ type jitRegRun struct {
 	// call in tail position (jitRegTailTo): a run jitRegRun began or went
 	// on with at an entry, none other's; given says it was, the run's c
 	// and e that code's from then on, its stretch begun at ipc.
+	//
+	// awaited counts, while the run is to leave at a poll of its own, the
+	// polls its native callees made and the runs Go entered for it that
+	// ended (jitRunAwaitsPoll).
 	leave, gives, given bool
+	awaited             uint16
 	own                 int
 	root                int
 	ipc                 int

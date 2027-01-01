@@ -3380,7 +3380,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoPoll:
 		// A debugger's interrupt may stop and show the frames, which the
 		// exit makes; stress (QJS_JIT_STRESS's budget) wants the exits.
-		s, stamp := r.jit, r.edgeStamp
+		s, stamp, own := r.jit, r.edgeStamp, false
 		if r.debug != nil || r.jitStress.budget != 0 {
 			return false
 		}
@@ -3388,6 +3388,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			// The run's own level's poll, not a native callee's whose
 			// words its context holds (jitRegRunCallee).
 			run := &s.regRuns[idx]
+			own = true
 			if ne := r.jitRegReplacedBy(run.f, run.c, run.e); ne != nil {
 				// The run's code replaced meanwhile: the loop leaves at its
 				// header where the new code's code for it is there to go on
@@ -3406,6 +3407,8 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 				// natively had made each construction it learned by Go to the
 				// end.
 				return false
+			} else {
+				run.awaited = 0
 			}
 		}
 		r.fillEdges(s.backEdgeBudget())
@@ -3432,7 +3435,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if jitPollCheck != nil {
 			jitPollCheck(r, ctx)
 		}
-		if jitEdgesSpared[struct{}](r) {
+		if jitEdgesSpared[struct{}](r) && (own || !jitRunAwaitsPoll[struct{}](r)) {
 			r.edgeStamp = stamp
 		}
 		return true
@@ -8207,6 +8210,45 @@ func jitEdgesSpared[_ any](r *Runtime) bool {
 	return r.backEdges > 1 && r.edgesHeld == 0 && r.stopped == nil && r.meter == nil &&
 		s.stressBudget == 0 && t.goCallWork == nil && t.breaks == nil && !r.heap.Forced()
 }
+
+// jitRunAwaitsPoll reports whether the run whose native code runs now is to leave
+// at a poll of a loop of its own (GoPoll): its code learned what to be compiled
+// again for, or newer code replaced it. While it does, a poll made in a native
+// callee's loop, or in a run that Go entered for it, leaves no budgets to be
+// given: most back edges may be theirs, and with a poll only so often, by time,
+// the run's own loop came to one after tens of thousands of turns, each with
+// the call of Go that its code is compiled again to do without.
+//
+// It ends with the run, with its code found invalid, and with a compile refused
+// (jitRegReoptimize) or put off for want of room (reoptStuck). A run that comes
+// to no loop of its own, or whose loop the newer code has no code for, has it
+// for jitPollsAwaited polls of its callees' loops and ends of runs Go entered
+// for it, each counted here, and no more until its own loop polled with nothing
+// to leave for.
+func jitRunAwaitsPoll[_ any](r *Runtime) bool {
+	s := r.jit
+	at := s.regRunAt - 1
+	if at < 0 || at >= len(s.regRuns) {
+		return false
+	}
+	run := &s.regRuns[at]
+	e := run.e
+	if e == nil || e.life == nil || e.invalid || run.awaited == jitPollsAwaited ||
+		!(e.life.reopt && !e.life.reoptStuck) && r.jitRegReplacedBy(run.f, run.c, e) == nil {
+		return false
+	}
+	run.awaited++
+	return true
+}
+
+// jitPollsAwaited is how many polls of its native callees' loops, and ends of
+// runs that Go entered for it, a run waits for a poll of its own loop's
+// (jitRunAwaitsPoll). A budget ends at the loop's own back edge as often as one
+// in the back edges of a turn. So a loop whose turns are runs of Go's comes to
+// its poll within some thousand turns, whatever they run; one of native callees
+// that run more than some ten thousand back edges a turn may come to none in
+// the while, and then leaves as late as by polls made by time.
+const jitPollsAwaited = 1 << 14
 
 // makeClosure builds a closure from a nested function template
 // (newClosure), and plans its calls (planCall) where its function's
