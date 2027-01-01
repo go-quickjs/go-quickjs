@@ -1,0 +1,693 @@
+package main
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"sort"
+	"strings"
+)
+
+// The second rule (docs/engine-heap-design.md, "The write barrier"): a minor
+// collection looks into a payload or a record of Go's that is old only where
+// a barrier has told of it, so a function that writes a reference into one
+// tells the barrier too, with nothing that may collect between the two. What
+// it writes into a payload it makes and has given nobody needs none.
+//
+// The fields such a write goes to are those the payloads' TracePayload and
+// the records' TraceRecord read, with what these call.
+
+// A barrierRules says what the check knows of the engine's own names.
+type barrierRules struct {
+	rules
+	// tracers are the methods a collection calls for a payload or a record.
+	tracers map[string]bool
+	// barriers are the functions that tell the collector of a holder, or
+	// attach a payload to one, which tells of it.
+	barriers map[string]bool
+	// records are types a record number names, which no minor collection
+	// frees, and which tell of what they hold themselves.
+	records map[string]bool
+	// apart are tracers' functions whose state has another barrier, with a
+	// check of its own at each minor collection of the tests.
+	apart map[string]bool
+	// roots are types every collection looks into whole: the runtime, with
+	// the realm that is current, and what is held for good.
+	roots map[string]bool
+	// makers are the functions whose results are a new object and its new
+	// payload.
+	makers map[string]bool
+	// writers are the functions that write into a payload they are given,
+	// for which each of their callers tells the barrier.
+	writers map[string]bool
+	// inside are the methods that give a part of their receiver.
+	inside map[string]bool
+	// except are the functions that need no barrier, each with the reason.
+	except map[string]string
+	// blanks are the functions and variables whose values have no reference.
+	blanks map[string]bool
+	// current is the field of the runtime that says which realm is current:
+	// what is written into that needs no barrier until another is, so that
+	// who makes another current tells of both.
+	current string
+}
+
+type unbarred struct {
+	pos       token.Pos
+	fn, field string
+	call      string // what may collect between the write and the barrier, if one there is
+	cond      string // what the barrier alone asks for, where it may not be told
+}
+
+type barrierChecker struct {
+	*graph
+	barrierRules
+	traced map[*types.Var]string // each field a tracer reads, and the tracer
+	memo   map[types.Type]bool
+}
+
+// holds reports whether a value of type t has a reference that a barrier is
+// told of: a heap's, in it or in what it points to.
+func (c *barrierChecker) holds(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	t = types.Unalias(t)
+	if h, ok := c.memo[t]; ok {
+		return h
+	}
+	c.memo[t] = false
+	h := c.holds1(t)
+	c.memo[t] = h
+	return h
+}
+
+func (c *barrierChecker) holds1(t types.Type) bool {
+	if types.Identical(t, errorType) {
+		return true // what a script threw (Thrown)
+	}
+	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
+		name := n.Obj().Name()
+		switch {
+		case strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/heap"):
+			return name == "Ref" || name == "Value"
+		case c.records[name]:
+			return false
+		case c.refs[name] && (n.Obj().Pkg() == c.pkg || strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/vm")):
+			return true
+		case n.Obj().Pkg() != c.pkg:
+			return false
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		return c.holds(u.Elem())
+	case *types.Array:
+		return c.holds(u.Elem())
+	case *types.Pointer:
+		return c.holds(u.Elem())
+	case *types.Map:
+		return c.holds(u.Elem()) || c.holds(u.Key())
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if c.holds(u.Field(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findTraced collects the fields the tracers read, and those of the
+// functions they give their Visitor to.
+func (c *barrierChecker) findTraced() {
+	seen := map[*fn]bool{}
+	var visit func(f *fn, from string)
+	visit = func(f *fn, from string) {
+		if seen[f] || f.body() == nil || f.decl != nil && c.apart[f.decl.Name.Name] {
+			return
+		}
+		seen[f] = true
+		ast.Inspect(f.body(), func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				s := c.info.Selections[x]
+				if s == nil || s.Kind() != types.FieldVal {
+					break
+				}
+				if v := s.Obj().(*types.Var); c.holds(v.Type()) && c.traced[v] == "" {
+					c.traced[v] = from
+				}
+			case *ast.CallExpr:
+				o, ok := c.object(x.Fun).(*types.Func)
+				if !ok || c.byObj[o.Origin()] == nil {
+					break
+				}
+				sig := o.Type().(*types.Signature)
+				for i := 0; i < sig.Params().Len(); i++ {
+					if typeName(sig.Params().At(i).Type()) == "Visitor" {
+						visit(c.byObj[o.Origin()], from)
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, f := range c.fns {
+		if f.decl != nil && f.decl.Recv != nil && c.tracers[f.decl.Name.Name] {
+			visit(f, f.name)
+		}
+	}
+}
+
+// field is the traced field through which e reaches what it names, and the
+// variable that begins it; aliases are the local variables that name a part
+// of one.
+func (c *barrierChecker) field(e ast.Expr, aliases map[types.Object]*types.Var) (f *types.Var, root types.Object) {
+	for {
+		switch x := unparen(e).(type) {
+		case *ast.SelectorExpr:
+			if s := c.info.Selections[x]; s != nil && s.Kind() == types.FieldVal && f == nil {
+				if v := s.Obj().(*types.Var); c.traced[v] != "" {
+					f = v
+				}
+			}
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.SliceExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.CallExpr:
+			s, ok := unparen(x.Fun).(*ast.SelectorExpr)
+			if !ok || !c.inside[s.Sel.Name] {
+				return f, nil
+			}
+			e = s.X
+		case *ast.UnaryExpr:
+			if x.Op != token.AND {
+				return f, nil
+			}
+			e = x.X
+		case *ast.Ident:
+			o := c.object(x)
+			if f == nil {
+				f = aliases[o]
+			}
+			return f, o
+		default:
+			return f, nil
+		}
+	}
+}
+
+// none reports whether e is no reference: nothing, a constant, a part of
+// what the field it is written to has already.
+func (c *barrierChecker) none(e ast.Expr, to string) bool {
+	if tv := c.info.Types[e]; tv.Value != nil || tv.IsNil() {
+		return true
+	}
+	switch x := unparen(e).(type) {
+	case *ast.Ident:
+		if c.blanks[x.Name] {
+			return true
+		}
+	case *ast.SelectorExpr:
+		if c.blanks[x.Sel.Name] {
+			return true
+		}
+	case *ast.SliceExpr:
+		if x.High != nil && types.ExprString(x.High) == "0" {
+			return true
+		}
+		return types.ExprString(x.X) == to
+	case *ast.CompositeLit:
+		for _, el := range x.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				el = kv.Value
+			}
+			if !c.none(el, "") {
+				return false
+			}
+		}
+		return true
+	case *ast.UnaryExpr:
+		return x.Op == token.AND && c.none(x.X, "")
+	case *ast.CallExpr:
+		if id, ok := unparen(x.Fun).(*ast.Ident); ok {
+			switch id.Name {
+			case "make", "new":
+				return true
+			case "append":
+				if c.info.Types[id].IsBuiltin() && types.ExprString(x.Args[0]) == to {
+					for _, a := range x.Args[1:] {
+						if !c.none(a, "") {
+							return false
+						}
+					}
+					return true
+				}
+			}
+			if c.blanks[id.Name] {
+				return true
+			}
+		}
+	}
+	return !c.holds(c.info.Types[e].Type)
+}
+
+// inCollection reports whether f runs within a collection, which asks it
+// what is live.
+func (c *barrierChecker) inCollection(f *fn) bool {
+	for _, p := range f.params {
+		if s, ok := p.Type().Underlying().(*types.Signature); ok && s.Params().Len() == 1 && s.Results().Len() == 1 && typeName(s.Params().At(0).Type()) == "Ref" {
+			return true
+		}
+	}
+	return f.outer != nil && c.inCollection(f.outer)
+}
+
+func (c *barrierChecker) isBarrier(x *ast.CallExpr) bool {
+	o, ok := c.object(x.Fun).(*types.Func)
+	return ok && c.barriers[o.Name()]
+}
+
+// isRoot reports whether o is one of the roots, or a local variable that
+// names a part of one.
+func (c *barrierChecker) isRoot(o types.Object, from map[types.Object]types.Object) bool {
+	for i := 0; o != nil && i < 8; i++ {
+		if c.roots[typeName(o.Type())] {
+			return true
+		}
+		o = from[o]
+	}
+	return false
+}
+
+// makes reports whether e is a call of one of the makers.
+func (c *barrierChecker) makes(e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	x, ok := unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	o := c.object(x.Fun)
+	return o != nil && c.makers[o.Name()]
+}
+
+// local reports whether e is a part of a local variable itself, and not of
+// what one points to.
+func (c *barrierChecker) local(e ast.Expr) bool {
+	for {
+		switch x := unparen(e).(type) {
+		case *ast.SelectorExpr:
+			s := c.info.Selections[x]
+			if s == nil || s.Indirect() {
+				return false
+			}
+			e = x.X
+		case *ast.IndexExpr:
+			if _, ok := c.info.Types[x.X].Type.Underlying().(*types.Array); !ok {
+				return false
+			}
+			e = x.X
+		case *ast.Ident:
+			o := c.object(x)
+			return o != nil && o.Parent() != c.pkg.Scope()
+		default:
+			return false
+		}
+	}
+}
+
+// fresh reports whether e makes what it gives; no expression at all is a
+// variable's zero value.
+func fresh(e ast.Expr) bool {
+	if e == nil {
+		return true
+	}
+	switch x := unparen(e).(type) {
+	case *ast.CompositeLit:
+		return true
+	case *ast.UnaryExpr:
+		_, ok := unparen(x.X).(*ast.CompositeLit)
+		return x.Op == token.AND && ok
+	case *ast.CallExpr:
+		id, ok := unparen(x.Fun).(*ast.Ident)
+		return ok && (id.Name == "new" || id.Name == "make")
+	}
+	return false
+}
+
+// checkFn lists f's writes with no barrier.
+func (c *barrierChecker) checkFn(f *fn) []unbarred {
+	type write struct {
+		pos   token.Pos
+		field *types.Var
+		root  types.Object
+	}
+	var (
+		aliases            = map[types.Object]*types.Var{}
+		made               = map[types.Object]token.Pos{}    // where the function makes a payload; NoPos where it has it from elsewhere
+		from               = map[types.Object]types.Object{} // what the variable an alias names a part of
+		given              = map[types.Object]token.Pos{}    // the first call it gives one to
+		writes             []write
+		barriers, collects []token.Pos
+		what               = map[token.Pos]string{}
+		asks               []asked
+		returns            []token.Pos
+	)
+	own := func(visit func(ast.Node)) {
+		ast.Inspect(f.body(), func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false
+			}
+			visit(n)
+			return true
+		})
+	}
+	define := func(l, r ast.Expr) {
+		id, ok := unparen(l).(*ast.Ident)
+		if !ok {
+			return
+		}
+		o := c.object(id)
+		if o == nil || o.Parent() == c.pkg.Scope() {
+			return
+		}
+		if fresh(r) || c.makes(r) {
+			if _, ok := made[o]; !ok {
+				made[o] = id.Pos()
+			}
+			return
+		}
+		made[o] = token.NoPos
+		switch t := o.Type().Underlying().(type) {
+		case *types.Pointer:
+			// A pointer to a struct has the struct's own fields to name.
+			if _, ok := t.Elem().Underlying().(*types.Struct); ok {
+				if u, ok := unparen(r).(*ast.UnaryExpr); !ok || u.Op != token.AND {
+					return
+				}
+			}
+		case *types.Slice, *types.Map:
+		default:
+			return
+		}
+		if v, root := c.field(r, aliases); v != nil && aliases[o] == nil {
+			aliases[o] = v
+			from[o] = root
+			if at := made[root]; at.IsValid() {
+				made[o] = at
+			}
+		}
+	}
+	own(func(n ast.Node) {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for i, l := range x.Lhs {
+				if len(x.Lhs) == len(x.Rhs) {
+					define(l, x.Rhs[i])
+				} else if o := c.object(l); o != nil {
+					made[o] = token.NoPos
+					if c.makes(x.Rhs[0]) {
+						made[o] = l.Pos()
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, n := range x.Names {
+				if len(x.Values) == len(x.Names) {
+					define(n, x.Values[i])
+				} else if len(x.Values) == 0 {
+					define(n, nil)
+				}
+			}
+		}
+	})
+	own(func(n ast.Node) {
+		switch x := n.(type) {
+		case *ast.IfStmt:
+			asks = append(asks, c.asks(x.Cond, x.Body, false)...)
+			if x.Else != nil {
+				asks = append(asks, c.asks(x.Cond, x.Else, true)...)
+			}
+		case *ast.ReturnStmt:
+			returns = append(returns, x.Pos())
+		case *ast.AssignStmt:
+			for i, l := range x.Lhs {
+				if s, ok := unparen(l).(*ast.SelectorExpr); ok && s.Sel.Name == c.current && typeName(c.info.Types[s.X].Type) == "Runtime" {
+					writes = append(writes, write{l.Pos(), c.info.Uses[s.Sel].(*types.Var), nil})
+					continue
+				}
+				if _, ok := unparen(l).(*ast.Ident); ok || !c.holds(c.info.Types[l].Type) || c.local(l) {
+					continue
+				}
+				v, root := c.field(l, aliases)
+				if s, ok := unparen(l).(*ast.StarExpr); ok && v == nil {
+					// The whole of a payload.
+					if st, ok := c.info.Types[s].Type.Underlying().(*types.Struct); ok {
+						for j := 0; j < st.NumFields() && v == nil; j++ {
+							if c.traced[st.Field(j)] != "" {
+								v = st.Field(j)
+							}
+						}
+					}
+				}
+				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) {
+					continue
+				}
+				writes = append(writes, write{l.Pos(), v, root})
+			}
+		case *ast.CallExpr:
+			if id, ok := unparen(x.Fun).(*ast.Ident); ok && id.Name == "copy" && c.info.Types[id].IsBuiltin() {
+				if v, root := c.field(x.Args[0], aliases); v != nil && c.holds(c.info.Types[x.Args[0]].Type) {
+					writes = append(writes, write{x.Pos(), v, root})
+				}
+			}
+			if o, ok := c.object(x.Fun).(*types.Func); ok && c.byObj[o.Origin()] != nil && c.writers[c.byObj[o.Origin()].name] {
+				// Its receiver, or its first argument, is what it writes into.
+				var into ast.Expr
+				if s, ok := unparen(x.Fun).(*ast.SelectorExpr); ok && o.Type().(*types.Signature).Recv() != nil &&
+					typeName(o.Type().(*types.Signature).Recv().Type()) != "Runtime" {
+					into = s.X
+				} else if len(x.Args) > 0 {
+					into = x.Args[0]
+				}
+				if into != nil {
+					v, root := c.field(into, aliases)
+					if _, ok := c.info.Types[into].Type.Underlying().(*types.Slice); ok && v == nil {
+						break // no payload's
+					}
+					writes = append(writes, write{x.End(), v, root})
+				}
+			}
+			if c.isBarrier(x) {
+				barriers = append(barriers, x.Pos())
+			} else if s := c.byCall[x]; s != nil && s.collects() {
+				collects = append(collects, x.End())
+				what[x.End()] = types.ExprString(x.Fun)
+			}
+			for _, a := range x.Args {
+				if u, ok := unparen(a).(*ast.UnaryExpr); ok {
+					a = u.X
+				}
+				if o := c.object(a); o != nil && !given[o].IsValid() {
+					given[o] = x.Pos()
+				}
+			}
+		}
+	})
+	between := func(a, b token.Pos) string {
+		for _, p := range collects {
+			if min(a, b) < p && p < max(a, b) {
+				return what[p]
+			}
+		}
+		return ""
+	}
+	var l []unbarred
+	for _, w := range writes {
+		if w.root != nil && c.isRoot(w.root, from) {
+			continue
+		}
+		if at := made[w.root]; at.IsValid() {
+			if g := given[w.root]; !g.IsValid() || g > w.pos || between(at, w.pos) == "" {
+				continue
+			}
+		}
+		why, cond, ok := "", "", false
+		for _, b := range barriers {
+			if why = between(w.pos, b); why != "" {
+				continue
+			}
+			if cond = askedOf(asks, returns, w.pos, b); cond == "" {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			field := "by the call"
+			switch {
+			case w.field == nil:
+			case w.field.Name() == c.current:
+				field = "the current realm"
+			default:
+				field = c.traced[w.field] + ": " + w.field.Name()
+			}
+			l = append(l, unbarred{w.pos, f.name, field, why, cond})
+		}
+	}
+	return l
+}
+
+// asked is a part of a function that runs only where cond holds.
+type asked struct {
+	from, to token.Pos
+	cond     string
+}
+
+// asks is what the block body asks for of the condition e: each of its terms
+// but those that say there is something to tell of (c.sure), or for what runs
+// where e does not hold, e itself.
+func (c *barrierChecker) asks(e ast.Expr, body ast.Node, not bool) []asked {
+	if not {
+		return []asked{{body.Pos(), body.End(), "!(" + types.ExprString(e) + ")"}}
+	}
+	if b, ok := unparen(e).(*ast.BinaryExpr); ok && b.Op == token.LAND {
+		return append(c.asks(b.X, body, false), c.asks(b.Y, body, false)...)
+	}
+	if t := types.ExprString(unparen(e)); !c.sure(t) {
+		return []asked{{body.Pos(), body.End(), t}}
+	}
+	return nil
+}
+
+// sure reports whether the term t says no more than that there is something to
+// tell of: a value written is a reference, a record has its number once the
+// collector knows of it, and is then looked at for being new, a payload has its
+// owner once it is attached, and a runtime closed collects no more.
+func (c *barrierChecker) sure(t string) bool {
+	return strings.HasSuffix(t, "recordID != 0") || strings.HasSuffix(t, ".heap != nil") || strings.HasSuffix(t, "heapClosed") ||
+		strings.HasSuffix(t, ".owner != 0") || strings.HasSuffix(t, ".owner != heap.RefNull") || strings.HasSuffix(t, ".IsHeapRef()")
+}
+
+// askedOf is what the barrier at b asks for that the write at w before it does
+// not, or that a return between the two leaves it out, or "".
+func askedOf(asks []asked, returns []token.Pos, w, b token.Pos) string {
+	in := func(a asked, p token.Pos) bool { return a.from <= p && p < a.to }
+	for _, a := range asks {
+		if in(a, b) && !in(a, w) {
+			return a.cond
+		}
+	}
+	for _, r := range returns {
+		if w < r && r < b {
+			return "it has not returned before"
+		}
+	}
+	return ""
+}
+
+// checkBarriers lists the writes of references into payloads and records of
+// which no barrier is told, but those in the functions excepted, and which
+// of these exceptions something needs.
+func checkBarriers(p *pkgInfo, r barrierRules) (l []unbarred, used map[string]bool) {
+	g := newGraph(p)
+	g.link(r.sinks, r.cut)
+	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, memo: map[types.Type]bool{}}
+	c.findTraced()
+	used = map[string]bool{}
+	for _, f := range g.fns {
+		if f.body() == nil || c.inCollection(f) || c.writers[f.name] {
+			continue
+		}
+		found := c.checkFn(f)
+		if c.except[f.name] == "" {
+			l = append(l, found...)
+		} else if len(found) != 0 {
+			used[f.name] = true
+		}
+	}
+	sort.Slice(l, func(i, j int) bool { return l[i].pos < l[j].pos })
+	return l, used
+}
+
+func (u unbarred) String(p *pkgInfo) string {
+	s := p.at(u.pos) + ": " + u.fn + " writes a reference to what a tracer reads (" + u.field + ")"
+	if u.call != "" {
+		return s + ", and may collect in " + u.call + " before it tells the barrier"
+	}
+	if u.cond != "" {
+		return s + ", and tells the barrier only where " + u.cond
+	}
+	return s + " and tells no barrier"
+}
+
+func vmBarrierRules() barrierRules {
+	const (
+		held    = "the state is held while it runs (settleAwaitState, holdPayload)"
+		weak    = "a site's cache holds what it names weakly, but for the array a literal's share, whose store touches the template"
+		binding = "the binding is a frame's, which every collection visits, and one an arrow took unbound is listed (listUnboundThis)"
+		built   = "its caller has just made the function and given it to nobody"
+		kept    = "it writes back what the payload has already, less what is gone"
+	)
+	return barrierRules{
+		rules:   vmRules(),
+		tracers: set("TracePayload", "TraceRecord"),
+		barriers: set("ObjectBarrier", "TouchRecord", "touchModule", "touchRealm", "popRealm", "StoreRef",
+			"ObjSetExtern", "objSetData", "newObjWith", "newStateWith", "RegisterRecord",
+			// These tell of an object's payload.
+			"rememberHelper", "traceWritten", "watchForCollection", "holdRecord"),
+		records: set("Realm", "shape", "Module", "closureCode", "regCode", "Atom", "Runtime"),
+		// What the JIT keeps of a function (jitYoung, checkJITListed).
+		apart: set("traceJIT"),
+		// The runtime's fields, and what is held until it closes: the
+		// WebAssembly namespace's state and a client's session.
+		roots:  set("Runtime", "installation", "api", "session"),
+		makers: set("newSlabFuncObject", "genAlloc", "newRecordRoom", "newUniqueShape", "newMemberCtor"),
+		writers: set("Runtime.addDisposableResource", "Runtime.addDisposeCallback", "generator.keep", "generator.saveWith",
+			"Runtime.suspendGenUpvalues", "regCopyWindow", "forInAgain", "ordElems.toDict", "ordElems.maybeDense", "ordElems.copyFrom",
+			"funcData.setHomeObject", "funcData.setSuperCtor", "funcData.setFieldInit", "funcExtra.setNewTarget",
+			"legacyRegExpStatics.setSubject", "passSide"),
+		inside:  set("rareOf", "classPart"),
+		blanks:  set("Undefined", "Null", "elemHole", "Int", "Float", "Bool", "undefinedList"),
+		current: "Realm",
+		except: map[string]string{
+			"Runtime.startForIn":           "the state is no object's until its cursor is made, and its keys are pinned",
+			"Runtime.readArrayLike":        "the view is its caller's own, attached to an object after",
+			"disposeAsyncState.step":       held,
+			"disposeAsyncState.onRejected": held,
+			"Runtime.openAsyncSource":      held,
+			"Runtime.failFromAsync":        held,
+			"funcData.classPart":           kept,
+			"funcData.begin":               built,
+			"Runtime.finishClosure":        built,
+			"Runtime.newOwnFunction":       built,
+			"init$32":                      "the trace is one being taken, no object's yet",
+			"Runtime.makeMainRealm":        "the runtime's first realm",
+			"Runtime.jitRegMakeLazy":       "it makes frames, and writes nothing of the realms it goes through",
+			"Runtime.jitCmpFill":           weak,
+			"Runtime.polyReread":           weak,
+			"propCache.refill":             weak,
+			"propCache.refillKeyed":        weak,
+			"Runtime.fillSetterCache":      weak,
+			"Runtime.cacheGlobal":          weak,
+			"cacheSweep.prop":              weak,
+			"Runtime.jitRegSuperMade":      binding,
+			"jitSuperBound":                binding,
+			"Runtime.jitBindThisSlow":      binding,
+			"Runtime.regRunFD":             binding,
+			"Runtime.regThisBinding":       binding,
+			"Runtime.superBind":            binding,
+			"Runtime.allocOrdElemsBox":     "the owner is the record's own box, just made",
+			"Runtime.throw":                "the value an error keeps is the error itself",
+			"setMathFns":                   "the realm is being built, and is the current one",
+			"Runtime.regThrow":             "the exception is its caller's, no object's payload",
+			"Runtime.templateObject":       "the sites are the current realm's",
+		},
+	}
+}

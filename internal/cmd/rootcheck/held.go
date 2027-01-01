@@ -1,0 +1,1116 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"sort"
+	"strings"
+)
+
+// The rule (docs/engine-heap-design.md, "Go code and the collector"): a
+// collection may run in every call that can run script or reaches a
+// safepoint, and it finds a reference the engine's Go code holds only in the
+// value stack, in a handle, in a payload or record it traces, or -- where
+// the collector scans the goroutine's stack -- in a word of that stack. A
+// reference in memory of Go's own heap is found by none of these.
+
+// A rules says what the check knows of the engine's own names.
+type rules struct {
+	// refs are the types that are references themselves.
+	refs map[string]bool
+	// rooted are types whose every value is reached from the runtime's
+	// roots or is a record or cache of the collector's: a pointer to one
+	// held over a collection keeps nothing that the collector does not see.
+	rooted map[string]bool
+	// pins are the functions that root what they are given until the scope
+	// they are called in is closed.
+	pins map[string]bool
+	// closes are those that root the error they are given, and nothing
+	// else, while they run.
+	closes map[string]bool
+	// parts are types whose every value is a part of an object's payload,
+	// which is traced with it.
+	parts map[string]bool
+	// lists are the functions whose result is written whole before each
+	// use, so that no reference in it is wanted over a call.
+	lists map[string]bool
+	// sinks are the functions a collection may run in; cut those from
+	// which none is reached though their code names one.
+	sinks, cut map[string]bool
+	// safe are the functions whose result needs no root of its own, each
+	// with the reason; through are those whose result is their argument.
+	safe, through map[string]bool
+	// words has the collector find what lies in a word of the goroutine's
+	// stack; without it, a reference in a local variable is reported too.
+	words bool
+}
+
+type held struct {
+	file, fn, name, typ string
+	pos                 token.Pos
+	call                *callSite
+	path                string
+}
+
+type checker struct {
+	*graph
+	rules
+	parents map[ast.Node]ast.Node
+	memo    map[types.Type][2]bool
+}
+
+// kept says where a value of type t has references: in its own words, and
+// in memory it points to.
+func (c *checker) kept(t types.Type) (own, far bool) {
+	t = types.Unalias(t)
+	if m, ok := c.memo[t]; ok {
+		return m[0], m[1]
+	}
+	c.memo[t] = [2]bool{}
+	own, far = c.kept1(t)
+	c.memo[t] = [2]bool{own, far}
+	return
+}
+
+func (c *checker) kept1(t types.Type) (own, far bool) {
+	if types.Identical(t, errorType) {
+		return false, true // what a script threw (Thrown)
+	}
+	if a, ok := t.(*types.Pointer); ok && c.isRooted(a) {
+		return
+	}
+	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
+		name := n.Obj().Name()
+		switch {
+		case n.Obj().Pkg() == c.pkg && c.refs[name]:
+			return true, false
+		case strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/heap"):
+			return name == "Ref" || name == "Value" || strings.HasPrefix(name, "Traced"), false
+		case n.Obj().Pkg() != c.pkg, c.rooted[name]:
+			return
+		}
+	}
+	through := func(e types.Type) bool { a, b := c.kept(e); return a || b }
+	switch u := t.Underlying().(type) {
+	case *types.Tuple:
+		for i := 0; i < u.Len(); i++ {
+			// An error beside a result is nil where the result is used.
+			if a, b := c.kept(u.At(i).Type()); !types.Identical(u.At(i).Type(), errorType) {
+				own, far = own || a, far || b
+			}
+		}
+	case *types.Slice:
+		return false, through(u.Elem())
+	case *types.Array:
+		return c.kept(u.Elem())
+	case *types.Pointer:
+		return false, through(u.Elem())
+	case *types.Map:
+		return false, through(u.Elem()) || through(u.Key())
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			a, b := c.kept(u.Field(i).Type())
+			own, far = own || a, far || b
+		}
+	}
+	return
+}
+
+// payload reports whether t is a pointer to what the collector traces for
+// the object it belongs to.
+func (c *checker) payload(t types.Type) bool {
+	if c.parts[typeName(t)] {
+		return true
+	}
+	if _, ok := types.Unalias(t).Underlying().(*types.Pointer); !ok {
+		return false
+	}
+	m, _, _ := types.LookupFieldOrMethod(t, true, nil, "TracePayload")
+	return m != nil
+}
+
+func (c *checker) setParents() {
+	c.parents = map[ast.Node]ast.Node{}
+	for _, f := range c.files {
+		var stack []ast.Node
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			if len(stack) > 0 {
+				c.parents[n] = stack[len(stack)-1]
+			}
+			stack = append(stack, n)
+			return true
+		})
+	}
+}
+
+// A variable is what a function does with one local variable or parameter.
+type variable struct {
+	v      *types.Var
+	decl   token.Pos
+	defs   []ast.Node // where it is given a value that is not zero
+	uses   []ast.Node
+	stores []ast.Expr // the references put in it
+	pinned bool
+	mades  []token.Pos // where the memory it points to is made, here
+	froms  []ast.Expr  // what it is given whole
+	busy   bool        // safeVar is at it
+}
+
+// callee names what the call calls: Type.method, or function.
+func (c *checker) callee(x *ast.CallExpr) string {
+	o, ok := c.object(x.Fun).(*types.Func)
+	if !ok {
+		if id, ok := unparen(x.Fun).(*ast.Ident); ok {
+			return id.Name
+		}
+		return ""
+	}
+	if r := o.Type().(*types.Signature).Recv(); r != nil {
+		return typeName(r.Type()) + "." + o.Name()
+	}
+	return o.Name()
+}
+
+// isRooted reports whether t is one of the rooted types, or a pointer to one.
+func (c *checker) isRooted(t types.Type) bool {
+	if a, ok := t.Underlying().(*types.Pointer); ok {
+		if a, ok := a.Elem().Underlying().(*types.Array); ok && a.Len() == 1<<16 {
+			return true // the value stack, from a frame's window on
+		}
+	}
+	return c.rooted[typeName(t)]
+}
+
+// safeExpr reports whether what e gives needs no root: it holds no
+// reference, or one that is held elsewhere for as long as this function
+// runs -- by its caller, a frame, a pin, the runtime itself.
+func (c *checker) safeExpr(f *fn, vars map[*types.Var]*variable, e ast.Expr) bool {
+	e = unparen(e)
+	tv := c.info.Types[e]
+	if tv.Value != nil || tv.IsNil() || tv.Type != nil && !c.keepsAny(tv.Type) {
+		return true
+	}
+	switch x := e.(type) {
+	case *ast.KeyValueExpr:
+		return c.safeExpr(f, vars, x.Value)
+	case *ast.CompositeLit:
+		for _, y := range x.Elts {
+			if !c.safeExpr(f, vars, y) {
+				return false
+			}
+		}
+		return true
+	case *ast.CallExpr:
+		n := c.callee(x)
+		if n == "make" || n == "new" || c.safe[n] {
+			return true
+		}
+		if t := c.info.Types[x.Fun]; !c.through[n] && !t.IsType() && n != "append" {
+			return false
+		}
+		for _, a := range x.Args {
+			if !c.safeExpr(f, vars, a) {
+				return false
+			}
+		}
+		if s, ok := unparen(x.Fun).(*ast.SelectorExpr); ok && c.through[n] {
+			return c.safeExpr(f, vars, s.X)
+		}
+		return true
+	case *ast.UnaryExpr:
+		return c.safeExpr(f, vars, x.X)
+	case *ast.StarExpr:
+		return c.safeExpr(f, vars, x.X)
+	case *ast.TypeAssertExpr:
+		return c.safeExpr(f, vars, x.X)
+	}
+	// A part of a variable: the package's, the runtime's, or one looked at.
+	for y := e; ; {
+		if t := c.info.Types[y].Type; t != nil && (c.isRooted(t) || c.words && y != e && c.payload(t)) {
+			return true
+		}
+		switch z := unparen(y).(type) {
+		case *ast.Ident:
+			v, ok := c.object(z).(*types.Var)
+			return ok && c.safeVar(f, vars, v)
+		case *ast.SelectorExpr:
+			if _, ok := c.info.Selections[z]; !ok {
+				return true
+			}
+			y = z.X
+		case *ast.IndexExpr:
+			y = z.X
+		case *ast.SliceExpr:
+			y = z.X
+		case *ast.StarExpr:
+			y = z.X
+		case *ast.UnaryExpr:
+			y = z.X
+		case *ast.CallExpr:
+			return c.safeExpr(f, vars, z)
+		default:
+			return false
+		}
+	}
+}
+
+// rootedMemory reports whether x only ever is a part of the value stack, or
+// of other memory the collector reads: what is put in it is seen there.
+func (c *checker) rootedMemory(x *variable) bool {
+	if _, ok := x.v.Type().Underlying().(*types.Slice); !ok || len(x.froms) == 0 || len(x.froms) != len(x.defs) {
+		return false
+	}
+	for _, e := range x.froms {
+		for {
+			if t := c.info.Types[e].Type; t != nil && (c.isRooted(t) || c.words && c.payload(t)) {
+				break
+			}
+			switch z := unparen(e).(type) {
+			case *ast.SliceExpr:
+				e = z.X
+				continue
+			case *ast.SelectorExpr:
+				if _, ok := c.info.Selections[z]; ok {
+					e = z.X
+					continue
+				}
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func (c *checker) safeVar(f *fn, vars map[*types.Var]*variable, v *types.Var) bool {
+	if v.Parent() == c.pkg.Scope() {
+		return true
+	}
+	x := vars[v]
+	if x == nil || x.pinned {
+		return true
+	}
+	if x.busy {
+		return true
+	}
+	for i, p := range f.all() {
+		if p == v {
+			// The caller keeps what it passes in a word; what it passes by
+			// a pointer it is asked for (params).
+			own, _ := c.kept(v.Type())
+			return own || f.native() && i == 2
+		}
+	}
+	if len(x.froms) == 0 && len(x.stores) == 0 {
+		return false
+	}
+	for _, e := range x.stores {
+		if y, ok := unparen(e).(*ast.CallExpr); ok && c.lists[c.callee(y)] {
+			return true
+		}
+	}
+	x.busy = true
+	defer func() { x.busy = false }()
+	if c.rootedMemory(x) {
+		return true
+	}
+	for _, l := range [2][]ast.Expr{x.froms, x.stores} {
+		for _, e := range l {
+			if !c.safeExpr(f, vars, e) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// madeByCall reports whether v is given what a call makes that the compiler
+// has inlined, on the stack.
+func (c *checker) madeByCall(v *types.Var, e ast.Expr) bool {
+	p, ok := types.Unalias(v.Type()).(*types.Pointer)
+	return ok && c.stackAt[c.at(e.Pos())+" "+typeName(p)]
+}
+
+func (c *checker) zero(e ast.Expr) bool {
+	switch x := unparen(e).(type) {
+	case *ast.Ident:
+		return x.Name == "nil"
+	case *ast.CompositeLit:
+		if _, ok := c.info.Types[x].Type.Underlying().(*types.Map); ok {
+			return false // what is put in it is no assignment to its variable
+		}
+		return len(x.Elts) == 0
+	case *ast.BasicLit:
+		return true
+	}
+	return false
+}
+
+// root is the variable an expression is a part of: v of v.f[i].g[:n].
+func (c *checker) root(e ast.Expr) *types.Var {
+	for {
+		switch x := unparen(e).(type) {
+		case *ast.Ident:
+			v, _ := c.object(x).(*types.Var)
+			return v
+		case *ast.SelectorExpr:
+			if _, ok := c.info.Selections[x]; !ok {
+				return nil
+			}
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.SliceExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.UnaryExpr:
+			if x.Op != token.AND {
+				return nil
+			}
+			e = x.X
+		default:
+			return nil
+		}
+	}
+}
+
+func (c *checker) keepsAny(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	a, b := c.kept(t)
+	return a || b
+}
+
+// variables reads body, literals included: what they use, the function uses
+// where the literal stands.
+func (c *checker) variables(f *fn) map[*types.Var]*variable {
+	vars := map[*types.Var]*variable{}
+	body := f.body()
+	get := func(v *types.Var) *variable {
+		if v == nil || v.IsField() || v.Pkg() != c.pkg || v.Parent() == c.pkg.Scope() {
+			return nil
+		}
+		x := vars[v]
+		if x == nil {
+			x = &variable{v: v, decl: v.Pos()}
+			vars[v] = x
+		}
+		return x
+	}
+	derived := map[*types.Var][]*types.Var{} // an element's variable: of whose it is
+	assign := func(l, r ast.Expr, at ast.Node) {
+		v := c.root(l)
+		x := get(v)
+		if x == nil {
+			return
+		}
+		if _, ok := unparen(l).(*ast.Ident); ok {
+			if r == nil || !c.zero(r) {
+				x.defs = append(x.defs, at)
+			}
+			if r == nil {
+				return
+			}
+			if u := c.root(r); u != nil && u != v {
+				derived[v] = append(derived[v], u)
+			}
+			if !c.zero(r) {
+				x.froms = append(x.froms, r)
+			}
+			switch y := unparen(r).(type) {
+			case *ast.CallExpr:
+				if c.madeByCall(v, r) {
+					x.mades = append(x.mades, r.Pos())
+				}
+				if id, ok := unparen(y.Fun).(*ast.Ident); ok && id.Name == "append" && len(y.Args) > 0 {
+					if c.root(y.Args[0]) == v {
+						x.stores = append(x.stores, y.Args[1:]...)
+					} else {
+						x.stores = append(x.stores, y.Args...)
+					}
+					return
+				}
+				if id, ok := unparen(y.Fun).(*ast.Ident); ok && (id.Name == "make" || id.Name == "new") {
+					x.mades = append(x.mades, r.Pos())
+					return
+				}
+			case *ast.CompositeLit:
+				x.mades = append(x.mades, r.Pos())
+				x.stores = append(x.stores, y.Elts...)
+				return
+			case *ast.UnaryExpr:
+				if y.Op == token.AND {
+					if cl, ok := unparen(y.X).(*ast.CompositeLit); ok {
+						x.mades = append(x.mades, r.Pos())
+						x.stores = append(x.stores, cl.Elts...)
+						return
+					}
+				}
+			}
+			x.stores = append(x.stores, r)
+			return
+		}
+		x.uses = append(x.uses, at)
+		if i, ok := unparen(l).(*ast.IndexExpr); ok {
+			if _, ok := c.info.Types[i.X].Type.Underlying().(*types.Map); ok {
+				x.stores = append(x.stores, i.Index)
+			}
+		}
+		if r == nil {
+			r = l
+		}
+		x.stores = append(x.stores, r)
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.AssignStmt:
+			for i, l := range s.Lhs {
+				if len(s.Lhs) == len(s.Rhs) {
+					assign(l, s.Rhs[i], s)
+				} else {
+					assign(l, nil, s)
+					if id, ok := unparen(l).(*ast.Ident); ok {
+						if v := c.root(id); get(v) != nil && c.madeByCall(v, s.Rhs[0]) {
+							get(v).mades = append(get(v).mades, s.Rhs[0].Pos())
+						}
+					}
+					if x := get(c.root(l)); x != nil {
+						x.stores = append(x.stores, s.Rhs[0])
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range s.Names {
+				v, _ := c.info.Defs[id].(*types.Var)
+				x := get(v)
+				if x == nil {
+					continue
+				}
+				switch {
+				case i < len(s.Values):
+					assign(id, s.Values[i], s)
+				case len(s.Values) == 1:
+					x.defs, x.stores = append(x.defs, s), append(x.stores, s.Values[0])
+				}
+			}
+		case *ast.RangeStmt:
+			src := c.root(s.X)
+			for _, e := range []ast.Expr{s.Key, s.Value} {
+				if e == nil {
+					continue
+				}
+				if v := c.root(e); v != nil {
+					if x := get(v); x != nil {
+						x.defs = append(x.defs, s)
+						if src != nil {
+							derived[v] = append(derived[v], src)
+						}
+						x.stores = append(x.stores, s.X)
+					}
+				}
+			}
+		case *ast.Ident:
+			if v, ok := c.info.Uses[s].(*types.Var); ok {
+				if x := get(v); x != nil {
+					if a, ok := c.parents[s].(*ast.AssignStmt); ok {
+						for _, l := range a.Lhs {
+							if l == ast.Expr(s) {
+								return true
+							}
+						}
+					}
+					x.uses = append(x.uses, s)
+				}
+			}
+		}
+		return true
+	})
+	// What a pin names, and what that is an element of, is rooted.
+	var pin func(v *types.Var, d int)
+	pin = func(v *types.Var, d int) {
+		x := get(v)
+		if x == nil || x.pinned && d > 0 || d > 4 {
+			return
+		}
+		x.pinned = true
+		for _, u := range derived[v] {
+			pin(u, d+1)
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		x, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		closes := c.closes[c.callee(x)]
+		if !c.pins[c.callee(x)] && !closes {
+			return true
+		}
+		for _, a := range x.Args {
+			if closes && !types.Identical(c.info.Types[a].Type, errorType) {
+				continue
+			}
+			ast.Inspect(a, func(m ast.Node) bool {
+				if id, ok := m.(*ast.Ident); ok {
+					if v, ok := c.info.Uses[id].(*types.Var); ok {
+						pin(v, 0)
+					}
+				}
+				return true
+			})
+		}
+		return true
+	})
+	return vars
+}
+
+func within(n, of ast.Node) bool { return n.Pos() >= of.Pos() && n.End() <= of.End() }
+
+// loop is the innermost loop n is in, in its function.
+func (c *checker) loop(n ast.Node) ast.Node {
+	for p := c.parents[n]; p != nil; p = c.parents[p] {
+		switch p.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return p
+		case *ast.FuncLit, *ast.FuncDecl:
+			return nil
+		}
+	}
+	return nil
+}
+
+// loops reports whether n is in a loop that does not declare the variable
+// at decl afresh each turn.
+func (c *checker) loops(n ast.Node, decl token.Pos) bool {
+	l := c.loop(n)
+	return l != nil && !(decl >= l.Pos() && decl < l.End())
+}
+
+// setFirst reports whether x is given a new value in the loop round n
+// before n in each turn, so that none is held from one to the next.
+func (c *checker) setFirst(x *variable, n ast.Node) bool {
+	l := c.loop(n)
+	for _, d := range x.defs {
+		if within(d, l) && d.End() <= n.Pos() {
+			return true
+		}
+	}
+	return false
+}
+
+// reaches reports whether use may run after the call: later in the text and
+// not in another branch or past a way out, or in a loop round both that does
+// not declare the variable afresh.
+func (c *checker) reaches(call, use ast.Node, decl token.Pos) bool {
+	if use.Pos() >= call.Pos() && use.End() <= call.End() {
+		return false // the call's own operands
+	}
+	chain := map[ast.Node]ast.Node{} // an ancestor of the call: its child on the way
+	for n, last := call, ast.Node(nil); n != nil; n = c.parents[n] {
+		chain[n] = last
+		last = n
+	}
+	var lca, below ast.Node = use, nil
+	for ; lca != nil; lca = c.parents[lca] {
+		if _, ok := chain[lca]; ok {
+			break
+		}
+		below = lca
+	}
+	for n := lca; n != nil; n = c.parents[n] {
+		var body *ast.BlockStmt
+		switch s := n.(type) {
+		case *ast.ForStmt:
+			body = s.Body
+		case *ast.RangeStmt:
+			body = s.Body
+		case *ast.FuncLit, *ast.FuncDecl:
+			n = nil
+		}
+		if n == nil {
+			break
+		}
+		if body != nil && !(decl >= body.Pos() && decl < body.End()) && !c.leaves(call, n) {
+			return true
+		}
+	}
+	if use.Pos() < call.Pos() {
+		return false
+	}
+	switch s := lca.(type) {
+	case *ast.IfStmt:
+		if chain[lca] == ast.Node(s.Body) && below == s.Else {
+			return false
+		}
+	case *ast.BlockStmt:
+		// Clauses of one switch or select.
+		if _, ok := below.(*ast.CaseClause); ok && chain[lca] != below {
+			return false
+		}
+		if _, ok := below.(*ast.CommClause); ok && chain[lca] != below {
+			return false
+		}
+	}
+	return !c.leaves(call, lca)
+}
+
+// leaves reports whether the code after n always leaves the function, or the
+// loop, before it comes to the end of a block below to.
+func (c *checker) leaves(n, to ast.Node) bool {
+	for m := n; m != nil && m != to; m = c.parents[m] {
+		var list []ast.Stmt
+		p := c.parents[m]
+		switch s := p.(type) {
+		case *ast.BlockStmt:
+			list = s.List
+		case *ast.CaseClause:
+			list = s.Body
+		case *ast.CommClause:
+			list = s.Body
+		}
+		if list == nil || p == to {
+			continue
+		}
+		switch s := list[len(list)-1].(type) {
+		case *ast.ReturnStmt:
+			return true
+		case *ast.BranchStmt:
+			if s.Tok != token.CONTINUE {
+				if _, ok := to.(*ast.ForStmt); ok || s.Tok == token.GOTO {
+					return s.Tok != token.GOTO
+				}
+				if _, ok := to.(*ast.RangeStmt); ok {
+					return true
+				}
+			}
+		case *ast.ExprStmt:
+			if x, ok := s.X.(*ast.CallExpr); ok {
+				if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "panic" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// over is the first call that may collect while x is still to be used, or nil.
+func (c *checker) over(f *fn, x *variable, param bool) *callSite {
+	fails := types.Identical(x.v.Type(), errorType)
+	for _, s := range f.calls {
+		if !s.collects() || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) {
+			continue
+		}
+		set := param
+		for _, d := range x.defs {
+			if within(s.expr, d) && c.loops(d, x.decl) || !within(s.expr, d) && c.reaches(d, s.expr, x.decl) || c.inLiteral(d, s.expr) {
+				set = true
+				break
+			}
+		}
+		if !set {
+			continue
+		}
+		for _, u := range x.uses {
+			if within(u, s.expr) {
+				// An operand: held while the callee holds it, or for the
+				// next turn's call.
+				if c.heldBy(s, u) || c.loops(s.expr, x.decl) && !c.leaves(s.expr, c.loop(s.expr)) && !c.setFirst(x, s.expr) {
+					return s
+				}
+				continue
+			}
+			if c.reaches(s.expr, u, x.decl) {
+				return s
+			}
+		}
+	}
+	return nil
+}
+
+// inLiteral reports whether n stands in a function literal that call is
+// given: the callee may run it, and collect after that.
+func (c *checker) inLiteral(n ast.Node, call *ast.CallExpr) bool {
+	for p := n; p != nil && p != ast.Node(call); p = c.parents[p] {
+		if _, ok := p.(*ast.FuncLit); ok {
+			return within(p, call)
+		}
+	}
+	return false
+}
+
+var errorType = types.Universe.Lookup("error").Type()
+
+// whereSet reports whether n stands where err is known not to be nil. An
+// error that is nil holds nothing, and no other is held where it is not
+// asked for.
+func (c *checker) whereSet(n ast.Node, err *types.Var) bool {
+	for p := c.parents[n]; p != nil; n, p = p, c.parents[p] {
+		i, ok := p.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		op := token.NEQ
+		if n == i.Else {
+			op = token.EQL
+		} else if n != ast.Node(i.Body) {
+			continue
+		}
+		found := false
+		ast.Inspect(i.Cond, func(m ast.Node) bool {
+			if b, ok := m.(*ast.BinaryExpr); ok && b.Op == op && c.root(b.X) == err {
+				found = true
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// receiver is what the call's method is called on, or nil.
+func (c *checker) receiver(x *ast.CallExpr) ast.Expr {
+	s, ok := unparen(x.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if sel := c.info.Selections[s]; sel == nil || sel.Kind() != types.MethodVal {
+		return nil
+	}
+	return s.X
+}
+
+// heldBy reports whether the call's callee, or a literal it is given, may
+// use the operand u stands in after a collection of its own.
+func (c *checker) heldBy(s *callSite, u ast.Node) bool {
+	for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+		i--
+		if a == nil || u.Pos() < a.Pos() || u.End() > a.End() {
+			continue
+		}
+		if _, ok := unparen(a).(*ast.FuncLit); ok {
+			return true
+		}
+		// The value itself, or a part of it that points into it.
+		if !c.keepsFar(c.info.Types[a].Type) || c.consumed(u, a) {
+			return false
+		}
+		for _, t := range s.to {
+			j := i
+			if t.sig != nil && t.sig.Variadic() {
+				j = min(j, t.sig.Params().Len()-1)
+			}
+			if t.held[j] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// consumed reports whether u stands in a's call of another function, which
+// is over before a's own call and gives nothing that points to memory of Go's.
+func (c *checker) consumed(u, a ast.Node) bool {
+	for p := c.parents[u]; p != nil && within(p, a); p = c.parents[p] {
+		x, ok := p.(*ast.CallExpr)
+		if ok && !c.info.Types[x.Fun].IsType() && !c.keepsFar(c.info.Types[ast.Expr(x)].Type) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) keepsFar(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, far := c.kept(t)
+	return far
+}
+
+// params finds, to a fixed point, the parameters each function uses after a
+// collection and does not root itself: those its caller must keep.
+func (c *checker) params(vars map[*fn]map[*types.Var]*variable) {
+	for changed := true; changed; {
+		changed = false
+		for _, f := range c.fns {
+			for i, v := range f.all() {
+				x := vars[f][v]
+				if _, ok := c.notes[c.at(v.Pos())]; ok {
+					continue
+				}
+				if f.held[i] || x == nil || x.pinned || !c.keepsFar(v.Type()) || c.payload(v.Type()) || f.native() && i == 2 {
+					continue
+				}
+				if s := c.over(f, x, true); s != nil {
+					if f.held == nil {
+						f.held, f.first = map[int]bool{}, map[int]heldOver{}
+					}
+					g, j := c.passed(s, x)
+					f.held[i], f.first[i], changed = true, heldOver{s, g, j}, true
+				}
+			}
+		}
+	}
+}
+
+// A heldOver is the call a parameter was first found held over, and where it
+// is an operand of that call's, which callee holds it, and as which of its own.
+type heldOver struct {
+	call *callSite
+	by   *fn
+	as   int
+}
+
+// native reports whether f is a built-in: whoever calls one keeps its
+// arguments on the value stack (callNative).
+func (f *fn) native() bool {
+	if f.sig == nil || f.sig.Params().Len() != 3 || f.sig.Results().Len() != 2 {
+		return false
+	}
+	p := f.sig.Params()
+	s, ok := p.At(2).Type().(*types.Slice)
+	return ok && typeName(p.At(0).Type()) == "Runtime" && typeName(p.At(1).Type()) == "Value" && typeName(s.Elem()) == "Value"
+}
+
+// check lists what is in Go's heap, and with words off in a local variable
+// too, over a call that may collect.
+func check(p *pkgInfo, r rules) []held {
+	c, vars := newChecker(p, r)
+	var out []held
+	for _, f := range c.fns {
+		if f.why == "" || f.body() == nil {
+			continue
+		}
+		for v, x := range vars[f] {
+			if v.Pos() < f.body().Pos() || v.Pos() > f.body().End() || x.pinned {
+				continue // a parameter, or an outer function's
+			}
+			if l := c.litAt(f, v.Pos()); l != f {
+				continue
+			}
+			if _, ok := p.notes[p.at(v.Pos())]; ok {
+				continue
+			}
+			own, far := c.kept(v.Type())
+			switch {
+			case c.payload(v.Type()):
+				// Its owner's: the owner is what must be kept, but where
+				// it is made here, before it is an object's.
+				if r.words && (len(x.mades) == 0 || c.parts[typeName(v.Type())] || !c.anyOnHeap(x.mades)) {
+					continue
+				}
+			case far:
+				if r.words && len(x.mades) > 0 && len(x.mades) == len(x.defs) && !c.anyOnHeap(x.mades) {
+					continue // made here, and on the stack
+				}
+			case own:
+				if r.words && !p.movedAt[p.at(v.Pos())+" "+v.Name()] {
+					continue
+				}
+			default:
+				continue
+			}
+			if c.safeVar(f, vars[f], v) {
+				continue
+			}
+			if s := c.over(f, x, false); s != nil {
+				q := p.fset.Position(v.Pos())
+				out = append(out, held{file: base(q.Filename), fn: f.name, name: v.Name(),
+					typ: types.TypeString(v.Type(), func(*types.Package) string { return "" }), pos: v.Pos(), call: s, path: s.reach()})
+			}
+		}
+	}
+	for _, f := range c.fns {
+		if f.why != "" && f.body() != nil {
+			out = c.temporaries(f, vars[f], out)
+		}
+		if f.lit != nil {
+			out = c.captures(f, vars, out)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].pos < out[j].pos })
+	return out
+}
+
+// temporaries adds what f makes for a call alone, a literal among its
+// operands or its receiver, that the callee uses past a collection and
+// leaves its caller to keep.
+func (c *checker) temporaries(f *fn, vars map[*types.Var]*variable, out []held) []held {
+	for _, s := range f.calls {
+		if !s.collects() {
+			continue
+		}
+		for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+			l := a
+			if l == nil {
+				continue
+			}
+			l = unparen(l)
+			if u, ok := l.(*ast.UnaryExpr); ok && u.Op == token.AND {
+				l = unparen(u.X)
+			}
+			if _, ok := l.(*ast.CompositeLit); !ok || !c.keepsAny(c.info.Types[l].Type) || c.rules.words && !c.heapAt[c.at(a.Pos())] {
+				continue
+			}
+			held1 := false
+			for _, t := range s.to {
+				held1 = held1 || t.held[min(i-1, max(len(t.params)-1, -1))]
+			}
+			if _, ok := c.notes[c.at(a.Pos())]; ok || !held1 || c.safeExpr(f, vars, l) {
+				continue
+			}
+			q := c.fset.Position(a.Pos())
+			out = append(out, held{file: base(q.Filename), fn: f.name, name: "literal", pos: a.Pos(), call: s, path: s.reach(),
+				typ: types.TypeString(c.info.Types[l].Type, func(*types.Package) string { return "" })})
+		}
+	}
+	return out
+}
+
+// captures adds the references a function literal in Go's heap has captured.
+// It runs, or is dropped, when whoever has it says: nothing the check sees
+// holds them until then but a pin.
+func (c *checker) captures(f *fn, vars map[*fn]map[*types.Var]*variable, out []held) []held {
+	if _, ok := c.notes[c.at(f.lit.Pos())]; ok || !c.heapAt[c.at(f.lit.Pos())] {
+		return out
+	}
+	for v := range vars[f] {
+		if v.Pos() >= f.lit.Pos() && v.Pos() < f.lit.End() || !c.keepsAny(v.Type()) || c.payload(v.Type()) {
+			continue
+		}
+		if _, ok := c.notes[c.at(v.Pos())]; ok {
+			continue
+		}
+		of := f.outer // whose variable it is
+		for ; of.outer != nil && !(of.lit.Pos() <= v.Pos() && v.Pos() < of.lit.End()); of = of.outer {
+		}
+		if x := vars[of][v]; x == nil || x.pinned || !isParam(of, v) && c.safeVar(of, vars[of], v) {
+			continue
+		}
+		out = append(out, held{file: base(c.fset.Position(f.lit.Pos()).Filename), fn: f.name, name: v.Name(), pos: f.lit.Pos(),
+			typ: types.TypeString(v.Type(), func(*types.Package) string { return "" }), path: "a function in Go's heap has it"})
+	}
+	return out
+}
+
+func isParam(f *fn, v *types.Var) bool {
+	for _, p := range f.all() {
+		if p == v {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) anyOnHeap(ps []token.Pos) bool {
+	for _, p := range ps {
+		if c.heapAt[c.at(p)] {
+			return true
+		}
+	}
+	return false
+}
+
+// litAt is the innermost function of f's literals round pos, or f.
+func (c *checker) litAt(f *fn, pos token.Pos) *fn {
+	in := f
+	ast.Inspect(f.body(), func(n ast.Node) bool {
+		if l, ok := n.(*ast.FuncLit); ok && l.Pos() <= pos && pos <= l.End() {
+			in = c.byLit[l]
+		}
+		return true
+	})
+	return in
+}
+
+func (s *callSite) reach() string {
+	if s.sink != "" {
+		return s.sink
+	}
+	for _, t := range s.to {
+		if t.why != "" {
+			return path(t)
+		}
+	}
+	return ""
+}
+
+func base(p string) string { return p[strings.LastIndexAny(p, `/\`)+1:] }
+
+func (h *held) String(p *pkgInfo) string {
+	if h.call == nil {
+		return fmt.Sprintf("%s: %s: %s (%s) is held: %s", p.fset.Position(h.pos), h.fn, h.name, h.typ, h.path)
+	}
+	return fmt.Sprintf("%s: %s: %s (%s) is held over %s: %s", p.fset.Position(h.pos), h.fn, h.name, h.typ, p.at(h.call.expr.Pos()), h.path)
+}
+
+func newChecker(p *pkgInfo, r rules) (*checker, map[*fn]map[*types.Var]*variable) {
+	c := &checker{graph: newGraph(p), rules: r, memo: map[types.Type][2]bool{}}
+	c.link(r.sinks, r.cut)
+	c.setParents()
+	vars := map[*fn]map[*types.Var]*variable{}
+	for _, f := range c.fns {
+		if f.body() != nil {
+			vars[f] = c.variables(f)
+		}
+	}
+	c.params(vars)
+	return c, vars
+}
+
+// passed is the callee that holds x, an operand of its, and as which of its
+// parameters.
+func (c *checker) passed(s *callSite, x *variable) (*fn, int) {
+	for _, u := range x.uses {
+		if !within(u, s.expr) || !c.heldBy(s, u) {
+			continue
+		}
+		for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+			if a == nil || !within(u, a) {
+				continue
+			}
+			for _, t := range s.to {
+				if t.held[i-1] {
+					return t, i - 1
+				}
+			}
+		}
+	}
+	return nil, 0
+}
+
+// heldParams says for each parameter of the functions of a name over which
+// call it holds what its caller must keep.
+func heldParams(p *pkgInfo, r rules, name string) (out []string) {
+	c, _ := newChecker(p, r)
+	for _, f := range c.fns {
+		if f.name != name {
+			continue
+		}
+		for i, v := range f.all() {
+			for f, i, v := f, i, v; ; {
+				if !f.held[i] {
+					break
+				}
+				o := f.first[i]
+				out = append(out, fmt.Sprintf("%s: %s over %s: %s", f.name, v.Name(), p.at(o.call.expr.Pos()), o.call.reach()))
+				// Where it is passed on: by whom it is held there.
+				if o.by == nil {
+					break
+				}
+				f, i, v = o.by, o.as, o.by.all()[o.as]
+			}
+		}
+	}
+	return
+}

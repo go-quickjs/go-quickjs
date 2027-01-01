@@ -1,0 +1,165 @@
+// Package barriers has a payload and what writes into it, each write a
+// barrier is owed and not told of marked, and beside it what is in order.
+package barriers
+
+type Value uint64
+type Object uint32
+type Visitor struct{}
+
+func (*Visitor) VisitValue(Value) {}
+
+type Runtime struct {
+	*Realm
+	last Value
+}
+
+// Realm is a record.
+type Realm struct {
+	proto    Value
+	recordID uint32
+}
+
+func (re *Realm) TraceRecord(v *Visitor) { v.VisitValue(re.proto) }
+
+type member struct {
+	fn   Value
+	name string
+}
+
+type payload struct {
+	list  []member
+	one   Value
+	more  map[string]Value
+	count int
+	next  Value // which no tracer reads
+	owner Object
+	array [2]member
+}
+
+func (p *payload) TracePayload(v *Visitor) {
+	for _, m := range p.list {
+		v.VisitValue(m.fn)
+	}
+	visitRest(v, p)
+}
+
+func visitRest(v *Visitor, p *payload) {
+	v.VisitValue(p.one)
+	for _, x := range p.more {
+		v.VisitValue(x)
+	}
+}
+
+const None Value = 0
+
+func (r *Runtime) collect()                 {}
+func (r *Runtime) barrier(Object)           {}
+func (r *Runtime) touch(*Realm)             {}
+func (r *Runtime) attach(Object, any)       {}
+func (r *Runtime) data(Object) *payload     { return nil }
+func (r *Runtime) script(f func(*Runtime))  { f(r); r.collect() }
+func (r *Runtime) made() (Object, *payload) { return 0, nil }
+func give(p *payload, v Value)              { p.one = v }
+func (p *payload) setOne(v Value)           { p.one = v }
+func (r *Runtime) known(o Object, v Value)  { r.data(o).one = v }
+
+func (r *Runtime) plain(o Object, v Value) {
+	p := r.data(o)
+	p.list = append(p.list, member{fn: v}) // want
+	p.one = v                              // want
+	p.more["x"] = v                        // want
+	p.list[0].fn = v                       // want
+	p.count, p.next = 1, v
+	p.list[0].name = "x"
+	p.one = None
+	p.list = p.list[:0]
+	p.list = append(p.list, member{name: "y"})
+}
+
+func (r *Runtime) told(o Object, v Value) {
+	p := r.data(o)
+	p.one = v
+	r.barrier(o)
+	r.barrier(o)
+	p.more["x"] = v
+}
+
+func (r *Runtime) late(o Object, v Value) {
+	r.data(o).one = v // want
+	r.collect()
+	r.barrier(o)
+}
+
+func (r *Runtime) asking(o Object, re *Realm, v Value) {
+	p := r.data(o)
+	p.one = v // want
+	if p.count > 0 {
+		r.barrier(o)
+	}
+	r.collect()
+	p.one = v // want
+	if p.count > 0 {
+		return
+	}
+	r.barrier(o)
+	r.collect()
+	if p.count > 0 {
+		p.one = v
+		if re.recordID != 0 && p.owner != 0 {
+			r.barrier(o)
+		}
+	}
+	p.list = p.array[:0]
+	r.collect()
+	p.next = v
+	p.more["x"] = v // want
+}
+
+func (r *Runtime) aliased(o Object, v Value) {
+	l := r.data(o).list
+	l[0].fn = v                // want
+	copy(l, []member{{fn: v}}) // want
+	m := &r.data(o).list[1]
+	m.fn = v // want
+	n := *m
+	n.fn = v
+}
+
+func (r *Runtime) fresh(o Object, v Value) {
+	p := &payload{}
+	p.one = v
+	r.collect()
+	p.list = []member{{fn: v}}
+	r.attach(o, p)
+	p.one = v
+	r.collect()
+	p.one = v // want
+	_, q := r.made()
+	q.one = v
+}
+
+func (r *Runtime) asked(o Object, v Value) {
+	give(r.data(o), v)  // want
+	r.data(o).setOne(v) // want
+	r.collect()
+	give(&payload{}, v)
+	r.data(o).setOne(v)
+	r.barrier(o)
+}
+
+func (r *Runtime) literal(o Object, v Value) {
+	r.script(func(r *Runtime) {
+		r.data(o).one = v // want
+	})
+	r.barrier(o)
+}
+
+func (r *Runtime) realms(re *Realm, v Value) {
+	r.proto = v
+	re.proto = v // want
+	r.collect()
+	r.Realm = re // want
+	r.collect()
+	r.Realm = re
+	r.touch(re)
+}
