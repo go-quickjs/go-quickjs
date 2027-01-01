@@ -18,7 +18,9 @@
 // branches, so the command needs Linux, perf and a processor that keeps one
 // (Intel's LBR, AMD's from Zen 4 on). The addresses are those of -at's
 // symbols, which may be a Windows build of the same sources: its pads differ,
-// its code does not. The count does not say all: generator_next, with the same
+// its code does not. Where a handler lies in its line counts as well, so the
+// handlers must begin at a multiple of 64 bytes there, where the layout lock has
+// them: make the pads before each count. The count does not say all: generator_next, with the same
 // instructions, was 22 and 9 % slower at two placements where sets of its were
 // full; at two where none was it was level at one, and still 7 % slower at the
 // other.
@@ -27,6 +29,10 @@
 //	GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench
 //	cd internal/jit/verify
 //	go run ./cmd/opcache -at /tmp/v8bench.exe /tmp/v8bench > loops.txt
+//
+// It ends with 1 where the handlers lie elsewhere in a line, where the program
+// has others than the generated file, and where it saw no loop; a benchmark it saw
+// none of is named. The loops with a full set are for the reader.
 //
 // -native leaves out the loops that run Go code for more than a tenth of their
 // instructions: those of the native handlers alone, which nativegen lays out. Of
@@ -50,6 +56,7 @@ import (
 	"cmp"
 	"debug/elf"
 	"debug/pe"
+	"errors"
 	"flag"
 	"fmt"
 	"hash/fnv"
@@ -110,8 +117,11 @@ func run(bin, at, rows, handlers string, native, record, sets bool, runs, procs,
 			return err
 		}
 	}
-	names, starts, sum, err := readHandlers(handlers)
+	names, starts, size, sum, err := readHandlers(handlers)
 	if err != nil {
+		return err
+	}
+	if err := checkPlace(img, place, size); err != nil {
 		return err
 	}
 	list, err := benchmarks(rows)
@@ -145,7 +155,13 @@ func run(bin, at, rows, handlers string, native, record, sets bool, runs, procs,
 	if pads > 0 {
 		keep *= 2 // the share is sampled: one near the limit is as well served
 	}
-	loops = slices.DeleteFunc(loops, func(l *loop) bool { return len(l.entries) == 0 || native && l.goShare > keep })
+	loops, unseen, err := counted(loops, native, keep)
+	if len(unseen) > 0 {
+		fmt.Println("no loop seen of", strings.Join(unseen, ", "))
+	}
+	if err != nil {
+		return err
+	}
 	if sets {
 		for _, l := range loops {
 			l.print(names)
@@ -174,6 +190,46 @@ func run(bin, at, rows, handlers string, native, record, sets bool, runs, procs,
 		findPads(loops, names, pads)
 	}
 	return nil
+}
+
+// checkPlace is an error where a count would be of other code than the handlers
+// whose starts were read, size bytes long, or of them where the layout lock does
+// not have them: at other offsets in a line their entries are others.
+func checkPlace(img *image, place map[string]uint64, size int) error {
+	i := slices.IndexFunc(img.funcs, func(f function) bool { return f.name == block })
+	if i < 0 {
+		return fmt.Errorf("the program has no %s", block)
+	}
+	if n := img.funcs[i].size; n != uint64(size) {
+		return fmt.Errorf("the program's native handlers are %d bytes and the generated file's %d: build it from this checkout", n, size)
+	}
+	at, ok := place[block]
+	if !ok {
+		return fmt.Errorf("-at's build has no %s", block)
+	}
+	if at&63 != 0 {
+		return fmt.Errorf("the native handlers begin at %#x, %d bytes into a line, and the layout lock has them begin one: make the layout pads and build again", at, at&63)
+	}
+	return nil
+}
+
+// counted are the loops to count, of the handlers alone if native, and the
+// benchmarks no loop was seen of; an error if none is left.
+func counted(loops []*loop, native bool, goMost float64) (keep []*loop, unseen []string, err error) {
+	for _, l := range loops {
+		if len(l.entries) == 0 {
+			unseen = append(unseen, l.name)
+		} else if !native || l.goShare <= goMost {
+			keep = append(keep, l)
+		}
+	}
+	switch {
+	case len(unseen) == len(loops):
+		err = errors.New("no loop was seen: perf recorded no branches in the program's functions")
+	case len(keep) == 0:
+		err = errors.New("no loop is of the native handlers alone")
+	}
+	return keep, unseen, err
 }
 
 const recordHead = `# Written by opcache -record (docs/optimizing.md, "The order of the native
@@ -286,16 +342,16 @@ func (img *image) in(addr uint64) (function, bool) {
 
 var (
 	handlerLine  = regexp.MustCompile(`^//\t\s*(\d+)\s+(\S+)$`)
-	handlersSize = regexp.MustCompile(`^// .* native handlers, \d+$`)
+	handlersSize = regexp.MustCompile(`^// .* native handlers, (\d+)$`)
 )
 
-// readHandlers are the handlers' names and where each begins in the block, and
-// a sum of both and of the block's length, which layoutpad's handlersSum makes
+// readHandlers are the handlers' names and where each begins in the block, the
+// block's length, and a sum of all three, which layoutpad's handlersSum makes
 // too.
-func readHandlers(name string) (names []string, starts []int, sum string, err error) {
+func readHandlers(name string) (names []string, starts []int, size int, sum string, err error) {
 	b, err := os.ReadFile(name)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, 0, "", err
 	}
 	h := fnv.New64a()
 	for l := range strings.Lines(string(b)) {
@@ -303,6 +359,7 @@ func readHandlers(name string) (names []string, starts []int, sum string, err er
 			break
 		}
 		if l = strings.TrimRight(l, "\r\n"); handlersSize.MatchString(l) {
+			size, _ = strconv.Atoi(handlersSize.FindStringSubmatch(l)[1])
 			fmt.Fprintf(h, "%s\n", l)
 		}
 		if m := handlerLine.FindStringSubmatch(l); m != nil {
@@ -312,9 +369,9 @@ func readHandlers(name string) (names []string, starts []int, sum string, err er
 		}
 	}
 	if len(names) == 0 {
-		return nil, nil, "", fmt.Errorf("%s names no handlers", name)
+		return nil, nil, 0, "", fmt.Errorf("%s names no handlers", name)
 	}
-	return names, starts, fmt.Sprintf("%016x", h.Sum64()), nil
+	return names, starts, size, fmt.Sprintf("%016x", h.Sum64()), nil
 }
 
 var row = regexp.MustCompile(`\{"(\w+)", \d+\}`)
@@ -658,18 +715,19 @@ func findPads(loops []*loop, names []string, most int) {
 			for i := range next {
 				found[i] = fillPads(loops, firsts[i], all, most)
 				// Where that ends with a loop full, from there once more, two of
-				// the lines drawn anew.
+				// the lines, or the one there may be, drawn anew.
 				rng := rand.New(rand.NewPCG(uint64(i), 3))
+				draws := min(2, most)
 				for range 24 {
 					if found[i].cost < 1 {
 						break
 					}
 					p := slices.Clone(found[i].lines)
 					used := usedPads(p)
-					for _, at := range rng.Perm(len(used))[:max(0, len(used)-most+2)] {
+					for _, at := range rng.Perm(len(used))[:max(0, len(used)-most+draws)] {
 						p[used[at]] = 0
 					}
-					for range 2 {
+					for range draws {
 						p[all[rng.IntN(len(all))]] = rng.IntN(padMost + 1)
 					}
 					if p := fillPads(loops, padding{p, math.Inf(1)}, all, most); p.cost < found[i].cost-1e-9 {

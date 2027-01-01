@@ -26,6 +26,7 @@ them apart.
 | `matrix` | a run that failed or did not come to its suite's total, an engine whose runner did not build, a suite there is none of, earlier runs in `-out`; an error | an engine the machine does not have; the micro-benchmarks that one side alone ran |
 | `manyruns` | a process that failed, of v8bench with `-want` | |
 | `layoutpad -check` | an anchor off its place; 4 for an equality function, 5 for both, 3 where it has no targets for the machine or the toolchain and checked nothing | |
+| `opcache` | native handlers that do not begin a line, others than the generated file's, no loop seen; an error | the loops with a full set, which `-record` keeps and `TestOpCacheCounted` fails on; the benchmarks it saw no loop of |
 | `faultcheck` | a fault recovered; 2 for a package that did not build, a run none of whose packages passed, a `go test` that ended without a package to blame, a tag in `-sets` that no file asks for | a test that failed, where another package passed |
 | `testslow` | as the command it runs, and where a test did not end or the time is over `-budget` | the slowest tests; tests that skip (`skipsall`); a `-run` of no test, without `-procs` or `-shard` |
 

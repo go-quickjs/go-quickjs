@@ -806,19 +806,23 @@ loops, with a sum of where the handlers began. `TestOpCacheCounted`
 of theirs has a full set. Once a change to the handlers is final:
 
 ```sh
+go run ./internal/cmd/layoutpad
 go build -o /tmp/v8bench ./internal/cmd/v8bench
 GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench
 (cd internal/jit/verify && go run ./cmd/opcache -native -at /tmp/v8bench.exe /tmp/v8bench)
 ```
 
 It needs Linux, `perf` and a processor that records its taken branches,
-which CI's machines do not give. Where it names a loop, empty `linesBefore`,
-generate the handlers, build again and run it with `-pads 8` added: it says
-which lines of nops before which handlers leave no set full, for
-`linesBefore` to have. What little Go code such a loop runs is not counted, for
-the reason below. `-jitter` says how likely the next change is to fill a
-set, and `-sets` what lies in the fullest. Then make the layout pads, build once
-more and run it with `-record` in place of `-native`.
+which CI's machines do not give. The layout pads come first, before every
+count: where a handler lies in its 64-byte line decides its entries too, and
+`opcache` refuses a build whose handlers do not begin a line. Where it names
+a loop, empty `linesBefore`, generate the handlers and the pads, build again
+and run it with `-pads 8` added: it says which lines of nops before which
+handlers leave no set full, for `linesBefore` to have. What little Go code
+such a loop runs is not counted, for the reason below. `-jitter` says how
+likely the next change is to fill a set, and `-sets` what lies in the fullest.
+Then make the layout pads, build once more and run it with `-record` in place
+of `-native`.
 
 The nops are for Zen 2 -- Ryzen 3000 and 4000, EPYC 7002. Zen 3's op cache is
 of the same size, and was not measured; Zen 4's and later ones are larger, and
