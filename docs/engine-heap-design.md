@@ -2734,7 +2734,9 @@ longer drives. Four things go by its cycles all the same, and package
 `TestASTsGoWithTheEnginesCycles`):
 
 - **What ages by them.** A compile's functions not called let go of their
-  syntax trees after two cycles. The cycles are the memory's as a whole: one
+  syntax trees after two cycles. Evaluated code's go as soon as a major collection
+  begins to mark (`dropEvalTrees`): a cycle of Go's that runs beside a mark in steps
+  would else find those of the dead alive (`TestEvaluatedTreesAreCounted`). The cycles are the memory's as a whole: one
   is over when Go's runs, or when both kinds of heap together have
   allocated what is live on both (by `GOGC`). Nothing is collected for it.
 - **Go's goal for what has died since.** Go starts its next cycle at a goal set

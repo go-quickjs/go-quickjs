@@ -157,6 +157,14 @@ func (x *later) DropAST() uint64 {
 // EvalAST is about what x's AST takes, where it is evaluated code's.
 func (x *later) EvalAST() uint64 { return uint64(x.tree.Load()) }
 
+// EvalGroup is what lets go of the ASTs of x's group, where it is evaluated code's.
+func (x *later) EvalGroup() func() uint64 {
+	if x.group == nil || !x.group.Whole || x.lit == nil {
+		return nil
+	}
+	return x.group.dropASTs
+}
+
 // KeepAST has x keep its AST until it is compiled.
 func (x *later) KeepAST() { x.reparse = false }
 

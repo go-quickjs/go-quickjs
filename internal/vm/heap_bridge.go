@@ -204,6 +204,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	h.OnMajorStart = func() {
 		r.atoms.beginMark()
 		if !h.MarksAgain() {
+			r.dropEvalTrees()
 			r.jitMajorStarts()
 		}
 	}

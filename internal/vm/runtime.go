@@ -635,6 +635,9 @@ type runtimeTail struct {
 	looked tablesLook
 	// conversions are how the objects converted last were, or nil.
 	conversions *conversions
+	// evalTrees are the templates of evaluated code that keep their syntax trees
+	// since the last major collection began to mark (dropEvalTrees).
+	evalTrees []*templateRecord
 	// codeBudget says, in the build with quickjs_verify, that baseline code has
 	// the budget of back edges while a function of Go's that it called runs: what
 	// sets the runtime's then is lost (budgetTaken), and panics (setBackEdges).

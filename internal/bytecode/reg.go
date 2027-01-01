@@ -1265,6 +1265,10 @@ type Lazy interface {
 	// functions in it, where it is of evaluated code and not let go of, else
 	// 0. It may be called from any goroutine, with no lock held.
 	EvalAST() uint64
+	// EvalGroup is, for a function of evaluated code that keeps its AST, what
+	// has all those compiled with it do as DropAST says, else nil. It is called
+	// under the RegLater's lock, and what it returns without.
+	EvalGroup() func() uint64
 }
 
 // Block is frozen bodies (RegLater.Freeze). Thaw makes f's, which is at at.
@@ -1279,6 +1283,7 @@ func (f lazyFunc) Compile(*Function, *Body) *RegCode { return f() }
 func (lazyFunc) DropAST() uint64                     { return 0 }
 func (lazyFunc) KeepAST()                            {}
 func (lazyFunc) EvalAST() uint64                     { return 0 }
+func (lazyFunc) EvalGroup() func() uint64            { return nil }
 
 // RegNone is a RegLater with no code: top-level code's that the register
 // backend refused, whose run a runtime reports as an internal error.
@@ -1400,6 +1405,22 @@ func (l *RegLater) EvalAST() uint64 {
 		return 0
 	}
 	return b.Lazy.EvalAST()
+}
+
+// DropEvalASTs is DropAST for l, of evaluated code, and all the functions that
+// were compiled with it and are not compiled yet.
+func (l *RegLater) DropEvalASTs() {
+	if l.EvalAST() == 0 || !l.mu.TryLock() {
+		return
+	}
+	var drop func() uint64
+	if b := l.body.Load(); b != nil {
+		drop = b.Lazy.EvalGroup()
+	}
+	l.mu.Unlock()
+	if drop != nil {
+		drop()
+	}
 }
 
 // RegReady returns rc, register code compiled already, as a RegLater, or

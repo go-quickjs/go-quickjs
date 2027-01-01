@@ -429,7 +429,30 @@ func (rec *templateRecord) treeKept() {
 	if n := rec.cl.fn.Reg.EvalAST(); n != 0 {
 		rec.tree = uint32(min(n, math.MaxInt32))
 		rec.rt.heap.RecordKept(uint64(rec.tree))
+		rec.rt.evalTrees = append(rec.rt.evalTrees, rec)
 	}
+}
+
+// dropEvalTrees has evaluated code let go of the syntax trees of what no call has
+// run yet (treeKept), as a major collection begins to mark. Which of it is dead is
+// known only as a mark ends, and one in steps ends some megabytes later, of what a
+// program that evaluates allocates: a cycle of Go's that ran meanwhile marked the
+// trees of the dead with those of the living, and let its heap grow by as much
+// again. What is called later is parsed again, a function at a time, as after
+// ASTAge cycles.
+func (r *Runtime) dropEvalTrees() {
+	for _, rec := range r.evalTrees {
+		if rec.tree == 0 || rec.cl == nil {
+			continue
+		}
+		l := rec.cl.fn.Reg
+		l.DropEvalASTs() // all of its text's, which have nothing left for the others here
+		if l.EvalAST() == 0 {
+			rec.treeGone()
+		}
+	}
+	clear(r.evalTrees)
+	r.evalTrees = r.evalTrees[:0]
 }
 
 // treeGone ends treeKept's count.
