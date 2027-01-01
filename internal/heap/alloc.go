@@ -390,9 +390,9 @@ func (h *Heap) Close() {
 	h.steps.on = false // no mark is open of what is given up
 	h.profiles = nil
 	h.goPace.Close()
-	// Clear extern table handles so Go payloads become unreachable.
-	h.externs.each(h.externs.release)
-	// A host may keep the closed runtime, and h with it.
+	// A host may keep the closed runtime, and h with it: what Go has of its objects is let go of
+	// as a whole.
+	h.externs.letGo()
 	for _, s := range h.stacks {
 		s.mem, s.basePtr = nil, nil
 	}

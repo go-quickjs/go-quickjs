@@ -350,3 +350,28 @@ func TestBuilderBufLeavesItsRoom(t *testing.T) {
 		t.Error("a long text that grew was given another BuilderBuf")
 	}
 }
+
+// A closed heap, which a host may keep, has neither a payload nor the table of them.
+func TestClosedHeapHasNoPayloads(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{0, 1, 2*externChunk + 7} {
+		h, err := New(Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range n {
+			ref, err := h.AllocFunction(1, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.AttachExtern(ref, t, 8)
+		}
+		if got := h.ExternCount(); got != n {
+			t.Fatalf("%d payloads, want %d", got, n)
+		}
+		h.Close()
+		if x := &h.externs; h.ExternCount() != 0 || len(x.chunks) != 0 || len(x.sorted) != 0 || cap(x.freeList) != 0 {
+			t.Errorf("of %d payloads %d are there, in a table of %d chunks, %d free", n, h.ExternCount(), len(x.chunks), cap(x.freeList))
+		}
+	}
+}

@@ -202,6 +202,11 @@ func (t *externTable) release(s *ExternSlot) {
 	s.Data, s.owner, s.inUse = nil, RefNull, false
 }
 
+// letGo lets go of all payloads and of the table, of a heap that is closed.
+func (t *externTable) letGo() {
+	t.chunks, t.sorted, t.freeList, t.n, t.goBytes = nil, nil, nil, 1, 0
+}
+
 func (t *externTable) count() int {
 	return int(t.n) - 1 - len(t.freeList)
 }
