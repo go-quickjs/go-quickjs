@@ -156,6 +156,22 @@ func (h *Heap) Due() bool {
 	return false
 }
 
+// DueAtEnd is Due as a call of the host's ends that Quiet says may have something to do. An
+// open mark's steps go by the clock, of which the first no holds for a turn (stepDue). But a
+// host that only reads comes to no turn, and one that calls short functions seldom to one; and
+// each read enters for as long as the mark is open. So every quietTurns calls are as good
+// as a turn: as many as Polled lets go by between two looks at the clock, and for the same
+// reason, that a call may be hardly longer than the look. Whatever the call was counts, a
+// read of a number too, which leaves nothing that could be counted instead.
+func (h *Heap) DueAtEnd() bool {
+	if m := &h.steps; m.on {
+		if m.calls++; m.calls%quietTurns == 0 {
+			m.noTurn = h.turns - 1
+		}
+	}
+	return h.Due()
+}
+
 // OfGos is how much of Go's heap is h's memory, where it is taken from there
 // (goMemory), or the lists by which h checks itself: Go's figures have them,
 // and whoever asks what a script holds takes them off.

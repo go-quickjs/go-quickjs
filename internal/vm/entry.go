@@ -268,7 +268,7 @@ func (r *Runtime) endDue(g *EntryGuard) bool {
 // while a method that begins may hold its receiver's value without the root.
 func (r *Runtime) entrySafepoint() {
 	if r.heap != nil && !r.heapClosed && r.noGC == 0 && r.stopped == nil && r.heap.NoGC() == 0 {
-		if !r.heap.Quiet() && r.heap.Due() {
+		if !r.heap.Quiet() && r.heap.DueAtEnd() {
 			r.safepointGC()
 		}
 	}

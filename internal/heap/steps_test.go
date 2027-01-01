@@ -1601,3 +1601,37 @@ func TestStepDueLooksOnceATurnAtTheClock(t *testing.T) {
 		t.Errorf("a step is due right after one, or the clock was not asked: %d looks", reads)
 	}
 }
+
+// TestCallsEndsLookAtTheClock: the host's calls make an open mark's steps due though no turn
+// ends, and look at the clock once in quietTurns calls and no more.
+func TestCallsEndsLookAtTheClock(t *testing.T) {
+	t.Parallel()
+	now, reads := time.Duration(0), 0
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { reads++; return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if h.DueAtEnd() || reads != 0 {
+		t.Fatalf("with no mark open the clock is looked at %d times", reads)
+	}
+	h.openMark()
+	h.steps.ended, h.steps.took = h.stepNow(), time.Millisecond
+	const calls = 40 * quietTurns
+	reads = 0
+	for n := range calls {
+		if h.DueAtEnd() {
+			t.Fatalf("a step is due after %d calls and no time", n)
+		}
+	}
+	if most := calls/quietTurns + 1; reads > most {
+		t.Errorf("the clock was looked at %d times in %d calls, want %d at the most", reads, calls, most)
+	}
+	now += 4 * time.Millisecond
+	n := 1
+	for ; !h.DueAtEnd() && n < calls; n++ {
+	}
+	if n > quietTurns {
+		t.Errorf("the step that had its time was due after %d calls, want %d at the most", n, quietTurns)
+	}
+}

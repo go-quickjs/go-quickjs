@@ -3069,6 +3069,16 @@ asked often and goes in long steps, as the age of the JIT's code at each poll of
 loop, stays with Go's clock (`spanclock.Coarse`): the other is a call of the system
 on Windows.
 
+- A host that allocates nothing has steps too, each once four times as long has passed
+  as the one before took (`stepDue`). Whether it has is asked several times a turn, and
+  of the clock once. But a host's read ends no turn, and a call of a short function one in
+  some thousand. So while a mark is open every sixteenth of the host's calls, whatever it
+  is, looks at the clock for that too (`TestCallsEndsLookAtTheClock`): the mark ends though
+  the host only reads, and with it what each read entered for
+  (`TestMarkEndsThoughTheHostOnlyReads`). Not so a mark that was opened while the runtime
+  was at rest (`CollectIdle`): its steps are made by the looks at the runtime at rest
+  alone, so that it stays open for as long as the host reads without a pause of some
+  milliseconds between two reads.
 - Every byte allocated counts, also what the next minor collection frees. What
   makes the heap grow would say too little: a program may drop much of its old
   data and make as much anew, in a heap that stays as large.

@@ -11,6 +11,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // TestEveryWayAValueComesIsCounted: each value that names something in the runtime's heap
@@ -216,5 +217,65 @@ func TestNoWaitOutlastsTheContext(t *testing.T) {
 		if short >= most {
 			t.Errorf("%s: waited %v though its context had ended", way.name, short)
 		}
+	}
+}
+
+// TestMarkEndsThoughTheHostOnlyReads: a mark that a script left open as it ended comes to its
+// end though the host does nothing from there but read, or call a function that makes nothing.
+// Each of those reads enters for as long as the mark is open.
+func TestMarkEndsThoughTheHostOnlyReads(t *testing.T) {
+	// Serial: the more else runs the longer a step takes by the clock, and the more calls
+	// come before the next: some thousand, and a million where the step was interrupted
+	// for 20 ms.
+	const most = 30_000_000
+	rt := quickjs.New()
+	defer rt.Close()
+	h, r := apitest.Heap(rt), hostaccess.VM(rt)
+	r.BeginUse()
+	h.SetChecks(heap.Checks{})
+	h.SetSteps(heap.StepMode{On: true, Small: true, Objects: 10_000})
+	r.EndUse()
+	evalIn(t, rt, `globalThis.live = Array.from({ length: 60000 }, (_, i) => ({ i, o: { i } })); 1`)
+	o, f := evalIn(t, rt, `({ n: 1, o: {} })`), evalIn(t, rt, `(function () { return 1 })`)
+	for _, c := range []struct {
+		what  string
+		every int // so many are kept of as many
+	}{{"n", 0}, {"o", 0}, {"o", 32}, {"call", 0}} {
+		for turns := 0; !h.MarkOpen(); turns++ { // where one is open already the turn ends it
+			if turns == 20 {
+				t.Fatalf("the script left no mark open: %+v", h.Steps())
+			}
+			r.BeginUse()
+			h.RequestMark()
+			r.EndUse()
+			evalIn(t, rt, `1`)
+		}
+		began, kept := h.Steps(), make([]quickjs.Value, 2000)
+		n, steps, since := 0, uint64(0), 0 // since is how many calls had been made at the last step
+		for ; h.Steps().Finished == began.Finished; n++ {
+			if s := h.Steps().Steps - began.Steps; s != steps {
+				steps, since = s, n
+			} else if n-since == most {
+				t.Fatalf("%s, 1 in %d kept: the mark is open yet after %d calls, the last %d without a step", c.what, c.every, n, most)
+			}
+			var v quickjs.Value
+			var err error
+			if c.what == "call" {
+				v, err = f.Call()
+			} else {
+				v, err = o.Get(c.what)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.every != 0 && n%c.every == 0 {
+				kept[n/c.every%len(kept)] = v
+			}
+		}
+		if steps < 2 {
+			t.Errorf("%s, 1 in %d kept: the mark had %d steps, want some", c.what, c.every, steps)
+		}
+		t.Logf("%s, 1 in %d kept: %d until the mark's end, %d steps", c.what, c.every, n, steps)
+		runtime.KeepAlive(kept)
 	}
 }

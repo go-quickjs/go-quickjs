@@ -90,6 +90,7 @@ type stepMark struct {
 	took                 time.Duration // and how long the two took
 	noOf                 time.Duration // ended, as stepDue last said no by the clock
 	noTurn               uint32        // and the turn that was in (Heap.turns)
+	calls                uint32        // of the host's that ended while one was open (DueAtEnd)
 	spent                time.Duration // in steps, which marked
 	again                time.Duration // of spent, in reading roots and the stack once more, which a mark at a stroke does not
 	before, round        time.Duration // spent once the roots were last read, and what marking took in the round before that
@@ -922,7 +923,8 @@ func (h *Heap) notCounted(start time.Duration) { h.steps.checking += h.spanNow()
 // not to make its steps, nor its end.
 //
 // It is asked several times a turn, some of which are hardly longer than a look at the
-// clock: the first no holds for the turn, unless a step is made in it.
+// clock: the first no holds for the turn, unless a step is made in it, or for quietTurns
+// calls of the host's (DueAtEnd).
 func (h *Heap) stepDue() bool {
 	m := &h.steps
 	if !m.on || m.byIdle || h.cfg.Steps.Every != 0 {
