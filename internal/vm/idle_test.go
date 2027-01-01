@@ -1251,3 +1251,23 @@ func TestNeverLookedAt(t *testing.T) {
 		t.Errorf("%d of %d dropped values are left, though nobody has looked for them", got, n)
 	}
 }
+
+// A look whose time comes once the runtime is never to be looked at any more changes
+// nothing of the heap, which a test collects by then without having the runtime.
+func TestLateLookLeavesTheHeapAlone(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	r.idle.shuts = true
+	c := newIdleTestClock(r)
+	c.run(t, r, `globalThis.few = 1`)
+	r.IdleClock(nil, false)
+	r.heap.Open() // as the test's own work leaves it
+	c.pass()
+	if r.idle.use.Load() != useShut {
+		t.Error("the look has kept the runtime")
+	}
+	r.NewPlainObject() // panics in a heap that is shut
+	r.takeToClose()
+	r.idle.shuts = false
+	r.giveUp()
+}

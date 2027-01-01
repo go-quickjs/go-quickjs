@@ -614,13 +614,23 @@ func (r *Runtime) lookIdle(clock uint32, dropped func(clock uint32) func()) (nex
 	d := &r.idle
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.use.CompareAndSwap(useShut, useIdle) {
+	was := uint32(useShut)
+	if !d.use.CompareAndSwap(useShut, useIdle) {
+		if was = useNone; !d.use.CompareAndSwap(useNone, useIdle) {
+			// The host is in it: it is not idle. It may be so each time, where it reads all
+			// the while and does nothing that comes to a safepoint.
+			r.heap.LookSoon()
+			return idleAfter, clock
+		}
+	}
+	if d.clock != clock {
+		// Another was asked for since, or none is to be made. The heap is left as it is:
+		// a test that has the runtime never looked at works on it without having that.
+		d.use.Store(was)
+		return 0, 0
+	}
+	if was == useShut {
 		r.heap.Open()
-	} else if !d.use.CompareAndSwap(useNone, useIdle) {
-		// The host is in it: it is not idle. It may be so each time, where it reads all
-		// the while and does nothing that comes to a safepoint.
-		r.heap.LookSoon()
-		return idleAfter, clock
 	}
 	defer func() {
 		p := recover()
@@ -638,9 +648,6 @@ func (r *Runtime) lookIdle(clock uint32, dropped func(clock uint32) func()) (nex
 		d.use.Store(useBroken)
 		r.hostJobs.wake()
 	}()
-	if d.clock != clock {
-		return 0, 0
-	}
 	next = r.collectIdle()
 	d.clock++
 	if (next == 0 || next == idleLook) && !r.heapClosed {
