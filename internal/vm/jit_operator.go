@@ -98,7 +98,7 @@ func (r *Runtime) jitRegOperatorMade(ctx *abi.Context, idx int, run jitRegRun, r
 	}
 	f.pc = uint32(rpc) + 1
 	s.goCalls++
-	r.noteRegGoCall(w, true, 0)
+	r.noteRegGoCall(run.e, rpc, w, true, Undefined)
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	v, err := r.jitOperate(at, ctx.GoOp, a, b, after)
 	s.ssaCtx = last
@@ -294,7 +294,7 @@ func (r *Runtime) jitOperateInlined(ctx *abi.Context, idx int, run jitRegRun, p 
 	site := jitOperateSite{c, x.pc, a, b}
 	a, b, after := jitCmpApply(a, b, p)
 	s.goCalls++
-	r.noteRegGoCall(x.w, true, 0)
+	r.noteRegGoCall(run.e, x.pc, x.w, true, Undefined)
 	run.f.pc = uint32(at) + 1
 	shown := r.jitRegCallFrames(idx, run.c, nil)
 	last, shared := s.ssaCtx, s.ssaSharedGen

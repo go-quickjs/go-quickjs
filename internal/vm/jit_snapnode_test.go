@@ -29,8 +29,8 @@ func TestJITSnapshotNodeSize(t *testing.T) {
 		name      string
 		got, most uintptr
 	}{
-		{"jitSnapshot", unsafe.Sizeof(jitSnapshot{}), 2800},
-		{"jitSnapData", unsafe.Sizeof(jitSnapData{}), 2160},
+		{"jitSnapshot", unsafe.Sizeof(jitSnapshot{}), 2808},
+		{"jitSnapData", unsafe.Sizeof(jitSnapData{}), 2168},
 		{"jitKeptTargets", unsafe.Sizeof(jitKeptTargets{}), 20},
 		{"jitInlineData", unsafe.Sizeof(jitInlineData{}), 144},
 		{"jitCallsData", unsafe.Sizeof(jitCallsData{}), 712},

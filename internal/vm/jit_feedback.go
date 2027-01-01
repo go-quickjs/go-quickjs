@@ -804,23 +804,46 @@ func (f *jitRegFeedback) Accessor(pc int) (ssa.AccessorSite, bool) {
 // pc rpc, its cache cache: of the register code, which a snapshot's
 // gather asks it by (jitPropData's askedAt).
 func (f *jitRegFeedback) accessorAt(rpc int, key Atom, cache *propCache, write bool) (ssa.AccessorSite, bool) {
-	a, callee, cl, ok := f.fb.accessorOf(rpc, cache, key, write)
-	return f.accessorCalled(a, callee, cl, ok, write)
+	a, fns, ok := f.fb.accessorOf(rpc, cache, key, write)
+	return f.accessorCalled(a, fns, ok, write)
 }
 
-// accessorCalled is a, the accessor site of callee, cl's function object
-// where the code may call it, with the inline site and the native call
-// the code makes of it.
-func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee Object, cl *closure, ok, write bool) (ssa.AccessorSite, bool) {
-	if !ok || cl == nil {
-		return a, ok
+// accessorCalled is a, an accessor site that has met fns, with the inline
+// site and the native call the code makes of the one function, where it
+// may; or, of several, or of one by its code (jitAccessorSpread), the
+// native calls of those it may call so (ssa.AccessorSite's Calls) -- none,
+// and Go makes each -- and any function through its link past
+// jitCallTargets of them.
+func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, fns []jitAccessorFn, ok, write bool) (ssa.AccessorSite, bool) {
+	if !ok {
+		return a, false
+	}
+	r := f.fb.r
+	if jitAccessorSpread(fns) {
+		for i := range fns {
+			if cl := r.jitAccessorClosure(fns[i].fn); cl != nil {
+				if site, ok := f.accessorCall(fns[i].fn, cl, write, fns[i].byCode); ok {
+					a.Calls = append(a.Calls, site)
+				}
+			}
+		}
+		if q := f.callCtx(); len(a.Calls) != 0 && len(fns) == jitCallTargets && q.cl != nil && !q.rc.Typed {
+			s := &a.Calls[0]
+			s.Generic, s.GenericEnv, s.GenericRealm = true, uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
+		}
+		return a, true
+	}
+	callee := fns[0].fn
+	cl := r.jitAccessorClosure(callee)
+	if cl == nil {
+		return a, true
 	}
 	if site, ok := f.accessorInline(callee, cl, write); ok {
 		a.Inline = &site
 	}
 	// Its native call, where the builder does not inline it -- past the
 	// inlining's budget, a getter's loop among them.
-	if site, ok := f.accessorCall(callee, cl, write); ok {
+	if site, ok := f.accessorCall(callee, cl, write, false); ok {
 		a.Call = &site
 	}
 	return a, true
@@ -837,8 +860,9 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee Object, cl *c
 // setter's value in 2 (mir's windowAccessor) -- Window marking it register
 // code's. A callee with no code native callers may call yet Go runs from
 // native code at each call (the link's entry 0) and compiles for them
-// (jitRegKnownCallee), as it does a call's callee.
-func (f *jitRegFeedback) accessorCall(callee Object, cl *closure, write bool) (ssa.CallSite, bool) {
+// (jitRegKnownCallee), as it does a call's callee. byCode has the function
+// checked by its code, as a call's is (callSite).
+func (f *jitRegFeedback) accessorCall(callee Object, cl *closure, write, byCode bool) (ssa.CallSite, bool) {
 	r := f.fb.r
 	argc := jitB2i(write)
 	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || r.objFn(callee).arrow && cl.fn.UsesThis {
@@ -848,12 +872,17 @@ func (f *jitRegFeedback) accessorCall(callee Object, cl *closure, write bool) (s
 	l := r.jitState().regLinkOf(cl, rc)
 	k := f.fb.keep()
 	k.links = append(k.links, l)
-	k.holders = append(k.holders, callee)
 	site := ssa.CallSite{
 		Callee: uintptr(callee), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 		Argc: argc, Method: true, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
 		Window: 1, FrameArgs: rc.args, ReadsFunction: true,
+	}
+	if byCode {
+		site.ByCode, site.Env, site.Realm = jitCodeWord(cl.fn), uintptr(cl.env), uintptr(unsafe.Pointer(cl.realm))
+		site.Callee, site.Closure = 0, 0
+	} else {
+		k.holders = append(k.holders, callee)
 	}
 	if cl.fn.HasTailCall {
 		// As a method call's: its calls in tail position may give its
@@ -1348,10 +1377,19 @@ func (f *jitRegFeedback) nativeCalls(pc int) []ssa.CallSite {
 // runtime's goroutine (callsLive).
 func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 	w, op, ok := jitRegAt(q.p, q.rc, pc)
-	if ok && op == ir.IterStep && w.Op() == bytecode.RIterNext && !q.p.Code[pc].When && !q.p.Code[pc].Rest {
-		// A loop's step's native call of its iterator's next
+	if ok && op == ir.IterStep && (w.Op() == bytecode.RIterNext && !q.p.Code[pc].When || w.Op() == bytecode.RIterStep) && !q.p.Code[pc].Rest {
+		// A loop's or a destructuring's step's native call of its iterator's next
 		// (regStepSites).
 		return q.stepSites(pc)
+	}
+	if ok && op == ir.IterClose && w.Op() == bytecode.RIterClose {
+		// A cursor's close's native call of its iterator's return.
+		return q.protocolSites(pc)
+	}
+	if ok && op == ir.Host && q.p.Code[pc].Whole && w.Op() == bytecode.RForOfStart {
+		// A for...of's start's native call of its iterable's
+		// Symbol.iterator, and Go's of any other start.
+		return append(q.protocolSites(pc), q.wholeSite(pc, w)...)
 	}
 	if ok && (op == ir.Host && q.p.Code[pc].Whole || op == ir.FieldDefine && w.Op() == bytecode.RDefineField) {
 		// An instruction Go runs whole, its fast paths native code's
@@ -2526,7 +2564,8 @@ func jitElemWroteOf(op bytecode.ROp, b uint8) (int, bool) {
 // jitMegaGetter reports whether a read of cl's register code, at a site
 // that is megamorphic -- its cache gave up, or the code met more shapes
 // than its cases hold (jitRegSiteMegamorphic) -- has met a getter on its
-// receivers' prototypes and receivers of more than one shape: an entry of
+// receivers' prototypes and receivers of more than one shape, or, at any
+// site, accessors of several functions (jitAccessorSpreadAt): an entry of
 // its cache's, or of those it held before (poly, seen), is an accessor's
 // (propCache's getter), and their shapes are not all one. Such a callee
 // is not inlined (Inline). A site of one receiver shape, whose cache gave
@@ -2541,6 +2580,23 @@ func (r *Runtime) jitMegaGetter(cl *closure) bool {
 	return r.jitMegaGetterIn(cl, c, r.jitCalleeLearned(cl))
 }
 
+// jitAccessorSpreadAt reports whether the read or write w at register pc
+// rpc of cl's code, l what the code learned (nil for none), is of accessors
+// of several functions (jitAccessorSpread), which only the function's own
+// code calls: inlined, it left native code at each.
+func (r *Runtime) jitAccessorSpreadAt(cl *closure, l *jitEntry, rpc int, w bytecode.RInstr) bool {
+	c := &cl.ic[w.C()]
+	var p *jitPolySite
+	if l != nil {
+		p = jitPolyAt(l.poly, rpc)
+	}
+	if !c.getter && c.seenOf() == nil && (p == nil || len(p.accessors) == 0) {
+		return false
+	}
+	_, fns := r.jitAccessorsAt(c, p, w.Op() == bytecode.RSetProp)
+	return jitAccessorSpread(fns)
+}
+
 // jitMegaGetterIn is jitMegaGetter's answer of cl, whose register code is
 // c, with l what its code learned: the runtime's, or a snapshot's entry
 // made for a callee that has none (jit_snapwalk.go).
@@ -2551,10 +2607,20 @@ func (r *Runtime) jitMegaGetterIn(cl *closure, c *regCode, l *jitEntry) bool {
 		return true
 	}
 	for rpc, w := range c.rc.Code {
-		if op := w.Op(); op != bytecode.RGetProp {
+		site := int(w.C())
+		switch w.Op() {
+		case bytecode.RGetProp:
+		case bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp:
+			if site < len(cl.ic) && r.jitAccessorSpreadAt(cl, l, rpc, w) {
+				return true
+			}
+			continue
+		default:
 			continue
 		}
-		site := int(w.C())
+		if site < len(cl.ic) && r.jitAccessorSpreadAt(cl, l, rpc, w) {
+			return true
+		}
 		if site >= len(cl.ic) || !r.jitRegSiteMegamorphic(cl, c, l, rpc) {
 			continue
 		}

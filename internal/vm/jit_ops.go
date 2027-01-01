@@ -588,6 +588,13 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 	var in jitInstr
 	n := int(ctx.GoOp >> abi.GoOpArgcShift & 0xff)
 	switch op {
+	case bytecode.RIterClose:
+		// A cursor's close that runs no script.
+		if n != 1 || !r.jitIterClose(ctx) {
+			return false
+		}
+		*jitGoKept(ctx) = Undefined
+		return true
 	case bytecode.RSetHomeObject, bytecode.RDefineMethod, bytecode.RDefineGetter, bytecode.RDefineSetter,
 		bytecode.RClassGetter, bytecode.RClassSetter, bytecode.RSetFuncName:
 		if n != 2 || cl == nil {
@@ -862,7 +869,7 @@ func (r *Runtime) jitRegReadSeen(f *frame, c *regCode, run jitRegRun, rpc int, r
 		if (op.plain() || op.method) && recv.IsObject() {
 			o := recv.Object()
 			if a, ok := r.jitOwnAccessorCaseOf(o, r.objShape(o), op.key, false); ok {
-				if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
+				if r.jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
 					r.jitRegReopt(f.cl, run.e)
 				}
 				return

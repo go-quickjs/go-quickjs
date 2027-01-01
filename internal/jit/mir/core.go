@@ -5752,7 +5752,7 @@ func (c *core) noteHeaderOp(v *ssa.Value) {
 			if s0.Go == 0 {
 				if len(sites) > 1 || s0.Generic || s0.Table != 0 {
 					c.hdrCallTarget, c.hdrCallCallee = true, true
-				} else if s0.ByCode != 0 || s0.ArrowThis || s0.Forward || s0.Via != 0 {
+				} else if s0.ByCode != 0 || s0.ArrowThis || s0.Forward || s0.Via != 0 || s0.FromPair {
 					c.hdrCallCallee = true
 				}
 			} else if _, replace, ok := numberParts(s0, len(v.Args), c.enc); ok && !replace {
@@ -9690,12 +9690,15 @@ func goOpWord(site *ssa.CallSite) uint64 {
 			op |= abi.GoCallForIn << abi.GoOpKindShift
 		case site.Rest:
 			op |= abi.GoCallRest << abi.GoOpKindShift
+		case site.StepResult:
+			// A loop's step's, or a destructuring's (Fill).
+			op |= abi.GoCallStepResult << abi.GoOpKindShift
 		case site.Fill:
 			op |= abi.GoCallFill << abi.GoOpKindShift
 		case site.Step:
 			op |= abi.GoCallStep << abi.GoOpKindShift
-		case site.StepResult:
-			op |= abi.GoCallStepResult << abi.GoOpKindShift
+		case site.Iter != 0:
+			op |= abi.GoCallIter<<abi.GoOpKindShift | uint64(site.Iter)<<abi.GoOpIndexShift
 		case site.TypeOf:
 			op |= abi.GoCallTypeOf << abi.GoOpKindShift
 		case site.InstanceOf:

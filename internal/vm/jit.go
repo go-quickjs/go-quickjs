@@ -1825,6 +1825,9 @@ type jitState struct {
 	// what they made (noteRegGoCall), while the JIT reports
 	// (RegNativeStats' GoCallOps).
 	regGoOps map[jitRegGoKey]uint64
+	// regLearnedCalls counts those of them of a callee the code was
+	// compiled to call at the instruction (RegNativeStats' LearnedGoCalls).
+	regLearnedCalls uint64
 	// flushGC is the collector's cycle (jitGCEpoch) the flush last let go
 	// of what a cycle's end does at (flush).
 	flushGC uint64

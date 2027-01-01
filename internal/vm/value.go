@@ -382,10 +382,9 @@ func (p *Value) setNum(f float64) {
 
 func (p *Value) setImm(v Value) { *p = v }
 
-// floatEq reports whether p's value is the number x: the word of anything else
-// is a NaN's, which equals nothing. It is read as a float where it lies: read
-// as a word, a search of an array moves each between registers.
-func (p *Value) floatEq(x float64) bool { return *(*float64)(unsafe.Pointer(p)) == x }
+// isZero reports whether v is the number 0 or -0, the only two words that are 0
+// but for the sign.
+func (v Value) isZero() bool { return uint64(v)<<1 == 0 }
 
 func (r *Runtime) isTruthFast(v Value) bool {
 	return uint64(v) == trueBits || uint64(v) != falseBits && r.Truthy(v)

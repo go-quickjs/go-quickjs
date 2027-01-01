@@ -449,7 +449,7 @@ func (r *Runtime) jitRegShapeMiss(x *jitRegInlineLevel) bool {
 			if op, ok := r.jitRegPropOp(&frame{cl: x.cl}, x.cl.reg, x.wb, x.pc); ok && op.recv.IsObject() {
 				o := op.recv.Object()
 				if a, ok := r.jitAccessorCaseOf(o, r.objShape(o), op.key, op.write); ok &&
-					slices.ContainsFunc(p.accessors, func(k jitAccessorCase) bool { return k.set == a.set && k.fn == a.fn && k.shape == a.shape }) {
+					slices.ContainsFunc(p.accessors, func(k jitAccessorCase) bool { return k.set == a.set && k.shape == a.shape }) && r.jitAccessorKnown(p, a.fn, a.set) {
 					return false
 				}
 			}
@@ -1168,7 +1168,8 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	for i := range argc {
 		r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
 	}
-	r.noteRegGoCall(w, false, callee)
+	// With no entry: what an inlined site learned is not at the call's pc.
+	r.noteRegGoCall(nil, 0, w, false, callee)
 	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
 	s.goCalls++
 	last, shared := s.ssaCtx, s.ssaSharedGen

@@ -11,9 +11,11 @@ import (
 // which native code calls Go for (ssa.GoIterClose). Its file sorts past
 // the layout lock's anchor J, jitLeafGo, so that it moves none of the
 // JIT's leaf calls.
+
 // jitIterClose is a close of a cursor native code found open
 // (ssa.GoIterClose), the context's first operand, where closing it runs no
-// script, as iterCloseNormal closes it: a done cursor's, nothing; a
+// script, as iterCloseNormal closes it: a done cursor's, nothing; an
+// iterator's with no return method (jitPlainProp), the cursor done; a
 // generator's that jitGenCloseable finds the close of plain, the generator
 // finished as its return would finish it -- the return path's one return,
 // nothing captured to close -- and the cursor done. Any other it refuses,
@@ -25,6 +27,16 @@ func (r *Runtime) jitIterClose(ctx *abi.Context) bool {
 		return false
 	}
 	if cur.done {
+		return true
+	}
+	if !cur.iter.IsObject() {
+		return false
+	}
+	if r.objClass(cur.iter.Object()) != ClassGenerator {
+		if ret, ok := r.jitPlainProp(cur.iter.Object(), atomReturn); !ok || !ret.IsNullish() {
+			return false
+		}
+		cur.done = true
 		return true
 	}
 	g := r.jitGenCloseable(cur.iter)

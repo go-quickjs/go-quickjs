@@ -3708,7 +3708,18 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// The callee is one of the functions, which has native code. A call
 	// through Function.prototype.call is made of its one function, its
 	// operands written where the callee has them (directOperand).
-	if callee == nil {
+	if site.FromPair {
+		// An accessor's, whose function was read from its pair
+		// (ssa.OpAccessorFn): one with none, and one its sites' checks do
+		// not find, is Go's, which reads or writes the property.
+		c.a.LoadU32(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		if generic {
+			c.a.Jcc(amd64.CondE, goCall())
+		} else {
+			guard.jump(amd64.CondE)
+		}
+	} else if callee == nil {
 		c.movImm(scratchC, uint64(site.Callee))
 	} else {
 		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
@@ -3773,7 +3784,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// never does.
 	forwardGo := site.Forward && generic
 	miss := stub
-	if forwardGo && (site.Generic || site.Spread) {
+	if forwardGo && (site.Generic || site.Spread) || site.FromPair && generic {
 		miss = goCall()
 	}
 	// Where a check of the function by its code goes on from the one before
@@ -5178,7 +5189,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		return
 	}
-	if site.StepResult && site.ResultShape != 0 && c.enc.IterState != 0 {
+	if site.StepResult && len(site.Results) != 0 && c.enc.IterState != 0 {
 		// A loop's step's answer native code reads itself (stepResult);
 		// any other Go makes.
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
@@ -7448,37 +7459,63 @@ func (c *compiler) cellsClose(v *ssa.Value, site *ssa.CallSite, slow amd64.Label
 
 // stepResult makes call v, a loop's step's answer (ssa.CallSite's
 // StepResult), of its cursor and the result of its iterator's next, where
-// the result is an object of the site's ResultShape whose done, at
-// DoneAt, is false or true: false, its value, at ValueAt, to the call's
-// keep cell, a plain store, as a call's result is; true, the uninitialized
-// value there and the cursor's state marked done, as Go's step marks it. It
-// goes on at join; anything else goes to slow, where Go makes it. It uses
-// every scratch register.
+// the result is an object of one of the site's layouts (Results) whose
+// done is false or true: false, its value to the call's keep cell, a plain
+// store, as a call's result is; true, the uninitialized value there --
+// undefined for a destructuring's step (Fill) -- and the cursor's state
+// marked done, as Go's step marks it. It goes on at join; anything else
+// goes to slow, where Go makes it. It uses every scratch register.
 func (c *compiler) stepResult(v *ssa.Value, slow, join amd64.Label) {
-	site := v.Calls()[0]
 	cur, res := v.Args[0], v.Args[1]
 	vs := int32(c.enc.ValueSize)
 	keep := c.keepDisp(v.Index)
 	w := c.gpr(res, scratchA)
 	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
 	c.refToPtr(scratchB, refB)
-	c.heapShapeCmp(scratchB, site.ResultShape, scratchC, slow)
-	c.heapObjPropsPtr(scratchB, scratchB)
-	c.a.Load(scratchC, scratchB, int32(site.DoneAt)*vs)
-	value := c.a.NewLabel()
-	c.cmpWord(scratchC, c.enc.False)
-	c.a.Jcc(amd64.CondE, value)
-	c.cmpWord(scratchC, c.enc.True)
-	c.a.Jcc(amd64.CondNE, slow)
+	// Each layout's done and value by its positions; what follows them is
+	// the same.
+	done, store := c.a.NewLabel(), c.a.NewLabel()
+	layouts := v.Calls()[0].Results
+	for i, l := range layouts {
+		last, other := i == len(layouts)-1, slow
+		if !last {
+			other = c.a.NewLabel()
+		}
+		c.heapShapeCmp(scratchB, l.Shape, scratchC, other)
+		c.heapObjPropsPtr(scratchB, scratchB)
+		c.a.Load(scratchC, scratchB, int32(l.DoneAt)*vs)
+		value := c.a.NewLabel()
+		if l.ValueAt >= 0 {
+			c.cmpWord(scratchC, c.enc.False)
+			c.a.Jcc(amd64.CondE, value)
+		}
+		c.cmpWord(scratchC, c.enc.True)
+		c.a.Jcc(amd64.CondNE, slow)
+		c.a.Jmp(done)
+		if l.ValueAt >= 0 {
+			c.a.Bind(value)
+			c.a.Load(scratchA, scratchB, int32(l.ValueAt)*vs)
+			if !last {
+				c.a.Jmp(store)
+			}
+		}
+		if !last {
+			c.a.Bind(other)
+		}
+	}
+	c.a.Bind(store)
+	c.a.Store(c.kvr(), keep, scratchA)
+	c.a.Jmp(join)
 	// Done: no value, the cursor's state done.
+	c.a.Bind(done)
 	c.heapCursorData(scratchB, c.gpr(cur, scratchA))
 	c.movImm(scratchC, 1)
 	c.a.Store8(scratchB, c.enc.IterState+c.enc.IterDone, scratchC)
-	c.storeImm(c.kvr(), keep, c.enc.Uninitialized, scratchA)
-	c.a.Jmp(join)
-	c.a.Bind(value)
-	c.a.Load(scratchA, scratchB, int32(site.ValueAt)*vs)
-	c.a.Store(c.kvr(), keep, scratchA)
+	none := c.enc.Uninitialized
+	if v.Calls()[0].Fill {
+		none = c.enc.Undefined
+	}
+	c.storeImm(c.kvr(), keep, none, scratchA)
 	c.a.Jmp(join)
 }
 
@@ -11656,7 +11693,7 @@ func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg) {
 // VM's stack's top, its address in scratchC where *inC says so and in
 // xScratch2: the accessor's function in its register 0, where fn says the
 // callee reads it -- the site's, which the read's or the write's guards
-// found -- the receiver in 1, a setter's value in 2, as a method call's
+// found, or the accessor pair's (FromPair) -- the receiver in 1, a setter's value in 2, as a method call's
 // window has them. It uses every scratch register.
 func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, inC *bool) {
 	vs := int32(c.enc.ValueSize)
@@ -11665,7 +11702,14 @@ func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, inC
 			c.a.MovQFromX(scratchC, xScratch2)
 			*inC = true
 		}
-		c.storeImm(scratchC, 0, c.enc.TagObject|uint64(uint32(site.Callee)), scratchA)
+		if site.FromPair {
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.movImm(scratchB, c.enc.TagObject)
+			c.a.Op(amd64.Or, scratchA, scratchB, true)
+			c.a.Store(scratchC, 0, scratchA)
+		} else {
+			c.storeImm(scratchC, 0, c.enc.TagObject|uint64(uint32(site.Callee)), scratchA)
+		}
 	}
 	c.directOperand(v, v.Args[0], true, vs, inC)
 	if site.Argc == 1 {
@@ -15405,8 +15449,9 @@ func (c *compiler) stringAtOr(v *ssa.Value) {
 
 // cursorCell is ssa.OpCursorCell into v's register: of a cursor, its
 // state's iterator's cell (Index 0) where the state is not done, walks no
-// array, is no for...in's and its next's Value matches Const's Object Ref,
-// 0 otherwise; or its next's cell (Index 1); or the state's address (Index
+// array, is no for...in's and its next's Value matches Const's Object Ref
+// (or, Const 0, its next is a function that runs a closure), 0 otherwise;
+// or its next's cell (Index 1); or the state's address (Index
 // ssa.CursorState). It uses every scratch register.
 func (c *compiler) cursorCell(v *ssa.Value) {
 	x := v.Args[0]
@@ -15433,8 +15478,20 @@ func (c *compiler) cursorCell(v *ssa.Value) {
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, none)
 	c.a.Load(scratchC, scratchB, c.enc.IterNext)
-	c.cmpWord(scratchC, c.enc.TagObject|uint64(uint32(v.Const.Bits)))
-	c.a.Jcc(amd64.CondNE, none)
+	if v.Const.Bits != 0 {
+		c.cmpWord(scratchC, c.enc.TagObject|uint64(uint32(v.Const.Bits)))
+		c.a.Jcc(amd64.CondNE, none)
+	} else {
+		// Any function of a closure: not a built-in's or a bound one's,
+		// whose data has none.
+		c.heapCmpTag(scratchC, scratchA, c.enc.TagObject)
+		c.a.Jcc(amd64.CondNE, none)
+		c.a.MovRR32(scratchC, scratchC)
+		c.objectData(scratchC, refC, scratchA, c.enc.FuncData, guardLabel(c, none))
+		c.a.Load(scratchC, scratchC, c.enc.FuncClosure)
+		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		c.a.Jcc(amd64.CondE, none)
+	}
 	c.a.Lea(scratchA, scratchB, c.enc.IterIter)
 	c.a.Jmp(done)
 	c.a.Bind(none)
@@ -17134,6 +17191,26 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.LoadU32(scratchC, scratchC, at)
 		c.cmpWord(scratchC, v.Const.Bits)
 		guard.jump(amd64.CondNE)
+	case ssa.OpAccessorFn:
+		// The accessor pair's getter or setter, for the call right after it
+		// (ssa.CallSite's FromPair): kept as a call's callee checked by its
+		// code is (byCode).
+		p := c.gpr(arg(0), scratchA)
+		none, found := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Load(scratchC, p, c.enc.NumOffset)
+		c.heapCmpTag(scratchC, scratchB, c.enc.TagAccessor)
+		c.a.Jcc(amd64.CondNE, none)
+		c.valueToPtr(scratchC, scratchC)
+		at := c.enc.AccessorGetter
+		if v.Index == 1 {
+			at = c.enc.AccessorSetter
+		}
+		c.a.LoadU32(scratchC, scratchC, at)
+		c.a.Jmp(found)
+		c.a.Bind(none)
+		c.movImm(scratchC, 0)
+		c.a.Bind(found)
+		c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchC)
 	case ssa.OpCall:
 		c.call(v, c.guardFor(v))
 	case ssa.OpCallCell:

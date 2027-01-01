@@ -154,8 +154,10 @@ type mapWalk struct {
 	// next is the iterators' prototype's next as the realm made it, and
 	// found where it and %IteratorPrototype%'s [Symbol.iterator] were found
 	// last, kept while it holds.
-	next  Object
-	found genIterationCache
+	// nextSlot is where it was made on the iterators' prototype.
+	next     Object
+	nextSlot int32
+	found    genIterationCache
 }
 
 // noteMapWalk notes the methods the realm has just made on p, the Maps' (k 0)
@@ -164,7 +166,8 @@ func noteMapWalk[_ any](r *Runtime, k int, p, ip Object, kind mapIterKind) {
 	w := &r.mapWalks[k]
 	w.slot, w.kind = r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.iterator)), kind
 	w.iterFn = r.objValAt(p, int(w.slot)).Object()
-	w.next = r.objGetOwn(ip, atomNext).value().Object()
+	w.nextSlot = r.objFindOwn(ip, atomNext)
+	w.next = r.objValAt(ip, int(w.nextSlot)).Object()
 }
 
 // mapCursorOf is startForOf's cursor over o, a Map's or a Set's iterator of

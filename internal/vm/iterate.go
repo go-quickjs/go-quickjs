@@ -463,13 +463,14 @@ func (r *Runtime) shapeKeys(o Object) *forInKeys {
 				c.atoms = append(c.atoms, k)
 				c.slots = append(c.slots, i)
 				if r.objShape(o).keys[i].flags&propAccessor != 0 {
-					c.copyable = false
+					c.copyable, c.getters = false, true
 				}
 			}
 		}
 		for _, p := range r.objKeys(o) {
 			if p.flags&(propEnumerable|propPrivate|propDeleted) == propEnumerable && r.atoms.IsSymbol(p.key) {
-				c.copyable = false
+				c.copyable, c.getters = false, false
+				break
 			}
 		}
 		keepForIn[struct{}](r, s, c)
@@ -555,6 +556,12 @@ func (r *Runtime) startForOf(v Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	return r.openIterator(iter)
+}
+
+// openIterator is the cursor of iter, what an iterable's Symbol.iterator
+// returned.
+func (r *Runtime) openIterator(iter Value) (Value, error) {
 	if iter.IsHeapRef() {
 		r.heap.PinValue(iter.HeapValue())
 	}
@@ -816,10 +823,6 @@ func (r *Runtime) closeIter(cursor Value) {
 
 // spreadInto appends the elements of an iterable to an array.
 func (r *Runtime) spreadInto(arr Object, src Value) error {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(Obj(arr).HeapValue())
-	r.heap.PinValue(src.HeapValue())
 	before := cap(r.objElemsRoom(arr))
 	// A plain dense array is copied directly, without the protocol's iterator
 	// and a result for each element: by far the common case.
@@ -870,7 +873,7 @@ func (r *Runtime) plainDenseElems(src Value) ([]Value, bool) {
 
 // spreadElems is plainDenseElems that takes an array with holes too, which
 // it says it has: its iteration gives undefined for each (objAppendHoley),
-// where no prototype of it has an element or an index (objElemsWatched).
+// where no prototype of it has an element or an index (noInheritedIndices).
 func (r *Runtime) spreadElems(src Value) (elems []Value, holes, ok bool) {
 	if !src.IsObject() {
 		return nil, false, false
@@ -884,7 +887,7 @@ func (r *Runtime) spreadElems(src Value) (elems []Value, holes, ok bool) {
 	if headFlags(h)&objSharedElems == 0 {
 		for _, el := range elems {
 			if isHole(el) {
-				return elems, true, r.headProto(h, r.headShape(h)) == r.proto.array && r.objFlags(r.proto.array)&objElemsWatched != 0
+				return elems, true, r.headProto(h, r.headShape(h)) == r.proto.array && r.noInheritedIndices(o)
 			}
 		}
 	}
@@ -913,10 +916,12 @@ func (r *Runtime) objAppendHoley(o Object, elems []Value) {
 func (r *Runtime) usesIntrinsicArrayIterator(o Object) bool {
 	// Its atom, which the symbol keeps; 0, no key's, while it has none.
 	key := Atom((*heap.SymbolObj)(r.refs.Ptr(heap.Ref(r.wellKnown.iterator))).Atom)
-	if h := r.head(o); headClass(h) == ClassArray && r.refs.PropsLen(h) == 0 && r.headProto(h, r.headShape(h)) == r.proto.array &&
-		r.intrinsicSlot(r.proto.array, r.arrayIteratorSlot, key, r.arrayValuesFn) &&
-		r.intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
-		return true
+	if h := r.head(o); headClass(h) == ClassArray && r.refs.PropsLen(h) == 0 && r.headProto(h, r.headShape(h)) == r.proto.array {
+		method, ok := r.slotData(r.proto.array, r.arrayIteratorSlot, key)
+		next, nextOK := r.slotData(r.proto.arrayIter, r.arrayNextSlot, atomNext)
+		if ok && nextOK {
+			return method.sameBits(Obj(r.arrayValuesFn)) && next.sameBits(Obj(r.arrayIterNextFn))
+		}
 	}
 	// The iterator's next is called for each element, so a replaced one is
 	// as much a different way of iterating as a replaced Symbol.iterator.
@@ -946,6 +951,69 @@ func (r *Runtime) intrinsicSlot(o Object, i int32, key Atom, fn Object) bool {
 	}
 	k := &r.headShape(h).keys[i]
 	return k.key == key && k.flags&(propDeleted|propAccessor|propPrivate) == 0 && r.headVal(h, i).sameBits(Obj(fn))
+}
+
+// slotData is the value of o's data property key where it is at i, the place
+// it was made at, and whether it is there still: deleted, or an accessor now,
+// or made again elsewhere, it is to be looked up.
+func (r *Runtime) slotData(o Object, i int32, key Atom) (Value, bool) {
+	h := r.head(o)
+	if uint32(i) >= r.refs.PropsLen(h) {
+		return Undefined, false
+	}
+	k := &r.headShape(h).keys[i]
+	return r.headVal(h, i), k.key == key && k.flags&(propDeleted|propAccessor|propPrivate) == 0
+}
+
+// iteratorMethod is v[Symbol.iterator], read where the realm made it for an
+// array, a Map or a Set that has no property of its own and inherits from its
+// realm's prototype.
+func (r *Runtime) iteratorMethod(v Value) (Value, error) {
+	key := r.atoms.internSymbol(r.wellKnown.iterator)
+	if v.IsObject() {
+		if h := r.head(v.Object()); r.refs.PropsLen(h) == 0 {
+			p, slot := Object(0), int32(0)
+			switch headClass(h) {
+			case ClassArray:
+				p, slot = r.proto.array, r.arrayIteratorSlot
+			case ClassMap:
+				p, slot = r.proto.mapProto, r.mapWalks[0].slot
+			case ClassSet:
+				p, slot = r.proto.setProto, r.mapWalks[1].slot
+			}
+			if p != 0 && r.headProto(h, r.headShape(h)) == p {
+				if m, ok := r.slotData(p, slot, key); ok {
+					return m, nil
+				}
+			}
+		}
+	}
+	return r.getValueProp(v, key)
+}
+
+// iteratorNext is iter.next, read where the realm made it for an array's, a
+// Map's or a Set's iterator, as iteratorMethod reads the method.
+func (r *Runtime) iteratorNext(iter Value) (Value, error) {
+	if iter.IsObject() {
+		if h := r.head(iter.Object()); headClass(h) == ClassIterator && r.refs.PropsLen(h) == 0 {
+			slot := int32(-1)
+			p := r.headProto(h, r.headShape(h))
+			switch p {
+			case r.proto.arrayIter:
+				slot = r.arrayNextSlot
+			case r.proto.mapIter:
+				slot = r.mapWalks[0].nextSlot
+			case r.proto.setIter:
+				slot = r.mapWalks[1].nextSlot
+			}
+			if slot >= 0 && p != 0 {
+				if next, ok := r.slotData(p, slot, atomNext); ok {
+					return next, nil
+				}
+			}
+		}
+	}
+	return r.getValueProp(iter, atomNext)
 }
 
 func (r *Runtime) generatorIteration(o Object) Object {
@@ -1050,6 +1118,8 @@ func (r *Runtime) copyDataProps(target Object, src Value) error {
 			}
 		}
 		return nil
+	} else if c != nil && c.getters {
+		return r.copyGetters(target, o, src, c)
 	}
 	if r.objHasRecord(o) {
 		// An object with a record of its index keys: its names as a
@@ -1104,6 +1174,50 @@ func (r *Runtime) copyKeyedProps(target, o Object, src Value) error {
 	if r.objClass(target) == ClassObject && len(keys) > 1 {
 		r.reserveProps(target, int(r.objValn(target))+len(keys))
 	}
+	return r.copyKeys(target, o, src, keys)
+}
+
+// copyGetters is copyKeyedProps of a plain object o whose layout has its enumerable
+// keys, c, all of them strings and some of them accessors: while o keeps the
+// layout, a key is where the layout has it, with the layout's flags, and
+// nothing is looked up on o. A getter may give o another -- by a key added,
+// deleted or redefined -- and from there on the keys left, which are those that
+// o had as the copy began, are looked up one by one.
+func (r *Runtime) copyGetters(target, o Object, src Value, c *forInKeys) error {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(c.atoms)
+	if r.objClass(target) == ClassObject && len(c.atoms) > 1 {
+		r.reserveProps(target, int(r.objValn(target))+len(c.atoms))
+	}
+	s := r.objShape(o)
+	for i, k := range c.atoms {
+		if r.objShape(o) != s {
+			return r.copyKeys(target, o, src, c.atoms[i:])
+		}
+		if err := r.tick(); err != nil {
+			return err
+		}
+		v := r.objVals(o)[c.slots[i]]
+		if s.keys[c.slots[i]].flags&propAccessor != 0 {
+			g, _, ok := r.accessorOf(v)
+			if v = Undefined; ok && g != 0 {
+				var err error
+				if v, err = r.callScriptMethod(Obj(g), src, nil); err != nil {
+					return err
+				}
+			}
+		}
+		if err := r.defineOwnProp(target, k, v, propDefault); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyKeys defines on target what o has under keys, which are held: those it has
+// still, and which are enumerable.
+func (r *Runtime) copyKeys(target, o Object, src Value, keys []Atom) error {
 	for _, k := range keys {
 		if err := r.tick(); err != nil {
 			return err
@@ -1708,9 +1822,26 @@ func (r *Runtime) iterCloseNormal(cursor Value) error {
 		return err
 	}
 	if !obj {
-		return r.throwTypeError("the iterator's return method must return an object")
+		return r.throwReturnResult()
 	}
 	return nil
+}
+
+// throwReturnResult is the TypeError of an iterator's return method that
+// returned no object.
+func (r *Runtime) throwReturnResult() error {
+	return r.throwTypeError("the iterator's return method must return an object")
+}
+
+// closeCursor closes the cursor v, a loop's or a pattern's left before its
+// end (iterCloseNormal), which is then the next cursor's to take.
+func (r *Runtime) closeCursor(v Value) error {
+	cur := r.cursorOf(v)
+	err := r.iterCloseNormal(v)
+	if cur != nil && err == nil {
+		cur.released = true
+	}
+	return err
 }
 
 // iterReturn calls ret, iter's return method, as a close calls it, and

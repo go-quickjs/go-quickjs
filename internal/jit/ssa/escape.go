@@ -1204,7 +1204,7 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 		if v.Op == OpLoadCell && i == 0 {
 			return
 		}
-		if r == rolePropCell && v.Op == OpAccessorIs {
+		if r == rolePropCell && (v.Op == OpAccessorIs || v.Op == OpAccessorFn) {
 			// The accessor of a property its prototypes have (flow).
 			return
 		}
@@ -1799,7 +1799,7 @@ func (e *escaper) flow() {
 				}
 				continue
 			}
-			if v.Op == OpAccessorIs {
+			if v.Op == OpAccessorIs || v.Op == OpAccessorFn {
 				// The cell is a prototype's (escHolder), whose accessor
 				// the object not made reads as one made does; an accessor
 				// of its own is no value the code holds.

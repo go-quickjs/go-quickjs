@@ -2185,6 +2185,8 @@ func (l *regLowering) lowerCold(pc int, w bytecode.RInstr) {
 		// From a pool the VM fills with its pattern's, as an object
 		// literal's.
 		l.emit(ir.Instruction{Op: ir.ObjectLiteral, Dest: int(a)}, false)
+	case bytecode.RTemplateObject:
+		l.emit(ir.Instruction{Op: ir.TemplateObject, Dest: int(a), Key: w.BC()}, false)
 	case bytecode.RIterClose:
 		if w.X() == bytecode.RIterCloseForIn {
 			// A for-in's cursor, which closing marks done for the next

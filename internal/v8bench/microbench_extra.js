@@ -8425,3 +8425,113 @@ function new_map_in_call(n)
     global_res = s;
     return n;
 }
+
+/* a for-of loop over an iterator whose next is a closure of its own, as
+   a function that returns one makes it */
+function extra_closure_range(n)
+{
+    var i = 0;
+    return {
+        next: function () {
+            if (i < n)
+                return { value: i++, done: false };
+            return { value: undefined, done: true };
+        },
+        [Symbol.iterator]: function () { return this; }
+    };
+}
+
+function iterator_for_of_closure(n)
+{
+    var j, v, sum = 0;
+    for(j = 0; j < n; j++) {
+        for (v of extra_closure_range(100))
+            sum += v;
+    }
+    global_res = sum;
+    return n * 100;
+}
+
+/* a for-of loop left by a break over an iterator whose methods, its return
+   among them, are closures of its own */
+function extra_closure_source(n)
+{
+    var i = 0;
+    return {
+        [Symbol.iterator]: function () { return this; },
+        next: function () { return { value: i++, done: i > n }; },
+        return: function () { n = 0; return {}; }
+    };
+}
+
+function iterator_break_closure(n)
+{
+    var j, v, sum = 0;
+    for(j = 0; j < n; j++) {
+        for (v of extra_closure_source(10)) {
+            if (v === 2)
+                break;
+            sum += v;
+        }
+    }
+    global_res = sum;
+    return n;
+}
+
+/* a pattern's elements from such an iterator */
+function iterator_pattern_closure(n)
+{
+    var j, sum = 0;
+    for(j = 0; j < n; j++) {
+        var [a, b] = extra_closure_source(10);
+        sum += a + b;
+    }
+    global_res = sum;
+    return n;
+}
+
+/* the getter of an object literal, of which each object has its own */
+function extra_getter_point(x)
+{
+    return { get x() { return x; } };
+}
+
+function getter_literal(n)
+{
+    var i, j, p, sum = 0;
+    for(j = 0; j < n; j++) {
+        p = extra_getter_point(j);
+        for(i = 0; i < 10; i++)
+            sum += p.x;
+    }
+    global_res = sum;
+    return n * 10;
+}
+
+/* a tagged template, whose strings are one frozen array */
+function extra_tag(s, a, b)
+{
+    return s.length + s[0].length + a + b;
+}
+
+function template_tag(n)
+{
+    var j, sum = 0;
+    for(j = 0; j < n; j++)
+        sum += extra_tag`a ${j} b ${1} c`;
+    global_res = sum;
+    return n;
+}
+
+/* a frozen array's elements */
+function array_read_frozen(n)
+{
+    var a = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
+    var i, j, sum = 0;
+    for(j = 0; j < n; j++) {
+        for(i = 0; i < 8; i++)
+            sum += a[i];
+    }
+    global_res = sum;
+    return n * 8;
+}

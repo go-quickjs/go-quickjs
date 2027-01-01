@@ -645,7 +645,7 @@ func jitSnapCopy[T any](s []T) []T { return slices.Clone(s) }
 // 4 KB there had put A's range a page on (docs/optimizing.md, "The layout
 // lock").
 var jitSnapOps = [...][]ir.Op{
-	snapNativeCalls:    {ir.Host, ir.PropertyRead, ir.PropertyWrite, ir.BindingRead, ir.ReferenceRead, ir.BindingWrite, ir.FieldDefine, ir.Rethrow, ir.IterStep},
+	snapNativeCalls:    {ir.Host, ir.PropertyRead, ir.PropertyWrite, ir.BindingRead, ir.ReferenceRead, ir.BindingWrite, ir.FieldDefine, ir.Rethrow, ir.IterStep, ir.IterClose},
 	snapBigInt:         {ir.Binary, ir.Unary, ir.Branch, ir.StringAdd, ir.Update},
 	snapFrequency:      {ir.Host, ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead},
 	snapOperands:       {ir.Binary, ir.Unary, ir.Branch, ir.Update},
@@ -678,7 +678,7 @@ var jitSnapOps = [...][]ir.Op{
 	snapFromCharCode:   {ir.Host},
 	snapInline:         {ir.Host},
 	snapInlineTargets:  {ir.Host},
-	snapStringCell:     {ir.StringConst},
+	snapStringCell:     {ir.StringConst, ir.TemplateObject},
 	snapDefine:         {ir.FieldDefine},
 	snapStringContent:  {ir.StringConst},
 	snapForEach:        {ir.Host},

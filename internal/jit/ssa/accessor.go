@@ -147,6 +147,14 @@ func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 	if a.Setter {
 		kind = AccessorSet
 	}
+	if len(a.Calls) != 0 && b.goCalls() {
+		out := make([]*CallSite, 0, len(a.Calls))
+		for _, c := range a.Calls {
+			c.Accessor, c.Key, c.Method, c.Argc, c.FromPair = kind, a.Property.Key, true, b2i(a.Setter), true
+			out = append(out, b.f.callSite(c))
+		}
+		return out
+	}
 	if a.Call != nil {
 		c := *a.Call
 		c.Accessor, c.Key, c.Method, c.Argc = kind, a.Property.Key, true, b2i(a.Setter)
@@ -161,7 +169,8 @@ func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 // accessorOp is a property read or write whose site found an accessor
 // (AccessorSite): the receiver checked, as a read of a property its cache
 // found on a prototype checks it, and the accessor there checked to be the
-// one compiled for; then the getter or setter inlined, or called -- or,
+// one compiled for -- or, of a site that met several, its function read
+// for the call to check (OpAccessorFn); then the getter or setter inlined, or called -- or,
 // where Go makes the read or write, nothing checked. A call's result is a
 // read's; a setter's is dropped. A private member's key is checked first.
 func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorSite, operand func(ir.Operand) *Value,
@@ -224,8 +233,13 @@ func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorS
 	cell := b.guardOf(blk, state, OpPropCell, Source, ir.HostExit, object)
 	cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 	f.setProperty(cell, holders, site.Cases, nil, nil)
-	is := b.guardOf(blk, state, OpAccessorIs, None, ir.HostExit, cell)
-	is.Const, is.Index = ir.Value{Bits: uint64(a.Function)}, b2i(a.Setter)
+	if len(calls) != 0 && calls[0].FromPair {
+		fn := f.newValue(blk, OpAccessorFn, None, cell)
+		fn.Index = b2i(a.Setter)
+	} else {
+		is := b.guardOf(blk, state, OpAccessorIs, None, ir.HostExit, cell)
+		is.Const, is.Index = ir.Value{Bits: uint64(a.Function)}, b2i(a.Setter)
+	}
 	if fr != nil {
 		b.accessorInline(blk, fr, recv, value, state)
 		return

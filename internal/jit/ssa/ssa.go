@@ -503,6 +503,11 @@ const (
 	// (AccessorSite). The pair is the holder's, which a redefinition
 	// changes in place, without a new shape.
 	OpAccessorIs // source -> none
+	// OpAccessorFn stores in the context, as the function the call right
+	// after it calls (its level's CallCallee), the getter of the accessor
+	// in a property's cell (Args[0]) -- or, Index 1, its setter -- or none,
+	// where the accessor has none (CallSite's FromPair). It never exits.
+	OpAccessorFn // source -> none
 	// OpCellNone is whether a cell, a megamorphic read's that may find no
 	// property (InlineCache's Try), is none.
 	OpCellNone // source -> bool
@@ -667,7 +672,8 @@ const (
 	// OpCursorCell is a for...of loop's cursor's iterator's cell, Index 0
 	// -- the value the step calls next on -- where the cursor is one not
 	// done that steps by calling a next, no array's nor a for...in's, and
-	// its next is the function object at Const's address; or none (0)
+	// its next is the function object at Const's address, or, Const's bits
+	// 0, any function that runs a closure's code; or none (0)
 	// otherwise. Index 1 is its next's cell, read where Index 0's is some.
 	// It never exits: what is none Go steps (iterStep's split). The cells
 	// are the cursor's, which nothing writes once it is made. Index 2
@@ -843,7 +849,7 @@ var opNames = [...]string{
 	OpCall: "call", OpCallCell: "callcell", OpSqrtF64: "sqrtf", OpAbsF64: "absf", OpInstanceOf: "instanceof", OpTypeIs: "typeis",
 	OpCheckTrue: "checktrue", OpConstCell: "constcell", OpUpvalueCell: "upvaluecell", OpUpvalueStale: "upvaluestale", OpLocalCell: "localcell", OpPowF64: "powf",
 	OpMaxF64: "maxf", OpMinF64: "minf", OpFloorF64: "floorf", OpCeilF64: "ceilf", OpTruncF64: "truncf", OpRoundF64: "roundf",
-	OpSignF64: "signf", OpFroundF64: "froundf", OpMathCall: "mathcall", OpRandomF64: "randomf", OpAccessorIs: "accessoris",
+	OpSignF64: "signf", OpFroundF64: "froundf", OpMathCall: "mathcall", OpRandomF64: "randomf", OpAccessorIs: "accessoris", OpAccessorFn: "accessorfn",
 	OpCellNone: "cellnone", OpObjectIs: "objectis", OpTailShallow: "tailshallow", OpJoinCheck: "joincheck",
 	OpBigUnbox: "bigunbox", OpBigBox: "bigbox", OpBigCell: "bigcell", OpNewTarget: "newtarget", OpAddI64: "addi64", OpSubI64: "subi64", OpMulI64: "muli64", OpCmpI64: "cmpi64", OpConstI64: "consti64",
 	OpBigUnboxU64: "bigunboxu", OpBigLow: "biglow", OpBigSign: "bigsign", OpAddW: "addw", OpSubW: "subw", OpMulW: "mulw",

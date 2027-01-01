@@ -127,6 +127,15 @@ type AccessorSite struct {
 	Setter   bool
 	Inline   *InlineSite
 	Call     *CallSite
+	// Calls are, at a site that has met accessors of more than one function
+	// -- the classes' of a hierarchy, each its own, or an object literal's,
+	// whose getter each object is given a closure of -- the native calls of
+	// those it has met, Inline and Call nil: the function is read from the
+	// accessor the property has (OpAccessorFn) and called as a call's
+	// function is, by its object, by its code (CallSite's ByCode) or, past
+	// them, through its link (the first's Generic); one none of them calls,
+	// Go's.
+	Calls []CallSite
 }
 
 // AccessorFeedback is Feedback that knows the property reads and writes
@@ -1701,8 +1710,9 @@ type IntrinsicFeedback interface {
 
 // ConstantFeedback is Feedback that keeps string constants in cells: the
 // address of the cell the constant pushed at pc is in, which the VM keeps
-// alive and unchanged (ir.StringConst), and the word it holds, which code may
-// hold in the cell's place for as long.
+// alive and unchanged (ir.StringConst), or a tagged template's strings
+// (ir.TemplateObject), and the word it holds, which code may hold in the
+// cell's place for as long.
 type ConstantFeedback interface {
 	StringCell(pc int) (cell uintptr, word uint64, ok bool)
 }
@@ -2386,13 +2396,19 @@ type CallSite struct {
 	// cursor and the result of its iterator's next, which native code
 	// called (iterStep's userStep): Go's iterator protocol on it -- an
 	// object, its done, then its value -- but where native code reads it,
-	// a result of ResultShape whose done is false or true, its own data
-	// properties done and value at the positions DoneAt and ValueAt; the
-	// next value, or, done, the uninitialized value, the cursor marked
-	// done.
-	StepResult                   bool
-	ResultShape                  uintptr
-	DoneAt, ValueAt              int
+	// a result of one of the layouts Results whose done is false or true;
+	// the next value, or, done, the uninitialized value -- undefined for a
+	// destructuring's step (Fill) -- the cursor marked done.
+	StepResult bool
+	Results    []ResultLayout
+	// Iter, not 0, is the part of a for...of's start or of a cursor's
+	// close this call of Go makes (abi.IterMethod and its kind), native
+	// code calling the method between two (iterStart, iterClose).
+	Iter uint8
+	// FromPair marks an accessor's native call (Accessor) whose function
+	// the accessor's pair has at run time (AccessorSite's Calls), found
+	// right before it (OpAccessorFn), rather than Callee's.
+	FromPair                     bool
 	Params, LocalCount, MaxStack int
 	ThisSlot                     int
 	Coerce                       bool
@@ -5284,7 +5300,7 @@ func (b *builder) hostOf(pc int) bool {
 	case ir.ObjectLiteral, ir.ArrayLiteral:
 		_, _, ok := b.literal(pc)
 		return !ok
-	case ir.StringConst:
+	case ir.StringConst, ir.TemplateObject:
 		_, _, ok := b.stringCell(pc)
 		return !ok
 	case ir.BigIntConst:
@@ -9596,11 +9612,19 @@ func (b *builder) iterStep(blk *Block, pc int, in ir.Instruction, operand func(i
 	is.Uses++
 }
 
+// ResultLayout is the layout of an iterator's next's result, its own data
+// properties: its shape, and the positions of its done and its value -- no
+// value, -1, in the result of an iterator's end that says only that.
+type ResultLayout struct {
+	Shape           uintptr
+	DoneAt, ValueAt int
+}
+
 // stepCalls are the native calls of register code's loop's step at pc,
 // in, of its iterator's next (StepCallFeedback), and the site of its
 // answer's call of Go (CallSite's StepResult), or none.
 func (b *builder) stepCalls(pc int, in ir.Instruction) (calls []*CallSite, result *CallSite) {
-	if b.fb == nil || b.p.Origin == nil || in.When || in.Rest || b.cur != b.root || !b.goCalls() {
+	if b.fb == nil || b.p.Origin == nil || in.Rest || b.cur != b.root || !b.goCalls() {
 		return nil, nil
 	}
 	sites := b.fb.NativeCalls(pc)
@@ -9608,7 +9632,7 @@ func (b *builder) stepCalls(pc int, in ir.Instruction) (calls []*CallSite, resul
 		switch site := &sites[i]; {
 		case site.Go == GoCall && site.StepResult:
 			result = site
-		case site.Go == 0 && site.Method && site.Argc == 0 && site.Window != 0 && site.Pool == 0 && !site.Super && !site.Forward && site.Via == 0 && len(calls) == 0:
+		case site.Go == 0 && site.Method && site.Argc == 0 && site.Window != 0 && site.Pool == 0 && !site.Super && !site.Forward && site.Via == 0:
 			calls = append(calls, site)
 		}
 	}
@@ -9618,7 +9642,8 @@ func (b *builder) stepCalls(pc int, in ir.Instruction) (calls []*CallSite, resul
 	return calls, result
 }
 
-// userStep makes in, register code's loop's step at pc, whose cursor steps
+// userStep makes in, register code's loop's or destructuring's step at pc,
+// whose cursor steps
 // an iterator of a next its feedback knows (stepCalls) -- an iterator
 // written in script, such as a class's [Symbol.iterator] returns -- by a
 // native call of the next, as any native call of a function is made,
@@ -9634,14 +9659,23 @@ func (b *builder) stepCalls(pc int, in ir.Instruction) (calls []*CallSite, resul
 // on it as iterStep's.
 func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, operand func(ir.Operand) *Value) bool {
 	calls, result := b.stepCalls(pc, in)
-	if calls == nil || on == nil {
+	if calls == nil || on == nil && !in.When {
 		return false
 	}
 	f := b.f
+	if in.When {
+		// The feedback's sites are read-only.
+		fill := *result
+		fill.Fill = true
+		result = f.callSite(fill)
+	}
 	st := b.state(blk, pc)
 	cursor := operand(in.Left)
 	iterCell := f.newValue(blk, OpCursorCell, Source, cursor)
-	iterCell.Const = ir.Value{Bits: uint64(calls[0].Callee)}
+	if len(calls) == 1 && !calls[0].Generic {
+		// 0 for a next checked by its code: any function of script's.
+		iterCell.Const = ir.Value{Bits: uint64(calls[0].Callee)}
+	}
 	none := f.newValue(blk, OpCellNone, Bool, iterCell)
 	gen, nat, cont := b.split(blk, none, true)
 	keep := func() int {
@@ -9661,7 +9695,7 @@ func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, ope
 	}
 	// Go's step, as iterStep makes it.
 	gens, next := b.genSteps(pc)
-	_, r0 := made(gen, []*Value{cursor}, f.oneSite(CallSite{Go: GoCall, Step: true, ThisSlot: -1, MapNexts: b.mapNexts(), Gens: gens, GenNext: next}))
+	_, r0 := made(gen, []*Value{cursor}, f.oneSite(CallSite{Go: GoCall, Step: true, Fill: in.When, ThisSlot: -1, MapNexts: b.mapNexts(), Gens: gens, GenNext: next}))
 	// The next called natively, on the iterator, of no argument: its
 	// window made of the two, its result its answer, whose protocol the
 	// call of Go after it makes but where native code does.
@@ -9684,6 +9718,11 @@ func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, ope
 	// Where both meet, the step's value: the loop's end's test of it, and
 	// its register where the loop goes on (stepOn), as iterStep's.
 	r := f.newValue(cont, OpPhi, Tagged, r0, r1)
+	if in.When {
+		// A destructuring's: its value, undefined once done.
+		b.assign(in.Dest, cont, r)
+		return true
+	}
 	if b.stepOn == nil {
 		b.stepOn = map[*Block]stepDef{}
 	}
@@ -9696,6 +9735,131 @@ func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, ope
 	st.addUse()
 	cont.Control = is
 	is.Uses++
+	return true
+}
+
+// iterCalls are the native calls, at the root, of the method the
+// protocol's instruction at pc calls -- a for...of's start its iterable's
+// Symbol.iterator, a cursor's close its iterator's return -- as a loop's
+// step's are of its iterator's next (stepCalls), or none.
+func (b *builder) iterCalls(pc int) (calls []*CallSite) {
+	if b.fb == nil || !b.wholeAt(pc) {
+		return nil
+	}
+	sites := b.fb.NativeCalls(pc)
+	for i := range sites {
+		if site := &sites[i]; site.Go == 0 && site.Method && site.Argc == 0 && site.Window != 0 && site.Pool == 0 && !site.Super && !site.Forward && site.Via == 0 {
+			calls = append(calls, site)
+		}
+	}
+	return calls
+}
+
+// iterPart is a call of Go, or, of sites, of a function natively, a part
+// of the protocol's instruction whose state is st makes in blk, of args,
+// and its result.
+func (b *builder) iterPart(blk *Block, st *FrameState, sites []*CallSite, args ...*Value) (call, kept *Value) {
+	f := b.f
+	call = f.newValue(blk, OpCall, Tagged, args...)
+	f.cache(call).Calls = sites
+	call.Aux, call.State, call.Index = int(ir.HostExit), st, f.Keeps
+	f.Keeps++
+	st.addUse()
+	cell := f.newValue(blk, OpCallCell, Source, call)
+	kept = f.newValue(blk, OpKept, Tagged, cell, call)
+	kept.Shadow = cell
+	return call, kept
+}
+
+// iterMethod splits blk on whether Go's part part (abi.IterMethod,
+// abi.IterReturn) finds on x a method native code may call: other is where
+// it finds none, for Go to make the instruction whole, nat where it does.
+func (b *builder) iterMethod(blk *Block, st *FrameState, part uint8, x *Value) (other, nat, cont *Block, method *Value) {
+	f := b.f
+	_, method = b.iterPart(blk, st, f.oneSite(CallSite{Go: GoCall, Iter: part, Argc: 1, ThisSlot: -1}), x)
+	no := f.newValue(blk, OpConst, Tagged)
+	no.Const = ir.Value{Kind: ir.Uninitialized}
+	// Never left: the constant is no string (OpEqTagged).
+	is := f.newValue(blk, OpEqTagged, Bool, method, no)
+	is.Aux, is.State, is.Index = int(ir.HostExit), st, 1
+	st.addUse()
+	other, nat, cont = b.split(blk, is, true)
+	return other, nat, cont, method
+}
+
+// iterStart makes in, register code's for...of's or pattern's start at pc
+// whose iterable's Symbol.iterator its feedback knows (iterCalls), by a
+// native call of that method between two parts Go makes without a frame
+// where they run nothing: the method's lookup (abi.IterMethod), and the
+// cursor of the iterator it returned (abi.IterOpen). An iterable of
+// anything else -- an array, a generator, a built-in, one whose method a
+// getter gives -- Go starts on a branch of its own, as whole has it. Each
+// such start had been one call of Go, the method called from it, which
+// cost more than the interpreter's. It reports whether it made it.
+func (b *builder) iterStart(blk *Block, pc int, in ir.Instruction) bool {
+	if b.p.Code[pc].Extra != 1 || in.Dest < 0 {
+		return false
+	}
+	calls := b.iterCalls(pc)
+	if len(calls) == 0 {
+		return false
+	}
+	f := b.f
+	var start *CallSite
+	sites := b.fb.NativeCalls(pc)
+	if site := &sites[len(sites)-1]; site.ForOf && site.Argc == 1 {
+		start = site
+	} else {
+		return false
+	}
+	reads, _, dest, _ := in.WholeOperands(b.p.Regs)
+	st := b.state(blk, pc)
+	x := b.read(reads[0], blk)
+	other, nat, cont, method := b.iterMethod(blk, st, abi.IterMethod, x)
+	_, r0 := b.iterPart(other, st, f.siteOf(start), x)
+	call, it := b.iterPart(nat, st, calls, x, method)
+	// It consumes none of the frame's registers: its window is no one's.
+	call.IC.Consumed = 0
+	_, r1 := b.iterPart(nat, st, f.oneSite(CallSite{Go: GoCall, Iter: abi.IterOpen, Argc: 1, ThisSlot: -1}), it)
+	f.HostsLeft = append(f.HostsLeft, pc)
+	if b.hasCells() {
+		// The method may assign a captured binding.
+		b.reloadAfterCall(other)
+		b.reloadAfterCall(nat)
+	}
+	b.assign(dest, cont, f.newValue(cont, OpPhi, Tagged, r0, r1))
+	return true
+}
+
+// iterClose makes in, register code's close at pc of a cursor whose
+// iterator's return method its feedback knows (iterCalls), as iterStart
+// makes a start: the method found (abi.IterReturn), called natively, and
+// the protocol on its result (abi.IterReturned), which throws of one that
+// is no object. Any other cursor Go closes, on a branch of its own. It
+// reports whether it made it.
+func (b *builder) iterClose(blk *Block, pc int, in ir.Instruction) bool {
+	calls := b.iterCalls(pc)
+	if len(calls) == 0 {
+		return false
+	}
+	f := b.f
+	st := b.state(blk, pc)
+	cursor := b.read(in.Left.Slot, blk)
+	other, nat, _, method := b.iterMethod(blk, st, abi.IterReturn, cursor)
+	b.iterPart(other, st, f.oneSite(CallSite{Go: GoCall, Whole: true, Argc: 1, ThisSlot: -1}), cursor)
+	// The cell is there: IterReturn answers a method of a cursor of an
+	// iterator whose next is a script's function alone, as it asks.
+	cell := f.newValue(nat, OpCursorCell, Source, cursor)
+	iter := f.newValue(nat, OpLoadCell, Tagged, cell)
+	iter.Shadow = cell
+	call, res := b.iterPart(nat, st, calls, iter, method)
+	call.IC.Consumed = 0
+	b.iterPart(nat, st, f.oneSite(CallSite{Go: GoCall, Iter: abi.IterReturned, Argc: 2, ThisSlot: -1}), cursor, res)
+	f.HostsLeft = append(f.HostsLeft, pc)
+	if b.hasCells() {
+		b.reloadAfterCall(other)
+		b.reloadAfterCall(nat)
+	}
 	return true
 }
 
@@ -10878,7 +11042,7 @@ func (b *builder) plan() error {
 			}
 		case ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead,
 			ir.StringMethod, ir.StringCode, ir.BindingWrite, ir.BindingCheck, ir.Resolved, ir.ObjectLiteral, ir.FieldDefine,
-			ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Closure, ir.CloseUpvalues, ir.HasProperty,
+			ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.TemplateObject, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Closure, ir.CloseUpvalues, ir.HasProperty,
 			ir.DeleteProperty, ir.ArgumentRead, ir.NewTarget:
 			// What native code does not do exits to Go, which resumes after
 			// it. A fixed global's check only deoptimizes: the binding can
@@ -11061,7 +11225,7 @@ func (b *builder) plan() error {
 			b.edge(blk, b.blockAt[last.Target])
 			b.edge(blk, b.blockAt[end+1])
 		case ir.Host, ir.Call, ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead, ir.BindingWrite, ir.BindingCheck,
-			ir.ObjectLiteral, ir.FieldDefine, ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueRead, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Rethrow,
+			ir.ObjectLiteral, ir.FieldDefine, ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.TemplateObject, ir.UpvalueRead, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Rethrow,
 			ir.Closure, ir.CloseUpvalues, ir.HasProperty, ir.DeleteProperty, ir.ArgumentRead, ir.NewTarget:
 			if fr := b.inlined[end]; fr != nil {
 				// Into the callee, whose returns go to the block after it.
@@ -13822,7 +13986,13 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// its iterator's chain has a return method (WalkedCloseFeedback);
 		// Go closes any other -- by a call of Go native code goes on after
 		// (GoIterClose, Index 1) where that runs no script, a generator's
-		// a destructuring left suspended, after an exit otherwise.
+		// a destructuring left suspended, after an exit otherwise. Where
+		// one did leave (Generic), Go closes each by a call on the frame,
+		// native code going on after it: an iterator with a return method
+		// of the script's had left at every loop it was broken from.
+		if b.fb != nil && b.fb.Generic(pc) && (b.iterClose(blk, pc, in) || b.whole(blk, pc, in, gd)) {
+			break
+		}
 		c := gd.guard(OpIterClosed, None, ir.HostExit, operand(in.Left))
 		if w, ok := b.fb.(WalkedCloseFeedback); ok {
 			c.Const.Bits = uint64(w.WalkedCloseCell())
@@ -14197,7 +14367,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		w := gd.guard(OpPropWrite, None, ir.HostExit, cell, x)
 		w.Key, w.Upvalue = upvalueKey, true
 		b.write(slot, blk, x)
-	case ir.StringConst:
+	case ir.StringConst, ir.TemplateObject:
 		cell, word, ok := b.stringCell(pc)
 		if !ok {
 			blk.ExitKind = ir.HostExit
@@ -14330,7 +14500,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				}
 			}
 		}
-		if in.Op == ir.Host && in.Whole && b.whole(blk, pc, in, gd) {
+		if in.Op == ir.Host && in.Whole && (b.iterStart(blk, pc, in) || b.whole(blk, pc, in, gd)) {
 			break
 		}
 		if in.Tail && in.Window {
@@ -14748,11 +14918,12 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		// which WholeOperands counts by; the second may be an immediate.
 		reads[0], reads[1], dest = in.Left.Slot, in.Right.Slot, in.Dest
 		site = f.callSite(CallSite{Go: GoCall, Whole: true, Operate: true, Operator: in.Operator, Form: in.Form, Argc: 2, ThisSlot: -1})
-	} else if sites := b.fb.NativeCalls(pc); len(sites) == 1 && sites[0].Whole && sites[0].Argc == n {
+	} else if sites := b.fb.NativeCalls(pc); len(sites) != 0 && sites[len(sites)-1].Whole && sites[len(sites)-1].Argc == n {
 		// What native code makes of it itself first, as of the stack
 		// form's operation's site (CallSite's ArrayIter, Append, Copies,
-		// ObjectRest).
-		site = &sites[0]
+		// ObjectRest), past the methods a for...of's start calls
+		// (iterStart).
+		site = &sites[len(sites)-1]
 	} else {
 		site = f.callSite(CallSite{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1})
 	}
@@ -15382,6 +15553,10 @@ func (b *builder) nativeCalls(pc int) []*CallSite {
 	sites := b.fb.NativeCalls(pc)
 	for i := range sites {
 		site := &sites[i]
+		if in := &b.p.Code[pc]; in.Op == ir.Host && in.Whole && site.Go != GoCall {
+			// A for...of's start's method (iterStart).
+			continue
+		}
 		if site.Go == GoCall && (!b.goCalls() || len(calls) != 0) || site.Go != GoCall && generic || site.Unfed && b.cur == b.root {
 			// A call of no feedback in the function's own frame
 			// deoptimizes (unfedCall): planned as no call.

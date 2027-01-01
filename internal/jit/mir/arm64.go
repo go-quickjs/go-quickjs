@@ -6114,7 +6114,16 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
 	monoTagCmp := callee != nil && len(sites) == 1 && !gen && sites[0].ByCode == 0 && !sites[0].Super && sites[0].Via == 0 &&
 		sites[0].Parent == 0 && sites[0].Pool == 0 && !sites[0].Alloc && !sites[0].Receiver && !sites[0].ArrowThis && sites[0].Callee != 0
-	if callee == nil {
+	if site.FromPair {
+		// As amd64's: an accessor's, its function read from its pair.
+		c.a.LoadU32(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.CmpImm(a64C, 0, false)
+		if generic {
+			c.a.BCond(arm64.EQ, goCall())
+		} else {
+			guard.jump(arm64.EQ)
+		}
+	} else if callee == nil {
 		c.movImm(a64C, uint64(site.Callee))
 	} else {
 		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
@@ -6159,7 +6168,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// receiver Go coerces, Go's.
 	forwardGo := site.Forward && generic
 	miss := stub
-	if forwardGo && (site.Generic || site.Spread) {
+	if forwardGo && (site.Generic || site.Spread) || site.FromPair && generic {
 		miss = goCall()
 	}
 	var grow arm64.Label
@@ -6436,10 +6445,16 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			}
 		case site.Accessor != ssa.AccessorNone:
 			// As amd64's (windowAccessor): a getter's or a setter's, the
-			// function, where the callee reads it, the site's, the
-			// receiver in 1, a setter's value in 2.
+			// function, where the callee reads it, the site's or its
+			// pair's, the receiver in 1, a setter's value in 2.
 			if callees == nil {
-				c.movImm(a64A, c.enc.TagObject|uint64(uint32(site.Callee)))
+				if site.FromPair {
+					c.a.LoadU32(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+					c.movImm(a64B, c.enc.TagObject)
+					c.a.Op(arm64.Orr, a64A, a64A, a64B, true)
+				} else {
+					c.movImm(a64A, c.enc.TagObject|uint64(uint32(site.Callee)))
+				}
 				c.a.Store(a64D, 0, a64A)
 			}
 			c.directOperand(v, v.Args[0], a64D, vs)
@@ -8015,7 +8030,7 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		c.setG(v, a64A)
 		return
 	}
-	if site.StepResult && site.ResultShape != 0 && c.enc.IterState != 0 {
+	if site.StepResult && len(site.Results) != 0 && c.enc.IterState != 0 {
 		// As amd64's: a loop's step's answer native code reads itself.
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
 		c.stepResult(v, slow, join)
@@ -8876,33 +8891,57 @@ func (c *a64Compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.
 // stepResult is a loop's step's answer read natively, as amd64's. It uses
 // A, B, C and D.
 func (c *a64Compiler) stepResult(v *ssa.Value, slow, join arm64.Label) {
-	site := v.Calls()[0]
 	cur, res := v.Args[0], v.Args[1]
 	vs := int32(c.enc.ValueSize)
 	keep := c.keepDisp(v.Index)
 	w := c.gpr(res, a64A)
 	c.heapExtractRef(a64B, w, a64C, c.enc.TagObject, slow)
 	c.refToPtr(a64B, a64B)
-	c.heapShapeCmp(a64B, site.ResultShape, a64C, a64D, slow)
-	c.heapObjPropsPtr(a64D, a64B)
-	c.a.Load(a64C, a64D, int32(site.DoneAt)*vs)
-	value := c.a.NewLabel()
-	c.movImm(a64B, c.enc.False)
-	c.a.Cmp(a64C, a64B, true)
-	c.a.BCond(arm64.EQ, value)
-	c.movImm(a64B, c.enc.True)
-	c.a.Cmp(a64C, a64B, true)
-	c.a.BCond(arm64.NE, slow)
+	done, store := c.a.NewLabel(), c.a.NewLabel()
+	layouts := v.Calls()[0].Results
+	for i, l := range layouts {
+		last, other := i == len(layouts)-1, slow
+		if !last {
+			other = c.a.NewLabel()
+		}
+		c.heapShapeCmp(a64B, l.Shape, a64C, a64D, other)
+		c.heapObjPropsPtr(a64D, a64B)
+		c.a.Load(a64C, a64D, int32(l.DoneAt)*vs)
+		value := c.a.NewLabel()
+		if l.ValueAt >= 0 {
+			c.movImm(a64B, c.enc.False)
+			c.a.Cmp(a64C, a64B, true)
+			c.a.BCond(arm64.EQ, value)
+		}
+		c.movImm(a64B, c.enc.True)
+		c.a.Cmp(a64C, a64B, true)
+		c.a.BCond(arm64.NE, slow)
+		c.a.B(done)
+		if l.ValueAt >= 0 {
+			c.a.Bind(value)
+			c.a.Load(a64A, a64D, int32(l.ValueAt)*vs)
+			if !last {
+				c.a.B(store)
+			}
+		}
+		if !last {
+			c.a.Bind(other)
+		}
+	}
+	c.a.Bind(store)
+	c.a.Store(c.kvr(), keep, a64A)
+	c.a.B(join)
 	// Done: no value, the cursor's state done.
+	c.a.Bind(done)
 	c.a.AndImm(a64B, c.gpr(cur, a64A), 0xFFFFFFFF, true)
 	c.heapExoticData(a64B, a64B)
 	c.movImm(a64C, 1)
 	c.a.Store8(a64B, c.enc.IterState+c.enc.IterDone, a64C)
-	c.movImm(a64A, c.enc.Uninitialized)
-	c.a.Store(c.kvr(), keep, a64A)
-	c.a.B(join)
-	c.a.Bind(value)
-	c.a.Load(a64A, a64D, int32(site.ValueAt)*vs)
+	none := c.enc.Uninitialized
+	if v.Calls()[0].Fill {
+		none = c.enc.Undefined
+	}
+	c.movImm(a64A, none)
 	c.a.Store(c.kvr(), keep, a64A)
 	c.a.B(join)
 }
@@ -13388,9 +13427,19 @@ func (c *a64Compiler) cursorCell(v *ssa.Value) {
 	c.a.LoadU32(a64C, a64D, c.enc.IterArr)
 	c.a.Cbnz(a64C, none, false)
 	c.a.Load(a64C, a64D, c.enc.IterNext)
-	c.movImm(a64B, c.enc.TagObject|uint64(uint32(v.Const.Bits)))
-	c.a.Cmp(a64C, a64B, true)
-	c.a.BCond(arm64.NE, none)
+	if v.Const.Bits != 0 {
+		c.movImm(a64B, c.enc.TagObject|uint64(uint32(v.Const.Bits)))
+		c.a.Cmp(a64C, a64B, true)
+		c.a.BCond(arm64.NE, none)
+	} else {
+		// Any function of a closure, as amd64's.
+		c.heapCmpTag(a64C, a64B, c.enc.TagObject)
+		c.a.BCond(arm64.NE, none)
+		c.a.AndImm(a64C, a64C, 0xFFFFFFFF, true)
+		c.objectData(a64C, a64C, a64B, c.enc.FuncData, a64GuardLabel(c, none))
+		c.a.Load(a64C, a64C, c.enc.FuncClosure)
+		c.a.Cbz(a64C, none, true)
+	}
 	c.a.AddImm(a64A, a64D, int64(c.enc.IterIter), true)
 	c.a.B(done)
 	c.a.Bind(none)
@@ -14886,6 +14935,24 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.typeIs(v, c.guardFor(v), nil)
 	case ssa.OpKeyIs:
 		c.keyIs(v, nil)
+	case ssa.OpAccessorFn:
+		// As amd64's: the pair's getter or setter, for the call after it.
+		p := c.gpr(arg(0), a64A)
+		none, found := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Load(a64C, p, c.enc.NumOffset)
+		c.heapCmpTag(a64C, a64B, c.enc.TagAccessor)
+		c.a.BCond(arm64.NE, none)
+		c.refToPtr(a64C, a64C)
+		at := c.enc.AccessorGetter
+		if v.Index == 1 {
+			at = c.enc.AccessorSetter
+		}
+		c.a.LoadU32(a64C, a64C, at)
+		c.a.B(found)
+		c.a.Bind(none)
+		c.movImm(a64C, 0)
+		c.a.Bind(found)
+		c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), a64C)
 	case ssa.OpCall:
 		c.call(v, c.guardFor(v))
 	case ssa.OpCallCell:

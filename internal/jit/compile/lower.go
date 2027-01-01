@@ -265,7 +265,7 @@ func selectNumericProperties(p *ir.Program, cells bool, bigs []int32) {
 			read(in.Left, take(in.Dest))
 		case ir.Resolved:
 			read(in.Right, take(in.Dest))
-		case ir.BindingCheck, ir.ObjectLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueRead, ir.Closure, ir.NewTarget:
+		case ir.BindingCheck, ir.ObjectLiteral, ir.StringConst, ir.BigIntConst, ir.TemplateObject, ir.UpvalueRead, ir.Closure, ir.NewTarget:
 			take(in.Dest)
 		case ir.FieldDefine, ir.Coercible, ir.StringFreeze:
 			read(in.Left, reference)

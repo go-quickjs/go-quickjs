@@ -2209,7 +2209,7 @@ func (r *Runtime) iterate(v Value, fn func(Value) error) error {
 			return r.iterateSteps(v, Obj(next), fn)
 		}
 	}
-	method, err := r.getValueProp(v, r.atoms.internSymbol(r.wellKnown.iterator))
+	method, err := r.iteratorMethod(v)
 	if err != nil {
 		return err
 	}
@@ -2234,14 +2234,10 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 	if err != nil {
 		return err
 	}
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(iter.HeapValue())
-	next, err := r.getValueProp(iter, atomNext)
+	next, err := r.iteratorNext(iter)
 	if err != nil {
 		return err
 	}
-	r.heap.PinValue(next.HeapValue())
 	return iterateArraySteps[struct{}](r, iter, next, fn)
 }
 
@@ -2251,10 +2247,6 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 // stepIter. The type parameter lays it out with the collection adders,
 // apart from the interpreter's hot code.
 func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error) error {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(iter.HeapValue())
-	r.heap.PinValue(next.HeapValue())
 	// The iterator record keeps next throughout the walk. Resolve its
 	// array cursor once, but read the position and elements again after
 	// each callback: it may advance the iterator or change the array.
@@ -2293,10 +2285,6 @@ func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error
 // iterateSteps steps iter with next, its next method, to its end, calling
 // fn for each value.
 func (r *Runtime) iterateSteps(iter, next Value, fn func(Value) error) error {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(iter.HeapValue())
-	r.heap.PinValue(next.HeapValue())
 	// The iterator record keeps next, even if fn replaces it. Resolve
 	// a generator once, but let regGenStep check its state each time:
 	// fn can resume it or close it between steps.
@@ -3690,9 +3678,8 @@ func (r *Runtime) searchElems(o Object, n, from int64, target Value, back, zero 
 }
 
 // firstElem is the index of the first of e that is target, as === compares
-// or, zero, SameValueZero, a hole read as undefined; or -1. A number's
-// comparison is of the floats alone: anything else is a NaN of a tag, which
-// equals nothing, and so is a hole.
+// or, zero, SameValueZero, a hole read as undefined; or -1. A number but 0 and
+// NaN has one word, which nothing else has (firstSame).
 func (r *Runtime) firstElem(e []Value, target Value, zero bool) int64 {
 	switch {
 	case target.IsNumber():
@@ -3707,8 +3694,11 @@ func (r *Runtime) firstElem(e []Value, target Value, zero bool) int64 {
 			}
 			return -1
 		}
+		if x != 0 {
+			return firstSame(e, target)
+		}
 		for i := range e {
-			if e[i].floatEq(x) {
+			if e[i].isZero() {
 				return int64(i)
 			}
 		}
@@ -3746,10 +3736,24 @@ func (r *Runtime) firstElem(e []Value, target Value, zero bool) int64 {
 	default:
 		// undefined, null, a boolean, a symbol, a BigInt held in the value
 		// or an object: the same value is the same bits.
-		for i := range e {
-			if e[i].sameBits(target) {
-				return int64(i)
-			}
+		return firstSame(e, target)
+	}
+	return -1
+}
+
+// firstSame is the index of the first of e that is target's word, or -1. It
+// compares four a turn, a search of an array being this loop and little else.
+func firstSame(e []Value, target Value) int64 {
+	i := 0
+	for ; i <= len(e)-4; i += 4 {
+		p := (*[4]Value)(e[i : i+4])
+		if p[0] == target || p[1] == target || p[2] == target || p[3] == target {
+			break
+		}
+	}
+	for ; i < len(e); i++ {
+		if e[i] == target {
+			return int64(i)
 		}
 	}
 	return -1
@@ -3761,8 +3765,14 @@ func (r *Runtime) lastElem(e []Value, target Value) int64 {
 	switch {
 	case target.IsNumber():
 		x := target.Number()
+		if x != x {
+			return -1
+		}
+		if x != 0 {
+			return lastSame(e, target)
+		}
 		for i := len(e) - 1; i >= 0; i-- {
-			if e[i].floatEq(x) {
+			if e[i].isZero() {
 				return int64(i)
 			}
 		}
@@ -3773,10 +3783,16 @@ func (r *Runtime) lastElem(e []Value, target Value) int64 {
 			}
 		}
 	default:
-		for i := len(e) - 1; i >= 0; i-- {
-			if e[i].sameBits(target) {
-				return int64(i)
-			}
+		return lastSame(e, target)
+	}
+	return -1
+}
+
+// lastSame is the index of the last of e that is target's word, or -1.
+func lastSame(e []Value, target Value) int64 {
+	for i := len(e) - 1; i >= 0; i-- {
+		if e[i] == target {
+			return int64(i)
 		}
 	}
 	return -1

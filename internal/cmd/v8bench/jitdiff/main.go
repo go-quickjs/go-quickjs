@@ -438,6 +438,7 @@ var (
 	reRoom      = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
 	reNested    = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
 	reBuiltin   = regexp.MustCompile(`^  jit: built-ins' frames put off (\d+), made for a read (\d+)`)
+	reLearned   = regexp.MustCompile(`^  jit: register calls of Go of a callee the code had learned (\d+)`)
 	rePrunes    = regexp.MustCompile(`^  jit: prunes of learned calls (\d+), entries walked (\d+)`)
 	reBridge    = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
 	reIn        = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
@@ -577,6 +578,10 @@ func parseFile(b bench, path string) *report {
 		if m := reBuiltin.FindStringSubmatch(l); m != nil {
 			r.counters["built-ins' frames put off"] += num(m[1])
 			r.counters["built-ins' frames made for a read"] += num(m[2])
+			continue
+		}
+		if m := reLearned.FindStringSubmatch(l); m != nil {
+			r.counters["calls of Go of a learned callee"] += num(m[1])
 			continue
 		}
 		if m := rePrunes.FindStringSubmatch(l); m != nil {
@@ -1009,6 +1014,7 @@ func flags(b bench, base, tip *report) []flagRow {
 	// call (Web Tooling's lebab, levels found 301,874 to 630,534 at 9 to
 	// 17% more instructions).
 	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures", "learned entries pruned",
+		"calls of Go of a learned callee",
 		"levels found", "levels made for a read", "built-ins' frames made for a read", retiredMost} {
 		if grew(base.counters[c], tip.counters[c]) {
 			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))

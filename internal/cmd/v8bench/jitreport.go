@@ -97,6 +97,8 @@ type jitReportState struct {
 	// prunes and pruneSteps are RegNativeStats' LearnedPrunes and
 	// LearnedPruneSteps as the last benchmark left them.
 	prunes, pruneSteps uint64
+	// learnedCalls is RegNativeStats' LearnedGoCalls.
+	learnedCalls uint64
 	// putOffBuiltins and madeBuiltins are RegNativeStats'
 	// BuiltinFramesPutOff and BuiltinFramesMade as the last benchmark left
 	// them.
@@ -677,6 +679,13 @@ func (r runtimeOf) Report(name string) {
 			n, rs.Levels-jitReport.levels, rs.LevelsPutOff-jitReport.putOff, rs.LevelsMade-jitReport.levelsMade)
 	}
 	jitReport.nested, jitReport.levels, jitReport.levelsMade, jitReport.putOff = rs.NestedGoCalls, rs.Levels, rs.LevelsMade, rs.LevelsPutOff
+	// Of its calls of Go, those of a function the code was compiled to
+	// call natively at that instruction: a count that grows with the calls
+	// is a site that misses its learned callee every time.
+	if n := rs.LearnedGoCalls - jitReport.learnedCalls; n != 0 {
+		fmt.Printf("  jit: register calls of Go of a callee the code had learned %d\n", n)
+	}
+	jitReport.learnedCalls = rs.LearnedGoCalls
 	// The prunes of what calls learned of targets since gone, and the
 	// entries they walked: a count that grows with the runs, not with what
 	// is learned, is a prune made again of what has not changed.

@@ -3597,10 +3597,18 @@ reads or writes it from native code, or the code leaves there
 remembers it, whose entry names no object to read the getter from: the
 site notes the getter by the receiver's shape (`jitNoteOwnAccessor`,
 `propSeen`'s `accessors`), and a compile takes it from there
-(`jitCacheAccessor`) as it takes a prototype's getter from the entry. One that meets a second function -- an object literal's getters, one pair to each object --
-or more shapes than its cases hold is megamorphic (`jitAddAccessorCase`),
-read and written by Go from native code from then on rather than compiled
-again for each. An inlined callee's read whose getter its caller could not
+(`jitCacheAccessor`) as it takes a prototype's getter from the entry. One
+that meets more shapes than its cases hold is megamorphic
+(`jitAddAccessorCase`), read and written by Go from native code from then on
+rather than compiled again for each. A site that meets a second function --
+two classes' getters of one name, or one of an object literal, of which each
+object has a closure of its own -- calls its accessor as a call's site calls
+its callee (`AccessorSite`'s `Calls`, `jitAccessorFns`): the function is read
+from the pair the check found (`ssa.OpAccessorFn`), and the call checks it to
+be one of those met, by its object, or by its code where the site has met two
+closures of one, whose captured bindings it reads from the closure called;
+past `jitCallTargets` of them it calls any function through its link. Such an
+accessor is called, not inlined. An inlined callee's read whose getter its caller could not
 inline leaves native code there by design, and does not count as a shape
 the callee's site missed (`jitRegShapeMiss`). The receiver is the
 getter's this; a setter's result is dropped. An arrow that reads no this
@@ -3633,7 +3641,6 @@ as V8's megamorphic loads call the runtime for an accessor they meet.
 Compiled for the one getter, the read had checked every receiver against
 the shapes the getter was found for, and the rest -- most, at such a site
 -- had left native code there.
-
 **Private members.** A private member is a property under a key each
 evaluation of its class mints, a symbol, which a binding the class's methods
 capture holds. A read or a write of one is a property's (an
@@ -4710,18 +4717,26 @@ took 18 ns a loop with the JIT, 15.5 without, 4.6 with it now.
 **Iterators written in script.** Register code's step whose cursor has met
 an iterator whose `next` is written in script calls that `next` natively
 (ssa's `userStep`), as any native call of a function is made: the step's
-feedback is a native call site of the `next`, learned at the call of Go
-that stepped it (the VM's `jitRegStepNextSeen`, `regStepSites`), and the
-`next` is compiled for native callers then. The step checks its cursor
-(`ssa.OpCursorCell`: not done, no array's, no for...in's, its `next` that
-function), and on a branch of its own, where it is not, Go steps it as
+feedback is the native call sites of the `next`s it has met, learned at the
+call of Go that stepped it (the VM's `jitRegStepNextSeen`, `regStepSites`)
+as any call learns its callees (`jitRegCallSeen`), and each `next` is
+compiled for native callers then: the function by its object, or by its code
+once the step has met two closures of one function -- the iterators a
+function makes each have a `next` of their own, and read what it captured
+from the closure called -- and, past the number of callees a call checks,
+any function through its link. The step checks its cursor
+(`ssa.OpCursorCell`: not done, no array's, no for...in's, its `next` the
+one function learned by its object, or any that runs a closure's code), and
+on a branch of its own, where it is not, Go steps it as
 above (`split`); where it is, the call is made of the cursor's iterator,
 its receiver, and its `next`, its window no register's (`InlineCache`'s
 `Consumed` none), and its result is answered by a call of Go of the
 iterator protocol (`ssa.CallSite`'s `StepResult`, `abi.GoCallStepResult`),
-which native code makes itself of a result of the layout the step learned
-whose `done` is false or true (mir's `stepResult`): its `value`, or, done,
-the uninitialized value and the cursor's state marked done. A getter, a
+which native code makes itself of a result of a layout the step learned, of
+four at most, whose `done` is false or true (mir's `stepResult`): its
+`value`, or, done, the uninitialized value and the cursor's state marked
+done. A layout may have a `done` and no `value`, as the result that only
+ends an iterator does. A getter, a
 `done` no boolean, a result no object are Go's, which throws as the
 interpreter does. A result of a layout of its own that changes in place (a
 loose one) is given one that does not as the step learns it, once
@@ -4731,6 +4746,22 @@ the step from what it returned (`jitGoPending`'s `step`,
 the call returns to is valid, Go's protocol on the result otherwise; a
 `next` that throws marks the cursor done, so that the loop's handler does
 not close it.
+
+The rest of the protocol calls its methods so too, each site learning them
+as the step does (the VM's `protocolSites`): the start (`for_of_start`) the
+iterable's `Symbol.iterator`, a pattern's step (`iter_step`) its iterator's
+`next`, and a close (`iter_close`) the iterator's `return`. The start and the
+close are a lookup, the call and what makes the instruction's answer of its
+result (ssa's `iterStart`, `iterClose`), the lookup and the answer parts Go
+makes (`abi.GoCallIter`: `IterMethod` and `IterOpen`, `IterReturn` and
+`IterReturned`). They run no script where plain objects' data properties
+answer them (`jitIterPlain`, `jitPlainProp`), and Go then makes them on no
+frame; the lookup answers the uninitialized value where it finds a getter, a
+proxy, a built-in method or none, and the instruction is Go's whole. A
+pattern's step answers undefined for an iterator that is done
+(`stepResult`'s `Fill`). Where the method leaves native code, or throws, Go
+finishes the instruction from what it returned, by the instruction's kind
+(`jitRegStepCalled`).
 
 **Generators' steps.** A for...of's or a destructuring's step over a
 generator (`ssa.CallSite`'s `Gens`) resumes it by a native call, as V8's
@@ -4787,19 +4818,20 @@ ended, the generator done and the step's cursor too, the step going on at
 its loop's end (`regFinishCall`).
 
 **Destructuring.** Destructuring from an iterator takes a cursor, as a
-for...of does: Go makes it, called from native code (`abi.GoCallForOf`).
-Each element is a step that goes on with undefined once the iterator is done
+for...of does: Go makes it, called from native code (`abi.GoCallForOf`), or
+from the iterator a method written in script returned (above). Each element
+is a step that goes on with undefined once the iterator is done
 (`ir.IterStep`'s `When`, `abi.GoCallFill`), native over an array walked in
 place, a native resumption of a generator the step has met (learned at the
-step Go made, as a loop's step is, `jitRegGenStepSeen`), and Go's
-otherwise. Its end closes the iterator natively where there is nothing to
-close -- the cursor done, or an array's -- and by Go where a return method
-must be called (`ssa.OpIterClosed`): by a call of Go native code goes on
-after (`ssa.GoIterClose`, through `goLive`) where the close runs no script
--- a generator the destructuring left suspended at a yield whose return
-path is a return alone, its return method the realm's -- and after an exit
-otherwise, which runs its finally clause, the loop it is in, or a return
-method of its own. A for...of's break closes it so too. What is left, for a rest element, is
+step Go made, as a loop's step is, `jitRegGenStepSeen`), a native call of a
+`next` written in script, and Go's otherwise. Its end closes the iterator
+natively where there is nothing to close -- the cursor done, or an array's --
+and calls a return method written in script as above; by a call of Go native
+code goes on after (`ssa.GoIterClose`, through `goLive`) where the close
+runs no script -- an iterator without a return method, or a generator the
+destructuring left suspended at a yield whose return path is a return alone,
+its return method the realm's -- and after an exit otherwise, which runs its
+finally clause, or the loop it is in. A for...of's break closes it so too. What is left, for a rest element, is
 Go's. A for...in loop left early -- a break, a continue of an outer loop, a
 return -- marks its cursor done natively (`ir.IterClose`'s `When`,
 `ssa.OpForInDone`), as the interpreter's `iter_close` does, so that the

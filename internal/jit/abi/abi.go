@@ -3077,7 +3077,14 @@ const NumberLimit = 0xFFF8000000000000
 // result a boolean; or an arithmetic, bitwise or shift operator of which an
 // operand was an object (GoCallOperate, ssa.CallSite's Operate), its two
 // operands -- an immediate among them -- and its operator as a
-// comparison's.
+// comparison's; or a part of a for...of's start or of a cursor's close
+// which one in the high half: IterMethod, the iterable's Symbol.iterator
+// of its one operand, or IterReturn, the return method of the cursor's
+// iterator, each a function written in script that native callers may
+// call and a data property gives, or the uninitialized value for anything
+// else, which Go then does whole; IterOpen, the cursor of its one operand,
+// the iterator the method returned; IterReturned, the protocol on what the
+// return method returned, its second operand, for the cursor, its first.
 // GoClosurePool is the kind of a closure's (ssa.GoClosure) whose native
 // code takes it from a pool, the pool's address the first operand's
 // Ref: Go makes it, as it makes any, and fills the pool again if
@@ -3129,7 +3136,17 @@ const (
 	GoCallStepResult = 16
 	GoCallCompare    = 17
 	GoCallOperate    = 18
+	GoCallIter       = 19
 	GoClosurePool    = 1
+)
+
+// The parts of a for...of's start and of a cursor's close Go makes
+// (GoCallIter), in the call's word's high half.
+const (
+	IterMethod = 1 + iota
+	IterOpen
+	IterReturn
+	IterReturned
 )
 
 // GoStub is a call of Go native code makes through a routine of its own

@@ -126,7 +126,7 @@ func TestJITFinishCallOps(t *testing.T) {
 		"jitRegGoCallMadeOf": own, "jitRegStepMade": others, "jitRegStepCallMade": others,
 		"jitRegSpreadCall": others, "jitRegSuperMade": others, "jitRegForwardMade": others,
 		"jitRegIterMade": own, "jitRegOpMade": own, "jitRegBuiltinMade": others,
-		"jitRegDefineMade": own,
+		"jitRegDefineMade": own, "jitRegIterCallMade": others,
 		// Callees native code called or inlined, by the instruction their
 		// caller called them at.
 		"jitRegGoCallInlined": others, "jitRegUnwindFrom": others, "jitRegTopExit": others,
@@ -147,7 +147,6 @@ func TestJITFinishCallOps(t *testing.T) {
 	elsewhere := map[string]string{
 		"RNewClass":      "made whole, or a throw",
 		"RCopyDataProps": "made whole, or a throw",
-		"RForOfStart":    "made whole",
 		"RForInStart":    "made whole",
 	}
 	pending := map[string]bool{}
@@ -182,8 +181,8 @@ func TestJITFinishCallOps(t *testing.T) {
 
 	// Each named operation's answer goes to the register its description
 	// (RegCode.Format) says it writes, the first it names, and to no other.
-	// get_method_w writes the receiver past it; a write or a field's definition
-	// gives no answer; and
+	// get_method_w writes the receiver past it; a write, a field's definition
+	// or a cursor's close gives no answer; and
 	// call_spread's, described by its operands as they lie, is R[B].
 	r := newTestRuntime(t, Config{JIT: true})
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
@@ -202,7 +201,7 @@ func TestJITFinishCallOps(t *testing.T) {
 		rc := &bytecode.RegCode{Code: code}
 		want := map[int]string{}
 		switch op {
-		case "RSetProp", "RSetPrivate", "RAddProp", "RAddPropI", "RDefineField", "RDefinePrivate":
+		case "RSetProp", "RSetPrivate", "RAddProp", "RAddPropI", "RDefineField", "RDefinePrivate", "RIterClose":
 		case "RCallSpread":
 			want[b] = "answer"
 		default:

@@ -705,7 +705,7 @@ func regConverts(op bytecode.ROp) bool {
 // passed it, by the one instruction of the caller's register code its pc is
 // past: a call's or a construction's own count, for a derived class's
 // constructor that passes its arguments on theirs, a setter's one, and a
-// getter's and a conversion's (regConverts) none. A built-in whose callback
+// getter's, a conversion's (regConverts) and an iterator's methods' none. A built-in whose callback
 // has no arguments kept is one native code makes a loop of, which passes as
 // many as it is said to (jitLoopPasses). It is -1 where the caller is
 // neither or the instruction is none of these: every other call has its
@@ -747,6 +747,10 @@ func (r *Runtime) regLegacyCount(i int, f *frame) int {
 		return 1
 	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RGetIndex:
 		// A getter's, native code's call.
+		return 0
+	case bytecode.RForOfStart, bytecode.RIterNext, bytecode.RIterStep, bytecode.RIterClose:
+		// The iterable's Symbol.iterator, its iterator's next or return, native
+		// code's call (the JIT's protocolSites): Go's keeps them.
 		return 0
 	default:
 		if regConverts(w.Op()) {

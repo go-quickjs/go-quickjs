@@ -1560,7 +1560,7 @@ func (v *Value) WordConstant() (*Value, ir.Value, bool) {
 		return nil, ir.Value{}, false
 	}
 	switch y.Const.Kind {
-	case ir.Number, ir.Boolean, ir.Null, ir.Undefined:
+	case ir.Number, ir.Boolean, ir.Null, ir.Undefined, ir.Uninitialized:
 		return x, y.Const, true
 	}
 	return nil, ir.Value{}, false
@@ -2045,12 +2045,12 @@ func rewrite(f *Func, find func(*Value) *Value) {
 
 // keptLive is, by op, whether removeDead keeps a value of it whatever
 // uses it: a guard, which may fail, and what has an effect -- a freeze, a
-// Math.random(), a loop's mark, a heap's store, a table's callee, a
-// cell's store, a for-in's end.
+// Math.random(), a loop's mark, a heap's store, a table's or an
+// accessor's callee, a cell's store, a for-in's end.
 var keptLive = func() (t [1 << 8]bool) {
 	for o := range t {
 		op := Op(o)
-		t[o] = op.isGuard() || op == OpFreeze || op == OpRandomF64 || op == OpLoopMark || op == OpHeapStore || op == OpTableCallee ||
+		t[o] = op.isGuard() || op == OpFreeze || op == OpRandomF64 || op == OpLoopMark || op == OpHeapStore || op == OpTableCallee || op == OpAccessorFn ||
 			op == OpCellNumStore || op == OpForInDone || op == OpJoinCheck
 	}
 	return t

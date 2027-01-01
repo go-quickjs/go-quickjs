@@ -31,7 +31,8 @@ type jitAccessorCase struct {
 // them, each of a class with shapes that does not answer the key before
 // it -- a getter for a read, a setter for a write -- or false. An own
 // accessor has up and shapes nil; native code guards on the receiver's
-// shape and checks the slot's accessor function identity (OpAccessorIs).
+// shape and checks the slot's accessor function (OpAccessorIs, or the
+// call's checks).
 // One on the prototypes is noted for the layout jitChainLayout gives,
 // which may change o's.
 func (r *Runtime) jitAccessorCaseOf(o Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
@@ -242,13 +243,13 @@ func (r *Runtime) jitVerifyPrimitiveChain(site *ssa.PropertySite) {
 }
 
 // jitAddAccessorCase adds a to a site's accessors -- a getter's among the
-// getters', a setter's among the setters' -- up to jitPropertyCases of
-// each, and reports whether it changed the site. A shape the site has
-// changes nothing; a different function of a's kind (such as an object
-// literal's getters, one pair to each object), or more shapes than the
-// cases hold, makes the site megamorphic, read and written by Go from
-// native code rather than compiled again for each.
-func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
+// getters', a setter's among the setters' -- up to jitPropertyCases shapes
+// of each, and a's function, which a shape the site has may have another
+// of, to the site's functions (jitAccessorFns), and reports whether it
+// changed the site. More shapes than the cases hold make the site
+// megamorphic, read and written by Go from native code rather than
+// compiled again for each.
+func (r *Runtime) jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 	if p.mega {
 		return false
 	}
@@ -257,12 +258,12 @@ func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 		if k.set != a.set {
 			continue
 		}
-		if k.fn != a.fn {
-			p.mega = true
-			return true
-		}
 		if k.shape == a.shape {
-			return false
+			if k.fn == a.fn || r.jitAccessorKnown(p, a.fn, a.set) {
+				return false
+			}
+			p.accessorFns = append(p.accessorFns, jitAccessorFn{fn: a.fn, set: a.set})
+			return true
 		}
 		n++
 	}
@@ -272,6 +273,75 @@ func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 	}
 	p.accessors = append(p.accessors, a)
 	return true
+}
+
+// jitAccessorFn is a function an accessor's site calls (jitAccessorFns):
+// fn, a getter, or, set, a setter -- or, byCode, any closure of fn's code,
+// environment and realm (jitRegSameClosureCode), which the site has met
+// two of.
+type jitAccessorFn struct {
+	_      [0]func()
+	fn     Object
+	set    bool
+	byCode bool
+}
+
+// is reports whether the site's call of f calls o.
+func (f *jitAccessorFn) is(r *Runtime, o Object) bool {
+	return f.fn == o || f.byCode && r.jitSameFnCode(f.fn, o)
+}
+
+// jitSameFnCode reports whether a and b are functions of closures of the
+// same code, environment and realm.
+func (r *Runtime) jitSameFnCode(a, b Object) bool {
+	x, y := r.objFn(a), r.objFn(b)
+	return x != nil && y != nil && x.closure != nil && y.closure != nil && jitRegSameClosureCode(x.closure, y.closure)
+}
+
+// jitAccessorFns is fns with o, a getter or, set, a setter a site has met,
+// among them: by its code where one of them is another closure of it, as
+// a call learns a callee made anew (jitRegSameTemplate) -- an object
+// literal's getter, of which each object the literal makes has a closure
+// of its own. Past jitCallTargets it is left out: the site calls any
+// function through its link then (ssa.CallSite's Generic).
+func (r *Runtime) jitAccessorFns(fns []jitAccessorFn, o Object, set bool) []jitAccessorFn {
+	for i := range fns {
+		if fns[i].fn == o {
+			return fns
+		}
+		if r.jitSameFnCode(fns[i].fn, o) {
+			fns[i].byCode = true
+			return fns
+		}
+	}
+	if len(fns) == jitCallTargets {
+		return fns
+	}
+	return append(fns, jitAccessorFn{fn: o, set: set})
+}
+
+// siteFns are the functions the accessors p has met call, getters or, set,
+// setters, added to fns (jitAccessorFns).
+func (p *jitPolySite) siteFns(r *Runtime, fns []jitAccessorFn, set bool) []jitAccessorFn {
+	for _, k := range p.accessors {
+		if k.set == set && r.jitAccessorLive(&k, set) {
+			fns = r.jitAccessorFns(fns, k.fn, set)
+		}
+	}
+	for _, f := range p.accessorFns {
+		if f.set == set {
+			fns = r.jitAccessorFns(fns, f.fn, set)
+		}
+	}
+	return fns
+}
+
+// jitAccessorKnown reports whether the code compiled for what p has met
+// calls o, a getter or, set, a setter: one of the functions it met, by its
+// object or its code, or, past those it checks, any.
+func (r *Runtime) jitAccessorKnown(p *jitPolySite, o Object, set bool) bool {
+	fns := p.siteFns(r, nil, set)
+	return len(fns) == jitCallTargets || slices.ContainsFunc(fns, func(f jitAccessorFn) bool { return f.is(r, o) })
 }
 
 // jitCacheAccessor is the accessor case a property cache's entry holds --
@@ -395,32 +465,47 @@ func (r *Runtime) jitAccessorLive(a *jitAccessorCase, write bool) bool {
 
 // accessorOf is Accessor's site, of either form's code: the accessor the
 // property site at pc, its cache c, of key, a read or a write, calls, by
-// its cases, its function, and the closure the code may call it as, of the
-// realm's and called with the receiver as its this; nil where Go calls it.
-func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, Object, *closure, bool) {
+// its cases, and its functions (jitAccessorFns): the one it has met, or
+// several.
+func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, []jitAccessorFn, bool) {
 	if !c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 {
 		// Fast path: cache already holds a data property, so jitCacheAccessor
 		// is false and dataSeen is true.
-		return ssa.AccessorSite{}, 0, nil, false
+		return ssa.AccessorSite{}, nil, false
 	}
 	var p *jitPolySite
 	if fb.e != nil && (fb.root == nil || fb.e.reg) {
 		p = jitPolyAt(fb.e.poly, pc)
 		if p != nil && p.mega {
-			return ssa.AccessorSite{}, 0, nil, false
+			return ssa.AccessorSite{}, nil, false
 		}
 	}
-	r := fb.r
-	cacheAcc, hasCacheAcc := r.jitCacheAccessor(c, write)
-	if !hasCacheAcc && p != nil && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
+	if _, ok := fb.r.jitCacheAccessor(c, write); !ok && p != nil && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
 		// Data the code met at its exits: a read or a write of data first,
 		// whose accessors' receivers leave for Go, as before.
-		return ssa.AccessorSite{}, 0, nil, false
+		return ssa.AccessorSite{}, nil, false
 	}
+	cases, fns := fb.r.jitAccessorsAt(c, p, write)
+	a, ok := fb.accessorSiteOf(cases, fns, key, write)
+	return a, fns, ok
+}
+
+// jitAccessorsAt is what a read or a write whose cache is c and whose
+// learned site is p (nil for none) has met of accessors: the live cases it
+// is compiled for, a shape each, jitPropertyCases at most, and the
+// functions they call (jitAccessorFns).
+func (r *Runtime) jitAccessorsAt(c *propCache, p *jitPolySite, write bool) ([]jitAccessorCase, []jitAccessorFn) {
 	var cases []jitAccessorCase
-	add := func(a jitAccessorCase) { cases = r.jitAccessorCaseTaken(cases, a, write) }
-	if hasCacheAcc {
-		add(cacheAcc)
+	var fns []jitAccessorFn
+	add := func(a jitAccessorCase) {
+		if a.set != write || !r.jitAccessorLive(&a, write) {
+			return
+		}
+		fns = r.jitAccessorFns(fns, a.fn, write)
+		cases = r.jitAccessorCaseTaken(cases, a)
+	}
+	if a, ok := r.jitCacheAccessor(c, write); ok {
+		add(a)
 	}
 	if seen := c.seenOf(); seen != nil {
 		for i := range seen.entries[:seen.n] {
@@ -436,8 +521,9 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 		for _, a := range p.accessors {
 			add(a)
 		}
+		fns = p.siteFns(r, fns, write)
 	}
-	return fb.accessorSiteOf(cases, key, write)
+	return cases, fns
 }
 
 // jitPrivateAccessorCases are the accessors a private member's site, its
@@ -453,8 +539,8 @@ func (r *Runtime) jitPrivateAccessorCases(c *propCache, write bool) (cases []jit
 		if len(cases) == 0 {
 			atom = k
 		}
-		if k == atom {
-			cases = r.jitAccessorCaseTaken(cases, a, write)
+		if k == atom && a.set == write && r.jitAccessorLive(&a, write) && (len(cases) == 0 || a.fn == cases[0].fn) {
+			cases = r.jitAccessorCaseTaken(cases, a)
 		}
 	}
 	if a, ok := r.jitCacheAccessor(c, write); ok {
@@ -506,34 +592,32 @@ func (f *jitRegFeedback) privateAccessorAt(rpc int, write bool) (ssa.AccessorSit
 	if sym == 0 {
 		return ssa.AccessorSite{}, false
 	}
-	a, callee, fn, ok := f.fb.accessorSiteOf(cases, atom, write)
+	// One member's function: a key is one evaluation's.
+	fns := f.fb.r.jitAccessorFns(nil, cases[0].fn, write)
+	a, ok := f.fb.accessorSiteOf(cases, fns, atom, write)
 	a.Property.Private = uintptr(sym)
-	a, ok = f.accessorCalled(a, callee, fn, ok, write)
+	a, ok = f.accessorCalled(a, fns, ok, write)
 	if !ok || a.Inline == nil && a.Call == nil {
 		return ssa.AccessorSite{}, false
 	}
 	return a, true
 }
 
-// jitAccessorCaseTaken is cases with a among them where a site compiled for
-// cases calls it too: a getter's, or a write's setter, of a live case, of
-// the first case's function, of a shape none of cases has, while they hold
-// fewer than jitPropertyCases.
-func (r *Runtime) jitAccessorCaseTaken(cases []jitAccessorCase, a jitAccessorCase, write bool) []jitAccessorCase {
-	if a.set == write && len(cases) < jitPropertyCases && (len(cases) == 0 || a.fn == cases[0].fn) && r.jitAccessorLive(&a, write) &&
-		!slices.ContainsFunc(cases, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
+// jitAccessorCaseTaken is cases with a, a live case, among them where a
+// site compiled for cases has none of a's shape, while they hold fewer than
+// jitPropertyCases.
+func (r *Runtime) jitAccessorCaseTaken(cases []jitAccessorCase, a jitAccessorCase) []jitAccessorCase {
+	if len(cases) < jitPropertyCases && !slices.ContainsFunc(cases, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
 		cases = append(cases, a)
 	}
 	return cases
 }
 
 // accessorSiteOf is the accessor site of a read or a write of key compiled
-// for cases (accessorOf), with its function and the closure the code may
-// call it as, of the realm's and called with the receiver as its this; nil
-// where Go calls it.
-func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write bool) (ssa.AccessorSite, Object, *closure, bool) {
-	if len(cases) == 0 {
-		return ssa.AccessorSite{}, 0, nil, false
+// for cases, which call fns (accessorOf); none where there is no case.
+func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, fns []jitAccessorFn, key Atom, write bool) (ssa.AccessorSite, bool) {
+	if len(cases) == 0 || len(fns) == 0 {
+		return ssa.AccessorSite{}, false
 	}
 	k := fb.keep()
 	holders := func(a *jitAccessorCase) ([2]ssa.Holder, []ssa.Holder) {
@@ -559,13 +643,27 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 		pc.Holders, pc.More = holders(a)
 		site.Cases = append(site.Cases, pc)
 	}
-	callee := cases[0].fn
-	k.holders = append(k.holders, callee)
+	if !jitAccessorSpread(fns) {
+		k.holders = append(k.holders, fns[0].fn)
+	}
 	jitVerifyChainLayouts(&site)
-	a := ssa.AccessorSite{Property: site, Function: uintptr(callee), Setter: write}
-	fd := fb.r.objFn(callee)
-	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != fb.r.Realm {
-		return a, callee, nil, true
+	return ssa.AccessorSite{Property: site, Function: uintptr(fns[0].fn), Setter: write}, true
+}
+
+// jitAccessorSpread reports whether a site that has met fns calls the
+// function its accessor has at run time (ssa.AccessorSite's Calls), rather
+// than the one function it has met.
+func jitAccessorSpread(fns []jitAccessorFn) bool {
+	return len(fns) > 1 || len(fns) == 1 && fns[0].byCode
+}
+
+// jitAccessorClosure is the closure native code may call or inline
+// callee, a getter or a setter, as: of the realm's, and called with the
+// receiver as its this; nil where Go calls it.
+func (r *Runtime) jitAccessorClosure(callee Object) *closure {
+	fd := r.objFn(callee)
+	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != r.Realm {
+		return nil
 	}
 	cl := fd.closure
 	if cl.fn.Kind == bytecode.KindArrow && cl.fn.UsesThis || isGeneratorTemplate(cl.fn) || isClassConstructorKind(cl.fn.Kind) {
@@ -575,9 +673,9 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 		// itself or an arrow in it (the compiler's usesThis) -- is any
 		// getter's call: an export's () => (name) is one. Frames Go makes
 		// of its level give it the this it captured (jitRegPushLevel).
-		return a, callee, nil, true
+		return nil
 	}
-	return a, callee, cl, true
+	return cl
 }
 
 // jitCacheMegamorphic reports whether the site whose cache is c has met
@@ -635,7 +733,8 @@ func megamorphicOf(x *jitPropCtx, p *jitPolySite, c *propCache, write bool, site
 			// (p.accessors, !p.mega), treat it as megamorphic so Go makes
 			// the first read/write and learns the function without an
 			// unguarded deopt; once learned, AccessorSite compiles it with
-			// OpAccessorIs (and marks p.mega if another function appears).
+			// OpAccessorIs, or, once another function appears, a call of
+			// the one its accessor has (AccessorSite's Calls).
 			if !(x.learned && (!x.callee || x.reg) && p != nil && len(p.accessors) != 0 && !p.mega) {
 				return true
 			}

@@ -33,8 +33,8 @@ var templateCodeForms = []templateCodeForm{
 	{"forwarded", true, "", `function by() { return by.g.apply(this, arguments) } by.g = null; function hot(g, a) { by.g = g; var s = 0; for (var i = 0; i < a.length; i++) s += by(a[i]); return s }`},
 	{"loop", true, `function (x) { var s = 0; for (var i = 0; i < 200; i++) s += x > 100 ? i * k : i; return s + id - id }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += g(a[i]); return s }`},
 	{"new", false, `function (x) { this.v = x > 100 ? id * 1000 + k : x + id - id }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += new g(a[i]).v; return s }`},
-	{"getter", false, `{ x: 0, get v() { return this.x > 100 ? id * 1000 + k : this.x + id - id } }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) { g.x = a[i]; s += g.v } return s }`},
-	{"setter", false, `{ x: 0, set v(x) { this.x = x > 100 ? id * 1000 + k : x + id - id } }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) { g.v = a[i]; s += g.x } return s }`},
+	{"getter", true, `{ x: 0, get v() { return this.x > 100 ? id * 1000 + k : this.x + id - id } }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) { g.x = a[i]; s += g.v } return s }`},
+	{"setter", true, `{ x: 0, set v(x) { this.x = x > 100 ? id * 1000 + k : x + id - id } }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) { g.v = a[i]; s += g.x } return s }`},
 	{"bound", false, `(function (x) { if (x > 100) return id * 1000 + k; return x + id - id }).bind(null)`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += g(a[i]); return s }`},
 	{"generator", false, `function* (x) { yield x > 100 ? id * 1000 + k : x + id - id; yield id }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) for (var y of g(a[i])) s += y; return s }`},
 }
@@ -63,7 +63,7 @@ func templateCodeOf(t *testing.T, r *Runtime, i string) *closure {
 // calls a kept one of a fourth, which none has called: natively, inlined, as
 // a loop's callback, in tail position or forwarded to, its body a loop's
 // too, the answer is the interpreter's; and so in the ways native code
-// knows its callee by the object -- a construction, an accessor -- or
+// knows its callee by the object -- a construction -- or
 // leaves the call to Go or the handlers, a bound function's, a generator's
 // and the baseline tier's. A run gives no template register code, a call
 // does.
@@ -159,7 +159,8 @@ func TestJITTemplateWithoutCodeCountsForNothing(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, form := range templateCodeForms {
-		if !form.byCode {
+		if !form.byCode || form.name == "getter" || form.name == "setter" {
+			// What those two keep is an object, no function to call.
 			continue
 		}
 		for _, mode := range []string{"inlined", "called"} {

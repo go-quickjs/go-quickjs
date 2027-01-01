@@ -404,7 +404,7 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 		run.e.life.ssaStats.goCall(run.own)
 	}
 	s.goCalls++
-	r.noteRegGoCall(regAt(c.code, rpc), false, target)
+	r.noteRegGoCall(run.e, rpc, regAt(c.code, rpc), false, target)
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	// A copy: a native call's next call writes the context over.

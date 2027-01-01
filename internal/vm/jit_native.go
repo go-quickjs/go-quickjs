@@ -3636,8 +3636,35 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 				r.jitRegReopt(f.cl, e)
 			}
 			arrow, repeats := r.jitRegArrowSeen(f, c, e, exitPC, called, unlearned)
+			// The method a for...of's start or a cursor's close calls, found
+			// before Go runs it.
+			var protocol Value
+			switch w.Op() {
+			case bytecode.RForOfStart:
+				protocol = r.jitIterMethod(r.stack[wb+int(w.B())])
+			case bytecode.RIterClose:
+				protocol = r.jitIterReturn(r.stack[wb+int(w.B())])
+			}
 			next, ran, err = r.regWhole(f, c, wb, exitPC)
 			s.codePaused = wanting
+			if w.Op() == bytecode.RForOfStart && ran && !e.invalid && protocol.IsObject() && !unlearned {
+				// A start whose method is none of those the code calls:
+				// called by its code from the next compile on where it is
+				// another closure of one it learned.
+				r.jitRegCallSeen(f, c, e, exitPC, protocol)
+			}
+			if w.Op() == bytecode.RIterClose && ran && !e.invalid {
+				// A close native code left for Go to make: made by a call of
+				// Go from the next compile on (ssa's whole), or natively, the
+				// iterator's return method the script's (iterClose).
+				if protocol.IsObject() && !unlearned {
+					r.jitRegCallSeen(f, c, e, exitPC, protocol)
+				}
+				if l := r.jitRegLearnedFor(f, e); !jitHintHas(l.failed, int32(exitPC), &l.hintSteps) {
+					jitHintInsert(&l.failed, int32(exitPC), &l.hintSteps)
+					r.jitRegReopt(f.cl, e)
+				}
+			}
 			if err != nil && mcallee.IsObject() && !e.invalid {
 				// A loop's built-in's call whose callback threw: learned
 				// all the same -- a loop whose callback throws at every
@@ -5038,7 +5065,12 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 	if kind == abi.GoCallGet || kind == abi.GoCallSet {
 		goto made // a property's, which none of those up to it takes
 	}
-	if op == bytecode.RIterNext && (kind == abi.GoCallStepResult || kind == abi.GoCallMethod) {
+	if (op == bytecode.RForOfStart || op == bytecode.RIterClose) && (kind == abi.GoCallIter || kind == abi.GoCallMethod) {
+		// A for...of's start or a cursor's close that calls its method
+		// natively (protocolSites): a part Go makes on the frame.
+		return r.jitRegIterCallMade(ctx, idx, *run, rpc, kind)
+	}
+	if (op == bytecode.RIterNext || op == bytecode.RIterStep) && (kind == abi.GoCallStepResult || kind == abi.GoCallMethod) {
 		// A loop's step that calls its iterator's next natively
 		// (regStepSites): the call of Go of its answer, or of the next.
 		return r.jitRegStepCallMade(ctx, idx, *run, rpc, kind)
@@ -5068,14 +5100,11 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		// An operator that met an object, of its operands (jitCompareGo).
 		return r.jitRegOperatorMade(ctx, idx, *run, rpc, w)
 	}
-	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps) {
+	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps || op == bytecode.RIterClose) {
 		// These operations take the operands the code passed.
 		return r.jitRegOpMade(ctx, idx, run, rpc, w)
 	}
-	if kind == abi.GoCallWhole || kind == abi.GoCallStep && op == bytecode.RIterNext || kind == abi.GoCallForOf && op == bytecode.RForOfStart ||
-		kind == abi.GoCallForIn && op == bytecode.RForInStart {
-		// A for...of's cursor native code did not take from a generator's
-		// room (regWholeSite's ForOf) too.
+	if kind == abi.GoCallWhole || kind == abi.GoCallStep && op == bytecode.RIterNext || kind == abi.GoCallForIn && op == bytecode.RForInStart {
 		return r.jitRegWhole(ctx, idx, run, rpc)
 	}
 	if op == bytecode.RSuperCall && kind == abi.GoCallSuper {
@@ -5114,7 +5143,7 @@ made:
 		f.pc = uint32(rpc) + 1
 		last, shared := s.ssaCtx, s.ssaSharedGen
 		s.goCalls++
-		r.noteRegGoCall(w, false, Value(0))
+		r.noteRegGoCall(run.e, rpc, w, false, Value(0))
 		recv := jitGoArg(ctx, 0)
 		var before *shape
 		if op == bytecode.RSetProp && recv.IsObject() {
@@ -5131,7 +5160,7 @@ made:
 			l := r.jitRegLearnedFor(f, run.e)
 			if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
 				if a, ok := r.jitOwnAccessorCaseOf(recv.Object(), before, key, true); ok {
-					if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
+					if r.jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
 						r.jitRegReopt(f.cl, run.e)
 					}
 				}
@@ -5142,7 +5171,7 @@ made:
 			// made at every read and write Go makes for native code, a
 			// number's o.a = 1 at most turns of carried_every_2's loop,
 			// the call cost those loops 4 to 6%.
-			r.jitRegAccessorSeen(f, w, op == bytecode.RSetProp)
+			r.jitRegAccessorSeen(f, recv, key, op == bytecode.RSetProp)
 		}
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
@@ -5182,7 +5211,7 @@ made:
 		f.pc = uint32(rpc) + 1
 		last, shared := s.ssaCtx, s.ssaSharedGen
 		s.goCalls++
-		r.noteRegGoCall(w, false, Value(0))
+		r.noteRegGoCall(run.e, rpc, w, false, Value(0))
 		v, err := r.getValueProp(jitGoArg(ctx, 0), Atom(ctx.GoOp>>abi.GoOpIndexShift))
 		s.ssaCtx = last
 		if err == nil && !run.e.invalid {
@@ -5213,7 +5242,7 @@ made:
 		f.pc = uint32(rpc) + 1
 		last, shared := s.ssaCtx, s.ssaSharedGen
 		s.goCalls++
-		r.noteRegGoCall(w, false, 0)
+		r.noteRegGoCall(run.e, rpc, w, false, 0)
 		recv, key := jitGoArg(ctx, 0).Object(), Atom(ctx.GoOp>>abi.GoOpIndexShift)
 		name := regName(f.cl, c, rpc, uint16(c.rc.Aux[rpc]))
 		v, err := Undefined, error(nil)
@@ -5240,6 +5269,36 @@ made:
 		}
 		if err != nil || r.stopped != nil || run.e.invalid || run.leave {
 			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+			return false
+		}
+		*jitGoKept(ctx) = v
+		return true
+	case op == bytecode.RForOfStart && kind == abi.GoCallForOf:
+		// A for...of's cursor native code did not take from a generator's
+		// room (regWholeSite's ForOf) and Go could not make without a frame
+		// (jitForOfPlain): an iterable whose Symbol.iterator is the script's,
+		// called on the frame, of the operand the code passed.
+		f.pc = uint32(rpc) + 1
+		last, shared := s.ssaCtx, s.ssaSharedGen
+		s.goCalls++
+		method := r.jitIterMethod(jitGoArg(ctx, 0))
+		r.noteRegGoCall(run.e, rpc, w, false, method)
+		v, err := r.startForOf(jitGoArg(ctx, 0))
+		if err == nil && method.IsObject() && !run.e.invalid {
+			// Which the code calls natively once compiled again
+			// (protocolSites).
+			r.jitRegCallSeen(f, c, run.e, rpc, method)
+		}
+		s.ssaCtx = last
+		if s.ssaSharedGen != shared {
+			r.jitShareContexts(idx, f)
+		}
+		if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+			return false
+		}
+		if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
+			s.wholeLeft++
+			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
 			return false
 		}
 		*jitGoKept(ctx) = v
@@ -5346,7 +5405,7 @@ made:
 			r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
 		}
 	}
-	r.noteRegGoCall(w, false, callee)
+	r.noteRegGoCall(run.e, rpc, w, false, callee)
 	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
 	s.goCalls++
 	f.pc = uint32(rpc) + 1
@@ -5642,19 +5701,23 @@ func (r *Runtime) jitRegStepMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 	s := r.jit
 	f, c := run.f, run.c
 	w := regAt(c.code, rpc)
-	r.noteRegGoCall(w, false, Value(0))
 	s.goCalls++
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var v Value
 	var more bool
 	var err error
+	next := Undefined
 	if r.jitScriptNext(st) {
+		next = st.next
+	}
+	r.noteRegGoCall(run.e, rpc, w, false, next)
+	if next.IsObject() {
 		// A next written in script, which the code calls natively once
 		// compiled again (jitRegStepNextSeen), and its result's layout.
 		res, cerr := r.regCall(st.next, st.iter, nil)
 		if cerr == nil && r.stopped == nil {
-			r.jitRegStepNextSeen(f, run.e, rpc, st, res)
+			r.jitRegStepNextSeen(f, run.c, run.e, rpc, st, res)
 		}
 		v, more, err = r.regStepOf(st, res, cerr)
 	} else {
@@ -5686,62 +5749,81 @@ func (r *Runtime) jitScriptNext(st *iterState) bool {
 	return fd != nil && fd.closure != nil && fd.native == nil
 }
 
-// jitStepResult is the layout of the results of the iterator's next of a
+// jitStepResult is a layout of the results of the iterators' next of a
 // loop's step at register pc pc (jitLearned's stepResults): its shape, and
-// where its own data properties done and value are in it.
+// where its own data properties done and value are in it, value -1 where it
+// has none.
 type jitStepResult struct {
 	pc          int32
 	shape       *shape
 	done, value int32
 }
 
-// jitRegStepNextSeen notes the step at register pc rpc of f's code e,
+// jitRegStepNextSeen notes the step at register pc rpc of f's code e, c,
 // which Go made of st, whose iterator's next is written in script and
 // returned res: the next, which the code calls natively once compiled
-// again (regStepSites), as a call learns its callee (jitRegCallSeen), and
-// the layout of res where its done and value are its own data properties,
-// which the code reads natively (ssa.CallSite's StepResult).
-func (r *Runtime) jitRegStepNextSeen(f *frame, e *jitRegEntry, rpc int, st *iterState, res Value) {
+// again (regStepSites), learned as any call learns its callee
+// (jitRegCallSeen) -- by its code once the step has met two closures of
+// one function, as the iterators a function makes have, each its own --
+// and the layout of res where its done and value are its own data
+// properties, which the code reads natively (ssa.CallSite's StepResult).
+func (r *Runtime) jitRegStepNextSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, st *iterState, res Value) {
 	if e == nil || e.invalid {
-		return
-	}
-	o := st.next.Object()
-	cl := r.objFn(o).closure
-	if cl.reg == nil || !r.jitRegCallable(o, cl, cl.reg, 0) {
 		return
 	}
 	l := r.jitRegLearnedFor(f, e)
 	if l == nil {
 		return
 	}
-	learned := false
-	if !slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool { return int(x.pc) == rpc }) {
-		l.took()
-		l.nativeCalls = append(l.nativeCalls, jitLearn(int32(rpc), cl, o))
-		r.jitRegKnownCallee(o, cl, f.cl, -1)
-		r.jitState().regLinkIfCached(cl)
-		learned = true
+	layout := r.stepResultSeen(l, rpc, res)
+	if !r.jitRegCallSeen(f, c, e, rpc, st.next) && layout && jitCountAt(l.nativeCalls, rpc) != 0 {
+		// Of a next the code calls natively already.
+		r.jitRegReopt(f.cl, e)
 	}
-	if res.IsObject() && !slices.ContainsFunc(l.stepResults, func(x jitStepResult) bool { return int(x.pc) == rpc }) {
-		if p := res.Object(); r.objShape(p) != nil && r.objClass(p) == ClassObject {
-			done, value := r.objFindOwn(p, atomDone), r.objFindOwn(p, atomValue)
-			if keys := r.objShape(p).keys; done >= 0 && value >= 0 && keys[done].flags&propAccessor == 0 && keys[value].flags&propAccessor == 0 {
-				if s := r.objShape(p); s.loose && s.unique && !r.shapes.building {
-					// A result of a layout of its own that changes in place,
-					// its done and value among what may move: given one that
-					// does not, once, as a step learns one result, so that a
-					// result every step returns is read natively.
-					keptShape[struct{}](r, p)
-				}
-				l.took()
-				l.stepResults = append(l.stepResults, jitStepResult{pc: int32(rpc), shape: r.rememberObj(p), done: done, value: value})
-				learned = true
+}
+
+// jitStepLayouts is how many layouts of results a loop's step reads
+// natively (jitLearned's stepResults).
+const jitStepLayouts = 4
+
+// stepResultSeen notes in l the layout of res, a result the loop's step at
+// register pc rpc was given, where its done and value are its own data
+// properties, or it has a done alone, as an iterator's end may answer, and
+// the step has room for one more, and reports whether it is a new one.
+func (r *Runtime) stepResultSeen(l *jitEntry, rpc int, res Value) bool {
+	if !res.IsObject() {
+		return false
+	}
+	p := res.Object()
+	s := r.objShape(p)
+	if s == nil || r.objClass(p) != ClassObject {
+		return false
+	}
+	done, value := r.objFindOwn(p, atomDone), r.objFindOwn(p, atomValue)
+	if done < 0 || s.keys[done].flags&propAccessor != 0 || value >= 0 && s.keys[value].flags&propAccessor != 0 {
+		return false
+	}
+	n := 0
+	for _, x := range l.stepResults {
+		if int(x.pc) == rpc {
+			if n++; x.shape == s || n == jitStepLayouts {
+				return false
 			}
 		}
 	}
-	if learned {
-		r.jitRegReopt(f.cl, e)
+	if s.loose && s.unique && !r.shapes.building {
+		// A result of a layout of its own that changes in place, its done
+		// and value among what may move: given one that does not, once a
+		// step, at the first result it learns, so that a result every step
+		// returns is read natively, and results made one a step keep theirs.
+		if n != 0 {
+			return false
+		}
+		keptShape[struct{}](r, p)
 	}
+	l.took()
+	l.stepResults = append(l.stepResults, jitStepResult{pc: int32(rpc), shape: r.rememberObj(p), done: done, value: value})
+	return true
 }
 
 // regStepSites are what NativeCalls answers for a loop's step at the
@@ -5751,7 +5833,9 @@ func (r *Runtime) jitRegStepNextSeen(f *frame, e *jitRegEntry, rpc int, st *iter
 // the call of Go of the step's answer (ssa.CallSite's StepResult), which
 // native code makes itself of a result of the layout the step learned --
 // or none, where the step has met none, or the next is no longer one
-// native callers call.
+// native callers call. A step that has met several nexts calls each of the
+// first jitCallTargets natively, and any more through its link (Generic),
+// as a call's sites do.
 func (f *jitRegFeedback) regStepSites(pc int) []ssa.CallSite {
 	q := f.callCtx()
 	return q.stepSites(pc)
@@ -5759,6 +5843,29 @@ func (f *jitRegFeedback) regStepSites(pc int) []ssa.CallSite {
 
 // stepSites is regStepSites', of q's source.
 func (q *jitCallCtx) stepSites(pc int) []ssa.CallSite {
+	sites := q.protocolSites(pc)
+	if len(sites) == 0 {
+		return nil
+	}
+	src := q.src
+	l, rpc := src.learned(), int32(q.p.Origin[pc])
+	res := ssa.CallSite{Go: ssa.GoCall, StepResult: true, ThisSlot: -1}
+	for _, x := range l.stepResults {
+		if x.pc == rpc {
+			res.Results = append(res.Results, ssa.ResultLayout{Shape: uintptr(unsafe.Pointer(x.shape)), DoneAt: int(x.done), ValueAt: int(x.value)})
+			k := src.keep()
+			k.shapes = append(k.shapes, x.shape)
+		}
+	}
+	return append(sites, res)
+}
+
+// protocolSites are the native calls the iterator protocol's instruction
+// at the program's pc makes of the methods it learned (jitLearned's
+// nativeCalls) -- a loop's step of its iterator's next, a for...of's start
+// of its iterable's Symbol.iterator, a cursor's close of its iterator's
+// return -- each of the object alone, no argument.
+func (q *jitCallCtx) protocolSites(pc int) []ssa.CallSite {
 	src := q.src
 	l := src.learned()
 	if l == nil {
@@ -5768,11 +5875,11 @@ func (q *jitCallCtx) stepSites(pc int) []ssa.CallSite {
 	var sites []ssa.CallSite
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
-		if x.pc != rpc || x.pool != nil || !x.cl.set() {
+		if x.pc != rpc || x.pool != nil || !x.learned() || len(sites) == jitCallTargets {
 			continue
 		}
 		cl, o := x.closure(), x.object()
-		if cl == nil || o == 0 {
+		if cl == nil || o == 0 && !x.byCode {
 			// Died since it was learned: as never learned.
 			continue
 		}
@@ -5780,24 +5887,18 @@ func (q *jitCallCtx) stepSites(pc int) []ssa.CallSite {
 		if rc == nil {
 			continue
 		}
-		if site, ok := q.callSite(pc, o, cl, rc, 0, true, nil, 0, false, false); ok {
+		if site, ok := q.callSite(pc, o, cl, rc, 0, true, nil, 0, x.byCode, false); ok {
 			sites = append(sites, site)
 		}
-		break
 	}
 	if len(sites) == 0 {
 		return nil
 	}
-	res := ssa.CallSite{Go: ssa.GoCall, StepResult: true, ThisSlot: -1}
-	for _, x := range l.stepResults {
-		if x.pc == rpc {
-			res.ResultShape, res.DoneAt, res.ValueAt = uintptr(unsafe.Pointer(x.shape)), int(x.done), int(x.value)
-			k := src.keep()
-			k.shapes = append(k.shapes, x.shape)
-			break
-		}
+	if q.cl != nil && !q.rc.Typed {
+		sites[0].GenericEnv, sites[0].GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
+		sites[0].Generic = jitCountAt(l.nativeCalls, int(rpc)) >= jitCallTargets
 	}
-	return append(sites, res)
+	return sites
 }
 
 // jitRegStepCallMade makes, for native code, what a loop's step at
@@ -5822,22 +5923,31 @@ func (r *Runtime) jitRegStepCallMade(ctx *abi.Context, idx int, run jitRegRun, r
 			return false
 		}
 	}
-	r.noteRegGoCall(w, false, Value(0))
+	callee := Undefined
+	if st == nil {
+		callee = jitGoArg(ctx, 1)
+	}
+	r.noteRegGoCall(run.e, rpc, w, false, callee)
 	s.goCalls++
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var v Value
 	var err error
 	if st == nil {
-		callee := jitGoArg(ctx, 1)
 		v, err = r.regCall(callee, jitGoArg(ctx, 0), nil)
 		if fd := r.jitFnOf(callee); err == nil && fd != nil && fd.closure != nil && fd.closure.reg != nil {
-			// A next with no code native callers call: compiled for them
-			// (jitRegKnownCallee), as a call's known callee is.
-			r.jitRegKnownCallee(callee.Object(), fd.closure, f.cl, rpc)
+			// A next with no code native callers call, compiled for them
+			// as a call's known callee is, or one the step has not
+			// learned.
+			r.jitRegCallSeen(f, c, run.e, rpc, callee)
 		}
 	} else {
-		v, err = r.jitRegStepAnswer(st, jitGoArg(ctx, 1), nil)
+		res := jitGoArg(ctx, 1)
+		if l := r.jitRegLearnedFor(f, run.e); l != nil && !run.e.invalid && r.stepResultSeen(l, rpc, res) {
+			// Of a layout the code does not read.
+			r.jitRegReopt(f.cl, run.e)
+		}
+		v, err = r.jitRegStepAnswer(w.Op(), st, res, nil)
 	}
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
@@ -5862,10 +5972,11 @@ func (r *Runtime) jitFnOf(v Value) *funcData {
 // jitRegStepAnswer is the value a loop's step of st answers, or what it
 // throws, of res, what its iterator's next native code called returned,
 // or err, what it threw (regStepOf): the uninitialized value once done,
-// which regFinishCall takes for the loop's end.
-func (r *Runtime) jitRegStepAnswer(st *iterState, res Value, err error) (Value, error) {
+// which regFinishCall takes for the loop's end, or undefined, a
+// destructuring's (op iter_step).
+func (r *Runtime) jitRegStepAnswer(op bytecode.ROp, st *iterState, res Value, err error) (Value, error) {
 	v, more, err := r.regStepOf(st, res, err)
-	if err == nil && !more {
+	if err == nil && !more && op == bytecode.RIterNext {
 		v = uninitialized
 	}
 	return v, err
@@ -5877,20 +5988,38 @@ func (r *Runtime) jitRegStepAnswer(st *iterState, res Value, err error) (Value, 
 // loop's step whose next native code called (regStepSites), the step's
 // answer (jitRegStepAnswer) -- Go finished the next, which left native
 // code, or made it, and finishes the step from it, the iterator's next
-// called no more.
+// called no more -- and for a for...of's start or a cursor's close, whose
+// method native code called (protocolSites), theirs.
 func (r *Runtime) jitRegStepCalled(f *frame, c *regCode, wb, rpc int, v Value, err error) (Value, error) {
 	if rpc >= len(c.rc.Code) {
 		return v, err
 	}
 	w := regAt(c.code, rpc)
-	if w.Op() != bytecode.RIterNext {
+	switch w.Op() {
+	case bytecode.RIterNext, bytecode.RIterStep:
+	case bytecode.RForOfStart:
+		// Its iterable's Symbol.iterator: the cursor of what it returned.
+		if err != nil {
+			return v, err
+		}
+		return r.openIterator(v)
+	case bytecode.RIterClose:
+		// Its iterator's return.
+		if st := r.cursorOf(r.stack[wb+int(w.B())]); st != nil {
+			st.done = true
+		}
+		if err == nil && !v.IsObject() {
+			err = r.throwReturnResult()
+		}
+		return Undefined, err
+	default:
 		return v, err
 	}
 	st := r.cursorOf(r.stack[wb+int(w.B())])
 	if st == nil {
 		return v, err
 	}
-	return r.jitRegStepAnswer(st, v, err)
+	return r.jitRegStepAnswer(w.Op(), st, v, err)
 }
 
 // jitAnswerCheck, which the package's tests set (jit_lazyanswer_test.go) and
@@ -6052,7 +6181,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 	run.f.pc = uint32(rpc) + 1
 	s := r.jit
 	s.goCalls++
-	r.noteRegGoCall(w, false, target)
+	r.noteRegGoCall(run.e, rpc, w, false, target)
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var v Value
 	var err error
@@ -6304,7 +6433,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		r.stack[win+reg] = Undefined
 	}
 	s.goCalls++
-	r.noteRegGoCall(regAt(c.code, rpc), true, Value(0))
+	r.noteRegGoCall(run.e, rpc, regAt(c.code, rpc), true, Value(0))
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	base := f.base
 	if compact {
@@ -6424,7 +6553,7 @@ func (r *Runtime) jitRegCompareMade(ctx *abi.Context, idx int, run jitRegRun, rp
 		r.jitCmpLearn(ctx, idx, &run, op, a, b)
 	}
 	s.goCalls++
-	r.noteRegGoCall(w, true, Value(0))
+	r.noteRegGoCall(run.e, rpc, w, true, Value(0))
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	res, err := r.jitCompareOps(op, a, b, after)
@@ -6542,7 +6671,8 @@ func (r *Runtime) jitRegCaughtValue(ctx *abi.Context, run *jitRegRun, idx, rpc i
 // (abi.Context's GoArgs), with run's frame: new_class's link of a class to
 // its parent, which throws for one that is not a constructor, and
 // copy_data_props's spread that jitRegFrameless did not make, which may run
-// a getter. What does not go on at the
+// a getter, and iter_close's close of a cursor whose iterator's return
+// method is the script's. An unmarked addition takes the same operands and records
 // next instruction Go finishes at the exit native code then takes
 // (regPending): a throw as a call's is (regFinishCall), to the frame's
 // handler; past the instruction where the runtime stopped or the code was
@@ -6550,17 +6680,30 @@ func (r *Runtime) jitRegCaughtValue(ctx *abi.Context, run *jitRegRun, idx, rpc i
 func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc int, w bytecode.RInstr) bool {
 	s := r.jit
 	f := run.f
-	if run.e == nil || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 2 {
+	argc := 2
+	if w.Op() == bytecode.RIterClose {
+		argc = 1
+	}
+	if run.e == nil || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc {
 		return false
 	}
-	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	a, b := jitGoArg(ctx, 0), Undefined
+	if argc == 2 {
+		b = jitGoArg(ctx, 1)
+	}
 	f.pc = uint32(rpc) + 1
 	s.goCalls++
-	r.noteRegGoCall(w, true, Value(0))
+	r.noteRegGoCall(run.e, rpc, w, true, Value(0))
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var err error
 	if w.Op() == bytecode.RNewClass {
 		err = r.linkClass(a, b)
+	} else if w.Op() == bytecode.RIterClose {
+		method := r.jitIterReturn(a)
+		err = r.closeCursor(a)
+		if err == nil && method.IsObject() && !run.e.invalid {
+			r.jitRegCallSeen(f, run.c, run.e, rpc, method)
+		}
 	} else if a.IsObject() && !b.IsNullish() {
 		t := a.Object()
 		from, n := r.objShape(t), int(r.objValn(t))
@@ -6599,7 +6742,7 @@ func (r *Runtime) jitRegDefineMade(ctx *abi.Context, idx int, run *jitRegRun, rp
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	s.goCalls++
-	r.noteRegGoCall(w, false, Undefined)
+	r.noteRegGoCall(run.e, rpc, w, false, Undefined)
 	x := regKeyedSite(run.c, f.cl, rpc)
 	fills := x.fills
 	err := r.regDefineClassField(f.cl, x, Atom(ctx.GoOp>>abi.GoOpIndexShift), jitGoArg(ctx, 0), jitGoArg(ctx, 1), w.Op() == bytecode.RDefinePrivate)
@@ -6652,7 +6795,7 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	s.goCalls++
-	r.noteRegGoCall(w, false, Value(0))
+	r.noteRegGoCall(run.e, rpc, w, false, Value(0))
 	err := r.jitSuperCall(f, args)
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
@@ -6740,23 +6883,44 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 }
 
 // jitRegAccessorSeen asks, after Go made for f's native code the read or
-// the write w, for code native callers may call of the getter or setter
-// its site's cache holds, written in script (jitRegKnownCallee), as a
+// the write of recv's key, for code native callers may call of its getter
+// or setter, written in script (jitRegKnownCallee) -- recv's own, not
+// its site's cache's, which holds one of those a site has met -- as a
 // call's callee is asked for: the read's native call of it
 // (ssa.AccessorSite's Call) is Go's while its link has no code, and its
 // runs by Go, which run it in the interpreter, count no native caller's.
 // Only one a native call was compiled for, which made its link: a
 // megamorphic site's misses, which Go reads, call no accessor natively.
-func (r *Runtime) jitRegAccessorSeen(f *frame, w bytecode.RInstr, write bool) {
-	site := int(w.C())
-	if site >= len(f.cl.ic) {
+func (r *Runtime) jitRegAccessorSeen(f *frame, recv Value, key Atom, write bool) {
+	if !recv.IsObject() || key.IsIndex() {
 		return
 	}
-	a, ok := r.jitCacheAccessor(&f.cl.ic[site], write)
-	if !ok {
-		return
+	o := recv.Object()
+	for range jitAddDepth + 1 {
+		if !shapeClass(r.objClass(o)) || r.objSynthesizes(o, key) {
+			return
+		}
+		if i := r.objFindOwn(o, key); i >= 0 {
+			if int(i) >= int(r.objValn(o)) {
+				return
+			}
+			pair := r.objVals(o)[i].accessorPair()
+			if pair == 0 {
+				return
+			}
+			fn := r.accessorGetter(pair)
+			if write {
+				fn = r.accessorSetter(pair)
+			}
+			if fn != 0 {
+				r.jitRegKnownAccessor(f, fn)
+			}
+			return
+		}
+		if o = r.objProto(o); o == 0 {
+			return
+		}
 	}
-	r.jitRegKnownAccessor(f, a.fn)
 }
 
 // jitRegKnownAccessor asks for code native callers may call of fn, a
@@ -6785,7 +6949,7 @@ func (r *Runtime) jitRegIterMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	s.goCalls++
-	r.noteRegGoCall(w, false, Value(0))
+	r.noteRegGoCall(run.e, rpc, w, false, Value(0))
 	var v Value
 	var err error
 	if w.Op() == bytecode.RIterRest {
@@ -6794,7 +6958,16 @@ func (r *Runtime) jitRegIterMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 		// A step's over a generator native code may resume once compiled
 		// again, as a loop's is (jitRegGenStepSeen).
 		r.jitRegGenStepSeen(f, run.e, rpc, jitGoArg(ctx, 0))
-		v, err = r.iterStep(jitGoArg(ctx, 0))
+		if st := r.cursorOf(jitGoArg(ctx, 0)); st != nil && !st.done && st.arr == 0 && !st.forIn && r.jitScriptNext(st) {
+			// As a loop's step (jitRegStepMade): its next learned.
+			res, cerr := r.regCall(st.next, st.iter, nil)
+			if cerr == nil && r.stopped == nil {
+				r.jitRegStepNextSeen(f, run.c, run.e, rpc, st, res)
+			}
+			v, err = r.jitRegStepAnswer(w.Op(), st, res, cerr)
+		} else {
+			v, err = r.iterStep(jitGoArg(ctx, 0))
+		}
 	}
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
@@ -6824,20 +6997,22 @@ func (r *Runtime) regFinishCall(f *frame, c *regCode, wb, rpc int, v Value, err 
 			// R[B]'s: a call's, whose R[A] is its window. regexp_lit's
 			// is its method's call's.
 		case bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RTypeof, bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetPrivate, bytecode.RApplyArgs,
-			bytecode.RGetIndex, bytecode.RIterStep, bytecode.RIterRest:
+			bytecode.RGetIndex, bytecode.RIterStep, bytecode.RIterRest, bytecode.RForOfStart:
 			// R[A]'s: a getter's, called for get_prop (an accessor
 			// inlined, jitRegInlined) or for get_index by the key its
 			// site met (jitKeyedAccessorSeen), whose R[B] is the object it
-			// read; typeof's and instanceof's; and a destructuring's
-			// step's and rest's (jitRegIterMade).
+			// read; typeof's and instanceof's; a destructuring's
+			// step's and rest's (jitRegIterMade); and a for...of's cursor.
 			dest = int(w.A())
 		case bytecode.RGetMethodW:
 			// R[A]'s, and the receiver to R[A+1], as get_method_w puts
 			// them.
 			dest = int(w.A())
 			r.stack[wb+dest+1] = r.stack[wb+int(w.B())]
-		case bytecode.RSetProp, bytecode.RSetPrivate, bytecode.RAddProp, bytecode.RAddPropI, bytecode.RDefineField, bytecode.RDefinePrivate:
-			// A setter's result, dropped; a field defined has none.
+		case bytecode.RSetProp, bytecode.RSetPrivate, bytecode.RAddProp, bytecode.RAddPropI, bytecode.RDefineField, bytecode.RDefinePrivate,
+			bytecode.RIterClose:
+			// A setter's result, or a return method's, dropped; a field
+			// defined has none.
 			return k.pc, true, nil
 		case bytecode.RIterNext:
 			// A loop's step whose generator Go finished (jitRegGenDone):
@@ -6908,8 +7083,11 @@ type RegNativeStats struct {
 	// by the register instruction and what it called -- a built-in by its
 	// name, a function as "function" or, where it had code native callers
 	// may call, "function with code" -- counted while the runtime reports
-	// (SetJITReport).
-	GoCallOps map[string]uint64
+	// (SetJITReport); " it learned" follows where the code was compiled with
+	// a callee of the same function's code at that instruction and called
+	// Go all the same (jitRegCompiledWith), and LearnedGoCalls is their sum.
+	GoCallOps      map[string]uint64
+	LearnedGoCalls uint64
 	// WholeLeft counts the instructions Go ran whole for native code,
 	// called from it, that it finished at an exit (jitRegWhole).
 	WholeLeft uint64
@@ -6957,7 +7135,7 @@ func (r *Runtime) RegNativeStats() RegNativeStats {
 	if s == nil {
 		return RegNativeStats{}
 	}
-	return RegNativeStats{Entries: s.ssaEntries, Hosts: s.hosts, Guards: s.guards, Polls: s.budgets,
+	return RegNativeStats{LearnedGoCalls: s.regLearnedCalls, Entries: s.ssaEntries, Hosts: s.hosts, Guards: s.guards, Polls: s.budgets,
 		Interpreted: s.interpreted, Records: s.ssaRecords, Materialized: s.materialized, GoCalls: s.goCalls,
 		Unwound: s.unwound, Resumed: s.resumed, HostOps: s.regHostCounts(), WholeLeft: s.wholeLeft,
 		TailsGiven: s.tailsGiven, GoCallOps: s.regGoOpsByName(), NestedGoCalls: s.regNestedCalls, Levels: s.regLevelsFound, LevelsMade: s.regLazyMade, LevelsPutOff: s.regLazyLevelsPut,
@@ -6978,8 +7156,9 @@ type jitRegGoKey struct {
 }
 
 // noteRegGoCall counts, while s reports, a call of Go of register
-// instruction w that made what k says, callee the function a call called.
-func (r *Runtime) noteRegGoCall(w bytecode.RInstr, whole bool, callee Value) {
+// instruction w, at register pc rpc of e's code, that made what k says,
+// callee the function a call called.
+func (r *Runtime) noteRegGoCall(e *jitRegEntry, rpc int, w bytecode.RInstr, whole bool, callee Value) {
 	s := r.jit
 	if !s.reporting {
 		return
@@ -7000,6 +7179,12 @@ func (r *Runtime) noteRegGoCall(w bytecode.RInstr, whole bool, callee Value) {
 			k.callee = "function"
 		default:
 			k.callee = "bound"
+		}
+		if r.jitRegCompiledWith(e, rpc, callee.Object()) {
+			// The code was compiled with a callee of the same function's
+			// code at the instruction, and called Go all the same.
+			s.regLearnedCalls++
+			k.callee += " it learned"
 		}
 	}
 	if s.regGoOps == nil {
@@ -7025,6 +7210,27 @@ func (s *jitState) regGoOpsByName() map[string]uint64 {
 		m[name] += n
 	}
 	return m
+}
+
+// jitRegCompiledWith reports whether e's code was compiled with a callee
+// learned at register pc rpc of function o's code, whatever closure of it
+// was learned. A call of Go of one is a call the learning was to make
+// native: a few are a callee with no code yet, or arguments the site does
+// not take; one at every call is a site that misses what it learned, as a
+// for...of's step did that knew its iterator's next by the first closure it
+// met, each iterator having its own.
+func (r *Runtime) jitRegCompiledWith(e *jitRegEntry, rpc int, o Object) bool {
+	fd := r.objFn(o)
+	if e == nil || e.life == nil || fd == nil || fd.closure == nil {
+		return false
+	}
+	calls := e.life.nativeCalls
+	for i := range calls[:min(e.learnedCalls, len(calls))] {
+		if x := &calls[i]; int(x.pc) == rpc && x.cl.fn == uintptr(unsafe.Pointer(fd.closure.fn)) {
+			return true
+		}
+	}
+	return false
 }
 
 // noteRegHost counts a host exit at register pc rpc of c by its register
@@ -7853,30 +8059,32 @@ func (r *Runtime) jitRegGoLearnedAt(e *jitRegEntry, c *regCode, ctx *abi.Context
 		// The function, past a method call's receiver, or in the window
 		// past the stack's top where the operands are more than the
 		// context holds (jitRegGoCallMade).
-		fn := r.jitRegGoCallee(ctx)
-		if !fn.IsObject() || e.learnedCalls >= len(l.nativeCalls) {
+		return jitRegLearnedSince(r, e, rpc, r.jitRegGoCallee(ctx))
+	case bytecode.RForOfStart, bytecode.RIterClose:
+		switch ctx.GoOp >> abi.GoOpKindShift & 0xff {
+		case abi.GoCallMethod:
+			return jitRegLearnedSince(r, e, rpc, jitGoArg(ctx, 1))
+		case abi.GoCallForOf:
+			return jitRegLearnedSince(r, e, rpc, r.jitIterMethod(jitGoArg(ctx, 0)))
+		case abi.GoCallWhole:
+			return jitRegLearnedSince(r, e, rpc, r.jitIterReturn(jitGoArg(ctx, 0)))
+		}
+		return false
+	case bytecode.RIterNext, bytecode.RIterStep:
+		switch ctx.GoOp >> abi.GoOpKindShift & 0xff {
+		case abi.GoCallMethod:
+			return jitRegLearnedSince(r, e, rpc, jitGoArg(ctx, 1))
+		case abi.GoCallStepResult:
 			return false
 		}
-		o := fn.Object()
-		fd := r.objFn(o)
-		calls := l.nativeCalls[e.learnedCalls:]
-		for i := range calls {
-			x := &calls[i]
-			if int(x.pc) != rpc {
-				continue
-			}
-			if x.obj.is(o) {
-				return true
-			}
-			if x.byCode && fd != nil && fd.closure != nil {
-				if xcl := x.closure(); xcl != nil && jitRegSameClosureCode(xcl, fd.closure) {
-					return true
-				}
-			}
-		}
-	case bytecode.RIterNext:
 		st := r.cursorOf(jitGoArg(ctx, 0))
-		if st == nil || !st.iter.IsObject() || r.objClass(st.iter.Object()) != ClassGenerator {
+		if st == nil || !st.iter.IsObject() {
+			return false
+		}
+		if r.jitScriptNext(st) {
+			return jitRegLearnedSince(r, e, rpc, st.next)
+		}
+		if r.objClass(st.iter.Object()) != ClassGenerator {
 			return false
 		}
 		g := r.genOf(st.iter.Object())
@@ -7888,6 +8096,34 @@ func (r *Runtime) jitRegGoLearnedAt(e *jitRegEntry, c *regCode, ctx *abi.Context
 		}
 		for _, gs := range l.genSteps {
 			if int(gs.pc) == rpc && slices.ContainsFunc(gs.cls, func(x *closure) bool { return x.fn == g.cl.fn }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jitRegLearnedSince reports whether fn is a function e's code's call at
+// register pc rpc learned since the code was compiled (jitRegGoLearned):
+// the function object it learned, or a closure of the code it learned.
+func jitRegLearnedSince(r *Runtime, e *jitRegEntry, rpc int, fn Value) bool {
+	l := e.life
+	if !fn.IsObject() || e.learnedCalls >= len(l.nativeCalls) {
+		return false
+	}
+	o := fn.Object()
+	fd := r.objFn(o)
+	calls := l.nativeCalls[e.learnedCalls:]
+	for i := range calls {
+		x := &calls[i]
+		if int(x.pc) != rpc {
+			continue
+		}
+		if x.obj.is(o) {
+			return true
+		}
+		if x.byCode && fd != nil && fd.closure != nil {
+			if xcl := x.closure(); xcl != nil && jitRegSameClosureCode(xcl, fd.closure) {
 				return true
 			}
 		}

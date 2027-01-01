@@ -875,6 +875,16 @@ func sweepJITLearnedPropWeak(l *jitLearned, isMajor bool, isLive func(heap.Ref) 
 					p.accessors = kept
 				}
 			}
+			if slices.ContainsFunc(p.accessorFns, func(a jitAccessorFn) bool { return sweepJITDeadObj(a.fn, isLive) }) {
+				p = cow(i)
+				kept := make([]jitAccessorFn, 0, len(p.accessorFns))
+				for _, a := range p.accessorFns {
+					if !sweepJITDeadObj(a.fn, isLive) {
+						kept = append(kept, a)
+					}
+				}
+				p.accessorFns = kept
+			}
 			if isMajor && len(p.missed) > 0 {
 				dead := false
 				for j := range p.missed {
@@ -3311,6 +3321,11 @@ func jitLearnedHasDead(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool, 
 				return true
 			}
 		}
+		for j := range p.accessorFns {
+			if sweepJITDeadObj(p.accessorFns[j].fn, isLive) {
+				return true
+			}
+		}
 		if isMajor {
 			for j := range p.missed {
 				if sweepJITDeadShape(p.missed[j].shape, true, isRecordLive) {
@@ -4082,6 +4097,9 @@ func (j *jitRegJob) collectRefs() {
 				for _, sh := range a.shapes {
 					addShape(sh)
 				}
+			}
+			for k := range p.accessorFns {
+				addObj(p.accessorFns[k].fn)
 			}
 			for k := range p.missed {
 				addShape(p.missed[k].shape)

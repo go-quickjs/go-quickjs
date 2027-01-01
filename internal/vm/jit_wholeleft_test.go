@@ -153,13 +153,23 @@ func TestJITWholeLeavesRegisters(t *testing.T) {
 						}
 					}
 				}
-				if made == 0 {
+				called := uint64(0)
+				if f.op == "iter_next" || f.op == "for_of_start" {
+					// Those whose method is the script's, which the call of Go
+					// calls (jitRegStepMade, jitRegIterCallMade).
+					for k, n := range st.GoCallOps {
+						if strings.HasPrefix(k, f.op+"->") {
+							called += n
+						}
+					}
+				}
+				if made+called == 0 {
 					t.Errorf("no %s run whole by Go for native code: this tests nothing: %v", f.op, st.GoCallOps)
 				}
 				if act.name != "throws" && f.op != "iter_next" && st.WholeLeft == 0 {
 					// What only throws goes on natively at the handler, and
 					// a step's next is called for native code, not whole.
-					t.Errorf("no %s left native code: this tests nothing", f.op)
+					t.Errorf("no %s left native code: this tests nothing: %v", f.op, st.GoCallOps)
 				}
 			})
 		}

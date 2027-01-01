@@ -124,7 +124,7 @@ func (p *Program) evaluate(inp *Instruction, slots []Value, arrays []ArrayView, 
 		next := pc + 1
 		switch in.Op {
 		case Nop:
-		case Host, Call, IterStep, IterClose, StringFreeze, Closure, CloseUpvalues, TypeTest, BindingWrite, BindingCheck, Resolved, ObjectLiteral, FieldDefine, ArrayLiteral, StringConst, BigIntConst, UpvalueRead, UpvalueWrite, StringAdd, StringConcat, HasProperty, DeleteProperty, ArgumentRead, NewTarget:
+		case Host, Call, IterStep, IterClose, StringFreeze, Closure, CloseUpvalues, TypeTest, BindingWrite, BindingCheck, Resolved, ObjectLiteral, FieldDefine, ArrayLiteral, StringConst, BigIntConst, TemplateObject, UpvalueRead, UpvalueWrite, StringAdd, StringConcat, HasProperty, DeleteProperty, ArgumentRead, NewTarget:
 			// TypeTest's objects are Go's to classify, HasProperty's
 			// chains Go's to search and DeleteProperty's objects Go's to
 			// change.

@@ -459,8 +459,9 @@ type forInKeys struct {
 	slots []int32
 	// copyable says that every enumerable property of the layout, string or
 	// symbol keyed, is one of these and holds data: what an object spread
-	// copies is then the values at slots.
-	copyable bool
+	// copies is then the values at slots. getters says that they are these,
+	// and that some are accessors (copyGetters).
+	copyable, getters bool
 }
 
 // shapeEdge is a property added: a transition's key.

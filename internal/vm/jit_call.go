@@ -1171,7 +1171,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 	}
 	w := regAt(c.code, rpc)
 	switch w.Op() {
-	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RIterNext, bytecode.RIterStep, bytecode.RForOfStart, bytecode.RIterClose:
 		if r.jitRegCallKnownTarget(l, f.cl, rpc, callee) {
 			return false
 		}
@@ -1196,6 +1196,19 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			return false
 		}
 		o, cl = ce.callee, ce.cl
+	case bytecode.RIterNext, bytecode.RIterStep, bytecode.RForOfStart, bytecode.RIterClose:
+		// A loop's step's call of its iterator's next (regStepSites), a
+		// for...of's start's or a cursor's close's of its method
+		// (protocolSites), of no argument, which no cache holds: callee.
+		if !callee.IsObject() {
+			return false
+		}
+		o = callee.Object()
+		if fd := r.objFn(o); fd != nil && fd.closure != nil && fd.native == nil && fd.closure.reg != nil && r.jitRegCallable(o, fd.closure, fd.closure.reg, 0) {
+			cl = fd.closure
+		} else if o, cl = r.jitRegSharedArrow(callee, 0); o == 0 {
+			return false
+		}
 	case bytecode.RApplyArgs, bytecode.RCallSpread:
 		// The function f.apply(x, arguments) or f(...a) called, which no
 		// cache holds: callee, if apply was the realm's -- learned once the
@@ -5066,7 +5079,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf,
 		abi.GoCallNew, abi.GoCallStep, abi.GoCallFill, abi.GoCallForOf,
 		abi.GoCallTypeOf, abi.GoCallSuper, abi.GoCallRest, abi.GoCallOp,
-		abi.GoCallForIn, abi.GoCallWhole, abi.GoCallStepResult, abi.GoCallCompare, abi.GoCallOperate:
+		abi.GoCallForIn, abi.GoCallWhole, abi.GoCallStepResult, abi.GoCallCompare, abi.GoCallOperate, abi.GoCallIter:
 		// Made on the level's frame from its records, with no view: every
 		// GoCall kind except GoCallForward, whose fallback reads ctx.Argc
 		// (Array.apply(null, arguments) is handled viewlessly by
@@ -5407,7 +5420,7 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 	if s.reporting {
 		// Asked here, not by the call: a call of it that returned at once
 		// had been a tenth of what this function's own glue cost.
-		r.noteRegGoCall(w, false, callee)
+		r.noteRegGoCall(run.e, rpc, w, false, callee)
 	}
 	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
 	s.goCalls++

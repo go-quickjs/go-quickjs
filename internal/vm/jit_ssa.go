@@ -286,6 +286,9 @@ type jitPolySite struct {
 	// the prototypes of receivers of shapes the code was not compiled for
 	// (jitAccessorCase), which it is compiled again for.
 	accessors []jitAccessorCase
+	// accessorFns are the functions its accessors had besides their cases'
+	// own: a shape's accessor another than its case's (jitAccessorFns).
+	accessorFns []jitAccessorFn
 	// key is, on an element read's site that keyed says met a getter by a
 	// key string, that key's atom: one key, whose getters are accessors
 	// besides (jitKeyedAccessorSeen). A second key makes the site mega.
@@ -392,7 +395,7 @@ func (r *Runtime) jitPolyWriteSeenOp(e *jitEntry, pc int, cache *propCache, key 
 		// A setter on the object's prototypes, as for a read's getter: of
 		// the shape the object had, which the setter may have changed.
 		if a, ok := r.jitAccessorCaseOf(o, before, key, true); ok {
-			if jitAddAccessorCase(p, a) {
+			if r.jitAddAccessorCase(p, a) {
 				e.polyReopt = true
 			}
 			return
@@ -537,7 +540,7 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 		// (jitAddAccessorCase): looking had given each such receiver a
 		// layout of its own (jitChainLayout), a factory's objects each one.
 		if a, ok := r.jitAccessorCaseOf(recv.Object(), r.objShape(recv.Object()), op.key, false); ok {
-			if jitAddAccessorCase(jitPolySiteAt(e, pc), a) {
+			if r.jitAddAccessorCase(jitPolySiteAt(e, pc), a) {
 				e.polyReopt = true
 			}
 			return
@@ -688,11 +691,10 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	if !dataSeen && !p.mega && !op.define && (op.plain() || op.method || write) {
 		if a, ok := r.jitAccessorCaseOf(o, osh, key, write); ok {
 			// A getter or setter on the receiver or its prototypes: learn it
-			// (or mark mega if a second distinct function or >jitPropertyCases
-			// shapes appear). Handled before p.missed so an ExitHost from an
+			// (or mark mega if more than jitPropertyCases shapes appear). Handled before p.missed so an ExitHost from an
 			// inlined callee whose caller could not inline the getter does not
 			// poison p.mega for the callee itself.
-			jitAddAccessorCase(p, a)
+			r.jitAddAccessorCase(p, a)
 			return
 		}
 	}
@@ -729,7 +731,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	if a, ok := r.jitAccessorCaseOf(o, osh, key, write); ok {
 		// A getter, or a setter, on its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (Accessor).
-		jitAddAccessorCase(p, a)
+		r.jitAddAccessorCase(p, a)
 		return
 	}
 	if i := r.objFindOwn(o, key); i >= 0 && osh != nil && int(i) < int(osh.n) && osh.keys[i].flags&propAccessor != 0 {
@@ -4802,10 +4804,12 @@ func (r *Runtime) jitGlobalValue(cl *closure, name Atom) (Value, bool) {
 // ordinary object's, and an arguments object's: an unmapped one's, whose
 // reads by an index it has are native code's own once learned
 // (jitArgsRead), and a mapped one's, whose elements are its function's
-// parameters.
+// parameters; and an array's whose elements are all in its table, as a
+// frozen one's are, a tagged template's strings among them. One with some of
+// them apart meets those as odd keys (jitRegOddKeySeen).
 func (r *Runtime) jitKeyedClass(o Object) bool {
 	cls := r.objClass(o)
-	return cls == ClassObject || cls == ClassArguments
+	return cls == ClassObject || cls == ClassArguments || cls == ClassArray && r.objFlags(o)&objHasSparseElements != 0 && len(r.objElems(o)) == 0
 }
 
 // jitKeyedRead is o[k] where reading it runs nothing (ssa.GoIndex): an

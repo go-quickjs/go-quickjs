@@ -66,33 +66,31 @@ func (r *Runtime) jitKeyedAccessorSeen(l *jitEntry, rpc int, o Object, k Value) 
 		p.mega = true
 		return true
 	}
-	return jitAddAccessorCase(p, a)
+	return r.jitAddAccessorCase(p, a)
 }
 
 // keyedAccessorOf is Accessor's site for the element read at register pc
 // rpc, of either form's code, that met one key and getters by it
 // (jitKeyedAccessorSeen): a named read's of the key's atom, by the cases
 // the code learned at its exits, as accessorOf makes one.
-func (fb *jitFeedback) keyedAccessorOf(rpc int) (ssa.AccessorSite, Object, *closure, bool) {
+func (fb *jitFeedback) keyedAccessorOf(rpc int) (ssa.AccessorSite, []jitAccessorFn, bool) {
 	if fb.e == nil || fb.root != nil && !fb.e.reg {
-		return ssa.AccessorSite{}, 0, nil, false
+		return ssa.AccessorSite{}, nil, false
 	}
 	p := jitPolyAt(fb.e.poly, rpc)
 	if p == nil || p.mega || !p.keyed {
-		return ssa.AccessorSite{}, 0, nil, false
+		return ssa.AccessorSite{}, nil, false
 	}
-	var cases []jitAccessorCase
-	for _, a := range p.accessors {
-		cases = fb.r.jitAccessorCaseTaken(cases, a, false)
-	}
-	return fb.accessorSiteOf(cases, p.key, false)
+	cases, fns := fb.r.jitAccessorsAt(&propCache{}, p, false)
+	a, ok := fb.accessorSiteOf(cases, fns, p.key, false)
+	return a, fns, ok
 }
 
 // keyedAccessorAt is Accessor's answer for the element read at register
 // pc rpc that met one key's getter (keyedAccessorOf).
 func (f *jitRegFeedback) keyedAccessorAt(rpc int) (ssa.AccessorSite, bool) {
-	a, callee, cl, ok := f.fb.keyedAccessorOf(rpc)
-	return f.accessorCalled(a, callee, cl, ok, false)
+	a, fns, ok := f.fb.keyedAccessorOf(rpc)
+	return f.accessorCalled(a, fns, ok, false)
 }
 
 // keyedAccessorAt is the register pc of the program's instruction pc where

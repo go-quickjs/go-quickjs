@@ -276,6 +276,11 @@ const (
 	// natively from a cell the VM keeps it in (ssa.BigIntConstFeedback),
 	// as StringConst reads a string, Go's otherwise.
 	BigIntConst
+	// TemplateObject is template_object, the strings a tagged template's
+	// site hands its tag, at Dest: one object for as long as the site's
+	// function lives, so a constant of its code, as V8's optimizing
+	// compiler takes it, read from a cell as StringConst reads a string.
+	TemplateObject
 	// Coercible is check_coercible, a destructuring's check of its value:
 	// nothing where Left is neither null nor undefined; else Go throws the
 	// TypeError, from an exit at it.
@@ -670,7 +675,7 @@ func (p *Program) CommitsAt(i int) bool {
 func (in *Instruction) Writes() (int, int) {
 	switch in.Op {
 	case Copy, Binary, StringAdd, Unary, StringMethod, TypeTest, BindingCheck, Resolved, HasProperty, DeleteProperty,
-		ArgumentRead, ObjectLiteral, StringConst, BigIntConst, Closure, ParamInit, ParamDefault, ArrayLiteral, StringPart,
+		ArgumentRead, ObjectLiteral, StringConst, BigIntConst, TemplateObject, Closure, ParamInit, ParamDefault, ArrayLiteral, StringPart,
 		StringConcat, StringCode, ArrayRead, ArrayKey, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep, NewTarget:
 		return in.Dest, -1
 	case CopyPair, StoreLoad, Swap, ArrayUpdate:
@@ -699,7 +704,7 @@ func (in *Instruction) Writes() (int, int) {
 // CallSite Whole), the registers it reads, n of them, in order, and the
 // one it writes, or -1: a whole Host's (Whole), or those of an operation
 // whose operands are its register instruction's own -- a field's
-// definition, a destructuring's step, an element's or a property's read
+// definition, a destructuring's step, a cursor's close, an element's or a property's read
 // or write, a length's read, a private member's with its key's register
 // last, in, delete, a loose equality's or a relational comparison's branch
 // compared whole -- a literal operand being the instruction's immediate, a
@@ -730,6 +735,8 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 		n = 3
 	case in.Op == IterStep && in.When, in.Op == PropertyRead && !in.Private, in.Op == ReferenceRead && !in.Private, in.Op == ArrayLength:
 		n, dest = 1, in.Dest
+	case in.Op == IterClose && !in.When:
+		n = 1
 	case in.Op == ArrayRead && !in.Reference, in.Op == ArrayKey, in.Op == HasProperty, in.Op == DeleteProperty:
 		n, dest = 2, in.Dest
 	default:
@@ -796,7 +803,7 @@ func genericOp(op Op) bool {
 	switch op {
 	case Binary, Unary, Update, Branch, PropertyRead, PropertyWrite, ReferenceRead, ArrayRead, ArrayWrite, ArrayLength,
 		FieldDefine, StringAdd, StringConcat, StringPart, BindingRead, BindingWrite, UpvalueRead, UpvalueWrite, HasProperty,
-		DeleteProperty, ObjectLiteral, ArrayLiteral, StringConst, BigIntConst, Closure:
+		DeleteProperty, ObjectLiteral, ArrayLiteral, StringConst, BigIntConst, TemplateObject, Closure:
 		return true
 	}
 	return false

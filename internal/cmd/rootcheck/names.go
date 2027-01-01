@@ -40,7 +40,7 @@ import (
 // nameHolders are the types of what the JIT keeps.
 var nameHolders = set("jitEntry", "jitLearned", "jitRegEntry", "jitParked", "ObjectPool", "jitPoolSource", "propCache", "propPoly", "propSeen", "jitPolySite",
 	"jitInline", "jitTarget", "jitLiteral", "jitMadePool", "jitGenStep", "jitStepResult", "jitGenResult", "jitGenMake", "jitCreate", "jitViaLeaf",
-	"jitDeepRead", "jitDeepAdd", "jitDeepSeen", "jitAccessorCase", "jitMissed", "jitCallFeed", "jitCallTarget", "regCallCache", "regCallSeen", "ctorFast", "jitWeakObj", "jitWeakClosure")
+	"jitDeepRead", "jitDeepAdd", "jitDeepSeen", "jitAccessorCase", "jitAccessorFn", "jitMissed", "jitCallFeed", "jitCallTarget", "regCallCache", "regCallSeen", "ctorFast", "jitWeakObj", "jitWeakClosure")
 
 // nameNumbers are their fields that name something by a plain number or address.
 var nameNumbers = set("ObjectPool.Refs", "ObjectPool.ProtoRef", "ObjectPool.Objects", "ObjectPool.Source", "propCache.shapeID", "propCache.ownShapeID")
@@ -102,7 +102,7 @@ func vmNameRules() barrierRules {
 		makers:   map[string]bool{},
 		writers: set("jitCallFeed.addTarget", "jitNoteSeen", "propCache.refill", "propCache.refillKeyed", "propCache.setSeen", "regCacheCallee", "Runtime.regCallThrough", "Runtime.cacheNativeCtorPlan",
 			"Runtime.jitSampleArrays", "regCallSiteNative",
-			"jitAddAccessorCase", "jitAddReadCase", "jitAddDeepRead", "Runtime.jitAddDeepReadOf", "Runtime.jitFillCache", "Runtime.jitFillKeyed"),
+			"Runtime.jitAddAccessorCase", "jitAddReadCase", "jitAddDeepRead", "Runtime.jitAddDeepReadOf", "Runtime.jitFillCache", "Runtime.jitFillKeyed"),
 		blanks: set("Undefined", "Null", "noShape", "dictShape"),
 		except: map[string]string{
 			"Runtime.jitRegSubmit":       "the job is in regJobs, which every collection visits",

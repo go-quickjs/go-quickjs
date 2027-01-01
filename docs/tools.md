@@ -734,7 +734,11 @@ compile that crashed, at either revision, fails it. Among
 its flags are the frames calls of Go put off and then made for a read, the
 native levels' and the built-ins', and the levels Go found, each grown
 more than twofold: a frame read at every call makes them at every call,
-which no compile or exit count shows. A deoptimization at a site past its
+which no compile or exit count shows. So are the calls of Go of a callee
+the code had learned (`-jitreport`'s "had learned", and " it learned" after
+the call's kind): one at every call is a site that misses what it was
+compiled to call, whether or not the function has other calls of Go. A
+deoptimization at a site past its
 bound (`-jitreport`'s "past their bound") is flagged at the first the base
 had not: it is code compiled again for nothing. The most memory held by code
 the cache let go of while something ran in it is flagged where it grew more

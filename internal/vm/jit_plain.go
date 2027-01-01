@@ -82,7 +82,10 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	case abi.GoCallForOf:
 		// A for...of's cursor of an array (jitForOfPlain).
 		return r.jitForOfPlain(ctx)
-	case abi.GoCallStep:
+	case abi.GoCallIter:
+		// A part of a for...of's start or a cursor's close (jitIterPlain).
+		return r.jitIterPlain(ctx)
+	case abi.GoCallStep, abi.GoCallFill:
 		// A loop's step over an array (jitStepPlain).
 		return r.jitStepPlain(ctx)
 	case abi.GoCallRest:
@@ -448,10 +451,20 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 // an element of its dense storage that is no hole. Native code steps the
 // elements itself (mir's iterStep) and calls Go at the end, and for a hole
 // or an element past its storage, which a getter may answer: those it
-// leaves to the call with its frame. It writes the answer to the call's
-// keep cell and reports whether it made it.
+// leaves to the call with its frame. A destructuring's step
+// (abi.GoCallFill) is undefined there, and past a done cursor's end, any
+// iterator's. It writes the answer to the call's keep cell and reports
+// whether it made it.
 func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 	st := r.cursorOf(jitGoArg(ctx, 0))
+	none := uninitialized
+	if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallFill {
+		none = Undefined
+		if st != nil && st.done {
+			*jitGoKept(ctx) = none
+			return true
+		}
+	}
 	if st == nil || st.done {
 		return false
 	}
@@ -465,17 +478,17 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 		}
 		if v = x; !more {
 			st.done, st.released = true, true
-			v = uninitialized
+			v = none
 		}
 		*jitGoKept(ctx) = v
 		return true
 	}
 	switch i, els := st.idx, r.objElems(st.arr); {
 	case i >= int(r.objArrayLength(st.arr)):
-		// A loop's, a pattern's step being Go's by its own kind of call
-		// (abi.GoCallFill): released, as iter_next's handler releases it.
-		st.done, st.released = true, true
-		v = uninitialized
+		// A loop's released, as iter_next's handler releases it; a
+		// pattern's (abi.GoCallFill) is its close's to release.
+		st.done, st.released = true, none.IsUninitialized()
+		v = none
 	case i < len(els) && !isHole(els[i]):
 		st.idx++
 		v = els[i]
@@ -544,7 +557,7 @@ func (r *Runtime) jitNewPlain(ctx *abi.Context) bool {
 // others', which jitGoCallPlain then refuses.
 func (r *Runtime) jitMaybePlain(ctx *abi.Context) bool {
 	switch kind := ctx.GoOp >> abi.GoOpKindShift & 0xff; kind {
-	case abi.GoCallSet, abi.GoCallGet, abi.GoCallOp, abi.GoCallForIn, abi.GoCallForOf, abi.GoCallStep, abi.GoCallRest:
+	case abi.GoCallSet, abi.GoCallGet, abi.GoCallOp, abi.GoCallForIn, abi.GoCallForOf, abi.GoCallStep, abi.GoCallFill, abi.GoCallRest, abi.GoCallIter:
 		return true
 	case abi.GoCallForward:
 		// Array.apply(null, arguments), Array the call's first operand.

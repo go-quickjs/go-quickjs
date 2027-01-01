@@ -147,11 +147,7 @@ func rhIterClose(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 		cur.done = true
 		return pc + 1
 	}
-	err := st.r.iterCloseNormal(regs[w.B()])
-	if cur != nil && err == nil {
-		cur.released = true
-	}
-	return st.done(err)
+	return st.done(st.r.closeCursor(regs[w.B()]))
 }
 
 // rhIterCloseThrow is iter_close_throw.

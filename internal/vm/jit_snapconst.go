@@ -38,6 +38,9 @@ type jitConstSrc struct {
 	strs   map[String]string
 	bigs   map[BigInt]jitBigConstInfo
 	ok     bool
+	// templates are the objects of the closure's tagged templates, all made
+	// (templateObjects).
+	templates *[]Object
 }
 
 // constSrc is f's, live.
@@ -45,6 +48,7 @@ func (f *jitRegFeedback) constSrc() jitConstSrc {
 	c := jitConstSrc{p: f.p, rc: f.rc, r: f.fb.r}
 	if cl := f.fb.cl; cl != nil {
 		c.consts, c.ok = cl.consts, true
+		c.templates = f.fb.r.templateObjects(cl)
 	}
 	return c
 }
@@ -83,9 +87,18 @@ func (c *jitConstSrc) constant(pc int, op ir.Op) (Value, bool) {
 	return v, true
 }
 
-// jitStringCellOf is StringCell's answer at pc of c, the cell appended to
+// jitStringCellOf is StringCell's answer at pc of c, a string's or a
+// tagged template's object's, the cell appended to
 // k's, the feedback that keeps what the code holds.
 func jitStringCellOf(c *jitConstSrc, pc int, k *jitFeedback) (cell uintptr, word uint64, ok bool) {
+	if pc >= 0 && pc < len(c.p.Code) && c.p.Code[pc].Op == ir.TemplateObject {
+		i := int(c.p.Code[pc].Key)
+		if c.templates == nil || i >= len(*c.templates) {
+			return 0, 0, false
+		}
+		v := Obj((*c.templates)[i])
+		return uintptr(unsafe.Pointer(k.allocCell(v))), uint64(v), true
+	}
 	v, ok := c.constant(pc, ir.StringConst)
 	if !ok {
 		return 0, 0, false
@@ -173,6 +186,8 @@ type jitConstData struct {
 	bigs     map[BigInt]jitBigConstInfo
 	ok       bool
 	upvalues []uint8
+	// templates are the closure's tagged templates' objects.
+	templates *[]Object
 }
 
 func init() {
@@ -221,6 +236,7 @@ func gatherConst(s *jitSnapshot, fb *jitRegFeedback) {
 			}
 		}
 	}
+	d.templates = fb.fb.r.templateObjects(cl)
 	for k := range cl.fn.Upvalues {
 		if kind, ok := r.jitUpvalueKind(cl, k); ok {
 			if d.upvalues == nil {
@@ -239,7 +255,7 @@ func deriveConst(s *jitSnapshot) {
 	if !d.gathered {
 		return
 	}
-	c := jitConstSrc{p: s.p, rc: s.rc, consts: d.consts, strs: d.strs, bigs: d.bigs, ok: d.ok}
+	c := jitConstSrc{p: s.p, rc: s.rc, consts: d.consts, strs: d.strs, bigs: d.bigs, ok: d.ok, templates: d.templates}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {
 		asks := jitSnapAsks[op]

@@ -389,8 +389,9 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 		w := rc.Code[x.pc]
 		argc := int(w.X())
 		switch w.Op() {
-		case bytecode.RIterNext, bytecode.RApplyArgs, bytecode.RCallSpread:
-			// A step's next, called of no argument (stepSites); a
+		case bytecode.RIterNext, bytecode.RIterStep, bytecode.RForOfStart, bytecode.RIterClose, bytecode.RApplyArgs, bytecode.RCallSpread:
+			// A step's next, a start's or a close's method, called of no
+			// argument (protocolSites); a
 			// forwarding call's function, its arguments the frame's or an
 			// array's.
 			argc = 0
