@@ -1,0 +1,119 @@
+package vm
+
+import (
+	_ "embed"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+//go:embed testdata/oldstores.js
+var oldStores string
+
+// What a built-in writes into a storage the collector has been through is told to the
+// collector, whatever the built-in: each of arrays, typed arrays, maps, sets, strings,
+// JSON, Object, Reflect, iterators and promises, structuredClone, and the language's own
+// ways to fill something. testdata/oldstores.js has a case for each, in which the storage is
+// old and what comes into it young, or the reason there can be none; one of the realm's
+// that it knows nothing of fails.
+//
+// Each case is asked of collections at a stroke, each of which begins with a look for a
+// young object that an old one has with nobody told, and of a mark held open; where the
+// process's own settings collect or mark, of those too. Its answer is compared with that of
+// a runtime in which the collections it asks for are not made.
+func TestBuiltinsTellOfWhatTheyStore(t *testing.T) {
+	t.Parallel()
+	modes := map[string]testConfig{
+		"collections at a stroke": {heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{Poison: true, VerifyHeap: true, Remembered: 1}},
+		"a mark held open":        {heapSteps: &heap.StepMode{On: true, Small: true, Every: 1, Objects: 300, Hold: 3}, heapChecks: &heap.Checks{Poison: true}},
+	}
+	if !countsJudged() {
+		modes["the process's settings"] = testConfig{}
+	}
+	// What makes no collection but a runtime's ordinary ones gives the answer wanted.
+	ordinary := testConfig{heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{}}
+	plain, run := oldStoresIn(t, ordinary, false)
+	if left := plain.toGoString(t, run("unlisted()")); left != "" {
+		t.Errorf("testdata/oldstores.js is not in step with the realm:\n%s", left)
+	}
+	for _, name := range strings.Split(plain.toGoString(t, run("names()")), "\n") {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			want := oldStoresCase(t, ordinary, false, name)
+			for mode, test := range modes {
+				t.Run(mode, func(t *testing.T) {
+					t.Parallel()
+					if got := oldStoresCase(t, test, true, name); got != want {
+						t.Errorf("%s", oldStoresDiffer(got, want))
+					}
+				})
+			}
+		})
+	}
+}
+
+// oldStoresIn is a runtime that has testdata/oldstores.js, and what runs a script in it. Its
+// minor() collects the young if collects says so, and the calls under way let it.
+func oldStoresIn(t *testing.T, test testConfig, collects bool) (*Runtime, func(src string) Value) {
+	r := newTestRuntime(t, Config{test: &test})
+	t.Cleanup(r.Close)
+	r.SetEvaluator(captureEvaluator)
+	g := Obj(r.Global())
+	for name, fn := range map[string]func(r *Runtime, _ Value, args []Value) (Value, error){
+		"minor": func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			if collects && r.mayCollect() {
+				r.heap.CollectMinor()
+			}
+			return Undefined, nil
+		},
+		"structuredClone": func(r *Runtime, _ Value, args []Value) (Value, error) {
+			s, err := r.Serialize(args[0], nil, nil)
+			if err != nil {
+				return Undefined, err
+			}
+			return r.Deserialize(s, nil)
+		},
+	} {
+		if err := r.SetProp(g, r.Intern(name), r.NewFunction(name, 0, fn)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(src string) Value {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	run(oldStores)
+	return r, run
+}
+
+// oldStoresCase is all there is to read of what the case has after it.
+func oldStoresCase(t *testing.T, test testConfig, collects bool, name string) string {
+	defer func() {
+		// A heap's check that fails ends the case, and no other.
+		if p := recover(); p != nil {
+			t.Fatalf("%v", p)
+		}
+	}()
+	r, run := oldStoresIn(t, test, collects)
+	run("start(" + strconv.Quote(name) + ")")
+	if err := r.DrainJobs(); err != nil {
+		t.Fatal(err)
+	}
+	return r.toGoString(t, run("finish()"))
+}
+
+func oldStoresDiffer(got, want string) string {
+	i := 0
+	for i < len(got) && i < len(want) && got[i] == want[i] {
+		i++
+	}
+	part := func(s string) string { return s[max(i-40, 0):min(i+60, len(s))] }
+	return fmt.Sprintf("after %d of %d bytes:\n  %s\nwant\n  %s", i, len(want), part(got), part(want))
+}
