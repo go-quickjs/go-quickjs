@@ -2446,7 +2446,26 @@ func (r *Runtime) jitRegViaSeen(f *frame, e *jitRegEntry, rpc int, callee, recv 
 // constructed by Go at every construction, AWFY's CD, Json and Havlak
 // hundreds of thousands of times a run, and a derived class's at every
 // construction until now: AWFY's Json and DeltaBlue.
+//
+// A class without a constructor of its own is not constructed with its own
+// code where native code constructs the class it extends, which is then
+// constructed with in its place (jitRegDerivedBase). So each such class up
+// the chain turns the answer of the next round, and one loop goes up to
+// the first that its own code decides.
 func (r *Runtime) jitRegConstructable(o Object, argc int) bool {
+	for own := true; ; own = !own {
+		if !r.jitRegConstructsOwn(o, argc) {
+			return !own
+		}
+		if o = r.jitRegExtends(o); o == 0 {
+			return own
+		}
+	}
+}
+
+// jitRegConstructsOwn is jitRegConstructable of o alone, whatever native
+// code does with the class it extends.
+func (r *Runtime) jitRegConstructsOwn(o Object, argc int) bool {
 	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound || fd.extra != nil || r.proxyOf(o) != nil {
 		return false
@@ -2458,11 +2477,7 @@ func (r *Runtime) jitRegConstructable(o Object, argc int) bool {
 			return false
 		}
 	case ctorDerived:
-		// A class without a constructor of its own whose parent native
-		// code constructs is constructed with that parent's code
-		// (jitRegDerivedBase).
-		if cl.fn.Kind != bytecode.KindDerivedConstructor || fd.superCtor() != o || r.objClass(o) != ClassFunction ||
-			jitRegForwardsSuper(cl.reg) && r.jitRegDerivedBase(o, argc) != 0 {
+		if cl.fn.Kind != bytecode.KindDerivedConstructor || fd.superCtor() != o || r.objClass(o) != ClassFunction {
 			return false
 		}
 	default:
@@ -2502,15 +2517,21 @@ func (r *Runtime) jitRegConstructTarget(o Object, argc int) (cl *closure, parent
 // DictIdEntry, a DictEntry's subclass, for each entry of its dictionaries,
 // and DeltaBlue an EditConstraint, a UnaryConstraint's.
 func (r *Runtime) jitRegDerivedBase(o Object, argc int) Object {
+	if p := r.jitRegExtends(o); p != 0 && r.jitRegConstructable(p, argc) {
+		return p
+	}
+	return 0
+}
+
+// jitRegExtends is what the class o extends, if o's constructor is the one
+// a class without one has, which jitRegDerivedBase may skip; or nil.
+func (r *Runtime) jitRegExtends(o Object) Object {
 	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.native != nil || fd.bound || fd.ctorKind != ctorDerived ||
 		fd.closure.realm != r.Realm || r.objClass(o) != ClassFunction || r.objFindOwn(o, atomPrototype) < 0 || !jitRegForwardsSuper(fd.closure.reg) {
 		return 0
 	}
-	if p := r.objProto(o); p != 0 && r.jitRegConstructable(p, argc) {
-		return p
-	}
-	return 0
+	return r.objProto(o)
 }
 
 // jitRegForwardsSuper reports whether c is the register code of the

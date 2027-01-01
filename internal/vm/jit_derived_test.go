@@ -863,3 +863,53 @@ func TestJITArrowSharedBindingNative(t *testing.T) {
 		t.Errorf("early() = %s, %v; want ReferenceError", r.strGo(v.String()), err)
 	}
 }
+
+// TestJITConstructsWithWhichClass: whether native code constructs with a class, and with
+// which code, is asked of classes without constructors, each of which extends the one
+// before it, over each kind of base.
+func TestJITConstructsWithWhichClass(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	// sub's classes are all of one code, which the first of them have run.
+	if _, err := r.Run(compileForTest(t, `
+		function sub(C, n) { while (n-- > 0) C = class extends C {}; return C }
+		var bases = {
+			base: class { constructor() { this.a = 1 } },
+			plain: function () { this.a = 1 },
+			fields: class extends Object { f = 1 },
+			own: class extends Object { constructor() { super(); this.a = 1 } },
+			native: Array,
+			bound: Object.assign(function () {}.bind(), {prototype: {}}),
+		};
+		for (var k in bases) for (var i = 0; i < 5; i++) new bases[k], new (sub(bases[k], 1)), new (sub(bases[k], 2))`)); err != nil {
+		t.Fatal(err)
+	}
+	class := func(base string, n int) Object {
+		v, err := r.Run(compileForTest(t, fmt.Sprintf("globalThis.last = sub(bases.%s, %d)", base, n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Object()
+	}
+	// A class is constructed with its own code, or with that of the class it extends
+	// where that one is constructed with its own: so by turns.
+	for base, own := range map[string]bool{"base": true, "plain": true, "fields": true, "own": true, "native": false, "bound": false} {
+		for _, n := range []int{0, 1, 2, 3, 4, 5, 8, 9} {
+			o := class(base, n)
+			want := own == (n%2 == 0)
+			if got := r.jitRegConstructable(o, 0); got != want {
+				t.Errorf("%d classes over %s: constructed with its own code %v, want %v", n, base, got, want)
+			}
+			parent := Object(0)
+			if n > 0 && !want {
+				parent = r.objProto(o)
+			}
+			if got := r.jitRegDerivedBase(o, 0); got != parent {
+				t.Errorf("%d classes over %s: constructed with the class %#x, want %#x", n, base, got, parent)
+			}
+		}
+	}
+}
