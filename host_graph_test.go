@@ -3,7 +3,6 @@ package quickjs_test
 import (
 	"fmt"
 	"runtime"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -29,13 +28,11 @@ func newGraphHost(t *testing.T, opts ...quickjs.Option) *graphHost {
 	t.Cleanup(func() { h.rt.Close() })
 	hostaccess.VM(h.rt).IdleClock(func(_ time.Duration, f func()) { h.looks <- f }, false)
 	h.answer = evalIn(t, h.rt, `(i => ({ i, text: "answer " + i, items: [i] }))`)
-	// The graph hangs on one array. On a 32-bit system there is one for each MB: a number on
-	// the stack that is how far an object lies in the heap keeps that, for as long as it is
-	// there, and by the one would keep all.
-	arrays := 1
-	if strconv.IntSize == 32 {
-		arrays = graphSize >> 20
-	}
+	// The graph hangs on an array for each MB. A collection while a script runs keeps what a
+	// word of the stack may refer to, and a word that an earlier call left there, or on a
+	// 32-bit system a number, may by chance be an address in any object. One array for all
+	// is large and would keep the graph by it. One for a MB keeps that MB.
+	const arrays = graphSize >> 20
 	h.graph = evalIn(t, h.rt, fmt.Sprintf(`(mb => ({ graph: Array.from({ length: %[1]d }, () =>
 		Array.from({ length: (mb << 10) / %[1]d }, (_, i) => new Array(128).fill(i))) }))`, arrays))
 	for i := range 10000 {
