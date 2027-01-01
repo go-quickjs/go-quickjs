@@ -294,18 +294,23 @@ func TestHostFunctionUnderBuiltins(t *testing.T) {
 }
 
 // TestMarkEndsWithinOneCall: a mark in steps that is opened while a host function makes
-// values within one call goes on as each ends, and is ended there.
+// values within one call goes on as each ends, and is ended there, in steps. The test asks
+// for the mark. None need be due in the call: one is once the heap is three times what the
+// last major collection left, and where that one fell, early among the objects made before
+// the call or after them all, decides whether the call comes to so much.
 func TestMarkEndsWithinOneCall(t *testing.T) {
 	// Serial: Go's heap: where it grows by half, a mark's rest is done at once.
 	rt := quickjs.New()
 	defer rt.Close()
 	h := apitest.Heap(rt)
-	h.SetChecks(heap.Checks{}) // which collect for themselves, and open no mark
-	h.SetSteps(heap.StepMode{On: true})
+	h.SetChecks(heap.Checks{})                       // which collect for themselves, and open no mark
+	h.SetSteps(heap.StepMode{On: true, Small: true}) // however fast a stroke is
 	evalIn(t, rt, `globalThis.live = Array.from({ length: 300000 }, (_, i) => ({ i, o: { i } })); 1`)
+	h.CollectMajor() // after which no mark is open
 	var began, ended heap.StepStats
 	rt.Set("make", func() {
 		began = h.Steps()
+		h.RequestMark()
 		kept := make([]quickjs.Value, 20_000)
 		for i := range 1_500_000 {
 			kept[i%len(kept)] = rt.NewObject()
