@@ -2856,6 +2856,20 @@ drops each result would keep them all. So the engine looks after it:
      (`TestGoCyclesMakeNoMajorCollection`). A host that wants what it dropped
      gone from a large heap at once calls `Runtime.GC` after `runtime.GC`.
 
+   A host need not come in for a turn: it may make buffers or realms and run no
+   script, or a script may call it without end. So a cycle is looked for each
+   time the host is given a value too (`newHostRoot`, `Heap.Giving`), whoever's
+   call that is in. Only slots are let go of there, dead ones, which the value
+   given may take; the collection, if one is due by the same rules, is made at
+   the next safepoint, for a call that is not within a script its end
+   (`TestHostWithoutTurnsIsAsked`). It is due there only where the cycle told of
+   a value the host dropped, and an eighth of what is known to be the script's
+   own has been allocated since the last: a host that keeps its values or
+   releases them, and leaves garbage of its own on Go's heap, would else have
+   the script's heap marked at each cycle of that. Until that much has been, it is
+   asked again at each value given (`TestGivingAsksAgain`), and the next turn hears of
+   the cycle all the same (`TestHostThatDropsNothingIsNotCollected`).
+
    Making a realm for the host brings no collection about (`Heap.EndBuilt`).
    What a realm is made of, 200 KB, lives until the host drops it, so that a
    collection before would free nothing of it. It is made old as it is finished

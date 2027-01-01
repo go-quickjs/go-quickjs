@@ -68,7 +68,7 @@ func (h *Heap) EndBuilt(from Built, root *RootCell) {
 	t.held.bytes += b.bytes
 	t.held.records += b.records
 	h.allocSinceMinor = min(h.allocSinceMinor, from.since)
-	if !from.due && !h.majorDue && h.allocSinceMinor < h.trigger() {
+	if !from.due && !h.majorDue && !t.told && h.allocSinceMinor < h.trigger() {
 		h.gcDue = false
 	}
 	h.reconcileLimit()

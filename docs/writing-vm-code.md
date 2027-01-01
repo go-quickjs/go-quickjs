@@ -355,6 +355,8 @@ counts it, and says so when much of it has gone:
   Go's has run (`Heap.AfterGoCycle`), and collects, or makes a step of a mark that
   is waited for, for what that cycle would free. A new way for a host to run a
   script calls it at a turn's boundary as the others do.
+  A value given to the host goes through `NewHostRoot`, which looks for such a cycle
+  too, for a host that has no turns, and has the next safepoint collect.
 
 ---
 

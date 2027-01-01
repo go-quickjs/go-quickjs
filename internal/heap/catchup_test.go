@@ -470,3 +470,44 @@ func TestLookDueByAllThatHasGrown(t *testing.T) {
 	}
 	runtime.KeepAlive(cells)
 }
+
+// TestGivingAsksAgain: what a cycle of Go's found dropped just after a collection that had
+// found it alive is asked about at each value given from then on, until enough was
+// allocated for one more. It had waited for the cycle after, by which a heap of 5 MB
+// had grown to 50.
+func TestGivingAsksAgain(t *testing.T) {
+	// Serial: Go's collections
+	h, root := stepsHeap(t, StepMode{})
+	h.SetSteps(StepMode{})
+	h.CollectMajor()
+	func() {
+		for range 40 {
+			h.NewHostRoot(ObjectValue(stepsArray(t, h, KindValueArray, 16000)))
+		}
+	}()
+	h.CollectMajor()
+	left := h.inUse()
+	runtime.GC()
+	h.Giving(true)
+	if h.hostRoots.told || !h.Unheard() {
+		t.Error("a collection is due though nothing was allocated since the last")
+	}
+	if h.hostRoots.found-h.hostRoots.foundThen < 39 {
+		t.Fatalf("%d found dropped, of 40", h.hostRoots.found-h.hostRoots.foundThen)
+	}
+	h.Giving(false)
+	if h.hostRoots.told {
+		t.Error("and at the next value, though nothing was still")
+	}
+	for n := 0; !h.hostRoots.told; n++ {
+		if n == 100 {
+			t.Fatalf("no collection is due after %d KB, of %d in use", n*125, left>>10)
+		}
+		h.StoreElem(root, 1, ObjectValue(stepsArray(t, h, KindValueArray, 16000)))
+		h.Giving(false)
+	}
+	h.Safepoint()
+	if now := h.inUse(); now > left/2 {
+		t.Errorf("%d KB in use after it, of %d", now>>10, left>>10)
+	}
+}

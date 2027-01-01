@@ -283,16 +283,8 @@ func (r *Runtime) PollGoGC() {
 		r.GC()
 		return
 	}
-	// A weak pointer read while Go marks keeps what it names for another cycle:
-	// the canary, so that a cycle that marks as a host calls in would go
-	// unseen, and all that the host has dropped.
-	if marks := nativeWB.enabled || weak.Marks(); marks && r.heap.DroppedFound() || !marks && r.goGCCanary.Value() == nil {
-		if !marks {
-			r.armGoGCCanary()
-		}
-		if r.heap.AfterGoCycle() {
-			return
-		}
+	if (r.toldByGo() || r.heap.Unheard()) && r.heap.AfterGoCycle() {
+		return
 	}
 	if r.heap.CatchUp() {
 		r.armGoGCCanary()
@@ -300,6 +292,22 @@ func (r *Runtime) PollGoGC() {
 	}
 	r.heap.SafepointAfter(1)
 	r.heap.ClearStack()
+}
+
+// toldByGo reports whether a cycle of Go's collector may have told, since this was last
+// asked, of values that the host has dropped.
+func (r *Runtime) toldByGo() bool {
+	// A weak pointer read while Go marks keeps what it names for another cycle:
+	// the canary, so that a cycle that marks as a host calls in would go
+	// unseen, and all that the host has dropped.
+	if nativeWB.enabled || weak.Marks() {
+		return r.heap.DroppedFound()
+	}
+	if r.goGCCanary.Value() != nil {
+		return false
+	}
+	r.armGoGCCanary()
+	return true
 }
 
 // GC runs an immediate major collection on the runtime's engine heap,
@@ -557,7 +565,7 @@ func (r *Runtime) NewRealmRoot(re *Realm) *heap.RootCell {
 	if r == nil || r.heap == nil || r.heapClosed || re == nil || re.recordID == 0 {
 		return nil
 	}
-	return r.heap.NewHostRoot(heap.RecordValue(heap.RecordRealm, re.recordID))
+	return r.newHostRoot(heap.RecordValue(heap.RecordRealm, re.recordID))
 }
 
 // maxStackWindowEnd returns the highest live register window end across active
@@ -668,7 +676,19 @@ func (r *Runtime) NewHostRoot(v Value) *heap.RootCell {
 	if r == nil || r.heap == nil || r.heapClosed {
 		return nil
 	}
-	return r.heap.NewHostRoot(v.HeapValue())
+	return r.newHostRoot(v.HeapValue())
+}
+
+// newHostRoot is NewHostRoot, and the realms'.
+//
+// A host is given a value for each that it drops, and may do nothing else: it makes
+// buffers, or realms, and runs no script, or a script of its calls it without end. So
+// this is where what Go's cycles tell of the dropped ones is heeded, before any other of
+// the host's calls ends, or its script comes to a turn (PollGoGC). Nothing is collected
+// until the next safepoint, which for a call that is not within a script is its end.
+func (r *Runtime) newHostRoot(v heap.Value) *heap.RootCell {
+	r.heap.Giving(r.toldByGo())
+	return r.heap.NewHostRoot(v)
 }
 
 // ReleaseHostRoot frees cell's host-root slot idempotently.

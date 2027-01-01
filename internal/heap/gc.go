@@ -235,10 +235,12 @@ func (h *Heap) lastInUse() uint64 { return h.lastMajorInUse + h.hostRoots.held.b
 // What it frees kept memory on Go's heap that the cycle just over found live,
 // and only the next one frees. That one is due at a goal set by what this one
 // found, dead realms and all: Go's collector is told what of it has died.
-func (h *Heap) AfterGoCycle() bool {
-	if h.closed {
-		return false
-	}
+func (h *Heap) AfterGoCycle() bool { return !h.closed && h.cycleTells() && h.collectDropped() }
+
+// cycleTells lets go of what Go's cycle found dropped, and reports whether the
+// collection AfterGoCycle speaks of is due.
+func (h *Heap) cycleTells() bool {
+	h.hostRoots.unheard = false
 	h.SweepDroppedHostRoots()
 	freed := h.droppedFreed()
 	live, low := gopace.Live(), h.goLiveLow
@@ -257,7 +259,7 @@ func (h *Heap) AfterGoCycle() bool {
 		h.noteGoal()
 		return false
 	}
-	return h.collectDropped()
+	return true
 }
 
 const (
@@ -401,7 +403,9 @@ func (h *Heap) safepoint(steps int, force bool) {
 		}
 		h.stressSteps = 0
 		h.stressed++
-		if h.majorDue || h.markDue || h.cfg.Stress == StressMajor {
+		if h.hostRoots.told {
+			h.collectDropped()
+		} else if h.majorDue || h.markDue || h.cfg.Stress == StressMajor {
 			if !h.majorDue && !h.markDue {
 				Ran.StressMajor.Add(1)
 			}
@@ -412,6 +416,9 @@ func (h *Heap) safepoint(steps int, force bool) {
 		}
 		// The next safepoint is wanted too.
 		h.askStress()
+		return
+	}
+	if h.hostRoots.told && h.collectDropped() {
 		return
 	}
 	if h.quietDue {

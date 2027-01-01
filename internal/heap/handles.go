@@ -86,7 +86,8 @@ func (h *Heap) PinValue(v Value) Handle {
 
 // PinnedSince is the values pinned in scope but for its first skip, where they are
 // pinned: they stay there for as long as scope is open, though more are pinned after
-// them.
+// them. Nobody writes into it: they are the handles themselves, of which a collection
+// that has seen one does not ask again what it names.
 func (h *Heap) PinnedSince(scope HandleScope, skip int) []Value {
 	vals := h.handleVals[scope.valMark+skip:]
 	return vals[:len(vals):len(vals)]
@@ -278,6 +279,10 @@ type hostRootTable struct {
 	goal             uint64 // by how much it may grow until a cycle of Go's is due (noteGoal)
 	behind           bool   // it has grown past that, and the cycle is late (noteGrown)
 	asked            bool   // the cycle last waited for began since the last major collection
+	told             bool   // the next safepoint is to collect for what a cycle told of (Giving)
+	unheard          bool   // a cycle told of nothing there, which the next turn is to hear of (Unheard)
+	found, foundThen uint64 // how many Go's collector had found dropped, and by the last major collection
+	madeThen         uint64 // and what had been allocated by then
 	waitedAt         uint64 // what had been allocated when the host last waited for one
 	queue            *rootCleanupQueue
 	drainScratch     []rootCleanupEntry
@@ -413,6 +418,7 @@ func (h *Heap) noteAlive() {
 	}
 	t.own, t.givenThen = min(t.own, t.alive), t.given
 	t.heldThen, t.freedThen, t.asked = t.liveCount, t.freed, false
+	t.foundThen, t.unheard, t.told, t.madeThen = t.found, false, false, h.madeAll()
 	t.payloads = h.externs.goBytes
 	t.largeThen = h.largeInUse()
 	h.noteGoal()
@@ -569,7 +575,7 @@ func (h *Heap) lookDue() bool {
 // has it take. Go's own collector has who allocates help it.
 func (h *Heap) waitDue(turns uint64) bool {
 	t := &h.hostRoots
-	return t.behind && h.totalAllocated+h.externAllocated-t.waitedAt >= turns*max(t.goal/32, h.cfg.MajorMinBytes)
+	return t.behind && h.madeAll()-t.waitedAt >= turns*max(t.goal/32, h.cfg.MajorMinBytes)
 }
 
 // waitForGo waits for the cycle under way that was asked for, or asks for one, for no
@@ -585,7 +591,7 @@ func (h *Heap) waitForGo() bool {
 	start := spanclock.Now()
 	over := gopace.Await(waitMost)
 	h.stats.WaitedMost = max(h.stats.WaitedMost, uint64(spanclock.Now()-start))
-	t.waitedAt = h.totalAllocated + h.externAllocated
+	t.waitedAt = h.madeAll()
 	if !over {
 		return false
 	}
@@ -598,6 +604,38 @@ func (h *Heap) waitForGo() bool {
 func (h *Heap) CatchUp() bool {
 	return h.waitDue(1) && !h.closed && h.waitForGo() && h.collectDropped()
 }
+
+// Giving is called before the host is given a value, within a turn or a call that goes
+// on. told says that Go's collector may have told of values it has dropped: they are let
+// go of, and the collection that is due for them (AfterGoCycle) is made at the next
+// safepoint. It marks all that lives here, and so is due only once an eighth of what is
+// known to be the script's own has been allocated since the last, and where any was
+// dropped: a host would pay for one at each cycle that its own garbage brings. What was
+// dropped is asked about again at each value until as much has been allocated: a cycle
+// may end just after a collection that found all of it alive. What the script has let go
+// of waits for the next turn, which hears of the cycle (Unheard). A host that is behind
+// does not wait here for the next, as between turns (CatchUp): that is within a script's
+// call, where every CPU may be taken.
+func (h *Heap) Giving(told bool) {
+	if t := &h.hostRoots; (told || t.unheard && t.found != t.foundThen) && !h.closed {
+		if told {
+			h.SweepDroppedHostRoots()
+		}
+		if t.found == t.foundThen || h.madeAll()-t.madeThen < t.own/8 {
+			t.unheard = true
+		} else if h.cycleTells() {
+			t.told = true
+			h.setDue()
+		}
+	}
+}
+
+// madeAll is what has been allocated, the payloads and records on Go's heap with it.
+func (h *Heap) madeAll() uint64 { return h.totalAllocated + h.externAllocated }
+
+// Unheard reports whether a cycle of Go's has run since the last major collection that
+// Giving made nothing of.
+func (h *Heap) Unheard() bool { return h.hostRoots.unheard }
 
 // caughtUp is CatchUp at an allocation of a large object, in a turn that goes on: what
 // the cycle found goes at the next safepoint.
@@ -613,6 +651,7 @@ func (h *Heap) caughtUp() {
 // of Go's having found it dead, or opens a mark in steps for it, and reports whether the
 // turn's safepoint has nothing more to do for that.
 func (h *Heap) collectDropped() bool {
+	h.hostRoots.told = false
 	h.SweepDroppedSinceCycle()
 	h.noteLook()
 	h.goStack.enter()
@@ -670,6 +709,7 @@ func (h *Heap) DrainHostRootCleanups() int {
 			freed++
 		}
 	}
+	h.hostRoots.found += uint64(freed)
 	h.hostRoots.drainScratch = h.hostRoots.drainScratch[:0]
 	return freed
 }
@@ -696,7 +736,7 @@ func (h *Heap) SweepDroppedHostRoots() int {
 // host has dropped since that cycle's mark, for one cycle more, and the next cycle
 // a caller has run begins after that one's end.
 func (h *Heap) SweepDroppedSinceCycle() int {
-	freed := h.DrainHostRootCleanups()
+	drained, freed := h.DrainHostRootCleanups(), 0
 	for i := 1; i < len(h.hostRoots.slots); i++ {
 		s := &h.hostRoots.slots[i]
 		if !s.inUse {
@@ -706,7 +746,8 @@ func (h *Heap) SweepDroppedSinceCycle() int {
 			freed++
 		}
 	}
-	return freed
+	h.hostRoots.found += uint64(freed)
+	return drained + freed
 }
 
 // HostRootsLiveCount returns the number of currently active host-root slots.

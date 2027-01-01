@@ -180,6 +180,7 @@ type atomTable struct {
 }
 
 type hostName struct {
+	_    [0]func() // nothing compares two
 	name string
 	atom Atom
 }
@@ -544,7 +545,7 @@ func (t *atomTable) hostAtomKnown(name string) (Atom, bool) {
 	}
 	a, ok := t.lookup(name)
 	if ok && !a.IsIndex() {
-		*e = hostName{t.name(a), a}
+		*e = hostName{name: t.name(a), atom: a}
 	}
 	return a, ok
 }
