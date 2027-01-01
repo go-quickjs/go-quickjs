@@ -3049,6 +3049,17 @@ until the heap has grown by its bound. The
 first step is made in the pause that opens the mark, where there is time left
 (`TestFirstStepInTheOpeningPause`).
 
+So a mark ends by its steps on a slow CPU too. It takes about four times as many
+there, and what grows with the slowness is the pause of the last. With the clock that
+the heap goes by scaled, as if all it does took so many times as long, the last step
+of a mark in a heap of 19.4 MB took 0.3 ms as it is, 6.5 ms at 10 times and 21 ms at
+50 times, in a call that did nothing but make objects (linux/amd64, a Ryzen
+Threadripper PRO 9985WX, four of its CPUs; the middle one of 5, 10 and 5 marks), and
+the heap came to 25, 40 and 41 MB at the most. With the marking alone 50 times as
+dear, and the minor collections as they are, it came to the bound at which the rest is
+done at once (`afterMinor`): half more than was in use as the mark was opened, or 32 MB
+more where that is more.
+
 All of this goes by [spanclock](../internal/spanclock/spanclock.go), and so does
 every short span of which a cost is learned, here, in `gopace` and in the JIT: on
 Windows Go's own clock may stand still for as long as 15 ms, so that a step would
