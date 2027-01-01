@@ -236,14 +236,15 @@ func TestNoFileIsLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ci := string(src); !strings.Contains(ci, "QUICKJS_ROOTCHECK: samples") || !strings.Contains(ci, "QUICKJS_ROOTCHECK: all") {
+	ci := strings.ReplaceAll(string(src), "\r\n", "\n") // as Git may write it on Windows
+	if !strings.Contains(ci, "QUICKJS_ROOTCHECK: samples") || !strings.Contains(ci, "QUICKJS_ROOTCHECK: all") {
 		t.Error("no step of ci.yml reads every build, or none leaves it to that one (QUICKJS_ROOTCHECK)")
 	}
-	m := regexp.MustCompile(`for target in ((?:\w+/\w+ ?)+); do\n *for tags in`).FindSubmatch(src)
+	m := regexp.MustCompile(`for target in ((?:\w+/\w+ ?)+); do\n *for tags in`).FindStringSubmatch(ci)
 	if m == nil {
 		t.Fatal("ci.yml builds no list of targets")
 	}
-	targets := strings.Fields(string(m[1]))
+	targets := strings.Fields(m[1])
 	if len(targets) < 7 {
 		t.Errorf("ci.yml builds for %q alone", targets)
 	}

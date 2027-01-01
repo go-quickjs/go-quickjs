@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -13,13 +14,38 @@ import (
 // whose tables are Go's memory and which only a major collection of the
 // engine heap frees. The heap counts them, or a script that allocates next to
 // nothing else has it wait for one for good: 150,000 runs held 734 MB.
+//
+// How much more is made while one is marked in steps goes by how much a step gets
+// done, so the heap has a clock of the test's: on one a collection takes next to no
+// time and is made at a stroke, on the other every step is over as it begins.
 func TestDeadTemplatesAreCollected(t *testing.T) {
 	t.Parallel()
-	for _, jit := range []bool{false, true} {
+	for _, c := range []struct {
+		jit   bool
+		tick  time.Duration // by how much the clock is on at each look at it
+		limit uint64        // of the records' bytes
+	}{
+		// One major collection for each 4 MB allocated, not once the records
+		// alone are the 16 MB a heap may grow to before one.
+		{false, time.Microsecond, 6 << 20},
+		{true, time.Microsecond, 6 << 20},
+		// The steps of a mark make what is left of it as the 16 MB are allocated
+		// that it is given at the least (stepAllow).
+		{false, 10 * time.Millisecond, (6 + 16) << 20},
+		{true, 10 * time.Millisecond, (6 + 16) << 20},
+	} {
+		jit := c.jit
 		if jit && !jitBuilt {
 			continue
 		}
-		r := newTestRuntime(t, Config{JIT: jit})
+		now := time.Duration(0)
+		clock := func() time.Duration { now += c.tick; return now }
+		cfg, slow := Config{JIT: jit, HeapHooks: &heap.ReserveHooks{Clock: clock}}, c.tick >= time.Millisecond
+		if slow {
+			cfg.HeapHooks = stepsAwayFromLimit(cfg.HeapHooks)
+			cfg.test = &testConfig{heapSteps: &heap.StepMode{On: true}}
+		}
+		r := newTestRuntime(t, cfg)
 		fn := compileForTest(t, `
 			var o = {a: 1, b: 2};
 			function f(p) { return p.a + p.b + o.a }
@@ -41,25 +67,22 @@ func TestDeadTemplatesAreCollected(t *testing.T) {
 			bytes = max(bytes, r.heap.MemoryStats().RecordBytes)
 		}
 		st := r.heap.MemoryStats()
-		t.Logf("jit %v: %d templates at most, %d minor and %d major collections, %d KB of records at most", jit, most, st.MinorGCs, st.MajorGCs, bytes>>10)
+		steps := r.heap.Steps()
+		t.Logf("jit %v, tick %v: %d templates at most, %d minor and %d major collections, %d marks in steps, %d KB of records at most", jit, c.tick, most, st.MinorGCs, st.MajorGCs, steps.Opened, bytes>>10)
 		if most > runs*3/2 || st.MajorGCs == 0 {
-			countErrorf(t, "jit %v: %d templates are held at once of %d made, after %d major collections", jit, most, 3*runs, st.MajorGCs)
+			countErrorf(t, "jit %v, tick %v: %d templates are held at once of %d made, after %d major collections", jit, c.tick, most, 3*runs, st.MajorGCs)
 		}
-		// One major collection for each 4 MB allocated, not once the records
-		// alone are the 16 MB a heap may grow to before one.
-		// While one is marked in steps, more are made.
-		limit := uint64(6 << 20)
-		if r.heap.Steps().Opened != 0 {
-			limit = 8 << 20
+		if slow && steps.Opened == 0 {
+			t.Errorf("jit %v, tick %v: no mark is made in steps", jit, c.tick)
 		}
-		if bytes > limit {
-			countErrorf(t, "jit %v: records keep %d KB, want at most %d", jit, bytes>>10, limit>>10)
+		if bytes > c.limit {
+			countErrorf(t, "jit %v, tick %v: records keep %d KB, want at most %d (%+v)", jit, c.tick, bytes>>10, c.limit>>10, steps)
 		}
 		// All there is to a record is given back with it.
 		r.heap.CollectMajor()
 		left := r.heap.MemoryStats().RecordBytes
 		if left > 1<<20 {
-			t.Errorf("jit %v: %d KB of records are left with nothing running", jit, left>>10)
+			t.Errorf("jit %v, tick %v: %d KB of records are left with nothing running", jit, c.tick, left>>10)
 		}
 	}
 }
@@ -72,6 +95,9 @@ func TestDeadTemplatesWithoutGosCycles(t *testing.T) {
 	// Serial: holds the collector off.
 	holdCollector(t)
 	for i := range 40 {
+		// What the last run left goes: forty together were 900 MB on Go's heap, which
+		// keeps the addresses it has had from the tests to come where they have 32 bits.
+		runtime.GC()
 		// The machine has other work now and then, by which a step is cut short.
 		now, reads := time.Duration(0), 0
 		clock := func() time.Duration {

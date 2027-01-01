@@ -1,9 +1,11 @@
 package quickjs_test
 
 import (
+	"os"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // pageSrc is a page of a server: classes, objects of a few layouts, a template
@@ -41,7 +43,15 @@ return page(request) })()`
 // is collected depends on the machine, so that it is many runtimes, each new.
 func TestPagesAreTheInterpreters(t *testing.T) {
 	t.Parallel()
-	const runtimes, requests = 120, 60
+	const requests = 60
+	runtimes := 120
+	if steps := os.Getenv("QJS_GC_STEPS"); os.Getenv("QJS_GC_STRESS") != "" || steps != "" && steps != "0" {
+		// Each safepoint is a collection's or a step of a mark's, and a runtime takes ten
+		// times as long and more. Without the JIT it is the interpreter that is compared with itself.
+		if runtimes = 40; vm.HostJITEnabled == nil {
+			runtimes = 2
+		}
+	}
 	pages := func(n int, opts ...quickjs.Option) (got [requests]string) {
 		// Compiled for each runtime, as by a server that has just started.
 		page, err := quickjs.Compile("page.js", pageSrc)

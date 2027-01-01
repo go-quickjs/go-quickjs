@@ -140,7 +140,7 @@ func TestJITDepthLimitViews(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	regFourParallel(t, func(t *testing.T) {
+	regFourModesParallel(t, func(t *testing.T) {
 		for _, limit := range []int{100, 1000, 0} {
 			for _, bg := range []bool{false, true} {
 				t.Run(fmt.Sprintf("limit=%d/bg=%v", limit, bg), func(t *testing.T) {
@@ -252,7 +252,7 @@ func TestJITDepthLimitInlined(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	regFourParallel(t, func(t *testing.T) {
+	regFourModesParallel(t, func(t *testing.T) {
 		for _, limit := range []int{100, 1000} {
 			for _, bg := range []bool{false, true} {
 				t.Run(fmt.Sprintf("limit=%d/bg=%v", limit, bg), func(t *testing.T) {
@@ -297,11 +297,16 @@ func TestJITDepthLimitInlined(t *testing.T) {
 					// chunk, a run is two ways of leaving in place of the five: 1,
 					// which has a level go on with one frame left, and one of the
 					// others, all four of which the runs with and those without the
-					// background take between them.
+					// background take between them. Under checkptr, where no run is
+					// idle, those two have two of the four each.
 					before, rounds, hows := r.jit.resumedLevels, 2, []int{0, 1, 2, 3, 4}
 					if limit > 100 {
 						other := 0
-						if strings.Contains(t.Name(), "/marking") {
+						second := strings.Contains(t.Name(), "/marking")
+						if builtWithCheckptr() {
+							second = bg
+						}
+						if second {
 							other++
 						}
 						if strings.Contains(t.Name(), "/nonative") {

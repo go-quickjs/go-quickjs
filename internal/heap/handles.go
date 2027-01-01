@@ -1058,3 +1058,45 @@ func (h *Heap) ForEachHostRoot(fn func(Value)) {
 		}
 	}
 }
+
+// RootState is what the table of the host's values has of one slot, for a test to print of
+// a value that was dropped and is there still.
+type RootState struct {
+	Slot, Gen     uint32
+	InUse         bool
+	Group, Groups int // its group's place among the groups, or -1 if it is in none (breakUp)
+	Cells, Used   int // how many cells that was given, and how many of their slots are in use
+	Left          int // of the groups before this one some are to be broken up
+	Slots         int // how many slots are in use, all told
+}
+
+// RootStateForTest is the state of the slot idx. It reads no weak pointer, which would
+// keep what it names while Go marks.
+func RootStateForTest(h *Heap, idx uint32) RootState {
+	t := &h.hostRoots
+	st := RootState{Slot: idx, Group: -1, Groups: len(t.groups.list), Left: t.groups.left, Slots: t.liveCount}
+	s := t.at(idx)
+	if s == nil {
+		return st
+	}
+	st.Gen, st.InUse = s.gen, s.inUse
+	for i := range t.groups.list {
+		e, has, used := &t.groups.list[i], false, 0
+		for j := range e.n {
+			if s := t.slotOf(e, j); s != nil {
+				used++
+				has = has || e.slots[j] == idx
+			}
+		}
+		if has {
+			st.Group, st.Cells, st.Used = i, int(e.n), used
+		}
+	}
+	return st
+}
+
+// RootSlotForTest is the slot that cell names.
+func RootSlotForTest(cell *RootCell) uint32 { return cell.slot }
+
+// LookInMarkForTest is how many cycles are to be counted for a look while Go marks (Looks).
+func LookInMarkForTest(h *Heap) uint64 { return h.hostRoots.when.at }

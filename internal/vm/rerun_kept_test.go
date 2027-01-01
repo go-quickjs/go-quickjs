@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
@@ -54,14 +55,50 @@ func TestProgramKeepsItsTemplates(t *testing.T) {
 	}
 }
 
-// noGoCycles has r see no cycle of Go's collector until the test ends: each,
+// noGoCycles has r hear of no cycle of Go's collector until the test ends: each,
 // which any test beside it may bring on, has the next turn make a major
 // collection of a small heap, and two of them within a run are two it has not
-// run between.
+// run between. It would hear by its canary, or by the count of the cycles.
 func noGoCycles(t testing.TB, r *Runtime) {
 	canary := new([4]uint64)
 	r.goGCCanary = weak.Make(canary)
+	r.heap.HoldCycles()
 	t.Cleanup(func() { runtime.KeepAlive(canary) })
+}
+
+// TestNoGoCyclesHearsOfNone has a runtime under noGoCycles leave garbage at each
+// of its turns and cycles of Go's be counted between them, more than it takes to
+// hear by the count: no poll hears of one, and no major collection is made. The
+// same runtime makes one once its canary is dropped.
+func TestNoGoCyclesHearsOfNone(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	holdCollector(t) // no cycle but those
+	r := newTestRuntime(t, Config{})
+	garbage := compileForTest(t, `for (let i = 0; i < 20000; i++) ({ i, next: [i] }); 0`)
+	turn := func() (majors uint64) {
+		t.Helper()
+		for was := gopace.Passed(); gopace.Passed() == was; {
+			runtime.GC()
+			runtime.Gosched() // for the goroutine that counts it
+		}
+		before := r.heap.MemoryStats().MajorGCs
+		if _, err := r.Run(garbage); err != nil {
+			t.Fatal(err)
+		}
+		return r.heap.MemoryStats().MajorGCs - before
+	}
+	turn()
+	noGoCycles(t, r)
+	canary := r.goGCCanary
+	for i := range 6 {
+		if n := turn(); n != 0 || r.goGCCanary != canary {
+			t.Fatalf("%d major collections at the turn after cycle %d, another canary %v; want none, and the same", n, i+1, r.goGCCanary != canary)
+		}
+	}
+	r.goGCCanary = weak.Pointer[[4]uint64]{} // as a cycle of Go's leaves it
+	if turn() == 0 {
+		t.Error("no major collection once the canary is gone: the turns had nothing to hear of")
+	}
 }
 
 func mustString(t *testing.T, r *Runtime, v Value) String {

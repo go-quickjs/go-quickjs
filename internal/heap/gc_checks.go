@@ -5,6 +5,8 @@ import (
 	"math/bits"
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // Checks are what a heap checks of the code around it: that whatever is used
@@ -663,6 +665,10 @@ func (h *Heap) objectOf(place uintptr) Ref {
 // use (Config.MajorMinBytes), for a test that compares two runs' caches,
 // which a major collection empties wherever it lands.
 func (h *Heap) SetMajorMinBytes(n uint64) { h.cfg.MajorMinBytes = n }
+
+// HoldCycles has CycleMissed tell of no cycle until CycleSeen is called next, for a test
+// that says itself which cycles a runtime hears of.
+func (h *Heap) HoldCycles() { h.hostRoots.missedAt = uint32(gopace.Passed()) + 1<<30 }
 
 // SetFreshBlocks has h allocate from empty blocks alone, not from the holes a
 // collection leaves in others (Config.FreshBlocks), for a test

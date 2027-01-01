@@ -48,9 +48,11 @@ func init() {
 	})
 }
 
-// jitHeldWord is a slot jitHoldSlots wrote and what it held.
+// jitHeldWord is a slot jitHoldSlots wrote and what it held: its number in the
+// value stack, and no pointer, which a list that is dead would have still as the
+// stack's memory goes back (TestNoPointerIntoWhatIsGiven).
 type jitHeldWord struct {
-	at  *Value
+	at  int
 	was Value
 }
 
@@ -95,8 +97,9 @@ func jitHoldSlots(r *Runtime, root int, chain []jitChainLevel) func(jitHeldDone)
 	}
 	return func(jitHeldDone) {
 		for _, w := range words {
-			if w.at.IsObject() && w.at.Object() == mark {
-				*w.at = w.was
+			// The stack of a runtime that was closed meanwhile has gone.
+			if w.at < len(r.stack) && r.stack[w.at].IsObject() && r.stack[w.at].Object() == mark {
+				r.stack[w.at] = w.was
 			}
 		}
 	}
@@ -154,7 +157,7 @@ func jitHoldLevel(r *Runtime, run *abi.Context, x *jitChainLevel, held Object, w
 			// wrote there and its code reads besides.
 			continue
 		}
-		words = append(words, jitHeldWord{&r.stack[at], r.stack[at]})
+		words = append(words, jitHeldWord{at, r.stack[at]})
 		r.stack[at] = jitHeldProbe(len(words) - 1 - first)
 	}
 	if len(words) == first {
@@ -170,12 +173,12 @@ func jitHoldLevel(r *Runtime, run *abi.Context, x *jitChainLevel, held Object, w
 		}
 		// A slot the state reads: left as it is.
 		w := &words[first+int(now.word-uint64(jitHeldProbe(0)))]
-		*w.at = w.was
+		r.stack[w.at] = w.was
 	}
 	n := first
 	for i, w := range words[first:] {
-		if *w.at == jitHeldProbe(i) {
-			*w.at = Obj(held)
+		if r.stack[w.at] == jitHeldProbe(i) {
+			r.stack[w.at] = Obj(held)
 			words[n] = w
 			n++
 		}

@@ -1623,8 +1623,8 @@ script. What waits for one holds what it needs as it does for a script's:
 | a Go function that script calls (`wrapGoFunc`), its result's and its error's conversion | the receiver, the arguments' slice | the arguments converted, as public values | the arguments' place on the value or argument stack; a public value's root |
 | native code below such a call | nothing | registers and spills, in its context | the [maps of native frames](#maps-of-native-frames) (`TestJITHostCallsEndWithACollection`) |
 | a built-in, an operator or a getter that calls one | whatever it computes with | its lists | the goroutine's stack; [what says it holds them](#what-gos-memory-holds) (`TestHostFunctionUnderBuiltins`) |
-| the text of a map's key, a value's own conversion to script (`encodeReflect`) | the object half made | the elements before | collections are held off (`startMaking`) |
-| a Go sequence's next and its end (`encodeSeq`) | nothing before the call | the key, while the value is converted | the goroutine's stack; held off meanwhile |
+| the text of a map's key, a value's own conversion to script (`encodeReflect`) | the object half made, which has the elements before | nothing | the goroutine's stack |
+| a Go sequence's next and its end (`encodeSeq`) | nothing before the call; the key, while the value is converted | nothing | the goroutine's stack |
 | a module loader, a module's evaluation in Go, `import.meta`'s | the module that asks, its namespaces | the graph, the modules under way, the capability | the realm's table of modules; `hold`, `PinRef` |
 | a handler of rejections or exceptions | the promise, the value thrown | the list of those to report | the handle scope around the list (`reportUnhandledRejections`) |
 | a job of the host's, `AsyncWork`'s functions | nothing | the job | the queue's own trace, the job under way with it |

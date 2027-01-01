@@ -202,6 +202,7 @@ function caller(from, n) {
 // does, with its error.
 func TestBridgeOperationsMemoryLimit(t *testing.T) {
 	t.Parallel()
+	collectSeldom(t, 3000) // of a heap near its 48 MB
 	for _, body := range []string{
 		`var s = "x"; for (var j = 0; j < 40; j++) s += s + ks[j % 9]; return s.length`,
 		"var s = `x`; for (var j = 0; j < 40; j++) s = `${s}${s}${j}`; return s.length",

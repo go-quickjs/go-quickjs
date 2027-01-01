@@ -27,7 +27,18 @@ func regBothMarking(t *testing.T, f func(t *testing.T)) {
 // allocations or exits: f with the collector idle and, native code seeing
 // it mark, marking.
 func regBothMarkingParallel(t *testing.T, f func(t *testing.T)) {
-	for _, marking := range []bool{false, true} {
+	regMarkingParallel(t, []bool{false, true}, f)
+}
+
+// regMarkingModesParallel is regBothMarkingParallel, but under checkptr with
+// the collector marking alone (jitMarkingModes), for a test whose runs are
+// long there.
+func regMarkingModesParallel(t *testing.T, f func(t *testing.T)) {
+	regMarkingParallel(t, jitMarkingModes(), f)
+}
+
+func regMarkingParallel(t *testing.T, modes []bool, f func(t *testing.T)) {
+	for _, marking := range modes {
 		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
 			t.Parallel()
 			if marking {
@@ -42,14 +53,24 @@ func regBothMarkingParallel(t *testing.T, f func(t *testing.T)) {
 // and with the Go table, each with the collector idle and marking
 // (regBothMarkingParallel), for a test as that one asks.
 func regFourParallel(t *testing.T, f func(t *testing.T)) {
+	regHandlersParallel(t, f, regBothMarkingParallel)
+}
+
+// regFourModesParallel is regFourParallel, but under checkptr with the
+// collector marking alone (regMarkingModesParallel).
+func regFourModesParallel(t *testing.T, f func(t *testing.T)) {
+	regHandlersParallel(t, f, regMarkingModesParallel)
+}
+
+func regHandlersParallel(t *testing.T, f func(t *testing.T), modes func(t *testing.T, f func(t *testing.T))) {
 	t.Run("native", func(t *testing.T) {
 		t.Parallel()
-		regBothMarkingParallel(t, f)
+		modes(t, f)
 	})
 	t.Run("nonative", func(t *testing.T) {
 		t.Parallel()
 		nativeForTest(t, false)
-		regBothMarkingParallel(t, f)
+		modes(t, f)
 	})
 }
 

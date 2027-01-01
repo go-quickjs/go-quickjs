@@ -588,6 +588,25 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 		for !gopace.Await(waitMost) {
 		}
 	}
+	// inTime has a call wait for a cycle that is over by the time it looks, as none is
+	// begun under a Hold: one of Go's takes as long as the machine's other work has it.
+	inTime := func(after string) {
+		release := gopace.Hold()
+		defer release()
+		idle()
+		if !call(1) {
+			t.Fatalf("did not wait %s", after)
+		}
+		if n := h.hostRoots.inVain; n != 0 {
+			t.Errorf("counts %d waits in vain though the cycle was over in time", n)
+		}
+	}
+	// again reports whether a call waits once more for the cycle that the last one waited
+	// for, the gate being shut: the pace may have had another run beside it.
+	again := func() bool {
+		ended := h.hostRoots.waitedFor - 1
+		return call(1) && gopace.Ended() == ended
+	}
 	h.CollectMajor()
 	idle()
 	if !h.Behind() {
@@ -605,6 +624,7 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 
 	gate.Lock()
 	for was := begun.Load(); begun.Load() == was; { // one of the pace's may be under way
+		h.hostRoots.inVain = 0 // that one may have been waited for in vain
 		if !call(1) {
 			t.Fatal("a call did not wait for a cycle that none had waited for")
 		}
@@ -613,21 +633,14 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 		}
 	}
 	for range 3 {
-		if call(1) {
+		if again() {
 			t.Error("waited again for the same cycle")
 		}
 	}
 	gate.Unlock()
 	idle()
 
-	// The wait for one is over, and the next is under way.
-	for over := false; !over; idle() {
-		h.stats.WaitedMost = 0
-		if !call(1) {
-			t.Fatal("did not wait though the cycle was over")
-		}
-		over = time.Duration(h.stats.WaitedMost) < waitMost
-	}
+	inTime("though the cycle was over")
 	// long has call come while a cycle goes on, and reports whether it waited.
 	long := func() bool {
 		gate.Lock()
@@ -635,7 +648,7 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 			gopace.Await(waitMost)
 		}
 		waited := call(1)
-		if waited && call(1) {
+		if waited && again() {
 			t.Error("waited twice for one cycle")
 		}
 		gate.Unlock()
@@ -661,15 +674,13 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 			t.Errorf("waited again for the cycle %d after two waits in vain, want %d", n, tryAgain)
 		}
 	}
-	for n := 0; h.hostRoots.inVain != 0; n++ { // one is over within the wait
-		if n > 4*tryAgain {
-			t.Fatal("counts waits in vain though a cycle was over in time")
+	for range tryAgain {
+		for !gopace.Collect(slow, nil) {
+			gopace.Await(waitMost)
 		}
-		call(1)
-		idle()
-		gopace.Collect(slow, nil)
 		idle()
 	}
+	inTime("though as many cycles had gone by as are left out")
 	if !long() {
 		t.Error("did not wait for the cycle after one that was over in time")
 	}

@@ -45,6 +45,8 @@ func testWalksMeetAStopIn(t *testing.T, walks string, cfg Config) {
 				r.SetContext(ctx)
 				r.defMethod(r.global, "stop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 					cancel()
+					// A heap that wants a collection has the next call look (fillCalls).
+					rt.GC()
 					rt.fillCalls(interruptCheckInterval)
 					return Undefined, nil
 				})
@@ -272,6 +274,8 @@ func TestStoppedFreezeLeavesTheObject(t *testing.T) {
 				defer cancel()
 				r.defMethod(r.global, "stop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 					cancel()
+					// A heap that wants a collection has the next call look (fillCalls).
+					rt.GC()
 					rt.fillCalls(interruptCheckInterval)
 					return Undefined, nil
 				})

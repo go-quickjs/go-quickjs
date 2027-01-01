@@ -76,7 +76,7 @@ func TestJITShapeReruns(t *testing.T) {
 	// Serial: forces collections (liveShapes), each of every running
 	// test's heap: beside the parallel tests it took ten to twenty times
 	// as long, and slowed the rest.
-	testShapeReruns(t, 16*sweepSlack, func() *Runtime {
+	testShapeReruns(t, 16*sweepSlack, func(t *testing.T) *Runtime {
 		r := newTestRuntime(t, Config{JIT: true})
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
 		return r

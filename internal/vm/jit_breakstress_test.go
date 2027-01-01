@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
@@ -283,6 +284,13 @@ func TestJITBreakStressOperations(t *testing.T) {
 func TestJITBreakStressRepeats(t *testing.T) {
 	// Serial: the collector is held off.
 	holdCollector(t)
+	// QJS_GC_STEPS' small nursery has the heap collect by its own pace too, in
+	// the midst of a run. That goes by what the last collection spent on the
+	// goroutine's stack (goStack.floor): it looks up each word that may be a
+	// reference, and which do so differs with where Go and the system have put
+	// what the words name. So the third collection came after 111 KB in one
+	// run and 115 in the next, and the polls and marks after it were others.
+	setTestSwitch(t, func(c *testConfig) { c.heapSteps = &heap.StepMode{} })
 	source := breakScript(breakScripts[0].answer, breakScripts[0].right)
 	var first *jitBreaks
 	for i := range 3 {

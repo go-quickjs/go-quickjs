@@ -27,6 +27,7 @@ func TestDroppedGoThoughCollectedInEachMark(t *testing.T) {
 	}
 	marked := tree(16) // for a mark to take longer than a collection of the runtime
 	const dropped = 64
+	noGoCycles(t, r) // each has the next run begin with a collection
 	runProgramForTest(t, r, compileForTest(t, `var o = {a: 1}`))
 	roots, templates := r.heap.HostRootsLiveCount(), len(r.templateCache)
 	for i := range dropped {

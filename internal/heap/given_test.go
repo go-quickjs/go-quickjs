@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -295,7 +296,7 @@ func heapsInTurns(t *testing.T) {
 // asks for no cycle and waits for none, though more wait than would be waited for by one
 // who makes a mapping.
 func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
-	// Serial: counts the cycles of a process of its own.
+	// Serial: counts the cycles of the process, one of its own where it can have one.
 	const child = "HEAP_TEST_CLOSE_WAITS"
 	if goMemory {
 		t.Skip("no address is given back")
@@ -308,11 +309,15 @@ func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
 		cmd := exec.Command(exe, "-test.v", "-test.run=^TestCloseWaitsWhereAddressesAreFew$")
 		cmd.Env = append(os.Environ(), child+"=1", "GOGC=off", "GOMEMLIMIT=off")
 		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Errorf("%v\n%.3000s", err, out)
+		// An emulator of another architecture runs this program and starts no other of it.
+		if !errors.Is(err, syscall.ENOEXEC) {
+			if err != nil {
+				t.Errorf("%v\n%.3000s", err, out)
+			}
+			t.Logf("%s", out)
+			return
 		}
-		t.Logf("%s", out)
-		return
+		t.Logf("%v: in this process", err)
 	}
 	var heaps []*Heap
 	for range 200 {
@@ -325,22 +330,34 @@ func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
 		}
 		heaps = append(heaps, h)
 	}
+	var m runtime.MemStats
+	cycles := uint32(0)
+	if os.Getenv(child) == "" {
+		// Go's collector is on here: the cycles that the heaps were due as they were made
+		// are over before it is counted, and none is due for a while.
+		for gopace.Collecting() {
+			runtime.Gosched()
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		cycles = m.NumGC
+	}
 	longest := time.Duration(0)
 	for _, h := range heaps {
 		begun := time.Now()
 		h.Close()
 		longest = max(longest, time.Since(begun))
 	}
-	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
+	cycles = m.NumGC - cycles
 	waiting := osSystem.Waiting()
-	t.Logf("%d cycles, %d MB wait still; the longest Close took %v", m.NumGC, waiting>>20, longest)
+	t.Logf("%d cycles, %d MB wait still; the longest Close took %v", cycles, waiting>>20, longest)
 	switch {
-	case is64Bit == 1 && m.NumGC != 0:
+	case is64Bit == 1 && cycles != 0:
 		t.Error("a Close asked for a cycle")
 	case is64Bit == 1 && waiting < 1<<37:
 		t.Errorf("%d GB wait, want 128: the test shows nothing", waiting>>30)
-	case is64Bit == 0 && (m.NumGC == 0 || waiting > 16<<20):
+	case is64Bit == 0 && (cycles == 0 || waiting > 16<<20):
 		t.Error("want a cycle at the least, and no more than 16 MB that wait")
 	}
 }

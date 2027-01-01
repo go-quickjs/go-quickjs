@@ -151,21 +151,24 @@ func TestIdleCollectedOnce(t *testing.T) {
 // left alone, which comes as soon as after a call that allocated much.
 func TestIdleTakesDeadLayouts(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{test: &testConfig{
+	r := newTestRuntime(t, Config{HeapHooks: stepsAwayFromLimit(nil), test: &testConfig{
 		heapChecks: &heap.Checks{Poison: true}, // a minor collection at each safepoint would let them go before the look
 		heapSteps:  &heap.StepMode{On: true, Small: true},
 	}})
 	noGoCycles(t, r) // the major collection of one lets all go at once
 	c := newIdleTestClock(r)
 	c.run(t, r, fmt.Sprintf(`
-		var others = [], all = []
+		// Made as long as it gets, and emptied before it is dropped: a word of the stack that
+		// looks like a place among its elements, as where a word has 32 bits an address of
+		// the program's code does, would else keep them all.
+		var others = [], all = new Array(%d).fill(0)
 		for (var i = 0; i < %d; i++) others.push({['o' + i]: 1})
 		function made() { return {root: 1} }
 		var kept = made()
-		for (var i = 0; i < %d; i++) { var o = made(); o['k' + i] = 1; all.push(o) }
-		o = 0`, letGoAtOnce, 4*letGoAtOnce))
+		for (var i = 0; i < all.length; i++) { var o = made(); o['k' + i] = 1; all[i] = o }
+		o = 0`, 4*letGoAtOnce, letGoAtOnce))
 	c.alone(t)
-	c.run(t, r, `all = 0`)
+	c.run(t, r, `all.fill(0); all = 0`)
 	r.turnCachesAway()
 	for i := 0; len(r.shapes.gone) == 0; i++ { // one opens a mark, the next ends it, and a first ends one that was open
 		if i == 6 {
@@ -324,9 +327,22 @@ func TestIdleIsNotBusy(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	c := newIdleTestClock(r)
 	before := r.heap.MemoryStats()
-	c.run(t, r, idleTestGarbage)
+	// A look goes by what was allocated since it was asked for. The first call asks for
+	// one, and so does one at whose end a cycle of Go's has passed the heap by
+	// (AfterGoCycle), whose look has to wait anew: the call that keeps the runtime busy
+	// is the one after.
+	busy := func() {
+		for range 50 {
+			c.asked()
+			c.run(t, r, idleTestGarbage)
+			if len(c.asked()) == 0 {
+				return
+			}
+		}
+		t.Fatal("each call asked for a look")
+	}
 	for range 5 {
-		c.run(t, r, idleTestGarbage)
+		busy()
 		c.pass()
 		if got := c.asked(); len(got) == 0 || got[len(got)-1] != idleAfter {
 			t.Fatalf("a busy runtime asked for looks after %v, want %v last", got, idleAfter)
@@ -769,13 +785,23 @@ func TestRestingRuntimesAreLookedThrough(t *testing.T) {
 var turnSink []byte
 
 // goTurn has the process allocate until it has had one more turn (gopace.Turns), and waits
-// until the runtimes that settle have been looked at for it.
-func goTurn(t *testing.T) {
+// until the runtimes that settle have been looked at for it. use is called at each MB: a
+// turn takes 4 at least, so that no two are had without a call between them, though one be
+// due as soon as a cycle has found less alive than the last.
+func goTurn(t *testing.T, use func()) {
 	t.Helper()
-	for before := gopace.Turns(); gopace.Turns() == before; {
+	for before := turnsLookedAt(t); gopace.Turns() == before; {
+		use()
 		turnSink = make([]byte, 1<<20)
 	}
 	turnSink = nil
+	turnsLookedAt(t)
+}
+
+// turnsLookedAt counts the turn that is due, if one is, and waits until the runtimes that
+// settle have been looked at for it. It returns how many turns there have been.
+func turnsLookedAt(t *testing.T) uint64 {
+	t.Helper()
 	turns := gopace.Turns()
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
 		runtime.GC() // whose end has them looked at
@@ -783,7 +809,7 @@ func goTurn(t *testing.T) {
 		done := (resting.turns >= turns || len(resting.settling) == 0) && !resting.going
 		resting.mu.Unlock()
 		if done {
-			return
+			return turns
 		}
 		if time.Now().After(end) {
 			t.Fatal("the runtimes that settle are not looked at")
@@ -806,20 +832,28 @@ func TestSettledByTheTurns(t *testing.T) {
 		}
 		return r, c
 	}
-	left, leftClock := settles()
-	used, usedClock := settles()
 	had, hadClock := settles()
 	had.BeginUse()
-	turns := gopace.Turns()
+	used, usedClock := settles()
+	use := func() { usedClock.run(t, used, `last = {}`) }
+	// turn has each runtime that settles looked at for one more turn, or two where one is
+	// due already, as after some garbage: used is used before each.
+	turn := func() {
+		use()
+		goTurn(t, use)
+		use()
+	}
+	turns := turnsLookedAt(t) // which looks at the two, so that this turn is no more looked at
+	use()
+	left, leftClock := settles()
 	for range 5 {
-		goTurn(t)
+		turn()
 		if got := leftClock.asked(); len(got) != 0 {
 			if n := gopace.Turns() - turns; n < 2 || !slices.Equal(got, []time.Duration{0}) {
 				t.Errorf("asked for looks after %v in turn %d, want one at once after a whole turn", got, n)
 			}
 			break
 		}
-		usedClock.run(t, used, `last = {}`)
 	}
 	made, before := left.heap.TotalAllocatedBytes(), left.heap.MemoryStats()
 	leftClock.pass()
@@ -832,8 +866,7 @@ func TestSettledByTheTurns(t *testing.T) {
 		t.Errorf("the collection allocated %d bytes: it would bring the next turn nearer", n)
 	}
 	for range 3 {
-		usedClock.run(t, used, `last = {}`)
-		goTurn(t)
+		turn()
 	}
 	for name, c := range map[string]*idleTestClock{"used in each turn": usedClock, "somebody has": hadClock, "was collected": leftClock} {
 		for _, d := range c.asked() {
@@ -844,7 +877,7 @@ func TestSettledByTheTurns(t *testing.T) {
 	}
 	had.EndUse()
 	for range 3 {
-		goTurn(t)
+		goTurn(t, func() {})
 	}
 	if got := hadClock.asked(); !slices.Contains(got, 0) {
 		t.Errorf("asked for looks after %v once nobody had the runtime for a turn, want one at once", got)
@@ -860,7 +893,7 @@ func TestSettledByTheTurns(t *testing.T) {
 		if n == 20 {
 			t.Fatal("a runtime that settles is kept alive")
 		}
-		goTurn(t)
+		goTurn(t, func() {})
 	}
 }
 

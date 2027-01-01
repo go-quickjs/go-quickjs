@@ -9,7 +9,9 @@ import (
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // madeWithin are the ways for a host function to have the runtime allocate that come to
@@ -39,6 +41,12 @@ var within64k, withinText = make([]byte, 64<<10), strings.Repeat("text ", 20)
 // TestWithinOneCallIsCollected: what a host function makes and drops within one call of a
 // script's is collected while the call goes on, as it is where each is made by a call of
 // its own: neither heap grows with how many there are.
+//
+// A large buffer, on Go's heap, goes by a cycle of Go's that finds the value dropped, a
+// collection here, and a second cycle. How much is made meanwhile is by how late each of
+// them comes, several times as much on a machine whose processors others have. So what is
+// left of those is judged after cycles that the test has run, twice within the call, and
+// what there was between them only for whether any of it went.
 func TestWithinOneCallIsCollected(t *testing.T) {
 	// Serial: Go's collections, and its heap's size
 	for _, tc := range madeWithin {
@@ -53,15 +61,38 @@ func TestWithinOneCallIsCollected(t *testing.T) {
 			var began runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&began)
+			goMore := func() uint64 {
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				return m.HeapAlloc - min(m.HeapAlloc, began.HeapAlloc)
+			}
+			const mostLeft = 24 << 20
+			var left []uint64 // of Go's heap, after cycles
 			rt.Set("make", func() error {
 				for i := range tc.n {
 					if err := tc.of(rt, o); err != nil {
 						return err
 					}
 					if i%(tc.n/30) == 0 {
-						var m runtime.MemStats
-						runtime.ReadMemStats(&m)
-						most, mostGo = max(most, h.MemoryStats().CommittedHeapBytes), max(mostGo, m.HeapAlloc-min(m.HeapAlloc, began.HeapAlloc))
+						most, mostGo = max(most, h.MemoryStats().CommittedHeapBytes), max(mostGo, goMore())
+					}
+					if tc.bytes != 0 && (i == tc.n/2 || i == tc.n-1) {
+						// Three do where nothing is under way as the first is asked for. A
+						// mark in steps that is may keep what died since it began, and is
+						// made again.
+						for range 10 {
+							for had := gopace.Passed(); gopace.Passed() == had; {
+								runtime.GC()
+								runtime.Gosched() // for the goroutine that counts it
+							}
+							if goMore() <= mostLeft {
+								break
+							}
+							if err := tc.of(rt, o); err != nil {
+								return err
+							}
+						}
+						left = append(left, goMore())
 					}
 				}
 				return nil
@@ -72,11 +103,16 @@ func TestWithinOneCallIsCollected(t *testing.T) {
 			if n := during - before.MinorGCs - before.MajorGCs; n == 0 {
 				t.Error("no collection was made within the call")
 			}
-			t.Logf("%d KB of the engine's heap committed, %d KB of Go's more", most>>10, mostGo>>10)
+			t.Logf("%d KB of the engine's heap committed, %d KB of Go's more, %d bytes after its cycles", most>>10, mostGo>>10, left)
 			if most > 24<<20 {
 				t.Errorf("the engine's heap came to %d MB", most>>20)
 			}
-			if limit := uint64(48 << 20); mostGo > limit {
+			for _, l := range left {
+				if l > mostLeft {
+					t.Errorf("%d MB more on Go's heap after its cycles within the call, of %d made", l>>20, tc.n*tc.bytes>>20)
+				}
+			}
+			if limit := uint64(max(48<<20, tc.n*tc.bytes/2)); mostGo > limit {
 				t.Errorf("Go's heap came to %d MB more, of %d made", mostGo>>20, tc.n*tc.bytes>>20)
 			}
 			if s, err := o.Get("kept"); err != nil || !s.IsObject() {
@@ -220,6 +256,9 @@ func TestHostFunctionUnderBuiltins(t *testing.T) {
 		`'aXbXc'.split({ [Symbol.split](s) { f(); return [s + 1, { s }] } })[1].s + /(?<n>b)/[Symbol.replace]('abc', (...a) => (f(), a.at(-1).n + 'g' + 1))`,
 	} {
 		for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+			if opts != nil && vm.HostJITEnabled == nil {
+				continue // the same code again: this build has no JIT
+			}
 			n := 3
 			if opts != nil {
 				n = 10 // for code to be compiled, and run

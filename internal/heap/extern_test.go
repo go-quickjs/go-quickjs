@@ -281,6 +281,9 @@ func TestBuilderBufAllocations(t *testing.T) {
 	h.OpenHandleScope()
 	for _, c := range []struct{ n, grown, want int }{{0, 0, 1}, {1, 0, 1}, {builderRoom / 2, 0, 1}, {builderRoom/2 + 1, 0, 2}, {10, 80, 3}, {4000, 0, 2}, {4000, 9000, 3}} {
 		var ref Ref
+		if asanEnabled {
+			c.want++ // pagesOf's data, whose address is an unsafe.Pointer: a checked build has it on Go's heap
+		}
 		// Go's alone: the builder's object is the engine's, and is one.
 		if got := testing.AllocsPerRun(20, func() {
 			b := NewBuilderBuf(c.n)

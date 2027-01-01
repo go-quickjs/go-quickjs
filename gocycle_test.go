@@ -97,7 +97,11 @@ func TestGoIsToldWhatDied(t *testing.T) {
 	const child = "QUICKJS_TEST_GO_TOLD"
 	if os.Getenv(child) == "" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestGoIsToldWhatDied$", "-test.count=1", "-test.v")
-		cmd.Env = append(os.Environ(), child+"=1", "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=", "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=", "QJS_GC_STEPS=0")
+		// Where Go stops a goroutine between two calls, to mark, it takes each word of
+		// the frame there for a pointer. On 32 bits the dead layouts are 19 MB of the
+		// 4 GB that a number may name, one in 224, and they lead to one another: such
+		// a number keeps them all for that cycle. So here Go stops none there.
+		cmd.Env = append(os.Environ(), child+"=1", "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=asyncpreemptoff=1", "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=", "QJS_GC_STEPS=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
@@ -105,7 +109,10 @@ func TestGoIsToldWhatDied(t *testing.T) {
 	}
 	rt := quickjs.New()
 	defer rt.Close()
-	if _, err := rt.Eval(`var kept = [], more = []; for (let i = 0; i < 100000; i++) kept.push({["a" + i]: 1, ["b" + i]: 2})`); err != nil {
+	// In arrays of a thousand: a word of the goroutine's stack that by chance names a
+	// place among an array's elements, as a time may on 32 bits, keeps those
+	// (docs/engine-heap-design.md, "The goroutine's stack", Chance), and not all.
+	if _, err := rt.Eval(`var kept = [], more = []; for (let i = 0; i < 100000; i++) { if (i % 1000 === 0) kept.unshift([]); kept[0].push({["a" + i]: 1, ["b" + i]: 2}) }`); err != nil {
 		t.Fatal(err)
 	}
 	runtime.GC()

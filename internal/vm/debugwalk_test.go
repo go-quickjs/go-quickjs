@@ -9,7 +9,10 @@ import (
 
 // TestDebuggerWorkWaitsForTheScript posts a debugger's work as a built-in goes over
 // many values by itself, some of which nothing but a list of Go's has. The work, which
-// may run a script and collect, is not run in the walk, but once the script goes on.
+// may run a script and collect, is not run in the walk, but once the script goes on. It
+// may be at once, at the call of the built-in or of posted before anything of that is
+// done: a safepoint between two instructions as any other, where a collection that is
+// due has the check come early.
 func TestDebuggerWorkWaitsForTheScript(t *testing.T) {
 	t.Parallel()
 	const setup = `var u64 = new BigUint64Array(20000).fill(2n ** 63n).map((x, i) => x + BigInt(i)), o = {};
@@ -44,7 +47,11 @@ func TestDebuggerWorkWaitsForTheScript(t *testing.T) {
 				walking = true
 				rt.DebugPost(func() {
 					ran++
-					if walking {
+					called := rt.atCall // by the script, unless a built-in is under way
+					for i := range rt.frameDepth {
+						called = called && rt.frameAt(i).native == ""
+					}
+					if walking && !called {
 						within++
 					}
 					rt.heap.CollectMajor()
@@ -61,8 +68,7 @@ func TestDebuggerWorkWaitsForTheScript(t *testing.T) {
 			if got := r.strGo(v.String()); got != walk.want {
 				t.Errorf("%s, want %s", got, walk.want)
 			}
-			// Which runs script in the walk, or makes its text with calls after it.
-			calls := strings.Contains(walk.src, "=>") || strings.Contains(walk.src, "entries")
+			calls := strings.Contains(walk.src, "=>") // which runs script in the walk
 			if ran != 1 || within != 0 && !calls {
 				t.Errorf("the work ran %d times, %d within the walk", ran, within)
 			}

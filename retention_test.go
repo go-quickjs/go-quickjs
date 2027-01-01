@@ -1,8 +1,10 @@
 package quickjs_test
 
 import (
+	"fmt"
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,7 +92,7 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 	// has ended, in ten rounds at most, or twice the eleven that a mark in steps
 	// was seen to take under the race detector. The first of the two is what
 	// has the stale slots cleared, at the next back edge. Where a mark was open
-	// as the array was let go of, the end of that one may be followed by a
+	// as the arrays were let go of, the end of that one may be followed by a
 	// collection at a stroke at the same safepoint, no back edge between them,
 	// so that it takes a third.
 	rounds, ended, enough := 0, uint64(0), uint64(2)
@@ -108,13 +110,22 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 		rounds++
 		return rounds <= most && s.MajorGCs < ended+enough
 	})
-	v, err := rt.Eval(`
+	// The 16 MB are sixteen arrays, each in a slot of its own. The words of the
+	// goroutine's stack keep what they may refer to, and those that an earlier
+	// call left in the frames which wait here, the testing package's among them,
+	// have numbers of each run's own, as a time. Of 32 bits, one in 128 of such
+	// words names some byte of 16 MB, as an address or as a distance
+	// (docs/engine-heap-design.md, "The goroutine's stack", Chance), and keeps the
+	// one array it is in.
+	arrays := strings.Repeat(", new Array(125e3).fill(0)", 16)[1:]
+	v, err := rt.Eval(fmt.Sprintf(`
 		var before = liveMB();
 		function ignore() {}
-		// The array is the fifth argument, deeper on this frame's operand
-		// stack than anything after it reaches, so nothing writes over it.
-		ignore(0, 0, 0, 0, new Array(2e6).fill(0));
-		if (liveMB() - before < 8) throw new Error("the array is in no figure");
+		// The arrays, of 1 MB each, are the fifth argument and those after it,
+		// deeper on this frame's operand stack than anything after them
+		// reaches, so nothing writes over them.
+		ignore(0, 0, 0, 0,%s);
+		if (liveMB() - before < 8) throw new Error("the arrays are in no figure");
 		// This frame runs on, allocating nothing that would have the engine's
 		// heap collected for its size, and checks in, which is when it is
 		// for the time gone by (heap.Heap.Polled): in steps, a part at each.
@@ -124,13 +135,13 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 			grown = liveMB() - before;
 			if (grown <= 8) break;
 		}
-		grown`)
+		grown`, arrays))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOARCH == "wasm" && v.Float() > 8 {
 		// A function's values lie in memory there, and its frame has words
-		// that an earlier call wrote: such a one may keep the array for as
+		// that an earlier call wrote: such a one may keep an array for as
 		// long as the loop's functions run, and no longer.
 		rt.GC()
 		if v, err = rt.Eval(`liveMB() - before`); err != nil {
@@ -138,6 +149,6 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 		}
 	}
 	if grown := v.Float(); grown > 8 {
-		t.Errorf("%.1f MB is still live after the 16 MB array was let go of, %d rounds and %d major collections ago", grown, rounds, h.MemoryStats().MajorGCs-ended)
+		t.Errorf("%.1f MB is still live after arrays of 16 MB were let go of, %d rounds and %d major collections ago", grown, rounds, h.MemoryStats().MajorGCs-ended)
 	}
 }

@@ -2,10 +2,8 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -61,11 +59,7 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 				return Obj(o)
 			})
 			set("collect", func(r *Runtime) Value {
-				e := gcEpoch.Load()
-				runtime.GC()
-				for end := time.Now().Add(10 * time.Second); gcEpoch.Load() == e && time.Now().Before(end); {
-					time.Sleep(time.Millisecond)
-				}
+				nativeSettled()
 				r.Heap().CollectMajor()
 				return Undefined
 			})

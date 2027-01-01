@@ -138,6 +138,10 @@ func TestJITMixedConstructors(t *testing.T) {
 		"budget":     {threshold: true, budget: 3, deopt: 7},
 		"background": {threshold: true, budget: 3, deopt: 7, background: true, checks: 3},
 	}
+	if builtWithCheckptr() {
+		// Its code is never left part way: its paths are among budget's.
+		delete(stress, "threshold")
+	}
 	for name, sc := range stress {
 		for i, marking := range append(jitMarkingModes(), true) {
 			work, which := mixedNewCalled, map[bool]string{false: "/idle", true: "/marking"}[marking]

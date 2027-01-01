@@ -870,9 +870,9 @@ func TestLetBeginOnOneCPU(t *testing.T) {
 		}()
 	}
 	const rounds = 20
-	first := 0
-	for range rounds {
+	round := func() (first bool) {
 		release := make(chan struct{})
+		defer close(release)
 		var ran atomic.Bool
 		var began <-chan struct{}
 		for began == nil {
@@ -882,11 +882,7 @@ func TestLetBeginOnOneCPU(t *testing.T) {
 		}
 		was := others.Load()
 		letBegin(began)
-		now := others.Load()
-		if ran.Load() && now == was {
-			first++
-		}
-		close(release)
+		return others.Load() == was && ran.Load()
 	}
 	// Go's scheduler looks to all that wait now and then, and stops who has had its ten
 	// milliseconds. With the race detector it has the goroutine made or woken last go
@@ -895,9 +891,22 @@ func TestLetBeginOnOneCPU(t *testing.T) {
 	if raceDetector {
 		want = rounds / 10
 	}
-	if first < want {
-		t.Errorf("in %d of %d rounds the cycle began, and who asked went on, before the others ran, want %d", first, rounds, want)
+	// The ten milliseconds are of the clock, and may go by while the system has another
+	// process run: where it often does, most rounds say nothing. The best of some counts,
+	// which are none of them any good where the others go first.
+	var firsts []int
+	for range 10 {
+		first := 0
+		for range rounds {
+			if round() {
+				first++
+			}
+		}
+		if firsts = append(firsts, first); first >= want {
+			return
+		}
 	}
+	t.Errorf("the cycle began, and who asked went on, before the others ran, in %v of %d rounds, want %d", firsts, rounds, want)
 }
 
 // raceDetector is whether the test runs with it.

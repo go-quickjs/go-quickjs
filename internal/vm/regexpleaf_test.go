@@ -230,11 +230,24 @@ func TestRegExpLeaves(t *testing.T) {
 		return r.describe(idx) + ":" + r.describe(m0) + ":" + r.describe(n) + ":" + strconv.Itoa(int(r.objClass(o)))
 	}
 	for _, op := range []uint8{elemRegExpExec, elemRegExpTest} {
-		fn := r.regexpExecFn
+		fn, may := r.regexpExecFn, regexpNativeChecks[0]
 		if op == elemRegExpTest {
-			fn = r.regexpTestFn
+			fn, may = r.regexpTestFn, regexpNativeChecks[1]
 		}
-		fast := r.objFn(fn).native
+		// The function is called without a frame where the check of the
+		// calls made so passes, and in the built-in's frame where it
+		// refuses, as the engine calls it: a refused call may run a script,
+		// the receiver's own exec, and a collection may come in it
+		// (watchLeaf).
+		frameless, framed := 0, 0
+		fast := func(this Value, args []Value) (Value, error) {
+			if may(r, this, args) {
+				frameless++
+				return r.objFn(fn).native(r, this, args)
+			}
+			framed++
+			return r.callObject(fn, this, args, Undefined)
+		}
 		// The built-ins' own functions, as initRegExpBuiltins makes them.
 		slow := func(rt *Runtime, this Value, args []Value) (Value, error) {
 			s, err := rt.toString(arg(args, 0))
@@ -293,7 +306,7 @@ func TestRegExpLeaves(t *testing.T) {
 					if _, err := r.Run(reset); err != nil {
 						t.Fatal(err)
 					}
-					got := describe(fast(r, recv, args))
+					got := describe(fast(recv, args))
 					gs := describe(r.Run(statics))
 					if recv.IsObject() && int(r.objValn(recv.Object())) > 0 {
 						gs += " " + r.describe(r.objVals(recv.Object())[0])
@@ -304,6 +317,9 @@ func TestRegExpLeaves(t *testing.T) {
 					}
 				}
 			}
+		}
+		if frameless == 0 || framed == 0 {
+			t.Errorf("op %d: %d calls without a frame and %d with one, want some of each", op, frameless, framed)
 		}
 	}
 	// With nothing to match, the subject is undefined's string.

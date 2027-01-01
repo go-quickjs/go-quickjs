@@ -128,7 +128,7 @@ func TestShapeDropManyAtOnce(t *testing.T) {
 
 func shapeDropMany(t *testing.T, others int) {
 	told := uint64(0)
-	r := newTestRuntime(t, Config{test: &testConfig{
+	r := newTestRuntime(t, Config{HeapHooks: stepsAwayFromLimit(nil), test: &testConfig{
 		heapChecks: &heap.Checks{Poison: true}, // a minor collection at each safepoint would let them go as they are found
 		heapSteps:  &heap.StepMode{On: true, Small: true},
 		goDropped:  func(n uint64) { told += n },
@@ -149,35 +149,36 @@ func shapeDropMany(t *testing.T, others int) {
 	// the layouts of some.
 	const few = 64
 	root := r.objShape(run(fmt.Sprintf(`
-		var all = [], others = [], base = Object.create({}), kept = {root: 1}
+		// Made as long as it gets, and emptied before it is dropped: a word of the stack that
+		// looks like a place among its elements, as where a word has 32 bits an address of
+		// the program's code does, would else keep them all.
+		var all = new Array(%d).fill(0), at = 0, others = [], base = Object.create({}), kept = {root: 1}
 		for (var i = 0; i < %d; i++) others.push({['o' + i]: 1})
 		function put(o, k) { o[k] = 1; return o }
 		function add(k) { return put({root: 1}, k) }
 		function rec() { var o = {root: 1}; o[5] = 1; return o }
-		all.push(add('k0'), rec())
+		all[at++] = add('k0'); all[at++] = rec()
 		// Each a layout that has grown a first time, by an index, and by keys of which some
 		// live: before the many, so that no cache of put's names them.
 		var parents = [], live = []
 		function grow(p, index, living, dead) {
 			parents.push(put({}, p))
 			live.push(put(put({}, p), 'first'))
-			index.push(put(put({}, p), 5))
+			var o = put(put({}, p), 5)
+			if (index === all) all[at++] = o; else index.push(o)
 			for (var i = 0; i < living; i++) live.push(put(put({}, p), 'l' + i))
-			for (var i = 0; i < dead; i++) all.push(put(put({}, p), 'd' + i))
+			for (var i = 0; i < dead; i++) all[at++] = put(put({}, p), 'd' + i)
 		}
 		for (var n = 0; n < %d; n++) {
 			grow('anew' + n, all, 2, 6); grow('inPlace' + n, all, 6, 1)
 			grow('dropped' + n, all, 0, 3); grow('kept' + n, live, 3, 0)
 		}
-		for (var i = 1; i < %d; i++) all.push(add('k' + i))
+		for (var i = 1; i < %d; i++) all[at++] = add('k' + i)
 		var names = {k1: 1, k2: 1, k3: 1} // which keeps them the names they are
-		kept`, others, parents, many)))
+		kept`, many+1+beside, others, parents, many)))
 	first := r.objShape(run(`all[0]`))
 	if first.parent != root || root.next != first || len(root.more) != many || root.recordChild() == nil {
 		t.Fatalf("%d transitions out of the layout past its first, want %d, one of them, %p, by the key of a record", len(root.more), many, root.recordChild())
-	}
-	if r.heap.MarkOpen() { // in which what is dropped now lives
-		r.heap.RequestMark()
 	}
 	// The child by an index is named apart (shapeSide's rec), however the others go.
 	type grown struct{ s, rec *shape }
@@ -191,12 +192,23 @@ func shapeDropMany(t *testing.T, others int) {
 			ways[way] = append(ways[way], grown{s, s.recordChild()})
 		}
 	}
-	run(`all = 0; kept`)
-	r.turnCachesAway()
-	told = 0
-	for i, had := 0, r.heap.Steps().Finished; r.heap.Steps().Finished == had; i++ { // one opens a mark, the next ends it
+	// A mark that is open takes what it began with for living, all of these among it. When
+	// the heap opens one of its own goes by its size, which is another where a word has 32
+	// bits: it is looked for last, after all that allocates.
+	for i := 0; r.heap.MarkOpen(); i++ {
 		if i == 4 {
-			t.Fatalf("no mark is made: %+v", r.heap.Steps())
+			t.Fatalf("a mark stays open: %+v", r.heap.Steps())
+		}
+		r.heap.RequestMark()
+		run(`for (var i = 0; i < 200; i++) kept; kept`)
+	}
+	told = 0
+	had, majors := r.heap.Steps().Finished, r.heap.MemoryStats().MajorGCs
+	run(`if (at != all.length) throw at; all.fill(0); all = 0; kept`)
+	r.turnCachesAway()
+	for i := 0; r.heap.Steps().Finished == had; i++ { // one opens a mark, the next ends it
+		if i == 4 {
+			t.Fatalf("no mark is made since the objects were dropped, but %d collections at a stroke: %+v", r.heap.MemoryStats().MajorGCs-majors, r.heap.Steps())
 		}
 		r.heap.RequestMark()
 		run(`for (var i = 0; i < 200; i++) kept; kept`)

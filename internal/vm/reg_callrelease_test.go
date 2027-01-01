@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
-	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -185,13 +184,7 @@ func callReleaseHooks(r *Runtime) {
 		r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, n, fn)), propDefault)
 	}
 	set("collect", 0, func(*Runtime, Value, []Value) (Value, error) {
-		// A cycle, and its count (gcEpoch), which a finalizer the cycle
-		// queues makes, on a goroutine of its own.
-		e := gcEpoch.Load()
-		runtime.GC()
-		for i := 0; i < 1000 && gcEpoch.Load() == e; i++ {
-			time.Sleep(time.Millisecond)
-		}
+		nativeSettled()
 		collectApart(r)
 		runtime.GC()
 		return Undefined, nil

@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -266,7 +267,12 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 func TestCollectedPastACanaryAWaitingFrameKeeps(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	holdCollector(t) // no cycle but those
-	r := newTestRuntime(t, Config{})
+	// The script makes no major collection by itself, whatever the process's settings: each is
+	// the one that a poll was told to make.
+	checks := heapChecksDefault
+	checks.Stress, checks.Every = 0, 0
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &checks, heapSteps: &heap.StepMode{On: true}}})
+	r.armGoGCCanary() // it sees the cycles forced here, held or not
 	garbage := compileForTest(t, `for (let i = 0; i < 20000; i++) ({ i, next: [i] }); 0`)
 	run := func() (majors uint64) {
 		t.Helper()
@@ -345,6 +351,7 @@ func TestGoCycleIsSeenPastAKeptCanary(t *testing.T) {
 			}
 			began := ended()
 			r := newTestRuntime(t, Config{})
+			r.armGoGCCanary() // it sees the cycles forced here, held or not
 			var held []*heap.RootCell
 			for range values {
 				held = append(held, r.heap.NewHostRoot(Undefined.HeapValue()))
@@ -409,6 +416,54 @@ func TestGoCycleIsSeenPastAKeptCanary(t *testing.T) {
 	}
 }
 
+// TestCountedCycleLeavesAMarkOpen has the canaries kept, so that each cycle of Go's is told
+// of by the count. The first a poll hears of has a mark in steps opened for what the host
+// dropped, and the next, heard of while that is open, leaves it open: the poll makes a step
+// of it, and neither ends it nor begins another.
+func TestCountedCycleLeavesAMarkOpen(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	holdCollector(t) // no cycle but those
+	var now time.Duration
+	// By this clock a step's time is up after the least it scans, a small part of the heap.
+	clock := func() time.Duration { now += time.Millisecond; return now }
+	r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{Clock: clock}, test: &testConfig{
+		heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{On: true, Small: true}}})
+	if _, err := r.Run(compileForTest(t, `var kept = []; for (let i = 0; i < 40000; i++) kept.push([i])`)); err != nil {
+		t.Fatal(err)
+	}
+	r.heap.CollectMajor()
+	was := r.heap.Steps()
+	r.armGoGCCanary() // it sees the cycles forced here, held or not
+	for i, mark := range []string{"no mark open", "one open"} {
+		canary := r.goGCCanary.Value()
+		if canary == nil {
+			t.Fatal("no canary")
+		}
+		steps, polls := r.heap.Steps().Steps, 0
+		for heard := false; !heard; polls++ {
+			if polls == 3 {
+				t.Fatalf("%s: no poll has heard of %d cycles", mark, polls)
+			}
+			for had := gopace.Passed(); gopace.Passed() == had; {
+				runtime.GC()
+				runtime.Gosched() // for the goroutine that counts it
+			}
+			armed := r.goGCCanary
+			r.PollGoGC()
+			heard = r.goGCCanary != armed
+		}
+		runtime.KeepAlive(canary)
+		s := r.heap.Steps()
+		if s.Opened-was.Opened != 1 || s.Finished != was.Finished || !r.heap.MarkOpen() {
+			t.Fatalf("%s: once a poll has heard of a cycle %d marks are opened and %d finished, and one is open: %v; want 1, none and true",
+				mark, s.Opened-was.Opened, s.Finished-was.Finished, r.heap.MarkOpen())
+		}
+		if i == 1 && s.Steps == steps {
+			t.Errorf("%s: the poll that heard of a cycle has made no step", mark)
+		}
+	}
+}
+
 // TestGoCycleIsSeenBesideCalls has a host call in, again and again, while Go
 // marks. Each call looks whether a cycle of Go's is over; looking at a weak
 // pointer for it while Go marks keeps what that names for another cycle, so
@@ -428,6 +483,21 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 	for i := range ballast {
 		ballast[i] = new([4]*int)
 	}
+	// poll is PollGoGC, noting what it came upon. A round whose cycle is not seen
+	// prints that.
+	polls := make([]goPoll, 0, 64)
+	poll := func() {
+		canary := r.goGCCanary
+		p := goPoll{flag: nativeWB.enabled, passed: gopace.Passed(), at: heap.LookInMarkForTest(r.heap)}
+		r.PollGoGC()
+		p.flagAfter, p.passedAfter, p.atAfter = nativeWB.enabled, gopace.Passed(), heap.LookInMarkForTest(r.heap)
+		p.canary, p.live = r.goGCCanary != canary, r.heap.HostRootsLiveCount()
+		if n := len(polls); n != 0 && polls[n-1].alike(p) {
+			polls[n-1].times++
+		} else if n < cap(polls) {
+			polls = append(polls, p)
+		}
+	}
 	// A round is judged if calls came in while Go marked, no cycle began within
 	// the last look, which waits until Go does not mark, and no more than one was
 	// counted since the look before the round: once two are, a look may be made
@@ -442,20 +512,33 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 			runtime.Gosched() // for the goroutine that counts it
 		}
 		had = gopace.Passed()
-		r.PollGoGC()
+		polls = polls[:0]
+		cycles := goCycles()
+		poll()
+		// The poll has left the canary's address on the stack below, where it made or read
+		// it. Go would take that for a pointer if it preempted this goroutine in a frame laid
+		// there, and the cycle below be told of only where it is counted in time.
+		clearStack()
 		slots := r.heap.HostRootsLiveCount()
-		func() { runtime.KeepAlive(r.heap.NewHostRoot(Undefined.HeapValue())) }()
+		// Who gives the value and drops it has the cycle run, and so is in Go's
+		// runtime while that marks. A goroutine preempted in other code then, as the
+		// one of the loop below is, has every word of its frame and its registers
+		// taken for a pointer: the value's address would stay there, though nothing
+		// refers to it, and what it names would live for that cycle.
 		var done atomic.Bool
+		given := make(chan uint32)
 		go func() {
+			given <- heap.RootSlotForTest(r.heap.NewHostRoot(Undefined.HeapValue()))
 			runtime.GC()
 			done.Store(true)
 		}()
+		root := heap.RootStateForTest(r.heap, <-given)
 		looks := 0
 		for !done.Load() {
 			// Only while Go is seen to mark: a look as the marking begins may
 			// read the pointer after it has, about one cycle in ten.
 			if nativeWB.enabled {
-				r.PollGoGC()
+				poll()
 				looks++
 			} else {
 				runtime.Gosched()
@@ -464,12 +547,31 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 		for nativeWB.enabled {
 			runtime.Gosched()
 		}
-		r.PollGoGC()
-		if looks != 0 && !nativeWB.enabled && gopace.Passed()-had <= 1 {
+		poll()
+		marks, passed := nativeWB.enabled, gopace.Passed()
+		if looks != 0 && !marks && passed-had <= 1 {
 			judged++
-			if r.heap.HostRootsLiveCount() == slots {
+			// By the value's own slot: how many are in use tells of those that a
+			// round before has left as well.
+			if now := heap.RootStateForTest(r.heap, root.Slot); !now.InUse || now.Gen != root.Gen {
 				seen++
+				continue
 			}
+			ran := goCycles()
+			t.Logf("round %d missed its cycle: %d polls while Go marked, %d slots in use before; cycles counted %d before and %d after; ended, forced and Go's own, %v before and %v after",
+				n, looks, slots, had, passed, cycles, ran)
+			for _, p := range polls {
+				t.Logf("  %+v", p)
+			}
+			t.Logf("  the value as it was dropped: %+v", root)
+			t.Logf("  and as the round ended:      %+v", heap.RootStateForTest(r.heap, root.Slot))
+			runtime.GC()
+			for nativeWB.enabled {
+				runtime.Gosched()
+			}
+			poll()
+			t.Logf("  and after one more cycle:    %+v, cycles counted %d, ended %v",
+				heap.RootStateForTest(r.heap, root.Slot), gopace.Passed(), goCycles())
 		}
 	}
 	runtime.KeepAlive(ballast)
@@ -484,6 +586,32 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 	}
 }
 
+// goPoll is what a PollGoGC came upon: whether Go marked, how many of its cycles were
+// counted and for how many there may be a look in a mark (heap.Looks), each before and
+// after; whether it found the canary dead, and how many slots were in use then. A poll
+// while Go marks has looked at the slots if at has changed.
+type goPoll struct {
+	flag, flagAfter     bool
+	passed, passedAfter uint64
+	at, atAfter         uint64
+	canary              bool
+	live                int
+	times               int // how many more there were like it, one after another
+}
+
+func (p goPoll) alike(q goPoll) bool {
+	p.times = q.times
+	return p == q
+}
+
+// goCycles is how many of Go's cycles have ended, those that a caller of runtime.GC had
+// run and those that Go began by itself.
+func goCycles() [2]uint64 {
+	s := []metrics.Sample{{Name: "/gc/cycles/forced:gc-cycles"}, {Name: "/gc/cycles/automatic:gc-cycles"}}
+	metrics.Read(s)
+	return [2]uint64{s[0].Value.Uint64(), s[1].Value.Uint64()}
+}
+
 // TestGoGrowthMakesAMajorCollection runs scripts of a long text, each dropped,
 // whose templates' records are all that keeps them. The text lies on Go's heap
 // and the engine's counts none of it, so that it is far from its own trigger,
@@ -491,7 +619,8 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 // A mark in steps comes to its end by those cycles, with little allocated and
 // little time gone by: by a step after each, or, where marking is slow, as under
 // the race detector, once they find 32 MB more alive than as it was opened
-// (goGrew), which 60 texts come to wherever it is opened among the first 17.
+// (goGrew), which 42 texts are. It is opened once they are as much as was alive before, some
+// 17 of them, or more where the process has much else.
 func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	//
@@ -513,7 +642,7 @@ func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 			var fns []weak.Pointer[bytecode.Function]
 			most := uint64(0)
 			majors := r.heap.MemoryStats().MajorGCs
-			for i := range 60 {
+			for i := range 90 {
 				if i >= 40 && r.heap.MemoryStats().MajorGCs != majors {
 					break
 				}

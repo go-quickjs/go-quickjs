@@ -187,15 +187,23 @@ func TestJITCellsBeforeLoopsOnce(t *testing.T) {
 					t.Errorf("%s ran no native code", f.name)
 				}
 			}
-			ctx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			defer stop()
-			r.SetContext(ctx)
-			if _, err := r.Run(compileForTest(t, "endless()")); err == nil {
-				t.Fatal("endless returned")
-			}
-			r.SetContext(context.Background())
-			if jitNativeUsesForTest(r, "endless") == 0 {
-				t.Error("endless ran no native code")
+			// With a major collection at each back edge, on a machine whose processors are
+			// all taken, the code may not be there in the first time: it gets more until it is.
+			for wait := 50 * time.Millisecond; ; wait *= 2 {
+				ctx, stop := context.WithTimeout(context.Background(), wait)
+				r.SetContext(ctx)
+				_, err := r.Run(compileForTest(t, "endless()"))
+				stop()
+				r.SetContext(context.Background())
+				if err == nil {
+					t.Fatal("endless returned")
+				}
+				if jitNativeUsesForTest(r, "endless") != 0 {
+					break
+				}
+				if wait > 10*time.Second {
+					t.Fatal("endless ran no native code")
+				}
 			}
 			if v, err := r.Run(compileForTest(t, "'' + ahead()")); err != nil || r.strGo(v.String()) != "0" {
 				t.Errorf("the variable stopped at is %s ahead of the turns made, %v; want 0", r.toGoString(t, v), err)

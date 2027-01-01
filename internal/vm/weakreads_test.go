@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/weakref"
@@ -83,16 +84,22 @@ func TestVerifyWeakReadsOfTurns(t *testing.T) {
 				// Serial: counts the process's reads.
 				turns := weakReadTurns(t, c.setup, jit)
 				turns(3000)
-				start := gcEpoch.Load()
+				start, missed := gcEpoch.Load(), uint32(0)
 				reads := weakref.Count("vm.weakReadTurn", func() {
 					turns(1500)
 					runtime.GC()
-					for gcEpoch.Load() == start {
-						runtime.Gosched()
+					// One that began before the finalizer of the last had made what
+					// counts the next is not counted, and another is run.
+					for since := time.Now(); gcEpoch.Load() == start; runtime.Gosched() {
+						if time.Since(since) > time.Second {
+							runtime.GC()
+							missed++
+							since = time.Now()
+						}
 					}
 					turns(1500)
 				})
-				cycles := gcEpoch.Load() - start
+				cycles := gcEpoch.Load() - start + missed
 				for by, n := range reads {
 					reader, _, _ := strings.Cut(by, " < ")
 					most := weakReadsKnown[reader]

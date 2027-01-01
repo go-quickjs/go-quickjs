@@ -155,9 +155,13 @@ func TestJITRegExpPrototypeLayoutHeldDuringOpenMark(t *testing.T) {
 			if re.rx != nil {
 				t.Fatal("native code has the layout before the mark")
 			}
+			r.jitState() // the scripts so far need not have made it, as with the verifier
 			r.jitRegExpEnsure()
 			r.popRealm(prev)
 			rx := re.rx
+			if rx == nil {
+				t.Fatal("native code's RegExp data was not made")
+			}
 			// Another layout, as a site has seen the one there is.
 			run(`for (let i = 0; i < 3; i++) RegExp.prototype.exec; Object.setPrototypeOf(RegExp.prototype, { b: 1 })`)
 			if r.objShape(re.proto.regexp) == rx.protoShape {

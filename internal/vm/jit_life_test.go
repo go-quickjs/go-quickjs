@@ -234,7 +234,11 @@ o.n = ` + fmt.Sprint(turns), 1, turns, 1},
 		for _, every := range []int{1, 2, 3, 7} {
 			t.Run(fmt.Sprintf("%s/%d", c.name, every), func(t *testing.T) {
 				t.Parallel()
-				r := newTestRuntime(t, Config{JIT: true})
+				// Marked at a stroke, whatever QJS_GC_STEPS says: of a mark in steps
+				// the end is a major collection, right after a minor one that has
+				// been counted. With one opened at each minor collection and held
+				// over four there were six collections for five safepoints.
+				r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapSteps: &heap.StepMode{}}})
 				r.jitStress = jitStressConfig{}
 				r.SetJITBackground(false)
 				r.SetJITWarmUp(1, 1)

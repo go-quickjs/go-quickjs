@@ -21,6 +21,10 @@ var layoutPrograms = []struct{ name, build string }{
 func TestMemoryLimitCountsLayouts(t *testing.T) {
 	// Serial: measures Go's heap.
 	const limit = 16 << 20
+	most := int64(limit * 7 / 4)
+	if !allocsOrdinary() {
+		most = limit * 2 // the address sanitizer has room about each of what is allocated
+	}
 	for _, c := range layoutPrograms {
 		r := newTestRuntime(t, Config{MemoryLimit: limit, JIT: jitBuilt})
 		if _, err := r.Run(compileForTest(t, `var keep = []`)); err != nil {
@@ -33,7 +37,7 @@ func TestMemoryLimitCountsLayouts(t *testing.T) {
 		}
 		held := liveBytes(r) - at
 		t.Logf("%s: %.1f MB held", c.name, float64(held)/(1<<20))
-		if held > limit*7/4 {
+		if held > most {
 			t.Errorf("%s: %d bytes held where a limit of %d stopped the script", c.name, held, limit)
 		}
 		r.Close()

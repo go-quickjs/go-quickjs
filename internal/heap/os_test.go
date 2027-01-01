@@ -163,8 +163,8 @@ func TestSmallAddressSpace(t *testing.T) {
 		runtime.KeepAlive(b)
 		return
 	}
-	if runtime.GOOS != "linux" || is64Bit == 0 || raceEnabled {
-		t.Skip("limits a Linux process's address space, of which the race detector needs all")
+	if runtime.GOOS != "linux" || is64Bit == 0 || raceEnabled || asanEnabled {
+		t.Skip("limits a Linux process's address space, of which the race detector and the address sanitizer need more")
 	}
 	exe, err := os.Executable()
 	if err != nil {

@@ -326,8 +326,19 @@ func TestMemoryCountsNoDroppedCode(t *testing.T) {
 		if was < n*1000 || trees() != was {
 			continue
 		}
+		var fns []*bytecode.Function
+		var add func(fn *bytecode.Function)
+		add = func(fn *bytecode.Function) { fns = append(fns, fn); fn.EachKept(add) }
+		for _, rec := range r.evalTrees {
+			add(rec.cl.fn)
+		}
 		if !r.cachesLetGo() {
 			t.Error("nothing to let go of where functions were not called")
+		}
+		// A cycle of Go's lets go of the same trees by their age, on a goroutine of
+		// Go's: the function it is at then is passed by, and is waited for here.
+		for _, fn := range fns {
+			fn.Reg.HoldWaiting(fn.Reg.Body(), func() {})
 		}
 		if without := r.meter.walk(r); with-without != was {
 			t.Errorf("the trees of functions not called measure %d bytes, want %d, of %d in all", with-without, was, with)

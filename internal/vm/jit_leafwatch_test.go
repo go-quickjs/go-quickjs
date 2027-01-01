@@ -21,6 +21,10 @@ func TestLeafThatCollectsIsFoundInNativeCode(t *testing.T) {
 	fd := r.objFn(v.Object())
 	own, natively, before := fd.native, false, uint64(0)
 	fd.native = r.watchLeaf(fd.elemOp, func(r *Runtime, this Value, args []Value) (Value, error) {
+		// The first calls may come before the runtime has anything of the JIT's.
+		if r.jit == nil {
+			return own(r, this, args)
+		}
 		// The call before this was native code's, and this one, of the same loop, is too.
 		if natively = r.jit.leafFast > before; natively {
 			r.heap.CollectMinor()

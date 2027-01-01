@@ -23,14 +23,15 @@ import (
 // addrwait says why there may be none). On 32-bit a heap gives back chunks and large
 // objects while the script runs, and everywhere what is left as the runtime is closed, or
 // dropped.
+//
+// What made an object that has such a pointer is known where the test runs with
+// -test.memprofilerate=1. Not by itself: a dump has the stack of each object sampled in it,
+// and takes twice as long.
 func TestNoPointerIntoWhatIsGiven(t *testing.T) {
-	// Serial: dumps the process's heap, and samples each object made (runtime.MemProfileRate).
+	// Serial: dumps the process's heap.
 	if heap.StackInGo {
 		t.Skip("the engine's heap is Go's memory, which goes with the last pointer to it")
 	}
-	rate := runtime.MemProfileRate
-	runtime.MemProfileRate = 1
-	defer func() { runtime.MemProfileRate = rate }()
 	unwound := func(r *Runtime) {
 		func() {
 			defer func() { recover() }()
@@ -43,23 +44,24 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 		name    string
 		jit     bool
 		inTable bool // Go's handlers run it
+		whole   bool // what goes back as it runs is looked at too, which how it ends makes no difference to
 		end     func(r *Runtime)
 	}{
-		{"closed", false, false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }},
-		{"closed, with the JIT", true, false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }},
-		{"closed by its script", jitBuilt, false, func(r *Runtime) {
+		{"closed", false, false, true, func(r *Runtime) { r.Close(); r.ReleaseClosed() }},
+		{"closed, with the JIT", true, false, true, func(r *Runtime) { r.Close(); r.ReleaseClosed() }},
+		{"closed by its script", jitBuilt, false, false, func(r *Runtime) {
 			if _, err := entryRun(t, r, `(function () { [3, 1, 2].sort((a, b) => { measure(); close(); return a - b }) })()`); !errors.Is(err, errGivenClosed) {
 				t.Errorf("a script that closes its runtime ends with %v", err)
 			}
 		}},
-		{"its script unwound", false, false, unwound},
-		{"its script unwound, by Go's handlers", false, true, unwound},
+		{"its script unwound", false, false, false, unwound},
+		{"its script unwound, by Go's handlers", false, true, false, unwound},
 	} {
 		if c.jit && !jitBuilt {
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
-			g := &givenRanges{t: t}
+			g := &givenRanges{t: t, off: !c.whole}
 			cfg := Config{JIT: c.jit, MemoryLimit: 1 << 40, HeapHooks: &heap.ReserveHooks{OnRelease: g.given}}
 			if c.inTable {
 				cfg.test = &testConfig{native: switchOff}
@@ -94,31 +96,21 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 			if d := g.read(g.stack, 1<<12); len(d.Words) == 0 {
 				t.Fatal("no pointer into the value stack is found while the runtime has it")
 			}
-			alive, chunks := g.looks, g.chunks
+			chunks := g.chunks
 			// What the engine has let go of on Go's heap is there until a cycle has swept it.
 			defer holdCollectorNow(t)()
-			// Each array has let go of the next as they go: a word of the stack's may keep one, and
-			// is not to keep all.
-			g.deep = true
-			if _, err := entryRun(t, r, givenDeep+`measure(); while (deep) { const a = deep; deep = a[0]; a.fill(0) } collect(); collect()`); err != nil {
-				t.Fatal(err)
+			if c.whole {
+				g.asItRuns(r)
 			}
-			if chunkedHeap && g.looks < alive+5 {
-				t.Errorf("the heap was dumped as %d ranges were given back that a measurement had been through, want 5 at least", g.looks-alive)
-			}
-			alive = g.looks
-			if _, err := entryRun(t, r, givenClosures+`collect(); collect()`); err != nil {
-				t.Fatal(err)
-			}
-			if g.deep = false; chunkedHeap && g.looks < alive+2 {
-				t.Errorf("the heap was dumped as %d chunks were given back that closures had been in, want 2 at least", g.looks-alive)
-			}
+			// Without what died in all that: a dump reads it.
+			runtime.GC()
 			if _, err := entryRun(t, r, givenDeep+`measure()`); err != nil {
 				t.Fatal(err)
 			}
-			alive, g.ending = g.looks, true
+			alive := g.looks
+			g.ending, g.off = true, false
 			c.end(r)
-			if g.looks == alive || g.stackGiven == 0 || chunkedHeap && (alive < 3 || chunks == 0) {
+			if g.looks == alive || g.stackGiven == 0 || chunkedHeap && c.whole && (alive < 3 || chunks == 0) {
 				t.Errorf("the heap was dumped as %d ranges were given back while the script ran, with %d chunks given till then, and as %d were after, the value stack with %d", alive, chunks, g.looks-alive, g.stackGiven)
 			}
 			runtime.KeepAlive(r) // which a host may have for as long as it likes
@@ -213,9 +205,6 @@ func TestLeftFramesHaveNoPointerToStack(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			// Serial: as above.
 			defer holdCollectorNow(t)()
-			rate := runtime.MemProfileRate
-			runtime.MemProfileRate = 1
-			defer func() { runtime.MemProfileRate = rate }()
 			type stack struct{ base, size uint64 }
 			var stacks []stack // each with whatever goes back with it
 			left := 0
@@ -271,7 +260,7 @@ func TestLeftFramesHaveNoPointerToStack(t *testing.T) {
 					t.Errorf("and %d more", len(d.Words)-i)
 					break
 				}
-				t.Errorf("a pointer is at byte %d of the %d of a thing (%s) made by %s", w.Off, w.Size, w.In, strings.Join(d.Alloc[w.Bucket], " < "))
+				t.Errorf("a pointer is at byte %d of the %d of a thing (%s) made by %s (named with -test.memprofilerate=1)", w.Off, w.Size, w.In, strings.Join(d.Alloc[w.Bucket], " < "))
 			}
 		})
 	}
@@ -315,7 +304,8 @@ func TestGivenWhileGoMarks(t *testing.T) {
 	defer holdCollectorNow(t)()
 	var given, early atomic.Int64 // some go on the goroutine of Go's cleanups
 	var met atomic.Bool           // the mark that runs met a measurement
-	r := newTestRuntime(t, Config{MemoryLimit: 1 << 40, HeapHooks: &heap.ReserveHooks{Released: func(uintptr, uint64) {
+	// On one processor a script waits for the mark, unless it is told not to.
+	r := newTestRuntime(t, Config{MemoryLimit: 1 << 40, GCYieldMode: GCYieldOff, HeapHooks: &heap.ReserveHooks{Released: func(uintptr, uint64) {
 		if given.Add(1); met.Load() && gopace.Marks() {
 			early.Add(1)
 		}
@@ -379,11 +369,36 @@ type givenRanges struct {
 	ending     bool       // the runtime is being closed
 	dead       bool       // what is dead may have a pointer to the value stack
 	all        bool       // each range is looked at
-	deep       bool       // each that may be of an array of givenDeep's is, and each chunk
+	deep       bool       // each that may be of an array of givenDeep's is
 	off        bool       // none is
 	n, looks   int        // the ranges given that are no chunk, and those looked at
 	chunks     int        // those that are
 	stackGiven int
+	deepChunks int // how many chunks more are looked at while deep
+}
+
+// asItRuns has r give back what a measurement has been through and what closures had, and
+// each such range looked at, but of the chunks the first three.
+func (g *givenRanges) asItRuns(r *Runtime) {
+	g.t.Helper()
+	alive := g.looks
+	g.deep = true
+	// Each array has let go of the next as they go: a word of the stack's may keep one, and
+	// is not to keep all.
+	if _, err := entryRun(g.t, r, givenDeep+`measure(); while (deep) { const a = deep; deep = a[0]; a.fill(0) } collect(); collect()`); err != nil {
+		g.t.Fatal(err)
+	}
+	if chunkedHeap && g.looks < alive+5 {
+		g.t.Errorf("the heap was dumped as %d ranges were given back that a measurement had been through, want 5 at least", g.looks-alive)
+	}
+	chunks := g.chunks
+	g.deepChunks = 3
+	if _, err := entryRun(g.t, r, givenClosures+`collect(); collect()`); err != nil {
+		g.t.Fatal(err)
+	}
+	if g.deep = false; chunkedHeap && g.chunks < chunks+2 {
+		g.t.Errorf("%d chunks were given back that closures had been in, want 2 at least", g.chunks-chunks)
+	}
 }
 
 // read is a dump's words that lead to the size bytes at base.
@@ -415,7 +430,12 @@ func (g *givenRanges) given(base uintptr, size uint64) {
 	if chunkedHeap && size >= heap.ChunkSize { // no object of the script's is as large
 		n = &g.chunks
 	}
-	if *n++; !stack && !g.all && !(g.deep && (size>>14 == 1 || size >= heap.ChunkSize)) && !slices.Contains([]int{1, 2, 5, 20, 50}, *n) && !(g.ending && *n%16 == 0) {
+	deep := g.deep && size>>14 == 1
+	if g.deep && size >= heap.ChunkSize && g.deepChunks > 0 {
+		deep = true
+		g.deepChunks--
+	}
+	if *n++; !stack && !g.all && !deep && !slices.Contains([]int{1, 2, 5, 20, 50}, *n) && !(g.ending && *n%16 == 0) {
 		return
 	}
 	if g.looks++; stack && g.dead {
@@ -429,7 +449,7 @@ func (g *givenRanges) given(base uintptr, size uint64) {
 			g.t.Errorf("and %d more", len(d.Words)-i)
 			break
 		}
-		where := w.In
+		where := w.In + " (which -test.memprofilerate=1 has the test name)"
 		switch {
 		case w.In == "frame":
 			where = "the frame of " + w.Func

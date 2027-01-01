@@ -37,13 +37,13 @@ func TestYoungCachesListedJIT(t *testing.T) {
 		function fill() { var o = { v: 1, get x() { return this.v } }; for (var i = 0, s = 0; i < 40; i++) s += read(o); return s }
 		var a = fill(); minorGC(); a + "," + fill()`}, "40,40"},
 	}, youngCacheCases...)
-	testYoungCaches(t, cases, true, func() *Runtime {
+	testYoungCaches(t, cases, true, func(t *testing.T) *Runtime {
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 		jitDefaultsForTest(r) // the handlers fill the caches before a compile
 		return r
 	})
 	if jitStressDefault != (jitStressConfig{}) {
-		testYoungCaches(t, cases, false, func() *Runtime { return newTestRuntime(t, Config{JIT: true}) })
+		testYoungCaches(t, cases, false, func(t *testing.T) *Runtime { return newTestRuntime(t, Config{JIT: true}) })
 	}
 }
 

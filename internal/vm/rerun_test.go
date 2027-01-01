@@ -65,7 +65,7 @@ func TestShapeReruns(t *testing.T) {
 	// Serial: forces collections (liveShapes), each of every running
 	// test's heap: beside the parallel tests it took ten to twenty times
 	// as long, and slowed the rest.
-	testShapeReruns(t, sweepSlack, func() *Runtime { return newTestRuntime(t, Config{}) })
+	testShapeReruns(t, sweepSlack, func(t *testing.T) *Runtime { return newTestRuntime(t, Config{}) })
 }
 
 // TestLiteralRootsLeaveTheCount: the roots of new code's literals are out of
@@ -111,12 +111,12 @@ func TestLiteralRootsLeaveTheCount(t *testing.T) {
 
 // testShapeReruns is TestShapeReruns for runtimes newRuntime makes, the tree
 // allowed to grow by slack of what a budget's chunk or two can keep.
-func testShapeReruns(t *testing.T, slack int, newRuntime func() *Runtime) {
+func testShapeReruns(t *testing.T, slack int, newRuntime func(t *testing.T) *Runtime) {
 	for _, mode := range rerunModes {
 		t.Run(mode.name, func(t *testing.T) {
 			for _, s := range rerunScripts {
 				t.Run(s.name, func(t *testing.T) {
-					r := newRuntime()
+					r := newRuntime(t)
 					defer r.Close()
 					fn := compileForTest(t, s.src)
 					run := func(int) error { return mode.run(r, fn) }

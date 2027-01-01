@@ -4,9 +4,7 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
-	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -167,12 +165,8 @@ func TestJITPollSweepLetsGo(t *testing.T) {
 					return Obj(o)
 				})
 				set("collect", func(r *Runtime) Value {
-					e := gcEpoch.Load()
 					collectApart(r)
-					runtime.GC()
-					for end := time.Now().Add(10 * time.Second); gcEpoch.Load() == e && time.Now().Before(end); {
-						time.Sleep(time.Millisecond)
-					}
+					nativeSettled()
 					return Undefined
 				})
 				set("done", func(r *Runtime) Value { return Bool(!w.alive()) })

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"sync"
 )
 
 // Word is a word that Go's collector takes for a pointer.
@@ -28,7 +29,15 @@ type Word struct {
 // Dump is a heap's.
 type Dump struct {
 	Words []Word
-	Alloc map[uint64][]string // the stack that allocated a sampled object, by its bucket
+	Alloc map[uint64][]string // the stack that allocated a sampled object, by its bucket, where there are Words
+}
+
+// room is what a dump is read with, kept for the next: made anew it would be in that one, of
+// a test that holds the collector, and each would take longer than the one before.
+var room struct {
+	sync.Mutex
+	in  *bufio.Reader
+	buf []byte
 }
 
 // Read dumps the heap and returns the words of it that keep holds for. The world stands
@@ -44,8 +53,16 @@ func Read(dir string, keep func(value uint64) bool) (d *Dump, err error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	r := reader{Reader: bufio.NewReaderSize(f, 1<<20), ptr: 4 << (^uintptr(0) >> 63), keep: keep}
+	room.Lock()
+	defer room.Unlock()
+	if room.in == nil {
+		room.in = bufio.NewReaderSize(f, 1<<20)
+	}
+	room.in.Reset(f)
+	r := reader{Reader: room.in, ptr: 4 << (^uintptr(0) >> 63), keep: keep, buf: room.buf}
 	defer func() {
+		room.in.Reset(nil)
+		room.buf = r.buf
 		if p := recover(); p != nil {
 			d, err = nil, fmt.Errorf("goheap: a dump that is not as %s's is taken to be: %v", runtime.Version(), p)
 		}
@@ -58,7 +75,9 @@ type reader struct {
 	ptr  int
 	keep func(uint64) bool
 	buf  []byte
-	d    Dump
+	// frame is a frame's memory, which its function's name comes after.
+	frame []byte
+	d     Dump
 }
 
 func (r *reader) int() uint64 {
@@ -83,6 +102,13 @@ func (r *reader) bytes() []byte {
 		panic(err)
 	}
 	return r.buf
+}
+
+// skip passes over what bytes would read.
+func (r *reader) skip() {
+	if _, err := r.Discard(int(r.int())); err != nil {
+		panic(err)
+	}
 }
 
 // fields are where the pointers are in mem.
@@ -130,9 +156,10 @@ func (r *reader) dump() *Dump {
 		case 5: // a frame
 			at := r.int()
 			r.ints(2)
-			mem := slices.Clone(r.bytes())
+			r.frame = append(r.frame[:0], r.bytes()...)
 			r.ints(3)
-			r.fields(Word{In: "frame", At: at, Func: string(r.bytes())}, mem)
+			name := string(r.bytes())
+			r.fields(Word{In: "frame", At: at, Func: name}, r.frame)
 		case 6: // the parameters
 			r.ints(4)
 			r.bytes()
@@ -156,6 +183,15 @@ func (r *reader) dump() *Dump {
 		case 16: // a stack that has allocated
 			at := r.int()
 			r.int()
+			if len(r.d.Words) == 0 { // the objects have all been
+				for range r.int() {
+					r.skip()
+					r.skip()
+					r.int()
+				}
+				r.ints(2)
+				continue
+			}
 			var stack []string
 			for range r.int() {
 				f := string(r.bytes())

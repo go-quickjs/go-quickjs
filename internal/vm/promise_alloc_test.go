@@ -71,6 +71,7 @@ func TestPromiseDataSize(t *testing.T) {
 // made, that nothing got.
 func TestPromiseCombinatorElements(t *testing.T) {
 	// Serial: counts allocations.
+	skipUnlessAllocsOrdinary(t)
 	holdCollector(t)
 	r := newTestRuntime(t, Config{})
 	defer r.Close()

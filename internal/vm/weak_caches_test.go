@@ -127,25 +127,25 @@ func (r *Runtime) toGoString(t *testing.T, v Value) string {
 // young object in what it is about as it collects.
 func TestYoungCachesListed(t *testing.T) {
 	t.Parallel()
-	testYoungCaches(t, youngCacheCases, true, func() *Runtime { return newTestRuntime(t, Config{}) })
+	testYoungCaches(t, youngCacheCases, true, func(t *testing.T) *Runtime { return newTestRuntime(t, Config{}) })
 }
 
-// testYoungCaches runs the cases, each in a runtime newRuntime makes. Where
+// testYoungCaches runs the cases, each in a runtime newRuntime makes for its test. Where
 // filled is false, only their answers and the lists' completeness are looked
 // at, not that the cache a case is about came to hold a young object.
-func testYoungCaches(t *testing.T, cases []youngCacheCase, filled bool, newRuntime func() *Runtime) {
+func testYoungCaches(t *testing.T, cases []youngCacheCase, filled bool, newRuntime func(t *testing.T) *Runtime) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			var got string
 			var young []string
 			for clean := false; !clean; clean = clean || !countsJudged() {
-				got, young, clean = runYoungCacheCase(t, newRuntime(), c)
+				got, young, clean = runYoungCacheCase(t, newRuntime(t), c)
 			}
 			if got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
 			}
-			if !filled || c.kind == "the construction cache" && !newRuntime().runNative {
+			if !filled || c.kind == "the construction cache" && !newRuntime(t).runNative {
 				return // the native handlers alone fill it
 			}
 			if !slices.ContainsFunc(young, func(s string) bool {

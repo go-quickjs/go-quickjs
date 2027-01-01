@@ -22,9 +22,10 @@ import (
 // and the loop's back edge across all of them. Element reads and writes
 // that have met an array and a typed array, each with its
 // bounds', class's and elements' checks, its write barrier and its cold
-// stubs, make some 465 to 640 bytes of
+// stubs, make some 265 to 380 bytes of
 // code a statement on the CPUs of jitCPUVariants (arm64 with FJCVTZS the
-// fewest), some 3 MB for 6,000 statements and 10 MB for 20,000.
+// fewest), and 215 to 340 in a build with the verifier: some 2 MB for 6,000
+// statements and 9 to 15 MB for 40,000.
 //
 // The source is sized by its statements, the same on every machine. It
 // had been sized by the code's length, by bytes a statement that the
@@ -53,21 +54,26 @@ func longCodeSource(name string, n int) string {
 }
 
 // longCodeSizes are the statements of TestJITLongCode's functions, of
-// some 3 and 10 MB of code.
-var longCodeSizes = []int{6000, 20000}
+// some 2 and 15 MB of code.
+var longCodeSizes = []int{6000, 40000}
 
-// longCodeMinBytes is the least code a statement of longCodeSource makes
-// on any CPU of jitCPUVariants: what makes its functions longer than a
-// conditional branch's reach on arm64, a megabyte, and the larger longer
-// than eight of them (TestJITLongCodeCompilesARM64).
-const longCodeMinBytes = 400
+// longCodeLeast is the least code of longCodeSource's function of n statements
+// on any CPU of jitCPUVariants: longer than a conditional branch's reach on
+// arm64, a megabyte, and the larger longer than eight of them. Where a statement
+// comes to make less code, the function takes more of them.
+func longCodeLeast(n int) int {
+	if n < longCodeSizes[1] {
+		return 1 << 20
+	}
+	return 8 << 20
+}
 
 // longCodeUnchecked has compiles not check their register allocation
-// until the test ends, for a function of 10 MB of code: the check
+// until the test ends, for a function of 15 MB of code: the check
 // computes liveness again by block sets over every value
 // (mir.CheckAllocations), quadratic in the function's length -- 2.6 GB
 // allocated and a heap of gigabytes for one compile, where the compile
-// itself is linear, a gigabyte of garbage for 10 MB of code. The 3 MB
+// itself is linear, a gigabyte of garbage for 15 MB of code. The 2 MB
 // functions are checked.
 func longCodeUnchecked(t *testing.T, n int) {
 	if n < longCodeSizes[1] {
@@ -87,7 +93,7 @@ func longCodeObject(r *Runtime, v, w Value) Value {
 	return o
 }
 
-// Functions of some 3 and 10 MB of code compile, are placed and run
+// Functions of some 2 and 15 MB of code compile, are placed and run
 // natively from their register code, with the collector idle and
 // marking: through the loop's back edge, the test that leaves it for the
 // function's end, a deoptimization at the top and one at the bottom of
@@ -95,14 +101,14 @@ func longCodeObject(r *Runtime, v, w Value) Value {
 // assembler's veneers and branches made of others. Each answer is an
 // ordinary call's.
 //
-// Under checkptr (CI's native boundary) the 3 MB function alone: the
-// 10 MB one has the same statements, exits and frame, which Go reads
+// Under checkptr (CI's native boundary) the 2 MB function alone: the
+// 15 MB one has the same statements, exits and frame, which Go reads
 // the same way after its code as after the shorter one's, so checkptr
 // checks nothing more there. What its length adds -- the compile, the
 // placement, arm64's branches across it -- the ordinary builds check,
 // and under checkptr its two compiles took a fifth of the lane. With
 // the quickjs_verify tag too, whose cross-checks of the compiler's
-// analyses meet in the 10 MB function the blocks and values of the 3 MB
+// analyses meet in the 15 MB function the blocks and values of the 2 MB
 // one, more of them: there its two runs took 27 of the test's 33 s
 // on a Windows runner, and took the process to some 9 GB.
 func TestJITLongCode(t *testing.T) {
@@ -173,8 +179,8 @@ func TestJITLongCode(t *testing.T) {
 				if e == nil || e.code == nil {
 					t.Fatalf("%s: no code", name)
 				}
-				if got := e.code.Size(); got < size*longCodeMinBytes {
-					t.Errorf("%s: %d bytes of code, want %d a statement at least", name, got, longCodeMinBytes)
+				if got := e.code.Size(); got < longCodeLeast(size) {
+					t.Errorf("%s: %d bytes of code, want %d at least", name, got, longCodeLeast(size))
 				} else {
 					t.Logf("%s: %d bytes of code", name, got)
 				}
@@ -200,7 +206,7 @@ func TestJITLongCode(t *testing.T) {
 // The same functions' code from arm64's backend on any host, assembled
 // with the veneers and branches across it that keep each in reach, and
 // from amd64's: one source each, compiled for each CPU of jitCPUVariants,
-// whatever the host is, each at least longCodeMinBytes a statement. What
+// whatever the host is, each at least as long as longCodeLeast. What
 // such a compile does is held to a record by TestJITCompileWork, whose
 // corpus has the shorter of them.
 func TestJITLongCodeCompilesARM64(t *testing.T) {
@@ -241,8 +247,8 @@ func TestJITLongCodeCompilesARM64(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			t.Logf("%s, %s: %d bytes (%d a statement), %d footprint, in %v, %d MB allocated", name, v.name, len(mc.Bytes), len(mc.Bytes)/size, jit.CodeFootprint(mc), took.Round(time.Millisecond),
 				(after.TotalAlloc-before.TotalAlloc)>>20)
-			if len(mc.Bytes) < size*longCodeMinBytes {
-				t.Errorf("%s, %s: %d bytes of code, want %d a statement at least", name, v.name, len(mc.Bytes), longCodeMinBytes)
+			if len(mc.Bytes) < longCodeLeast(size) {
+				t.Errorf("%s, %s: %d bytes of code, want %d at least", name, v.name, len(mc.Bytes), longCodeLeast(size))
 			}
 		}
 	}
@@ -256,8 +262,9 @@ func TestJITLongCodeBudget(t *testing.T) {
 	if !jitSSABackend || testing.Short() {
 		t.Skip("no SSA backend on this architecture, or short")
 	}
-	name := fmt.Sprintf("long%d", longCodeSizes[0])
-	rts := regNativeRuntimes(t, longCodeSource(name, longCodeSizes[0]))
+	const size = 10000 // 2 MB of code at the least, on any CPU
+	name := fmt.Sprintf("long%d", size)
+	rts := regNativeRuntimes(t, longCodeSource(name, size))
 	r := rts[0]
 	r.jitMemoryLimit = 1 << 36
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))

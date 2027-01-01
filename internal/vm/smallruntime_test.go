@@ -1,10 +1,13 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -168,13 +171,40 @@ const droppedChild = "QJS_TEST_DROPPED_CHILD"
 // env, the settings of Go's runtime, in its environment.
 func runAlone(t *testing.T, test, child string, env ...string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^"+strings.ReplaceAll(test, "/", "$/^")+"$", "-test.count=1", "-test.v")
+	cmd := exec.Command(ownProgram(t), "-test.run=^"+strings.ReplaceAll(test, "/", "$/^")+"$", "-test.count=1", "-test.v")
 	cmd.Env = append(append(os.Environ(), droppedChild+"="+child), env...)
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil || !strings.Contains(string(out), "--- PASS: "+test) {
 		t.Errorf("child: %v", err)
 	}
+}
+
+// ownProgram is the test's program for a process whose peak is judged. Windows counts
+// to a process that reads a page of its program those around it too, if they are in
+// memory as other processes run the same file: beside six of the package's test processes
+// one had up to 33 MB more of the program, and as much higher a peak, though it did the
+// same. So it has a file there that nobody else runs.
+func ownProgram(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return os.Args[0]
+	}
+	from, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	name := filepath.Join(t.TempDir(), "own.test.exe")
+	to, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(to, from)
+	if err := errors.Join(err, to.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }
 
 // TestDroppedRuntimesOfALargeHost is TestDroppedRuntimesAreReleased in a
@@ -271,10 +301,14 @@ func TestRefusedRuntimeHasTheDroppedFound(t *testing.T) {
 
 // dropRuntimes makes runtimes of so many objects each and drops them, in a
 // host with ballast bytes of its own, and holds the process's peak. With wait
-// the host waits for a cycle that is asked for before it makes the next: the
-// peak then says when the cycles are asked for, and not how many runtimes a
-// machine under load makes until it has run one. Without, four such processes
-// that shared two CPUs took 825 to 1318 MB, not 642.
+// the host waits for a cycle that is asked for before it makes the next, and
+// until what the cycle found dropped has been given back: the peak then says
+// when the cycles are asked for, and not how many runtimes a machine under load
+// makes until it has run one, or until the goroutine that gives their memory
+// back has a CPU. Without, four such processes that shared two CPUs took 825 to
+// 1318 MB, not 642. That it is given back by a look alone is for
+// TestDroppedHeapIsReleasedByALook, in package heap, and for the case of one CPU,
+// which waits for neither.
 func dropRuntimes(t *testing.T, ballast, objects, made int, most uint64, wait bool) {
 	host := make([]byte, ballast)
 	for i := 0; i < len(host); i += 4096 {
@@ -291,6 +325,9 @@ func dropRuntimes(t *testing.T, ballast, objects, made int, most uint64, wait bo
 		}
 		for wait && gopace.Collecting() {
 			time.Sleep(time.Millisecond)
+		}
+		if wait {
+			gopace.EndDropped()
 		}
 	}
 	runtime.ReadMemStats(&after)

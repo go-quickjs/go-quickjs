@@ -63,7 +63,7 @@ func TestJITGeneratorRecursionDepth(t *testing.T) {
 						}
 						t.Run(fmt.Sprintf("stress=%v", stress.threshold), func(t *testing.T) {
 							t.Parallel()
-							regBothMarkingParallel(t, func(t *testing.T) {
+							regMarkingModesParallel(t, func(t *testing.T) {
 								genDepthCompiled(t, c.src, stress, c.native, deepest, answer)
 							})
 						})

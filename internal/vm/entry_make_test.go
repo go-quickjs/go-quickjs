@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // TestMakeObjectLeavesToAnEntry: where something waits for the end of an entry, or the
@@ -149,15 +150,23 @@ func TestMadeObjectsAreObjects(t *testing.T) {
 
 // TestMadeWithinOneCall: a host function that a script calls once makes objects by the
 // million and keeps none. Whichever way each is made, at every step the heap has made the
-// same collections, has allocated and committed as much and holds as many of the values,
-// without a limit of memory and with one that would be met on the way, and so it is once
-// the script has gone on; and what is committed does not grow with how many there were.
+// same collections, has allocated as much and holds as many of the values, and has
+// committed as much but for a chunk, without a limit of memory and with one that would be
+// met on the way, and so it is once the script has gone on; and what is committed does not
+// grow with how many there were.
+//
+// The two runs are alike but for what the collections find on the goroutine's stack, where
+// each word that may name an object keeps it, and its line of 128 bytes. What such a line
+// may tip is not left to it: the heap hears of the cycle of Go's that ends a step, and of no
+// other, where by itself it hears of one as it ends or with the next; and no major collection
+// comes for what the heap has grown by, only for those cycles.
 func TestMadeWithinOneCall(t *testing.T) {
 	// Serial: forces collections, and holds the collector.
-	defer holdCollectorNow(t)()
-	n, step := 10_000_000, 200_000 // the values of a step are held until Go's collector has run
+	defer holdCollectorNow(t)() // the runtimes hear of no cycle (noGoCycles)
+	const step = 220_000        // the values of a step are held until Go's collector has run
+	n := 45 * step
 	if testing.Short() {
-		n = 2_000_000
+		n = 9 * step
 	}
 	type state struct {
 		made                 int
@@ -168,6 +177,7 @@ func TestMadeWithinOneCall(t *testing.T) {
 	}
 	run := func(limit int64, make func(r *Runtime) *heap.RootCell) (at []state, err error) {
 		r := newTestRuntime(t, Config{MemoryLimit: limit, test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}})
+		r.heap.SetMajorMinBytes(1 << 40)
 		note := func(made int) {
 			s := r.heap.MemoryStats()
 			at = append(at, state{made: made, minors: s.MinorGCs, majors: s.MajorGCs, allocated: r.heap.TotalAllocatedBytes(),
@@ -177,11 +187,13 @@ func TestMadeWithinOneCall(t *testing.T) {
 			for i := range n {
 				make(r)
 				if (i+1)%step == 0 {
-					had := gopace.Passed()
-					runtime.GC()
-					for gopace.Passed() == had {
-						runtime.Gosched()
+					// Another is run where one is not counted: what was to count it was
+					// made while it marked. The heap hears of them as of one.
+					for had := gopace.Passed(); gopace.Passed() == had; {
+						runtime.GC()
+						runtime.Gosched() // for the goroutine that counts it
 					}
+					r.goGCCanary = weak.Pointer[[4]uint64]{} // as the cycle leaves it
 					note(i + 1)
 				}
 			}
@@ -196,6 +208,9 @@ func TestMadeWithinOneCall(t *testing.T) {
 	most := uint64(16 << 20)
 	if strconv.IntSize == 32 {
 		most += 4 * heap.ChunkSize
+	}
+	if heapChecksDefault.Fences {
+		most += 64 << 20 // as much may wait behind fences before it is used again (heap's fenceBytes)
 	}
 	short := 0
 	for _, limit := range []int64{0, 32 << 20} {
@@ -224,8 +239,15 @@ func TestMadeWithinOneCall(t *testing.T) {
 			t.Errorf("limit %d: %d MB of the heap are committed", limit, n>>20)
 		}
 		for i, w := range want {
-			if strconv.IntSize == 32 && i < len(got) {
-				w.committed, got[i].committed = 0, 0
+			// One for the cycle that ended each step before, heard of as the next value is given.
+			if n := uint64(min(i, n/step-1)); w.majors != n {
+				t.Errorf("limit %d: %d major collections with %d made, want %d", limit, w.majors, w.made, n)
+			}
+			if i < len(got) {
+				// A line that such a word keeps may be the one for which a chunk stays.
+				if d := int64(got[i].committed - w.committed); strconv.IntSize == 32 || max(d, -d) <= heap.ChunkSize {
+					w.committed, got[i].committed = 0, 0
+				}
 			}
 			if i >= len(got) || got[i] != w {
 				t.Errorf("limit %d: %+v, want %+v", limit, got[min(i, len(got)-1)], w)

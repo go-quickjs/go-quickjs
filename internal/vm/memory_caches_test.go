@@ -1,9 +1,16 @@
 package vm
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/goheap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // TestMemoryMeterCountsWhatIsKeptToFindAgain: what the runtime keeps only to
@@ -99,19 +106,132 @@ func TestMemoryLimitHoldsPatterns(t *testing.T) {
 		r := newTestRuntime(t, Config{MemoryLimit: limit})
 		r.SetEvaluator(captureEvaluator)
 		at, held := liveBytes(r), int64(0)
-		r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-			held = max(held, liveBytes(r)-at)
+		made, turn := patternsMade{}, 0
+		look := func(when int) {
+			// Each word that a call left on this goroutine's stack and that names a RegExp keeps
+			// its pattern, 2 MB, for one collection: what is asked is what the runtime holds.
+			collectApart(r)
+			now := liveBytes(r) - at
+			if held = max(held, now); now <= limit*5/4 {
+				return
+			}
+			turns, first := made.alive(r)
+			t.Errorf("%s, turn %d: %d bytes held under a limit of %d, of %d patterns of the runtime's and of those of the turns %v; "+
+				"after two cycles more %d; of what was sampled the most is of%s; the first of the turns' is held by %s",
+				c.name, when, now, limit, len(r.regexpCache), turns, liveBytes(r)-at, sampledMost(3), ledTo(t, first))
+		}
+		r.objSetOwnRaw(r.global, r.atoms.intern("turn"), Obj(r.newNativeFunc("turn", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			if made.note(r, turn); turn%20 == 19 {
+				look(turn)
+			}
+			turn++
 			return Undefined, nil
 		})), propDefault)
-		_, err := r.Run(compileForTest(t, `var keep = []; for (let i = 0; i < 100; i++) { `+c.src+`; if (i % 20 == 19) look() }`))
+		_, err := r.Run(compileForTest(t, `var keep = []; for (let i = 0; i < 100; i++) { `+c.src+`; turn() }`))
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
-		held = max(held, liveBytes(r)-at)
+		look(100)
 		t.Logf("%s: %.1f MB held", c.name, float64(held)/(1<<20))
-		if held > limit*5/4 {
-			t.Errorf("%s: %d bytes held under a limit of %d", c.name, held, limit)
-		}
 		r.Close()
 	}
+}
+
+// patternsMade are the patterns a script had compiled by each turn, held weakly.
+type patternsMade []struct {
+	turn int
+	p    weak.Pointer[byte]
+	at   uintptr
+}
+
+// note is that turn i has ended, which compiled one that the cache has.
+func (m *patternsMade) note(r *Runtime, i int) {
+	for key, re := range r.regexpCache {
+		if strings.HasSuffix(key.source, fmt.Sprint("b", i)) {
+			p, _, _, _ := re.Footprint()
+			*m = append(*m, struct {
+				turn int
+				p    weak.Pointer[byte]
+				at   uintptr
+			}{i, weak.Make((*byte)(p)), uintptr(p)})
+		}
+	}
+}
+
+// alive is of which turns patterns are alive that r has no longer, and where the first is.
+func (m patternsMade) alive(r *Runtime) (turns []int, first uintptr) {
+	kept := map[uintptr]bool{}
+	for _, re := range r.regexpCache {
+		p, _, _, _ := re.Footprint()
+		kept[uintptr(p)] = true
+	}
+	for _, e := range m {
+		if e.p.Value() != nil && !kept[e.at] {
+			if turns = append(turns, e.turn); first == 0 {
+				first = e.at
+			}
+		}
+	}
+	return turns, first
+}
+
+// sampledMost is what allocated the most of Go's heap that is alive, by the heap's profile.
+func sampledMost(n int) (say string) {
+	all := make([]runtime.MemProfileRecord, 1<<16)
+	n1, _ := runtime.MemProfile(all, false)
+	all = all[:min(n1, len(all))]
+	slices.SortFunc(all, func(a, b runtime.MemProfileRecord) int { return cmp.Compare(b.InUseBytes(), a.InUseBytes()) })
+	for _, rec := range all[:min(n, len(all))] {
+		say += fmt.Sprintf(" %d bytes by", rec.InUseBytes())
+		frames := runtime.CallersFrames(rec.Stack())
+		for range 6 {
+			f, more := frames.Next()
+			if say += " " + f.Function[strings.LastIndexByte(f.Function, '/')+1:]; !more {
+				break
+			}
+		}
+		say += ","
+	}
+	return strings.TrimSuffix(say, ",")
+}
+
+// ledTo is by what, from a root on, Go's collector comes to the object at the address at.
+func ledTo(t *testing.T, at uintptr) string {
+	if at == 0 {
+		return "nothing, there being none"
+	}
+	d, err := goheap.Read(t.TempDir(), func(v uint64) bool { return v != 0 })
+	if err != nil {
+		return err.Error()
+	}
+	by := map[uint64][]goheap.Word{} // the words into each object, by where it begins
+	size := map[uint64]int{}
+	for _, w := range d.Words {
+		if w.In == "object" {
+			size[w.At] = w.Size
+		}
+	}
+	for _, w := range d.Words {
+		by[w.Value] = append(by[w.Value], w)
+	}
+	type step struct {
+		at  uint64
+		say string
+	}
+	seen := map[uint64]bool{uint64(at): true}
+	for next := []step{{uint64(at), ""}}; len(next) != 0 && len(seen) < 1<<16; next = next[1:] {
+		one := next[0]
+		for off := uint64(0); off < uint64(max(size[one.at], 1)); off++ {
+			for _, w := range by[one.at+off] {
+				if w.In != "object" {
+					return fmt.Sprintf("a word of %s %s+%d%s", w.In, w.Func, w.Off, one.say)
+				}
+				if !seen[w.At] {
+					seen[w.At] = true
+					next = append(next, step{w.At, fmt.Sprintf(" -> %d bytes at %d%s", w.Size, w.Off, one.say)})
+				}
+			}
+		}
+	}
+	return "nothing that the dump shows"
 }
