@@ -3,6 +3,8 @@ package ssa
 import (
 	"slices"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
 // link makes an edge from a to b; one to a block no later than a is a back
@@ -854,4 +856,43 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 			t.Fatalf("expected monomorphic write after matching read to be Known")
 		}
 	})
+}
+
+func TestFactsOptionalShape(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"null", "undefined", "reversed", "unknown", "call", "add", "after"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newFactsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})
+			word := c.f.newValue(c.blocks[0], OpLoadSlot, Tagged)
+			obj := c.f.newValue(c.blocks[1], OpObjectOf, Ptr, word)
+			c.read(1, obj, shape1, false)
+			other := c.f.newValue(c.blocks[2], OpConst, Tagged)
+			other.Const.Kind = ir.Null
+			switch name {
+			case "undefined":
+				other.Const.Kind = ir.Undefined
+			case "reversed":
+				c.blocks[3].Preds[0], c.blocks[3].Preds[1] = c.blocks[2], c.blocks[1]
+				word, other = other, word
+			case "unknown":
+				other.Op = OpLoadSlot
+				other.Index = 1
+			case "call":
+				c.call(1, GoCall)
+			case "add":
+				c.add(1, obj, shape1, shape2)
+			}
+			phi := c.f.newValue(c.blocks[3], OpPhi, Tagged, word, other)
+			if name == "after" {
+				c.call(3, GoCall)
+			}
+			guard := c.f.newValue(c.blocks[3], OpObjectOf, Ptr, phi)
+			c.read(3, guard, shape1, name == "null" || name == "undefined" || name == "reversed")
+			c.check()
+			if guard.Known {
+				t.Fatal("a nullable receiver still needs its object guard")
+			}
+		})
+	}
 }

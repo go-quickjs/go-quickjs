@@ -3169,7 +3169,10 @@ compares the object's. A merge knows
 what its dominator knew and no path to it killed, and what each of its
 predecessors established and ends with, met by intersection: exactly for
 an arm whose dominator is the merge's, by its own block's facts for a
-deeper one. A loop's header knows what the loop is entered with less what
+deeper one. A tagged phi of two arms, one null or undefined, can
+take its shape from the end of the other arm alone. The object guard
+still has to pass. Only then is the shape known, and no slot or value
+comes with it. A loop's header knows what the loop is entered with less what
 its body may kill, the loop's effects summary (`ssa/loops.go`: the loops
 nested by one walk back from each header's back edges -- edges from a
 block the header dominates, whatever the builder marked by PC --

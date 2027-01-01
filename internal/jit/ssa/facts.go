@@ -409,7 +409,8 @@ type factScratch struct {
 	// loaded slots are the values it was entered with, or nil.
 	start *Block
 	// placeOf is, by the ID of a cell (OpPropCell, OpElemCell), one past
-	// its place. subst, by value ID, is the value found again that replaces
+	// its place. For a tagged phi it holds one past the entry left
+	// by optionalShape. subst, by value ID, is the value that replaces
 	// it. hasSubst says the walk has replaced a value so far: until it
 	// has, nothing can name a replacement, and block and value look for
 	// none. hasKill is, by block ID, whether the block has an operation
@@ -1640,6 +1641,33 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 	}
 }
 
+// optionalShape records the shape at the end of the one arm that
+// can supply an object. On the other arm a null or undefined value
+// cannot pass the object guard. Keep that guard and carry only the
+// shape, never the slot or its value, across the join.
+func (k *factScratch) optionalShape(s, pred *Block) {
+	i := 0
+	if s.Preds[0] != pred {
+		i = 1
+	}
+	for _, phi := range s.Values {
+		if phi.Op != OpPhi {
+			break
+		}
+		if phi.Type != Tagged {
+			continue
+		}
+		other := phi.Args[1-i]
+		if other.Op != OpConst || other.Const.Kind != ir.Null && other.Const.Kind != ir.Undefined {
+			continue
+		}
+		if shape := k.shapeOf(k.find(phi.Args[i]).ID); shape != 0 && shape&polyTag == 0 {
+			k.entries = append(k.entries, factEntry{shape: shape})
+			k.placeOf[phi.ID] = int32(len(k.entries))
+		}
+	}
+}
+
 // leave records, at the end of block b, what it gives each merge it is a
 // forward predecessor of, mark the undo log's length when the walk
 // entered it: the facts its own block established, each object's once,
@@ -1658,6 +1686,9 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 		}
 		if back {
 			continue
+		}
+		if len(s.Preds) == 2 && !s.LoopHeader && k.entered[s.ID] == 0 && len(s.Values) != 0 && s.Values[0].Op == OpPhi {
+			k.optionalShape(s, b)
 		}
 		k.epoch++
 		ep := k.epoch
@@ -1801,6 +1832,11 @@ func (k *factScratch) value(v *Value) {
 		return
 	}
 	switch v.Op {
+	case OpPhi:
+		if at := k.placeOf[v.ID]; at != 0 && v.Type == Tagged {
+			k.set(v.ID, k.found(k.entries[at-1].shape))
+		}
+		return
 	case OpUpvalueCell:
 		if p := k.bindingPlace(v); p >= 0 {
 			k.placeOf[v.ID] = p + 1
