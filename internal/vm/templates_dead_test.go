@@ -46,7 +46,12 @@ func TestDeadTemplatesAreCollected(t *testing.T) {
 		}
 		// One major collection for each 4 MB allocated, not once the records
 		// alone are the 16 MB a heap may grow to before one.
-		if limit := uint64(6 << 20); bytes > limit {
+		// While one is marked in steps, more are made.
+		limit := uint64(6 << 20)
+		if r.heap.Steps().Opened != 0 {
+			limit = 8 << 20
+		}
+		if bytes > limit {
 			countErrorf(t, "jit %v: records keep %d KB, want at most %d", jit, bytes>>10, limit>>10)
 		}
 		// All there is to a record is given back with it.

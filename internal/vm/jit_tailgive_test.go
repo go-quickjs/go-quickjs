@@ -718,7 +718,7 @@ func TestJITTailGiveKeepsCallee(t *testing.T) {
 			}
 		}
 		if rts[0].jit.tailsGiven == 0 {
-			t.Fatal("no frame given to the callee's code: the test makes no call it is about")
+			countFatalf(t, "no frame given to the callee's code: the test makes no call it is about")
 		}
 	}
 	t.Run("native", func(t *testing.T) {
@@ -766,7 +766,7 @@ func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
 			given += g
 		}
 		if given == 0 {
-			t.Fatal("no frame given natively: the test makes no call it is about")
+			countFatalf(t, "no frame given natively: the test makes no call it is about")
 		}
 		w, k := life(t, rts[0], "wrap"), life(t, rts[0], "work")
 		if w.slowJudged != 0 {
@@ -928,7 +928,7 @@ function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j <
 				collecting = true
 				entry[1], entry[2] = Int(40), Int(80)
 				if _, given := tailGiveRun(t, rts, "run", entry...); given == 0 {
-					t.Fatal("no frame given to the callee's code: the test makes no call it is about")
+					countFatalf(t, "no frame given to the callee's code: the test makes no call it is about")
 				}
 				collecting = false
 				runtime.KeepAlive(held)

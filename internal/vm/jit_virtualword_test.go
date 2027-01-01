@@ -137,7 +137,7 @@ func TestJITSnapshotLeftAsItIs(t *testing.T) {
 			}
 		}
 		if r.RegNativeStats().Materialized == before {
-			t.Fatalf("no unmade object made at the exits: the runs did not leave where they hold one")
+			countFatalf(t, "no unmade object made at the exits: the runs did not leave where they hold one")
 		}
 	})
 }

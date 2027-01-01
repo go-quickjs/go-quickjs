@@ -129,11 +129,11 @@ func jitCellsClosedFor(t *testing.T, r *Runtime) {
 			}
 		}
 		if e == nil || code == nil || prog == nil || !prog.Cells {
-			t.Errorf("%s has no code with cells of its own", name)
+			countErrorf(t, "%s has no code with cells of its own", name)
 			continue
 		}
 		if (name == "loops" || name == "links") && (e.cellsPool == nil || e.cellsPool.Size <= abi.PoolSize) {
-			t.Errorf("%s's cells were not taken from their pool: %+v", name, e.cellsPool)
+			countErrorf(t, "%s's cells were not taken from their pool: %+v", name, e.cellsPool)
 		}
 	}
 }

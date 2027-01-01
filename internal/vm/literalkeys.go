@@ -191,6 +191,7 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 	if root := rootOfKeys[struct{}](r, keys); root != nil {
 		ic.shape = root
 		ic.shapeID = root.recordID
+		r.cacheTook(ic)
 		if keys == noKeysHash && ic.idx == 0 {
 			siteStart[struct{}](ic)
 		}
@@ -534,6 +535,7 @@ func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, k
 	}
 	r.objBuildIndex(o)
 	ic.next, ic.s1 = s, root
+	r.cacheTook(ic)
 	return o
 }
 

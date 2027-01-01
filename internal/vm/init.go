@@ -127,6 +127,9 @@ type testConfig struct {
 	// heapChecks, if set, is the checks of the runtime's heap, in place of
 	// the process's (heapChecksDefault).
 	heapChecks *heap.Checks
+	// heapSteps, if set, says how the heap's major collections mark in steps,
+	// in place of the process's heapSteps.
+	heapSteps *heap.StepMode
 	// releasing, if set, is called as the runtime releases its JIT, before
 	// its compiles in the background are let go.
 	releasing func(*Runtime)
@@ -212,8 +215,12 @@ func New(cfg Config) *Runtime {
 	if cfg.test != nil && cfg.test.heapChecks != nil {
 		checks = *cfg.test.heapChecks
 	}
+	steps := heapSteps
+	if cfg.test != nil && cfg.test.heapSteps != nil {
+		steps = *cfg.test.heapSteps
+	}
 	r.atoms.keepDead = checks.Stress != 0
-	if err := r.initHeap(checks, stackSize, cfg.HeapHooks); err != nil {
+	if err := r.initHeap(checks, steps, stackSize, cfg.HeapHooks); err != nil {
 		r.initErr = &noHeapError{what: "heap", err: err}
 		return r
 	}

@@ -6,7 +6,8 @@ type Value uint64
 type Object uint32
 type Visitor struct{}
 
-func (*Visitor) VisitValue(Value) {}
+func (*Visitor) VisitValue(Value)        {}
+func (*Visitor) VisitRecord(int, uint32) {}
 
 type Runtime struct {
 	*Realm
@@ -43,6 +44,7 @@ type payload struct {
 	next  Value // which no tracer reads
 	owner Object
 	array [2]member
+	kept  uint32 // a record's number
 }
 
 func (p *payload) TracePayload(v *Visitor) {
@@ -50,6 +52,8 @@ func (p *payload) TracePayload(v *Visitor) {
 		v.VisitValue(m.fn)
 	}
 	v.VisitValue(p.of.proto)
+	v.VisitRecord(0, p.of.recordID)
+	v.VisitRecord(0, p.kept)
 	for _, s := range p.sites {
 		v.VisitValue(s.made)
 		v.VisitValue(s.realm.proto)
@@ -188,4 +192,15 @@ func (r *Runtime) realms(re *Realm, v Value) {
 	r.collect()
 	r.Realm = re
 	r.touch(re)
+}
+
+func (r *Runtime) numbers(o Object, re *Realm) {
+	p := r.data(o)
+	p.kept = re.recordID // want
+	p.kept = 0
+	p.of.recordID = 3
+	p.count = 4
+	r.collect()
+	p.kept = re.recordID
+	r.barrier(o)
 }

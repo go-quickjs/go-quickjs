@@ -148,7 +148,8 @@ func TestLayoutsAreTold(t *testing.T) {
 	}
 }
 
-// A dictionary, and a function given its length back, are given a key in place,
+// A dictionary (whose deleted key leaves an atom that is never freed, of which
+// nothing is told), and a function given its length back, are given a key in place,
 // a module its importers, a program's literals their layouts: each tells of the
 // record.
 func TestNamesAreTold(t *testing.T) {
@@ -159,6 +160,7 @@ func TestNamesAreTold(t *testing.T) {
 		"function":   {`var o = function (a) {}; o.p = 1`, `o.length; Object.defineProperty(o, "length", {value: 3}); o.aNameOfNoOther = 1`},
 		"groups":     {`var re = /(?<aNameOfNoOther>.)/`, `var m = re.exec("a").groups.aNameOfNoOther`},
 		"literal":    {`var o = 1`, `(function () { return [{aNameOfNoOther: 1}, {}, {andASecond: 2}] })()`},
+		"deleted":    {`var o = {}; for (let i = 0; i < 2000; i++) o["k" + i] = i`, `delete o.k7`},
 		"class":      {`class C { constructor() { this.p = 1 } } var F = function () { this.p = 1 }`, `new C(); new F()`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -172,4 +174,74 @@ func TestNamesAreTold(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The realm keeps the template a program ran from, for its next run: told of
+// where it is kept, and where the next run makes it the table's to hold.
+func TestProgramsTemplatesAreTold(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
+	fn := compileForTest(t, `[{a: 1}, {}].length`)
+	for i := range 4 {
+		if _, err := RunProgram[struct{}](r, fn); err != nil {
+			t.Fatal(err)
+		}
+		if l := r.heap.Unremembered(); len(l) != 0 {
+			t.Fatalf("after run %d, not told of: %q", i, l)
+		}
+		r.heap.CollectMinor()
+	}
+}
+
+// A layout may be given its number after what holds it was given it, with
+// nothing written to the holder, which is old by then: the root of a literal
+// that a program's first runs do not come to, as a later one does; and a
+// constructor's, where a collection comes before the first object made of it,
+// had it no number from the start.
+func TestLateNumbersAreTold(t *testing.T) {
+	t.Parallel()
+	look := func(t *testing.T, r *Runtime, when string) {
+		t.Helper()
+		if l := r.heap.Unremembered(); len(l) != 0 {
+			t.Fatalf("%s, not told of: %q", when, l)
+		}
+	}
+	t.Run("literal", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
+		if _, err := r.Run(compileForTest(t, `var n = 0`)); err != nil {
+			t.Fatal(err)
+		}
+		fn := compileForTest(t, `
+			var o = 0; n++;
+			if (n === 3) o = {late: 1, r: n};
+			if (n === 5) o = {};
+			typeof o`)
+		for i := range 6 {
+			r.heap.CollectMinor()
+			if _, err := RunProgram[struct{}](r, fn); err != nil {
+				t.Fatal(err)
+			}
+			look(t, r, fmt.Sprintf("after run %d", i+1))
+		}
+	})
+	t.Run("constructor", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
+		v, err := r.Run(compileForTest(t, `function P(a) { this.a = a } var proto = P.prototype; P`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keepValue(t, r, v)
+		r.heap.CollectMinor()
+		p, _ := r.GetProp(v, r.Intern("prototype"))
+		root := r.shapes.ctorRoot(v.Object(), r.objFn(v.Object()), p.Object())
+		if root == nil {
+			t.Fatal("the constructor has no root")
+		}
+		look(t, r, "given its root")
+		r.heap.CollectMinor()
+		r.layoutNumber(root)
+		look(t, r, "the root numbered")
+	})
 }

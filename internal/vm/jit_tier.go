@@ -89,6 +89,9 @@ func jitRegCalled(cl *closure, c *regCode) bool {
 // (jitRegArm), from where the code was let go of.
 func (cc *closureCode) setJITReg(e *jitRegEntry) {
 	cc.jitReg, cc.jitEnters = e, e != nil
+	if e != nil && cc.recordRT != nil {
+		cc.recordRT.jitCodeOfTemplate(cc)
+	}
 	cc.jitResumeSkip = 0
 	if e == nil {
 		cc.jitRegTick, cc.jitRegTickSet = 0, 0

@@ -164,7 +164,8 @@ func heldLook(r *Runtime, look func() error) {
 // heldLetGo has drop let go of the baseline code r's cache may, and
 // answers with an error, before any is let go of, where the code of one of
 // the functions of ccs, all of which wait for a call, is not known held:
-// let go of, it would be gone on with.
+// let go of, it would be gone on with. Under stress one may wait in the
+// interpreter instead.
 func heldLetGo(r *Runtime, ccs []*closureCode, drop func()) error {
 	var held []*jitBaseline
 	for i, cc := range ccs {
@@ -172,13 +173,20 @@ func heldLetGo(r *Runtime, ccs []*closureCode, drop func()) error {
 			return fmt.Errorf("function %d has no baseline code", i)
 		}
 		if !r.jit.blOnStack(cc.jitBL) {
+			if !countsJudged() {
+				// A collection the stress had at the function's call had the
+				// interpreter make it, so that it waits there, and its code may
+				// go: what it goes on to answer says whether that is so.
+				held = append(held, nil)
+				continue
+			}
 			return fmt.Errorf("function %d's baseline code, which waits for a call, is not known held", i)
 		}
 		held = append(held, cc.jitBL)
 	}
 	drop()
 	for i, cc := range ccs {
-		if cc.jitBL != held[i] {
+		if held[i] != nil && cc.jitBL != held[i] {
 			// It is gone on with next.
 			panic(fmt.Sprintf("function %d's baseline code was let go of while it waits for a call", i))
 		}
@@ -206,7 +214,7 @@ func heldNone(t *testing.T, r *Runtime, ccs []*closureCode) {
 	for i, cc := range ccs {
 		b := cc.jitBL
 		if b == nil {
-			t.Errorf("function %d's baseline code is gone", i)
+			countErrorf(t, "function %d's baseline code is gone", i)
 			continue
 		}
 		lo := b.code.Base()

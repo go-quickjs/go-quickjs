@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestMemoryMeasureIsTheScripts has a script measure the same with the JIT
@@ -93,6 +95,32 @@ func TestMemoryLimitRegisteredSymbols(t *testing.T) {
 	}
 	if held := int64(liveBytes(r)) - int64(at); held > limit+limit/16 {
 		t.Errorf("the runtime holds %d bytes where a limit of %d stopped it", held, limit)
+	}
+}
+
+// TestMemoryMeasureCountsNoneOfItsOwn: what a measurement allocates for itself
+// is not taken for the script's, which would bring the next one about: a heap
+// that poisons what dies lists its objects for each walk, some megabytes, and
+// had the heap walked again at every check.
+func TestMemoryMeasureCountsNoneOfItsOwn(t *testing.T) {
+	// Serial: counts the process's allocations.
+	holdCollector(t)
+	// No mark in steps, before which the lists have grown already.
+	r := newTestRuntime(t, Config{MemoryLimit: 64 << 20,
+		test: &testConfig{heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{}}})
+	if _, err := r.Run(compileForTest(t, `var kept = []; for (let i = 0; i < 1e5; i++) kept.push({ i })`)); err != nil {
+		t.Fatal(err)
+	}
+	before := r.meter.allocated(r)
+	if err := r.measureMemory(0); err != nil {
+		t.Fatal(err)
+	}
+	after := r.meter.allocated(r)
+	if after-before < 1<<20 {
+		t.Fatalf("the measurement allocated %d bytes: the test shows nothing", after-before)
+	}
+	if n := after - r.meter.allocsAt; n > 64<<10 {
+		t.Errorf("of the %d bytes a measurement allocated %d count as the script's", after-before, n)
 	}
 }
 

@@ -216,7 +216,7 @@ func (w *jitWeakClosure) sweep(isLive func(uint32) bool) {
 	if cl == nil {
 		return
 	}
-	if cl.closureCode != nil && cl.closureCode.recordDead {
+	if cl.closureCode != nil && cl.closureCode.recordDead && !isLive(0) {
 		w.p = weak.Pointer[closure]{}
 		return
 	}

@@ -181,7 +181,8 @@ func anArgument(t reflect.Type) reflect.Value {
 // TestLowMemoryLimitMakesARuntime: a limit under what the globals take is on
 // what a script holds beyond them, and New does not fail for it.
 func TestLowMemoryLimitMakesARuntime(t *testing.T) {
-	t.Parallel()
+	// Serial: the process's allocations, other tests' too, say when a script is
+	// measured, and what 1 + 1 has compiled is over the limit.
 	rt := New(WithMemoryLimit(1))
 	defer rt.Close()
 	if v, err := rt.Eval("1 + 1"); err != nil || v.String() != "2" {

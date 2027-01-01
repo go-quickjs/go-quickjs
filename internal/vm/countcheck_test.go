@@ -7,7 +7,10 @@ import "testing"
 // units of an interrupt budget, time, or which path answered -- holds only
 // where the collector runs as often as it does for a script. Under
 // QJS_GC_STRESS every safepoint collects: caches are emptied, sites forget
-// and code is let go of at each, and the count says nothing. Such a check is
+// and code is let go of at each, and the count says nothing. A collection that
+// is due besides brings the next poll about (collectSoon), which sets the count
+// to the one after it anew: a test that sets interruptCounter or backEdges
+// itself finds them moved. Such a check is
 // made by countErrorf, countFatalf or countSkipf, which fail the test as t's
 // own do but under stress only log, so that the test's answers are checked
 // there. A check of an answer, of an error, of what is let go of or of the
@@ -15,8 +18,9 @@ import "testing"
 
 // countsJudged reports whether the tests' runtimes collect at a script's own
 // rate: no stress of the process's (heapChecksDefault), which every runtime
-// has whose test does not choose its heap's checks.
-func countsJudged() bool { return heapChecksDefault.Stress == 0 }
+// has whose test does not choose its heap's checks, and no mark in steps that is
+// begun again and again (heapSteps), each a major collection.
+func countsJudged() bool { return heapChecksDefault.Stress == 0 && heapSteps.Every == 0 }
 
 // countErrorf is t.Errorf for a check of a count.
 func countErrorf(t testing.TB, format string, args ...any) {

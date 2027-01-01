@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -240,8 +241,10 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 			})
 			var got uint64
 			define("majors", func() { got = r.heap.MemoryStats().MajorGCs - at })
+			// A mark in steps ends within 11 of them here, and in 78 under the race
+			// detector, for which alone the loop is as long.
 			if _, err := r.Run(compileForTest(t, tc.heap+`
-				function spin() { let n = 0; for (let i = 0; i < 1e6; i++) n += i & 3; return n; }
+				function spin() { let n = 0; for (let i = 0; i < 3e6; i++) n += i & 3; return n; }
 				meanwhile(); spin(); majors();`)); err != nil {
 				t.Fatal(err)
 			}
@@ -301,42 +304,49 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 // whose templates' records are all that keeps them. The text lies on Go's heap
 // and the engine's counts none of it, so that it is far from its own trigger,
 // and only what Go's cycles find live shows that a collection would free much.
+// A mark in steps comes to its end by those cycles, with little allocated and
+// little time gone by.
 func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	//
 	// No cycle but those: one that marks as a run begins is not looked at
 	// (PollGoGC), and what the first seen finds live is what growth is from.
 	holdCollector(t)
-	r := newTestRuntime(t, Config{})
-	if _, err := r.Run(compileForTest(t, notSmallHeap)); err != nil {
-		t.Fatal(err)
-	}
-	r.heap.CollectMajor()
-	runtime.GC()
-	low := gopace.Live()
-	src := "function f() { /* " + strings.Repeat("a long text ", 1<<16) + " */ }\n"
-	var fns []weak.Pointer[bytecode.Function]
-	most := uint64(0)
-	majors := r.heap.MemoryStats().MajorGCs
-	for i := range 40 {
-		fn := compileForTest(t, fmt.Sprintf("%s%d", src, i))
-		fns = append(fns, weak.Make(fn))
-		if _, err := r.Run(fn); err != nil {
-			t.Fatal(err)
-		}
-		runtime.GC()
-		most = max(most, gopace.Live())
-	}
-	made := r.heap.MemoryStats().MajorGCs - majors
-	alive := 0
-	for _, fn := range fns {
-		if fn.Value() != nil {
-			alive++
-		}
-	}
-	t.Logf("%d major collections, %d of 40 programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
-	if made == 0 || alive > 30 {
-		t.Errorf("%d major collections, and %d of 40 dropped programs alive", made, alive)
+	for _, steps := range []bool{false, true} {
+		t.Run(fmt.Sprintf("steps=%v", steps), func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{On: steps, Small: true}}})
+			if _, err := r.Run(compileForTest(t, notSmallHeap)); err != nil {
+				t.Fatal(err)
+			}
+			r.heap.CollectMajor()
+			runtime.GC()
+			low := gopace.Live()
+			src := "function f() { /* " + strings.Repeat("a long text ", 1<<16) + " */ }\n"
+			var fns []weak.Pointer[bytecode.Function]
+			most := uint64(0)
+			majors := r.heap.MemoryStats().MajorGCs
+			for i := range 40 {
+				fn := compileForTest(t, fmt.Sprintf("%s%d", src, i))
+				fns = append(fns, weak.Make(fn))
+				if _, err := r.Run(fn); err != nil {
+					t.Fatal(err)
+				}
+				runtime.GC()
+				most = max(most, gopace.Live())
+			}
+			made := r.heap.MemoryStats().MajorGCs - majors
+			alive := 0
+			for _, fn := range fns {
+				if fn.Value() != nil {
+					alive++
+				}
+			}
+			t.Logf("%d major collections, %d of 40 programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
+			if made == 0 || alive > 30 {
+				t.Errorf("%d major collections, and %d of 40 dropped programs alive", made, alive)
+			}
+		})
 	}
 }
 
@@ -454,10 +464,12 @@ func TestHostRealmIsOld(t *testing.T) {
 			var roots []*heap.RootCell
 			for range 6 {
 				before := r.heap.MemoryStats().MinorSurvivorBytes
+				open := r.heap.MarkOpen()
 				re, root := r.NewHostRealm()
 				realms, roots = append(realms, re), append(roots, root)
 				r.heap.CollectMinor()
-				if n := r.heap.MemoryStats().MinorSurvivorBytes - before; len(realms) > 1 && n > 8<<10 {
+				// EndBuilt intentionally skips tenuring while a stepped major mark is open.
+				if n := r.heap.MemoryStats().MinorSurvivorBytes - before; !open && len(realms) > 1 && n > 8<<10 {
 					t.Errorf("the minor collection after realm %d was made marked %d bytes", len(realms), n)
 				}
 				for _, re := range realms {
@@ -474,5 +486,85 @@ func TestHostRealmIsOld(t *testing.T) {
 			r.heap.CollectMajor()
 			runtime.KeepAlive(roots)
 		})
+	}
+}
+
+// TestHeapStepsOfNurseryBounds verifies that heapStepsOf accepts valid
+// nursery sizes and panics cleanly instead of narrowing past math.MaxInt32.
+func TestHeapStepsOfNurseryBounds(t *testing.T) {
+	t.Parallel()
+	if got := heapStepsOf("every=2,objects=3,hold=4,nursery=64"); got.Nursery != 64 || !got.On {
+		t.Fatalf("heapStepsOf valid = %+v, want On=true Nursery=64", got)
+	}
+	var panicked bool
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		heapStepsOf("nursery=2147483648")
+	}()
+	if !panicked {
+		t.Fatal("heapStepsOf did not panic for nursery=2147483648")
+	}
+}
+
+// TestHeapCloseSnapshotSharesImmutablePayloads verifies that closing a runtime
+// memoizes immutable string and heap BigInt snapshots by exact tagged value so
+// repeated host roots share one Go copy instead of duplicating the payload
+// once per cell.
+func TestHeapCloseSnapshotSharesImmutablePayloads(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	const n = 64
+	sv, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strCells := make([]*heap.RootCell, n)
+	for i := range n {
+		strCells[i] = r.NewHostRoot(sv)
+	}
+	bv, err := r.Run(compileForTest(t, `(1n << 512n) + 12345n`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigCells := make([]*heap.RootCell, n)
+	for i := range n {
+		bigCells[i] = r.NewHostRoot(bv)
+	}
+	// Independently created equal string should still snapshot cleanly.
+	sv2, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherStrCell := r.NewHostRoot(sv2)
+
+	r.snapshotHostRoots()
+	r.Close()
+	r.ReleaseClosed()
+
+	wantStrData := unsafe.StringData(strCells[0].Closed().Text)
+	if len(strCells[0].Closed().Text) != 1<<20 {
+		t.Fatalf("string snapshot len = %d, want %d", len(strCells[0].Closed().Text), 1<<20)
+	}
+	for i := 1; i < n; i++ {
+		if got := unsafe.StringData(strCells[i].Closed().Text); got != wantStrData {
+			t.Fatalf("strCells[%d] did not share backing string data", i)
+		}
+	}
+	if otherStrCell.Closed().Text != strCells[0].Closed().Text {
+		t.Fatal("independent equal string snapshot mismatch")
+	}
+
+	wantWords := unsafe.SliceData(bigCells[0].Closed().Words)
+	if len(bigCells[0].Closed().Words) == 0 {
+		t.Fatal("bigInt snapshot words empty")
+	}
+	for i := 1; i < n; i++ {
+		if got := unsafe.SliceData(bigCells[i].Closed().Words); got != wantWords {
+			t.Fatalf("bigCells[%d] did not share backing BigInt words", i)
+		}
 	}
 }

@@ -272,7 +272,7 @@ func shapeRoom[_ any](t *shapeTree) bool {
 		// Dead shapes are held in r.shapeTable until an engine-heap major GC
 		// kills unreachable RecordShape entries; request one for the next
 		// safepoint so the following sweep can reclaim them.
-		t.rt.heap.RequestMajorGC()
+		t.rt.heap.RequestMark()
 	}
 	if t.count < maxShapes {
 		return true

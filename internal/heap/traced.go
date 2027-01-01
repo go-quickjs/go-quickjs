@@ -29,6 +29,7 @@ type tracedRefTable struct {
 	liveCount    int
 	retiredCount int
 	markGen      uint32
+	walkGen      uint32 // TracedGen's
 	// full is how many slots in use ask for a major collection, which alone
 	// frees one: twice what the last left, tracedLeast at least.
 	full int
@@ -61,12 +62,16 @@ func (h *Heap) AllocTracedRef(val Value) TracedRef {
 	s.val = val
 	s.inUse = true
 	s.isNew = true
+	s.mark = 0
+	if h.steps.on {
+		s.mark = t.markGen // alive, and being new, its value handed on
+	}
 	t.liveCount++
 	t.newSlots = append(t.newSlots, idx)
 	if t.liveCount >= t.full {
 		// Asked again only once the collection has counted them.
 		t.full = math.MaxInt
-		h.RequestMajorGC()
+		h.RequestMark()
 	}
 	return TracedRef{Slot: idx, Gen: s.gen}
 }
@@ -111,8 +116,18 @@ func (v *Visitor) VisitTracedRef(tr TracedRef) {
 }
 
 // TracedGen numbers the major collection v is of, never 0: a walk of a graph
-// that leads to TracedRefs marks with it what it has been at.
-func (v *Visitor) TracedGen() uint32 { return v.h.tracedRefs.markGen }
+// that leads to TracedRefs marks with it what it has been at. The last step of a
+// mark in steps has a number of its own.
+func (v *Visitor) TracedGen() uint32 { return v.h.tracedRefs.walkGen }
+
+// WalksFrom is that a walk of such a graph begins at p, a payload that v visits.
+// The graph is written with no word to the collector, so that the last step of a
+// mark in steps has it walked again, from every payload a step came to.
+func (v *Visitor) WalksFrom(p Payload) {
+	if v.stepping {
+		v.h.steps.walks = append(v.h.steps.walks, p)
+	}
+}
 
 func (h *Heap) traceNewTracedRefsMinor(v *Visitor) {
 	t := &h.tracedRefs
@@ -137,6 +152,16 @@ func (h *Heap) beginTracedRefsMajor() {
 	t.markGen++
 	if t.markGen == 0 {
 		t.markGen = 1
+	}
+	h.beginWalks()
+}
+
+// beginWalks has the walks of graphs that lead to TracedRefs begin anew.
+func (h *Heap) beginWalks() {
+	t := &h.tracedRefs
+	t.walkGen++
+	if t.walkGen == 0 {
+		t.walkGen = 1
 	}
 }
 

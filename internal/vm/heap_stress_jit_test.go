@@ -89,3 +89,27 @@ func TestHeapSpreadLayoutsSwept(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TestStressBackoffUnderSmallJITBudget verifies that StressMinor exponential
+// backoff bounds minor collections even when a runtime polls every few back
+// edges (for example, jitStress.budget = 3).
+func TestStressBackoffUnderSmallJITBudget(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMinor}}})
+	regStressForTest(r, jitStressConfig{budget: 3})
+	before := r.Heap().MemoryStats().MinorGCs
+	got := stressRun(t, r, `
+		function loop(n) {
+			var s = 0;
+			for (var i = 0; i < n; i++) s = (s + i) | 0;
+			return s;
+		}
+		String(loop(100000));
+	`)
+	if got != "704982704" {
+		t.Fatalf("loop(100000) = %q, want 704982704", got)
+	}
+	if minors := r.Heap().MemoryStats().MinorGCs - before; minors >= 6000 {
+		t.Fatalf("minor GCs = %d under StressMinor backoff, want < 6000", minors)
+	}
+}

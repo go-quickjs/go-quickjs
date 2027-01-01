@@ -67,8 +67,9 @@ type remembered struct {
 // been at an owner that is given another; what gives it one so tells the
 // barrier, as it does of a reference, whether the value beside it is one or
 // not. No minor collection frees any, so that no program fails for it: the look
-// before one compares. An owner that names fewer needs no barrier, and what is
-// given one that dies in the sweep loses it there.
+// before one compares. An owner that names fewer needs no barrier, what is
+// given one that dies in the sweep loses it there, and an atom that is never
+// freed (KeepsAtom) is no matter.
 type namedAt struct {
 	objects map[Ref][]uint64
 	records map[recordRef][]uint64
@@ -88,7 +89,11 @@ func (c *remembered) namesOf(ref Ref, rr recordRef) []uint64 {
 	h := c.h
 	c.owner, c.rec, c.names, c.noted = ref, rr, c.names[:0], true
 	atoms := h.OnVisitAtom
-	h.OnVisitAtom = func(_ *Visitor, id uint32) { c.name(atomName(id)) }
+	h.OnVisitAtom = func(_ *Visitor, id uint32) {
+		if h.KeepsAtom == nil || !h.KeepsAtom(id) {
+			c.name(atomName(id))
+		}
+	}
 	if ref == RefNull {
 		h.records[rr.table].slots[rr.id].rec.TraceRecord(&c.v)
 	} else {
@@ -208,6 +213,11 @@ func Lost() (n int, first string) {
 // be told of (Checks' Remembered): it is given what such a collection would
 // visit, but for what the runtime lists elsewhere than at the owner.
 func (v *Visitor) Remembering() bool { return v.remembered != nil }
+
+// PassesCaches reports whether v asks for what a record has that its barrier
+// tells of, and not for what a cache of its took, of which the runtime has lists
+// of its own (TraceFilled): the check above does, and that after a step.
+func (v *Visitor) PassesCaches() bool { return v.remembered != nil || v.told }
 
 // rememberedDue reports whether the minor collection about to run is one to
 // check, one of each cfg.Remembered.

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"sync/atomic"
 	"unsafe"
@@ -45,6 +46,17 @@ func (rec *shapeRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) bool
 	(*shape)(rec).sweepRecordWeak(rec.tree.rt, isMajor, isLive, isRecordLive)
 }
 
+// String is for the message of a check of the heap's.
+func (rec *shapeRecord) String() string      { return (*shape)(rec).describe() }
+func (rec *looseShapeRecord) String() string { return rec.describe() }
+
+func (s *shape) describe() string {
+	return fmt.Sprintf("unique %v, root %v of class %v, prototype %#x", s.unique, s.parent == nil, s.rootClass, uint32(s.proto))
+}
+
+// CountRecord implements heap.Counted.
+func (rec *shapeRecord) CountRecord() { rec.tree.rt.layoutTables.live += (*shape)(rec).tableBytes() }
+
 func (rec *shapeRecord) KillRecord() { (*shape)(rec).killRecord(rec.tree.rt) }
 
 func (rec *looseShapeRecord) TraceRecord(v *heap.Visitor) { rec.traceRecord(v) }
@@ -52,6 +64,9 @@ func (rec *looseShapeRecord) TraceRecord(v *heap.Visitor) { rec.traceRecord(v) }
 func (rec *looseShapeRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
 	rec.sweepRecordWeak(rec.rt, isMajor, isLive, isRecordLive)
 }
+
+// CountRecord implements heap.Counted.
+func (rec *looseShapeRecord) CountRecord() { rec.rt.layoutTables.live += rec.tableBytes() }
 
 func (rec *looseShapeRecord) KillRecord() { rec.killRecord(rec.rt) }
 
@@ -123,6 +138,46 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 	if s.recordDead {
 		return
 	}
+	if r.heap.Looking() {
+		if s.side != nil {
+			pools := false
+			for e := s.side.rest; e != nil; e = e.next {
+				pools = pools || e.pool != nil
+			}
+			if pools || s.side.programs != nil {
+				// The sweep has more to do here than to let go of what is dead.
+				isRecordLive(heap.RecordShape, 0)
+				return
+			}
+			if s.side.info != nil && len(s.side.info.users) > 0 {
+				for _, u := range s.side.info.users {
+					if u != 0 {
+						isLive(heap.Ref(u))
+					}
+				}
+			}
+			if s.side.rec != nil {
+				_ = s.side.rec.dead(isRecordLive)
+			}
+			if s.side.spread != nil {
+				sp := s.side.spread
+				for i := range sp.from {
+					f, to := sp.from[i], sp.to[i]
+					if f != nil || to != nil {
+						_ = f.dead(isRecordLive)
+						_ = to.dead(isRecordLive)
+					}
+				}
+			}
+		}
+		if s.next != nil {
+			_ = s.next.dead(isRecordLive)
+		}
+		for _, c := range s.more {
+			_ = c.dead(isRecordLive)
+		}
+		return
+	}
 	if s.side != nil && s.side.info != nil && len(s.side.info.users) > 0 {
 		users := s.side.info.users
 		kept := users[:0]
@@ -144,7 +199,6 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 	if !isMajor {
 		return
 	}
-	r.layoutTables.live += s.tableBytes()
 	if s.side != nil && s.side.programs != nil {
 		sweepKept[struct{}](s.side.programs, isRecordLive)
 	}
@@ -156,14 +210,24 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 			if f == nil && to == nil {
 				continue
 			}
-			fDead := f != nil && (f.recordDead || (f.recordID != 0 && !isRecordLive(heap.RecordShape, f.recordID)))
-			tDead := to != nil && (to.recordDead || (to.recordID != 0 && !isRecordLive(heap.RecordShape, to.recordID)))
-			if fDead || tDead {
+			if f.dead(isRecordLive) || to.dead(isRecordLive) {
 				sp.from[i] = nil
 				sp.to[i] = nil
 			}
 		}
 	}
+}
+
+// waits reports whether s is a layout that has no number yet.
+func (s *shape) waits() bool {
+	return s != nil && s.recordID == 0 && !s.recordDead && s != noShape && s != dictShape && s != setterNext
+}
+
+// dead reports whether s, if it is any, is a layout that a major collection has
+// found dead, by what that says is alive. It asks of one that an earlier one did
+// too: that has no number any more, and no record has the number 0.
+func (s *shape) dead(isRecordLive func(heap.RecordTable, uint32) bool) bool {
+	return s != nil && (s.recordDead || s.recordID != 0) && !isRecordLive(heap.RecordShape, s.recordID)
 }
 
 // dropDeadTransitions lets go of the transitions out of s, held as its first
@@ -185,9 +249,7 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 // is lent (shapeLent), as a sweep of the tree leaves it: no later child extends
 // either in place, the one moved up having its own of both.
 func (s *shape) dropDeadTransitions(isRecordLive func(heap.RecordTable, uint32) bool) {
-	dead := func(c *shape) bool {
-		return c.recordDead || c.recordID != 0 && !isRecordLive(heap.RecordShape, c.recordID)
-	}
+	dead := func(c *shape) bool { return c.dead(isRecordLive) }
 	var oldest *shape
 	for k, c := range s.more {
 		if dead(c) {
@@ -314,57 +376,35 @@ func (rec *templateRecord) TraceRecord(v *heap.Visitor) {
 	if cc.codeRecordID != 0 {
 		v.VisitRecord(heap.RecordCode, cc.codeRecordID)
 	}
-	var re *Realm
-	if rec.cl != nil {
-		re = rec.cl.realm
-	}
-	isRealmProto := func(p Object) bool {
-		if p == 0 {
-			return true
-		}
-		if re == nil {
-			return false
-		}
-		if p == re.proto.object || p == re.proto.array || p == re.proto.function {
-			return true
-		}
-		for _, ep := range re.proto.nativeErrors {
-			if p == ep {
-				return true
-			}
-		}
-		return false
-	}
 	for i := range cc.ic {
-		if s := cc.ic[i].shape; (s == nil || s == noShape) && rec.rt.isSharedLiteral(cc.ic[i].p1) {
-			// The array a literal's arrays share, which is the site's own.
-			// All else a cache names, the initializer's too, it holds
-			// weakly (cacheSweep).
-			v.VisitRef(heap.Ref(cc.ic[i].p1))
-		}
-		if v.Remembering() {
+		// All else a cache names, the initializer's too, it holds weakly
+		// (cacheSweep), its layouts for as long as their prototypes live
+		// (askCachedShapes).
+		rec.rt.traceShared(v, &cc.ic[i])
+		if v.PassesCaches() {
 			continue // the sweep clears what a cache names of the dead
 		}
-		if sh := cc.ic[i].shape; sh != nil && sh != noShape && sh != dictShape && sh.recordID != 0 {
-			if (sh.parent == nil && !sh.generic && (sh.rootClass == emptyRootClass || (sh.rootClass == ClassObject && re != nil && re.proto.object != 0 && sh.proto == re.proto.object))) ||
-				isRealmProto(sh.proto) {
-				v.VisitRecord(heap.RecordShape, sh.recordID)
-			}
-		}
-		if nx := cc.ic[i].next; nx != nil && nx != noShape && nx != dictShape && nx.recordID != 0 &&
-			isRealmProto(nx.proto) {
-			v.VisitRecord(heap.RecordShape, nx.recordID)
+		if cc.ic[i].shape.waits() && rec.rt.heap.MarkOpen() {
+			// A literal's root that its program's sites were given, which is
+			// named once it has a number: read again by the last step.
+			rec.rt.cacheListed(&cc.ic[i])
 		}
 	}
 	if v.IsMajor() {
 		rec.rt.askCachedShapes(cc)
 	}
+	cc.traceCallFeed(v)
 	cc.traceJIT(rec.rt, v)
 }
 
 func (rec *templateRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
 	cc := rec.cc
 	if cc == nil || cc.recordDead {
+		return
+	}
+	if h := rec.rt.heap; h.Looking() && h.MarkOpen() && (rec.tree != 0 || cc.jitApart()) {
+		// The last step is to be here itself, whatever it names by then.
+		isRecordLive(heap.RecordShape, 0)
 		return
 	}
 	if cc.someFn != 0 && !isLive(heap.Ref(cc.someFn)) {
@@ -400,7 +440,7 @@ func (rec *templateRecord) treeGone() {
 
 // sweepCaches forgets what of cc's sites' caches died.
 func (cc *closureCode) sweepCaches(isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
-	w := cacheSweep{isMajor: isMajor, isLive: isLive, isRecordLive: isRecordLive}
+	w := cacheSweep{isMajor: isMajor, looking: isMajor && cc.recordRT.heap.Looking(), isLive: isLive, isRecordLive: isRecordLive}
 	if cc.ctorInit != nil {
 		w.init(cc)
 	}
@@ -995,7 +1035,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	if r.atoms != nil && !v.IsMajor() {
 		for sym := range r.atoms.bySymbol {
 			if sym != 0 {
-				v.VisitRef(heap.Ref(sym))
+				v.VisitPassing(heap.Ref(sym))
 			}
 		}
 	}
@@ -1024,6 +1064,8 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		for i := range r.regexpLits {
 			traceRegExp(r.regexpLits[i].re)
 		}
+	}
+	if v.IsMajor() || v.IsVerifying() || v.Notes() {
 		for _, g := range r.groupsMade {
 			g.trace(v)
 		}
@@ -1075,7 +1117,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		}
 	default:
 		for _, a := range r.keyStringsNew {
-			v.VisitRef(heap.Ref(r.keyStrings[a]))
+			v.VisitPassing(heap.Ref(r.keyStrings[a]))
 		}
 	}
 	for _, e := range r.numberStrings {
@@ -1086,7 +1128,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	if !v.IsMajor() {
 		for _, ka := range r.keyAtoms {
 			if ka.s != 0 {
-				v.VisitRef(heap.Ref(ka.s))
+				v.VisitPassing(heap.Ref(ka.s))
 			}
 		}
 	}
@@ -1304,10 +1346,19 @@ func (t *shapeTree) flushPendingShapes() {
 	}
 	pending := t.pendingShapes
 	t.pendingShapes = t.pendingShapes[:0]
-	for i, s := range pending {
-		pending[i] = nil
-		t.registerShapeOne(s)
+	for i, p := range pending {
+		pending[i] = pendingRoot{}
+		t.registerShapeOne(p.root)
+		if r := t.rt; r != nil && r.heap != nil && r.heap.MarkOpen() {
+			r.cacheListed(p.site) // which names the root from here on
+		}
 	}
+}
+
+// pendingRoot is a site's root that has no number yet (siteRoot), and the site.
+type pendingRoot struct {
+	root *shape
+	site *propCache
 }
 
 //go:noinline
@@ -1363,10 +1414,19 @@ func (r *Runtime) registerShapeDirect(s *shape) {
 	r.shapeRegistered(s, &looseShapeRecord{r, s})
 }
 
-// shapeRegistered gives s its number in the table of shapes, as rec.
+// shapeRegistered gives s its number in the table of shapes, as rec. A root
+// that has waited for it may be kept by its prototype's own layout -- a
+// literal's, by its program's sites (programSites); a loose one, among the
+// roots -- which names it to the collector from here on: that one is told
+// of. No other holder is given a layout without a number.
 func (r *Runtime) shapeRegistered(s *shape, rec heap.Record) {
 	atomic.StoreUint32(&s.recordID, r.shapeNumbered(s, rec))
 	s.recordDead = false
+	if s.parent == nil && !s.unique && s.proto != 0 {
+		if ps := r.objShape(s.proto); ps != nil && ps.unique {
+			r.keyTold(ps)
+		}
+	}
 }
 
 // shapeNumbered is the number s has in the table of shapes from here on.

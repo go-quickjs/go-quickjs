@@ -115,6 +115,34 @@ func TestJITCollectionLooksAtRunningCodeOnce(t *testing.T) {
 	}
 }
 
+// A major collection sweeps what each function learned once, though its
+// template, its code and the list of what was learned each lead to it; and
+// each of them again at the next.
+func TestJITMajorSweepsLearnedOnce(t *testing.T) {
+	t.Parallel()
+	const n = 8
+	r := jitYoungFunctions(t, n)
+	learned := map[*jitLearned]bool{}
+	for _, l := range r.jit.regLearned {
+		learned[l.jitLearned] = true
+	}
+	for _, e := range r.jit.regCache {
+		if e.life != nil {
+			learned[e.life.jitLearned] = true
+		}
+	}
+	if len(learned) < n {
+		t.Fatalf("%d functions learned something, of %d", len(learned), n)
+	}
+	for range 2 {
+		was := r.jit.young.swept
+		r.heap.CollectMajor()
+		if got := r.jit.young.swept - was; got != uint64(len(learned)) {
+			countErrorf(t, "a major swept what was learned %d times, of %d functions", got, len(learned))
+		}
+	}
+}
+
 // The check a heap that poisons makes before a minor collection
 // (checkJITListed), and the verifier's walk (heap's VerifyMinor), each find a
 // young object the JIT's state took without a store that lists it, wherever

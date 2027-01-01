@@ -68,7 +68,10 @@ type barrierChecker struct {
 	*graph
 	barrierRules
 	traced map[*types.Var]string // each field a tracer reads, and the tracer
-	memo   map[types.Type]bool
+	// numbers are the traced fields that are plain numbers: a tracer gives them
+	// to VisitRecord, and their type says nothing of it.
+	numbers map[*types.Var]bool
+	memo    map[types.Type]bool
 }
 
 // holds reports whether a value of type t has a reference that a barrier is
@@ -148,6 +151,9 @@ func (c *barrierChecker) findTraced() {
 					c.traced[v] = from
 				}
 			case *ast.CallExpr:
+				if v := c.numbered(x); v != nil && c.traced[v] == "" {
+					c.traced[v], c.numbers[v] = from, true
+				}
 				o, ok := c.object(x.Fun).(*types.Func)
 				if !ok || c.byObj[o.Origin()] == nil {
 					break
@@ -167,6 +173,32 @@ func (c *barrierChecker) findTraced() {
 			visit(f, f.name)
 		}
 	}
+}
+
+// numbered is the field whose value the call x gives to VisitRecord as a
+// record's number, or nil: a record's own number (recordID) is its own, and
+// whoever has the record is found by that.
+func (c *barrierChecker) numbered(x *ast.CallExpr) *types.Var {
+	f, ok := unparen(x.Fun).(*ast.SelectorExpr)
+	if !ok || f.Sel.Name != "VisitRecord" || len(x.Args) != 2 {
+		return nil
+	}
+	s, ok := unparen(x.Args[1]).(*ast.SelectorExpr)
+	if !ok || s.Sel.Name == "recordID" {
+		return nil
+	}
+	v, _ := c.info.Uses[s.Sel].(*types.Var)
+	return v
+}
+
+// number reports whether e names a field that is a record's number.
+func (c *barrierChecker) number(e ast.Expr) bool {
+	s, ok := unparen(e).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	v, _ := c.info.Uses[s.Sel].(*types.Var)
+	return v != nil && c.numbers[v]
 }
 
 // weakly reports whether x, which names the field v, is a pointer to a record
@@ -466,7 +498,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					writes = append(writes, write{l.Pos(), c.info.Uses[s.Sel].(*types.Var), nil})
 					continue
 				}
-				if _, ok := unparen(l).(*ast.Ident); ok || !c.holds(c.info.Types[l].Type) || c.local(l) {
+				if _, ok := unparen(l).(*ast.Ident); ok || !c.holds(c.info.Types[l].Type) && !c.number(l) || c.local(l) {
 					continue
 				}
 				v, root := c.field(l, aliases)
@@ -480,7 +512,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 						}
 					}
 				}
-				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) {
+				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) && (!c.number(l) || c.info.Types[x.Rhs[i]].Value != nil) {
 					continue
 				}
 				writes = append(writes, write{l.Pos(), v, root})
@@ -621,7 +653,7 @@ func askedOf(asks []asked, returns []token.Pos, w, b token.Pos) string {
 func checkBarriers(p *pkgInfo, r barrierRules) (l []unbarred, used map[string]bool) {
 	g := newGraph(p)
 	g.link(r.sinks, r.cut)
-	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, memo: map[types.Type]bool{}}
+	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
 	c.findTraced()
 	used = map[string]bool{}
 	for _, f := range g.fns {
@@ -665,7 +697,7 @@ func vmBarrierRules() barrierRules {
 			"ObjSetExtern", "objSetData", "newObjWith", "newStateWith", "RegisterRecord",
 			// These tell of an object's payload.
 			"rememberHelper", "traceWritten", "watchForCollection", "holdRecord"),
-		records: set("Realm", "shape", "Module", "closureCode", "regCode", "Atom", "Runtime"),
+		records: set("Realm", "shape", "Module", "closureCode", "jitTemplate", "regCode", "Atom", "Runtime"),
 		// What the JIT keeps of a function (jitYoung, checkJITListed).
 		apart: set("traceJIT"),
 		// The runtime's fields, and what is held until it closes: the

@@ -1,0 +1,288 @@
+package vm
+
+import (
+	"fmt"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// lookSrc has sites of each kind that a template's caches are of, and layouts
+// with transitions, spreads and constructors' roots; churn(n) makes and drops
+// functions, with their sites, and layouts.
+const lookSrc = `
+class A { x = 1; constructor(a) { this.a = a } get g() { return this.a } m() { return this.x } }
+class B extends A { y = 2; constructor(a) { super(a); this.b = a } m() { return super.m() + this.y } }
+function P(a) { this.p = a; if (a & 1) this.q = a }
+P.prototype.sum = function () { return this.p + (this.q | 0) };
+const shapes = [o => ({...o, z: 1}), o => ({a: 1, ...o}), o => Object.assign({}, o)];
+function sites(n) { let s = 0;
+  for (let i = 0; i < n; i++) {
+    const b = new B(i), p = new P(i), o = {i, ['k' + i % 9]: i}; s += b.m() + b.g + p.sum() + shapes[i % 3](o).i;
+    const f = v => [v, , []].length + s; s = f(i) & 0xffff; o['k' + i % 5] ^= 1;
+  }
+  return s }
+function churn(n) { let s = 0;
+  for (let i = 0; i < n; i++) {
+    const f = new Function('a', 'const o = {only' + i + ': a}; o.then' + i % 50 + ' = [a]; class C { v = a; m() { return this.v } } return new C().m() + o.only' + i);
+    for (let j = 0; j < 3; j++) s = s + f(i) & 0xffff;
+  }
+  return s }
+`
+
+func lookRuntime(t *testing.T, jit bool, steps heap.StepMode) *Runtime {
+	t.Helper()
+	r := newTestRuntime(t, Config{JIT: jit, test: &testConfig{heapChecks: &heap.Checks{Poison: true}, heapSteps: &steps}})
+	r.SetEvaluator(captureEvaluator)
+	if _, err := r.Run(compileForTest(t, lookSrc)); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A look ahead writes nothing: every table that a sweep may let go of something
+// in is byte for byte what it was, whether what it names is alive or not.
+func TestLookAheadWritesNothing(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jit %v", jit), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, jit, heap.StepMode{})
+			stressRun(t, r, "String(sites(3000) + churn(40))")
+			r.heap.CollectMinor()
+			stressRun(t, r, "String(sites(50) + churn(3))") // what is young is not reached
+
+			var state strings.Builder
+			mem := func(p unsafe.Pointer, n uintptr) {
+				if p != nil {
+					state.Write(unsafe.Slice((*byte)(p), n))
+				}
+			}
+			slice := func(s any) {
+				v := reflect.ValueOf(s)
+				fmt.Fprint(&state, v.Len(), ":")
+				if v.Len() != 0 {
+					mem(v.UnsafePointer(), uintptr(v.Len())*v.Type().Elem().Size())
+				}
+			}
+			sites := func(ics []propCache) {
+				slice(ics)
+				for i := range ics {
+					if p := ics[i].poly; p != nil {
+						mem(unsafe.Pointer(p), unsafe.Sizeof(*p))
+					}
+				}
+			}
+			all := func() string {
+				state.Reset()
+				for _, cl := range r.templateTable {
+					if cl == nil {
+						continue
+					}
+					cc := cl.closureCode
+					mem(unsafe.Pointer(cc), unsafe.Sizeof(*cc))
+					sites(cc.ic)
+					if cc.fwd != nil {
+						sites(cc.fwd[:])
+					}
+					slice(cc.regCalls)
+					mem(unsafe.Pointer(cc.ctorInit), unsafe.Sizeof(initCache{}))
+					if cc.regSeen != nil {
+						slice(*cc.regSeen)
+					}
+				}
+				for _, s := range r.shapeTable {
+					if s == nil {
+						continue
+					}
+					mem(unsafe.Pointer(s), unsafe.Sizeof(*s))
+					fmt.Fprint(&state, len(s.more), ";")
+					if d := s.side; d != nil {
+						mem(unsafe.Pointer(d), unsafe.Sizeof(*d))
+						mem(unsafe.Pointer(d.spread), unsafe.Sizeof(spreadLayouts{}))
+						if d.info != nil {
+							slice(d.info.users)
+						}
+						if d.programs != nil {
+							fmt.Fprint(&state, len(d.programs.byCode))
+							for _, p := range d.programs.byCode {
+								fmt.Fprint(&state, p.ran)
+							}
+						}
+					}
+				}
+				fmt.Fprint(&state, r.layoutTables, r.atoms.markGen)
+				return state.String()
+			}
+			before, clean, not := all(), 0, 0
+			for table, n := range map[heap.RecordTable]int{heap.RecordTemplate: len(r.templateTable), heap.RecordShape: len(r.shapeTable)} {
+				for id := range n {
+					if is, ok := r.heap.LookAt(table, uint32(id)); is {
+						clean++
+					} else if ok {
+						not++
+					}
+				}
+			}
+			if before != all() {
+				t.Error("a look has written something")
+			}
+			if clean == 0 || not == 0 {
+				t.Errorf("%d records clean, %d not: a test of nothing", clean, not)
+			}
+		})
+	}
+}
+
+// The last step passes by most records after a look ahead, and finds a name that
+// a clean one was given with no word to anyone; told of it, it lets go of it.
+func TestLookAheadFindsAnUntoldFill(t *testing.T) {
+	t.Parallel()
+	for _, told := range []bool{false, true} {
+		t.Run(fmt.Sprintf("told %v", told), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, false, heap.StepMode{On: true, Every: 1, Objects: 100000, Hold: 8})
+			noGoCycles(t, r)
+			stressRun(t, r, "String(sites(300))")
+			// An old object that nothing has once the root is let go of.
+			v, err := r.Run(compileForTest(t, "({nobody: 1})"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dead := v.Object()
+			cell := r.NewHostRoot(v)
+			for s := r.heap.Steps(); s.Finished == 0 || s.Opened != s.Finished; s = r.heap.Steps() {
+				r.heap.CollectMinor()
+			}
+			r.heap.ReleaseHostRoot(cell)
+			var site *propCache
+			for finished := r.heap.Steps().Finished; site == nil; {
+				if r.heap.CollectMinor(); r.heap.Steps().Finished != finished {
+					t.Fatal("no template that has sites is clean")
+				}
+				for id, cl := range r.templateTable {
+					if cl != nil && len(cl.ic) != 0 && r.heap.WillPassBy(heap.RecordTemplate, uint32(id)) {
+						site = &cl.ic[0]
+					}
+				}
+			}
+			site.p1 = dead
+			if told {
+				r.cacheTook(site)
+			}
+			found := func() (found string) {
+				defer func() {
+					if p := recover(); p != nil {
+						found = fmt.Sprint(p)
+					}
+				}()
+				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+					r.heap.CollectMinor()
+				}
+				return ""
+			}()
+			switch {
+			case told && found != "":
+				t.Errorf("a panic: %s", found)
+			case told && site.p1 == dead:
+				t.Error("the site still names what died")
+			case !told && !strings.Contains(found, "names what has died"):
+				t.Errorf("the planted fault is not found: %q", found)
+			}
+			if !told {
+				r.heap.EndCollections()
+			}
+			if s := r.heap.Steps(); told && s.Passed < s.Swept {
+				t.Errorf("%+v: the last steps pass by few records", s)
+			}
+		})
+	}
+}
+
+// What a mark in steps keeps of the caches of functions that have died, not
+// knowing of which function a filled site is, goes with the next: a program that
+// makes and drops functions stays level over many marks.
+func TestMarksInStepsStayLevel(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jit %v", jit), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, jit, heap.StepMode{On: true, Every: 1, Objects: 100000, Hold: 3})
+			// What the JIT learned of the functions stays until a cycle of Go's
+			// has found them gone, so that a look that went by its count, not by
+			// the clock, over so few would take more steps for each mark.
+			noGoCycles(t, r)
+			// The least and the most there are as one of the marks has ended: how
+			// long each is open, and so how much is made meanwhile, may go by the
+			// clock.
+			count := func(marks int) (least, most int) {
+				least = math.MaxInt
+				for range marks {
+					for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+						stressRun(t, r, "String(churn(60) + sites(60))")
+						r.heap.CollectMinor()
+					}
+					n := r.heap.RecordCount(heap.RecordTemplate) + r.heap.RecordCount(heap.RecordShape)
+					least, most = min(least, n), max(most, n)
+				}
+				return least, most
+			}
+			count(4)
+			early, most := count(10)
+			late := 0
+			for range 4 {
+				late, _ = count(10)
+			}
+			if late > most {
+				t.Errorf("%d to %d templates and layouts after each of ten marks, %d at the least after ten later: they grow", early, most, late)
+			}
+			t.Logf("%d to %d, then %d at the least; %+v", early, most, late, r.heap.Steps())
+		})
+	}
+}
+
+// The last step reads the sites again that were filled while the mark was open
+// (traceFilledCaches), and keeps no layout for them that is one object's own,
+// where that object is dead: no other will have it. A site that had met a class
+// kept its prototype's so, and with it what the class's methods had captured, for
+// one collection more.
+func TestLastStepKeepsNoObjectsOwnLayout(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{
+		heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{On: true, Every: 1, Objects: 1 << 20, Hold: 1 << 20}}})
+	stressRun(t, r, `function f(o) { return o.a } f({ a: 1 }); var gone = (class { m() {} }).prototype; ""`)
+	global := func(name string) Value {
+		v, err := r.GetProp(Obj(r.global), r.atoms.intern(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// In a call of its own, for a reference left on the stack keeps the object.
+	own := func() *shape { return r.ownLayout(global("gone").Object()) }()
+	if !own.unique || own.recordID == 0 {
+		t.Fatalf("the prototype's layout is %s, with the number %d: not its own", own.describe(), own.recordID)
+	}
+	r.heap.CollectMajor()
+	stressRun(t, r, `gone = null; ""`)
+	r.heap.CollectMinor()
+	if !r.heap.MarkOpen() || own.recordDead {
+		t.Fatalf("a mark is open: %v, the layout is dead: %v", r.heap.MarkOpen(), own.recordDead)
+	}
+	site := &r.objFn(global("f").Object()).closure.ic[0]
+	site.next = own
+	r.cacheTook(site)
+	r.heap.CollectMinor()
+	r.heap.RequestMark() // which ends the one that is open
+	r.heap.Safepoint()
+	if r.heap.MarkOpen() {
+		t.Fatal("the mark is open still")
+	}
+	if !own.recordDead || site.next == own {
+		t.Errorf("the layout of an object that is dead has died: %v; the site names it: %v", own.recordDead, site.next == own)
+	}
+}

@@ -78,6 +78,7 @@ var innerFar = map[string]far{
 	"heap.ObjElemsStore: h.cage.refOf(h.cage.addrOf(*ep) - ValueArrayHdrSize)":                   start,
 	"heap.ObjInsertProp: h.cage.refOf(h.cage.addrOf(oh.Vals) - ValueArrayHdrSize)":               start,
 	"heap.ObjPropStoreRef: h.cage.refOf(valsAddr - ValueArrayHdrSize)":                           start,
+	"heap.propStoreOf: h.cage.refOf(at - ValueArrayHdrSize)":                                     start,
 	"heap.ObjSetElems: h.cage.refOf(h.cage.addrOf(store) + ValueArrayHdrSize)":                   header,
 	"heap.ObjSetElemsLen: h.cage.refOf(h.cage.addrOf(*ep) - ValueArrayHdrSize)":                  start,
 	"heap.ObjSetValn: h.cage.refOf(h.cage.addrOf(oh.Vals) - ValueArrayHdrSize)":                  start,

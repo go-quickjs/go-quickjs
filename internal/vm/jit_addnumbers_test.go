@@ -310,7 +310,7 @@ func TestJITAddNumbersStopsAtTheInterpretersTurn(t *testing.T) {
 					// One back edge left is spent before the loop's code is
 					// entered.
 					if left > 2 && e.ssaStats.entries == entries {
-						t.Errorf("%d back edges left: the interpreter ran it", left)
+						countErrorf(t, "%d back edges left: the interpreter ran it", left)
 					}
 				}
 			})

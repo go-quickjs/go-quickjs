@@ -22,6 +22,9 @@ type Config struct {
 	// NoStackScan has no collection read the goroutine's stack, as where the
 	// check of how Go lays it out has failed (ScansStack).
 	NoStackScan bool
+	// Steps has major collections mark in steps between the minor ones
+	// (stepMark).
+	Steps StepMode
 	// Records and Externs are how many records of each table and external
 	// payloads the heap has room for from the start: what its host makes at
 	// once, which the tables would else be copied some ten times to hold.
@@ -114,6 +117,10 @@ type Heap struct {
 	totalAllocated uint64
 	minorTrigger   uint64
 	liveColor      uint8 // ColorOldA or ColorOldB
+	alsoLive       uint8 // liveColor, but between the steps of an open mark the color of what it reached (stepMark)
+	lineMark       uint8 // what a line is marked with: lineReached too in a step
+	steps          stepMark
+	looking        bool // a look ahead asks a record (recordLook)
 	remSet         []Ref
 	loose          []Ref // VisitLoose's, not visited yet
 	worklist       []Ref
@@ -173,6 +180,7 @@ type Heap struct {
 	largeObjectBytes   uint64
 	gcDue              bool
 	majorDue           bool
+	markDue            bool // RequestMark asked
 	noGCReconcile      bool
 	noGC               int
 	ended              bool // EndCollections: no collection runs
@@ -186,13 +194,20 @@ type Heap struct {
 
 	// Root & tracing callbacks provided by the VM/embedder (or replay harness).
 	TraceRoots    func(v *Visitor)
-	TraceLast     func(v *Visitor, mark func()) // in a major collection, once all that is reached is marked: visits what is kept besides, and calls mark, which marks what that reaches
+	TraceLast     func(v *Visitor, mark func())                                            // in a major collection, once all that is reached is marked: visits what is kept besides, and calls mark, which marks what that reaches
+	LookAhead     func(v *Visitor, mark func())                                            // before a look ahead (lookAhead): visits what TraceLast would, as far as that is known
+	LookPart      func(v *Visitor, first bool) (more bool)                                 // a part of a look ahead that is the runtime's own (Ask), called until there is no more
+	TraceFilled   func(v *Visitor)                                                         // in the last step of a mark in steps: visits what the runtime was told of as its caches took it
+	SweepFilled   func(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool) // before the records' sweep in a major collection: lets go in the same of what died
 	TraceWeak     func(isMajor bool, isLive func(Ref) bool)
 	TraceCustom   func(ref Ref, kind Kind, v *Visitor)
+	TraceAtoms    func(v *Visitor) // visits every atom there is
+	HoldAtoms     func(done bool)  // puts the atoms' marks by, or, where done, fails for one marked since that was not before, and puts them back (checkSteps)
 	CustomSize    func(ref Ref, kind Kind) uint64
 	OnMajorStart  func()
 	OnBeforeMinor func() // optional check right before a minor GC
 	OnVisitAtom   func(v *Visitor, id uint32)
+	KeepsAtom     func(id uint32) bool // whether the atom id is never freed (Checks.Remembered)
 	OnVisitRecord func(table RecordTable, id uint32)
 	OnMinorVerify func(missing []Ref) // optional test hook
 	mistold       func(owner Ref) Ref // MisTell's
@@ -208,6 +223,7 @@ type Heap struct {
 	goStack          goStack                     // the scans of the goroutine's stack (gostack.go)
 	spans            spanSet                     // where the objects lie, while dead ones are poisoned or the stack is scanned
 	stressed         int                         // the collections Checks.Stress made
+	stressSteps      int                         // safepoint steps seen since the last Checks.Stress collection
 	asked            int                         // the calls of Due under Checks.Stress
 	OnDue            func(within int)            // brings the runtime's next Safepoint about, a collection being due, within so many back edges, and calls
 	OnAfterMinor     func(MemoryStats)           // optional observer right after a minor GC
@@ -220,6 +236,9 @@ type Heap struct {
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.
 func New(cfg Config) (*Heap, error) {
+	if n := cfg.Steps.Nursery; n != 0 && cfg.MinorTrigger == 0 {
+		cfg.MinorTrigger = uint64(n) << 10
+	}
 	if cfg.MinorTrigger == 0 {
 		cfg.MinorTrigger = 4 << 20
 	}
@@ -242,6 +261,8 @@ func New(cfg Config) (*Heap, error) {
 		majorEnd:     time.Now(),
 		quiet:        quietFirst,
 		liveColor:    ColorOldA,
+		alsoLive:     ColorOldA,
+		lineMark:     1,
 		goPace:       gopace.NewHeap(),
 		remSet:       make([]Ref, 0, 1024),
 	}
@@ -304,6 +325,8 @@ func (h *Heap) leaveNoGCReconcile() {
 	h.reconcileLimit()
 	if h.gcDue {
 		h.setDue()
+	} else if h.cfg.Stress != 0 {
+		h.askStress()
 	}
 }
 
@@ -317,6 +340,20 @@ func (h *Heap) setDue() {
 		h.noGCReconcile = true
 	} else if h.OnDue != nil {
 		h.OnDue(h.dueIn())
+	}
+}
+
+// askStress asks the runtime for the next Checks.Stress safepoint within the
+// remaining dueIn budget.
+func (h *Heap) askStress() {
+	h.askStressIn(max(h.dueIn()-h.stressSteps, 1))
+}
+
+func (h *Heap) askStressIn(within int) {
+	if h.noGC > 0 {
+		h.noGCReconcile = true
+	} else if h.OnDue != nil {
+		h.OnDue(within)
 	}
 }
 
@@ -2197,7 +2234,7 @@ func (h *Heap) ResetStats() {
 
 func (h *Heap) isLiveHeader(hdr *Header) bool {
 	c := hdr.Flags & ColorMask
-	return c == h.liveColor || c == ColorImmortal
+	return c == h.liveColor || c == ColorImmortal || c == h.alsoLive
 }
 
 // IsLive reports whether ref is alive under the current live color.

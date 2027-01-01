@@ -106,7 +106,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 			if BigEndian {
 				w = bits.ReverseBytes64(w)
 			}
-			used[l>>6] |= w * 0x0102040810204080 >> 56 << (l & 63) // each byte is 0 or 1
+			used[l>>6] |= w & 0x0101010101010101 * 0x0102040810204080 >> 56 << (l & 63) // a marked line's byte has bit 0
 		}
 		used[0] |= 1<<firstLine - 1
 		used[LinesPerBlock>>6] = ^uint64(0)

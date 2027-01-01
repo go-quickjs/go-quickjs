@@ -143,6 +143,7 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 	if s := r.objShape(o); along && s != nil && !s.unique && !s.loose && int(s.n) == n && int(r.objValn(o)) == n &&
 		(s.index != nil || n <= linearScanLimit) {
 		ic.next, ic.s1 = s, root
+		r.cacheTook(ic)
 	}
 	cl.siteLearned(ic, was)
 	regs[w.A()] = Obj(o)

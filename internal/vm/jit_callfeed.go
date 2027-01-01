@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -150,9 +151,11 @@ func (v *jitCallFeedView) byCode(cl *closure) bool {
 	return false
 }
 
-// addTarget records (o, cl) in s's targets, promoting a second closure of
-// the same template to byCode and marking jitFeedMega past jitCallTargets.
-func (s *jitCallFeed) addTarget(o Object, cl *closure, via bool) {
+// addTarget records (o, cl) in the targets of s, a site of cc's, promoting a
+// second closure of the same template to byCode and marking jitFeedMega past
+// jitCallTargets. A target is weak in what it names but its template, which cc
+// has from then on: the collector is told of cc.
+func (s *jitCallFeed) addTarget(r *Runtime, cc *closureCode, o Object, cl *closure, via bool) {
 	if s.flags&jitFeedMega != 0 || o == 0 || cl == nil {
 		return
 	}
@@ -178,12 +181,12 @@ func (s *jitCallFeed) addTarget(o Object, cl *closure, via bool) {
 			t.byCode = true
 			t.cl = jitWeakClosureOf(cl)
 			t.obj = jitWeakObjOf(o)
-			if t.tmpl == nil {
-				t.tmpl = jitTemplateOf(cl)
-			}
+			t.tmpl = jitTemplateOf(cl)
+			r.heap.TouchRecord(heap.RecordTemplate, cc.recordID)
 			return
 		}
 	}
+	r.heap.TouchRecord(heap.RecordTemplate, cc.recordID)
 	if len(s.targets) >= jitCallTargets {
 		n := 0
 		for i := range s.targets {
@@ -367,9 +370,9 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != 0 && prev.callee != o {
 		switch {
 		case jitRegCallKind(prev):
-			slot.addTarget(prev.callee, prev.cl, false)
+			slot.addTarget(r, cc, prev.callee, prev.cl, false)
 		case prev.kind&regCallThrough != 0 && prev.cl != nil:
-			slot.addTarget(prev.callee, prev.cl, true)
+			slot.addTarget(r, cc, prev.callee, prev.cl, true)
 		default:
 			slot.flags |= jitFeedGeneric
 		}
@@ -378,7 +381,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 		slot.flags |= jitFeedGeneric
 		return
 	}
-	slot.addTarget(o, cl, via)
+	slot.addTarget(r, cc, o, cl, via)
 }
 
 // jitNoteCallMet notes, at the call w's site, a callee o the native call

@@ -1,0 +1,984 @@
+package heap
+
+import (
+	"fmt"
+	"time"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
+)
+
+// A major collection in steps (Config.Steps): its mark is spread over the minor
+// collections that come while it is open, a few milliseconds after each. What is
+// left once its list is empty is done at once, after a minor collection too.
+//
+// While a mark is open the old objects are of two colors: those it has reached,
+// and the others, which keep the color they had. A minor collection takes both
+// for alive (alsoLive) and gives what it keeps the second: the mark comes to it
+// by its owner. Each has line marks of its own, two bits of a line's byte: a
+// minor collection sweeps by the first, and the last step by the second.
+//
+// A step runs right after a minor collection, so that nothing is young then, and
+// nothing remembered. The mark hears of a store into an object it has been
+// through by the barrier the minor collections have: it tells of every old
+// object written since the last one, and of a large array which cards. Each
+// minor collection hands that on before it forgets it (handOn), and also what is
+// on the lists that it reads as roots, whose holders are written with no word to
+// anyone; the references are handed on and not the holders, since the tracers of
+// such lists visit what is in a holder, and not the holder. What is overwritten
+// needs none: a reference the mark misses by it is in the object it was stored
+// in, on the stack, or dead.
+//
+// Go's side: a record that is touched comes back on the list if the mark had
+// been at it, and one that is made while the mark is open is born so. An atom
+// made then, or a traced reference, is alive too; what is written into something
+// old is found with what it was written into, as a layout is. What a template's
+// caches and code are given the runtime lists itself, for the last step
+// (TraceFilled). One thing changes with no word, and is read again by that: the
+// graphs of WebAssembly's objects (Visitor.WalksFrom).
+type stepMark struct {
+	on         bool
+	hold       bool // the minor collection under way makes no step
+	ahead      bool // the look ahead is done (lookAhead)
+	lookTable  int  // where it is: a table of lookedTables, and the record in it
+	lookAt     int
+	lookPart   bool // it is at the runtime's own (LookPart)
+	looking    bool // the look ahead has begun, and the roots are not read again before the last step
+	ready      bool // the last step comes after the next minor collection
+	rounds     int  // how often the roots have been read since the list was empty
+	work       []Ref
+	records    []recordRef
+	ephemerons []Ref
+	large      []arrayScan      // the large arrays under way
+	tables     []arrayScan      // the tables of weak keys that the round under way has not read
+	settled    map[Ref][]uint64 // by card, the pairs of a table that need no other look (scanPairs)
+	walks      []Payload        // where walks began that the last step makes again (WalksFrom)
+	noted      []Ref            // what the minor collection under way found by lists that are read as roots
+	starts     []uint64         // where the objects reached begin (goStack.starts)
+
+	liveBytes, liveCount uint64
+	from, onGo           uint64        // inUse and onGo as it was opened
+	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
+	goNear               bool          // or for one that is near (goCycleNear)
+	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
+	goLive               uint64        // what Go's last cycle before it was opened had found alive
+	began, ended         time.Time     // the last minor collection with a step after it
+	took                 time.Duration // and how long the two took
+	spent                time.Duration // in steps, which marked
+	before, round        time.Duration // spent as the roots were last read, and what the round before that took
+	pace                 stepPace
+	alloc                uint64 // what has been allocated since it was opened
+	minors               int    // since it was opened, or, while none is, since the last
+	stats                StepStats
+	checking             time.Duration // in checks of the heap, all told (stepNow)
+	markCost, sweepCost  float64       // what the last major collections took, ns a byte (noteCosts)
+	last                 bool          // the last one was marked in steps
+	looks                int           // the steps after which checkStep was due
+	known                map[Ref]bool  // while checkSteps marks once more: what the steps kept
+}
+
+// StepMode says how major collections mark in steps.
+type StepMode struct {
+	On bool
+	// Small has small heaps mark in steps too (stepsWorth).
+	Small bool
+	// Nursery, if set, is how many KB a script allocates between two minor
+	// collections at first, in place of MinorTrigger: a test that allocates
+	// little has marks opened by its own collections, with none forced.
+	Nursery int32
+	// For a test: a mark is opened at every Every-th minor collection, whatever
+	// the heap has grown by; a step scans about so many objects; and the mark is
+	// held open over so many minor collections at least.
+	Every, Objects, Hold int
+}
+
+// StepStats counts what the marks in steps did.
+type StepStats struct {
+	Opened, Finished, Steps, Hurried uint64
+	Over                             uint64 // steps with the allowance overrun, which may take stepCapOver
+	// Looked counts the records that looks ahead went through, and Passed those
+	// of them that the last steps passed by as clean, of Swept and Passed that
+	// lived (lookAhead).
+	Looked, Passed, Swept uint64
+}
+
+// arrayScan is a large array that is scanned a part at a time, from at on.
+type arrayScan struct {
+	ref Ref
+	at  uint32
+}
+
+const (
+	// stepLargeArray is the most slots an array is scanned of at once in a step.
+	stepLargeArray = 4096
+	// stepObjects is how many objects a step scans between two looks at the clock.
+	stepObjects = 512
+	// stepsUnknown is the least a heap has in use to be marked in steps that has
+	// had no major collection, which would tell how long one takes.
+	stepsUnknown = 6 << 20
+	// stepsLeast is the least a heap has in use, slow as its collections may be,
+	// to be marked in steps where nothing but time or Go's collector asks for it: a
+	// host that has Go collect finds what it dropped gone at its next call.
+	stepsLeast = 2 << 20
+	// stepShort is how long a round of the roots may take that the last step is
+	// to follow, and stepRounds how many there are at the most.
+	stepShort  = time.Millisecond
+	stepRounds = 8
+	// stepLooks is how many steps are looked at (checkStep) before the looks
+	// grow rare.
+	stepLooks = 500
+	// stepsHeld is how many times as long as Hold a test's mark is open at most.
+	stepsHeld = 20
+)
+
+// lineReached is the bit of a line's mark that says that the open mark came to
+// an object on it.
+const lineReached = 2
+
+// otherColor turns the color of the old into the other one.
+const otherColor = ColorOldA ^ ColorOldB
+
+// Steps are the counts of the marks in steps.
+func (h *Heap) Steps() StepStats { return h.steps.stats }
+
+// inSteps reports whether the next major collection that comes due may be marked
+// in steps, and is worth it.
+func (h *Heap) inSteps() bool { return h.inStepsAfter(0) }
+
+// inStepsAfter is inSteps in a pause that a minor collection has begun, which took
+// minor.
+func (h *Heap) inStepsAfter(minor time.Duration) bool {
+	return h.cfg.Steps.On && !h.cage.spent && !h.nearLimit && !h.givingBack && h.stepsWorth(minor)
+}
+
+// stepsWorth reports whether a stroke would take longer, with the minor
+// collection before it, than a step may in a small heap. A mark in steps costs
+// more than one at a stroke: a smaller nursery while it is open, rounds of the
+// roots, a look ahead, and what dies behind it. How long a stroke would take goes
+// by what the last major collections took a byte, those of this heap: one of many
+// templates and layouts takes several times as long as one of large arrays. All
+// that is in use is taken for alive. After a mark in steps a stroke has to take a
+// quarter less, so that a heap about as large as that does not go back and forth.
+func (h *Heap) stepsWorth(minor time.Duration) bool {
+	m := &h.steps
+	if m.on || h.cfg.Steps.Every != 0 || h.cfg.Steps.Small {
+		return true
+	}
+	if h.stats.MajorGCs == 0 {
+		return h.inUse() >= stepsUnknown
+	}
+	most := stepCapSmall
+	if m.last {
+		most -= most / 4
+	}
+	return minor+h.stroke() > most
+}
+
+// stroke is how long a major collection at a stroke is thought to take now.
+func (h *Heap) stroke() time.Duration {
+	return time.Duration((h.steps.markCost + h.steps.sweepCost) * float64(h.inUse()))
+}
+
+// noteCosts notes what a major collection took: marking what it left in use, in
+// all, and the rest of it, in a heap that had was in use. One that took unusually
+// long, for the machine had other work, counts for half and is soon forgotten.
+func (m *stepMark) noteCosts(marked, rest time.Duration, was, left uint64, first bool) {
+	mark, sweep := float64(marked)/float64(max(left, 1<<16)), float64(rest)/float64(max(was, 1<<16))
+	if !first {
+		mark, sweep = (m.markCost+mark)/2, (m.sweepCost+sweep)/2
+	}
+	m.markCost, m.sweepCost = mark, sweep
+}
+
+// stepsTest reports whether a test wants a mark opened (StepMode).
+func (h *Heap) stepsTest() bool {
+	if h.cfg.Steps.Every == 0 {
+		return false
+	}
+	h.steps.minors++
+	return h.steps.minors >= h.cfg.Steps.Every
+}
+
+// flipColor makes every object that is not immortal one no mark has reached.
+func (h *Heap) flipColor() {
+	h.liveColor ^= otherColor
+	h.alsoLive = h.liveColor
+}
+
+// beginStep has the heap mark for the open mark: with its color, lines and
+// lists. endStep gives the minor collections theirs back.
+func (h *Heap) beginStep() {
+	m, s := &h.steps, &h.goStack
+	h.flipColor()
+	h.lineMark = lineReached | 1
+	h.recordMajorActive = true
+	h.stepLists()
+	if s.on {
+		if n := h.cage.numBlocks() * blockStarts; n > len(m.starts) {
+			m.starts = append(m.starts, make([]uint64, n+n/8-len(m.starts))...)
+		}
+		s.before, s.starts, s.ready = s.starts, m.starts, false
+	}
+}
+
+func (h *Heap) endStep(v *Visitor) {
+	m, s := &h.steps, &h.goStack
+	m.liveBytes += v.liveBytes
+	m.liveCount += v.liveCount
+	h.stepLists()
+	h.liveColor ^= otherColor // alsoLive stays what is reached
+	h.lineMark = 1
+	h.recordMajorActive = false
+	if s.on {
+		s.starts, s.before, s.ready = s.before, nil, false
+	}
+}
+
+func (h *Heap) stepLists() {
+	m := &h.steps
+	h.worklist, m.work = m.work, h.worklist
+	h.recordWorklist, m.records = m.records, h.recordWorklist
+	h.ephemerons, m.ephemerons = m.ephemerons, h.ephemerons
+}
+
+// openMark begins a mark in steps, right after a minor collection.
+func (h *Heap) openMark() {
+	m := &h.steps
+	m.stats.Opened++
+	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
+	m.before, m.round, m.alloc = 0, 0, 0
+	m.lookTable, m.lookAt, m.lookPart = 0, 0, false
+	m.quiet, m.forGo, m.goNear, m.cycled = false, false, false, false
+	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
+	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
+	// Of what the heap has grown by since the last major collection half is
+	// thought to be alive.
+	last := h.lastInUse()
+	m.pace = newStepPace(h.lastMajorLiveBytes+(max(m.from, last)-last)/2, last, m.from)
+	// A quarter of the nursery: four times the steps for what is allocated
+	// meanwhile, with a shorter minor collection before each.
+	h.minorTrigger = min(h.minorTrigger, h.cfg.MinorTrigger/4)
+	m.work, m.records, m.ephemerons, m.large, m.tables = m.work[:0], m.records[:0], m.ephemerons[:0], m.large[:0], m.tables[:0]
+	m.settled = nil
+	clear(m.walks)
+	m.walks = m.walks[:0]
+	clear(m.starts)
+	h.nextRecordMark()
+	h.beginTracedRefsMajor()
+	if h.OnMajorStart != nil {
+		h.OnMajorStart()
+	}
+	h.stepRoots()
+}
+
+// firstStep makes the first step in the pause that the mark was opened in, where
+// that has time left. Whoever holds the steps back (openedFor) has yet to say what
+// the mark is for, which its end goes by.
+func (h *Heap) firstStep() {
+	m := &h.steps
+	if m.hold || h.cfg.Steps.Every != 0 {
+		return
+	}
+	if left := m.pace.cap - h.stepNow().Sub(m.began); left >= stepLeast && h.stepOn(left) {
+		h.lastStep()
+	}
+	m.ended = h.stepNow()
+	m.took = m.ended.Sub(m.began)
+}
+
+// stepRoots puts what is alive by itself on the open mark's list, and at the end
+// also what the goroutine's stack may refer to, and what lives with a weak key.
+func (h *Heap) stepRoots() {
+	start := h.stepNow()
+	h.busy = true
+	h.beginStep()
+	v := &Visitor{h: h, isMajor: true, stepping: true}
+	h.markRoots(v)
+	if h.steps.rounds != 0 {
+		h.scanGoStack(v)
+		h.scanOwners(v, h.isLiveMajor)
+		h.steps.tables = h.steps.tables[:0]
+		for _, tbl := range h.ephemerons {
+			h.steps.tables = append(h.steps.tables, arrayScan{ref: tbl})
+		}
+	}
+	h.stepLoose(v)
+	h.endStep(v)
+	h.busy = false
+	h.steps.spent += h.stepNow().Sub(start)
+}
+
+// markRoots visits what is alive by itself, but for what the goroutine's stack
+// has.
+func (h *Heap) markRoots(v *Visitor) {
+	h.DrainHostRootCleanups()
+	for _, st := range h.stacks {
+		st.prepareAndTrace(v, true)
+	}
+	h.prepareAndTraceHandles(v, true)
+	h.traceHostRoots(v)
+	if h.TraceRoots != nil {
+		h.TraceRoots(v)
+	}
+}
+
+// noteRoot is that a minor collection found ref by what it reads as roots.
+func (h *Heap) noteRoot(ref Ref) {
+	if c := h.Header(ref).Color(); c != h.alsoLive && c != ColorImmortal {
+		h.steps.noted = append(h.steps.noted, ref)
+	}
+}
+
+// handOn gives the open mark what a minor collection was told of and is about
+// to forget: the old objects that were written, if the mark has reached them, of
+// a large array the cards, and the records that were touched, if it has been at
+// them; and what the minor collection found by its own lists. What the mark has
+// not come to it will look at later, as it is then.
+func (h *Heap) handOn() {
+	m := &h.steps
+	h.beginStep()
+	v := &Visitor{h: h, isMajor: true, stepping: true}
+	for _, owner := range h.remSet {
+		hdr := h.Header(owner)
+		if hdr.Color() != h.liveColor {
+			if store := h.propStoreOf(owner); store != RefNull && h.IsLive(store) {
+				// The stack's, by itself: the write may have been into it.
+				h.worklist = append(h.worklist, store)
+			}
+			continue
+		}
+		switch {
+		case hdr.Kind == KindEphemeronTable:
+			h.unsettle(owner)
+		case (hdr.Kind == KindValueArray || hdr.Kind == KindPropStore) && hdr.IsCarded():
+			h.scanCardedValueArray(owner, v)
+		default:
+			h.worklist = append(h.worklist, owner)
+		}
+	}
+	for _, rr := range h.touchedRecords {
+		if s := &h.records[rr.table].slots[rr.id]; s.inUse && s.mark == h.recordMarkGen {
+			h.recordWorklist = append(h.recordWorklist, rr)
+		}
+	}
+	for _, ref := range m.noted {
+		h.visit(ref, v)
+	}
+	m.noted = m.noted[:0]
+	h.stepLoose(v)
+	h.endStep(v)
+}
+
+// propStoreOf is the store the object ref has its properties in, if that is not
+// the object itself.
+func (h *Heap) propStoreOf(ref Ref) Ref {
+	if h.Header(ref).Kind >= KindValueArray {
+		return RefNull
+	}
+	vals := (*ObjectHeader)(h.cage.ptrAt(ref)).Vals
+	if vals == RefNull {
+		return RefNull
+	}
+	at, obj := h.cage.addrOf(vals), h.cage.addrOf(ref)
+	if at >= obj && at < obj+uintptr(h.AllocSize(ref)) {
+		return RefNull
+	}
+	return h.cage.refOf(at - ValueArrayHdrSize)
+}
+
+// stepLoose is visitLoose for a step, which goes on from there at the next: what
+// a generator that rests has saved is such, and it is not read again.
+func (h *Heap) stepLoose(v *Visitor) {
+	if len(h.loose) == 0 {
+		return
+	}
+	h.scanReady(true)
+	for _, ref := range h.loose {
+		if !h.markedAt(ref) && h.beginsAt(ref, true) && !h.IsLive(ref) {
+			h.visit(ref, v)
+		}
+	}
+	h.loose = h.loose[:0]
+}
+
+// marksLeft reports whether the open mark has anything on its lists.
+func (m *stepMark) marksLeft() bool {
+	return len(m.work)+len(m.records)+len(m.large)+len(m.tables) != 0
+}
+
+// step marks for about as long as it is given, or, in a test, as many objects.
+func (h *Heap) step(most time.Duration) {
+	m := &h.steps
+	m.stats.Steps++
+	start := h.stepNow()
+	h.busy = true
+	h.beginStep()
+	v := &Visitor{h: h, isMajor: true, stepping: true}
+	test := h.cfg.Steps.Objects
+	for left := test; ; {
+		if test == 0 {
+			h.stepSome(v, stepObjects)
+		} else {
+			left -= h.stepSome(v, left)
+		}
+		if len(h.worklist)+len(h.recordWorklist)+len(m.large)+len(m.tables) == 0 || test != 0 && left <= 0 || test == 0 && h.stepNow().Sub(start) >= most {
+			break
+		}
+	}
+	h.stepLoose(v)
+	h.endStep(v)
+	h.busy = false
+	m.spent += h.stepNow().Sub(start)
+	if h.lists() {
+		// Each look is over the whole heap: a long run has ever fewer.
+		if m.looks++; m.looks < 2*stepLooks || m.looks%(m.looks/stepLooks) == 0 {
+			defer h.notCounted(time.Now())
+			h.checkStep()
+		}
+	}
+}
+
+// stepSome scans about n objects, or a record, or a part of a large array, and
+// reports how many it was.
+func (h *Heap) stepSome(v *Visitor, n int) int {
+	m := &h.steps
+	switch {
+	case len(h.worklist) != 0:
+		v.budget = n + 1
+		h.drainWorklistFast(v)
+		return max(n+1-v.budget, 1)
+	case len(h.recordWorklist) != 0:
+		at := len(h.recordWorklist) - 1
+		rr := h.recordWorklist[at]
+		h.recordWorklist = h.recordWorklist[:at]
+		if s := &h.records[rr.table].slots[rr.id]; s.inUse && s.rec != nil {
+			s.rec.TraceRecord(v)
+		}
+	case len(m.large) != 0:
+		at := len(m.large) - 1
+		a := &m.large[at]
+		ref, from := a.ref, a.at
+		a.at += stepLargeArray
+		va := h.ValueArrayHeader(ref)
+		to := min(from+stepLargeArray, va.InitLen)
+		if to == va.InitLen {
+			m.large = m.large[:at]
+		}
+		base := unsafe.Add(h.cage.ptrAt(ref), ValueArrayHdrSize)
+		for i := from; i < to; i++ {
+			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(i)*ValueSize)))
+		}
+	case len(m.tables) != 0:
+		at := len(m.tables) - 1
+		t := &m.tables[at]
+		ref, from := t.ref, t.at
+		if t.at += stepLargeArray; t.at >= h.ValueArrayHeader(ref).InitLen {
+			m.tables = m.tables[:at]
+		}
+		h.scanPairs(ref, v, from, from+stepLargeArray)
+	}
+	return 1
+}
+
+// scanPairs looks at the slots from from up to to, whole cards of the table tbl
+// of weak keys, and visits the value of each key that the open mark has reached;
+// it reports whether it visited any. A card whose keys are all reached is
+// settled, and passed over from then on, until it is written (unsettle): what is
+// reached stays so for as long as the mark is open.
+func (h *Heap) scanPairs(tbl Ref, v *Visitor, from, to uint32) bool {
+	m := &h.steps
+	n := h.ValueArrayHeader(tbl).InitLen &^ 1
+	settled := m.settled[tbl]
+	if len(settled) < int((n+64*CardSlots-1)/(64*CardSlots)) {
+		if m.settled == nil {
+			m.settled = map[Ref][]uint64{}
+		}
+		settled = append(settled, make([]uint64, int((n+64*CardSlots-1)/(64*CardSlots))-len(settled))...)
+		m.settled[tbl] = settled
+	}
+	base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
+	progressed := false
+	for start := from; start < min(to, n); start += CardSlots {
+		card := start >> CardShift
+		if settled[card/64]&(1<<(card%64)) != 0 {
+			continue
+		}
+		all := true
+		for slot := start; slot < min(start+CardSlots, n); slot += 2 {
+			k := *(*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
+			if !k.IsHeapRef() {
+				continue
+			}
+			if !h.isLiveMajor(k.Ref()) {
+				all = false
+				continue
+			}
+			if val := *(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)); val.IsHeapRef() && !h.isLiveMajor(val.Ref()) {
+				v.VisitRef(val.Ref())
+				progressed = true
+			}
+		}
+		if all && start+CardSlots <= n {
+			settled[card/64] |= 1 << (card % 64)
+		}
+	}
+	return progressed
+}
+
+// unsettle has the cards of tbl that were written since the last minor
+// collection be looked at again.
+func (h *Heap) unsettle(tbl Ref) {
+	settled := h.steps.settled[tbl]
+	if settled == nil {
+		return
+	}
+	va := h.ValueArrayHeader(tbl)
+	if !va.IsCarded() {
+		clear(settled)
+		return
+	}
+	for i, b := range h.cardBytes(tbl, va.AllocCap) {
+		if i/8 < len(settled) {
+			settled[i/8] &^= uint64(b) << (i % 8 * 8)
+		}
+	}
+}
+
+// afterMinor is the open mark's part of a safepoint, after its minor
+// collection: a step, as long as stepPace says, or the last, once there is
+// nothing on the lists. Where the heap has grown by half since the mark was
+// opened, the cage's reserve is open, or the process comes near its memory limit,
+// the rest is done at once.
+func (h *Heap) afterMinor() {
+	m := &h.steps
+	m.minors++
+	if test := h.cfg.Steps; test.Every != 0 {
+		// A script that makes more than a step looks at would have it open for good.
+		if done := h.stepOn(0); done && m.minors >= test.Hold || m.minors >= stepsHeld*test.Hold {
+			h.lastStep()
+		}
+		return
+	}
+	if m.grewBy(h.inUse()) >= max(m.from/2, 32<<20) || m.goGrew() || h.cage.spent || h.nearLimit {
+		m.stats.Hurried++
+		h.lastStep()
+		return
+	}
+	if m.alloc > m.pace.allow && m.pace.over > m.pace.cap {
+		m.stats.Over++
+	}
+	minor := h.stepNow().Sub(m.began)
+	most := m.pace.step(m.alloc, m.liveBytes, m.spent, minor)
+	if m.cycled {
+		m.cycled, most = false, max(most, m.pace.afterCycle(minor))
+	}
+	if h.stepOn(most) {
+		h.lastStep()
+	}
+	m.ended = h.stepNow()
+	m.took = m.ended.Sub(m.began)
+}
+
+// grewBy is by how much the heap, with was in use now, has grown since the mark
+// was opened.
+func (m *stepMark) grewBy(was uint64) uint64 { return was - min(was, m.from) }
+
+// stepOn makes a step and, once the list is empty, has the roots read again, and
+// the goroutine's stack and the tables of weak keys with them, until such a round
+// is short, or not much shorter than the one before: what a stale word names, or
+// a key, may lead to much. Then the records are looked at ahead of the sweep
+// (lookAhead). It reports whether the last step is to come now.
+func (h *Heap) stepOn(most time.Duration) bool {
+	m, test, start := &h.steps, h.cfg.Steps.Every != 0, h.stepNow()
+	for !m.ready {
+		h.step(most - h.stepNow().Sub(start))
+		if m.marksLeft() {
+			return false
+		}
+		if m.looking {
+			break
+		}
+		took := m.spent - m.before
+		if m.rounds != 0 && (took <= stepShort || m.rounds > 1 && took > m.round*3/4 || m.rounds == stepRounds) {
+			break
+		}
+		m.rounds++
+		m.round, m.before = took, m.spent
+		h.stepRoots()
+		if test || h.stepNow().Sub(start) >= most {
+			return false
+		}
+	}
+	if !m.ahead {
+		m.looking = true
+		m.ahead = h.lookAhead(most - h.stepNow().Sub(start))
+		if !m.ahead || test || m.marksLeft() {
+			return false
+		}
+	}
+	if !m.ready && !test && h.stepNow().Sub(start) >= most/2 {
+		m.ready = true // the last step has the next pause to itself
+		return false
+	}
+	return true
+}
+
+// goGrew reports whether the mark is waited for on Go's account and what is alive
+// on Go's heap has grown by half since it was opened, or 32 MB if that is more.
+func (m *stepMark) goGrew() bool {
+	return m.forGo && gopace.Live() >= m.goLive+max(m.goLive/2, 32<<20)
+}
+
+// stepNow is the time the steps go by. It stands still while a heap that is
+// checked looks at all it has, which would else have its steps be short, late and
+// many, and its marks open for longer than a script's.
+func (h *Heap) stepNow() time.Time { return time.Now().Add(-h.steps.checking) }
+
+// notCounted ends a check that began at start.
+func (h *Heap) notCounted(start time.Time) { h.steps.checking += time.Since(start) }
+
+// stepDue reports whether a step may be made between two turns of the host's,
+// which need not allocate: once four times as long has passed as the last took,
+// or a cycle of Go's has run that found much more alive (AfterGoCycle).
+func (h *Heap) stepDue() bool {
+	m := &h.steps
+	return m.on && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow().Sub(m.ended) >= 4*m.took)
+}
+
+// openedFor has a major collection that is due, but which nobody waits for, be
+// made in steps if it is long enough to be worth it, and reports whether it is:
+// also where one is open. quiet says that it is Polled's, at whose end the heap
+// gives back what it can.
+func (h *Heap) openedFor(quiet bool) bool {
+	m := &h.steps
+	if h.cfg.Steps.Every != 0 {
+		return false // whose steps come with minor collections alone
+	}
+	if !m.on {
+		if !h.inSteps() || h.inUse() < stepsLeast || h.cfg.Stress != 0 {
+			return false
+		}
+		m.hold = true
+		h.collectMinor()
+		m.hold = false
+		if !m.on {
+			h.openMark()
+		}
+	}
+	m.quiet, m.forGo = m.quiet || quiet, m.forGo || !quiet
+	return true
+}
+
+// lastStep ends the open mark, right after a minor collection.
+func (h *Heap) lastStep() {
+	m := &h.steps
+	quiet, forGo, onGo, inUse := m.quiet, m.forGo, m.onGo, m.from
+	m.quiet, m.forGo = false, false
+	if quiet {
+		h.givingBack = true
+	}
+	h.minorTrigger = h.cfg.MinorTrigger
+	h.collectMajor()
+	h.givingBack = false
+	h.goCycleDue(m.goNear)
+	dead := uint64(0)
+	if now := h.onGo(); now < onGo {
+		dead = onGo - now
+	}
+	if quiet {
+		h.giveBack(dead)
+		h.quietNext(inUse)
+	} else if forGo && dead != 0 {
+		gopace.Dropped(dead)
+	}
+}
+
+// markRest is the last step's own part, right after a minor collection: all
+// that is on the lists, and what a function's caches and its compiled code were
+// given. What they name is weak, or as good as a root, and changes at every
+// fill, of which the runtime has a list of its own (TraceFilled). v's visits are
+// a major collection's from here on.
+func (h *Heap) markRest(v *Visitor) {
+	m := &h.steps
+	m.stats.Finished++
+	h.beginStep()
+	for i := range m.large {
+		h.worklist = append(h.worklist, m.large[i].ref)
+	}
+	m.large = m.large[:0]
+	if h.TraceFilled != nil {
+		h.TraceFilled(v)
+	}
+	h.beginWalks()
+	for _, p := range m.walks {
+		p.TracePayload(v)
+	}
+	clear(m.walks)
+	m.walks = m.walks[:0]
+	v.liveBytes, v.liveCount = v.liveBytes+m.liveBytes, v.liveCount+m.liveCount
+}
+
+// endMark closes a mark in steps: the lines it reached are the ones in use.
+func (h *Heap) endMark() {
+	m := &h.steps
+	m.on, m.minors = false, 0
+	m.starts = nil // goStack has them
+	h.lineMark = 1
+	m.ephemerons = m.ephemerons[:0]
+	for _, ch := range h.cage.chunks {
+		if !ch.committed {
+			continue
+		}
+		for _, blk := range ch.blocks {
+			blk.reachedLines()
+		}
+	}
+}
+
+// reachedLines has the lines that a mark in steps reached be the marked ones.
+func (b *blockMeta) reachedLines() {
+	marks := &b.hdr.lineMarks
+	for l := 0; l < LinesPerBlock; l += 8 {
+		w := (*uint64)(unsafe.Pointer(&marks[l]))
+		*w = *w >> 1 & 0x0101010101010101
+	}
+}
+
+// oldObjects are all there are, in a heap that knows its objects one by one,
+// right after a minor collection.
+func (h *Heap) oldObjects() []Ref {
+	h.settleSpans()
+	all := make([]Ref, 0, len(h.spans.objs)+len(h.oldLOS))
+	for _, o := range h.spans.objs {
+		all = append(all, o.ref)
+	}
+	for _, e := range h.oldLOS {
+		all = append(all, e.ref)
+	}
+	return all
+}
+
+// checkStep, in a heap that knows its objects one by one, looks after a step at
+// every object and record that the open mark has been through, and fails where
+// one refers to an object that is not reached: a store that no barrier told of.
+func (h *Heap) checkStep() {
+	m := &h.steps
+	reached := h.alsoLive
+	listed := make(map[Ref]bool, len(m.work)+len(m.large))
+	for _, ref := range m.work {
+		listed[ref] = true
+	}
+	for _, a := range m.large {
+		listed[a.ref] = true
+	}
+	recordListed := make(map[recordRef]bool, len(m.records))
+	for _, rr := range m.records {
+		recordListed[rr] = true
+	}
+	var by Ref
+	var rec recordRef
+	of := func() string {
+		if by != RefNull {
+			return h.nameObject(by)
+		}
+		return h.nameRecord(rec.table, rec.id)
+	}
+	v := &Visitor{h: h, isMajor: true, asMajor: true}
+	v.onVisitRef = func(ref Ref) {
+		if c := h.Header(ref).Color(); c != reached && c != ColorImmortal {
+			panic("heap: a mark in steps has been through " + of() + ", which refers to " + h.nameObject(ref) + ", not reached")
+		}
+	}
+	v.onRecord = func(table RecordTable, id uint32) {
+		if s := h.records[table].slots; int(id) < len(s) && s[id].inUse && s[id].mark != h.recordMarkGen {
+			panic("heap: a mark in steps has been through " + of() + ", which has " + h.nameRecord(table, id) + ", not reached")
+		}
+	}
+	for _, ref := range h.oldObjects() {
+		hdr := h.Header(ref)
+		if hdr.Kind == KindPropStore {
+			// Looked at with its object, whose barrier tells of it. One that the
+			// stack alone holds has an object the mark has not come to.
+			continue
+		}
+		if hdr.Color() == reached && !listed[ref] && hdr.Kind != KindEphemeronTable {
+			by = ref
+			h.scan(ref, v)
+		}
+	}
+	by = RefNull
+	// What the runtime lists elsewhere, a template's caches and its code, the
+	// last step visits by that (TraceFilled).
+	told := &Visitor{h: h, asMajor: true, told: true, onVisitRef: v.onVisitRef, onRecord: v.onRecord}
+	for tbl := range h.records {
+		v := v
+		if RecordTable(tbl) == RecordTemplate {
+			v = told
+		}
+		for id, s := range h.records[tbl].slots {
+			if rec = (recordRef{RecordTable(tbl), uint32(id)}); s.inUse && s.rec != nil && s.mark == h.recordMarkGen && !recordListed[rec] {
+				s.rec.TraceRecord(v)
+			}
+		}
+	}
+	Ran.StepLooks.Add(1)
+}
+
+// checkSteps, in such a heap, marks once more, at a stroke, at the end of a mark
+// in steps, and fails where that reaches an object or a record that the steps
+// did not. It leaves the marks as they were.
+func (h *Heap) checkSteps() {
+	all := h.oldObjects()
+	var had []Ref
+	kept := make(map[Ref]bool, len(all))
+	for _, ref := range all {
+		hdr := h.Header(ref)
+		if hdr.Color() == h.liveColor {
+			kept[ref] = true
+			had = append(had, ref)
+		}
+		hdr.Flags &^= ColorMask
+	}
+	var records []recordRef
+	keptRecord := map[recordRef]bool{}
+	for tbl := range h.records {
+		for id, s := range h.records[tbl].slots {
+			if s.inUse && s.mark == h.recordMarkGen {
+				rr := recordRef{RecordTable(tbl), uint32(id)}
+				records, keptRecord[rr] = append(records, rr), true
+			}
+		}
+	}
+	traced := make([]bool, len(h.tracedRefs.slots))
+	for i, s := range h.tracedRefs.slots {
+		traced[i] = s.inUse && s.mark == h.tracedRefs.markGen
+	}
+	s, ephemerons, loose := &h.goStack, append([]Ref(nil), h.ephemerons...), h.loose
+	before, starts := s.before, s.starts
+	s.starts, s.ready = make([]uint64, len(starts)), false
+	h.ephemerons, h.loose = nil, nil
+	settled := h.steps.settled
+	h.steps.settled = nil
+	h.nextRecordMark()
+	h.beginTracedRefsMajor()
+	if h.HoldAtoms != nil {
+		h.HoldAtoms(false)
+	}
+	h.steps.known = kept
+	if h.OnMajorStart != nil {
+		h.OnMajorStart()
+	}
+	h.markAll(&Visitor{h: h, isMajor: true})
+	h.steps.known = nil
+	if h.HoldAtoms != nil {
+		h.HoldAtoms(true)
+	}
+
+	found := 0
+	for _, ref := range all {
+		if h.Header(ref).Color() != h.liveColor {
+			continue
+		}
+		if found++; !kept[ref] {
+			panic("heap: a mark in steps has not reached " + h.nameObject(ref) + ", of " + h.holderOf(ref, all))
+		}
+	}
+	for tbl := range h.records {
+		for id, sl := range h.records[tbl].slots {
+			if sl.inUse && sl.mark == h.recordMarkGen && !keptRecord[recordRef{RecordTable(tbl), uint32(id)}] {
+				panic("heap: a mark in steps has not reached " + h.nameRecord(RecordTable(tbl), uint32(id)))
+			}
+		}
+	}
+	Ran.Steps.Add(1)
+	Ran.StepsKept.Add(uint64(len(had)))
+	Ran.StepsMore.Add(uint64(len(had) - found))
+
+	s.before, s.starts, s.ready = before, starts, false
+	h.ephemerons, h.loose = ephemerons, loose
+	h.steps.settled = settled
+	for _, ref := range had {
+		hdr := h.Header(ref)
+		hdr.Flags = hdr.Flags&^ColorMask | h.liveColor
+	}
+	for _, rr := range records {
+		h.records[rr.table].slots[rr.id].mark = h.recordMarkGen
+	}
+	for i := range h.tracedRefs.slots {
+		s := &h.tracedRefs.slots[i]
+		if s.inUse && s.mark == h.tracedRefs.markGen && !traced[i] {
+			panic(fmt.Sprintf("heap: a mark in steps has not reached the traced reference %d, of %#x", i, uint64(s.val)))
+		}
+		if s.mark = 0; traced[i] {
+			s.mark = h.tracedRefs.markGen
+		}
+	}
+}
+
+// unknown fails for ref, which the second mark comes to and the steps did not:
+// here, where the calls say by what.
+func (m *stepMark) unknown(h *Heap, ref Ref) {
+	if c := h.Header(ref).Color(); c == ColorImmortal || c == h.liveColor {
+		return
+	}
+	m.known = nil
+	panic("heap: a mark in steps has not reached " + h.nameObject(ref) + ", of " + h.holderOf(ref, h.oldObjects()))
+}
+
+// nameRecord names a record, with what it says of itself, if it does.
+func (h *Heap) nameRecord(table RecordTable, id uint32) string {
+	rec := h.records[table].slots[id].rec
+	of := ""
+	if s, ok := rec.(fmt.Stringer); ok {
+		of = ", " + s.String()
+	}
+	return fmt.Sprintf("the record %d of table %d (%T%s)", id, table, rec, of)
+}
+
+func (h *Heap) nameObject(ref Ref) string {
+	hdr := h.Header(ref)
+	return fmt.Sprintf("%#x (kind %d, flags %#x, %d bytes)", ref, hdr.Kind, hdr.Flags, h.AllocSize(ref))
+}
+
+// holderOf is one of all that is marked and refers to ref, a record that does,
+// or the roots that do.
+func (h *Heap) holderOf(ref Ref, all []Ref) string {
+	found := false
+	v := &Visitor{h: h, isMajor: true, asMajor: true}
+	v.onVisitRef = func(r Ref) { found = found || r == ref }
+	v.onRecord = func(RecordTable, uint32) {}
+	for _, o := range all {
+		if h.Header(o).Color() == h.liveColor {
+			if h.scan(o, v); found {
+				return h.nameObject(o)
+			}
+		}
+	}
+	for tbl := range h.records {
+		for id, sl := range h.records[tbl].slots {
+			if sl.inUse && sl.rec != nil && sl.mark == h.recordMarkGen {
+				if sl.rec.TraceRecord(v); found {
+					return fmt.Sprintf("the record %d of table %d (%T)", id, tbl, sl.rec)
+				}
+			}
+		}
+	}
+	for _, r := range []struct {
+		name  string
+		trace func()
+	}{
+		{"a stack of values", func() {
+			for _, st := range h.stacks {
+				st.prepareAndTrace(v, false)
+			}
+		}},
+		{"a handle", func() { h.prepareAndTraceHandles(v, false) }},
+		{"a root of the host", func() { h.traceHostRoots(v) }},
+		{"the runtime's roots", func() { h.TraceRoots(v) }},
+	} {
+		if r.trace(); found {
+			return r.name
+		}
+	}
+	return "the goroutine's stack, a slot that may hold a number, or what a major collection keeps last"
+}

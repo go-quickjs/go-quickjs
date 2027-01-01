@@ -691,7 +691,7 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 				"regFree", "regFreeTyped", "cbFree", "nativeCtxs",
 				"heap", "refs", "scratch", "heapStack", "shapeTable", "templateTable", "realmTable", "moduleTable", "codeTable",
 				"mainRealm", "realmStack", "strConsts", "weakRefs", "finalizers", "pendingCleanups", "objFinalizers", "young",
-				"hostHeld", "runtimeTail", "cachedShapes", "unboundThis":
+				"hostHeld", "runtimeTail", "filled", "cachedShapes", "unboundThis":
 				continue
 			}
 			if m.visit == nil && keptForSpeed["Runtime."+st.Field(i).Name] {

@@ -159,3 +159,51 @@ func TestBuiltStoresOfOthers(t *testing.T) {
 	h.CollectMajor()
 	runtime.KeepAlive(root)
 }
+
+// TestEndBuiltSkippedDuringSteps verifies that EndBuilt skips tenure while an
+// incremental major mark is open (h.steps.on), keeping newly touched records
+// on h.touchedRecords with s.touched set so the next minor GC hands them on.
+func TestEndBuiltSkippedDuringSteps(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{
+		MinorTrigger: 32 << 20,
+		Steps:        StepMode{On: true, Small: true, Objects: 1},
+		Checks:       Checks{Poison: true, VerifyMinor: true, VerifyHeap: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	obj, err := h.AllocObject(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &testShapeRecord{proto: obj}
+	id := h.RegisterRecord(RecordShape, rec)
+	h.TraceRoots = func(v *Visitor) {
+		v.VisitRef(obj)
+		v.VisitRecord(RecordShape, id)
+	}
+	h.CollectMajor()
+	// Start an incremental major mark and verify h.steps.on is active.
+	h.steps.on = true
+	h.EnterNoGC()
+	from := h.BeginBuilt()
+	h.TouchRecord(RecordShape, id)
+	top, err := h.AllocObject(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := h.NewHostRoot(ObjectValue(top))
+	h.EndBuilt(from, root)
+	h.LeaveNoGC()
+
+	if !h.records[RecordShape].slots[id].touched {
+		t.Error("EndBuilt cleared s.touched while an incremental mark was open")
+	}
+	if !h.IsYoung(top) {
+		t.Error("EndBuilt tenured objects while an incremental mark was open")
+	}
+	h.steps.on = false
+	runtime.KeepAlive(root)
+}

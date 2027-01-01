@@ -31,10 +31,23 @@ type jitYoung struct {
 	entries []*jitRegEntry
 	learned []*jitLearned
 	pools   []*abi.ObjectPool
+	// filled is what has been listed since a mark in steps was opened, which
+	// each minor collection hands on (filledCaches).
+	filled struct {
+		entries []*jitRegEntry
+		learned []*jitLearned
+		pools   []*abi.ObjectPool
+	}
+	// looking is that a look ahead asks what a sweep would do, which writes
+	// nothing (jitState's ask).
+	looking bool
 	// looked counts what the collections looked at of the JIT's -- a minor
 	// one what is listed here, any the code with all its function learned
 	// (traceJITRegEntryStrong) -- for tests.
 	looked uint64
+	// major numbers the major collections (jitState's majorTraceGen), and
+	// swept counts, for tests, the times one swept what a function learned.
+	major, swept uint64
 	// probe is told each pool of the walk under way, checkJITListed's, in
 	// place of visiting it.
 	probe func(*abi.ObjectPool)
@@ -44,6 +57,7 @@ type jitYoung struct {
 // object, a closure or a pool, weak or not. What a compile in the background
 // learns in is a copy, listed nowhere (jitLearnedCopy).
 func (l *jitLearned) took() {
+	l.clean = 0
 	if y := l.lists; y != nil && l.young == 0 {
 		y.learned = append(y.learned, l)
 		l.young = int32(len(y.learned))
@@ -60,6 +74,7 @@ func (l *jitLearned) dropped() {
 
 // entry lists e, code installed, with the objects its keep names, or parked.
 func (y *jitYoung) entry(e *jitRegEntry) {
+	e.clean = 0
 	if e.young == 0 {
 		y.entries = append(y.entries, e)
 		e.young = int32(len(y.entries))
@@ -135,6 +150,23 @@ func (y *jitYoung) sweep(isLive func(heap.Ref) bool, isRecordLive func(heap.Reco
 			sweepJITTargetsWeak(e, isLive)
 		}
 	}
+}
+
+// handOn has what is listed looked at again by the last step of the open mark in
+// steps, in a minor collection, which forgets it.
+func (y *jitYoung) handOn() {
+	f := &y.filled
+	for _, e := range y.entries {
+		if e != nil {
+			f.entries = append(f.entries, e)
+		}
+	}
+	for _, l := range y.learned {
+		if l != nil {
+			f.learned = append(f.learned, l)
+		}
+	}
+	f.pools = append(f.pools, y.pools...)
 }
 
 // forget empties the lists, once a collection has looked at what they name.

@@ -65,8 +65,12 @@ func (a *api) unhold(n int) {
 	a.held = a.held[:n]
 }
 
-// walker is the walk of wasm's objects of the collection v is of.
-func (a *api) walker(v *heap.Visitor) *engine.Walker {
+// walker is the walk of wasm's objects of the collection v is of, which begins
+// at p. A collection that marks in steps walks from there once more at its end:
+// nothing tells it what a script or wasm's code has written meanwhile into what
+// the walk had been at.
+func (a *api) walker(v *heap.Visitor, p heap.Payload) *engine.Walker {
+	v.WalksFrom(p)
 	a.walk.Gen, a.visitor = v.TracedGen(), v
 	return &a.walk
 }
@@ -99,35 +103,35 @@ func (a *api) checkWalked(stays func(heap.TracedRef) bool) {
 // TracePayload walks the table a WebAssembly.Table stands for.
 func (d *tableData) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v).Table(d.t)
+		d.a.walker(v, d).Table(d.t)
 	}
 }
 
 // TracePayload walks the global a WebAssembly.Global stands for.
 func (d *globalData) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v).Global(d.g)
+		d.a.walker(v, d).Global(d.g)
 	}
 }
 
 // TracePayload walks the struct or array an opaque object stands for.
 func (d *gcSlot) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v).Ref(d.ref)
+		d.a.walker(v, d).Ref(d.ref)
 	}
 }
 
 // TracePayload walks the exception a WebAssembly.Exception stands for.
 func (d *exceptionData) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v).Ref(engine.ExnRef(d.e))
+		d.a.walker(v, d).Ref(engine.ExnRef(d.e))
 	}
 }
 
 // TracePayload walks the function an exported function calls.
 func (s *funcSlot) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		s.a.walker(v).Function(s.fn)
+		s.a.walker(v, s).Function(s.fn)
 	}
 }
 
@@ -145,7 +149,7 @@ func (d *instanceData) TracePayload(v *heap.Visitor) {
 		v.VisitRef(heap.Ref(d.exports))
 	}
 	if v.IsMajor() {
-		d.a.walker(v).Instance(d.inst)
+		d.a.walker(v, d).Instance(d.inst)
 	}
 }
 
@@ -200,7 +204,7 @@ func (inst *installation) TracePayload(v *heap.Visitor) {
 		visitObj(val)
 	}
 	if v.IsMajor() {
-		w := a.walker(v)
+		w := a.walker(v, inst)
 		w.Calls(a.calls)
 		for _, r := range a.held {
 			w.Ref(r)

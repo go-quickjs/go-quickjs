@@ -253,7 +253,9 @@ func TestRuntimeNearTheGoLimit(t *testing.T) {
 	for i := 0; i < len(host); i += 4096 {
 		host[i] = 1
 	}
-	r := newTestRuntime(t, Config{})
+	// Without the checks, whose lists of all objects are garbage that Go's
+	// collector, off until the limit is set, leaves: 17 GB with marks in steps.
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}})
 	defer r.Close()
 	run := func(fn *bytecode.Function) {
 		if _, err := r.Run(fn); err != nil {

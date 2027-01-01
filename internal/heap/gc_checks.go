@@ -49,6 +49,8 @@ type CheckRuns struct {
 	Gaps                     atomic.Uint64 // blocks given holes between their objects
 	VerifyMinor, VerifyHeap  atomic.Uint64
 	Remembered               atomic.Uint64 // minor collections that began with a look at every old object
+	Steps, StepLooks         atomic.Uint64 // marks in steps that were compared with one at a stroke, and steps after which all that was reached was looked at
+	StepsKept, StepsMore     atomic.Uint64 // the objects those marks kept, and those of them that the stroke did not find
 }
 
 // Ran are the process's. A run of tests that is to have a check prints them at
@@ -58,8 +60,8 @@ var Ran CheckRuns
 
 // String is the counts in one line, each after its check's name.
 func (c *CheckRuns) String() string {
-	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, verify-minor %d, verify-heap %d, remembered %d",
-		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load())
+	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d",
+		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load())
 }
 
 // Stress is the kind of collection a heap makes at every safepoint.
@@ -82,7 +84,7 @@ const stressWhole = 500
 // (spaceSpent), a script has not a thousand more of them.
 func (h *Heap) dueIn() int {
 	switch {
-	case h.cfg.Stress == 0, h.majorDue:
+	case h.cfg.Stress == 0, h.gcDue, h.majorDue, h.markDue:
 		return 1
 	case h.cfg.Every != 0:
 		return h.cfg.Every
@@ -93,16 +95,29 @@ func (h *Heap) dueIn() int {
 // Checked reports whether h checks the code around it at all.
 func (h *Heap) Checked() bool { return h.cfg.Checks != (Checks{}) }
 
+// Stressed reports whether h collects at safepoints for Checks' Stress alone.
+func (h *Heap) Stressed() bool { return h.cfg.Stress != 0 }
+
 // Due reports whether a Safepoint would collect, or let go of what the host
 // dropped, for a caller whose safepoints are not brought about (OnDue). In a
-// heap under Checks' Stress it does so each Every times it is asked, and where a
-// major one is due without it.
+// heap under Checks' Stress it honors dueIn and returns true immediately for
+// any real collection trigger.
 func (h *Heap) Due() bool {
-	if h.cfg.Stress != 0 && h.cfg.Every > 1 {
-		h.asked++
-		return h.asked%h.cfg.Every == 0 || h.majorDue
+	if h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.bgGoGCDone.Load() {
+		return true
 	}
-	return h.gcDue || h.majorDue || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
+	if h.cfg.Stress != 0 {
+		n := h.dueIn()
+		if n <= 1 {
+			return true
+		}
+		h.asked++
+		if h.asked%n == 0 {
+			h.stressSteps = n
+			return true
+		}
+	}
+	return false
 }
 
 // OfGos is how much of Go's heap is h's memory, where it is taken from there
@@ -127,7 +142,7 @@ func (h *Heap) OfGos() uint64 {
 // Asked reports whether a Safepoint would collect, or let go of what the host
 // dropped, now. Unlike Due it counts nothing.
 func (h *Heap) Asked() bool {
-	return h.gcDue || h.majorDue || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
+	return h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
 }
 
 // AskAgain says that the runtime could not collect at a safepoint: in a heap
@@ -135,7 +150,7 @@ func (h *Heap) Asked() bool {
 // allocation asks.
 func (h *Heap) AskAgain() {
 	if h.cfg.Stress != 0 {
-		h.setDue()
+		h.askStress()
 	}
 }
 
@@ -144,6 +159,7 @@ func (h *Heap) AskAgain() {
 func (h *Heap) SetChecks(c Checks) {
 	h.reconcileConsumed()
 	h.cfg.Checks = c
+	h.stressSteps = 0
 	h.gapped = h.gapped || c.Gaps && h.goStack.on
 	if !h.lists() {
 		h.spans = spanSet{fresh: h.spans.fresh}
@@ -152,9 +168,21 @@ func (h *Heap) SetChecks(c Checks) {
 		h.spans.fresh = nil
 	}
 	if c.Stress != 0 {
-		h.setDue()
+		h.askStress()
 	}
 	h.reconcileLimit()
+}
+
+// TracedRefsLiveCount returns the number of slots of traced references in use.
+func (h *Heap) TracedRefsLiveCount() int { return h.tracedRefs.liveCount }
+
+// SetSteps changes how h's major collections mark, for a test of a heap that
+// stands. A mark that is open is ended.
+func (h *Heap) SetSteps(m StepMode) {
+	if h.steps.on {
+		h.CollectMajor()
+	}
+	h.cfg.Steps = m
 }
 
 // Poisons reports whether h overwrites what dies (Checks' Poison), and so

@@ -287,6 +287,9 @@ type jitRegEntry struct {
 	// learned of what they met, one each, sorted by pc, with how often it
 	// does (jitRegOddKeySeen). Past the fields the handlers read.
 	odd []jitOddSite
+	// clean is jitLearned's of what the code names. Past the fields the
+	// handlers read.
+	clean uint64
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -5691,6 +5694,7 @@ func (r *Runtime) jitRegStepNextSeen(f *frame, e *jitRegEntry, rpc int, st *iter
 					// result every step returns is read natively.
 					keptShape[struct{}](r, p)
 				}
+				l.took()
 				l.stepResults = append(l.stepResults, jitStepResult{pc: int32(rpc), shape: r.rememberObj(p), done: done, value: value})
 				learned = true
 			}

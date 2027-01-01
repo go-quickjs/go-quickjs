@@ -182,6 +182,10 @@ func (*closureCode) sweepJITWeak(bool, func(heap.Ref) bool, func(heap.RecordTabl
 func (*Runtime) traceJITRoots(*heap.Visitor)                        {}
 func (*Runtime) traceJITKeptTemplates(_ *heap.Visitor, mark func()) { mark() }
 func (*Runtime) jitDrainRest(*restLayout)                           {}
+func (*Runtime) jitMajorStarts()                                    {}
+func (*Runtime) traceJITFilled(*heap.Visitor, func(*shape))         {}
+func (*closureCode) jitApart() bool                                 { return false }
+func (*Runtime) jitLookPart(*heap.Visitor, bool) bool               { return false }
 func (*Runtime) sweepJITWeak(bool, func(heap.Ref) bool)             {}
 func (*Runtime) checkJITListed()                                    {}
 
@@ -447,6 +451,8 @@ type jitHeld struct{}
 
 func jitHeldOf(*propCache, *jitHeld)               {}
 func (*Runtime) jitCountHeld(*propCache, *jitHeld) {}
+
+func (cc *closureCode) traceCallFeed(*heap.Visitor) {}
 
 // jitFillCache and jitFillKeyed are never called without the JIT
 // (fillCache, fillKeyed).

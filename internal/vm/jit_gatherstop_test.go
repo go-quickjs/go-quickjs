@@ -165,7 +165,7 @@ func TestJITGatherStopped(t *testing.T) {
 				// workers), and may stop at fewer places than the one that
 				// counted them, none past its last.
 				if u := unreached.Load(); u*10 > runs.Load() {
-					t.Errorf("%d of %d runs did not reach their stop", u, runs.Load())
+					countErrorf(t, "%d of %d runs did not reach their stop", u, runs.Load())
 				}
 			})
 			for _, every := range []bool{false, true} {

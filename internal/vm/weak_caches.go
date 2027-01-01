@@ -38,10 +38,21 @@ type youngCaches struct {
 	inits []*closureCode
 }
 
-// cacheTook lists c, a property site's cache, for the next minor
-// collection where what it was just filled with is young.
+// filledCaches are the caches that have been filled since a mark in steps was
+// opened, with whatever it was: each minor collection hands on what it had
+// listed (youngCaches). A mark reads a template once, and a look ahead finds
+// most of them to name nothing that will die (heap's lookAhead), before the
+// last step, which looks at these as they are then.
+type filledCaches struct {
+	props []*propCache
+	calls []*closureCode
+}
+
+// cacheTook lists c, a property site's cache, for the next minor collection
+// where what it was just filled with is young, and for the last step of an open
+// mark in steps whatever it is.
 func (r *Runtime) cacheTook(c *propCache) {
-	if r.isYoungHolder(c.p1) || r.isYoungHolder(c.p2) {
+	if r.isYoungHolder(c.p1) || r.isYoungHolder(c.p2) || r.heap.MarkOpen() {
 		r.cacheListed(c)
 	}
 }
@@ -66,7 +77,7 @@ func (r *Runtime) cacheListed(c *propCache) {
 // cacheMoved lists c, a cache copied from another, whose stores listed that
 // one.
 func (r *Runtime) cacheMoved(c *propCache) {
-	if c.poly != nil || r.isYoungHolder(c.p1) || r.isYoungHolder(c.p2) {
+	if c.poly != nil || r.isYoungHolder(c.p1) || r.isYoungHolder(c.p2) || r.heap.MarkOpen() {
 		r.cacheListed(c)
 	}
 }
@@ -108,6 +119,9 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 	}
 	for _, cc := range r.young.calls {
 		w.calls(cc)
+		if h := cc.regSeenOf(); h != cc {
+			w.calls(h)
+		}
 		cc.sweepJITWeak(false, w.isLive, w.isRecordLive)
 	}
 	inits := r.young.inits[:0]
@@ -124,7 +138,61 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 			delete(r.strConsts, k)
 		}
 	}
+	if r.heap.MarkOpen() {
+		r.filled.props = append(r.filled.props, r.young.props...)
+		r.filled.calls = append(r.filled.calls, r.young.calls...)
+	}
 	r.young.cachesForget()
+}
+
+// traceFilledCaches visits, in the last step of a mark in steps, what a template
+// visits of its caches (templateRecord's TraceRecord), of those filled since the
+// mark was opened. Whether the mark has reached the template that a site is of
+// is not known: a shape that one no longer alive has met may live once longer.
+func (r *Runtime) traceFilledCaches(v *heap.Visitor) {
+	ask := r.askCachedShape
+	// The sites whose roots have waited for their number until now are listed as
+	// these get it.
+	r.shapes.flushPendingShapes()
+	r.filled.props = append(r.filled.props, r.young.props...)
+	r.filled.calls = append(r.filled.calls, r.young.calls...)
+	for _, c := range r.filled.props {
+		r.traceShared(v, c)
+		c.shapes(ask)
+	}
+	for _, cc := range r.filled.calls {
+		cc.callShapes(ask)
+	}
+	for _, cc := range r.young.inits {
+		if r.heap.IsRecordLive(heap.RecordTemplate, cc.recordID) {
+			cc.initShapes(ask)
+		}
+	}
+	r.traceJITFilled(v, ask)
+}
+
+// sweepFilledCaches empties, in a major collection, those of the caches filled
+// since a mark in steps was opened that name what died: a look ahead may have
+// found their templates to name nothing of the kind.
+func (r *Runtime) sweepFilledCaches(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
+	w := cacheSweep{isMajor: true, isLive: isLive, isRecordLive: isRecordLive}
+	for _, c := range r.filled.props {
+		w.prop(c)
+	}
+	for _, cc := range r.filled.calls {
+		w.calls(cc)
+		if h := cc.regSeenOf(); h != cc {
+			w.calls(h)
+		}
+	}
+	for _, cc := range r.young.inits {
+		if !cc.recordDead && cc.ctorInit != nil {
+			w.init(cc)
+		}
+	}
+	clear(r.filled.props)
+	clear(r.filled.calls)
+	r.filled.props, r.filled.calls = r.filled.props[:0], r.filled.calls[:0]
 }
 
 // askCachedShapes lists, for the end of the major collection under way, the
@@ -142,34 +210,47 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 // They are as many as the caches have entries.
 func (r *Runtime) askCachedShapes(cc *closureCode) {
 	ask := r.askCachedShape
-	site := func(c *propCache) {
-		ask(c.shape)
-		ask(c.next)
-		if c.poly != nil {
-			for i := range c.poly.n {
-				ask(c.poly.entries[i].shape)
-				ask(c.poly.entries[i].next)
-			}
-			c.poly.seenShapes(ask)
-		}
-	}
-	if ci := cc.ctorInit; ci != nil {
-		ask(ci.from)
-		ask(ci.to)
-	}
+	cc.initShapes(ask)
 	for i := range cc.ic {
-		site(&cc.ic[i])
+		cc.ic[i].shapes(ask)
 	}
 	if cc.fwd != nil {
 		for i := range cc.fwd {
-			site(&cc.fwd[i])
+			cc.fwd[i].shapes(ask)
 		}
 	}
+	cc.callShapes(ask)
+}
+
+// shapes calls f with each shape the property site c knows a receiver by, or
+// gives it.
+func (c *propCache) shapes(f func(*shape)) {
+	f(c.shape)
+	f(c.next)
+	if c.poly != nil {
+		for i := range c.poly.n {
+			f(c.poly.entries[i].shape)
+			f(c.poly.entries[i].next)
+		}
+		c.poly.seenShapes(f)
+	}
+}
+
+// callShapes calls f with the shapes that the constructions of cc's call caches
+// start and end at, and initShapes with those of its initializer's stores.
+func (cc *closureCode) callShapes(f func(*shape)) {
 	for i := range cc.regCalls {
 		if cf := cc.regCalls[i].ctor; cf != nil {
-			ask(cf.root)
-			ask(cf.final)
+			f(cf.root)
+			f(cf.final)
 		}
+	}
+}
+
+func (cc *closureCode) initShapes(f func(*shape)) {
+	if ci := cc.ctorInit; ci != nil {
+		f(ci.from)
+		f(ci.to)
 	}
 }
 
@@ -183,8 +264,9 @@ func (r *Runtime) askCachedShape(sh *shape) {
 
 // keepCachedShapes visits, at the end of a major collection's marking, the
 // shapes the functions' caches name whose prototype is alive. A shape
-// reaches others and their prototypes, which are asked again.
-func (r *Runtime) keepCachedShapes(v *heap.Visitor, mark func()) {
+// reaches others and their prototypes, which are asked again. Before a look
+// ahead it is not the last time: a prototype may yet be found alive.
+func (r *Runtime) keepCachedShapes(v *heap.Visitor, mark func(), last bool) {
 	for again := true; again; {
 		again = false
 		shapes := r.cachedShapes
@@ -206,14 +288,17 @@ func (r *Runtime) keepCachedShapes(v *heap.Visitor, mark func()) {
 		// What marking met of further functions' caches joins them.
 		r.cachedShapes = append(left, r.cachedShapes...)
 	}
-	clear(r.cachedShapes)
-	r.cachedShapes = r.cachedShapes[:0]
+	if last {
+		clear(r.cachedShapes)
+		r.cachedShapes = r.cachedShapes[:0]
+	}
 }
 
 // cacheSweep empties the caches that name what a collection found dead:
 // objects, and in a major, whose records can die too, shapes.
 type cacheSweep struct {
 	isMajor      bool
+	looking      bool // it is a look ahead, which writes nothing (heap's Looking)
 	isLive       func(heap.Ref) bool
 	isRecordLive func(heap.RecordTable, uint32) bool
 }
@@ -223,7 +308,7 @@ func (w *cacheSweep) deadObj(o Object) bool {
 }
 
 func (w *cacheSweep) deadShape(sh *shape) bool {
-	return w.isMajor && sh != nil && (sh.recordDead || (sh.recordID != 0 && !w.isRecordLive(heap.RecordShape, sh.recordID)))
+	return w.isMajor && sh.dead(w.isRecordLive)
 }
 
 func (w *cacheSweep) deadEntry(c *propCache) bool {
@@ -283,7 +368,7 @@ func (w *cacheSweep) prop(c *propCache) {
 			c.instanceProto = siteOwnNames
 		}
 	}
-	if p != nil && p.n == 0 && p.mega == nil && !p.hasSeen() {
+	if p != nil && p.n == 0 && p.mega == nil && !p.hasSeen() && !w.looking {
 		c.poly = nil
 	}
 	if lost && c.fills > 1+maxPolyEntries {

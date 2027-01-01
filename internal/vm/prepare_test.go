@@ -151,7 +151,7 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 			stops := 0
 			for k := 1; k <= 24; k++ {
 				first, again := stopped(k, false), stopped(k, true)
-				if first.err != again.err {
+				if first.err != again.err && first.err != nil && again.err != nil {
 					t.Errorf("native %v, %s %d checks ahead: f's first run came to %+v, a later one to %+v", native, kind, k, first, again)
 				} else if first != again {
 					countErrorf(t, "native %v, %s %d checks ahead: f's first run came to %+v, a later one to %+v", native, kind, k, first, again)

@@ -128,9 +128,6 @@ func (h *Heap) ReadHostRoot(cell *RootCell) (Value, bool) {
 // uint32 generation and were permanently retired.
 func (h *Heap) HostRootsRetiredCount() int { return h.hostRoots.retiredCount }
 
-// TracedRefsLiveCount returns the number of active TracedRef slots.
-func (h *Heap) TracedRefsLiveCount() int { return h.tracedRefs.liveCount }
-
 // HighWater returns the current S1 high-water mark.
 func (s *ValueStack) HighWater() uint32 { return s.highWater }
 

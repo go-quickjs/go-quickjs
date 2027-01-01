@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"math/bits"
 	"os"
 	"slices"
@@ -24,6 +25,41 @@ import (
 // at all that is old for what no barrier told of (heap.Checks' Remembered), and
 // where N is 1 VerifyMinor's walk after each as well.
 var heapChecksDefault = heapChecksOf(os.Getenv)
+
+// heapSteps has major collections mark in steps (heap.Config's Steps):
+// QJS_GC_STEPS is 1 for that, or, for a test, "small", which has small heaps do
+// so too, or "every=N,objects=K,hold=M", with ",nursery=KB" after it or not
+// (heap.StepMode). It is to stay at 32 bytes: the linker puts it between two of
+// the runtime's variables that the layout lock holds, runtime.writeBarrier and
+// runtime.gcController, and no lever moves these apart by what it grows.
+var heapSteps = heapStepsOf(os.Getenv("QJS_GC_STEPS"))
+
+func heapStepsOf(s string) (m heap.StepMode) {
+	switch s {
+	case "", "0":
+		return m
+	case "1":
+		return heap.StepMode{On: true}
+	case "small":
+		return heap.StepMode{On: true, Small: true}
+	}
+	m.On = true
+	nursery := 0
+	for _, part := range strings.Split(s, ",") {
+		name, n, _ := strings.Cut(part, "=")
+		k, err := strconv.Atoi(n)
+		to := map[string]*int{"every": &m.Every, "objects": &m.Objects, "hold": &m.Hold, "nursery": &nursery}[name]
+		if err != nil || k < 1 || to == nil {
+			panic("QJS_GC_STEPS=" + s + ": not 1, small or every=N,objects=K,hold=M,nursery=KB")
+		}
+		*to = k
+	}
+	if nursery > math.MaxInt32 {
+		panic("QJS_GC_STEPS=" + s + ": not 1, small or every=N,objects=K,hold=M,nursery=KB")
+	}
+	m.Nursery = int32(nursery)
+	return m
+}
 
 func heapChecksOf(getenv func(string) string) heap.Checks {
 	c := heap.Checks{
@@ -108,8 +144,8 @@ const (
 // initHeap attaches a StickyImmix engine heap and ValueStack to the runtime.
 // On any failure, partial mappings are immediately released and
 // the error is returned to be recorded as r.initErr.
-func (r *Runtime) initHeap(checks heap.Checks, stackSize int, hooks *heap.ReserveHooks) error {
-	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns}
+func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks) error {
+	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps}
 	cfg.Records[heap.RecordShape] = realmShapes
 	if n := heapHeld.Load(); n != 0 {
 		cfg.MinorTrigger, cfg.MajorMinBytes = n, n
@@ -138,14 +174,29 @@ func (r *Runtime) initHeap(checks heap.Checks, stackSize int, hooks *heap.Reserv
 	h.TraceRoots = r.traceHeapRoots
 	h.TraceLast = func(v *heap.Visitor, mark func()) {
 		r.traceJITKeptTemplates(v, mark)
-		r.keepCachedShapes(v, mark)
+		r.keepCachedShapes(v, mark, true)
 	}
+	h.LookAhead = func(v *heap.Visitor, mark func()) { r.keepCachedShapes(v, mark, false) }
+	h.LookPart = r.jitLookPart
+	h.TraceFilled = r.traceFilledCaches
+	h.SweepFilled = r.sweepFilledCaches
 	h.OnDue = r.collectSoon
+	if checks.Stress != 0 {
+		h.AskAgain()
+	}
 	h.OnExhausted = func() { panic(ErrMemoryLimit) }
 	h.InFrame = func() bool { return r.frameDepth > 0 }
 	h.StackAtom = r.visitStackAtom
-	h.OnMajorStart = r.atoms.beginMark
+	h.OnMajorStart = func() {
+		r.atoms.beginMark()
+		if !h.MarksAgain() {
+			r.jitMajorStarts()
+		}
+	}
 	h.OnVisitAtom = r.atoms.visitAtom
+	h.TraceAtoms = r.atoms.visitAll
+	h.HoldAtoms = r.atoms.holdMarks
+	h.KeepsAtom = r.atoms.keeps
 	h.RegisterWeakSweeper(r.sweepWeakCollections)
 	if h.Poisons() {
 		h.OnBeforeMinor = func() {
@@ -216,7 +267,7 @@ func (r *Runtime) PollGoGC() {
 			return
 		}
 	}
-	r.heap.Safepoint()
+	r.heap.SafepointAfter(1)
 	r.heap.ClearStack()
 }
 
@@ -246,7 +297,29 @@ func (r *Runtime) collectSoon(within int) {
 		return
 	}
 	r.setBackEdges(min(r.backEdges, within))
+	ran := r.stressCallsRan()
 	r.interruptCounter = min(r.interruptCounter, within)
+	r.stressCalls = r.interruptCounter + ran
+}
+
+// stressRan is how many back edges or calls, whichever were more, the runtime
+// has run since it was last asked, for a heap under Checks' Stress: a poll may
+// come sooner than the heap asked for it (collectSoon), as one of the JIT's
+// stress does after three back edges.
+func (r *Runtime) stressRan() int {
+	n := max(r.stressEdges-r.edgeClock(), r.stressCallsRan(), 1)
+	r.stressEdges, r.stressCalls = r.edgeClock(), r.interruptCounter
+	return n
+}
+
+// stressCallsRan is stressRan's of calls alone. Their counter is armed anew
+// only once it has run out (checkInterruptPoll), and stands higher then than
+// it did: all that was left of it has run.
+func (r *Runtime) stressCallsRan() int {
+	if n := r.stressCalls - r.interruptCounter; n >= 0 {
+		return n
+	}
+	return r.stressCalls
 }
 
 // safepointGC runs an engine-heap collection if due. Must ONLY be called at
@@ -267,7 +340,11 @@ func (r *Runtime) safepointGC() {
 		r.heap.AskAgain()
 		return
 	}
-	r.heap.Safepoint()
+	if r.heap.Stressed() {
+		r.heap.SafepointAfter(r.stressRan())
+	} else {
+		r.heap.Safepoint()
+	}
 	r.heap.ClearStack()
 }
 

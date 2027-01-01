@@ -363,3 +363,48 @@ func TestLostStoreCannotBeHidden(t *testing.T) {
 		t.Errorf("its verdict is %q", line)
 	}
 }
+
+// What a realm keeps of a Program its layout's record holds: the template of
+// one that has run twice, and has run again since a major collection. Where that
+// begins the record is touched, and the look finds it where it is not
+// (heap's MisTell).
+func TestKeptProgramsAreTold(t *testing.T) {
+	t.Parallel()
+	for _, s := range rerunScripts {
+		for _, told := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, told %v", s.name, told), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
+				noGoCycles(t, r)
+				fn := compileForTest(t, s.src)
+				run := func(what string) []string {
+					t.Helper()
+					runProgramForTest(t, r, fn)
+					l := r.heap.Unremembered()
+					if told && len(l) != 0 {
+						t.Errorf("%s: not told of: %q", what, l)
+					}
+					return l
+				}
+				run("the first run")
+				r.heap.CollectMinor()
+				if told {
+					run("the second run")
+					// It has not run since the first of the two.
+					r.heap.CollectMajor()
+					r.heap.CollectMajor()
+					run("a run after major collections")
+					r.heap.CollectMinor()
+					run("the last run")
+					return
+				}
+				r.heap.MisTell(func(owner heap.Ref) heap.Ref { return owner })
+				l := run("the second run")
+				r.heap.EndCollections()
+				if !slices.ContainsFunc(l, func(s string) bool { return strings.Contains(s, "of table 0 (*vm.shapeRecord)") }) {
+					t.Errorf("the planted fault is not found: %q", l)
+				}
+			})
+		}
+	}
+}

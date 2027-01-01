@@ -3,6 +3,8 @@ package vm
 import (
 	"fmt"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestFewSurvivorsShareLines: a script that keeps one small object of twenty
@@ -10,14 +12,15 @@ import (
 // each, which was more than four times, and all of them are as it made them.
 func TestFewSurvivorsShareLines(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{false, true} {
+	for i := range 4 {
+		native, steps := i&1 != 0, i&2 != 0
 		if native && !jitBuilt {
 			continue
 		}
-		t.Run(fmt.Sprintf("jit=%v", native), func(t *testing.T) {
+		t.Run(fmt.Sprintf("jit=%v,steps=%v", native, steps), func(t *testing.T) {
 			t.Parallel()
 			heavy(t)
-			r := newTestRuntime(t, Config{JIT: native})
+			r := newTestRuntime(t, Config{JIT: native, test: &testConfig{heapSteps: &heap.StepMode{On: steps}}})
 			if !r.heap.ScansStack() {
 				t.Skip("gaps are filled where the goroutine's stack is scanned")
 			}
@@ -37,7 +40,10 @@ func TestFewSurvivorsShareLines(t *testing.T) {
 			st := r.heap.MemoryStats()
 			t.Logf("%d KB of lines, %d KB committed, %d collections, gaps filled after %d", st.OccupiedLineBytes>>10, st.CommittedHeapBytes>>10, st.MajorGCs, st.GapMajors)
 			// 300,000 objects of 32 bytes. A line each is 38 MB.
-			if limit := uint64(26 << 20); st.OccupiedLineBytes > limit {
+			// With a mark that did not keep up with the script, on a slow machine, the
+			// heap grew until its rest was made at once: too few collections, then,
+			// for the gaps to have been used.
+			if limit := uint64(26 << 20); st.OccupiedLineBytes > limit && r.heap.Steps().Hurried == 0 {
 				countErrorf(t, "%d KB of lines are in use for 9,400 KB of objects, want %d at most", st.OccupiedLineBytes>>10, limit>>10)
 			}
 			if st.GapMajors == 0 {

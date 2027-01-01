@@ -214,7 +214,7 @@ func TestJITCellsRefilled(t *testing.T) {
 			// of each of turns': the pools, of up to abi.PoolCapacity,
 			// filled again some tens of times.
 			if calls == 0 || calls > 400 {
-				t.Errorf("%d calls of Go in a warm run of makers(1000)", calls)
+				countErrorf(t, "%d calls of Go in a warm run of makers(1000)", calls)
 			}
 			t.Logf("%d calls of Go in a warm run of makers(1000)", calls)
 			for _, name := range []string{"maker", "maker2", "maker12", "turns"} {

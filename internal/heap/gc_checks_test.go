@@ -133,3 +133,180 @@ func TestCheckRef(t *testing.T) {
 	h.TraceRoots = func(v *Visitor) { v.VisitRef(small + 1) }
 	h.CollectMajor()
 }
+
+// TestStressBackoffAcrossEarlySafepoints checks that SafepointAfter honors
+// dueIn exponential backoff and fixed Every intervals even when called early,
+// while running real due collections immediately, and that Due backs off once
+// stressed reaches stressWhole.
+func TestStressBackoffAcrossEarlySafepoints(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exponential backoff with early polls", func(t *testing.T) {
+		t.Parallel()
+		h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Stress: StressMinor}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		var minor uint64
+		h.OnAfterMinor = func(MemoryStats) { minor++ }
+		for range 10000 {
+			h.SafepointAfter(3)
+		}
+		// 500 at 1 (3 steps >= 1), 500 at 2 (3 steps >= 2), 500 at 4 (~2 calls),
+		// 500 at 8 (~3 calls), 500 at 16 (~6 calls), 500 at 32 (~11 calls)...
+		// Total is well under 3000 (vs 10000 without backoff).
+		if minor < stressWhole*2 || minor >= 3000 {
+			t.Fatalf("minor collections = %d after 10000 SafepointAfter(3), want in [%d, 3000)", minor, stressWhole*2)
+		}
+	})
+
+	t.Run("fixed Every interval", func(t *testing.T) {
+		t.Parallel()
+		h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Stress: StressMinor, Every: 10}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		var minor uint64
+		var lastWithin int
+		h.OnDue = func(n int) { lastWithin = n }
+		h.OnAfterMinor = func(MemoryStats) { minor++ }
+		for range 95 {
+			h.SafepointAfter(1)
+		}
+		if minor != 9 {
+			t.Fatalf("minor collections = %d after 95 SafepointAfter(1) with Every=10, want 9", minor)
+		}
+		if lastWithin != 5 {
+			t.Fatalf("last OnDue within = %d, want 5", lastWithin)
+		}
+	})
+
+	t.Run("real triggers are never delayed", func(t *testing.T) {
+		t.Parallel()
+		h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Stress: StressMinor, Every: 1000}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		var minor, major uint64
+		h.OnAfterMinor = func(MemoryStats) { minor++ }
+		h.OnAfterMajor = func(MemoryStats) { major++ }
+
+		// Arm stressSteps < need.
+		h.SafepointAfter(1)
+		if minor != 0 || major != 0 {
+			t.Fatalf("unexpected early collection: minor=%d major=%d", minor, major)
+		}
+
+		// Real gcDue must collect immediately.
+		h.setDue()
+		h.SafepointAfter(1)
+		if minor != 1 {
+			t.Fatalf("gcDue delayed: minor=%d, want 1", minor)
+		}
+
+		// RequestMajorGC must collect immediately.
+		h.SafepointAfter(1)
+		h.RequestMajorGC()
+		h.SafepointAfter(1)
+		if major != 1 {
+			t.Fatalf("RequestMajorGC delayed: major=%d, want 1", major)
+		}
+
+		// RequestMark must collect immediately.
+		h.SafepointAfter(1)
+		h.RequestMark()
+		h.SafepointAfter(1)
+		if major != 2 {
+			t.Fatalf("RequestMark delayed: major=%d, want 2", major)
+		}
+	})
+
+	t.Run("Due backs off after stressWhole", func(t *testing.T) {
+		t.Parallel()
+		h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Stress: StressMinor}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		var minor uint64
+		h.OnAfterMinor = func(MemoryStats) { minor++ }
+		for range stressWhole * 2 {
+			h.Safepoint()
+		}
+		if got := h.dueIn(); got != 4 {
+			t.Fatalf("dueIn after %d stressed collections = %d, want 4", stressWhole*2, got)
+		}
+		// Due should return true once every 4 calls, and the immediately
+		// following SafepointAfter(1) must perform that collection.
+		dueCount := 0
+		before := minor
+		for range 12 {
+			if h.Due() {
+				dueCount++
+				h.SafepointAfter(1)
+			}
+		}
+		if dueCount != 3 || minor-before != 3 {
+			t.Fatalf("Due returned true %d times and collected %d times in 12 calls with dueIn=4, want 3 and 3", dueCount, minor-before)
+		}
+	})
+}
+
+// TestSpanSetListAllSortedAfterPoison verifies that incremental merging in
+// listAll keeps spanSet.all strictly sorted across minor collections and
+// poisonDead filtering, and that objectOf finds live objects while rejecting
+// dead and out-of-bounds addresses.
+func TestSpanSetListAllSortedAfterPoison(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true, VerifyHeap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	sc := h.OpenHandleScope()
+	defer h.CloseHandleScope(sc)
+
+	var live, dead []Ref
+	for round := range 4 {
+		for i := range 32 {
+			ref, err := h.AllocFlatASCIIString("0123456789abcdef")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (i+round)%2 == 0 {
+				h.PinRef(ref)
+				live = append(live, ref)
+			} else {
+				dead = append(dead, ref)
+			}
+		}
+		h.CollectMinor()
+		h.listAll()
+		all := h.spans.all
+		for i := 1; i < len(all); i++ {
+			if all[i].ref <= all[i-1].ref {
+				t.Fatalf("round %d: spans.all not strictly sorted at %d: %#x <= %#x", round, i, all[i].ref, all[i-1].ref)
+			}
+		}
+		for _, ref := range live {
+			if got := h.spans.objectOf(placeOf(ref)); got != ref {
+				t.Fatalf("round %d: objectOf(live %#x) = %#x", round, ref, got)
+			}
+			if got := h.spans.objectOf(placeOf(ref) + 8); got != ref {
+				t.Fatalf("round %d: objectOf(live+8 %#x) = %#x", round, ref, got)
+			}
+		}
+		for _, ref := range dead {
+			if got := h.spans.objectOf(placeOf(ref)); got != 0 {
+				t.Fatalf("round %d: objectOf(dead %#x) = %#x, want 0", round, ref, got)
+			}
+		}
+		if got := h.spans.objectOf(^uintptr(0) &^ 7); got != 0 {
+			t.Fatalf("round %d: objectOf(out-of-bounds) = %#x, want 0", round, got)
+		}
+	}
+}

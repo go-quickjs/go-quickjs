@@ -3,6 +3,7 @@
 package wasmjs_test
 
 import (
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -51,17 +52,18 @@ func TestHeapWasmInstanceCycle(t *testing.T) {
 			{"thrown", `const v = {}; const e = inst(() => { throw v }); v.e = e; try { e.call(1); throw "none" } catch (x) { if (x !== v) throw x } return [e, v]`},
 			{"memory", `const m = new WebAssembly.Memory({initial: 1}), b = m.buffer; b.m = m; return [m, b]`},
 		} {
-			t.Run(shape.name, func(t *testing.T) {
-				// Serial: the tier's own subtest looks at the modules it
-				// was given as its function returns.
-				rt := newRuntime(t)
-				mod, err := rt.Eval(`globalThis.mod = new WebAssembly.Module(` + watBytes(t, cycleModule) + `)`)
-				if err != nil {
-					t.Fatal(err)
-				}
-				mode(mod)
-				const n = 100
-				if _, err := rt.Eval(`
+			for _, inSteps := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, in steps %v", shape.name, inSteps), func(t *testing.T) {
+					// Serial: the tier's own subtest looks at the modules it
+					// was given as its function returns.
+					rt := newRuntime(t)
+					mod, err := rt.Eval(`globalThis.mod = new WebAssembly.Module(` + watBytes(t, cycleModule) + `)`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					mode(mod)
+					const n = 100
+					if _, err := rt.Eval(`
 					const inst = f => new WebAssembly.Instance(mod, {m: {f}}).exports;
 					const tag = new WebAssembly.Tag({parameters: ["externref"]});
 					const make = () => { ` + shape.src + ` };
@@ -69,22 +71,37 @@ func TestHeapWasmInstanceCycle(t *testing.T) {
 					// The mode asks that the module ran.
 					inst(x => x).call(1);
 					(() => { for (let i = 0; i < ` + strconv.Itoa(n) + `; i++) refs.push(make().map(o => new WeakRef(o))) })();`); err != nil {
-					t.Fatal(err)
-				}
-				alive := func() string {
-					t.Helper()
+						t.Fatal(err)
+					}
 					if err := rt.RunJobs(); err != nil {
 						t.Fatal(err)
 					}
-					rt.GC()
-					return eval(t, rt, `globalThis.out = Math.max(...refs[0].map((_, k) => refs.filter(r => r[k].deref() !== undefined).length))`)
-				}
-				left, _ := strconv.Atoi(alive())
-				// A word of Go's stack may name one or two still.
-				if left > 3 {
-					t.Errorf("%d of %d are alive after a collection", left, n)
-				}
-			})
+					alive := func() string {
+						t.Helper()
+						return eval(t, rt, `globalThis.out = Math.max(...refs[0].map((_, k) => refs.filter(r => r[k].deref() !== undefined).length))`)
+					}
+					if inSteps {
+						// The cycles are old by now, and a mark in steps comes to
+						// them no more than one at a stroke.
+						h := hostaccess.VM(rt).Heap()
+						h.SetChecks(heap.Checks{Poison: true})
+						h.SetSteps(heap.StepMode{On: true, Every: 1, Objects: 500, Hold: 3})
+						for was, i := h.Steps().Finished, 0; h.Steps().Finished < was+2; i++ {
+							if i == 1000 {
+								t.Fatal("no mark in steps comes to its end")
+							}
+							h.CollectMinor()
+						}
+					} else {
+						rt.GC()
+					}
+					left, _ := strconv.Atoi(alive())
+					// A word of Go's stack may name one or two still.
+					if left > 3 {
+						t.Errorf("%d of %d are alive after a collection", left, n)
+					}
+				})
+			}
 		}
 	})
 }

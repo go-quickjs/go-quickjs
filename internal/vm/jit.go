@@ -1283,6 +1283,7 @@ func (r *Runtime) jitRegKeyOf(cl *closure) jitKey {
 	}
 	if cc.jitRegKey.Pointer == (weak.Pointer[bytecode.Function]{}) {
 		cc.jitRegKey = r.jitKeyOf(cl.fn)
+		r.jitCodeOfTemplate(cc)
 	}
 	return cc.jitRegKey
 }
@@ -2719,6 +2720,8 @@ type jitState struct {
 	// young lists what a minor collection looks at of the code and of what
 	// it learned.
 	young jitYoung
+	// look is what a look ahead has still to be at (jitLookPart).
+	look jitLook
 
 	// noContextFor and resumedAt are tests', set on a runtime's state
 	// (jitState); last, as noEntryRefusals. noContextFor is asked where Go
@@ -3657,6 +3660,9 @@ func (r *Runtime) jitState() *jitState {
 		r.jit = &jitState{rt: r, arena: jit.NewArenaFor(r.jitBudget()), stressBudget: int(r.jitStress.budget),
 			blFirst: JITBaselineFirst || r.jitTest.baselineFirst, blOnly: JITBaselineOnly || r.jitTest.baselineOnly,
 			blTier: JITBaselineTier || r.jitTest.baselineTier || r.jitBaseline}
+		// The major collections are counted from here on (jitMajorStarts):
+		// a mark may be open.
+		r.jitMajorStarts()
 		// Its code range reserved and its spare chunks made in the
 		// background, ahead of its first placing: a placing writes no
 		// page the first time.

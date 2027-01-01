@@ -106,7 +106,7 @@ func TestBaselineRoutinesMarking(t *testing.T) {
 			})
 			nativeMarking(t, false)
 			if exits[0] != exits[1] {
-				t.Errorf("%d exits, %d while marking", exits[0], exits[1])
+				countErrorf(t, "%d exits, %d while marking", exits[0], exits[1])
 			}
 		})
 	}

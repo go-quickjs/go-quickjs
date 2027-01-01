@@ -48,6 +48,14 @@ func (r *Runtime) isSharedLiteral(o Object) bool {
 	return o != 0 && o != absentHolder && r.objIsArray(o) && r.objFlags(o)&objSharedElems != 0
 }
 
+// traceShared visits the array that the arrays of a literal share, where c is
+// the site of one that has it: the site's own, which alone keeps it.
+func (r *Runtime) traceShared(v *heap.Visitor, c *propCache) {
+	if (c.shape == nil || c.shape == noShape) && r.isSharedLiteral(c.p1) {
+		v.VisitRef(heap.Ref(c.p1))
+	}
+}
+
 // arrayOverShared makes a distinct array over t's complete shared store.
 func (r *Runtime) arrayOverShared(t Object) Object {
 	store := r.heap.ObjElemsStore(heap.Ref(t))

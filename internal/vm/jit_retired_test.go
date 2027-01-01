@@ -108,7 +108,7 @@ function long(n, m) { let s = 0; for (let q = 0; q < m; q++) { s += many(n); s +
 	run(fmt.Sprintf("long(%d, %d)", n, rounds))
 	t.Logf("%d of %d rounds under native code; at most %d codes retired, %d at the last; %d flushed", native, rounds, most, end, r.jit.flushed)
 	if native < rounds/2 || r.jit.flushed < 4*n {
-		t.Fatalf("%d rounds under native code, %d codes flushed: the test no longer lets code go under a run", native, r.jit.flushed)
+		countFatalf(t, "%d rounds under native code, %d codes flushed: the test no longer lets code go under a run", native, r.jit.flushed)
 	}
 	if most > n {
 		t.Errorf("%d codes retired at once under one run, of %d functions", most, n)
@@ -172,7 +172,7 @@ function warm() { let s = 0; for (let i = 0; i < 3000; i++) for (const g of gs) 
 			t.Logf("%d codes let go of, %d under a call's levels, %d left open", dropped, under, open)
 			// Only native handlers run a native level's callee.
 			if under == 0 && (c.name != "handlers" || r.jitInOn()) {
-				t.Errorf("no code let go of under a call's levels: the test tests nothing")
+				countErrorf(t, "no code let go of under a call's levels: the test tests nothing")
 			}
 			if open+len(s.regRetired) != 0 {
 				t.Errorf("%d codes no level runs left open, %d entries retired at the end", open, len(s.regRetired))

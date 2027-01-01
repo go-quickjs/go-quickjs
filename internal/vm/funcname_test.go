@@ -89,7 +89,9 @@ func funcNameEval(t *testing.T, r *Runtime, src string) string {
 // answers, and nothing allocated however many the reads -- a name is made a
 // string once.
 func TestFunctionNameReadsMakeNothing(t *testing.T) {
-	// Serial: it counts allocations.
+	// Serial: it counts allocations, with the collector held off: what a
+	// runtime makes anew after a cycle of Go's is ten times a run's own.
+	holdCollector(t)
 	for _, native := range []bool{true, false} {
 		r := funcNameRuntime(t, nativeConfig(native), "")
 		for _, c := range funcNameWant {

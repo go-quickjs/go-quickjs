@@ -545,6 +545,8 @@ type runtimeTail struct {
 	// young are the functions' caches the next minor collection looks
 	// through (youngCaches).
 	young youngCaches
+	// filled are those filled while a mark in steps is open (filledCaches).
+	filled filledCaches
 	// cachedShapes are the shapes a major collection under way has met in
 	// the caches of the functions it reached (askCachedShapes).
 	cachedShapes []*shape
@@ -566,6 +568,10 @@ type runtimeTail struct {
 	// keyStringsNew are the atoms whose keyStrings were made since the last
 	// collection. The others' strings are old, and what a minor one keeps.
 	keyStringsNew []Atom
+	// stressEdges and stressCalls are where edgeClock and interruptCounter
+	// stood at the last safepoint of a heap that collects after every so many
+	// back edges or calls (heap.Checks.Stress; stressRan).
+	stressEdges, stressCalls int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

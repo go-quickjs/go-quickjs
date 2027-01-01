@@ -115,6 +115,6 @@ func TestManyOpenUpvalues(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plain.openIndex.slots == nil {
-		t.Error("no frame's list was indexed")
+		countErrorf(t, "no frame's list was indexed")
 	}
 }

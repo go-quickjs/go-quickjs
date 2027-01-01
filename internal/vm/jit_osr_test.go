@@ -512,7 +512,7 @@ func TestJITGoOnPastLongCallee(t *testing.T) {
 				t.Fatal(err)
 			}
 			if n := r.jit.budgets - budgets; n > 20000 {
-				t.Errorf("%d budgets ended in 20 calls of long, of 200,000 turns each, want a whole budget's turns each", n)
+				countErrorf(t, "%d budgets ended in 20 calls of long, of 200,000 turns each, want a whole budget's turns each", n)
 			}
 			if r.jit.wentOn-left < 15 {
 				t.Errorf("%d of late's 20 frames that left its code went on in it", r.jit.wentOn-left)

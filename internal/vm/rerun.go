@@ -147,6 +147,7 @@ func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 		p = relistSites[struct{}](r, p, cl)
 	} else if p.kept == 0 {
 		p.kept = cl.recordID
+		r.keyTold(r.ownLayout(r.proto.object))
 	}
 	if p.rooms != nil {
 		// What the run's {} sites learned, the turn's end having read
@@ -164,7 +165,11 @@ func programTemplate[_ any](r *Runtime, fn *bytecode.Function) (*closure, *progr
 	if ps := sideOf[struct{}](r.ownLayout(r.proto.object)).programs; ps != nil {
 		if p := ps.byCode[weak.Make(fn)]; p != nil && p.kept != 0 {
 			if cl := r.templateTable[p.kept]; cl.realm == r.Realm {
-				p.ran = true
+				if !p.ran {
+					// The table holds the template from here on (traceKept).
+					p.ran = true
+					r.keyTold(r.ownLayout(r.proto.object))
+				}
 				if len(p.fns) != 0 {
 					var at, fn int
 					seedSites[struct{}](r, p, cl, &at, &fn)

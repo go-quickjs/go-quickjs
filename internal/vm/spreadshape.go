@@ -153,5 +153,7 @@ func spreadLayout[_ any](r *Runtime, c *forInKeys, o Object, from *shape) (*shap
 	}
 	sp.from[sp.next], sp.to[sp.next] = from, remember(to)
 	sp.next = (sp.next + 1) % spreadRoots
+	os.namesLayout(from)
+	os.namesLayout(to)
 	return to, sp.block
 }

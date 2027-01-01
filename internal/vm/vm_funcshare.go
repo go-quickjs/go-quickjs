@@ -158,6 +158,7 @@ func (r *Runtime) setSome(cc *closureCode, o Object) {
 	if !cc.someFnListed {
 		cc.someFnListed = true
 		r.someFns = append(r.someFns, cc)
+		r.heap.NamesWeakly(heap.RecordTemplate, cc.recordID)
 	}
 }
 

@@ -86,6 +86,21 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 		s := h.MemoryStats()
 		return float64(m.HeapAlloc+s.OccupiedLineBytes+s.LargeObjectBytes) / (1 << 20)
 	})
+	// waits is whether to give it another round: until a second major collection
+	// has ended, in ten rounds at most, or twice the eleven that a mark in steps
+	// was seen to take under the race detector.
+	rounds, ended := 0, uint64(0)
+	rt.Set("waits", func() bool {
+		s, most := h.MemoryStats(), 10
+		if rounds == 0 {
+			ended = s.MajorGCs
+		}
+		if h.Steps().Opened != 0 {
+			most = 22
+		}
+		rounds++
+		return rounds <= most && s.MajorGCs < ended+2
+	})
 	v, err := rt.Eval(`
 		var before = liveMB();
 		function ignore() {}
@@ -95,9 +110,9 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 		if (liveMB() - before < 8) throw new Error("the array is in no figure");
 		// This frame runs on, allocating nothing that would have the engine's
 		// heap collected for its size, and checks in, which is when it is
-		// for the time gone by (heap.Heap.Polled).
+		// for the time gone by (heap.Heap.Polled): in steps, a part at each.
 		var grown;
-		for (var k = 0; k < 10; k++) {
+		while (waits()) {
 			for (var i = 0; i < 100000; i++) {}
 			grown = liveMB() - before;
 			if (grown <= 8) break;
@@ -116,6 +131,6 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 		}
 	}
 	if grown := v.Float(); grown > 8 {
-		t.Errorf("%.1f MB is still live after the 16 MB array was let go of", grown)
+		t.Errorf("%.1f MB is still live after the 16 MB array was let go of, %d rounds and %d major collections ago", grown, rounds, h.MemoryStats().MajorGCs-ended)
 	}
 }

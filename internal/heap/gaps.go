@@ -121,11 +121,11 @@ func (h *Heap) untilAsMuchDied(n uint64) uint64 {
 // noteDied sets keptOf after a major collection, before which was bytes were in
 // use, had the heap grown since the one before it by more than the least that
 // makes one due: what little a host's own call finds says nothing.
-func (h *Heap) noteDied(was, last uint64) {
+func (h *Heap) noteDied(was, last, now uint64) {
 	if was < last+h.cfg.MajorMinBytes {
 		return
 	}
-	grown, now := was-last, h.inUse()
+	grown := was - last
 	if now >= was {
 		h.keptOf = 1
 		return

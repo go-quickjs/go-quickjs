@@ -38,7 +38,7 @@ func TestProgramKeepsItsTemplates(t *testing.T) {
 			}
 			r.heap.CollectMajor()
 			if got := r.heap.RecordCount(heap.RecordTemplate); got > count {
-				t.Errorf("%s, jit %v: %d templates after 300 runs, %d after 2", s.name, jit, got, count)
+				countErrorf(t, "%s, jit %v: %d templates after 300 runs, %d after 2", s.name, jit, got, count)
 			}
 			p := programsForTest(r).byCode[weak.Make(fn)]
 			if p == nil || p.kept == 0 {

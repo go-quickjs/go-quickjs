@@ -1,6 +1,10 @@
 package heap
 
-import "unsafe"
+import (
+	"fmt"
+	"time"
+	"unsafe"
+)
 
 const numRecordTables = 5
 
@@ -18,7 +22,9 @@ type Record interface {
 	// numbers held by this record.
 	TraceRecord(v *Visitor)
 	// SweepRecordWeak removes dead weak entries (caches, transitions, protoInfo.users).
-	// During minor GC, isRecordLive returns true for every in-use record.
+	// During minor GC, isRecordLive returns true for every in-use record. Under
+	// a look ahead (Heap.Looking) both say that all is alive, and note what is
+	// not: the record is to ask of each name it has, and to write nothing.
 	SweepRecordWeak(isMajor bool, isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)
 	// KillRecord zeroes all references held by the record and marks it dead
 	// before its record number is returned to the free list.
@@ -37,6 +43,8 @@ type recordSlot struct {
 	mark    uint32 // of a free slot, the next free one
 	touched bool
 	inUse   bool
+	clean   bool // a look ahead found that nothing it names weakly will die (lookAhead)
+	looked  bool // a look ahead has been at it, whatever has been written into it since
 }
 
 type recordRef struct {
@@ -69,7 +77,7 @@ func (h *Heap) RegisterRecord(table RecordTable, rec Record) uint32 {
 	s := &t.slots[id]
 	s.rec = rec
 	s.inUse = true
-	s.mark = 0
+	s.mark = 0 // an open mark comes to it by who is given its number
 	s.touched = true
 	t.live++
 	h.touchedRecords = append(h.touchedRecords, recordRef{table: table, id: id})
@@ -118,8 +126,25 @@ func (h *Heap) TouchRecord(table RecordTable, id uint32) {
 	if h.mistold != nil {
 		return // a test's planted fault (MisTell)
 	}
-	s.touched = true
+	s.touched, s.clean = true, false
 	h.touchedRecords = append(h.touchedRecords, recordRef{table: table, id: id})
+}
+
+// NamesWeakly is TouchRecord for the write of a name that keeps nothing alive:
+// a minor collection need not hear of it, but the last step of an open mark in
+// steps has to, which passes by what a look ahead has found clean.
+func (h *Heap) NamesWeakly(table RecordTable, id uint32) {
+	if h.steps.on {
+		h.TouchRecord(table, id)
+	}
+}
+
+// NamesLayout is NamesWeakly for the name of the layout of that number, which
+// is no news to the mark where it has reached the layout.
+func (h *Heap) NamesLayout(table RecordTable, id, layout uint32) {
+	if h.steps.on && layout != 0 && !h.isRecordReached(RecordShape, layout) {
+		h.TouchRecord(table, id)
+	}
 }
 
 // GetRecord returns the live Record at (table, id), or nil if absent/dead.
@@ -181,6 +206,10 @@ func (h *Heap) visitRecord(table RecordTable, id uint32, v *Visitor) {
 	if !s.inUse {
 		return
 	}
+	if v.onRecord != nil {
+		v.onRecord(table, id)
+		return
+	}
 	if v.onVisitRef != nil {
 		// Verifier mode: record tracing is handled via verifyRecordMark if active.
 		if h.verifyRecordSeen != nil {
@@ -192,10 +221,14 @@ func (h *Heap) visitRecord(table RecordTable, id uint32, v *Visitor) {
 		}
 		return
 	}
-	if !v.isMajor {
+	if s.mark == h.recordMarkGen {
 		return
 	}
-	if s.mark == h.recordMarkGen {
+	if !v.isMajor {
+		if v.notes {
+			s.mark = h.recordMarkGen
+			h.steps.records = append(h.steps.records, recordRef{table: table, id: id})
+		}
 		return
 	}
 	s.mark = h.recordMarkGen
@@ -242,15 +275,214 @@ func (h *Heap) sweepTouchedRecordsMinor() {
 	h.touchedRecords = h.touchedRecords[:0]
 }
 
-func (h *Heap) sweepRecordsMajor() {
-	isLive := h.isLiveMajor
-	isRecLive := func(table RecordTable, id uint32) bool {
-		if id == 0 || int(table) >= numRecordTables {
+// isRecordReached reports whether the mark of a major collection has reached a
+// record.
+func (h *Heap) isRecordReached(table RecordTable, id uint32) bool {
+	if id == 0 || int(table) >= numRecordTables {
+		return false
+	}
+	t := &h.records[table]
+	return int(id) < len(t.slots) && t.slots[id].inUse && t.slots[id].mark == h.recordMarkGen
+}
+
+// recordLook asks a record, by the sweep that is to come, whether it names
+// anything that is dead, or not reached yet: isLive and isRecordLive say that
+// all is alive, so that the sweep lets go of nothing, and dead that one was not.
+type recordLook struct {
+	h    *Heap
+	dead bool
+
+	// What is dead of it, the first: an object, or, where ref is 0, a record.
+	ref Ref
+	rec recordRef
+
+	object func(Ref) bool // isLive and isRecordLive, made once for all records
+	record func(RecordTable, uint32) bool
+}
+
+func (h *Heap) newLook() *recordLook {
+	l := &recordLook{h: h}
+	l.object, l.record = l.isLive, l.isRecordLive
+	return l
+}
+
+func (l *recordLook) isLive(ref Ref) bool {
+	if !l.dead && !l.h.isLiveMajor(ref) {
+		l.dead, l.ref = true, ref
+	}
+	return true
+}
+
+func (l *recordLook) isRecordLive(table RecordTable, id uint32) bool {
+	if !l.dead && !l.h.isRecordReached(table, id) {
+		l.dead, l.ref, l.rec = true, RefNull, recordRef{table: table, id: id}
+	}
+	return true
+}
+
+// what names what is dead.
+func (l *recordLook) what() string {
+	if l.ref != RefNull {
+		return "the object " + l.h.nameObject(l.ref)
+	}
+	if l.rec.id == 0 {
+		return GoneBefore
+	}
+	return fmt.Sprintf("the record %d of table %d", l.rec.id, l.rec.table)
+}
+
+// GoneBefore is what Ask says of a name that had nothing left to name: of what an
+// earlier collection found dead, or Go's.
+const GoneBefore = "what was gone before"
+
+// at reports whether the record in s names nothing that is dead.
+func (l *recordLook) at(s *recordSlot) bool {
+	l.dead = false
+	l.h.looking = true
+	s.rec.SweepRecordWeak(true, l.object, l.record)
+	l.h.looking = false
+	return !l.dead
+}
+
+// Looking reports whether the sweep of a record under way is a look ahead, which
+// is to write nothing (Record's SweepRecordWeak).
+func (h *Heap) Looking() bool { return h.looking }
+
+// Ask runs sweep, a sweep of the runtime's own, as a look ahead does and returns
+// what it named that is dead, or not reached yet: "" for nothing.
+func (h *Heap) Ask(sweep func(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)) string {
+	l := h.newLook()
+	was := h.looking
+	h.looking = true
+	sweep(l.object, l.record)
+	h.looking = was
+	if !l.dead {
+		return ""
+	}
+	return l.what()
+}
+
+// MarksAgain reports whether a mark is under way that only compares a mark in
+// steps with one at a stroke (checkSteps).
+func (h *Heap) MarksAgain() bool { return h.steps.known != nil }
+
+// LookAt asks the record as a look ahead does and reports whether it is clean,
+// for a test of what that writes: nothing. ok is false where there is none.
+func (h *Heap) LookAt(table RecordTable, id uint32) (clean, ok bool) {
+	t := &h.records[table]
+	if int(id) >= len(t.slots) || !t.slots[id].inUse || t.slots[id].rec == nil {
+		return false, false
+	}
+	return h.newLook().at(&t.slots[id]), true
+}
+
+// WillPassBy reports, for a test, whether the look ahead of the open mark is
+// done and the last step is to pass by the record.
+func (h *Heap) WillPassBy(table RecordTable, id uint32) bool {
+	t := &h.records[table]
+	return h.steps.on && h.steps.ahead && int(id) < len(t.slots) && t.slots[id].clean
+}
+
+// MarkOpen reports whether a mark in steps is open: what the caches of the
+// runtime take is to be listed for its last step.
+func (h *Heap) MarkOpen() bool { return h.steps.on }
+
+// Counted is a Record of which something is counted anew at each major
+// collection, once for each that lives: at a look ahead, or before its sweep.
+type Counted interface{ CountRecord() }
+
+func (s *recordSlot) count() {
+	if c, ok := s.rec.(Counted); ok {
+		c.CountRecord()
+	}
+}
+
+// lookedTables are the tables whose records a look ahead goes through: the
+// others have few.
+var lookedTables = [...]RecordTable{RecordShape, RecordTemplate}
+
+// lookRecords is how many records a look ahead goes through between two looks
+// at the clock.
+const lookRecords = 32
+
+// lookAhead does what it can of the last step's sweep before it, a part for
+// about as long as it is given, or, in a test, for as many records as a step
+// scans objects, and reports whether there is no more. The mark's list is empty
+// then, the roots have been read again, and nearly all that will be reached has
+// been. First it visits what the runtime keeps besides (LookAhead), which may
+// put something on the list again. Then it asks each record that is reached
+// whether it names anything that is not. One that does not is clean: marks only
+// grow, so that it stays so until something is written into it, of which the
+// record's barrier tells, or, of what a mark need not follow, NamesWeakly or a
+// list of the runtime's (SweepFilled). The last step passes by the clean ones.
+func (h *Heap) lookAhead(most time.Duration) bool {
+	m := &h.steps
+	start := h.stepNow()
+	h.busy = true
+	h.beginStep()
+	v := &Visitor{h: h, isMajor: true, stepping: true}
+	if h.LookAhead != nil && m.lookTable+m.lookAt == 0 {
+		h.LookAhead(v, func() { h.drainWorklist(v) })
+		h.stepLoose(v)
+	}
+	done := false
+	if len(h.worklist)+len(h.recordWorklist)+len(m.large) == 0 {
+		done = h.lookRecords(start, most) && (h.LookPart == nil || h.lookParts(v, start, most))
+	}
+	h.endStep(v)
+	h.busy = false
+	return done
+}
+
+func (h *Heap) lookRecords(start time.Time, most time.Duration) bool {
+	m := &h.steps
+	l := h.newLook()
+	test := h.cfg.Steps.Objects
+	for n := 1; m.lookTable < len(lookedTables); {
+		t := &h.records[lookedTables[m.lookTable]]
+		if m.lookAt++; m.lookAt >= len(t.slots) {
+			m.lookTable, m.lookAt = m.lookTable+1, 0
+			continue
+		}
+		s := &t.slots[m.lookAt]
+		if !s.inUse || s.rec == nil || s.mark != h.recordMarkGen || s.touched {
+			continue
+		}
+		s.clean = l.at(s)
+		m.stats.Looked++
+		if !s.looked {
+			s.looked = true
+			s.count()
+		}
+		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow().Sub(start) >= most {
 			return false
 		}
-		t := &h.records[table]
-		return int(id) < len(t.slots) && t.slots[id].inUse && t.slots[id].mark == h.recordMarkGen
 	}
+	return true
+}
+
+func (h *Heap) lookParts(v *Visitor, start time.Time, most time.Duration) bool {
+	m := &h.steps
+	test := h.cfg.Steps.Objects
+	for n := 1; ; n++ {
+		first := !m.lookPart
+		if m.lookPart = true; !h.LookPart(v, first) {
+			return true
+		}
+		if test != 0 && n > test || test == 0 && n%lookRecords == 0 && time.Since(start) >= most {
+			return false
+		}
+	}
+}
+
+func (h *Heap) sweepRecordsMajor() {
+	isLive := h.isLiveMajor
+	isRecLive := h.isRecordReached
+	if h.SweepFilled != nil {
+		h.SweepFilled(isLive, isRecLive)
+	}
+	look := h.newLook()
+	checked := h.lists()
 	// First sweep weak entries on all surviving records.
 	for tbl := RecordTable(0); tbl < numRecordTables; tbl++ {
 		t := &h.records[tbl]
@@ -260,8 +492,17 @@ func (h *Heap) sweepRecordsMajor() {
 				continue
 			}
 			s.touched = false
-			if s.mark == h.recordMarkGen && s.rec != nil {
+			if s.mark != h.recordMarkGen || s.rec == nil {
+				continue
+			}
+			if !s.looked {
+				s.count()
+			}
+			if !s.clean {
 				s.rec.SweepRecordWeak(true, isLive, isRecLive)
+				h.steps.stats.Swept++
+			} else if h.steps.stats.Passed++; checked && !look.at(s) {
+				panic(fmt.Sprintf("heap: the record %d of table %d (%T) names what has died, %s, which was written into it with no word to anyone since a look ahead", i, tbl, s.rec, look.what()))
 			}
 		}
 	}
@@ -270,6 +511,7 @@ func (h *Heap) sweepRecordsMajor() {
 		t := &h.records[tbl]
 		for i := 1; i < len(t.slots); i++ {
 			s := &t.slots[i]
+			s.clean, s.looked = false, false
 			if !s.inUse || s.mark == h.recordMarkGen {
 				continue
 			}

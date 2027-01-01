@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -157,6 +158,9 @@ type atomTable struct {
 	// marks tracks atoms visited during the current major GC (parallel to entries).
 	marks   []uint32
 	markGen uint32
+	// heldMarks and heldGen are the marks and markGen that holdMarks puts by.
+	heldMarks []uint32
+	heldGen   uint32
 	// allocGen increments on every allocSlot (new or recycled from free), so
 	// negative keyAtoms entries are invalidated even when a recycled slot is
 	// assigned without growing len(entries).
@@ -259,6 +263,9 @@ func (t *atomTable) allocSlot(e atomEntry) Atom {
 	}
 	idx := len(t.entries)
 	t.entries = append(t.entries, e)
+	if len(t.marks) == idx {
+		t.marks = append(t.marks, t.markGen) // for a mark in steps that is open: alive
+	}
 	return base + Atom(idx)
 }
 
@@ -309,9 +316,44 @@ func (t *atomTable) visitAtom(v *heap.Visitor, id uint32) {
 	}
 }
 
+// holdMarks puts the marks by for a second mark, or, where done, compares that
+// with the first, of a mark in steps, and puts the first's back.
+func (t *atomTable) holdMarks(done bool) {
+	if !done {
+		t.heldMarks, t.heldGen = slices.Clone(t.marks), t.markGen
+		return
+	}
+	marks, gen := t.heldMarks, t.heldGen
+	for i, m := range t.marks {
+		if e := &t.entries[i]; m == t.markGen && !e.dead && e.sym == 0 && (i >= len(marks) || marks[i] != gen) {
+			panic(fmt.Sprintf("vm: a mark in steps has not reached the atom %d of the table's own, %q", i, e.name))
+		}
+	}
+	t.marks, t.markGen, t.heldMarks = marks, gen, nil
+}
+
+// visitAll visits every atom there is, for the end of a mark in steps, which
+// lets none die.
+func (t *atomTable) visitAll(v *heap.Visitor) {
+	if n := len(t.entries) - len(t.marks); n > 0 {
+		t.marks = append(t.marks, make([]uint32, n)...)
+	}
+	base := t.baseLen()
+	for i := range t.entries {
+		if !t.entries[i].dead {
+			t.visitAtom(v, uint32(base+Atom(i)))
+		}
+	}
+}
+
+// keeps reports whether the atom id is never freed: an index, a static atom --
+// atomEmpty, which a deleted property has for its key, among them -- or one of
+// the names the runtimes share.
+func (t *atomTable) keeps(id uint32) bool { return Atom(id).IsIndex() || Atom(id) < t.dynamicBase() }
+
 // isLiveAtom reports whether atom a is alive after major-GC marking.
 func (t *atomTable) isLiveAtom(a Atom, isLive func(heap.Ref) bool) bool {
-	if a.IsIndex() || a < t.dynamicBase() {
+	if t.keeps(uint32(a)) {
 		return true
 	}
 	base := t.baseLen()

@@ -237,7 +237,7 @@ func TestMajorGoesByWhatDied(t *testing.T) {
 	} {
 		h.keptOf = 0
 		h.recordBytes = tc.left - (h.inUse() - h.recordBytes)
-		h.noteDied(tc.was, tc.last)
+		h.noteDied(tc.was, tc.last, h.inUse())
 		h.lastMajorInUse = 20 * mb
 		if got := h.nextMajor(); got < tc.want-1024 || got > tc.want+1024 {
 			t.Errorf("%s: due at %d bytes in use, want %d", tc.name, got, tc.want)
@@ -264,7 +264,7 @@ func TestMajorGoesByWhatDied(t *testing.T) {
 	}
 	h.lastMajorOfGos, h.lastMajorInUse = 0, 20*mb
 	h.keptOf = 0.5
-	if h.noteDied(20*mb+100, 20*mb); h.keptOf != 0.5 {
+	if h.noteDied(20*mb+100, 20*mb, h.inUse()); h.keptOf != 0.5 {
 		t.Errorf("a collection after 100 bytes made changed what is expected to live, to %v", h.keptOf)
 	}
 	h.recordBytes = 0

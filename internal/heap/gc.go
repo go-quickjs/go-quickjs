@@ -18,6 +18,12 @@ type Visitor struct {
 	probe      bool        // Probe's
 	skipsOld   bool        // a minor collection's, which passes over what inOldBlock says is old
 	remembered *remembered // the check's of that name
+	stepping   bool        // of a mark in steps, but for its last step
+	notes      bool        // a minor collection's, whose references, records and atoms an open mark is given too (noteRoot)
+	asMajor    bool        // onVisitRef is given what a major collection would visit
+	told       bool        // PassesCaches
+	onRecord   func(table RecordTable, id uint32)
+	budget     int // one more than the objects drainWorklistFast may still scan, 0 for all
 }
 
 // VisitRef marks ref if not yet live under the current collection.
@@ -29,10 +35,27 @@ func (v *Visitor) VisitRef(ref Ref) {
 		v.onVisitRef(ref)
 		return
 	}
+	if v.notes {
+		v.h.noteRoot(ref)
+	}
 	if v.skipsOld && v.h.inOldBlock(ref) {
 		return
 	}
 	v.h.visit(ref, v)
+}
+
+// Notes reports whether v is a minor collection's that gives an open mark what
+// the runtime's own lists have it visit: then also what only a major collection
+// needs of them, a layout or an atom.
+func (v *Visitor) Notes() bool { return v.notes }
+
+// VisitPassing is VisitRef for what a minor collection alone holds, as it has no
+// other to ask, and a major one lets go of: an open mark is not given it.
+func (v *Visitor) VisitPassing(ref Ref) {
+	notes := v.notes
+	v.notes = false
+	v.VisitRef(ref)
+	v.notes = notes
 }
 
 // VisitValue marks val if it holds a HeapRef or RecordNumber.
@@ -47,12 +70,12 @@ func (v *Visitor) VisitValue(val Value) {
 
 // IsMajor reports whether this visitor belongs to an active Major GC mark
 // phase (not minor GC or a verifier walk).
-func (v *Visitor) IsMajor() bool { return v.isMajor && v.onVisitRef == nil }
+func (v *Visitor) IsMajor() bool { return v.isMajor && (v.onVisitRef == nil || v.asMajor) }
 
 // IsVerifying reports whether this visitor is a read-only verifier walk that
 // must not mutate stack slots. Remembering's is none: it is to be given what a
 // minor collection would visit, and meets no stack.
-func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembered == nil }
+func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembered == nil && !v.asMajor }
 
 // Probe is a visitor that marks nothing: it calls f with each reference it is
 // given, and passes over records.
@@ -76,7 +99,7 @@ func (v *Visitor) SkipsAtoms() bool { return v.skipsOld }
 
 // VisitAtom marks a dynamic atom ID during collections.
 func (v *Visitor) VisitAtom(id uint32) {
-	if v.h.OnVisitAtom != nil && !v.skipsOld {
+	if v.h.OnVisitAtom != nil && (!v.skipsOld || v.notes) {
 		v.h.OnVisitAtom(v, id)
 	}
 }
@@ -91,6 +114,42 @@ func (h *Heap) RequestMajorGC() {
 	if h != nil && !h.closed {
 		h.majorDue = true
 		h.setDue()
+	}
+}
+
+// RequestMark is RequestMajorGC for who does without what has died since a mark
+// in steps was opened: one that is open is ended at the next safepoint, and else
+// one opened there, if the heap marks in steps and is large enough. Who finds
+// that too little was freed asks again.
+func (h *Heap) RequestMark() {
+	if h != nil && !h.closed {
+		h.markDue, h.gcDue = true, true
+		h.setDue()
+	}
+}
+
+// collectMark is what RequestMark asked for.
+func (h *Heap) collectMark() {
+	h.markDue = false
+	m := &h.steps
+	open := h.inSteps() && h.cfg.Steps.Every == 0 && h.inUse() >= stepsLeast
+	if !m.on && !open {
+		h.CollectMajor()
+		return
+	}
+	h.goStack.enter()
+	ending := m.on
+	m.hold = true
+	h.collectMinor()
+	m.hold = false
+	if !ending {
+		if !m.on {
+			h.openMark()
+		}
+		return
+	}
+	if m.on {
+		h.lastStep()
 	}
 }
 
@@ -154,6 +213,15 @@ func (h *Heap) AfterGoCycle() bool {
 	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) {
 		return false
 	}
+	h.goStack.enter()
+	open := h.steps.on
+	if h.openedFor(false) {
+		// Where one was open already the turn's safepoint makes a step of it: a
+		// host whose every turn comes after a cycle would else see it end late, or
+		// never, and Go's heap grow meanwhile.
+		h.steps.cycled = open
+		return !open
+	}
 	onGo := h.onGo()
 	h.CollectMajor()
 	if now := h.onGo(); now < onGo {
@@ -193,8 +261,19 @@ func (h *Heap) AgeForTest(d time.Duration) { h.majorEnd = h.majorEnd.Add(-d) }
 // let go of is the script's time lost, so that each collection that gives back
 // less than a sixteenth has the next wait twice as long, up to quietMost.
 func (h *Heap) collectQuiet() {
+	h.goStack.enter()
+	if h.openedFor(true) {
+		h.majorDue, h.quietDue = false, false
+		return
+	}
 	inUse := h.inUse()
 	h.CollectAll()
+	h.quietNext(inUse)
+}
+
+// quietNext says when Polled has the heap collected next, which has been for it
+// and had inUse in use before.
+func (h *Heap) quietNext(inUse uint64) {
 	if h.inUse() > inUse-inUse/16 {
 		h.quiet = min(2*h.quiet, quietMost)
 	} else {
@@ -205,7 +284,14 @@ func (h *Heap) collectQuiet() {
 // Safepoint checks for deferred GC work, background Go GC completions, or
 // Checks.Stress. Calling Safepoint inside a noGC critical section panics.
 // Returns immediately if the heap is closed.
-func (h *Heap) Safepoint() {
+func (h *Heap) Safepoint() { h.safepoint(0, true) }
+
+// SafepointAfter is Safepoint for a runtime poll that may fire sooner than
+// OnDue asked; under Checks.Stress it accumulates steps until dueIn elapses
+// while always running real collection triggers immediately.
+func (h *Heap) SafepointAfter(steps int) { h.safepoint(steps, false) }
+
+func (h *Heap) safepoint(steps int, force bool) {
 	if h.closed {
 		return
 	}
@@ -219,9 +305,20 @@ func (h *Heap) Safepoint() {
 		h.DrainHostRootCleanups()
 	}
 	if h.cfg.Stress != 0 {
+		if !force && !h.gcDue && !h.majorDue && !h.markDue && !h.quietDue && !h.stepDue() {
+			if steps < 1 {
+				steps = 1
+			}
+			h.stressSteps += steps
+			if need := h.dueIn(); h.stressSteps < need {
+				h.askStressIn(need - h.stressSteps)
+				return
+			}
+		}
+		h.stressSteps = 0
 		h.stressed++
-		if h.majorDue || h.cfg.Stress == StressMajor {
-			if !h.majorDue {
+		if h.majorDue || h.markDue || h.cfg.Stress == StressMajor {
+			if !h.majorDue && !h.markDue {
 				Ran.StressMajor.Add(1)
 			}
 			h.CollectMajor()
@@ -230,7 +327,7 @@ func (h *Heap) Safepoint() {
 			h.CollectMinor()
 		}
 		// The next safepoint is wanted too.
-		h.setDue()
+		h.askStress()
 		return
 	}
 	if h.quietDue {
@@ -241,7 +338,11 @@ func (h *Heap) Safepoint() {
 		h.CollectMajor()
 		return
 	}
-	if h.gcDue {
+	if h.markDue {
+		h.collectMark()
+		return
+	}
+	if h.gcDue || h.stepDue() {
 		h.CollectMinor()
 	}
 }
@@ -325,7 +426,7 @@ func (h *Heap) markLines(ref Ref, hdr *Header, size uint64) {
 	first := int(off >> LineShift)
 	last := int((off + uintptr(size) - 1) >> LineShift)
 	for l := first; l <= last; l++ {
-		blkHdr.lineMarks[l] = 1
+		blkHdr.lineMarks[l] |= h.lineMark
 	}
 }
 
@@ -340,10 +441,13 @@ func (h *Heap) visit(ref Ref, v *Visitor) {
 		if err := h.CheckRef(ref); err != nil {
 			panic(err)
 		}
+		if h.steps.known != nil && !h.steps.known[ref] {
+			h.steps.unknown(h, ref)
+		}
 	}
 	hdr := (*Header)(ptr)
 	c := hdr.Flags & ColorMask
-	if c == h.liveColor || c == ColorImmortal {
+	if c == h.liveColor || c == ColorImmortal || c == h.alsoLive {
 		return
 	}
 	if !v.isMajor && h.inOldBlock(ref) {
@@ -393,9 +497,9 @@ func (h *Heap) visit(ref Ref, v *Visitor) {
 		}
 		blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
 		first, last := off>>LineShift, (off+uintptr(sz)-1)>>LineShift
-		blkHdr.lineMarks[first] = 1
+		blkHdr.lineMarks[first] |= h.lineMark
 		for l := first + 1; l <= last; l++ {
-			blkHdr.lineMarks[l] = 1
+			blkHdr.lineMarks[l] |= h.lineMark
 		}
 	}
 
@@ -447,11 +551,15 @@ func (h *Heap) drainMarks(v *Visitor) {
 func (h *Heap) drainWorklistFast(v *Visitor) {
 	isMajor := v.isMajor
 	liveColor := h.liveColor
+	// The colors of what is not marked again: of a minor collection while a mark
+	// in steps is open, both that the old have.
+	marked := uint32(1)<<liveColor | uint32(1)<<(h.alsoLive&ColorMask) | 1<<ColorImmortal
 	scanning := h.goStack.on
 	basePtr := h.cage.basePtr
 	shapeSlots := h.records[RecordShape].slots
 	markGen := h.recordMarkGen
 	fastMark := is64Bit == 1 && !h.poisons()
+	lineMark := h.lineMark
 	var addLiveBytes, addLiveCount uint64
 
 	// markSlow handles unmarked refs for less common kinds or non-fastMark modes.
@@ -477,12 +585,12 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			off := (uintptr(r) << refShift) & BlockMask
 			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
 			if (off&127)+uintptr(sz) <= 128 {
-				blkHdr.lineMarks[off>>7] = 1
+				blkHdr.lineMarks[off>>7] |= lineMark
 			} else {
 				first := int(off >> 7)
 				last := int((off + uintptr(sz) - 1) >> 7)
 				for l := first; l <= last; l++ {
-					blkHdr.lineMarks[l] = 1
+					blkHdr.lineMarks[l] |= lineMark
 				}
 			}
 			addLiveBytes += sz
@@ -498,12 +606,12 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			off := (uintptr(r) << refShift) & BlockMask
 			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
 			if (off&127)+uintptr(sz) <= 128 {
-				blkHdr.lineMarks[off>>7] = 1
+				blkHdr.lineMarks[off>>7] |= lineMark
 			} else {
 				first := int(off >> 7)
 				last := int((off + uintptr(sz) - 1) >> 7)
 				for l := first; l <= last; l++ {
-					blkHdr.lineMarks[l] = 1
+					blkHdr.lineMarks[l] |= lineMark
 				}
 			}
 			addLiveBytes += sz
@@ -515,7 +623,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 				}
 				storeRef := ah.Elems - (ValueArrayHdrSize >> refShift)
 				sc := (*Header)(unsafe.Add(basePtr, uintptr(storeRef)<<refShift)).Flags & ColorMask
-				if sc == liveColor || sc == ColorImmortal {
+				if marked&(1<<sc) != 0 {
 					return
 				}
 			}
@@ -529,12 +637,12 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			off := (uintptr(r) << refShift) & BlockMask
 			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
 			if (off&127)+uintptr(sz) <= 128 {
-				blkHdr.lineMarks[off>>7] = 1
+				blkHdr.lineMarks[off>>7] |= lineMark
 			} else {
 				first := int(off >> 7)
 				last := int((off + uintptr(sz) - 1) >> 7)
 				for l := first; l <= last; l++ {
-					blkHdr.lineMarks[l] = 1
+					blkHdr.lineMarks[l] |= lineMark
 				}
 			}
 			addLiveBytes += sz
@@ -544,7 +652,9 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 		}
 	}
 
-	for len(h.worklist) > 0 {
+	left := v.budget - 1
+	for len(h.worklist) > 0 && left != 0 {
+		left--
 		n := len(h.worklist) - 1
 		ref := h.worklist[n]
 		h.worklist = h.worklist[:n]
@@ -593,7 +703,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 								if is64Bit == 1 {
 									cp := unsafe.Add(basePtr, uintptr(r)<<refShift)
 									ch := (*Header)(cp)
-									if cc := ch.Flags & ColorMask; cc != liveColor && cc != ColorImmortal {
+									if cc := ch.Flags & ColorMask; marked&(1<<cc) == 0 {
 										if fastMark && ch.Flags&FlagLargeObj == 0 {
 											switch ch.Kind {
 											case KindObject:
@@ -607,10 +717,10 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 													off := (uintptr(r) << refShift) & BlockMask
 													bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
 													if (off&127)+uintptr(sz) <= 128 {
-														bh.lineMarks[off>>7] = 1
+														bh.lineMarks[off>>7] |= lineMark
 													} else {
 														for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
-															bh.lineMarks[l] = 1
+															bh.lineMarks[l] |= lineMark
 														}
 													}
 													addLiveBytes += sz
@@ -628,10 +738,10 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 												off := (uintptr(r) << refShift) & BlockMask
 												bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
 												if (off&127)+uintptr(sz) <= 128 {
-													bh.lineMarks[off>>7] = 1
+													bh.lineMarks[off>>7] |= lineMark
 												} else {
 													for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
-														bh.lineMarks[l] = 1
+														bh.lineMarks[l] |= lineMark
 													}
 												}
 												addLiveBytes += sz
@@ -642,7 +752,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 														continue
 													}
 													sr := cah.Elems - (ValueArrayHdrSize >> refShift)
-													if sc := (*Header)(unsafe.Add(basePtr, uintptr(sr)<<refShift)).Flags & ColorMask; sc == liveColor || sc == ColorImmortal {
+													if sc := (*Header)(unsafe.Add(basePtr, uintptr(sr)<<refShift)).Flags & ColorMask; marked&(1<<sc) != 0 {
 														continue
 													}
 												}
@@ -657,10 +767,10 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 												off := (uintptr(r) << refShift) & BlockMask
 												bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
 												if (off&127)+uintptr(sz) <= 128 {
-													bh.lineMarks[off>>7] = 1
+													bh.lineMarks[off>>7] |= lineMark
 												} else {
 													for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
-														bh.lineMarks[l] = 1
+														bh.lineMarks[l] |= lineMark
 													}
 												}
 												addLiveBytes += sz
@@ -672,7 +782,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 									}
 								} else {
 									c := h.Header(r).Flags & ColorMask
-									if c != liveColor && c != ColorImmortal {
+									if marked&(1<<c) == 0 {
 										h.visit(r, v)
 									}
 								}
@@ -700,13 +810,13 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 				var storeRef Ref
 				if is64Bit == 1 {
 					storeRef = ah.Elems - (ValueArrayHdrSize >> refShift)
-					if cc := (*Header)(unsafe.Add(basePtr, uintptr(storeRef)<<refShift)).Flags & ColorMask; cc != liveColor && cc != ColorImmortal {
+					if cc := (*Header)(unsafe.Add(basePtr, uintptr(storeRef)<<refShift)).Flags & ColorMask; marked&(1<<cc) == 0 {
 						markSlow(storeRef)
 					}
 				} else {
 					storeRef = h.cage.refOf(h.cage.addrOf(ah.Elems) - ValueArrayHdrSize)
 					c := h.Header(storeRef).Flags & ColorMask
-					if c != liveColor && c != ColorImmortal {
+					if marked&(1<<c) == 0 {
 						h.visit(storeRef, v)
 					}
 				}
@@ -719,18 +829,22 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			}
 			base := unsafe.Add(ptr, ValueArrayHdrSize)
 			cnt := va.InitLen
+			if cnt > stepLargeArray && v.stepping {
+				h.steps.large = append(h.steps.large, arrayScan{ref: ref})
+				continue
+			}
 			for i := uint32(0); i < cnt; i++ {
 				val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
 				if val.IsHeapRef() {
 					r := val.Ref()
 					if r != RefNull {
 						if is64Bit == 1 {
-							if cc := (*Header)(unsafe.Add(basePtr, uintptr(r)<<refShift)).Flags & ColorMask; cc != liveColor && cc != ColorImmortal {
+							if cc := (*Header)(unsafe.Add(basePtr, uintptr(r)<<refShift)).Flags & ColorMask; marked&(1<<cc) == 0 {
 								markSlow(r)
 							}
 						} else {
 							c := h.Header(r).Flags & ColorMask
-							if c != liveColor && c != ColorImmortal {
+							if marked&(1<<c) == 0 {
 								h.visit(r, v)
 							}
 						}
@@ -759,7 +873,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			if fn.Elems != RefNull {
 				storeRef := h.cage.refOf(h.cage.addrOf(fn.Elems) - ValueArrayHdrSize)
 				c := h.Header(storeRef).Flags & ColorMask
-				if c != liveColor && c != ColorImmortal {
+				if marked&(1<<c) == 0 {
 					h.visit(storeRef, v)
 				}
 			}
@@ -771,7 +885,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 				capRef := *(*Ref)(unsafe.Add(base, uintptr(i)*CaptureRefSize))
 				if capRef != RefNull {
 					c := h.Header(capRef).Flags & ColorMask
-					if c != liveColor && c != ColorImmortal {
+					if marked&(1<<c) == 0 {
 						h.visit(capRef, v)
 					}
 				}
@@ -783,7 +897,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 				r := c.Value.Ref()
 				if r != RefNull {
 					col := h.Header(r).Flags & ColorMask
-					if col != liveColor && col != ColorImmortal {
+					if marked&(1<<col) == 0 {
 						h.visit(r, v)
 					}
 				}
@@ -793,13 +907,13 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			cs := (*ConsStringObj)(ptr)
 			if cs.Left != RefNull {
 				col := h.Header(cs.Left).Flags & ColorMask
-				if col != liveColor && col != ColorImmortal {
+				if marked&(1<<col) == 0 {
 					h.visit(cs.Left, v)
 				}
 			}
 			if cs.Right != RefNull {
 				col := h.Header(cs.Right).Flags & ColorMask
-				if col != liveColor && col != ColorImmortal {
+				if marked&(1<<col) == 0 {
 					h.visit(cs.Right, v)
 				}
 			}
@@ -810,6 +924,9 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 	}
 	v.liveBytes += addLiveBytes
 	v.liveCount += addLiveCount
+	if v.budget != 0 {
+		v.budget = left + 1
+	}
 }
 
 func (h *Heap) scanObjectVals(objRef Ref, oh *ObjectHeader, hdrSize uintptr, v *Visitor) {
@@ -841,7 +958,7 @@ func (h *Heap) scanObjectVals(objRef Ref, oh *ObjectHeader, hdrSize uintptr, v *
 		v.onVisitRef(storeRef)
 	} else {
 		sc := storeHdr.Flags & ColorMask
-		if sc != h.liveColor && sc != ColorImmortal {
+		if sc != h.liveColor && sc != ColorImmortal && sc != h.alsoLive {
 			storeHdr.Flags = (storeHdr.Flags &^ (ColorMask | FlagLogged)) | h.liveColor
 			if h.goStack.on {
 				h.noteStart(storeRef)
@@ -1073,7 +1190,9 @@ func (h *Heap) processEphemerons(v *Visitor, remEphemerons []Ref) {
 
 		// 1. Newly marked tables (all pairs [0, InitLen/2)).
 		for _, tbl := range h.ephemerons {
-			if h.scanEphemeronAllPairs(tbl, v) {
+			if h.steps.on && v.isMajor {
+				discovered = h.scanPairs(tbl, v, 0, ^uint32(0)) || discovered
+			} else if h.scanEphemeronAllPairs(tbl, v) {
 				discovered = true
 			}
 		}
@@ -1206,7 +1325,15 @@ func (h *Heap) clearDeadEphemerons(tables []Ref, dirtyOnly bool, isLive func(Ref
 			}
 			continue
 		}
+		settled := h.steps.settled[tbl] // by the mark in steps that has ended
+		if dirtyOnly || h.steps.on {
+			settled = nil
+		}
 		for slot := uint32(0); slot+1 < initLen; slot += 2 {
+			if card := slot >> CardShift; slot%CardSlots == 0 && int(card/64) < len(settled) && settled[card/64]&(1<<(card%64)) != 0 {
+				slot += CardSlots - 2
+				continue
+			}
 			kp := (*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
 			if kp.IsHeapRef() && !isLive(kp.Ref()) {
 				*kp = DeletedKey
@@ -1253,11 +1380,15 @@ func (h *Heap) collectMinor() {
 	// straight to CollectMajor when bytesInUse is already expected to trip
 	// the major threshold, avoiding a wasted minor trace. So is one where
 	// records have grown enough for one, which no minor collection frees.
-	if !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil && h.recordsDue() {
+	stroke := !h.steps.on && !h.inSteps()
+	if h.cfg.Steps.On {
+		h.steps.began = h.stepNow()
+	}
+	if stroke && !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil && h.recordsDue() {
 		h.collectMajor()
 		return
 	}
-	if !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil &&
+	if stroke && !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil &&
 		h.minorTrigger > h.cfg.MinorTrigger {
 		estInUse := h.inUse() + h.smallAllocSinceGC
 		if estInUse >= h.nextMajor() {
@@ -1268,10 +1399,12 @@ func (h *Heap) collectMinor() {
 
 	if h.rememberedDue() {
 		Ran.Remembered.Add(1)
+		start := time.Now()
 		if l := h.Unremembered(); len(l) != 0 {
 			lost.note(l)
 			panic("heap: before a minor collection " + l[0])
 		}
+		h.notCounted(start)
 	}
 	if h.OnBeforeMinor != nil {
 		h.OnBeforeMinor()
@@ -1293,10 +1426,12 @@ func (h *Heap) collectMinor() {
 	}
 	h.prepareAndTraceHandles(v, true)
 	h.traceHostRoots(v)
+	v.notes = h.steps.on
 	if h.TraceRoots != nil {
 		h.TraceRoots(v)
 	}
 	h.traceNewTracedRefsMinor(v)
+	v.notes = false
 	h.traceTouchedRecordsMinor(v)
 	for _, owner := range h.remSet {
 		if h.OnRememberedScan != nil {
@@ -1327,6 +1462,9 @@ func (h *Heap) collectMinor() {
 	if h.cfg.VerifyMinor {
 		Ran.VerifyMinor.Add(1)
 		h.VerifyMinor()
+	}
+	if h.steps.on {
+		h.handOn()
 	}
 	h.clearDeadEphemerons(h.ephemerons, false, h.isLiveMinor)
 	h.clearDeadEphemerons(remEphemerons, true, h.isLiveMinor)
@@ -1392,7 +1530,7 @@ func (h *Heap) collectMinor() {
 	decommittedAny := false
 	// Keep one minor-trigger's worth of empty blocks committed across minor
 	// cycles to avoid mprotect/MADV_DONTNEED + kernel page-fault thrashing.
-	warmFreeLimit := int(h.minorTrigger / BlockSize)
+	warmFreeLimit := int(max(h.minorTrigger, h.cfg.MinorTrigger) / BlockSize)
 	if warmFreeLimit < ChunkSize/BlockSize {
 		warmFreeLimit = ChunkSize / BlockSize
 	}
@@ -1437,7 +1575,10 @@ func (h *Heap) collectMinor() {
 	// workloads, update stats, reconcile limits.
 	allocThisMinor := h.allocSinceMinor
 	if h.cfg.MinorTrigger > 0 && allocThisMinor > 0 {
-		if v.liveBytes*2 >= allocThisMinor {
+		if h.steps.on {
+			// What a step's minor collection keeps says little of the program.
+			h.steps.alloc += allocThisMinor
+		} else if v.liveBytes*2 >= allocThisMinor {
 			// High survival (>=50%, e.g. anti-generational Splay): grow minor
 			// trigger up to the live working set (and maxAdaptiveMinor) so we
 			// upgrade straight to major GC instead of running wasted high-
@@ -1480,9 +1621,22 @@ func (h *Heap) collectMinor() {
 	}
 	h.noteNames()
 
+	if h.steps.on {
+		if !h.steps.hold {
+			h.afterMinor()
+		}
+		return
+	}
+
 	// Check major growth trigger: bytesInUse >= nextMajor().
 	forGo := h.goCycleNear()
-	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() {
+	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() || h.stepsTest() {
+		if h.inStepsAfter(h.stepNow().Sub(h.steps.began)) {
+			h.openMark()
+			h.steps.goNear = forGo
+			h.firstStep()
+			return
+		}
 		if h.cfg.Stress != 0 {
 			// The next safepoint's, which this one's minor collection is
 			// not to become: what no minor collection frees is not kept
@@ -1491,10 +1645,16 @@ func (h *Heap) collectMinor() {
 			return
 		}
 		h.collectMajor()
-		if forGo {
-			h.stats.MajorsForGo++
-			h.goPace.Begin()
-		}
+		h.goCycleDue(forGo)
+	}
+}
+
+// goCycleDue is after a major collection, made for the sake of Go's next cycle
+// if forGo is set (goCycleNear): it is asked for.
+func (h *Heap) goCycleDue(forGo bool) {
+	if forGo {
+		h.stats.MajorsForGo++
+		h.goPace.Begin()
 	}
 }
 
@@ -1545,11 +1705,16 @@ func (h *Heap) CollectAll() {
 	if h.ended {
 		return
 	}
-	dead := h.trimTables()
+	dead := uint64(0)
 	if now := h.onGo(); now < onGo {
-		dead += onGo - now
+		dead = onGo - now
 	}
-	if dead != 0 {
+	h.giveBack(dead)
+}
+
+// giveBack is the end of CollectAll, dead the bytes that went on Go's heap.
+func (h *Heap) giveBack(dead uint64) {
+	if dead += h.trimTables(); dead != 0 {
 		gopace.GivenBack(dead)
 	}
 }
@@ -1627,35 +1792,22 @@ func (h *Heap) CollectMajor() {
 		return
 	}
 	h.goStack.enter()
+	if h.steps.on {
+		// The open mark is ended, and as it kept what has died since it was
+		// opened, another made.
+		h.steps.hold = true
+		h.collectMinor()
+		h.steps.hold = false
+		h.minorTrigger = h.cfg.MinorTrigger
+		h.collectMajor()
+		defer h.goCycleDue(h.steps.goNear)
+	}
 	h.collectMajor()
 }
 
-//go:noinline
-func (h *Heap) collectMajor() {
-	if h.busy {
-		panic("heap: recursive collection")
-	}
-	h.reconcileConsumed()
-	wasInUse := h.inUse() + h.smallAllocSinceGC
-	h.busy = true
-	startTime := time.Now()
-
-	// Detach active bump/overflow cursors.
-	h.curBlock = nil
-	h.cursor = 0
-	h.limit = 0
-	h.blockEnd = 0
-	h.cursorAtReconcile = 0
-	if h.ovBlock != nil {
-		h.ovBlock.inOverflow = false
-		h.ovBlock = nil
-		h.ovCursor = 0
-		h.ovBlockEnd = 0
-	}
-
-	clear(h.taken)
-
-	// Clear line maps across every committed chunk.
+// unmarkAll is before the marks of a major collection made at a stroke: nothing
+// is marked, and nothing remembered.
+func (h *Heap) unmarkAll() {
 	for _, ch := range h.cage.chunks {
 		if !ch.committed {
 			continue
@@ -1678,37 +1830,30 @@ func (h *Heap) collectMajor() {
 	}
 	h.remSet = h.remSet[:0]
 
-	// Flip liveColor so every non-immortal object starts unmarked in O(1).
-	if h.liveColor == ColorOldA {
-		h.liveColor = ColorOldB
-	} else {
-		h.liveColor = ColorOldA
-	}
-
+	h.flipColor()
 	h.worklist = h.worklist[:0]
 	h.recordWorklist = h.recordWorklist[:0]
 	h.ephemerons = h.ephemerons[:0]
-	h.recordMarkGen++
-	if h.recordMarkGen == 0 {
-		h.recordMarkGen = 1
-	}
+	h.nextRecordMark()
 	h.recordMajorActive = true
 	h.beginTracedRefsMajor()
 	if h.OnMajorStart != nil {
 		h.OnMajorStart()
 	}
-
-	v := &Visitor{h: h, isMajor: true}
 	h.beginGoStack(true)
-	h.DrainHostRootCleanups()
-	for _, st := range h.stacks {
-		st.prepareAndTrace(v, true)
+}
+
+// nextRecordMark makes every record one that no mark has reached.
+func (h *Heap) nextRecordMark() {
+	h.recordMarkGen++
+	if h.recordMarkGen == 0 {
+		h.recordMarkGen = 1
 	}
-	h.prepareAndTraceHandles(v, true)
-	h.traceHostRoots(v)
-	if h.TraceRoots != nil {
-		h.TraceRoots(v)
-	}
+}
+
+// markAll marks what the roots reach, and what v's lists have.
+func (h *Heap) markAll(v *Visitor) {
+	h.markRoots(v)
 	h.drainWorklist(v)
 	h.scanGoStack(v)
 	h.drainWorklist(v)
@@ -1725,9 +1870,55 @@ func (h *Heap) collectMajor() {
 			}
 		})
 	}
+}
+
+//go:noinline
+func (h *Heap) collectMajor() {
+	if h.busy {
+		panic("heap: recursive collection")
+	}
+	h.reconcileConsumed()
+	wasInUse := h.inUse() + h.smallAllocSinceGC
+	h.busy = true
+	startTime, began := time.Now(), h.stepNow()
+
+	// Detach active bump/overflow cursors.
+	h.curBlock = nil
+	h.cursor = 0
+	h.limit = 0
+	h.blockEnd = 0
+	h.cursorAtReconcile = 0
+	if h.ovBlock != nil {
+		h.ovBlock.inOverflow = false
+		h.ovBlock = nil
+		h.ovCursor = 0
+		h.ovBlockEnd = 0
+	}
+
+	clear(h.taken)
+
+	v := &Visitor{h: h, isMajor: true}
+	inSteps := h.steps.on
+	if inSteps {
+		h.markRest(v)
+	} else {
+		h.unmarkAll()
+	}
+	h.markAll(v)
+	marked := h.stepNow().Sub(began)
+	if inSteps {
+		marked += h.steps.spent
+		if h.lists() {
+			start := time.Now()
+			h.checkSteps()
+			h.notCounted(start)
+		}
+		h.endMark()
+	}
 
 	// Weak clearing after fixed point.
 	h.clearDeadEphemerons(h.ephemerons, false, h.isLiveMajor)
+	h.steps.settled = nil
 	h.sweepRecordsMajor()
 	h.sweepTracedRefsMajor()
 	for _, fn := range h.weakSweepers {
@@ -1861,10 +2052,18 @@ func (h *Heap) collectMajor() {
 		h.cage.spent = free < h.cage.reserve ||
 			free+uint64(len(h.freeBlocks)+h.unmadeBlocks())*BlockSize < 2*h.cage.reserve
 	}
-	h.noteDied(wasInUse, h.lastInUse())
+	behind := uint64(0)
+	if inSteps {
+		// What has died behind the mark, which kept it, is in use and was not
+		// found to be dead. About as much has as came to be old meanwhile, where
+		// the program's own data stay as large as they are: when the next
+		// collection is due goes by what would be left without, as far as an eighth.
+		behind = min(h.steps.grewBy(wasInUse), h.inUse()/8)
+	}
+	h.noteDied(wasInUse, h.lastInUse(), h.inUse()-behind)
 	h.lastMajorLiveBytes = v.liveBytes
 	h.stats.LastMajorLiveCount = v.liveCount
-	h.lastMajorInUse = h.inUse()
+	h.lastMajorInUse = h.inUse() - behind
 	h.lastMajorRecords = h.recordBytes
 	h.lastMajorOnGo = h.onGo()
 	h.lastMajorOfGos = h.externs.goBytes + h.recordBytes
@@ -1873,10 +2072,15 @@ func (h *Heap) collectMajor() {
 	h.smallAllocSinceGC = 0
 	h.allocSinceMinor = 0
 	h.gcDue = false
-	h.majorDue, h.quietDue = false, false
+	h.majorDue, h.markDue, h.quietDue = false, false, false
 	h.stats.MajorGCs++
 	h.majorEnd = time.Now()
 	h.majorTook = h.majorEnd.Sub(startTime)
+	rest := h.stepNow().Sub(began) - marked
+	if h.steps.last = inSteps; inSteps {
+		rest += h.steps.spent
+	}
+	h.steps.noteCosts(marked, max(rest, 0), wasInUse, h.inUse(), h.stats.MajorGCs == 1)
 	h.busy = false
 	h.reconcileLimit()
 

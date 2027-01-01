@@ -91,7 +91,7 @@ func runYoungCacheCase(t *testing.T, r *Runtime, c youngCacheCase) (got string, 
 		rt.young = lists
 		majors := rt.heap.MemoryStats().MajorGCs
 		rt.heap.CollectMinor()
-		if rt.heap.MemoryStats().MajorGCs != majors {
+		if rt.heap.MemoryStats().MajorGCs != majors && heapSteps.Every == 0 { // or it ends a mark in steps
 			t.Error("a minor collection was made a major")
 		}
 		return Undefined, nil
@@ -205,7 +205,7 @@ func TestYoungCachesListedInGo(t *testing.T) {
 		c.fill(keep)
 		r.heap.CollectMinor()
 		c.fill(keep)
-		if n := len(r.young.props); n != 0 {
+		if n := len(r.young.props); n != 0 && !r.heap.MarkOpen() {
 			t.Errorf("%s: %d caches listed for an old object, want none", c.name, n)
 		}
 		r.heap.CollectMinor()

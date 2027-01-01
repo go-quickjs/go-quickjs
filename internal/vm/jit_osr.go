@@ -190,6 +190,13 @@ type jitLearned struct {
 	// optimized, one that met more than one function is polymorphic, made
 	// natively to each, not inlined for the one it met last (jitRegCallSeen).
 	settling []jitInline
+	// sweptAt is the major collection (jitYoung's major) whose sweep has been
+	// at what is here: the function's template, its code and the list of what
+	// was learned each lead to it.
+	sweptAt uint64
+	// clean is the major collection whose look ahead found that nothing here
+	// names anything that will die, 0 since it took a reference (took).
+	clean uint64
 }
 
 // A function's code is entered at its start alone (ssa.Func's Unentered):

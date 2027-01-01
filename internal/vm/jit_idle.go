@@ -243,6 +243,8 @@ type jitParked struct {
 	weaks map[unsafe.Pointer]weak.Pointer[byte]
 	own   bool
 	inUse map[*abi.ObjectPool]bool
+	// clean is jitLearned's, of a pool parked (parkedPools).
+	clean uint64
 }
 
 // jitParkSlot is a pointer slot a parked entry cleared, and a weak pointer
@@ -636,6 +638,7 @@ func (s *jitState) poolPutBack(pool *abi.ObjectPool, rp *jitParked) {
 	delete(s.parkedPools, pool)
 	if held, ok := rp.take(); ok {
 		rp.put(held)
+		s.young.pool(pool)
 	} else {
 		jitPoolCutLoose(pool)
 	}
@@ -1048,6 +1051,7 @@ func (s *jitState) regUnpark(e *jitRegEntry) bool {
 	s.regCache[key] = e
 	e.cached = true
 	e.setBridgeWord()
+	s.unparkedNow(e, p.pools)
 	e.used = s.epoch()
 	s.regLinkUpdate(key, e)
 	s.unparked++
@@ -1073,6 +1077,7 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 			if held, ok := rp.take(); ok {
 				rp.put(held)
 				delete(s.parkedPools, pool)
+				s.young.pool(pool)
 			}
 		}
 	}

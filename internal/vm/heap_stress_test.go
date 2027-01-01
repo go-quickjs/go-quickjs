@@ -234,3 +234,26 @@ func stressRun(t *testing.T, r *Runtime, src string) string {
 	}
 	return r.strGo(v.String())
 }
+
+// TestStressEveryCountsCallsWithLoops verifies that SafepointAfter counts
+// expired interruptCounter calls even when back edges also ran before the
+// safepoint.
+func TestStressEveryCountsCallsWithLoops(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: 40}}})
+	before := r.Heap().MemoryStats().MinorGCs
+	got := stressRun(t, r, `
+		function id(x) { with ({}) {} return x }
+		var s = 0;
+		for (var i = 0; i < 200; i++) {
+			s += id(1) + id(1) + id(1) + id(1);
+		}
+		String(s);
+	`)
+	if got != "800" {
+		t.Fatalf("got %q, want 800", got)
+	}
+	if minors := r.Heap().MemoryStats().MinorGCs - before; minors < 15 {
+		t.Fatalf("minor GCs = %d with Every=40 across 800 calls and 200 back edges, want >= 15", minors)
+	}
+}

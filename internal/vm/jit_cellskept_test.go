@@ -185,7 +185,7 @@ func TestJITCellsKept(t *testing.T) {
 			// 19 calls of Go, its refills, had it not. What is left is the
 			// loop's own entry.
 			if calls > 5 {
-				t.Errorf("%d calls of Go in a warm run of quiet(2000): its cells were not given back", calls)
+				countErrorf(t, "%d calls of Go in a warm run of quiet(2000): its cells were not given back", calls)
 			}
 			for _, name := range []string{"maybe", "strictArgs", "shapes"} {
 				v := jitCodeNamedForTest(t, r, name)

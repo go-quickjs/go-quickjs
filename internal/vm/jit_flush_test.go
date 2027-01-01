@@ -129,19 +129,34 @@ func TestJITCodeLetsClassesGo(t *testing.T) {
 		r := newTestRuntime(t, Config{MemoryLimit: 32 << 20, JIT: true})
 		jitDefaultsForTest(r)
 		stressRun(t, r, requestsSource)
+		majors, last, code := uint64(0), 0, 0
 		for i := range 100 {
 			stressRun(t, r, `turn(true), ""`)
 			r.endTurn()
 			if i == collect {
 				r.heap.CollectMajor()
 			}
+			if e, made := jitCachedForTest(r, "f0"); code == 0 && e != nil && made {
+				code = i
+			}
+			if n := r.heap.MemoryStats().MajorGCs; n != majors && code == 0 {
+				majors, last = n, i
+			}
 		}
 		stressRun(t, r, `for (let i = 0; i < 100; i++) turn(false); ""`)
 		r.heap.CollectMajor()
 		held := requestsLive(t, r)
 		most = max(most, held)
-		if held > 8 {
-			countErrorf(t, "a collection after turn %d: %d of 400 buffers live, want at most 8", collect, held)
+		// A site knows the last four classes it met until a major collection finds
+		// them dead. Marked at a stroke one comes every 14 turns or so. A mark in
+		// steps may be open for longer than that where the machine is slow, and
+		// the code made meanwhile names the four, of each function.
+		want := 8
+		if r.heap.Steps().Opened != 0 && code-last > 16 {
+			want = 4 * (4 + 1)
+		}
+		if held > want {
+			countErrorf(t, "a collection after turn %d: %d of 400 buffers live, want at most %d (f0 compiled after turn %d, the major collection before it after turn %d)", collect, held, want, code, last)
 		}
 		r.endTurn()
 		setEpoch(1000 + jitFlushAge)

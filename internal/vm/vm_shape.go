@@ -221,6 +221,14 @@ func (s *shape) nextEdge() shapeEdge {
 // setNext makes c, by e, s's first transition.
 func (s *shape) setNext(c *shape, e shapeEdge) {
 	s.next, s.nextKey, s.nextFlags = c, e.key, e.flags
+	s.namesLayout(c)
+}
+
+// namesLayout tells an open mark in steps that s names c, weakly.
+func (s *shape) namesLayout(c *shape) {
+	if t := s.tree; t != nil && t.rt != nil && t.rt.heap != nil && c != nil {
+		t.rt.heap.NamesLayout(heap.RecordShape, s.recordID, c.recordID)
+	}
 }
 
 // addMore adds c, the transition out of s by e, to s's transitions past
@@ -231,6 +239,7 @@ func (s *shape) addMore(c *shape, e shapeEdge) {
 		s.more = map[uint64]*shape{}
 	}
 	s.more[e.word()] = c
+	s.namesLayout(c)
 	if e == recordEdge {
 		sideOf[struct{}](s).rec = c
 	}
@@ -551,7 +560,7 @@ type shapeTree struct {
 	rt *Runtime
 	// pendingShapes holds root shapes created on inline hot paths (siteRoot,
 	// ctorRoot) awaiting registration into Runtime.heap's RecordShape table.
-	pendingShapes []*shape
+	pendingShapes []pendingRoot
 }
 
 const (
@@ -930,7 +939,7 @@ func (t *shapeTree) siteRoot(c *propCache, proto Object) *shape {
 	var s *shape
 	if !t.building {
 		s = &shape{tree: t, num: t.nextNum(), proto: proto}
-		t.pendingShapes = append(t.pendingShapes, s)
+		t.pendingShapes = append(t.pendingShapes, pendingRoot{s, c})
 		t.count++
 	}
 	c.shape = s
@@ -960,7 +969,11 @@ func (t *shapeTree) ctorRoot(o Object, fd *funcData, proto Object) *shape {
 		// once the next shape made has swept it (shapeRoom).
 		return nil
 	}
+	// Its number is had before the function is given it: given one later, the
+	// function would name it with nothing written to it, of which no barrier
+	// tells. The object to be made of it asks for the number next.
 	s := &shape{tree: t, num: t.nextNum(), proto: proto, rootClass: ctorRootClass}
+	t.registerNewShape(s)
 	t.rt.ownFn(o).setCtorShape(s)
 	t.rt.heap.ObjectBarrier(heap.Ref(o))
 	return s

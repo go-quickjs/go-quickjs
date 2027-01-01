@@ -133,7 +133,7 @@ func vmRules() rules {
 			"Runtime.pinKey", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith"),
 		closes: set("Runtime.closeIterator", "Runtime.closeZip"),
 		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",
-			"Runtime.safepointGC", "Runtime.PollGoGC", "Runtime.DrainJobs", "heap.Heap.Safepoint", "heap.Heap.CollectMajor", "heap.Heap.CollectMinor"),
+			"Runtime.safepointGC", "Runtime.PollGoGC", "Runtime.DrainJobs", "heap.Heap.Safepoint", "heap.Heap.SafepointAfter", "heap.Heap.CollectMajor", "heap.Heap.CollectMinor"),
 		cut: set("Runtime.tick", "Runtime.checkInterrupt", "Runtime.checkInterruptPoll", "Runtime.checkInterruptNow", "Runtime.checkInterruptWithin",
 			"Runtime.measureMemory", "Runtime.describe", "Runtime.checkMemory",
 			// Building code runs none.

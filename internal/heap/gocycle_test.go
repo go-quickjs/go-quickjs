@@ -53,3 +53,50 @@ func TestMajorBeforeGoCycle(t *testing.T) {
 		h.Close()
 	}
 }
+
+// A mark in steps that is opened for Go's next cycle counts as a collection for
+// it, and has it asked for (goCycleDue), once the dead are swept: not as it is
+// opened, when all they keep would be alive to the cycle. So does one that
+// CollectMajor ends, and one opened for another reason does not.
+func TestMarkInStepsBeforeGoCycle(t *testing.T) {
+	t.Parallel()
+	const kept = 20 << 20
+	for _, tc := range []struct {
+		name      string
+		soon, end bool
+		want      uint64
+	}{{"near", true, false, 1}, {"near, ended", true, true, 1}, {"far", false, false, 0}} {
+		soon := false
+		h, err := New(Config{GoSoon: func() (uint64, bool) { return 100 << 20, soon }, Steps: StepMode{On: true, Small: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		h.CollectMajor()
+		before := h.MemoryStats().MajorsForGo
+		h.RegisterRecord(RecordShape, &sideRecord{h, kept})
+		h.RecordKept(kept)
+		if soon = tc.soon; !soon {
+			h.minorOnly()
+			h.openMark()
+		} else if h.minorOnly(); !h.steps.on { // whose first step might end it
+			t.Fatalf("%s: no mark is open", tc.name)
+		}
+		if s := h.MemoryStats(); s.MajorsForGo != before || s.RecordSideBytes != kept {
+			t.Errorf("%s: as the mark is opened %d collections for Go's cycle and %d bytes kept, want none and %d", tc.name, s.MajorsForGo-before, s.RecordSideBytes, uint64(kept))
+		}
+		soon = false
+		for i := 0; h.steps.on && !tc.end; i++ {
+			if i == 100 {
+				t.Fatalf("%s: the mark does not end", tc.name)
+			}
+			h.CollectMinor()
+		}
+		if tc.end {
+			h.CollectMajor()
+		}
+		if s := h.MemoryStats(); s.MajorsForGo-before != tc.want || s.RecordSideBytes != 0 {
+			t.Errorf("%s: after the mark %d collections for Go's cycle and %d bytes kept, want %d and 0", tc.name, s.MajorsForGo-before, s.RecordSideBytes, tc.want)
+		}
+	}
+}

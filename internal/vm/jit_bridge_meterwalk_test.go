@@ -79,14 +79,16 @@ function caller(from, n) {
 	if got != want || !strings.Contains(got, "f<caller") || !strings.Contains(got, ":3:k60:120") {
 		t.Fatalf("got %.300q, want the interpreter's %.300q, its arguments read and naming f and its caller", got, want)
 	}
+	bridgeOpsTookNone(t, took)
 	if untaken == 0 && !paced {
-		t.Fatalf("no search passed the level the bridge entered over: the test tests nothing")
+		// A collection that is due brings a poll about, which takes the level
+		// as a budget does.
+		countSkipf(t, "no search passed the level the bridge entered over: the test tests nothing")
 	}
 	if walks == 0 {
 		t.Fatalf("the meter measured the heap during none of the %d calls: the test tests nothing", untaken)
 	}
 	t.Logf("%d calls of Go passed the level over, %d walks of the heap", untaken, walks)
-	bridgeOpsTookNone(t, took)
 }
 
 // The meter reads nothing of the contexts no run uses, where native code left

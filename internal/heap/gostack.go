@@ -193,16 +193,22 @@ func (s *goStack) readStack() int {
 
 // scanGoStack, once all else is marked, keeps what the words of the goroutine's
 // stack may refer to, if Go code may wait on it for script: InFrame says.
-// scanOwners then keeps the owners of the payloads they may point into.
+// scanOwners then keeps the owners of the payloads they may point into. The mark
+// that checkSteps compares with one in steps goes by the words that this one
+// read: the stack may have been moved since to grow, and every address in it
+// with it, which looks like another reference then.
 func (h *Heap) scanGoStack(v *Visitor) {
 	s := &h.goStack
-	s.work, s.pointers = 0, s.pointers[:0]
 	if !s.on || h.InFrame == nil || !h.InFrame() {
-		s.kept = false
+		s.work, s.pointers, s.kept = 0, s.pointers[:0], false
 		return
 	}
 	s.scans++
-	same := s.readStack()
+	same, again := 0, h.steps.known != nil
+	if !again {
+		s.work, s.pointers = 0, s.pointers[:0]
+		same = s.readStack()
+	}
 	if v.isMajor || !s.kept {
 		same = 0
 	}
@@ -235,7 +241,7 @@ func (h *Heap) scanGoStack(v *Visitor) {
 		s.at, s.found = int32(i), open
 		h.scanWord(v, w)
 		open = s.found
-		if w > 1<<16 && uint64(w)>>48 == 0 && !h.cage.reserved(w) && (w >= top || w < low) {
+		if !again && w > 1<<16 && uint64(w)>>48 == 0 && !h.cage.reserved(w) && (w >= top || w < low) {
 			s.pointers = append(s.pointers, w)
 		}
 	}
@@ -258,7 +264,7 @@ func (v *Visitor) VisitLoose(val Value) {
 		v.VisitValue(val)
 		return
 	}
-	if v.remembered != nil && h.listed(val.Ref()) {
+	if (v.remembered != nil || v.asMajor) && h.listed(val.Ref()) {
 		v.VisitRef(val.Ref())
 	}
 	if v.onVisitRef != nil {
@@ -808,7 +814,9 @@ func (h *Heap) scanOwners(v *Visitor, live func(Ref) bool) {
 			}
 		}
 	}
-	h.drainWorklist(v)
+	if !v.stepping {
+		h.drainWorklist(v)
+	}
 }
 
 // scanRecords adds the records no mark has reached to owned: a template, a
@@ -816,6 +824,13 @@ func (h *Heap) scanOwners(v *Visitor, live func(Ref) bool) {
 // by its template, or its frame.
 func (h *Heap) scanRecords() {
 	s := &h.goStack
+	var of recordRef // the record asked: one closure does for all
+	side := func(p unsafe.Pointer, size uintptr) {
+		at := uintptr(p)
+		if at != 0 && (s.onPage(at) || s.onPage(at+size-1)) {
+			s.owned = append(s.owned, ownedSpan{at: at, end: at + size, ref: Ref(of.id), table: of.table, record: true})
+		}
+	}
 	for tbl := range RecordTable(numRecordTables) {
 		slots := h.records[tbl].slots
 		for id := 1; id < len(slots); id++ {
@@ -824,12 +839,8 @@ func (h *Heap) scanRecords() {
 				continue
 			}
 			if rec, ok := sl.rec.(GoSided); ok {
-				rec.GoSides(func(p unsafe.Pointer, size uintptr) {
-					at := uintptr(p)
-					if at != 0 && (s.onPage(at) || s.onPage(at+size-1)) {
-						s.owned = append(s.owned, ownedSpan{at: at, end: at + size, ref: Ref(id), table: tbl, record: true})
-					}
-				})
+				of = recordRef{table: tbl, id: uint32(id)}
+				rec.GoSides(side)
 			}
 		}
 	}

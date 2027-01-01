@@ -896,7 +896,12 @@ in Go's memory that name what a major collection has freed (`deadNames`);
 `QJS_GC_STRESS=major` or `minor` has the engine's heap collect at every
 safepoint (docs/writing-vm-code.md): the root package's and
 internal/vm's tests then judge every answer, but only log their checks of
-how much work a run did, allocated or took in time (`countErrorf`). With `QJS_HEAP_POISON=1`, by
+how much work a run did, allocated or took in time (`countErrorf`). CI's
+"Marks held open" jobs set `minor`, with `QJS_GC_STEPS=every=N,objects=K,hold=M`,
+which has major collections mark in steps and holds each mark open, and one of
+them, in place of `minor`, `,nursery=64` after these: a collection for each 64 KB
+a script allocates. 1 has them mark so at their own pace
+(docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
 `QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check

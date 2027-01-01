@@ -42,8 +42,8 @@ func TestJITRestFromPool(t *testing.T) {
 	}
 	// A cycle of Go's collector has the engine's heap collected as the turn
 	// ends, which empties the pool it counts.
-	holdCollector(t)
 	regBothMarkingParallel(t, func(t *testing.T) {
+		holdCollector(t)
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.SetJITWarmUp(1, 1)
 		v, err := r.Run(compileForTest(t, `var src = {a: 1, b: "two", c: {}, d: 4};
@@ -272,8 +272,8 @@ func TestJITRestOfValuesApartFromPool(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	// As TestJITRestFromPool.
-	holdCollector(t)
 	regBothMarkingParallel(t, func(t *testing.T) {
+		holdCollector(t)
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.SetJITWarmUp(1, 1)
 		if _, err := r.Run(compileForTest(t, copiesMakers()+copiesSrc+`

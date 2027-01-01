@@ -35,10 +35,10 @@ func TestMajorsForGo(t *testing.T) {
 		env        []string
 		none       bool
 	}{
-		{name: "one runtime", runs: "1 400"},
+		{name: "one runtime", runs: "1 1200"},
 		{name: "many runtimes", runs: "6 200"},
 		{name: "a hundred with little each", runs: "100 2", none: true},
-		{name: "one CPU", runs: "1 400", env: []string{"GOMAXPROCS=1"}},
+		{name: "one CPU", runs: "1 1200", env: []string{"GOMAXPROCS=1"}},
 		{name: "many on one CPU", runs: "6 400", env: []string{"GOMAXPROCS=1"}},
 		{name: "Go's collector off", runs: "1 40", env: []string{"GOGC=off"}, none: true},
 		{name: "a limit alone", runs: "1 200", env: []string{"GOGC=off", "GOMEMLIMIT=200MiB"}, none: true},
@@ -47,6 +47,12 @@ func TestMajorsForGo(t *testing.T) {
 			t.Parallel()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestMajorsForGo$", "-test.count=1", "-test.v")
 			cmd.Env = append(os.Environ(), child+"="+tc.runs, "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
+			// It is about when collections are due: none are made to be, and
+			// no heap lists its objects, on Go's.
+			cmd.Env = append(cmd.Env, "QJS_GC_STRESS=", "QJS_HEAP_POISON=")
+			if strings.Contains(os.Getenv("QJS_GC_STEPS"), "every=") {
+				cmd.Env = append(cmd.Env, "QJS_GC_STEPS=1")
+			}
 			cmd.Env = append(cmd.Env, tc.env...)
 			out, err := cmd.CombinedOutput()
 			if err != nil {

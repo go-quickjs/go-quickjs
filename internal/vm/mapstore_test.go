@@ -302,7 +302,7 @@ func TestSetPrefixBudget(t *testing.T) {
 				}
 			}
 			if got != r.interruptCounter {
-				t.Fatalf("length %d, budget %d: %d ticks left, want %d", n, budget, got, r.interruptCounter)
+				countErrorf(t, "length %d, budget %d: %d ticks left, want %d", n, budget, got, r.interruptCounter)
 			}
 		}
 	}

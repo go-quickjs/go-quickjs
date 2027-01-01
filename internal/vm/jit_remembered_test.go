@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,5 +110,33 @@ func TestJITPlainStoresAreAsked(t *testing.T) {
 		[s, o.p, a[1], add.length].join()`)
 	if want := strings.Join([]string{"25005000", "9998", "4999", "5000"}, ","); got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// A call site that meets a second closure of one code knows it by its template
+// from then on: the caller's template is told of.
+func TestJITCallFeedIsTold(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}}.withNative(true))
+	if !r.runNative {
+		t.Skip("no native handlers, which feed the site")
+	}
+	r.jitCallThreshold, r.jitICThreshold = 1<<15, 1<<15
+	r.jitStress = jitStressConfig{}
+	stressRun(t, r, `
+		function make(i) { i = i + 1; return () => i }
+		function call(g) { var v = g(); return v }
+		var gs = [make(0), make(1), make(2), make(3)];
+		call(gs[0])`)
+	r.heap.CollectMinor()
+	stressRun(t, r, `call(gs[1]); call(gs[2]); call(gs[3])`)
+	cc := r.objFn(globalObject(r, "call")).closure.closureCode
+	if !slices.ContainsFunc(cc.jitCallFB, func(s jitCallFeed) bool {
+		return slices.ContainsFunc(s.targets, func(t jitCallTarget) bool { return t.tmpl != nil })
+	}) {
+		t.Fatal("the call's site knows no template")
+	}
+	if l := r.heap.Unremembered(); len(l) != 0 {
+		t.Errorf("not told of: %q", l)
 	}
 }

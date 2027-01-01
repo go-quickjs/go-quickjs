@@ -61,7 +61,9 @@ func TestCommittedStackIsNotTouched(t *testing.T) {
 // or committed again.
 func TestUnusedBlocksAreNotTouched(t *testing.T) {
 	t.Parallel()
-	h, err := New(Config{})
+	// With hooks no cage is taken from those kept of closed heaps, whose pages
+	// stay in memory.
+	h, err := New(Config{Hooks: &ReserveHooks{}})
 	if err != nil {
 		t.Fatal(err)
 	}
