@@ -434,7 +434,7 @@ func init() {
 		unsafe.Offsetof((*jitState)(nil).bridgeNewToGo) != 10888 ||
 		unsafe.Offsetof((*jitState)(nil).bridgeNoCtx) != 7896 ||
 		unsafe.Offsetof((*jitState)(nil).bridged) != 7856 ||
-		unsafe.Offsetof((*jitState)(nil).bridges) != 11680 ||
+		unsafe.Offsetof((*jitState)(nil).bridges) != 11656 ||
 		unsafe.Offsetof((*jitState)(nil).ctxTop) != 7288 ||
 		unsafe.Offsetof((*jitState)(nil).inCmpGo) != 10960 ||
 		unsafe.Offsetof((*jitState)(nil).inFail) != 10936 ||

@@ -8553,24 +8553,29 @@ carries (`atomIndexTag`): a larger one is a name in a table, which neither
 that look nor the protector's watch counts as an index. A number no atom
 carries as an index -- negative, as `s[s.length - 1]` of an empty stack
 reads, fractional, NaN, infinite or from 2^31 up; -0 is index 0 -- names a
-property by its string, which `jitNegAbsent` answers undefined for an Array with no sparse
-elements whose chain is the realm's Array.prototype and Object.prototype,
-when none of the three has a key such a number can be the name of: one
-starting with a digit or a minus sign, NaN or Infinity. It looks at the
-two prototypes' keys once per pair of layouts, each remembered first so
-that a change to its keys gives it another, and keeps the pair weakly
-(`jitState.negShapes`), so that no layout either has left is kept; and at
-the array's own keys, at most `negOwnKeys` (8), at each read, keeping the
-last shared layout found so (`negOwn`), whose keys never change, a unique
-one looked at each time and a loose one, a dictionary's, refused. Anything
-else leaves, Go reading it as the interpreter does. Tests:
-`TestJITNegativeIndexAnsweredInPlace` and
+property by its string, which `jitNegAbsent` answers undefined for an
+Array with no sparse elements whose chain is the realm's Array.prototype
+and Object.prototype, when none of the three has a key such a number can
+be the name of: one starting with a digit or a minus sign, NaN or
+Infinity. While the protector stands it says whose prototypes the two's
+are, but nothing of such a key, which is a name. That a layout has none
+is found by a look at its keys and kept on the layout as a mark
+(`shapeNumberless`), which `jitNegKeys` alone sets and nothing clears:
+only on a layout whose keys stay as they are -- a shared one, and the
+two prototypes', remembered first, so that the next key gives the
+prototype another layout, without the mark (`shapeAddedAlone`). The look
+is over at most `negOwnKeys` (8) keys of an array's. A unique layout the
+array may change in place is looked at at each read, and a loose one, a
+dictionary's, is refused. Anything else leaves, Go reading it as the
+interpreter does. Tests: `TestJITNegativeIndexAnsweredInPlace` and
 `TestJITNegativeIndexOwnKeysAnsweredInPlace` count no exit, marking or
-not; `TestJITNegativeIndexSeesItsKey` puts the key where each check looks
--- on either prototype, on the array, on a prototype it was given, added
-to a shared or a unique layout -- after the code has answered undefined.
-`TestIndicesPastAnAtoms` reads, asks for and stores indices on either side
-of 2^31, the property on the object, on a prototype or on none.
+not; `TestJITNegativeIndexSeesItsKey` puts the key where each check
+looks -- on either prototype, on the array, on a prototype it was given,
+added to a shared or a unique layout -- after the code has answered
+undefined. `TestIndicesPastAnAtoms` reads, asks for and stores indices
+on either side of 2^31, the property on the object, on a prototype or on
+none, and `TestNumbersThatAreNoIndex` does so with numbers that are no
+index, of arrays with layouts of each kind and of another realm's.
 
 ## The execution boundary
 

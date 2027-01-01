@@ -1248,7 +1248,11 @@ const (
 	// layout's keys is another layout.
 	shapeKeysRead
 	shapeIndexKey
-	_
+	// shapeNumberless says, on a shape whose keys never change -- a shared
+	// one, or a unique one that is seen -- that no key is a string that a
+	// number no atom carries as an index could be the name of (the JIT's
+	// jitNegKeys).
+	shapeNumberless
 	// shapeProgram says that the shape is a program's or the realm's layout
 	// (markProgram).
 	shapeProgram
@@ -1263,6 +1267,10 @@ const (
 
 // seen reports whether a cache has remembered s (shapeSeen).
 func (s *shape) seen() bool { return s.marks&shapeSeen != 0 }
+
+// numberless reports whether s is known to have no key that is a number's
+// name (shapeNumberless).
+func (s *shape) numberless() bool { return s != nil && s.marks&shapeNumberless != 0 }
 
 // newUniqueShape makes a shape of its own for an object of the given keys, in
 // an array made for it, keeping its index.
@@ -2949,6 +2957,25 @@ func (r *Runtime) verifyPropCache(o, h Object, c *propCache, key Atom) {
 	}
 }
 
+// noNumberNames reports whether no key of keys is a string a number that
+// no atom carries as an index could be the name of: none starting with a
+// digit or a minus sign, nor NaN or Infinity.
+func (r *Runtime) noNumberNames(keys []propKey) bool {
+	for _, k := range keys {
+		if k.key.IsIndex() {
+			continue
+		}
+		e := r.atoms.entry(k.key)
+		if e.sym != 0 {
+			continue
+		}
+		if name := e.name; name == "NaN" || name == "Infinity" || name != "" && (name[0] == '-' || name[0] >= '0' && name[0] <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Runtime) checkShape(o Object) {
 	if r.objFlags(o)&objInlineProps != 0 && r.head(o).Valn == 255 {
 		panic("an object whose values lie apart says that they lie in it")
@@ -2966,6 +2993,9 @@ func (r *Runtime) checkShape(o Object) {
 	}
 	if r.objFlags(o)&objPolyProto != 0 && (s.proto != 0 || s.n == 0 || s.keys[0].key != atomProtoSlot) {
 		panic("an object that keeps its prototype in its table has a layout that says another")
+	}
+	if s.numberless() && !r.noNumberNames(s.keys[:s.n]) {
+		panic("a layout known to have no key that is a number's name has one")
 	}
 	if s.side != nil && s.side.globals != nil {
 		r.checkGlobalCells(o)

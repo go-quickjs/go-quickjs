@@ -3249,7 +3249,10 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			return false
 		}
 		n := math.Float64frombits(ctx.GoArgs[1].Num)
-		return r.jitElemAbsent(o, n) || r.jitNegAbsent(o, n)
+		if i := uint32(n); float64(i) == n && i < atomIndexTag {
+			return r.jitElemAbsent(o, n)
+		}
+		return r.jitNegAbsent(o)
 	case ssa.GoStringAbsent:
 		s := jitGoStrArg(ctx, 0)
 		return s != 0 && r.jitStringAbsent(s, math.Float64frombits(ctx.GoArgs[1].Num))
@@ -3990,125 +3993,78 @@ func (r *Runtime) jitElemAbsent(o Object, n float64) bool {
 	if float64(i) != n || i >= atomIndexTag {
 		return false
 	}
-	for p := o; p != 0; {
-		h := r.head(p)
-		if headFlags(h)&objElemsWatched != 0 {
-			// Array.prototype, mostly, or Object.prototype: neither has an
-			// element or an index while they are watched (elemsWatch).
-			return true
-		}
-		cls, f := headClass(h), headFlags(h)
-		if cls != ClassObject && cls != ClassArray || f&(objHasSparseElements|objMappedArguments) != 0 {
-			return false
-		}
-		if f&objHasExt != 0 {
-			if n := r.refs.ElemsLen(h); p != o && n != 0 || i < n && !isHole(Value(r.refs.Elem(h, i))) {
-				return false
-			}
-		}
-		s := r.headShape(h)
-		if !r.unindexedTable(h, s) {
-			return false
-		}
-		p = r.headProto(h, s)
+	h := r.head(o)
+	f, cls := headFlags(h), headClass(h)
+	if f&objElemsWatched != 0 {
+		// Array.prototype or Object.prototype: neither has an element or an
+		// index while they are watched (elemsWatch), nor what is above it.
+		return true
 	}
-	return true
+	return (cls == ClassArray || cls == ClassObject) && f&(objHasSparseElements|objMappedArguments|objElemRecord) == 0 &&
+		(f&objHasExt == 0 || i >= r.refs.ElemsLen(h) || isHole(Value(r.refs.Elem(h, i)))) && r.arrayUnindexed(h)
 }
 
 // jitNegAbsent reports whether o[n] is undefined with nothing to ask
-// (ssa.GoElemCell) for a number n that no atom carries as an index --
+// (ssa.GoElemCell) for any number n that no atom carries as an index --
 // negative, fractional, NaN, infinite or past the last of those
 // (atomIndexTag), -0 being index 0 -- read of a plain array: one with no
 // sparse elements, whose prototype is the realm's Array.prototype, whose
 // prototype is the realm's Object.prototype, the last of the chain, none of
-// the three with a key a number that is no index can be the name of. A stack's top read as
-// s[s.length-1] once it is empty had left native code at each such read.
-func (r *Runtime) jitNegAbsent(o Object, n float64) bool {
-	if i := uint32(n); float64(i) == n && i < atomIndexTag {
-		return false
-	}
+// the three with a key a number that is no index can be the name of. A
+// stack's top read as s[s.length-1] once it is empty had left native code
+// at each such read.
+func (r *Runtime) jitNegAbsent(o Object) bool {
 	ap, op := r.proto.array, r.proto.object
 	// The class is what the code that calls this has checked already: an
 	// array, or an unmapped arguments object, whose callee it cannot lose
-	// is a key of its own and whose layout is loose, which jitNegOwn
+	// is a key of its own and whose layout is loose, which jitNegKeys
 	// refuses. No test reaches a receiver this refuses for it alone.
-	if r.objClass(o) != ClassArray || r.objFlags(o)&(objHasSparseElements|objMappedArguments) != 0 ||
-		ap == 0 || op == 0 || r.objProto(o) != ap || r.objProto(ap) != op || r.objProto(op) != 0 {
+	h := r.head(o)
+	if headClass(h) != ClassArray || headFlags(h)&(objHasSparseElements|objMappedArguments) != 0 ||
+		ap == 0 || op == 0 || r.headProto(h, r.headShape(h)) != ap {
 		return false
 	}
-	if r.objValn(o) != 0 && !r.jitNegOwn(o) {
+	// Array.prototype's own is known while the two are watched (elemsWatch),
+	// which says nothing of a name; Object.prototype has none, ever
+	// (objImmutableProto).
+	aph, oph := r.head(ap), r.head(op)
+	if headFlags(aph)&objElemsWatched == 0 && r.objProto(ap) != op {
 		return false
 	}
-	s := &r.jit.negShapes
-	aps, ops := r.objShape(ap), r.objShape(op)
-	if aps != nil && ops != nil && s[0].Value() == aps && s[1].Value() == ops {
-		return true
-	}
-	return r.jitNegHolders(ap, op)
+	return (h.Valn == 0 || r.headShape(h).numberless() || r.jitNegKeys(o)) &&
+		(r.headShape(aph).numberless() || r.jitNegKeys(ap)) &&
+		(r.headShape(oph).numberless() || r.jitNegKeys(op))
 }
 
 // negOwnKeys is the most keys of its own, but its length, an array may
-// have for jitNegOwn to look at them: a bound on the scan, where an
+// have for jitNegKeys to look at them: a bound on the scan, where an
 // array's own keys are a few, as a syntax tree's node lists' position and
 // flags.
 const negOwnKeys = 8
 
-// jitNegOwn is jitNegAbsent's look at the keys of an array o of its own
-// but its length: none may be a number's name. A shared layout found so is
-// kept, whose keys never change; a unique one, which its array may change
-// in place, is looked at each time, and a loose one, a dictionary's, not.
-func (r *Runtime) jitNegOwn(o Object) bool {
-	l := r.objShape(o)
-	if l == nil || l.loose || r.objValn(o) > negOwnKeys {
+// jitNegKeys is jitNegAbsent's look at the keys of o, an array or one of
+// the two prototypes, whose layout does not say that none may be a
+// number's name (shapeNumberless): it does from then on, where its keys
+// never change -- a shared layout, and a prototype's, which is remembered
+// for it, so that the prototype's next change gives it another. An array's
+// unique layout, which the array may change in place, is looked at each
+// time, and a loose one, a dictionary's, not.
+func (r *Runtime) jitNegKeys(o Object) bool {
+	s := r.objShape(o)
+	if s == nil || s.loose {
 		return false
 	}
-	c := &r.jit.negOwn
-	if !l.unique && c.Value() == l {
-		return true
-	}
-	if !r.noNumberNames(l.keys[:l.n]) {
+	if o == r.proto.array || o == r.proto.object {
+		s = r.rememberObj(o)
+	} else if s.n > negOwnKeys {
 		return false
 	}
-	if !l.unique {
-		*c = weak.Make(l)
-	}
-	return true
-}
-
-// jitNegHolders is jitNegAbsent's look at the keys of Array.prototype, ap,
-// and Object.prototype, op, whose layouts it remembers -- a remembered
-// layout changes to another, not in place -- before it finds neither has
-// a key that is a number's name, and then keeps as found.
-func (r *Runtime) jitNegHolders(ap, op Object) bool {
-	s := &r.jit.negShapes
-	*s = [2]weak.Pointer[shape]{}
-	aps, ops := r.objShape(ap), r.objShape(op)
-	if aps == nil || ops == nil || aps.loose || ops.loose {
+	if !r.noNumberNames(s.keys[:s.n]) {
 		return false
 	}
-	as, os := r.rememberObj(ap), r.rememberObj(op)
-	if !r.noNumberNames(as.keys[:as.n]) || !r.noNumberNames(os.keys[:os.n]) {
-		return false
-	}
-	s[0], s[1] = weak.Make(as), weak.Make(os)
-	return true
-}
-
-// noNumberNames reports whether no key of keys is a string a number that
-// no atom carries as an index could be the name of: none starting with a
-// digit or a minus sign, nor NaN or Infinity.
-func (r *Runtime) noNumberNames(keys []propKey) bool {
-	for _, k := range keys {
-		if k.key.IsIndex() {
-			continue
-		}
-		e := r.atoms.entry(k.key)
-		if e.sym != 0 {
-			continue
-		}
-		if name := e.name; name == "NaN" || name == "Infinity" || name != "" && (name[0] == '-' || name[0] >= '0' && name[0] <= '9') {
-			return false
-		}
+	if !s.unique || s.seen() && s.tree != nil && !s.tree.building {
+		// Shared, or replaced at its next key (shapeAddedAlone).
+		s.marks |= shapeNumberless
 	}
 	return true
 }
@@ -4141,10 +4097,12 @@ func (r *Runtime) jitStringAbsent(s String, n float64) bool {
 		return false
 	}
 	p := r.proto.str
-	if p == 0 || r.objFlags(p)&(objHasSparseElements|objMappedArguments) != 0 || len(r.objElems(p)) != 0 || !r.objNoIndexKeys(p) {
+	if p == 0 {
 		return false
 	}
-	return r.objProto(p) == 0 || r.jitElemAbsent(r.objProto(p), n)
+	h := r.head(p)
+	f := headFlags(h)
+	return f&(objHasSparseElements|objMappedArguments|objElemRecord) == 0 && (f&objHasExt == 0 || r.refs.ElemsLen(h) == 0) && r.arrayUnindexed(h)
 }
 
 // jitConcatAdd is native code's + (ssa.GoAdd) of two strings, or of a
@@ -4581,9 +4539,18 @@ func jitGoObjArg(ctx *abi.Context, i int) Object {
 }
 
 // jitGoHeldObj is the object in operand i of a call of Go whose operand is
-// always one, which native code writes as it holds it: untagged, or tagged
-// where it holds the value (mir's storeGoArgAddr).
+// always one, which native code writes as it holds it (mir's
+// storeGoArgAddr): by its address in the heap, mostly; or untagged, or
+// tagged where it holds the value (jitGoHeldRef).
 func (r *Runtime) jitGoHeldObj(ctx *abi.Context, i int) Object {
+	if ref := abi.AddressRef(ctx.GoArgs[i].Num, uint64(r.heap.Base())); ref != 0 {
+		return Object(ref)
+	}
+	return r.jitGoHeldRef(ctx, i)
+}
+
+//go:noinline
+func (r *Runtime) jitGoHeldRef(ctx *abi.Context, i int) Object {
 	if o := jitGoObjArg(ctx, i); o != 0 {
 		return o
 	}

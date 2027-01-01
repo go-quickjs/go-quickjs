@@ -76,7 +76,12 @@ func UntagRef(word, base uint64) uint32 {
 	if word>>32 == 0 {
 		return uint32(word)
 	}
-	if at := word - base; at&7 == 0 && at>>35 == 0 {
+	return AddressRef(word, base)
+}
+
+// AddressRef is UntagRef of a word that is an object's address, and 0 of any other.
+func AddressRef(word, base uint64) uint32 {
+	if at := word - base; at&^(1<<35-8) == 0 {
 		return uint32(at >> 3)
 	}
 	return 0

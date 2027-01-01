@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -195,6 +196,9 @@ func TestJITNegativeIndexSeesItsKey(t *testing.T) {
 		{"own NaN", `var o = [1, 2]; o.pos = 0; o.NaN = 21`, `String(at(o, NaN))`, "21"},
 		{"own key added", `var o = [1, 2]; o.pos = 0; at(o, -1); o["-1"] = 22`, `String(at(o, -1))`, "22"},
 		{"unique layout", `var o = [1, 2]; o.pos = 0; o.end = 1; delete o.pos; at(o, -1); o["-1"] = 23`, `String(at(o, -1))`, "23"},
+		{"Array.prototype's new layout", `Array.prototype.x = 1; at([1, 2], -1); Array.prototype[-1] = 24`, `String(at([1, 2], -1))`, "24"},
+		{"Object.prototype's new layout", `Object.prototype.x = 1; at([1, 2], -1); Object.prototype[-1] = 25`, `String(at([1, 2], -1))`, "25"},
+		{"Array.prototype's prototype", `Object.setPrototypeOf(Array.prototype, {"-1": 26})`, `String(at([1, 2], -1))`, "26"},
 		{"typed", `Object.prototype["-1"] = 11; Array.prototype[-1] = 12; var o = new Int8Array(3)`, `String(at(o, -1))`, "undefined"},
 	}
 	for _, marking := range []bool{false, true} {
@@ -223,6 +227,58 @@ func TestJITNegativeIndexSeesItsKey(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestLayoutsKnownNumberless: a layout is known to have no key that is a number's name
+// (shapeNumberless) once its keys have been looked at and only where they stay as they
+// are, and the layout the next key gives the object is not.
+func TestLayoutsKnownNumberless(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	object := func(src string) Object {
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Object()
+	}
+	const own = `var a = [1, 2]; a.pos = 0; a.end = 1; delete a.pos; a`
+	for _, c := range []struct {
+		name, src   string
+		as          func(s *shape, o Object)
+		found, kept bool
+	}{
+		{"shared", `var a = [1, 2]; a.pos = 0; a`, nil, true, true},
+		{"its own", own, nil, true, false},
+		{"its own, remembered", own, func(s *shape, o Object) { remember(s) }, true, true},
+		{"its own, remembered as a realm is made", own, func(s *shape, o Object) { remember(s); s.tree.building = true }, true, false},
+		{"a dictionary's", own, func(s *shape, o Object) {
+			// Marked as kept, which none that changes in place is (remember).
+			l := newLooseShape(s.proto, slices.Clone(s.keys[:s.n]))
+			l.marks |= shapeSeen
+			r.objSetShape(o, l)
+		}, false, false},
+		{"Array.prototype", `Array.prototype.x = 1; Array.prototype`, nil, true, true},
+		{"Object.prototype", `Object.prototype.x = 1; Object.prototype`, nil, true, true},
+	} {
+		o := object(c.src)
+		if c.as != nil {
+			c.as(r.objShape(o), o)
+		}
+		s := r.objShape(o)
+		if s.numberless() {
+			t.Errorf("%s: known before its keys are looked at", c.name)
+		}
+		if found := r.jitNegKeys(o); found != c.found || s.numberless() != c.kept || r.objShape(o) != s {
+			t.Errorf("%s: found %v and kept %v, want %v and %v", c.name, found, s.numberless(), c.found, c.kept)
+		}
+		s.tree = r.shapes
+		r.shapes.building = false
+		r.objSetOwnRaw(o, r.atoms.intern("-1"), Float(1), propDefault)
+		if now := r.objShape(o); now.numberless() || r.jitNegKeys(o) {
+			t.Errorf("%s: known to have no such key with -1", c.name)
 		}
 	}
 }

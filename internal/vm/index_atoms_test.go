@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,13 @@ var KINDS = {
   readonly: { value: 'there', configurable: true },
   accessor: { get: function () { return 'there' }, set: function (v) { told = 'set ' + v }, configurable: true },
 }
+// Arrays with keys of their own, some of a layout no other has, and another realm's.
+var MORE = {
+  pos: [function () { var a = [1, 2, 3]; a.pos = 1; a.end = 2; return a }, Array.prototype],
+  lost: [function () { var a = [1, 2, 3]; a.pos = 1; a.end = 2; delete a.pos; return a }, Array.prototype],
+  many: [function () { var a = [1, 2, 3]; for (var i = 0; i < 12; i++) a['k' + i] = i; return a }, Array.prototype],
+  other: [function () { return otherArray() }, typeof otherArray == 'function' ? Object.getPrototypeOf(otherArray()) : null],
+}
 // The answer op has of o for the property k, which there says is its 'own', 'up' its
 // chain or 'no' one's; a typed array has none of a number but its elements.
 function right(op, o, k, kind, there) {
@@ -54,7 +62,7 @@ function right(op, o, k, kind, there) {
     if (there == 'never') return 'none, no, ' + o.length
     if (kind == 'accessor' && there != 'no') return 'set 7, ' + there + ', ' + o.length
     if (Object(o) !== o || kind == 'readonly' && there != 'no') return (op.startsWith('strict') ? 'TypeError, ' : 'none, ') + there + ', ' + o.length
-    return 'none, own 7, ' + (Array.isArray(o) && k < 4294967295 ? Math.max(o.length, k + 1) : o.length)
+    return 'none, own 7, ' + (Array.isArray(o) && k === k >>> 0 && k < 4294967295 ? Math.max(o.length, k + 1) : o.length)
   }
   return there == 'no' ? undefined : 'there'
 }
@@ -80,7 +88,7 @@ function far(place, kind, hot, ways) {
     for (var id of Object.keys(OPS)) {
       var at = id.indexOf('_'), name = id.slice(0, at), op = id.slice(at + 1), make = MADE[name][0]
       var on = place == 'own' ? null : place == 'up' ? MADE[name][1] : Object.prototype
-      if (!ways.test(op) || place == 'up' && !on || place == 'own' && typeof make() == 'string' || op == 'read_unsigned' && k > 4294967295) continue
+      if (!ways.test(op) || place == 'up' && !on || place == 'own' && typeof make() == 'string' || op == 'read_unsigned' && k !== (k | 0) >>> 0) continue
       for (var i = 0; i < hot; i++) for (var j of [0, 1, 3, k]) ask(OPS[id], op, make(), j)
       check(id, k, 'before', 'no')
       ids.push(id)
@@ -88,7 +96,7 @@ function far(place, kind, hot, ways) {
     }
     for (on of ons) Object.defineProperty(on, k, KINDS[kind])
     for (id of ids) {
-      if (place != 'own') check(id, k, 'there', 'up')
+      if (place != 'own') check(id, k, 'there', place == 'top' && id.startsWith('other_') ? 'no' : 'up') // theirs is another
       else if (!id.startsWith('typed')) {
         var o = MADE[id.slice(0, id.indexOf('_'))][0]()
         Object.defineProperty(o, k, KINDS[kind])
@@ -105,10 +113,10 @@ function far(place, kind, hot, ways) {
 `
 
 // farIndexOps is farIndexSrc's OPS.
-func farIndexOps() string {
+func farIndexOps(names ...string) string {
 	var b strings.Builder
 	b.WriteString("var OPS = {\n")
-	for _, name := range []string{"list", "holes", "sub", "plain", "indexed", "made", "strict", "typed", "text"} {
+	for _, name := range names {
 		for _, op := range [][2]string{
 			{"read", "return o[k]"},
 			{"read_loop", "for (var i = 0, s; i < 3; i++) s = o[k]; return s"},
@@ -168,7 +176,7 @@ func TestIndicesPastAnAtoms(t *testing.T) {
 			runs = append(runs, run{fmt.Sprintf("far('%s', '%s', 6, /^st/)", place, kind), want})
 		}
 	}
-	src := compileForTest(t, farIndexOps()+farIndexSrc)
+	src := compileForTest(t, farIndexOps("list", "holes", "sub", "plain", "indexed", "made", "strict", "typed", "text")+farIndexSrc)
 	leftOut := leftOutForced(t)
 	for _, m := range arrayWalkModes {
 		if notBuilt(m.cfg) || leftOut(m.name) {
@@ -190,6 +198,80 @@ func TestIndicesPastAnAtoms(t *testing.T) {
 				}
 				if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("%s: %.2000s\nwant %s", c.call, got, c.want)
+				}
+				r.Close()
+			}
+		})
+	}
+}
+
+// TestNumbersThatAreNoIndex is TestIndicesPastAnAtoms of numbers that are no index at all,
+// read mostly of arrays: with keys of their own, of a layout that is theirs alone, and of
+// another realm, whose prototypes have or lack the property where this one's do not. What
+// a layout is known to have no such name by (shapeNumberless) outlives no change to its
+// keys, with the compiler in the background and with the heap collected all the while.
+func TestNumbersThatAreNoIndex(t *testing.T) {
+	t.Parallel()
+	type mode = struct {
+		name string
+		cfg  Config
+		set  func(r *Runtime)
+	}
+	jit := Config{JIT: true}.withNative(true)
+	modes := append(slices.Clone(arrayWalkModes),
+		mode{"background", jit, func(r *Runtime) { r.SetJITWarmUp(3, 1); r.SetJITBackground(true) }},
+		mode{"minors", jit, func(r *Runtime) { r.SetJITWarmUp(3, 1) }},
+		mode{"steps", jit, func(r *Runtime) { r.SetJITWarmUp(3, 1) }})
+	src := compileForTest(t, farIndexOps("list", "pos", "lost", "many", "other", "sub", "typed")+farIndexSrc+
+		"Object.assign(MADE, MORE); KEYS = [-1, 1.5, 1e21, NaN]")
+	array := compileForTest(t, "function otherArray() { return [1, 2, 3] }")
+	leftOut := leftOutForced(t)
+	for _, m := range modes {
+		if notBuilt(m.cfg) || leftOut(m.name) {
+			continue
+		}
+		t.Run(m.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := m.cfg
+			if checks, ok := cursorHeaps[m.name]; ok {
+				test := testConfig{}
+				if cfg.test != nil {
+					test = *cfg.test
+				}
+				test.heapChecks, test.heapSteps = checks.heapChecks, checks.heapSteps
+				cfg.test = &test
+			}
+			for _, c := range [][2]string{
+				{"far('own', 'value', 4, /^/)", "2664 asked"},
+				{"far('up', 'value', 4, /^/)", "2268 asked"},
+				{"far('up', 'accessor', 4, /^/)", "2268 asked"},
+				{"far('top', 'readonly', 4, /^/)", "2376 asked"},
+				{"far('top', 'accessor', 4, /^/)", "2376 asked"},
+				// The guard of the prototypes' elements broken.
+				{"Object.prototype[9] = 1; delete Object.prototype[9]; far('top', 'value', 4, /^/)", "2376 asked"},
+			} {
+				r := newTestRuntime(t, cfg)
+				if m.set != nil {
+					m.set(r)
+				}
+				theirs := keepRealm(t, r)
+				if _, err := r.RunIn(theirs, array); err != nil {
+					t.Fatal(err)
+				}
+				f, err := r.GetProp(Obj(theirs.global), r.Intern("otherArray"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.objSetOwnRaw(r.global, r.atoms.intern("otherArray"), f, propDefault)
+				if _, err := r.Run(src); err != nil {
+					t.Fatal(err)
+				}
+				v, err := r.Run(compileForTest(t, c[0]))
+				if err != nil {
+					t.Fatalf("%s: %v", c[0], err)
+				}
+				if got := r.strGo(v.String()); got != c[1] {
+					t.Errorf("%s: %.2000s\nwant %s", c[0], got, c[1])
 				}
 				r.Close()
 			}
