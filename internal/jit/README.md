@@ -3250,6 +3250,11 @@ their own, and a literal's field (`Define`) are made as before. A full table
 had missed as a wrong shape does: the code left, was compiled again, left
 again and took the site for a megamorphic one.
 
+Where a site has a single addition and no way to write an existing
+property, both backends branch directly to the miss on a failed
+check. Success falls through. There is no slot to look for after
+the transition fails, so no second store or barrier to emit.
+
 How many layouts qualify is a matter of the room objects are made with
 (`shape.roomFor`), up to 78 values in one allocation with the object
 (`newWideLiteral`) and only past that a table apart. A constructor's is

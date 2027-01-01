@@ -1020,6 +1020,18 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 		}
 	}
 	x := v.Args[1]
+	if add := v.Add(); add != nil && onlyAddition(v) {
+		// A miss has no existing slot to try. Fall through on success.
+		fail := miss
+		if v.Type != ssa.Bool {
+			fail = c.stubLabel(v.State, exitKind(v.Aux))
+		}
+		c.heapAddAlong(v, add, false, fail, fail)
+		if v.Type == ssa.Bool {
+			c.propStored(v, miss)
+		}
+		return
+	}
 	hasAdd := v.Add() != nil || len(v.Adds()) != 0
 	added := c.a.NewLabel()
 	if hasAdd {

@@ -103,3 +103,30 @@ func TestAdditionsLoadTheLayoutOnce(t *testing.T) {
 		}
 	}
 }
+
+// A store that also writes existing slots or can try another
+// transition must still dispatch on a miss.
+func TestOnlyAddition(t *testing.T) {
+	t.Parallel()
+	add := &ssa.PropertyAdd{From: 1, Next: 2, Slot: 1}
+	v := ssa.Value{Op: ssa.OpPropWrite, IC: &ssa.InlineCache{Add: add}}
+	if !onlyAddition(&v) {
+		t.Fatal("single transition has no fallback")
+	}
+	for _, ic := range []ssa.InlineCache{
+		{Adds: []*ssa.PropertyAdd{add}},
+		{Cases: []ssa.PropertyCase{{Shape: 3}}},
+		{Mega: true}, {Scan: true}, {Holders: &ssa.HolderChain{}},
+	} {
+		ic.Add = add
+		v.IC = &ic
+		if onlyAddition(&v) {
+			t.Errorf("lost fallback for %+v", ic)
+		}
+	}
+	v.IC = &ssa.InlineCache{Add: add}
+	v.Const.Bits = 3
+	if onlyAddition(&v) {
+		t.Fatal("lost the fixed slot")
+	}
+}

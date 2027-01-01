@@ -10350,6 +10350,13 @@ func (c *core) noteTold(v *ssa.Value) {
 // what is done to it looks at x where it is stored so (checkPlain).
 func (c *core) plainStore(x *ssa.Value) bool { return c.heapNoRef(x) || c.enc.PlainStores }
 
+// onlyAddition reports whether a write with an addition has neither
+// another transition nor a way to find an existing property.
+func onlyAddition(v *ssa.Value) bool {
+	return len(v.Adds()) == 0 && v.Const.Bits == 0 && len(v.Cases()) == 0 &&
+		v.Holders() == nil && !v.Megamorphic() && !v.Scans()
+}
+
 // definesOnly reports whether property write v only adds its property, a
 // literal's or a class's field, along the transitions it has
 // (ssa.PropertyAdd's Define): an object of any other layout is Go's.
