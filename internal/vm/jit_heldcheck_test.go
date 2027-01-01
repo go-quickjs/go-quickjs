@@ -257,7 +257,7 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 	h.add(unsafe.Pointer(re))
 	if fn := e.key.Value(); fn != nil {
 		h.function(fn)
-		h.heap((*regCode)(fn.VMCode))
+		h.heap((*regCode)(atomic.LoadPointer(&fn.VMCode)))
 	}
 	if k := e.keep; k != nil {
 		for _, x := range k.shapes {
