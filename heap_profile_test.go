@@ -21,7 +21,8 @@ type pprofProfile struct {
 	defaultType string
 	period      uint64
 	periodType  string
-	samples     map[string][]uint64
+	samples     map[string][]uint64 // by the stack's functions and lines
+	places      []string            // the stacks with their columns
 }
 
 // protoFields calls f with each field of a message.
@@ -135,8 +136,9 @@ func readHeapProfile(t *testing.T, z []byte) *pprofProfile {
 		p.types = append(p.types, name(v))
 	}
 	p.defaultType, p.periodType = texts[defaultType], name(periodType)
+	seen := map[string]bool{}
 	for _, s := range samples {
-		var stack []string
+		var stack, places []string
 		for _, at := range s.at {
 			l, ok := locations[at]
 			f, ok2 := functions[l.fn]
@@ -144,12 +146,25 @@ func readHeapProfile(t *testing.T, z []byte) *pprofProfile {
 				t.Fatalf("location %d is none", at)
 			}
 			stack = append(stack, fmt.Sprintf("%s %s:%d", texts[f.name], texts[f.file], l.line))
+			places = append(places, fmt.Sprintf("%s:%d", stack[len(stack)-1], l.column))
 		}
+		// What is allocated at two places of a line is two stacks, whose locations
+		// differ in the column. pprof adds them up by the line, as is done here.
+		place := strings.Join(places, " < ")
+		if seen[place] || len(s.values) != 4 {
+			t.Fatalf("%s is twice in the profile, or with %d values", place, len(s.values))
+		}
+		seen[place] = true
+		p.places = append(p.places, place)
 		key := strings.Join(stack, " < ")
-		if p.samples[key] != nil || len(s.values) != 4 {
-			t.Fatalf("%s is twice in the profile, or with %d values", key, len(s.values))
+		sum := p.samples[key]
+		if sum == nil {
+			sum = make([]uint64, 4)
+			p.samples[key] = sum
 		}
-		p.samples[key] = s.values
+		for i, v := range s.values {
+			sum[i] += v
+		}
 	}
 	return p
 }
@@ -188,6 +203,10 @@ new ArrayBuffer(1 << 20);
 	// At one sample a byte every object is taken and stands for itself.
 	stack := "make app.js:2 < run app.js:7 < (anonymous) app.js:11 < (main) app.js:11"
 	kept := "make app.js:2 < run app.js:8 < (anonymous) app.js:11 < (main) app.js:11"
+	// The array of the first line is found at its own place.
+	if array := "(main) app.js:1:12"; !slices.Contains(p.places, array) {
+		t.Errorf("%s is not among %q", array, p.places)
+	}
 	dropped, live := p.samples[stack], p.samples[kept]
 	if len(dropped) != 4 || len(live) != 4 {
 		t.Fatalf("the stacks are not among %q", slices.Collect(func(yield func(string) bool) {

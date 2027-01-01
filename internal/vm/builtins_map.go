@@ -799,6 +799,7 @@ func (r *Runtime) initMapBuiltins() {
 	// A Map iterates as its entries: the same function object, not another one
 	// that does the same thing, which a script can tell apart.
 	r.aliasMethod(p, r.atoms.internSymbol(r.wellKnown.iterator), "entries")
+	noteMapWalk[struct{}](r, 0, p, r.proto.mapIter, mapIterEntries)
 	r.defToStringTag(p, "Map")
 }
 
@@ -894,6 +895,7 @@ func (r *Runtime) initSetBuiltins() {
 	// object each time, which is what a script comparing them sees.
 	r.aliasMethod(p, r.atoms.intern("keys"), "values")
 	r.aliasMethod(p, r.atoms.internSymbol(r.wellKnown.iterator), "values")
+	noteMapWalk[struct{}](r, 1, p, r.proto.setIter, mapIterValues)
 	r.initSetOps(p)
 	r.defToStringTag(p, "Set")
 }

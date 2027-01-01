@@ -561,7 +561,7 @@ func (g *nativeGen) genYield() {
 // genReturn is ret and ret_undef in a generator's frame genStep entered:
 // the generator done, as regGenRun and regGenNext end it, next's frame
 // and its own popped, and the caller's loop left as regGenStep and
-// regIterNext leave it -- the cursor done, iter_next's jump taken -- the
+// regIterNext leave it -- the cursor done and released, iter_next's jump taken -- the
 // value dropped, as a for-of drops it. A frame with captures open on its
 // registers is Go's (nativeGenEnd).
 func (g *nativeGen) genReturn() {
@@ -605,6 +605,7 @@ func (g *nativeGen) genReturn() {
 	a.Load(RSI, RSI, offESData+8)
 	a.MovImm(RCX, 1)
 	a.Store8(RSI, off("iterObject.st")+off("iterState.done"), RCX)
+	a.Store8(RSI, off("iterObject.st")+off("iterState.released"), RCX)
 	g.immSC(RCX)
 	a.LeaIdx(RBX, RBX, RCX, 8, 8)
 	g.dispatch()

@@ -119,17 +119,132 @@ held 1,10,,20,0|1307|24088:11,12,21,5,7,5,7,9,
 closures 11122223
 `
 
-// runCursorsAgain runs cursorsAgain so many times over in r.
+// genCursorsAgain is cursorsAgain with generators in the arrays' place: the last
+// cursor over one is given to the next loop as well.
+const genCursorsAgain = `(() => {
+	function* of(...a) { for (const x of a) yield x }
+	function* two(a, b) { yield a; yield b }
+	function* none() { }
+	const loops = (n) => { let s = 0; for (const x of two(n, n + 1)) for (const y of of(x)) s += y; return s };
+	const cases = {
+		nested() { let s = ''; for (const x of two(1, 2)) { for (const y of two(x, 3)) for (const z of of(y)) s += z; s += '|' } return s },
+		empty() { let s = ''; for (const x of two(1, 2)) { for (const y of none()) s += 'no'; for (const y of of()) s += 'no'; s += x } return s },
+		// One generator stepped by two loops, and a done one looped over again.
+		shared() { const g = of(1, 2, 3, 4, 5); let s = ''; for (const x of g) { s += x; if (x === 2) for (const y of g) { s += '/' + y; for (const z of g) s += '*' + z } } for (const y of g) s += 'no'; for (const y of two(6, 7)) s += y; return s },
+		mixed() { let s = ''; for (const x of [1, 2]) for (const y of two(x, 3)) for (const z of [y, 4]) for (const w of of(z)) s += w; for (const m of new Set([1, 2])) for (const y of two(m, m)) s += y; return s },
+		// Patterns, short, past the end, with a rest, and loops between their steps.
+		patterns() { const [a, b = loops(1), ...c] = two(1, undefined), [d, e = loops(2), f = loops(3), ...g] = of(7), [] = of(1), [h] = two(8, 9); return [a, b, c.length, d, e, f, g.length, h].join() },
+		inner() { let s = ''; for (const [a, [b, c = loops(b)], ...d] of of(two(1, of(2)), of(3, two(4, 5), 6, 7))) { s += [a, b, c, d.join('+')].join() + ';'; for (const y of of(a)) s += y } return s },
+		spread() { let s = ''; for (const x of two(1, 2)) { s += [...two(x, 9), ...of(x)].join('') + Math.max(...of(x, 5)); for (const y of of(x)) s += y } return s },
+		// Loops left by a break, a continue, a return and a throw, the generator with something to do as it is closed.
+		left() {
+			let s = '';
+			function* g(n) { try { yield n; yield n + 1 } finally { for (const x of two(n, 0)) s += '.' + x } }
+			for (const x of g(1)) { for (const y of g(5)) { s += y; break } s += x }
+			outer: for (const x of g(2)) for (const y of g(7)) { s += y; continue outer }
+			const f = () => { for (const x of g(3)) for (const y of g(x)) return y };
+			s += f();
+			try { for (const x of g(4)) for (const y of g(8)) throw y } catch (e) { s += '!' + e; for (const z of two(e, e)) s += z }
+			for (const x of g(6)) for (const y of of(x)) s += y;
+			return s;
+		},
+		// A body that throws, one that loops as it is stepped, and one that a loop inside it resumes.
+		bodies() {
+			let s = '';
+			function* bad(n) { for (const x of two(n, n)) yield x; throw 'b' + n }
+			function* deep(n) { if (n) for (const x of deep(n - 1)) { yield x; for (const y of two(n, x)) s += y } else yield* two(0, 1) }
+			for (const x of of(1, 2)) try { for (const y of bad(x)) s += y } catch (e) { s += e; for (const y of of(x)) s += y }
+			for (const x of deep(3)) { s += '<' + x; for (const y of of(x)) s += y + '>' }
+			let it; function* self() { yield 1; try { for (const x of it) s += x } catch (e) { s += e.name } yield 2 }
+			it = self(); for (const x of it) { s += x; for (const y of of(x)) s += y }
+			return s;
+		},
+		delegate() {
+			let s = '';
+			function* g(n) { const r = yield* h(n); for (const x of two(r, n)) yield x; yield* of(n, n) }
+			function* h(n) { for (const x of of(n, 5)) yield x; return 7 }
+			for (const x of g(1)) { s += x; for (const y of g(2)) { s += y; if (y === 7) break } }
+			const it = g(3); it.next(); for (const y of of(8, 9)) s += y + it.next().value; it.return(); for (const y of of(1)) s += y;
+			try { const j = g(4); j.next(); j.throw('t') } catch (e) { s += e } for (const y of two(1, 2)) s += y;
+			return s;
+		},
+		// A yield*'s cursor, which no throw closes, and after it a loop's, which one does.
+		after() {
+			let s = '';
+			function* h(n) { try { yield n; yield n + 1 } finally { s += '.' + n } }
+			function* bad() { yield 1; throw 'b' }
+			function* d(g) { try { yield* g } catch (e) { s += 'c' + e } yield 'd' }
+			const go = (how) => { try { for (const x of h(5)) { s += x; if (how) throw how; break } } catch (e) { s += e } const [p] = h(7); s += p };
+			for (const step of [j => j.throw('t'), j => j.return(), j => j.next(), j => { j.next(); j.next() }]) for (const g of [() => h(1), bad]) {
+				const j = d(g()); j.next(); try { step(j) } catch (e) { s += '!' + e } go('x'); go();
+			}
+			return s;
+		},
+		// A break and a throw that leave the generator in a loop of its own, which goes on when others have run.
+		resumed() {
+			let s = '';
+			function* g(n) { try { yield n; yield n + 1 } finally { for (const x of two(n * 10, n * 10 + 1)) { s += '<'; yield x; for (const y of of(x)) s += y } s += '>' } }
+			for (const how of [0, 1]) {
+				const a = g(1), b = g(2);
+				try { for (const x of a) for (const y of b) { s += x + '' + y; if (how) throw 't'; break } } catch (e) { s += e }
+				for (const x of two(3, 4)) for (const y of of(x)) s += y + ':' + a.next().value + b.next().value;
+				for (const x of a) s += 'no'; for (const x of two(5, 6)) s += x;
+			}
+			return s;
+		},
+		// Generators held in the middle of a loop of theirs and gone on with after others ran.
+		held() {
+			const its = [], hold = (...a) => { const it = (function* () { for (const x of of(...a)) yield x })(); its.push(it); return it.next().value };
+			let s = ''; for (const x of two(1, 2)) { s += hold(x, 5, 6); for (const y of of(x)) s += y + hold(7, 8) }
+			s += ':'; for (const it of its) for (const x of it) s += x + ','; return s;
+		},
+		// next, return and the iterator method replaced, on the object, on the prototype and in the middle.
+		replaced() {
+			const G = Object.getPrototypeOf(two.prototype), next = G.next; let s = '';
+			const own = two(1, 2); own.next = function () { s += 'n'; return next.call(this) };
+			for (const x of two(3, 4)) for (const y of of(x)) s += y; for (const x of own) s += x;
+			two.prototype[Symbol.iterator] = function () { return [8, 9][Symbol.iterator]() }; for (const x of two(1, 2)) s += x; delete two.prototype[Symbol.iterator];
+			let n = 0; for (const x of two(1, 2)) { s += x; if (!n++) G.next = function () { s += 'N'; return next.call(this) }; for (const y of two(5, 6)) s += y } G.next = next;
+			for (const x of two(1, 2)) for (const y of of(x)) s += y; return s;
+		},
+		closures() { const fs = []; for (const x of two(1, 2)) for (const y of two(x, x + 1)) fs.push(() => x * 10 + y); let s = ''; for (const f of of(...fs)) s += f(); return s },
+	};
+	let s = '';
+	for (const k of Object.keys(cases)) s += k + ' ' + cases[k]() + '\n';
+	return s;
+})()`
+
+// genCursorsAgainWant is what each case of genCursorsAgain gives, as V8 gives it.
+const genCursorsAgainWant = `nested 13|23|
+empty 12
+shared 12/3*4*567
+mixed 143424341122
+patterns 1,3,0,7,5,7,0,8
+inner 1,2,5,;13,4,5,6+7;3
+spread 1915129252
+left 5.5.015.5.02.1.07.7.07.7.0.2.03.8.0.4.0!88867.6.0
+bodies 11b1122b22<00>302010<11>31211111TypeError22
+delegate 12575257725712571257125713161t12
+after .1ct5.5x.775.5.77ct5.5x.775.5.77.15.5x.775.5.775.5x.775.5.775.5x.775.5.77cb5.5x.775.5.77.15.5x.775.5.77cb5.5x.775.5.77
+resumed 12<20<221<10<11>3:undefinedundefined4:undefinedundefined5612<<t3:11214:undefinedundefined56
+held 1829:5,6,8,5,6,8,
+replaced 34n1n2n891N5N6N2N5N6N12
+closures 11122223
+`
+
+// runCursorsAgain runs cursorsAgain and genCursorsAgain so many times over in r.
 func runCursorsAgain(t *testing.T, r *Runtime, rounds int) {
 	t.Helper()
-	prog := compileForTest(t, cursorsAgain)
-	for round := range rounds {
-		v, err := r.Run(prog)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := r.strGo(v.String()); got != cursorsAgainWant {
-			t.Fatalf("round %d gives\n%swant\n%s", round, got, cursorsAgainWant)
+	for _, c := range [][2]string{{cursorsAgain, cursorsAgainWant}, {genCursorsAgain, genCursorsAgainWant}} {
+		prog := compileForTest(t, c[0])
+		for round := range rounds {
+			v, err := r.Run(prog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.strGo(v.String()); got != c[1] {
+				t.Fatalf("round %d gives\n%swant\n%s", round, got, c[1])
+			}
 		}
 	}
 }
@@ -145,9 +260,9 @@ var cursorHeaps = map[string]testConfig{
 	"steps":  {heapSteps: &heap.StepMode{On: true, Small: true, Every: 1, Objects: 50, Hold: 3}, heapChecks: &heap.Checks{Poison: true}},
 }
 
-// A cursor over an array is given to the next loop or pattern once its own reads
-// it no more, and not before: every program gives what it gives with a cursor of
-// its own for each.
+// A cursor over an array or a generator is given to the next loop or pattern once
+// its own reads it no more, and not before: every program gives what it gives with
+// a cursor of its own for each.
 func TestCursorTakenAgain(t *testing.T) {
 	t.Parallel()
 	for name, c := range cursorHeaps {
@@ -165,26 +280,36 @@ func TestCursorTakenAgain(t *testing.T) {
 // and by Go's: a loop in a loop then makes one for all its turns, not one a turn.
 func TestLoopEndReleasesItsCursor(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
-		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}}.withNative(native))
-		var last *iterObject
-		made := 0
-		if err := r.SetProp(Obj(r.Global()), r.Intern("look"), r.NewFunction("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-			if r.ofLast != last {
-				last = r.ofLast
-				made++
+	for _, c := range []struct {
+		name, src string
+		last      func(r *Runtime) *iterObject
+	}{
+		{"arrays", `for (const x of b) for (const y of a) look()`, func(r *Runtime) *iterObject { return r.ofLast }},
+		{"generators", `for (const x of b) for (const y of g(x)) look()`, func(r *Runtime) *iterObject { return r.genLast }},
+		{"generators' patterns", `for (const x of b) { const [y] = g(x); look() }`, func(r *Runtime) *iterObject { return r.genLast }},
+	} {
+		for _, native := range []bool{true, false} {
+			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}}.withNative(native))
+			var last *iterObject
+			made := 0
+			if err := r.SetProp(Obj(r.Global()), r.Intern("look"), r.NewFunction("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				if io := c.last(r); io != last {
+					last = io
+					made++
+				}
+				return Undefined, nil
+			})); err != nil {
+				t.Fatal(err)
 			}
-			return Undefined, nil
-		})); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.Run(compileForTest(t, `const a = [1, 2, 3], b = []; b.length = 100; b.fill(1);
-			for (const x of b) for (const y of a) look()`)); err != nil {
-			t.Fatal(err)
-		}
-		// A few, as a collection, Go's too, lets the last go.
-		if made == 0 || made > 20 {
-			countErrorf(t, "native=%v: 100 loops one after another had %d cursors, want one or a few", native, made)
+			if _, err := r.Run(compileForTest(t, `const a = [1, 2, 3], b = []; b.length = 100; b.fill(1);
+				function* g(x) { yield x; yield x }
+				`+c.src)); err != nil {
+				t.Fatal(err)
+			}
+			// A few, as a collection, Go's too, lets the last go.
+			if made == 0 || made > 20 {
+				countErrorf(t, "%s, native=%v: 100 loops one after another had %d cursors, want one or a few", c.name, native, made)
+			}
 		}
 	}
 }
@@ -199,37 +324,42 @@ func TestCursorReadAfterReleasePanics(t *testing.T) {
 		"rest":  func(r *Runtime, c Value) error { _, err := r.iterRest(c); return err },
 		"close": func(r *Runtime, c Value) error { return r.iterCloseNormal(c) },
 	} {
-		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}}})
-		a := r.newArrayFrom([]Value{Int(1)})
-		sc := r.heap.OpenHandleScope()
-		r.heap.PinValue(Obj(a).HeapValue())
-		stopped := 0
-		for range 4 {
-			c, err := r.startForOf(Obj(a))
+		for _, src := range []string{`[1]`, `(function* () { yield 1 })()`} {
+			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}}})
+			sc := r.heap.OpenHandleScope()
+			over, err := r.Run(compileForTest(t, src))
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.heap.PinValue(c.HeapValue())
-			r.loopEnded(c)
-			next, err := r.startForOf(Obj(a))
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.heap.PinValue(next.HeapValue())
-			func() {
-				defer func() {
-					if recover() != nil {
-						stopped++
+			r.heap.PinValue(over.HeapValue())
+			stopped := 0
+			for range 4 {
+				c, err := r.startForOf(over)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.heap.PinValue(c.HeapValue())
+				r.loopEnded(c)
+				next, err := r.startForOf(over)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.heap.PinValue(next.HeapValue())
+				func() {
+					defer func() {
+						if recover() != nil {
+							stopped++
+						}
+					}()
+					if err := read(r, c); err != nil {
+						t.Error(err)
 					}
 				}()
-				if err := read(r, c); err != nil {
-					t.Error(err)
-				}
-			}()
-		}
-		r.heap.CloseHandleScope(sc)
-		if stopped == 0 {
-			t.Errorf("%s: no read of a cursor given back was found", name)
+			}
+			r.heap.CloseHandleScope(sc)
+			if stopped == 0 {
+				t.Errorf("%s of %s: no read of a cursor given back was found", name, src)
+			}
 		}
 	}
 }

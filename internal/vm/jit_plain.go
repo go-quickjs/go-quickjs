@@ -389,7 +389,8 @@ func (r *Runtime) jitForInPlain(ctx *abi.Context) bool {
 	return true
 }
 
-// jitForOfPlain makes a for...of's cursor of the array native code passed
+// jitForOfPlain makes a for...of's cursor of the array, or the Map or Set or
+// iterator of one's, native code passed
 // (abi.GoCallForOf) as for_of_start makes it (startForOf), without a
 // frame: of an array of no hole's table whose iteration is the realm's
 // intrinsic one (usesIntrinsicArrayIterator), which runs no script and
@@ -406,7 +407,18 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 		return false
 	}
 	o := v.Object()
-	if r.objClass(o) != ClassArray || r.objFlags(o)&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
+	if r.objClass(o) != ClassArray {
+		// A Map's, a Set's or an iterator's of theirs (mapCursorOf), which
+		// had been most of a loop over a few entries: next looked up and
+		// [Symbol.iterator] looked up and called, in two frames.
+		c := mapCursorOf[struct{}](r, o)
+		if c.IsUndefined() {
+			return false
+		}
+		*jitGoKept(ctx) = c
+		return true
+	}
+	if r.objFlags(o)&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
 		return false
 	}
 	// The interpreter's cursor (startForOf's arrCursor): the last one,
@@ -421,7 +433,8 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 	return true
 }
 
-// jitStepPlain makes a loop's step (abi.GoCallStep) of a cursor over an
+// jitStepPlain makes a loop's step (abi.GoCallStep) of a cursor over a Map's
+// or a Set's iterator (mapStepOf), or over an
 // array as iterNext makes it, without a frame, where that runs no script
 // and cannot throw: past the array's length, the cursor done, the
 // uninitialized value, which the code's step takes for the loop's end; or
@@ -432,10 +445,24 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 // keep cell and reports whether it made it.
 func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 	st := r.cursorOf(jitGoArg(ctx, 0))
-	if st == nil || st.arr == 0 || st.done {
+	if st == nil || st.done {
 		return false
 	}
 	var v Value
+	if st.arr == 0 {
+		// A Map's or a Set's, at its end, or whose entries are arrays Go
+		// makes.
+		x, more, ok := mapStepOf[struct{}](r, st)
+		if !ok {
+			return false
+		}
+		if v = x; !more {
+			st.done, st.released = true, true
+			v = uninitialized
+		}
+		*jitGoKept(ctx) = v
+		return true
+	}
 	switch i, els := st.idx, r.objElems(st.arr); {
 	case i >= int(r.objArrayLength(st.arr)):
 		// A loop's, a pattern's step being Go's by its own kind of call

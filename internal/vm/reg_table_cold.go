@@ -139,8 +139,8 @@ func rhForInStart(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 }
 
 // rhIterClose is iter_close: a for...in's cursor marked done, so that the
-// next loop takes it (newForInObject); an array's released once closed,
-// so that the next cursor over an array does (arrCursor).
+// next loop takes it (newForInObject); any other released once closed, so
+// that the next over an array or a generator does (arrCursor, lastGenCursor).
 func rhIterClose(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
 	cur := st.r.cursorOf(regs[w.B()])
@@ -148,9 +148,8 @@ func rhIterClose(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 		cur.done = true
 		return pc + 1
 	}
-	arr := cur != nil && cur.arr != 0
 	err := st.r.iterCloseNormal(regs[w.B()])
-	if arr && err == nil {
+	if cur != nil && err == nil {
 		cur.released = true
 	}
 	return st.done(err)
@@ -166,15 +165,12 @@ func rhIterCloseThrow(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 	if cur == nil {
 		return pc + 1
 	}
-	arr := cur.arr != 0
-	if !cur.forIn && !cur.done && !cur.delegation && (!arr || r.unwalkToClose(regs[w.B()], cur)) {
+	if !cur.forIn && !cur.done && !cur.delegation && (cur.arr == 0 || r.unwalkToClose(regs[w.B()], cur)) {
 		cur.done = true
 		r.closeIterator(cur.iter, nil)
 	}
-	if arr {
-		// Its pattern or loop reads it no more (arrCursor).
-		cur.released = true
-	}
+	// Its pattern or loop reads it no more (arrCursor).
+	cur.released = true
 	return pc + 1
 }
 

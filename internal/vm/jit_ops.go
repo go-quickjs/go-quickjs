@@ -757,7 +757,8 @@ func (q *jitCallCtx) wholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 		// A for...of's cursor, of the iterable: one over a generator with
 		// room for it native code takes from the generator, by the
 		// runtime's cache of how generators iterate (mir's genForOf); Go
-		// makes any other, an array's without a frame (jitForOfPlain).
+		// makes any other, an array's, a Map's and a Set's without a
+		// frame (jitForOfPlain).
 		site.ForOf = true
 		if realm.genNextFn != 0 && realm.genIterFn != 0 {
 			site.GenIter, site.GenIterFn, site.GenNext = realm.genIteration, uintptr(realm.genIterFn), uintptr(realm.genNextFn)

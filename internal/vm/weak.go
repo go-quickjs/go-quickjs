@@ -67,8 +67,12 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	}
 	r.openIndex.reset(isMajor)
 	r.cursorIs, r.cursorAt = noCursor, 0
-	if io := r.ofLast; r.cursorTurn != 0 && io != nil && io.st.released {
-		r.cursorGone()
+	if r.cursorTurn != 0 {
+		for _, last := range [2]**iterObject{&r.ofLast, &r.genLast} {
+			if *last != nil && (*last).st.released {
+				r.cursorGone(last)
+			}
+		}
 	}
 	if r.conversions != nil {
 		*r.conversions = conversions{}

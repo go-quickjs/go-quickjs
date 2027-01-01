@@ -551,6 +551,7 @@ var keptForSpeed = map[string]bool{
 	"Runtime.dictKeys":         true, // the last enumeration's keys
 	"Runtime.forInLast":        true, // iterators to use again
 	"Runtime.ofLast":           true,
+	"runtimeTail.genLast":      true,
 	"Runtime.ctorsKnown":       true,
 	"Runtime.typedNative":      true,
 	"Runtime.typedRuns":        true,

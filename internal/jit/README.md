@@ -4621,7 +4621,14 @@ as V8's `ForInNext` asks `ForInFilter` of an object with elements, but in
 place;
 any other step is a call of Go, which answers the next value
 or, done, the uninitialized value native code branches on. A step's iterator
-is closed however the loop is left, as the interpreter closes it.
+is closed however the loop is left, as the interpreter closes it. The cursor
+of an array, and of a Map, a Set or an iterator of theirs, Go makes with no
+frame, as it ends their loops (the VM's `jitForOfPlain`, `jitStepPlain`),
+while the methods the loop would look up and call are the realm's own: an
+array's by their slots, a Map's or a Set's by the prototype's slot and by the
+iterators' prototype's validity cell (`mapCursorOf`), which make the iterator
+without the call. A cursor whose loop has found its end the next such loop
+takes again.
 
 **A for...in's start** over an ordinary object whose keys are its layout's
 is native code's too (mir's `forInStart`), as V8's `ForInPrepare` takes the

@@ -115,7 +115,7 @@ function work(n){ for (let i = 0; i < n; i++) {
   rest(i);
   args(i);
   create(p); } }`,
-		map[string]float64{"B:3 D:4 work:13": 1, "D:4 work:13": 1, "work:13": 1, "rest:6 work:14": 2, "args:7 work:15": 2, "create:10 work:16": 1}, nil},
+		map[string]float64{"B:3 D:4 work:13": 1, "D:5 work:13": 1, "work:13": 1, "rest:6 work:14": 2, "args:7 work:15": 2, "create:10 work:16": 1}, nil},
 	{"generators", `
 function* g(){
   yield {a: 1};
@@ -124,7 +124,9 @@ function gen(){
   for (const x of g()) {} }
 function work(n){ for (let i = 0; i < n; i++) {
   gen(); } }`,
-		map[string]float64{"g:3 next:0 gen:6 work:8": 1, "g:4 next:0 gen:6 work:8": 1, "gen:6 work:8": 4},
+		// Without the loop's cursor, which the first of them makes and the others take
+		// again (lastGenCursor). In optimized code each generator has room for one.
+		map[string]float64{"g:3 next:0 gen:6 work:8": 1, "g:4 next:0 gen:6 work:8": 1, "gen:6 work:8": 3},
 		map[string]float64{"g:3 gen:6 work:8": 1, "g:4 gen:6 work:8": 1, "gen:6 work:8": 4}},
 	{"built-ins", `
 function mapMake(){
@@ -137,8 +139,8 @@ function work(n){ for (let i = 0; i < n; i++) {
   mapMake();
   cb();
   re("abcd"); } }`,
-		map[string]float64{"mapMake:3 work:9": 3, "Map:0 mapMake:3 work:9": 4, ":5 map:0 cb:5 work:10": 3, "map:0 cb:5 work:10": 2, "cb:4 work:10": 1, "cb:5 work:10": 1, "re:7 work:11": 3},
-		map[string]float64{"mapMake:3 work:9": 3, "Map:0 mapMake:3 work:9": 4, ":5 cb:5 work:10": 3, "cb:4 work:10": 1, "cb:5 work:10": 2, "re:7 work:11": 3}},
+		map[string]float64{"mapMake:3 work:9": 3, "Map:0 mapMake:3 work:9": 4, ":5 map:0 cb:5 work:10": 3, "map:0 cb:5 work:10": 2, "cb:5 work:10": 2, "re:7 work:11": 3},
+		map[string]float64{"mapMake:3 work:9": 3, "Map:0 mapMake:3 work:9": 4, ":5 cb:5 work:10": 3, "cb:5 work:10": 3, "re:7 work:11": 3}},
 	// Calls of functions and of built-ins that call back by turns.
 	{"turns", `
 const two = [2, 1], big = {valueOf(){
@@ -469,5 +471,45 @@ func TestHeapSamplerClosed(t *testing.T) {
 	}
 	if u := r.HeapUsage(); u != (HeapUsage{}) {
 		t.Errorf("a closed runtime uses %+v", u)
+	}
+}
+
+// An object is sampled at the line of the literal that makes it, by the native
+// handlers and by Go's, though no instruction of that line runs code or throws.
+func TestHeapSampleOfALiteral(t *testing.T) {
+	t.Parallel()
+	const src = `function f(o, n) {
+	let s = 0, x;
+	for (let i = 0; i < n; i++) {
+		s += o.y;
+		x =
+			{ a: i };
+		s += o.y;
+		x =
+			[];
+		s += o.y;
+		x =
+			[1, 2];
+		s += o.y;
+		x =
+			[i];
+	}
+	return x;
+}
+f({ get y() { return 1 } }, 50)`
+	for _, native := range []bool{true, false} {
+		r := newTestRuntime(t, Config{}.withNative(native))
+		s := r.SampleHeap(HeapSamplerConfig{Rate: 1})
+		runForTest(t, r, src)
+		p := s.Profile(false)
+		at := map[int32]float64{}
+		for _, st := range p.Stacks {
+			if f := p.Frames[st.Stack[0]]; f.Name == "f" {
+				at[f.Line] += st.AllocObjects
+			}
+		}
+		if len(at) != 4 || at[6] < 50 || at[9] < 50 || at[12] < 50 || at[15] < 50 {
+			t.Errorf("native=%v: objects of f by line %v, want 50 at least at 6, 9, 12 and 15, and at no other", native, at)
+		}
 	}
 }

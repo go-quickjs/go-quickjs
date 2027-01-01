@@ -1058,7 +1058,7 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState,
 		st.done = true
 		return caller, caller.fail(err), w
 	case done:
-		st.done = true
+		st.done, st.released = true, true // the loop's last read (loopEnded)
 		return caller, retPC + 1 + int(w.SC()), w
 	}
 	caller.regs[w.A()] = v

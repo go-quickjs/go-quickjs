@@ -1515,6 +1515,10 @@ loop takes it (`newForInObject`); an array's cursor that `iter_close` or
 is released (`iterState.released`) and the next cursor over an array takes
 it (`arrCursor`); so is one whose loop's step, `iter_next`, finds the
 array's end, so that a loop in a loop makes one cursor and not one a turn.
+The last cursor over a generator is given to the next loop or pattern over
+one in the same way (`Runtime.genLast`, `lastGenCursor`). With the JIT a
+generator that loops are over is made with room for its first loop's cursor
+instead, which native code takes (`genLoopKind`).
 `iter_next` alone says so, and not a pattern's step past the end: after it
 the loop's code is left for where a break goes, and it is outside the range of
 the loop's handler, which would close the cursor; a pattern's next step reads

@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // mapStepSetup's loops walk Maps and Sets with for...of, by their keys,
 // their values and their entries, of numbers, strings and objects, and
@@ -135,5 +138,56 @@ func TestJITMapStepNextReplaced(t *testing.T) {
 		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
+	}
+}
+
+// Native code's loops over Maps, Sets and their iterators have Go make their
+// cursors and end them without a frame (jitForOfPlain, jitStepPlain): they
+// answer as Node and the interpreter do, whatever is replaced, idle and with
+// the collector marking, and look up and call nothing where nothing is.
+func TestJITMapCursor(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			var rounds []string
+			for range 12 {
+				for _, w := range mapCursorWant {
+					rounds = append(rounds, "(log = '', rounds."+w[0]+"() + '/' + log)")
+				}
+				rounds = append(rounds, "many(50)")
+			}
+			r := jitAgreesForTestMade(t, Config{}, jitStressConfig{}, mapCursorCollect, mapCursorSetup+`
+				const set = S(), map = M()
+				function many(n) { let c = 0; for (let j = 0; j < n; j++) { for (const x of set) c++; for (const x of map.keys()) c++; for (const x of map) c++ } return c }
+			`, rounds...)
+			for _, w := range mapCursorWant {
+				v, err := r.Run(compileForTest(t, "log = ''; rounds."+w[0]+"() + '/' + log"))
+				if err != nil {
+					t.Fatalf("%s: %v", w[0], err)
+				}
+				if got := r.strGo(v.String()); got != w[1] {
+					t.Errorf("%s = %s, want %s", w[0], got, w[1])
+				}
+			}
+			jitNativeForTest(t, r, "many")
+			before := r.RegNativeStats().GoCallOps
+			if v, err := r.Run(compileForTest(t, "many(1000)")); err != nil || v.Number() != 6000 {
+				t.Fatalf("many(1000) = %v, %v", v, err)
+			}
+			// Not a frame a loop: a call Go makes plainly it does not count.
+			after := r.RegNativeStats().GoCallOps
+			for _, op := range []string{"whole for_of_start", "iter_next", "whole iter_next"} {
+				if n := after[op] - before[op]; n > 30 {
+					t.Errorf("many(1000) made %d calls %s with a frame", n, op)
+				}
+			}
+		})
 	}
 }

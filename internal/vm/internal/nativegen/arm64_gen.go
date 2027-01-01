@@ -538,6 +538,7 @@ func (g *armGen) genReturn() {
 	a.Load(rS, rS, offESData+8)
 	a.MovImm(rC, 1)
 	a.Store8(rS, off("iterObject.st")+off("iterState.done"), rC)
+	a.Store8(rS, off("iterObject.st")+off("iterState.released"), rC)
 	g.immSC(rC)
 	a.AddLsl(rIP, rIP, rC, 3)
 	a.AddImm(rIP, rIP, 8, true)

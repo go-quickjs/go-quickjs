@@ -110,8 +110,12 @@ func init() {
 	}
 
 	genCursor = func(r *Runtime, o Object, next Object) Value {
-		g := r.genOf(o)
-		if g != nil && !g.async {
+		if !jitBuilt || !r.jitOn() {
+			// The room is for native code, which takes it (mir): without it a
+			// loop's cursor is one that another gave back.
+			return lastGenCursor[struct{}](r, o, next)
+		}
+		if g := r.genOf(o); g != nil && !g.async {
 			g.cl.genLoops = true
 			if g.room {
 				g.room = false
@@ -127,6 +131,6 @@ func init() {
 				return Obj(curObj)
 			}
 		}
-		return r.newIterObject(iterState{iter: Obj(o), next: Obj(next)})
+		return lastGenCursor[struct{}](r, o, next)
 	}
 }

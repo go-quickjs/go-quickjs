@@ -96,24 +96,24 @@ func (g *nativeGen) iterNext(genStep Label) {
 }
 
 // iterClose is iter_close of the cursor in register B: a for-in's marked
-// done, so that the next loop takes it (newForInObject); an array's, done
-// or with nothing up %ArrayIteratorPrototype%'s chain to call -- the
+// done, so that the next loop takes it (newForInObject); a done one, and an
+// array's with nothing up %ArrayIteratorPrototype%'s chain to call -- the
 // realm's cell of that answer valid (arrayIterNoReturn) -- released, so
-// that the next cursor over an array takes it (arrCursor); any other done
-// cursor left as it is. Anything else is Go's.
+// that the next cursor over an array or a generator takes it (arrCursor,
+// lastGenCursor). Anything else is Go's.
 func (g *nativeGen) iterClose() {
 	a := g.a
-	forIn, done, release, out := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	forIn, release := a.NewLabel(), a.NewLabel()
 	g.decB(RSI)
 	g.cursorState(RSI, RSI)
 	a.LoadU8(RCX, RSI, off("iterState.forIn"))
 	a.Op(Test, RCX, RCX, false)
 	a.Jcc(CondNE, forIn)
-	a.LoadU32(R8, RSI, off("iterState.arr"))
 	a.LoadU8(RCX, RSI, off("iterState.done"))
 	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondNE, done)
+	a.Jcc(CondNE, release)
 	// An array's cursor not done: nothing to call.
+	a.LoadU32(R8, RSI, off("iterState.arr"))
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondE, g.exit)
 	a.Load(RCX, RDI, ncRT)
@@ -124,14 +124,9 @@ func (g *nativeGen) iterClose() {
 	a.LoadU8(RCX, RCX, offCellValid)
 	a.Op(Test, RCX, RCX, false)
 	a.Jcc(CondE, g.exit)
-	a.Jmp(release)
-	a.Bind(done)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, out)
 	a.Bind(release)
 	a.MovImm(RCX, 1)
 	a.Store8(RSI, off("iterState.released"), RCX)
-	a.Bind(out)
 	g.next()
 	a.Bind(forIn)
 	a.MovImm(RCX, 1)

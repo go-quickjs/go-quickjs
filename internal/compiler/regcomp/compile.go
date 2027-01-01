@@ -5281,6 +5281,7 @@ func (g *gen) array(n *ast.ArrayLit, dst int) int {
 		if !g.shareSites {
 			site = g.site16Plain(0)
 		}
+		g.at(int(n.Start))
 		at := g.emit(bytecode.MakeR(bytecode.RNewArrayK, 0, r16(d), count, site))
 		g.aux(at, uint32(len(g.literals)-1))
 		return d
@@ -5289,10 +5290,12 @@ func (g *gen) array(n *ast.ArrayLit, dst int) int {
 		if g.arrays >= limit16 {
 			// Past 16 bits of empty arrays' sites: one made with none.
 			d := g.dest(dst)
+			g.at(int(n.Start))
 			g.emit(bytecode.MakeR(bytecode.RNewArray, 0, r16(d), r16(d), 0))
 			return d
 		}
 		d := g.dest(dst)
+		g.at(int(n.Start))
 		g.emit(bytecode.MakeR(bytecode.RNewArrayE, 0, r16(d), uint16(g.arrays), 0))
 		g.arrays++
 		return d
@@ -5314,6 +5317,7 @@ func (g *gen) array(n *ast.ArrayLit, dst int) int {
 		g.top = mark
 	}
 	d := g.dest(dst)
+	g.at(int(n.Start))
 	g.emit(bytecode.MakeR(bytecode.RNewArray, 0, r16(d), r16(base), uint16(len(n.Elements))))
 	return d
 }

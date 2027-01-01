@@ -90,15 +90,15 @@ func (g *armGen) iterNext(genStep Label) {
 // iterClose is amd64's iterClose.
 func (g *armGen) iterClose() {
 	a := g.a
-	forIn, done, release, out := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	forIn, release := a.NewLabel(), a.NewLabel()
 	g.regB(rS)
 	g.cursorState(rS, rS)
 	a.LoadU8(rC, rS, off("iterState.forIn"))
 	a.Cbnz(rC, forIn, false)
-	a.LoadU32(r8, rS, off("iterState.arr"))
 	a.LoadU8(rC, rS, off("iterState.done"))
-	a.Cbnz(rC, done, false)
+	a.Cbnz(rC, release, false)
 	// An array's cursor not done: nothing to call.
+	a.LoadU32(r8, rS, off("iterState.arr"))
 	a.Cbz(r8, g.exit, false)
 	a.Load(rC, rCtx, ncRT)
 	a.Load(rC, rC, offRtRealm)
@@ -106,13 +106,9 @@ func (g *armGen) iterClose() {
 	a.Cbz(rC, g.exit, true)
 	a.LoadU8(rC, rC, offCellValid)
 	a.Cbz(rC, g.exit, false)
-	a.B(release)
-	a.Bind(done)
-	a.Cbz(r8, out, false)
 	a.Bind(release)
 	a.MovImm(rC, 1)
 	a.Store8(rS, off("iterState.released"), rC)
-	a.Bind(out)
 	g.next()
 	a.Bind(forIn)
 	a.MovImm(rC, 1)
