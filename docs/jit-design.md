@@ -519,10 +519,18 @@ the arguments and make the objects.
 
 ### Allocation in the Go heap
 
-This was weighed while a script's objects were Go's. They now lie in the
-engine heap, where an allocation is a cursor's step, so what the list says
-of pools' refills and mallocgc (items 2 to 4) has nothing left to save;
-folding, the final shape and escape analysis (1, 5 and 6) apply there too.
+This was weighed while a script's objects were Go's. They lie in the engine
+heap now, and no refill of a pool runs mallocgc any more. What was to save
+mallocgc has so been overtaken: the refill-ahead helper (3), and a refill's
+size by survival (4), by which the heap sizes its own nursery. What was to save
+the refill itself has not. Optimized code still takes its literals, arrays,
+closures, cells and the objects it constructs from pools, a refill is still a
+call of Go, which makes the objects, and of what it allocates only a BigInt of
+one digit is made at the heap's cursor, natively, as the interpreter's native
+handlers make arrays, constructed objects and strings. An allocation at the
+cursor for optimized code's objects, folding (1) and the final shape (5) are
+stage 8's, open; item 2 is built for the constructions known by their code
+alone. Escape analysis (6) is as it was.
 
 1. **Folded takes.** A block's k allocations test their pools' counts
    once and take k objects, V8's allocation folding mapped onto pools.
@@ -539,7 +547,7 @@ folding, the final shape and escape analysis (1, 5 and 6) apply there too.
    only if it wins (D8).
 4. **Refill size by survival:** a site whose objects survive gets larger
    refills, pretenuring's place.
-5. **Allocation with the final shape (W8).** A constructor's or a
+5. **Allocation with the final shape.** A constructor's or a
    literal's site allocates with the shape it ends with, as V8's slack
    tracking and initial map do: after a few constructions the construct
    path records the final shape, `this.x = ...` in an initializer is a
@@ -613,9 +621,9 @@ and `TestJITRetention` holds its retention to the same gate.
 | W1 | constants through dependencies: fields written once, the shapes a field holds, constant globals, constant call targets; `Direction.FORWARD`, `sc_Pair.prototype`, `this.initialize` become constants, `instanceof` walks against a constant, and the identity check before an inlined call goes. Watched slots stay out of the caches' fast entries, so a store to one goes the slow way and invalidates, and the interpreter's store fast path is unchanged | build, with deps | RayTrace 20-26% of native time, DeltaBlue 14-19%, EarleyBoyer 12-15%; +1.7 / +2.8 / +4.6%; compiles 0-2% cheaper |
 | c2 | elements' numbers: the class test told once, then a promise that an array's every element is a number, over today's `[]Value`; and int32s chosen by use, indices and arithmetic in registers. Storage as int32 or double words the collector does not scan waits for evidence | build, gated on the interpreter's array micro-benchmarks (stage 7, A, D and E; D6, D14) | bounded at 33% of Crypto's cycles and 23% of NavierStokes' together; a full collection over 256 MiB of numbers 30 ms as Values, 1.3 ms as noscan words, but numbers are 1.3 of the 187 to 224 MB the collector scans in Web Tooling |
 | W9 | int32 fields, a shape's field representation, which needs a Value with an int32 form | open; the engine heap's Value has room for the form | Richards' `state`, `count`, DeltaBlue's `mark`, `value`; +0.6 / +1.3 / +3.0% |
-| c3 | bare pools, the header at the take | build (above) | |
+| c3 | bare pools, the header at the take | open | a part is there: a pool of blank objects for each room, whose layout native code writes at the take, for constructions known by their code alone |
 | c4-c6 | slabs, a Go-heap nursery, an off-heap shape store | no | |
-| engine heap | 8-byte NaN-boxed values; every object, string and cell in mapped memory; bump allocation and a generational barrier inline; our own non-moving collector, run only at safepoints | built (stage 10, D1) | what it gained is under [stage 10](#stage-10-the-engine-heap-a-spike-and-a-decision) |
+| engine heap | 8-byte NaN-boxed values; every object, string and cell in mapped memory; a generational barrier inline; bump allocation, which the interpreter's native handlers do themselves, and optimized code for BigInts alone, its other objects coming from pools that Go fills (stage 8); our own non-moving collector, run only at safepoints | built (stage 10, D15) | what it gained is under [stage 10](#stage-10-the-engine-heap) |
 
 But for the engine heap, none of it changes a Value. The tagged-int experiment put ints in every
 Value and traded Crypto for floats; this keeps a number in a Value a float64,
@@ -648,9 +656,10 @@ about this engine decide it:
 2. *A runtime is single-threaded and owns its heap.* Stopping the world
    is stopping one goroutine, and a pause scales with one runtime's heap,
    not the process's. It needs no concurrent marking against a running
-   mutator, the hardest part of V8's and JavaScriptCore's collectors.
-   Incremental marking can come later if large heaps' pauses matter, as
-   for server rendering.
+   mutator, the hardest part of V8's and JavaScriptCore's collectors. A
+   large heap is marked in steps, with the script stopped for each and
+   running between them, so that its pause is a step's
+   ([Marking in steps](engine-heap-design.md#marking-in-steps)).
 3. *The JIT wants bump allocation and a cheap barrier.* Immix bumps a
    pointer through a block's free lines, as fast as a nursery, without
    copying. Sticky mark bits make it generational without moving: a young
@@ -666,8 +675,8 @@ about this engine decide it:
 | reference counting with a cycle collector | a barrier on every store, reads and writes dearer, and cycles are common in JavaScript |
 | JavaScriptCore's Riptide | the closest proven design -- non-moving, sticky mark bits, conservative stack scanning -- but concurrent, which one mutator a heap does not need |
 
-Not built: moving objects out of sparse blocks, parallel or incremental
-marking, and int32 fields (W9).
+Not built: moving objects out of sparse blocks, parallel marking, a sweep
+in steps, and int32 fields (W9).
 
 **Shared with the WebAssembly engine.** The WebAssembly engine is on a
 par with Node on its programs and kernels except where it allocates GC
@@ -5284,6 +5293,8 @@ Parked, with why:
   in each emitter, and refilling on a helper goroutine moves the CPU to
   another core rather than removing it. What removes it is an
   allocation the engine owns, stage 10.
+  (Stage 10 is built and took mallocgc out of the refill; the refill
+  itself is there still: stage 8.)
 - *A fast mode of the optimizing compiler:* not pursued; making the one
   compiler faster is the compile-speed work instead.
 - *The learned recompile and the callee compiles at a native caller's
@@ -5966,7 +5977,9 @@ Neither waits for the other.
      Go's nearest form of that bump, were measured and do not fit
      ("Allocation in the Go heap"); what is left is the non-slab items
      there, bounded by a refill's non-mallocgc share, 18 to 38% of a
-     refill, 2.5 to 5% of a warm DeltaBlue run.
+     refill, 2.5 to 5% of a warm DeltaBlue run. (Measured before the
+     engine heap. Its cursor is that bump, which optimized code does not
+     take its objects from yet: stage 8.)
   2. Field representations kept in the shape, so that a field read needs
      no check of what it holds. V8's maps record each field's
      representation (Smi, double, heap object) and its field type.
@@ -6679,7 +6692,10 @@ Neither waits for the other.
   runtime on each core pays it whole, as it pays a background compile.
   What removes the cost is an allocation the engine owns, a bump in a
   heap of its own: stage 10. Slabs carved from one Go allocation, the
-  middle way, failed on retention ("Allocation in the Go heap").
+  middle way, failed on retention ("Allocation in the Go heap"). Since
+  stage 10 a refill runs no mallocgc, but optimized code still takes its
+  objects from pools that Go fills; what a refill costs now is not
+  measured, and the bump in optimized code is stage 8's.
 
 #### Older items
 
@@ -6867,7 +6883,9 @@ and cut differently for it.
   subject of its own. Every reader of an element would change with it, and
   a store missed would be memory unsafe. It waits for a program that needs
   it. An int32 kind over today's storage is not worth its check at each
-  store, and int32 fields (W9) stay with the engine heap's decision.
+  store. This was weighed on Go's collector and is not measured again on
+  the engine heap's. Int32 fields (W9) are open: the engine heap was built
+  without them.
 - **Gain:** the composite **+6 to +11%** (*estimate*, from the bounds
   above), where the plan had +16 / +28 / +49%. That figure divided what the
   code then cost over V8's by what stage 7 would close; much of the
@@ -7570,22 +7588,33 @@ without the store:
 
 ### Stage 8: allocation and final shapes
 
-6 to 8 weeks for bare pools, folding and W8, and a spike of 2 weeks for
-the refill-ahead helper; medium risk. Depends on stage 7's layout and
-shapes.
+Depends on stage 7's layout and shapes. The plan had 6 to 8 weeks for it and
+2 for a spike of the refill-ahead helper, medium risk.
 
-- **Builds:** the Go-heap allocation above, with W8's final shapes at the
-  take.
-- **Gain:** with cores to spare, the composite **+7 / +15 / +30%**; at the
-  middle, cumulative, RayTrace 2.04x, EarleyBoyer 2.49x, Splay 1.48x,
-  DeltaBlue 2.04x. The low end is bare pools, folding and W8 alone; the
-  high end needs the helper. At GOMAXPROCS 1, bare pools with c1 alone
-  +6 to 9%. Typescript -1 to 2%.
-- **Compile time:** neutral, W8's adds no longer built against its
-  bookkeeping.
+- **Builds,** since the engine heap (2026-12-31, stage 10): the objects of
+  optimized code made natively at the heap's cursor in place of taken from
+  pools that Go fills; folded takes; and the final shape at the take, an
+  object of a constructor or a literal beginning with the layout it ends
+  with ([Allocation in the Go heap](#allocation-in-the-go-heap), 1 and 5).
+  Of the last a part is there, the room: a constructor's first seven
+  objects settle how much room its later ones get, but each still begins
+  at the root shape and has its properties added one by one.
+- **No longer part of it:** the refill-ahead helper (D8) and a refill's size
+  by survival, which were to save or move mallocgc.
+- **Measured of it while the objects were Go's:** a header written at the
+  take, at most 2% of DeltaBlue at one thread and 6% at twelve; objects
+  carved from one Go allocation kept too much alive; a helper that refills
+  the pools moves the work to another core.
+- **Gain:** not known. The plan's was **+7 / +15 / +30%** on the composite
+  with cores to spare -- at the middle, cumulative, RayTrace 2.04x,
+  EarleyBoyer 2.49x, Splay 1.48x, DeltaBlue 2.04x -- and +6 to 9% at
+  GOMAXPROCS 1 from bare pools with c1 alone. Most of it was mallocgc's
+  time, which stage 10 has taken. What the pools cost the four allocating
+  suites today is to be counted before the stage begins.
+- **Compile time:** neutral (*estimate*), a constructor's adds no longer
+  built against the final shape's bookkeeping.
 - **Gate:** the four allocating suites at 12 threads and at GOMAXPROCS 1,
-  CPU and wall time; RSS no higher than the buffers' bound; the helper's
-  threads under the one-P policy.
+  CPU and wall time; peak memory no higher.
 - **Status:** not started.
 
 ### Stage 9: strings and regular expressions
@@ -7610,7 +7639,8 @@ routines.
   nanoseconds. Measured, exploratory, on the Threadripper, ns an
   operation: `int_to_string` 20.3 to 14.7, `_cached` 10.3 to 2.8,
   `_uncached` 11.4 to 2.8, `_distinct` 38.7 to 35.5 (8%: the allocation
-  moved into the pool's refill, the collector's marking of it stays),
+  moved into the pool's refill, its marking by Go's collector, in whose
+  heap the strings then lay, stays),
   `template_numbers`, an append's, 25.2 to 16.4, `string_chain` 206 to
   172. Then a short string's addition, V8's StringAdd: two flat strings,
   or a string and an int32, whose sum fits the pool's blank string, made
@@ -7721,34 +7751,51 @@ routines.
   1,090.2. The round's timing is in its table above (*What the round
   after it came to*).
 
-### Stage 10: the engine heap, a spike and a decision
+### Stage 10: the engine heap
 
-The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
-(*estimate*). Depends on stage 8.
+- **Status:** built, and on main since 2026-12-31 (`997f88f9b`), before
+  stages 8 and 9 ([Order](#order)). How it works is in
+  [engine-heap-design.md](engine-heap-design.md); the rules it sets for the
+  code of the VM and the JIT are in [writing-vm-code.md](writing-vm-code.md).
+- **Projected** (*estimate*), over stage 9: the composite +7 / +10 / +17%
+  with cores to spare and about +30% at GOMAXPROCS 1; the interpreter 10 to
+  15% faster on allocation-heavy code; compiles 2 to 6% cheaper. It was made
+  for a heap that came after stages 8 and 9, and counts int32 fields (W9,
+  +0.6 to 3.0%), which were not built.
+- **Measured as it landed**, `58f1564a0` against `d0a94013f`, the last before
+  it (the commits from there to `997f88f9b` change tests, documents and CI's
+  times alone), on a Ryzen 5 3600, windows/amd64, Go 1.27.3: v8bench's
+  `-mode fixed`, each suite in a process of its own, six rounds in turn, the
+  median's change of wall time at each of two placements; with the JIT
+  compiling on the spot:
 
-- **Builds:** plain objects, arrays and closure cells in a non-moving heap
-  of our own, StickyImmix as above, every other kind in Go behind
-  handles, collection deferred while an unaudited Go frame is on the
-  stack. It measures Splay, EarleyBoyer, RayTrace and Havlak with the JIT,
-  at 12 threads and at GOMAXPROCS 1; what the handles and the `base +
-  offset` arithmetic cost the interpreter; and the young collections' cost
-  and fragmentation against the copying prototype's. The decision covers
-  int32 fields (W9) and the property-access and barrier shares that only
-  8-byte Values and an inline barrier remove. Its memory is held to the
-  gate the slabs failed ("Allocation in the Go heap"): TestJITRetention,
-  the live heap after a collection, the bytes marked and the peak
-  resident set, against main.
-- **Gain,** if taken, over stage 9: the composite +7 / +10 / +17% with
-  cores to spare (the heap's +13 to 15% less what stage 8 took, plus W9's
-  +0.6 to 3.0% and those shares, *estimate*); about +30% at GOMAXPROCS 1;
-  8-byte Values throughout; the interpreter 10 to 15% faster on
-  allocation-heavy code.
-- **Compile time:** 2 to 6% cheaper (*estimate*), the keep pass and the
-  marking paths gone against root maps' metadata.
-- **Gate:** the maintainer's go or no-go on the spike's numbers (D1).
-- **Status:** taken and built; how it works is in
-  [engine-heap-design.md](engine-heap-design.md). Measured for the
-  decision, V8 v7's `-mode score` against `main` (`d295d9ea6`):
+  | | with the JIT | without |
+  |---|---:|---:|
+  | Richards | -7.0, -5.7% | -16.0, -20.4% |
+  | DeltaBlue | -4.1, -4.3% | -12.6, -12.5% |
+  | Crypto | -5.7, -5.1% | -7.8, -6.8% |
+  | RayTrace | -35.9, -38.6% | -43.3, -43.4% |
+  | EarleyBoyer | -38.4, -36.3% | -37.3, -34.4% |
+  | RegExp | -1.6, -1.3% | -0.8, -4.0% |
+  | Splay | -26.3, -26.5% | -23.1, -25.8% |
+  | NavierStokes | -6.8, -5.4% | -14.9, -14.1% |
+  | Octane's Box2D | -8.4, -8.9% | |
+  | Octane's Gameboy | -4.2, -3.5% | |
+  | Octane's Typescript | -6.9, -7.3% | |
+
+  Compile time (`-jitcompile`, five programs) is level, -0.2% together.
+  test262 at `997f88f9b`: 100,277 passed, none failed and 42 skipped in each
+  of these runs: on the interpreter's native handlers, on its Go handler
+  table and with debugger code, on linux/amd64, and with the JIT under
+  `QJS_JIT_STRESS=threshold,budget=3,deopt=7` on linux/amd64, linux/arm64,
+  windows/amd64 and darwin/arm64, where some 62,050 of the tests ran native
+  code. With Node's quirks the interpreter and the JIT under that stress
+  agree on every outcome. Web Tooling's 18 tools, in 20 processes with both
+  tiers and 20 with the optimizing tier alone, on windows/amd64: every result
+  equal to the interpreter's, whose two runs agree. The composite comes with
+  benchmarks.md's next measurement.
+- **Measured for the decision**, an early form of it against `d295d9ea6`, V8
+  v7's `-mode score`:
   - `darwin/arm64`: Plain **8,739** vs 7,752 (**+12.7%**; RayTrace +69.4%,
     EarleyBoyer +19.3%, Splay +10.8%), Sync JIT **36,322** vs 31,777
     (**+14.3%**; Richards +21.0%, DeltaBlue +22.1%, RayTrace +39.0%,
@@ -7769,8 +7816,7 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
   Baseline JIT, Background JIT, and Debugger modes; Web Tooling passes all
   18/18 tools with exact `main` result hashes across Plain (-5.0% CPU, -81.8%
   Go GC), Sync JIT (-4.2% CPU, -75.2% Go GC), and Background JIT (-64.8% Go
-  GC), as well as under `QJS_HEAP_VERIFY=1 QJS_HEAP_POISON=1`. See
-  [writing-vm-code.md](writing-vm-code.md) for VM/JIT coding rules.
+  GC), as well as under `QJS_HEAP_VERIFY=1 QJS_HEAP_POISON=1`.
 
 ### Order
 
@@ -7788,7 +7834,7 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
 | 7c | | 1 | |
 | 8 | 7 | 1 with threads, 3 | yes: the composite about 1.8x at the middle |
 | 9 | 6 | 1, the M5 Max | |
-| 10 | 8 | 1, one-P hosts | the decision |
+| 10 | | 1, one-P hosts | built |
 
 Stages 3 and 4 may go before stage 2 if the composite is wanted first;
 stage 4 before stage 2 only with its compile cost accepted meanwhile.
@@ -7796,6 +7842,13 @@ Stage 7b may go before stage 7. The baseline comes after the first
 composite stages because goal 2 may be met at stage 2, and because it is
 the largest risk; if stage 2 leaves goal 2 unmet, the baseline moves up
 to follow it (D10).
+
+Stage 10 was to follow stage 8 and went before stages 8 and 9 (D15,
+2026-12-26). A build of the heap that ran was there, and measured ([stage
+10](#stage-10-the-engine-heap), "Measured for the decision"), before stage 8
+had begun. It was taken up as the next larger release, and stage 8 stayed
+where it was. Stage 8 is the smaller for it, not void: what it was to save of
+mallocgc is gone, and its allocation in optimized code is open.
 
 ## The projection
 
@@ -7819,6 +7872,14 @@ row for stage 6 has 9,443 at the middle and 10,226 at the high end. From
 there stage 7 makes it about 12,400 to 13,000. The later stages are to be
 bounded by experiment in the same way before each begins, and the table made
 anew then; the confidence figures under it rest on the old row.
+
+**Not made again yet for the engine heap** (2026-12-31). Stage 10 is built,
+and stages 8 and 9 come after it, so what follows no longer stands where it
+counts stage 10 as last or as still to be decided, or stage 8 by the mallocgc
+it was to save: the rows from stage 8 on,
+both columns of the sensitivity, the confidence, the M5 Max's figures, and
+under "Plainly" what goal 1 needs and the time it takes. It is made again
+from the composite of benchmarks.md's next measurement.
 
 **The V8 composite, Ryzen 5 3600** (7,883; the goal 15,800). The suites'
 columns are the middle's speedups, cumulative: Richards, DeltaBlue,
@@ -7907,26 +7968,27 @@ The maintainer took these on 2026-11-26.
 
 | | Decision | Why |
 |---|---|---|
-| D1 | Doubling the composite needs the wave and probably the engine heap (about 50% by stage 10's end, 35 to 40% without it). Stage 10's spike is funded when stage 8 ends, and the heap is decided on its numbers, not begun before stages 4 to 8 show where the goal stands. Its collector is StickyImmix, non-moving by default, stopping the world per runtime, collection deferred while an unaudited Go frame is on the stack | the heap is the one design that removes mallocgc and 16-byte Values and lets the marking rule and keep cells go, but it is the largest and riskiest step and the others pay without it |
+| D1 | (the order taken again: D15) Doubling the composite needs the wave and probably the engine heap (about 50% by stage 10's end, 35 to 40% without it). Stage 10's spike is funded when stage 8 ends, and the heap is decided on its numbers, not begun before stages 4 to 8 show where the goal stands. Its collector is StickyImmix, non-moving by default, stopping the world per runtime, collection deferred while an unaudited Go frame is on the stack | the heap is the one design that removes mallocgc and 16-byte Values and lets the marking rule and keep cells go, but it is the largest and riskiest step and the others pay without it |
 | D2 | The JIT budget's default is 64 MiB, with lowered programs dropped and the flush when control returns to the host | every measured program fits, the baseline adds code, RSS follows use, and the WebAssembly engine's default is the same |
 | D3 | Background compilation is the default, with the one-P policy and `WithJITBackground(false)`, after stage 1's gate | Typescript is 13% faster in the background now, and the one-P policy removes the case that held it back |
 | D4 | The optimizing threshold stays at V8's 400 x length when the baseline lands; 2x and 4x are then tried on Typescript, ssr and Octane's first runs, and the winner kept | V8 keeps Maglev at 400 over Sparkplug, and other engines' higher ratios are a measurement to make, not a premise |
 | D5 | The 64-deopt cap is removed for the deopt discipline | V8 has none; the per-site and per-function discipline is what keeps a function from thrashing |
 | D6 | Elements kinds, int32 and double, for elements only and never for Values, gated on the interpreter's array micro-benchmarks | the tagged-int experiment's cost was in Values; arrays of numbers stored as numbers are V8's Smi and double elements |
 | D7 | Stage 4's compile cost is accepted up to stage 2's gain, a phase at most 10% over stage 2's figures with W3's and W1's savings counted beside it; beyond that, case by case | inlining's gain is real, but compile cost is the one regression no suite shows |
-| D8 | The refill-ahead helper is a spike in stage 8, landed only if it wins wall time at 12 threads and costs nothing at GOMAXPROCS 1 | it is threads a host did not ask for, worth only with cores to spare |
+| D8 | (overtaken 2026-12-31, by stage 10) The refill-ahead helper is a spike in stage 8, landed only if it wins wall time at 12 threads and costs nothing at GOMAXPROCS 1 | it is threads a host did not ask for, worth only with cores to spare; since the engine heap a refill runs no mallocgc, which was what the helper was to run elsewhere |
 | D9 | No process-wide sweeper at first: the flush when control returns to the host; a sweeper if hosts with pooled runtimes need it | the flush costs no API and covers the runtimes that run |
 | D10 | The order as listed, the baseline moved up to follow stage 2 if stage 2 leaves goal 2 unmet | goal 2 may be met by stage 2, and the baseline is the largest risk |
 | D11 | The maintainer runs the V8 suite on the M5 Max at each composite stage's end, the per-suite ratios against the table under The goals | timing stays on the Ryzen, and the M5 Max's Go-bound suites weigh differently |
 | D12 | CacheIR-style feedback and trial inlining are the next project's | the snapshot as data takes CacheIR's cheap half now, and trial inlining needs the baseline first |
 | D13 | The JavaScript engine adopts the collector first; the WebAssembly engine's GC objects follow, after this project | the heap matters far more to JavaScript, and little real-world WebAssembly depends on the GC proposal yet; the collector is designed for both, so the follow-up needs no redesign |
 | D14 | (2026-12-22) Stage 7 lands in steps: A, B, C, then D and E, those two once A and B2 are timed. c1 is a promise the code depends on, not V8's split, looked at again if more than 5% of the shapes relied on break in any suite. The first objects' spare room lands only if Typescript's peak memory stays within 2%. Elements stored as numbers wait for a program that needs them | measured on the code of the day, the steps gain alone, and the promise broke for none of the shapes relied on in three suites over short runs; the split would cost the interpreter a branch a read |
+| D15 | (2026-12-26) D1's order taken again: the engine heap is the next larger release and comes before stage 8, which stays where it was, with the collector D1 names. On main since 2026-12-31 (`997f88f9b`) | a build of it that ran was there and measured before stage 8 had begun; the figures are under [stage 10](#stage-10-the-engine-heap) |
 
 ## The risks
 
 | Risk | Stage | Mitigation |
 |---|---|---|
-| The gains are estimates past the measured shares; stages 7 and 8 carry most of the projection, and each class's efficiency decides goal 1 (0.65 to 0.85 moves the end from 15,400 to 18,300) | 7, 8 | each stage measured before the next begins; the projection made again after stages 4 and 7 |
+| The gains are estimates past the measured shares; stages 7 and 8 carry most of the projection, and each class's efficiency decides goal 1 (0.65 to 0.85 moves the end from 15,400 to 18,300). Stage 8's part is not known since stage 10 | 7, 8 | each stage measured before the next begins; the projection made again after stages 4 and 7 |
 | The classes' shares come from sampled instructions with skid; RegExp's and Earley's native classes are estimates, DeltaBlue's figures scaled from 80.7% coverage | the projection | the time ratios bound the totals; profiles again after stage 4 |
 | Dependencies and constant fields invalidate code on a store; a site that keeps storing could thrash | 7 | a watched slot leaves the caches' fast entries after one invalidation, as V8's field constness generalizes |
 | OSR compiled apart adds compiles and a second code for each function OSR enters | 4 | V8 makes few (2 of Typescript's 609); counted by `-jitcompile` and the budget |

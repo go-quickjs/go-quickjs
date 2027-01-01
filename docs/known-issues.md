@@ -821,51 +821,45 @@ Paths are relative to this repository; `go-intl:` paths are in
   had after 64 MB. Tests: `TestTypedArrayIterableSources`,
   `TestTypedArrayFromEndlessIterable`, `TestTypedArraySourceAcrossChunks`.
 
-### KI-107 A function's own caches keep requests that have finished for a while
-- **Where:** a site's own cache entries (`propCache`, `propPoly` in
-  `internal/vm`), and code compiled for the layouts they name.
-- **Effect:** an entry holds a layout and its prototypes, whose methods hold
-  what they captured. Where a host's requests each make a class and pass an
-  object of it to a shared function, each site of the function keeps the
-  four layouts it met before it gave up, for as long as the function runs: 4
-  finished requests without the JIT and up to 6 with it, the same however
-  many functions every request calls. A function that no longer runs lets go
-  of them once the collector has ended two cycles with a turn's end after
-  each. With the JIT its code goes first, a second or two after its last
-  run, and its caches at the second look after that run, looks coming as
-  turns end, past a cycle of the collector's, a minute or more apart
-  (`idleAge`): one to two minutes after the run, where turns go on ending
-  and the collector runs, at once where the runtime's memory limit would
-  stop its script, and at each cycle where more than a quarter of that
-  limit is used, or half of the process's. No count bounds
-  how many are held till then: each function holds the four or five it
-  served last. V8's feedback holds its layouts weakly and so keeps none. What
-  stays longer:
-  - in a runtime that sits still, or whose turn does not end, all that the
-    functions which ran last hold, for as long as it does, however often
-    the collector runs: nothing looks but as a turn ends. A server idle for
-    an hour keeps them the hour, with the JIT those of its last minute or
-    two of requests, and lets go as above once turns end again, from its next
-    request on;
-  - at the runtime's memory limit, what the functions that have code or run
-    hold, which only their own next requests replace. It is counted, so that
-    a script that fits without it is stopped with `ErrMemoryLimit`: one that
-    holds 24 MB of a limit of 32, whose four functions are each given one
-    object of a new class a turn that holds 512 KB, is stopped after three
-    turns (v0.49.3 too);
-  - what typed register code's sites hold (`regTyped`);
-  - in a host that only calls functions (`Value.Call`) and never runs a
-    script or drains the jobs, all of it and what its last call left in the
-    call caches, until a turn ends.
+### KI-107 Compiled code keeps requests that have finished for a while
+- **Where:** code the JIT compiled for the layouts its function met
+  (`jitFeedback` in `internal/vm`), and, at a memory limit, the caches that the
+  sites of a realm share, as the limit's measure goes through them
+  (`internal/vm/memory.go`).
+- **Effect:** optimized code holds the layouts it was compiled for and their
+  prototypes, whose methods hold what they captured. Where a host's requests
+  each make a class and pass an object of it to a shared function, a function
+  run often enough to be compiled keeps the requests it was compiled for, five
+  of them or fewer, for as long as it has that code. Without the JIT, and by a
+  function that has no such code, none is kept past the next major collection
+  of the engine's heap: a site's own caches name their layouts weakly. That
+  holds for a runtime at rest too, which is collected within some sixteen
+  seconds of the last call, or after two to two and a half minutes where next
+  to nothing was allocated. Code goes a second or two of the program's running after its
+  function last ran, as a turn ends, at a loop's check or before a compile, and
+  what it held at the major collection after. What stays longer:
+  - in a runtime that sits still, what the code holds that it had as its last
+    turn ended, for as long as it rests: the collection made then takes the code
+    for alive, and nothing flushes it but the running of scripts and a turn's
+    end. 40 functions that had served five requests each, compiled, held 113
+    to 196 of the 200 after 40 and after 200 seconds of rest, and none once
+    other turns had run for four seconds; without the JIT they held none after
+    the rest. V8's code holds such layouts weakly;
+  - at the runtime's memory limit, the measure counts what the realm's shared
+    caches name, though no collection keeps it, and a script that fits without
+    it is stopped with `ErrMemoryLimit`: one that holds 24 MB of a limit of 32,
+    and whose four functions are each given 300 objects of a new class a turn
+    that holds 512 KB, is stopped after 31 turns, with and without the JIT.
 - **Repro:** a function that calls `o.m(o.a)` three times, given objects of a
   class made for each call whose `m` captures an object, and a `WeakRef` to
   each: `TestRequestsLetGo` and `TestJITRequestsLetGo` pin how many stay
   while it runs, `TestIdleFunctionsLetGo` and `TestJITIdleFunctionsLetGo`
   that none does after.
 - **Expected:** none past a collection.
-- **Status:** open, bounded by the sites of the functions that run. The
-  caches shared by sites, which had kept the last thousand requests, let go
-  of theirs (`internal/vm/realm_caches.go`).
+- **Status:** open, bounded by the functions that have code. The caches shared
+  by sites, which had kept the last thousand requests, let go of theirs
+  (`internal/vm/realm_caches.go`), and a site's own, which had kept its last
+  four, hold theirs weakly since the engine has a heap of its own.
 
 ### KI-120 The global object keeps a place for each binding deleted from it
 - **Where:** `objCompact` and `objDeleteOwn` in `internal/vm/vm_object.go`.
