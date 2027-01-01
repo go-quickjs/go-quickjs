@@ -147,7 +147,6 @@ TestStringCutLoopStaysLinear 7
 TestBaselinePieceRoom 7
 TestLengthRaisedOverRoom 7
 TestJITGatherStopped 7 own
-TestIndexReadsUpALongChain 7
 TestJITAssignedParameterCopied 6 own
 TestJITCallStateLive 6 own
 TestJITClosuresOfOneCode 6 own

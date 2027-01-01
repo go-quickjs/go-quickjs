@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -463,7 +462,6 @@ const weakRowSource = `
 func TestSnapshotOfWeakPairsInARow(t *testing.T) {
 	t.Parallel()
 	inSmallStack(t, func(t *testing.T) {
-		debug.SetMaxStack(1 << 20)
 		r := newTestRuntime(t, Config{})
 		defer r.Close()
 		defer r.HoldHeapIDs()()

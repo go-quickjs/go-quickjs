@@ -242,7 +242,6 @@ TestJITSlotBoundRecursionDepthArgs 8
 TestJITViewlessCalls 8
 TestMarkInSteps 8
 TestRuntimeGCAfterAPeak 8
-TestIndexReadsUpALongChain 8
 TestCursorMix 8
 TestAsmStoreIntoAddress 7
 TestBaselineHeldUnderTailCalls 7

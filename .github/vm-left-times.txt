@@ -160,7 +160,6 @@ TestJITTemplateWithoutCodeCountsForNothing 8
 TestJITViewlessCalls 8
 TestJITWeakMapSetKeepsKeyValues 8
 TestNoSiteLeft 8
-TestIndexReadsUpALongChain 8
 TestAsmJIT 7
 TestBridgeStackClosureHeldTail 7
 TestJITBigIntsRandom 7

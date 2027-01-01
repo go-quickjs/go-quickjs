@@ -84,12 +84,12 @@ func indexChains(t *testing.T, r *Runtime) {
 // smallStackChild names the test that a process is to run in a small stack.
 const smallStackChild = "QJS_TEST_SMALL_STACK_CHILD"
 
-// inSmallStack runs f in a process of its own whose goroutines' stacks may take 8 MB: a
+// inSmallStack runs f in a process of its own whose goroutines' stacks may take 1 MB: a
 // stack past that ends a process, which nothing recovers.
 func inSmallStack(t *testing.T, f func(t *testing.T)) {
 	t.Helper()
 	if os.Getenv(smallStackChild) == t.Name() {
-		debug.SetMaxStack(8 << 20)
+		debug.SetMaxStack(1 << 20)
 		f(t)
 		return
 	}
@@ -100,9 +100,12 @@ func inSmallStack(t *testing.T, f func(t *testing.T)) {
 	}
 }
 
-// indexLongChains has chains of 300,000 objects read for an index that the first of them
+// indexLongChains has chains of 37,500 objects read for an index that the first of them
 // has, the last, and none: of objects with an index in their tables, of ones with a
-// record, and of these, arrays and objects without an index in turn.
+// record, and of these, arrays and objects without an index in turn. A call to each object
+// takes more than inSmallStack's stack has, be its frame no more than 28 bytes. They are no
+// longer, since a small nursery has a collection for each hundred or so of the objects made,
+// and a heap that checks itself does so as they come.
 func indexLongChains(t *testing.T, r *Runtime) {
 	t.Helper()
 	const src = `
@@ -118,7 +121,7 @@ func indexLongChains(t *testing.T, r *Runtime) {
 	var out = [];
 	for (var kind in kinds) {
 		var o = {7: "last"};
-		for (var i = 1; i <= 300000; i++) o = kinds[kind](o, i);
+		for (var i = 1; i <= 37500; i++) o = kinds[kind](o, i);
 		for (var i = 0; i < 3; i++) var got = [kind, read(o, 3), read(o, 7), read(o, 1e6)].join();
 		out.push(got);
 	}
@@ -127,7 +130,7 @@ func indexLongChains(t *testing.T, r *Runtime) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "table,300000,last, record,300000,last, array,300000,last, neither,,last, mixed,300000,last,"
+	const want = "table,37500,last, record,37500,last, array,37500,last, neither,,last, mixed,37500,last,"
 	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}

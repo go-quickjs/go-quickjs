@@ -741,25 +741,11 @@ func (r *Runtime) noneHasFrom(o Object, key Atom) bool {
 // noneIndexed reports whether no object of a chain, ordinary objects and
 // arrays all, has an element or an index key.
 func (r *Runtime) noneIndexed(o Object) bool {
-	for o != 0 {
-		h := r.head(o)
-		if headFlags(h)&objElemsWatched != 0 {
-			return true // nor has what is above it (elemsWatch)
-		}
-		s := r.headShape(h)
-		if cls := headClass(h); cls != ClassObject && cls != ClassArray {
-			return false
-		}
-		if f := headFlags(h); s != nil && s.index != nil { // unindexed
-			if f&objElemRecord != 0 || f&objHasExt != 0 && r.refs.ElemsLen(h) != 0 || s.index.indexKeys {
-				return false
-			}
-		} else if !r.unindexed(h, s) {
-			return false
-		}
-		o = r.headProto(h, s)
+	if o == 0 {
+		return true
 	}
-	return true
+	h := r.head(o)
+	return headFlags(h)&objElemsWatched != 0 || r.bareChainObject(h) && r.arrayUnindexed(h) // elemsWatch
 }
 
 // setOnReceiver completes an assignment that landed on an object other than the

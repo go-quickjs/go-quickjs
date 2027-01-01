@@ -30,7 +30,6 @@ TestViewsUnderCollection 6
 TestCallbacksCollect 5
 TestCursorMix 5
 TestArrayChangedMidway 5
-TestIndexReadsUpALongChain 5
 TestDeadTemplatesWithoutGosCycles 4
 TestEarlyResult 4
 TestOperandOrder 4

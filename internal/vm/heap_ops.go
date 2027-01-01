@@ -330,10 +330,50 @@ func (r *Runtime) unindexed(h *heap.ObjectHeader, s *shape) bool {
 }
 
 // arrayUnindexed reports whether neither the table of h's object, an array,
-// nor anything up its chain has an index or an element.
+// nor anything up its chain has an index or an element. An append to an array
+// of a class's asks it each time, by way of the class's prototype.
 func (r *Runtime) arrayUnindexed(h *heap.ObjectHeader) bool {
-	s := r.headShape(h)
-	return (h.Valn == 0 || r.unindexedTable(h, s)) && r.noneIndexed(r.headProto(h, s))
+	for {
+		s := r.headShape(h)
+		if s == nil {
+			return true // no key, and no prototype (headProto)
+		}
+		// unindexedTable, in line, of an object with no record.
+		if h.Valn != 0 && s.marks&(shapeKeysRead|shapeIndexKey) != shapeKeysRead {
+			if x := s.index; x != nil {
+				if x.indexKeys {
+					return false
+				}
+			} else {
+				for i := range s.keys[:r.refs.PropsLen(h)] {
+					if s.keys[i].key.IsIndex() {
+						return false
+					}
+				}
+				if !s.unique && !s.loose {
+					s.marks |= shapeKeysRead // as readIndexKeys has it
+				}
+			}
+		}
+		o := r.headProto(h, s)
+		if o == 0 {
+			return true
+		}
+		h = r.head(o)
+		if headFlags(h)&objElemsWatched != 0 {
+			return true // nor has what is above it (elemsWatch)
+		}
+		if !r.bareChainObject(h) {
+			return false
+		}
+	}
+}
+
+// bareChainObject reports whether h's object, one of a chain, is an ordinary
+// object or an array with no element and no record of index keys.
+func (r *Runtime) bareChainObject(h *heap.ObjectHeader) bool {
+	f, cls := headFlags(h), headClass(h)
+	return (cls == ClassObject || cls == ClassArray) && f&objElemRecord == 0 && (f&objHasExt == 0 || r.refs.ElemsLen(h) == 0)
 }
 
 // unindexedTable reports whether h's object, of the layout s, has no key of
