@@ -1548,6 +1548,14 @@ func (s *jitState) regInUseOf(e *jitRegEntry, called jitCalled) bool {
 	return s.regRunning(e) || called.has(e.key.Value())
 }
 
+// regLoopRuns reports whether code e's function has for a loop runs, which is
+// counted on that code (regRunning): who lets go of the function's code lets go
+// of what it learned as well, and of its loops' code, kept only until the run
+// leaves it.
+func (s *jitState) regLoopRuns(e *jitRegEntry) bool {
+	return slices.ContainsFunc(e.loopCodes(), s.regRunning)
+}
+
 // regDropGone lets go of what belonged to functions that are gone, whose
 // weak keys are empty (or whose realm is): their code, but where a run or
 // a native call is in it still (regInUse), their kept state and their
@@ -1860,7 +1868,7 @@ func (s *jitState) regVictims(v []jitVictim, now uint64) []jitVictim {
 	}
 	called := s.regCalledFns()
 	for key, e := range s.regCache {
-		if s.regInUseOf(e, called) {
+		if s.regInUseOf(e, called) || s.regLoopRuns(e) {
 			continue
 		}
 		class := uint8(jitVictimRefusal)
@@ -1996,7 +2004,7 @@ func (s *jitState) regReclaim(x *jitVictim, now uint64) {
 		}
 		return
 	}
-	if s.regCache[x.key] != e || s.regInUse(e) || (e.code != nil) != (x.class == jitVictimCode) || e.code != nil && e.used+jitCodeAge > now && !s.settling {
+	if s.regCache[x.key] != e || s.regInUse(e) || s.regLoopRuns(e) || (e.code != nil) != (x.class == jitVictimCode) || e.code != nil && e.used+jitCodeAge > now && !s.settling {
 		return
 	}
 	if e.code == nil && e.life != nil && s.regLearned[x.key] == e.life && s.regLifeSpare(x.key, e.life, s.regCalledFns()) {
@@ -2041,7 +2049,7 @@ func (s *jitState) regFlush(tick, now uint64) {
 		// Code running all the while counts no use: its loop's callees,
 		// inlined there, are used by it all the same. So are those of a run
 		// in the function's code for a loop, which is counted on that code.
-		if u := s.regUses(e); u != e.flushSeen || e.flushAt == 0 || s.regInUseOf(e, called) || slices.ContainsFunc(e.loopCodes(), s.regRunning) {
+		if u := s.regUses(e); u != e.flushSeen || e.flushAt == 0 || s.regInUseOf(e, called) || s.regLoopRuns(e) {
 			e.flushSeen, e.flushAt = u, tick+1
 			used[key] = true
 			work = append(work, key)
@@ -2079,6 +2087,14 @@ func (s *jitState) regFlush(tick, now uint64) {
 		}
 		for _, l := range fb.links {
 			mark(l.key)
+		}
+	}
+	// Code let go of or compiled again under a run is among the retired until the
+	// run leaves it, and uses what it inlines as long.
+	for _, e := range s.regRetired {
+		if s.regInUseOf(e, called) {
+			mark(e.key)
+			markFeedback(e.keep)
 		}
 	}
 	for len(work) != 0 {

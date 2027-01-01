@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -294,13 +295,19 @@ func TestJITLearnedStaysWhileALoopsCodeRuns(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	for _, m := range learnedLeftModes {
-		t.Run(m.name, func(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		background bool
+		// At the third look long's code goes, as where a collection finds an
+		// object of its dead: what runs is among the retired from then on.
+		letGo bool
+	}{{"on the spot", false, false}, {"in the background", true, false}, {"let go of", false, true}} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Poison: true, VerifyHeap: true}}})
 			t.Cleanup(r.Close)
 			jitDefaultsForTest(r)
-			r.SetJITBackground(m.background)
+			r.SetJITBackground(c.background)
 			flushAge := jitStepFlushForTest(r)
 			warm := false
 			var code *jitRegEntry // long's, from the first look that finds its loop's code run
@@ -329,8 +336,22 @@ func TestJITLearnedStaysWhileALoopsCodeRuns(t *testing.T) {
 					r.heap.CollectMajor()
 					flushAge()
 					r.heap.CollectMajor()
-					if r.jit.regCache[key] != code {
-						t.Errorf("look %d let go of long's code, its loop's code running", looks)
+					if c.letGo {
+						if looks == 3 {
+							r.jit.dropReg(key, code)
+						}
+						if looks >= 3 && !slices.ContainsFunc(r.jit.regRetired, func(e *jitRegEntry) bool { return e.key == key && e.runs != 0 }) {
+							t.Fatalf("look %d: no code of long's let go of runs", looks)
+						}
+					} else {
+						// Nor is it the cache's to park or to make room of.
+						r.jit.jitRegPark()
+						if slices.ContainsFunc(r.jit.regVictims(nil, math.MaxUint64), func(v jitVictim) bool { return v.re == code }) {
+							t.Errorf("look %d: long's code is listed to make room, its loop's code running", looks)
+						}
+						if r.jit.regCache[key] != code {
+							t.Errorf("look %d let go of long's code, its loop's code running", looks)
+						}
 					}
 					if l.jitLearned != learned {
 						t.Errorf("look %d let go of what get learned, the code that inlines it running", looks)

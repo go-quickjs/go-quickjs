@@ -876,7 +876,7 @@ func (s *jitState) jitRegParkSome(n int) {
 	called := s.regCalledFns()
 	var cands jitParkCands
 	for key, e := range s.regCache {
-		if e.code == nil || e.parked != nil || s.regInUseOf(e, called) || key.gone() ||
+		if e.code == nil || e.parked != nil || s.regInUseOf(e, called) || s.regLoopRuns(e) || key.gone() ||
 			e == s.regGoOnFrom || uint64(e.serial) == s.regGoMark.serial || e.life != nil && e.life.osrJob != nil {
 			continue
 		}

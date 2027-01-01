@@ -2118,7 +2118,9 @@ code's install let it go: NavierStokes' reset, its loop's code compiled,
 then its function's for what both had learned, then its loop's again --
 15 compiles in a run of the V8 suite and Octane. The function's code let
 go of with nothing in its place -- flushed, parked, made room for -- takes
-it along (`dropReg`, `regParkEntry`, `regDropOSR`). Its bytes are counted
+it along (`dropReg`, `regParkEntry`, `regDropOSR`); none of the three
+happens while a run is in it, which uses the function's code and what its
+callees learned as a run in that code does (`regLoopRuns`). Its bytes are counted
 once, as the function's (`regHeld`), and an install counts as given back
 those of what it lets go of (`regReplaced`); the cache's walk marks its
 feedback through the function's state. A frame comes to it
