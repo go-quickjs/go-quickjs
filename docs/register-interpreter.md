@@ -208,10 +208,11 @@ What it costs is width -- eight bytes an instruction where a 32-bit design
 has four -- which buys a common case as fast as an 8-bit design's and makes
 the cases past 16 bits rare.
 
-### Nothing is capped
+### Nothing is capped but the near bindings
 
-No limit of the format is a limit of the language: a function past one is
-compiled differently, never refused.
+One limit of the format is a limit of the language: how many of a
+function's bindings may be of those that must have near registers (below).
+A function past any other is compiled differently, never refused.
 
 - **Registers past 65,535.** A function whose bindings do not fit has the
   rest as far registers, past every near one, reached only by `mov_far`
@@ -221,6 +222,18 @@ compiled differently, never refused.
   bindings used most (`nearCap`, `farSlots`), compiling the function again
   with fewer bindings near where the first try runs out (`errRegs`). Such
   functions are generated code, run once.
+- **Bindings that must be near.** Parameters, and every binding that more
+  than a plain read or write reaches: one a closure captures, a function
+  declared in the function (or in a CommonJS file, which is one), a catch
+  parameter that is read, one read where it may not be initialized yet, a
+  class's own, `arguments`, a script's completion value, and every binding
+  of a function with a direct eval or compiled for a debugger. With up to
+  49,150 of these a function may have any number of others, which are far.
+  With more, none is far, and all its bindings and temporaries together
+  must fit in 65,534 registers. A function that does not fit has no register
+  code: a call of it ends the script with `internal error: f has no
+  register code`, which the script cannot catch
+  ([KI-121](known-issues.md)).
 - **Jumps past 32,767 instructions.** A compare-and-branch's offset is 16
   bits. A function where one does not reach is compiled again with that
   jump far (`farJump`, by its order among the function's jumps of 16 bits),

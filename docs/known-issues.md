@@ -1499,6 +1499,28 @@ Paths are relative to this repository; `go-intl:` paths are in
   `setElem` look at the shared memory's own length, and make the view's copy of
   it again where that is short (`TestSharedBufferGrownElsewhere`).
 
+### KI-121 A function with more than 65,000 captured bindings or functions in it is refused
+- **Where:** `internal/compiler/regcomp`, `farSlots` and `layout`, which
+  give a function's bindings their registers. Those that a closure captures,
+  functions declared in the function and catch parameters that are read must
+  each have one of the 65,536 registers an instruction can name
+  (docs/register-interpreter.md, "Nothing is capped but the near bindings").
+- **Effect:** a call of a function with more of them than fit ends the script
+  with `internal error: f has no register code`, f being the function's name,
+  if it has one. A CommonJS file, and so a `.js` file that `qjs` runs, is one
+  function, and is refused whole. `catch` and `finally` do not see the error.
+  The runtime is as it was before the call and runs other code after it.
+- **Repro:** a CommonJS file of `function f0(a) { return a + 0 }`,
+  `function f1(a) { return a + 1 }` and so on, and a call of two of them, runs
+  with 65,508 functions and is refused with 65,509. Measured so, one function
+  has at most 65,513 functions in it, or 65,518 captured `let`s, or 65,530
+  catch clauses that read their parameter; and 49,150 functions where 40,000
+  other variables are beside them. v0.39.0 and later refuse it; v0.38.0 runs
+  66,000 of each.
+- **Expected:** it runs, as in Node.
+- **Note:** split the file, or the function, in two.
+- **Status:** open.
+
 ## P3: small divergences
 
 ### KI-56 Intl details
