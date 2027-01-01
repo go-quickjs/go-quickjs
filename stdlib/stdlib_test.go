@@ -1995,6 +1995,62 @@ func TestStreamCodecs(t *testing.T) {
 	streamRows(t, "codecs")
 }
 
+// TestViewsWithALengthOfTheirOwn holds that what takes a caller's bytes takes
+// the view's, whatever a class of the caller's says its length is.
+func TestViewsWithALengthOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const want = `abcd 97,98,99,100 4 ébc abcdabcd 4 abcd abcdabcd abcd abcdefgh`
+	out, errOut := run(t, stdlib.Config{}, `
+		async function views(n) {
+			class View extends Uint8Array { get length() { return n } }
+			const v = View.from([97, 98, 99, 100]), out = []
+			const stream = (...chunks) => new ReadableStream({start(c) { for (const x of chunks) c.enqueue(x); c.close() }})
+			out.push(new TextDecoder().decode(v))
+			const into = new View(4)
+			const {written} = new TextEncoder().encodeInto("abcdef", into)
+			out.push([...into].join(), written)
+			const d = new TextDecoder()
+			out.push(d.decode(new Uint8Array([0xc3]), {stream: true}) + d.decode(View.from([0xa9, 98, 99])))
+			out.push(await new Blob([v, v]).text(), new Blob([v]).size)
+			out.push(await new Response(v).text(), await new Response(stream(v, v)).text())
+			out.push(await new Response(stream(v).pipeThrough(new CompressionStream("deflate")).pipeThrough(new DecompressionStream("deflate"))).text())
+			const packed = new Uint8Array(await new Response(stream(new TextEncoder().encode("abcdefgh")).pipeThrough(new CompressionStream("gzip"))).arrayBuffer())
+			out.push(await new Response(stream(View.from(packed)).pipeThrough(new DecompressionStream("gzip"))).text())
+			return out.join(" ")
+		}
+		views(2).then(s => { console.log(s); return views(9) }).then(s => console.log(s))
+	`)
+	if out != want+"\n"+want || errOut != "" {
+		t.Errorf("got %q, errors %q\nwant %q twice", out, errOut, want)
+	}
+}
+
+// TestNodesViewsWithALengthOfTheirOwn holds that Buffer, the console and util's
+// comparison go by the elements a typed array has, whatever its class says its
+// length is.
+func TestNodesViewsWithALengthOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const want = `abcd abcd abcdabcd abcdabc true false true false
+View(4) [ 97, 98, 99, 100 ]
+3 true`
+	out, errOut := run(t, stdlib.Config{}, `
+		Promise.all([import("node:buffer"), import("node:util")]).then(([{Buffer}, {isDeepStrictEqual}]) => {
+		for (const n of [2, 9]) {
+			class View extends Uint8Array { get length() { return n } }
+			class Words extends Uint16Array { get length() { return n } }
+			const all = [97, 98, 99, 100], v = View.from(all), b = Buffer.from("abcd")
+			console.log(String(Buffer.from(v)), String(Buffer.from(Words.from(all))), String(Buffer.concat([v, v])), String(Buffer.concat([v, v], 7)),
+				b.equals(v), Buffer.from("ab").equals(v), isDeepStrictEqual(v, View.from(all)), isDeepStrictEqual(v, View.from([97, 98, 99, 101])))
+			console.log(v)
+			console.log(Buffer.from([1, 2, 3]).length, isDeepStrictEqual([1, 2], [1, 2]))
+		}
+		})
+	`)
+	if out != want+"\n"+want || errOut != "" {
+		t.Errorf("got\n%s\nerrors %q\nwant twice\n%s", out, errOut, want)
+	}
+}
+
 // TestResponseBody runs testdata/streams/body.js: whether a Response's body
 // is used, and what it still gives, after it was read, or looked at, or its
 // stream was read, looped over, cancelled, split, piped or let go of, and

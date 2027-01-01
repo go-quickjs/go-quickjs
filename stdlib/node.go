@@ -381,6 +381,10 @@ const nodeJS = `(function (host) {
     }
   }
 
+  // lengthOf is how many elements a typed array has, whatever its class says its
+  // length is, and the length of anything else.
+  const lengthOf = (v) => host.viewLength(v) ?? v.length;
+
   function deepEqual(a, b, strict, seen = new Map()) {
     if (strict ? Object.is(a, b) : a == b) return true;
     if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
@@ -419,8 +423,9 @@ const nodeJS = `(function (host) {
       // Neither shows its bytes as properties.
       if (!host.sameBytes(a, b)) return false;
     } else if (ArrayBuffer.isView(a) || Array.isArray(a)) {
-      if (a.length !== b.length) return false;
-      for (let i = 0; i < a.length; i++) {
+      const length = lengthOf(a);
+      if (length !== lengthOf(b)) return false;
+      for (let i = 0; i < length; i++) {
         if (!deepEqual(a[i], b[i], strict, seen)) return false;
       }
       if (ArrayBuffer.isView(a)) return true;
@@ -540,7 +545,7 @@ const nodeJS = `(function (host) {
     static from(value, encodingOrOffset, length) {
       if (typeof value === "string") return fromString(value, encodingOrOffset || "utf8");
       if (ArrayBuffer.isView(value) || Array.isArray(value)) {
-        const out = new Buffer(value.length);
+        const out = new Buffer(lengthOf(value));
         out.set(value);
         return out;
       }
@@ -557,15 +562,15 @@ const nodeJS = `(function (host) {
       let size = total;
       if (size === undefined) {
         size = 0;
-        for (const b of list) size += b.length;
+        for (const b of list) size += lengthOf(b);
       }
       const out = new Buffer(size);
       let at = 0;
       for (const b of list) {
         if (at >= size) break;
-        const piece = b.length > size - at ? b.subarray(0, size - at) : b;
-        out.set(piece, at);
-        at += piece.length;
+        const length = lengthOf(b), room = size - at;
+        out.set(length > room ? b.subarray(0, room) : b, at);
+        at += Math.min(length, room);
       }
       return out;
     }
@@ -598,7 +603,7 @@ const nodeJS = `(function (host) {
     }
     toJSON() { return {type: "Buffer", data: Array.from(this)}; }
     equals(other) {
-      if (this.length !== other.length) return false;
+      if (this.length !== lengthOf(other)) return false;
       for (let i = 0; i < this.length; i++) if (this[i] !== other[i]) return false;
       return true;
     }

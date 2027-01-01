@@ -593,7 +593,10 @@ const fetchJS = `(function (host) {
       this._used = true;
       const chunks = [];
       let total = 0;
-      for await (const chunk of this._stream) {
+      for await (let chunk of this._stream) {
+        // Its bytes, as they are now, whatever a class of the caller's says that
+        // its length is.
+        if (host.bufferKind(chunk) === "Uint8Array") chunk = host.bufferBytes(chunk);
         chunks.push(chunk);
         total += chunk.length;
       }

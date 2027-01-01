@@ -20,7 +20,7 @@ type buffers struct {
 	// typed array's and a DataView's buffer. Held as public Values so they
 	// remain rooted across engine-heap collections even if detached from the
 	// prototypes.
-	typedTag, typedBuffer, viewBuffer quickjs.Value
+	typedTag, typedBuffer, typedLength, viewBuffer quickjs.Value
 	// host is what a script of the library's asks with; see setBuffers.
 	host map[string]any
 }
@@ -66,6 +66,7 @@ func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 		r:           r,
 		typedTag:    wrap(getter(typed, get(get(global, "Symbol"), "toStringTag"))),
 		typedBuffer: wrap(getter(typed, buffer)),
+		typedLength: wrap(getter(typed, vm.Str(r.NewString("length")))),
 		viewBuffer:  wrap(getter(get(get(global, "DataView"), "prototype"), buffer)),
 	}
 	ask := func(f func(v vm.Value) (vm.Value, error)) any {
@@ -73,7 +74,7 @@ func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 			return f(args[0])
 		}))
 	}
-	b.host = map[string]any{"bufferKind": ask(b.kind), "bufferShared": ask(b.shared), "bufferBytes": ask(b.bytes), "heldBytes": ask(b.held), "sameBytes": hostaccess.Wrap(rt, r.NewFunction("", 2, b.same))}
+	b.host = map[string]any{"bufferKind": ask(b.kind), "bufferShared": ask(b.shared), "bufferBytes": ask(b.bytes), "heldBytes": ask(b.held), "viewLength": ask(b.length), "sameBytes": hostaccess.Wrap(rt, r.NewFunction("", 2, b.same))}
 	if err == nil && ctor.IsObject() {
 		vm.HostSetSlot(r, ctor.Object(), b)
 	}
@@ -81,8 +82,8 @@ func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 }
 
 // setBuffers gives a script's host what it asks with: bufferKind, bufferShared,
-// bufferBytes, heldBytes and sameBytes, which are kind, shared, bytes, held and
-// same.
+// bufferBytes, heldBytes, viewLength and sameBytes, which are kind, shared, bytes,
+// held, length and same.
 func setBuffers(rt *quickjs.Runtime, host quickjs.Value) error {
 	b, err := buffersOf(rt)
 	if err != nil {
@@ -174,6 +175,15 @@ func (b *buffers) held(v vm.Value) (vm.Value, error) {
 		return vm.Undefined, b.r.ThrowTypeError(goneBuffer)
 	}
 	return b.bytes(v)
+}
+
+// length is how many elements a typed array has, whatever a class of a script's says
+// that its length is, and undefined for anything else.
+func (b *buffers) length(v vm.Value) (vm.Value, error) {
+	if !v.IsObject() || b.r.ObjClass(v.Object()) != vm.ClassTypedArray {
+		return vm.Undefined, nil
+	}
+	return b.r.Call(hostaccess.Pinned(b.typedLength), v, nil)
 }
 
 // same is whether two buffers, or two views, have the same bytes, read where

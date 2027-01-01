@@ -223,8 +223,9 @@ const consoleJS = `(function (host) {
     }
     if (kind && kind !== "DataView") {
       const parts = [];
-      for (let i = 0; i < v.length; i++) parts.push(String(v[i]));
-      return v.constructor.name + "(" + v.length + ") [ " + parts.join(", ") + " ]";
+      const length = host.viewLength(v);
+      for (let i = 0; i < length; i++) parts.push(String(v[i]));
+      return v.constructor.name + "(" + length + ") [ " + parts.join(", ") + " ]";
     }
 
     // An ordinary object: its own enumerable properties, and the symbol-keyed
