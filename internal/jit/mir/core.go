@@ -7417,6 +7417,8 @@ type Options struct {
 	Annotate, CheckAllocations, TableExits bool
 	// PoisonSpills is the package's PoisonSpills, for this compile.
 	PoisonSpills bool
+	// NarrowPools is the package's NarrowPools, for this compile.
+	NarrowPools uint8
 	// NoC2 has every loop poll as it would without its induction
 	// variable's poll (c2Loop), and NoBudgetRegs every loop count its
 	// budget in memory (budget): for a test's comparison.
@@ -7435,7 +7437,7 @@ type Options struct {
 
 // Settings are the switches the package's variables say now.
 func Settings() Options {
-	return Options{Annotate: Annotate, CheckAllocations: CheckAllocations, CheckBudgets: CheckBudgets, PoisonSpills: PoisonSpills, TableExits: TableExits, Timing: Timing}
+	return Options{Annotate: Annotate, CheckAllocations: CheckAllocations, CheckBudgets: CheckBudgets, PoisonSpills: PoisonSpills, NarrowPools: NarrowPools, TableExits: TableExits, Timing: Timing}
 }
 
 // lap ends phase p of the compile, if it is timed (Options.Timing).
@@ -8160,7 +8162,7 @@ func (c *core) shapeOf(v *ssa.Value) callShape {
 	if !site.Alloc && !site.Receiver && c.enc.CallGo != 0 && (len(v.Args) <= abi.MaxGoArgs || windowGoCall(v, site)) {
 		sh.generic = true
 	}
-	if callee != nil && (callee.Shadow == nil && c.origin.At(callee) < 0 || site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, sh.calleeSlot-1))) {
+	if callee != nil && site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, sh.calleeSlot-1)) {
 		return sh
 	}
 	sh.gen = sh.generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
@@ -8225,6 +8227,9 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	if !ok {
 		// A call whose records were not decided with the others' (none
 		// of the saves' calls): decided here, where it may write none.
+		if c.opts.CheckAllocations {
+			c.checkForeseen(v)
+		}
 		c.stateRecords(v, s, skipLo, skipHi, window, operands)
 		if len(cs.refs) != 0 || slices.ContainsFunc(cs.rest, func(r callRecord) bool { return r.num }) {
 			c.exitView = was
@@ -9753,13 +9758,20 @@ func goOpWord(site *ssa.CallSite) uint64 {
 	return op
 }
 
-// goOperands is what a call of Go of v is given of v's operands: all but
-// a loop's step's cursor's state (ssa's CursorState), native code's own.
-func goOperands(v *ssa.Value) []*ssa.Value {
-	if s := v.Calls()[0]; s.Step && len(v.Args) == 2 {
-		return v.Args[:1]
+// goOperands is what the call of Go op of v is given of v's operands: all
+// but a loop's step's cursor's state (ssa's CursorState), native code's own.
+// Those of a call an instruction makes whole are as many as its word says
+// (abi.GoCallOperands), by which a collection within it finds them: it
+// panics, the compile refused, where v has any other number.
+func goOperands(v *ssa.Value, op uint64) []*ssa.Value {
+	args := v.Args
+	if s := v.Calls()[0]; s.Step && len(args) == 2 {
+		args = args[:1]
 	}
-	return v.Args
+	if ssa.GoOp(op&0xff) == ssa.GoCall && len(args) != abi.GoCallOperands(op) {
+		panic(fmt.Sprintf("jit: a call of Go %#x of %d operands, its word says %d", op, len(args), abi.GoCallOperands(op)))
+	}
+	return args
 }
 
 // b2i is 1 for true, 0 for false.

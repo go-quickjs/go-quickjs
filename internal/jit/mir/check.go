@@ -34,6 +34,12 @@ var CheckBudgets bool
 // name (checkMaps): for tests. Set it before any compile.
 var PoisonSpills bool
 
+// NarrowPools is how many bits less far arm64's assembler takes a branch to
+// reach (arm64.Asm's Narrow), 0 for as far as it does: pools of veneers come
+// in code of any length, between any two instructions that are not one run.
+// For tests, and QJS_JIT_STRESS's pools. Set it before any compile.
+var NarrowPools uint8
+
 // poisonedSlots bounds what PoisonSpills adds to each way into a function: a
 // long one has thousands of slots and a way in for each of its loops.
 const poisonedSlots = 256
@@ -266,6 +272,16 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 	}
 	if k != len(written) {
 		fail("%d records written as decided, %d now", len(written), k)
+	}
+}
+
+// checkForeseen checks that native call v, whose code describes a state, is
+// one the frame's layout took for such a call (recordShape): of another, the
+// layout has no room for a word it writes, and its function's compile is
+// refused where it writes one.
+func (c *core) checkForeseen(v *ssa.Value) {
+	if _, _, _, _, _, ok := c.recordShape(v); !ok {
+		panic(&AllocationError{fmt.Sprintf("%v: a call that describes its state, which the frame's layout took to describe none", v)})
 	}
 }
 

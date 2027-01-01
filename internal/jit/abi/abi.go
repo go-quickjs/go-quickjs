@@ -7,6 +7,7 @@ package abi
 
 import (
 	"math"
+	"strconv"
 	"unsafe"
 )
 
@@ -3138,6 +3139,7 @@ const (
 	// place, as V8's code calls a C++ builtin on its arguments on the
 	// stack.
 	GoOpWindow       = 1 << 24
+	GoCallFunction   = 0
 	GoCallMethod     = 1
 	GoCallNew        = 2
 	GoCallStep       = 3
@@ -3168,6 +3170,47 @@ const (
 	IterReturn
 	IterReturned
 )
+
+// GoCallOperands is how many operands the call of Go op has, a word of
+// ssa.GoCall: the first of the context's GoArgs, unless they are in the
+// callee's window (GoOpWindow). It is said here alone. The compiler writes
+// as many (mir's goOperands), and as many of GoArgs a collection within the
+// call takes for values and Go reads (the VM's jitGoArgsHeld and
+// jitGoCallInstr): what lies past them may be a double's bits, or name what
+// has died. It panics at a kind that is not here.
+func GoCallOperands(op uint64) int {
+	argc := int(op >> GoOpArgcShift & 0xff)
+	switch op >> GoOpKindShift & 0xff {
+	case GoCallFunction, GoCallNew:
+		return 1 + argc // the function and the arguments
+	case GoCallMethod:
+		return 2 + argc // the receiver, the function and the arguments
+	case GoCallSuper:
+		return 1 + argc // the frame's this slot and the arguments
+	case GoCallForward:
+		return 3 // f, apply and its first argument
+	case GoCallStep, GoCallFill, GoCallRest:
+		return 1 // the cursor
+	case GoCallStepResult:
+		return 2 // the cursor and next's result
+	case GoCallForOf, GoCallForIn:
+		return 1 // the iterable, the object
+	case GoCallGet, GoCallTypeOf:
+		return 1
+	case GoCallSet, GoCallInstanceOf:
+		return 2 // the object and the value, or the constructor
+	case GoCallOp, GoCallWhole, GoCallCompare, GoCallOperate:
+		return argc // the instruction's, no function before them
+	case GoCallIter:
+		switch op >> GoOpIndexShift {
+		case IterMethod, IterOpen, IterReturn:
+			return 1 // the iterable, the iterator, the cursor
+		case IterReturned:
+			return 2 // the cursor and the method's result
+		}
+	}
+	panic("jit: no count of the operands of a call of Go 0x" + strconv.FormatUint(op, 16))
+}
 
 // GoStub is a call of Go native code makes through a routine of its own
 // (Encoding's GoStubs), with what it takes in registers of its own.

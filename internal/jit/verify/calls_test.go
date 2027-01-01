@@ -391,15 +391,18 @@ func returnsThroughRecord(code []x86asm.Inst, enc abi.Encoding) bool {
 // TestMirCallMarkers has each native call's marker checked on both
 // architectures (checkCode): laid before the call's continuation and its
 // lazy prefix, passed over, naming its call, and the code around it whole
-// instructions.
+// instructions. arm64's are checked with pools of veneers all through the code
+// as well (mir.Options' NarrowPools), none of which may come between a marker
+// and what it is laid before.
 func TestMirCallMarkers(t *testing.T) {
 	t.Parallel()
 	enc := verifyEnc()
 	enc.LinkEntry, enc.LinkIn, enc.FuncCaptures, enc.CallGo = 8, 16, 24, 0x72000
-	markers := map[string]int{}
+	markers, sizes := map[string]int{}, map[string]int{}
 	for _, src := range callCorpus {
 		for i, p := range lowered(t, src) {
-			for _, arch := range arches {
+			for _, arch := range []string{"amd64", "arm64", "arm64, pools"} {
+				arch, pools := strings.CutSuffix(arch, ", pools")
 				f, err := ssa.BuildWith(p, calls{props{p: p}})
 				if err != nil {
 					continue
@@ -408,11 +411,14 @@ func TestMirCallMarkers(t *testing.T) {
 				f.CallEntry = true
 				f.Self = 7
 				ssa.Optimize(f)
-				compile := mir.CompileAMD64
+				compile, opts, name := mir.CompileAMD64With, mir.Settings(), arch
 				if arch == "arm64" {
-					compile = mir.CompileARM64
+					compile = mir.CompileARM64With
 				}
-				mc, err := compile(f, enc)
+				if pools {
+					opts.NarrowPools, name = 11, "arm64, pools"
+				}
+				mc, err := compile(f, enc, opts)
 				if err != nil {
 					t.Fatalf("%s (%d), %s: %v", src, i, arch, err)
 				}
@@ -424,7 +430,8 @@ func TestMirCallMarkers(t *testing.T) {
 						t.Fatalf("%s (%d), %s: the marker at %#x names code %d, not the compile's 7", src, i, arch, o, code)
 					}
 				}
-				markers[arch] += len(mc.Data())
+				markers[name] += len(mc.Data())
+				sizes[name] += mc.Text
 			}
 		}
 	}
@@ -433,7 +440,10 @@ func TestMirCallMarkers(t *testing.T) {
 			t.Errorf("%s: no call marker laid", arch)
 		}
 	}
-	t.Logf("call markers: %v", markers)
+	if sizes["arm64, pools"] <= sizes["arm64"] || markers["arm64, pools"] != markers["arm64"] {
+		t.Errorf("no pool among the calls: code of %v bytes, %v markers", sizes, markers)
+	}
+	t.Logf("call markers: %v, in code of %v bytes", markers, sizes)
 }
 
 // TestCheckMarkersUnreached holds the verifier's check that a call marker

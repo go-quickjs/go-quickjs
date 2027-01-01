@@ -144,8 +144,7 @@ type Asm struct {
 	tableRefs  []tableRef
 	tableBytes []byte
 	tableOrder []Label
-	// narrow, which a test sets, narrows the branches' reaches by so many
-	// bits.
+	// narrow narrows the branches' reaches by so many bits (Narrow).
 	narrow uint
 	// Binds, Leaves and Branches, where set, have appended, as the code is
 	// emitted, each label as it is bound, where each jump through a
@@ -253,6 +252,11 @@ func (a *Asm) Reset() {
 	a.veneerGen, a.veneerLab, a.veneerEpoch = a.veneerGen[:0], a.veneerLab[:0], 0
 	a.Binds, a.Leaves, a.Branches, a.Addrs = nil, nil, nil, nil
 }
+
+// Narrow has the assembler take each branch to reach as many bits less far
+// than it does, until it is told again: a test's, to have pools in code of
+// any length.
+func (a *Asm) Narrow(bits uint) { a.narrow = bits }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
 // labels and fixups fixups, which a function about to be emitted is
@@ -634,7 +638,8 @@ func (a *Asm) unblock() {
 
 // Fixed emits body's instructions, no pool among them, NOPs after them to
 // n bytes, and binds l after those: a run of a fixed length right before
-// l, as a continuation's second address is. A pool held off comes after
+// l, as a continuation's second address and its call's marker are, which are
+// found by their distance from it. A pool held off comes after
 // l, a branch over it first.
 func (a *Asm) Fixed(n int, l Label, body func()) {
 	a.block()

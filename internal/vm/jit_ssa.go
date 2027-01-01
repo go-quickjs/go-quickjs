@@ -4470,64 +4470,52 @@ type jitInstr struct {
 }
 
 // jitGoCallInstr is the call a call of Go makes (abi.Context's GoOp, which
-// native code writes): its operation, and how many operands it takes from
-// the stack.
+// native code writes): its operation, a call for one that is register code's
+// instruction at the call's PC, or a part of one, and how many operands it
+// takes (abi.GoCallOperands).
 func jitGoCallInstr(op uint64) (jitInstr, int) {
-	argc := uint32(op>>abi.GoOpArgcShift) & 0xff
-	in := jitInstr{Op: bytecode.OpCall, A: argc}
-	n := int(argc) + 1
+	in := jitInstr{Op: bytecode.OpCall, A: uint32(op>>abi.GoOpArgcShift) & 0xff}
 	switch op >> abi.GoOpKindShift & 0xff {
 	case abi.GoCallMethod:
 		in.Op = bytecode.OpCallMethod
-		n++
 	case abi.GoCallNew:
 		in.Op = bytecode.OpNew
 	case abi.GoCallStep:
-		// A loop's step, its cursor the one operand.
-		return jitInstr{Op: bytecode.OpIterNextOrJump}, 1
+		// A loop's step.
+		in = jitInstr{Op: bytecode.OpIterNextOrJump}
 	case abi.GoCallFill:
-		// A destructuring's step, its cursor the one operand.
-		return jitInstr{Op: bytecode.OpIterStep}, 1
+		// A destructuring's step.
+		in = jitInstr{Op: bytecode.OpIterStep}
 	case abi.GoCallForOf:
-		// A cursor made, of the iterable, the one operand.
-		return jitInstr{Op: bytecode.OpForOfStart}, 1
+		// A cursor made, of the iterable.
+		in = jitInstr{Op: bytecode.OpForOfStart}
 	case abi.GoCallForIn:
-		// A for...in's cursor made, of the object, the one operand.
-		return jitInstr{Op: bytecode.OpForInStart}, 1
+		// A for...in's cursor made, of the object.
+		in = jitInstr{Op: bytecode.OpForInStart}
 	case abi.GoCallRest:
-		// A destructuring's rest element, of the cursor, the one operand.
-		return jitInstr{Op: bytecode.OpIterRest}, 1
+		// A destructuring's rest element.
+		in = jitInstr{Op: bytecode.OpIterRest}
 	case abi.GoCallGet:
-		// A property's read, of the object, which the instruction at the
-		// call's PC says (jitRegPropertyMade).
-		return jitInstr{Op: bytecode.OpGetProp, A: uint32(op >> abi.GoOpIndexShift)}, 1
+		// A property's read, which the instruction at the call's PC says
+		// (jitRegPropertyMade).
+		in = jitInstr{Op: bytecode.OpGetProp, A: uint32(op >> abi.GoOpIndexShift)}
 	case abi.GoCallSet:
-		// A property's write, of the object and the value.
-		return jitInstr{Op: bytecode.OpSetProp, A: uint32(op >> abi.GoOpIndexShift)}, 2
+		in = jitInstr{Op: bytecode.OpSetProp, A: uint32(op >> abi.GoOpIndexShift)}
 	case abi.GoCallTypeOf:
-		return jitInstr{Op: bytecode.OpTypeOf}, 1
+		in = jitInstr{Op: bytecode.OpTypeOf}
 	case abi.GoCallInstanceOf:
-		return jitInstr{Op: bytecode.OpInstanceOf}, 2
+		in = jitInstr{Op: bytecode.OpInstanceOf}
 	case abi.GoCallSuper:
-		// The frame's this slot, then the arguments.
-		return jitInstr{Op: bytecode.OpSuperCall, A: argc}, int(argc) + 1
+		in.Op = bytecode.OpSuperCall
 	case abi.GoCallForward:
 		// f.apply(x, arguments), of f, apply and x (ssa.CallSite's
 		// Forward): the frame's arguments are f's.
-		return jitInstr{Op: bytecode.OpApplyArguments}, 3
+		in = jitInstr{Op: bytecode.OpApplyArguments}
 	case abi.GoCallOp:
-		// An operation's opcode and its A, of its operands: the
-		// instruction at the call's PC.
-		return jitInstr{Op: bytecode.Op(op >> abi.GoOpIndexShift), A: uint32(op >> (abi.GoOpIndexShift + 8))}, int(argc)
-	case abi.GoCallWhole, abi.GoCallCompare, abi.GoCallOperate:
-		// Register code's instruction at the call's PC, of the operands
-		// alone: there is no function before them.
-		return in, int(argc)
-	case abi.GoCallStepResult:
-		// A loop's step's answer, of the cursor and the next's result.
-		return in, 2
+		// An operation's opcode and its A.
+		in = jitInstr{Op: bytecode.Op(op >> abi.GoOpIndexShift), A: uint32(op >> (abi.GoOpIndexShift + 8))}
 	}
-	return in, n
+	return in, abi.GoCallOperands(op)
 }
 
 // jitClearArgs clears the operands a call of Go put past the VM stack's

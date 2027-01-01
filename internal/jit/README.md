@@ -5629,9 +5629,14 @@ quarter of its reach, which the branch is pointed at instead, one veneer for
 all of the pool's branches to a label. A veneer is a B in the queue of Bs,
 taken by a later pool once it has come 32 MB. A pool between two of the
 backend's instructions is a jump over it, which changes no register or
-flag; it never comes within a run that must stay together (data, the
-assembler's own sequences), and the backend never jumps by a count of
-instructions nor keeps a value in X27 at a branch's target. A branch whose
+flag; it never comes within a run that must stay together: data, the
+assembler's own sequences, and what is found by its distance from a label
+with the label itself -- a call's marker, a linked one's description and
+the continuation or lazy prefix they are read from, a continuation's second
+address (`Fixed`, which binds the label within the run). The backend never
+jumps by a count of instructions nor keeps a value in X27 at a branch's
+target. A test has pools in code of any length by narrowing the reaches
+(mir's `NarrowPools`, `QJS_JIT_STRESS`'s `pools=N`). A branch whose
 label is bound before a pool takes it stays as it is: code under 256 KB has
 no pool, and is the same as without them. An ADR back past its reach is
 an ADR and subtractions, as the far jump's address is. Forward, an `Adr`'s
@@ -9725,7 +9730,8 @@ index's top bit set and the call's description's address in the 8 bytes
 before it (abi.CallMarkerLinked, `linkTail`'s) -- which nothing executes: what comes before it is an unconditional
 jump -- the call's own, a native call being a jump, or the lazy prefix
 before it -- and no branch goes to it (on arm64 a nop, never run either,
-aligns the data to 8 bytes where it would not be). The walk takes the
+aligns the data to 8 bytes where it would not be, and marker and label are
+one run, which no pool of veneers parts). The walk takes the
 marker's call only where the entry its id names has that id still and
 its code holds the continuation at the call's Cont or Lazy, so that an
 id a dropped code gave back and another took names no code but the one

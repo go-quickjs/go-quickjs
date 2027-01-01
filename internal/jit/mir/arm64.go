@@ -450,6 +450,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a, c.stubs = &arm64.Asm{}, map[stubKey]arm64.Label{}
 		c.labels = make([]arm64.Label, numBlocks(f))
 	}
+	c.a.Narrow(uint(c.opts.NarrowPools))
 	c.startWays()
 	c2Loops := 0
 	if c2 := c.decideC2(); c2 || c.budgetChecks() {
@@ -595,8 +596,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
-			c.callMarker(k.index, nil)
-			c.a.Bind(k.lazy)
+			c.callMarker(k.index, nil, k.lazy)
 			c.a.B(c.lazy)
 		}
 		lazyAt = c.a.Len()
@@ -3089,28 +3089,40 @@ type a64Cont struct {
 // callMarker is amd64's: the call marker of the code's index'th call
 // state, two words of data, 8-byte aligned (a NOP before them where they
 // would not be, never run either), a linked one's call's description
-// before it (link).
-func (c *a64Compiler) callMarker(index int32, link *abi.GoCallState) {
-	if c.a.Len()%8 != 0 {
-		c.a.Word(0xd503201f) // NOP, never run: the data 8-aligned
-	}
-	m := abi.CallMarker(uint32(c.f.Self), uint32(index))
+// before it (link). It binds l, the label it is read by its distance from,
+// right after it: one run, which no pool of the assembler's comes into.
+func (c *a64Compiler) callMarker(index int32, link *abi.GoCallState, l arm64.Label) {
+	pad := c.a.Len() % 8
+	n := pad + abi.CallMarkerSize
 	if link != nil {
-		c.a.Data64(uint64(uintptr(unsafe.Pointer(link))))
-		m = abi.CallMarker(uint32(c.f.Self), uint32(index)|abi.CallMarkerLinked)
+		n += abi.CallLinkSize
 	}
-	c.a.Data64(m)
+	c.a.Fixed(n, l, func() {
+		if pad != 0 {
+			c.a.Word(0xd503201f) // NOP, never run: the data 8-aligned
+		}
+		m := abi.CallMarker(uint32(c.f.Self), uint32(index))
+		if link != nil {
+			c.a.Data64(uint64(uintptr(unsafe.Pointer(link))))
+			m = abi.CallMarker(uint32(c.f.Self), uint32(index)|abi.CallMarkerLinked)
+		}
+		c.a.Data64(m)
+	})
 }
 
 // bindCont is amd64's: back bound past its call's marker.
 func (c *a64Compiler) bindCont(back arm64.Label) {
+	bound := false
 	for _, k := range c.conts {
 		if k.cont == back {
-			c.callMarker(k.index, k.link)
+			c.callMarker(k.index, k.link, back)
+			bound = true
 			break
 		}
 	}
-	c.a.Bind(back)
+	if !bound {
+		c.a.Bind(back)
+	}
 	c.a.Store(a64Ctx, abi.OffFrameMap, arm64.ZR)
 	c.a.Load(a64Cage, a64Ctx, abi.OffCageBase)
 	c.returned()
@@ -12518,7 +12530,7 @@ func (c *a64Compiler) tailJump(t *ssa.CallSite, n int, this bool, guard a64Guard
 func (c *a64Compiler) goCallOp(v *ssa.Value, op uint64, saving bool) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	// As amd64's: its operands written, the rest described.
-	for i, x := range goOperands(v) {
+	for i, x := range goOperands(v, op) {
 		c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 	}
 	c.goCallWritten(v, op, saving)
@@ -12574,7 +12586,7 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool, builtin
 	c.a.BCond(arm64.HI, c.noRoom(a64B, stub))
 	c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(a64D, a64B, a64D, c.valueShift())
-	for i, x := range v.Args {
+	for i, x := range goOperands(v, op) {
 		c.directOperand(v, x, a64D, windowGoDisp(i, method, vs))
 	}
 	// As amd64's: the high water past the window.

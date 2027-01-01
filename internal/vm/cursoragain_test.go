@@ -234,10 +234,73 @@ replaced 34n1n2n891N5N6N2N5N6N12
 closures 11122223
 `
 
-// runCursorsAgain runs cursorsAgain and genCursorsAgain so many times over in r.
+// endedPatterns is patterns that go on past the end of what they take from, an
+// array, a Map, a Set, a generator or an iterator of a script's, all at one
+// site, with loops over each of these begun in their defaults, held in the
+// middle by generators, and gone on with once the pattern is done: the pattern
+// reads its own cursor, ended, to its last element or its rest, and none of the
+// loops'.
+const endedPatterns = `(() => {
+	const map = new Map([[0, 10], [1, 20], [2, 30]]);
+	function* overMap() { for (const x of map) yield x[1] }
+	function* overArray() { for (const x of [11, 21, 31]) yield x }
+	function* overSet() { for (const x of new Set([12, 22, 32])) yield x }
+	function* overGen() { for (const x of overArray()) yield x + 2 }
+	const walks = [overMap, overArray, overSet, overGen];
+	let turn = 0, held = [];
+	const hold = () => { const it = walks[turn++ % 4](); held.push(it); return it.next().value };
+	const script = (n) => ({ [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i, done: i++ >= n }) } } });
+	const sources = {
+		array: (n) => [0, 1, 2].slice(0, n),
+		map: (n) => new Map([[0, 0], [1, 1], [2, 2]].slice(0, n)),
+		set: (n) => new Set([0, 1, 2].slice(0, n)),
+		keys: (n) => new Map([[0, 0], [1, 1], [2, 2]].slice(0, n)).keys(),
+		gen: function* (n) { for (let i = 0; i < n; i++) yield i },
+		script,
+	};
+	const patterns = {
+		plain(src) { const [a = 5, b = hold(), c = 'c', d = hold(), e = 'e'] = src; return [a, b, c, d, e] },
+		rest(src) { const [a = 5, b = hold(), c = 'c', ...z] = src; return [a, b, c, z.length] },
+		early(src) { const [a = hold(), ...z] = src; return [a, z.length, z.join('+')] },
+		assigned(src) { const o = {}; [o.a = hold(), o.b, o.c = hold(), ...o.d] = src; return [o.a, o.b, o.c, o.d.length] },
+		param: (src) => (([a, b = hold(), c = hold(), d = 'd']) => [a, b, c, d])(src),
+	};
+	let s = '';
+	for (const name in patterns) for (const n of [0, 1, 2]) {
+		s += name + ' ' + n + ':';
+		for (const kind in sources) {
+			turn = n;
+			s += ' ' + patterns[name](sources[kind](n)).join() + '|' + held.map(it => [...it].join()).join('/');
+			held = [];
+		}
+		s += '\n';
+	}
+	return s;
+})()`
+
+// endedPatternsWant is what endedPatterns gives, as V8 gives it.
+const endedPatternsWant = `plain 0: 5,10,c,11,e|20,30/21,31 5,10,c,11,e|20,30/21,31 5,10,c,11,e|20,30/21,31 5,10,c,11,e|20,30/21,31 5,10,c,11,e|20,30/21,31 5,10,c,11,e|20,30/21,31
+plain 1: 0,11,c,12,e|21,31/22,32 0,0,11,c,12,e|21,31/22,32 0,11,c,12,e|21,31/22,32 0,11,c,12,e|21,31/22,32 0,11,c,12,e|21,31/22,32 0,11,c,12,e|21,31/22,32
+plain 2: 0,1,c,12,e|22,32 0,0,1,1,c,12,e|22,32 0,1,c,12,e|22,32 0,1,c,12,e|22,32 0,1,c,12,e|22,32 0,1,c,12,e|22,32
+rest 0: 5,10,c,0|20,30 5,10,c,0|20,30 5,10,c,0|20,30 5,10,c,0|20,30 5,10,c,0|20,30 5,10,c,0|20,30
+rest 1: 0,11,c,0|21,31 0,0,11,c,0|21,31 0,11,c,0|21,31 0,11,c,0|21,31 0,11,c,0|21,31 0,11,c,0|21,31
+rest 2: 0,1,c,0| 0,0,1,1,c,0| 0,1,c,0| 0,1,c,0| 0,1,c,0| 0,1,c,0|
+early 0: 10,0,|20,30 10,0,|20,30 10,0,|20,30 10,0,|20,30 10,0,|20,30 10,0,|20,30
+early 1: 0,0,| 0,0,0,| 0,0,| 0,0,| 0,0,| 0,0,|
+early 2: 0,1,1| 0,0,1,1,1| 0,1,1| 0,1,1| 0,1,1| 0,1,1|
+assigned 0: 10,,11,0|20,30/21,31 10,,11,0|20,30/21,31 10,,11,0|20,30/21,31 10,,11,0|20,30/21,31 10,,11,0|20,30/21,31 10,,11,0|20,30/21,31
+assigned 1: 0,,11,0|21,31 0,0,,11,0|21,31 0,,11,0|21,31 0,,11,0|21,31 0,,11,0|21,31 0,,11,0|21,31
+assigned 2: 0,1,12,0|22,32 0,0,1,1,12,0|22,32 0,1,12,0|22,32 0,1,12,0|22,32 0,1,12,0|22,32 0,1,12,0|22,32
+param 0: ,10,11,d|20,30/21,31 ,10,11,d|20,30/21,31 ,10,11,d|20,30/21,31 ,10,11,d|20,30/21,31 ,10,11,d|20,30/21,31 ,10,11,d|20,30/21,31
+param 1: 0,11,12,d|21,31/22,32 0,0,11,12,d|21,31/22,32 0,11,12,d|21,31/22,32 0,11,12,d|21,31/22,32 0,11,12,d|21,31/22,32 0,11,12,d|21,31/22,32
+param 2: 0,1,12,d|22,32 0,0,1,1,12,d|22,32 0,1,12,d|22,32 0,1,12,d|22,32 0,1,12,d|22,32 0,1,12,d|22,32
+`
+
+// runCursorsAgain runs cursorsAgain, genCursorsAgain and endedPatterns so many
+// times over in r.
 func runCursorsAgain(t *testing.T, r *Runtime, rounds int) {
 	t.Helper()
-	for _, c := range [][2]string{{cursorsAgain, cursorsAgainWant}, {genCursorsAgain, genCursorsAgainWant}} {
+	for _, c := range [][2]string{{cursorsAgain, cursorsAgainWant}, {genCursorsAgain, genCursorsAgainWant}, {endedPatterns, endedPatternsWant}} {
 		prog := compileForTest(t, c[0])
 		for round := range rounds {
 			v, err := r.Run(prog)

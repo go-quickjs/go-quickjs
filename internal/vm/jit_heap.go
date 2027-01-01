@@ -1239,8 +1239,7 @@ func jitGoArgsHeld(r *Runtime, c *abi.Context) int {
 	if op&abi.GoOpWindow != 0 {
 		return 0
 	}
-	_, n := jitGoCallInstr(op)
-	return min(n, len(c.GoArgs))
+	return min(abi.GoCallOperands(op), len(c.GoArgs))
 }
 
 // jitCtxArgsHeld is how many of a context's Args, or RootArgs, the first, hold
@@ -3790,7 +3789,12 @@ func scrubJITContext(r *Runtime, c *abi.Context, isLive func(heap.Ref) bool) {
 		scrubVal(&c.Args[i].Num)
 	}
 	r.jit.spendArgs(c.Args[held:])
-	for i := jitGoArgsHeld(r, c); i < len(c.GoArgs); i++ {
+	goHeld := 0
+	if !r.jitContextIdle(c) {
+		// As many as the collection visited (traceJITContext).
+		goHeld = jitGoArgsHeld(r, c)
+	}
+	for i := goHeld; i < len(c.GoArgs); i++ {
 		c.GoArgs[i].Num = r.jit.spentArg
 	}
 	if c.In != 0 {

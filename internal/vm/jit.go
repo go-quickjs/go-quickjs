@@ -246,6 +246,9 @@ type jitTestConfig struct {
 	// dependency of it has broken (mir.Options' CheckBroken), which it
 	// never may.
 	checkBroken bool
+	// narrowPools has arm64's code have pools of veneers in functions of any
+	// length (mir.Options' NarrowPools).
+	narrowPools uint8
 	// plainStores has the optimizing tier's code tell the engine heap of no
 	// store (abi.Encoding's PlainStores).
 	plainStores bool
@@ -583,6 +586,7 @@ func (s *jitState) jitSetEncoding() {
 	s.opts.TableExits = t.tableExits.or(s.opts.TableExits)
 	s.opts.NoC2 = t.noC2.or(s.opts.NoC2)
 	s.opts.CheckBroken = t.checkBroken
+	s.opts.NarrowPools = max(s.opts.NarrowPools, t.narrowPools)
 	s.opts.NoBudgetRegs = t.noBudgetRegs.or(s.opts.NoBudgetRegs)
 }
 
@@ -667,6 +671,9 @@ func (c *jitTestConfig) jitStubWorks() { c.stubWork = c.goCallWork != nil || c.b
 //	           code and do not run, at a poll every N of the interrupt's
 //	           counts, as a script about to pass its memory limit has it
 //	           (jitLimitLook)
+//	pools=N    arm64's: take each branch to reach N bits less far than it
+//	           does (mir.NarrowPools), so that code of every length has
+//	           pools of veneers, at 8 one about every 500 instructions
 //	break=N    break the code of levels waiting in native code, at about
 //	           every Nth place script may run above them, as what the code
 //	           depends on breaks it, and check that they leave where their
@@ -731,6 +738,8 @@ func parseJITStress(spec string) jitStressConfig {
 			c.background, c.checks = true, uint16(n)
 		case "check":
 			mir.CheckAllocations, mir.CheckBudgets = true, true
+		case "pools":
+			mir.NarrowPools = uint8(n)
 		case "miss":
 			c.miss = true
 		case "park":

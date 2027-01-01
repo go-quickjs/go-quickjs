@@ -9399,7 +9399,7 @@ func (c *compiler) goCallOp(v *ssa.Value, op uint64, guard guardTo, saving bool)
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	// Its operands, which it writes: a description's, which Go would read
 	// at every call (goState), had cost more than the stores they save.
-	for i, x := range goOperands(v) {
+	for i, x := range goOperands(v, op) {
 		c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 	}
 	c.goCallWritten(v, op, saving)
@@ -9461,7 +9461,7 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 	c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
 	c.a.MovQToX(xScratch2, scratchC)
 	inC := true
-	for i, x := range v.Args {
+	for i, x := range goOperands(v, op) {
 		c.directOperand(v, x, true, windowGoDisp(i, method, vs), &inC)
 	}
 	// Past what the frame Go makes there raises the high water to: the

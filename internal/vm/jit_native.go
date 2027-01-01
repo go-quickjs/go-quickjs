@@ -4980,12 +4980,8 @@ func (r *Runtime) jitGoWindowArgs(ctx *abi.Context) {
 	op := ctx.GoOp
 	kind := op >> abi.GoOpKindShift & 0xff
 	argc := int(op >> abi.GoOpArgcShift & 0xff)
-	n := argc + 1
-	if kind == abi.GoCallMethod {
-		n++
-	}
 	top := r.stackTop
-	if n > abi.MaxGoArgs || top+2+argc > len(r.stack) {
+	if abi.GoCallOperands(op) > abi.MaxGoArgs || top+2+argc > len(r.stack) {
 		return
 	}
 	// As words a collection does not visit of such a call (jitGoArgsHeld):

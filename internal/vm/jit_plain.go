@@ -472,7 +472,7 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 			return false
 		}
 		if v = x; !more {
-			st.done, st.released = true, true
+			st.done, st.released = true, none.IsUninitialized()
 			v = none
 		}
 		*jitGoKept(ctx) = v
