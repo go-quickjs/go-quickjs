@@ -997,45 +997,84 @@ func (r *Runtime) setRecordOrdinary(o Object, key Atom, v Value) bool {
 	return r.setRecordIndex(o, h, r.headShape(h), key.Index(), v)
 }
 
+// indexData reads the element i of o along a chain of ordinary prototypes, where
+// the read runs nothing: what an object there has in a record (objElemRecord),
+// among its dense elements, or in a table whose layout may have an index key. It is
+// false, and the read for getProp to make, at any other object and at an accessor.
+// It is one loop over the chain, which a script makes as long as it likes: what it
+// calls looks at one object and comes back. Nothing of the loop but r and i lives
+// over a call, so that an object with nothing to call for has none of it written to
+// memory.
 func (r *Runtime) indexData(o Object, i uint32) (Value, bool) {
-	refs, shapes, global := r.refs, r.shapeTable, r.global
-	for depth := 0; o != 0; depth++ {
-		h := refs.Object(heap.Ref(o))
-		cls, f := headClass(h), headFlags(h)
-		if depth > maxChainDepth || o == global || cls != ClassObject && cls != ClassArray {
+	for o != 0 {
+		h := r.head(o)
+		f := headFlags(h)
+		if f&objElemRecord != 0 {
+			v, next, ok := r.indexDataRecord(o, i)
+			if next == 0 {
+				return v, ok
+			}
+			o = next
+			continue
+		}
+		if cls := headClass(h); cls != ClassObject && cls != ClassArray {
 			return Undefined, false
 		}
-		var s *shape
-		if id := h.Aux32; uint(id) < uint(len(shapes)) {
-			s = shapes[id] // headShape
-		}
-		if f&objElemRecord != 0 {
-			j := int32(s.recSlot) - 1 // recordSlotIn
-			if j < 0 {
-				j = r.findRecordSlotIdx(o)
-			}
-			if v, ok := r.recGetRef(r.headVal(h, j).HeapValue().Ref(), i); ok {
-				return v, true
-			}
-		} else if depth != 0 && f&objHasExt != 0 && i < refs.ElemsLen(h) {
-			if v := Value(refs.Elem(h, i)); !isHole(v) {
+		if f&objHasExt != 0 && i < r.refs.ElemsLen(h) {
+			if v := Value(r.refs.Elem(h, i)); !isHole(v) {
 				return v, true
 			}
 		}
+		s := r.headShape(h)
 		if s == nil {
 			return Undefined, true // no layout, no property and no prototype
 		}
-		if s.mayHaveIndex() {
-			if j := s.find(int(refs.PropsLen(h)), indexAtomOf(i)); j >= 0 {
-				if s.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
-					return Undefined, false
-				}
-				return r.headVal(h, j), true
+		if s.marks&(shapeKeysRead|shapeIndexKey) != shapeKeysRead { // mayHaveIndex
+			v, next, ok := r.indexDataTable(o, i)
+			if next == 0 {
+				return v, ok
 			}
+			o = next
+			continue
 		}
 		if o = s.proto; f&objPolyProto != 0 {
 			o = r.headProto(h, s)
 		}
 	}
 	return Undefined, true
+}
+
+// indexDataRecord is indexData's look at o, which has a record: what indexData returns,
+// with no object, or the prototype it goes on from.
+func (r *Runtime) indexDataRecord(o Object, i uint32) (v Value, next Object, ok bool) {
+	h := r.head(o)
+	j := int32(r.headShape(h).recSlot) - 1 // recordSlotIn
+	if j < 0 {
+		j = r.findRecordSlotIdx(o)
+	}
+	if v, ok := r.recGetRef(r.headVal(h, j).HeapValue().Ref(), i); ok {
+		return v, 0, true
+	}
+	return r.indexDataTable(o, i)
+}
+
+// indexDataTable is indexDataRecord's answer at o, an ordinary object or an array with a
+// layout, which has i in its table or not at all. The global object is getProp's.
+func (r *Runtime) indexDataTable(o Object, i uint32) (v Value, next Object, ok bool) {
+	h := r.head(o)
+	s := r.headShape(h)
+	if s.marks&(shapeKeysRead|shapeIndexKey) != shapeKeysRead { // mayHaveIndex
+		if headFlags(h)&objGlobalBindings != 0 {
+			return Undefined, 0, false
+		}
+		if s.mayHaveIndex() {
+			if j := s.find(int(r.refs.PropsLen(h)), indexAtomOf(i)); j >= 0 {
+				if s.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+					return Undefined, 0, false
+				}
+				return r.headVal(h, j), 0, true
+			}
+		}
+	}
+	return Undefined, r.headProto(h, s), true
 }

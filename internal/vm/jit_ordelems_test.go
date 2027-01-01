@@ -160,3 +160,31 @@ func TestJITTableIndexKeysAsked(t *testing.T) {
 		}
 	})
 }
+
+// TestJITIndexReadsUpTheChain is TestIndexReadsUpTheChain with the reads compiled at
+// their first calls.
+func TestJITIndexReadsUpTheChain(t *testing.T) {
+	t.Parallel()
+	regBothMarkingParallel(t, func(t *testing.T) {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITWarmUp(1, 1)
+		indexChains(t, r)
+		if st := r.JITStats(); st.Compiled == 0 || st.Entries == 0 {
+			t.Fatalf("nothing ran natively: %+v", st)
+		}
+	})
+}
+
+// TestJITIndexReadsUpALongChain is TestIndexReadsUpALongChain with the reads compiled at
+// their first calls.
+func TestJITIndexReadsUpALongChain(t *testing.T) {
+	t.Parallel()
+	inSmallStack(t, func(t *testing.T) {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITWarmUp(1, 1)
+		indexLongChains(t, r)
+		if st := r.JITStats(); st.Compiled == 0 || st.Entries == 0 {
+			t.Fatalf("nothing ran natively: %+v", st)
+		}
+	})
+}
