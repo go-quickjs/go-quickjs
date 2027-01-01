@@ -42,7 +42,10 @@
 // reported and a constant nil, which is moved too and is no sum, is not.
 //
 // It needs the toolchain's sources, which every Go distribution has, and
-// does nothing with a Go that has no loop invariant pass. It takes a few
+// does nothing with a Go that has no loop invariant pass, or whose pass leaves
+// such sums alone: it says so and ends with 0. It ends with 1 for a sum that is
+// not known, and with 2 where it could not look; a known one that is no longer
+// moved it only names, as another system's build may have it. It takes a few
 // minutes: the build cache is its own, so the standard library is compiled
 // again too.
 package main
@@ -51,6 +54,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -134,7 +138,13 @@ func run(verbose bool, work string) error {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		return fmt.Errorf("run from the repository root: %v", err)
 	}
-	goroot := strings.TrimSpace(output(exec.Command("go", "env", "GOROOT")))
+	goroot, err := output("go", "env", "GOROOT")
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(goroot, "src", "cmd", "compile")); err != nil {
+		return fmt.Errorf("the toolchain's sources are not there: %v", err)
+	}
 	licm := filepath.Join(goroot, "src", "cmd", "compile", "internal", "ssa", "licm.go")
 	src, err := os.ReadFile(licm)
 	if os.IsNotExist(err) {
@@ -237,7 +247,11 @@ func run(verbose bool, work string) error {
 			if tags != "" {
 				list = append(list, "-tags", tags)
 			}
-			for _, pkg := range strings.Fields(output(exec.Command("go", append(list, "./...")...))) {
+			pkgs, err := output("go", append(list, "./...")...)
+			if err != nil {
+				return err
+			}
+			for _, pkg := range strings.Fields(pkgs) {
 				test := append(append([]string{"test", "-c", "-o", filepath.Join(work, "pkg.test"+exe)}, args...), pkg)
 				if err := doTo(&log, root, env, "go", test...); err != nil {
 					return fmt.Errorf("go test -c %s (%s): %v\n%s", pkg, config, err, log.String())
@@ -315,7 +329,10 @@ func checkSample(dir, wrapper string, env []string) (bool, error) {
 		}
 		nils += strings.Count(log.String(), fmt.Sprintf(nilReport, "constants"))
 	}
-	version := strings.TrimSpace(output(exec.Command("go", "env", "GOVERSION")))
+	version, err := output("go", "env", "GOVERSION")
+	if err != nil {
+		return false, err
+	}
 	if len(sums) == 0 && !faulty.MatchString(version) {
 		return false, nil
 	}
@@ -402,10 +419,20 @@ func doTo(w *bytes.Buffer, dir string, env []string, name string, args ...string
 	return cmd.Run()
 }
 
-// output is a command's standard output, or nothing if it fails.
-func output(cmd *exec.Cmd) string {
-	out, _ := cmd.Output()
-	return string(out)
+// output is a command's standard output, its spaces trimmed, and an error where the
+// command fails or says nothing: with no Go, or no packages, nothing would be checked.
+func output(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	text := strings.TrimSpace(string(out))
+	if err == nil && text == "" {
+		err = errors.New("it says nothing")
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return text, nil
 }
 
 // toolexecSource is the -toolexec program: it runs HOISTCHECK_COMPILE for
