@@ -329,9 +329,11 @@ func (r *Runtime) NewBytes(b []byte) Value {
 //
 // The bytes are the ones the object is looking at rather than a copy, so a host
 // that keeps them keeps what the script can still write to; copy them if they
-// are to outlive the call. The bytes of an immutable ArrayBuffer, which a
-// script is promised never change, must not be written, and those of a
-// resizable one are only its bytes until the script next resizes it.
+// are to outlive the call. The bytes of JavaScript's own buffers, of new
+// ArrayBuffer and the like, are the host's to keep, also once the buffer is gone
+// or the runtime closed. The bytes of an immutable ArrayBuffer, which a script
+// is promised never change, must not be written, and those of a resizable one
+// are only its bytes until the script next resizes it.
 func (v Value) Bytes() ([]byte, bool) {
 	if v.readable() {
 		b, has, read := v.rt.ReadBytes(v.v)

@@ -8,7 +8,8 @@ import (
 )
 
 // A proxy of an array is an array to a host, as it is to Array.isArray, whatever its
-// traps and revoked too, and has no elements of its own to be decoded.
+// traps and revoked too, and has no elements of its own to be decoded. Once its runtime is
+// closed it is an object and no more, as every array and function.
 func TestProxyOfArrayIsArray(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, src, kind string }{
@@ -25,12 +26,12 @@ func TestProxyOfArrayIsArray(t *testing.T) {
 			rt := quickjs.New()
 			defer rt.Close()
 			v := mustEval(t, rt, "("+c.src+")")
-			asked := func(when string) {
-				if got := v.Kind().String(); got != c.kind || v.IsArray() != (c.kind == "array") {
-					t.Errorf("%s Kind gives %s and IsArray %v, want %s", when, got, v.IsArray(), c.kind)
+			asked := func(when, kind string) {
+				if got := v.Kind().String(); got != kind || v.IsArray() != (kind == "array") {
+					t.Errorf("%s Kind gives %s and IsArray %v, want %s", when, got, v.IsArray(), kind)
 				}
 			}
-			asked("while it runs,")
+			asked("while it runs,", c.kind)
 			var x any
 			var l []any
 			err := v.Decode(&l)
@@ -42,7 +43,7 @@ func TestProxyOfArrayIsArray(t *testing.T) {
 				t.Errorf("Decode into a slice gives %v, want %s", err, want)
 			}
 			rt.Close()
-			asked("closed,")
+			asked("closed,", "object")
 		})
 	}
 }

@@ -149,30 +149,18 @@ func (h *Heap) prepareAndTraceHandles(v *Visitor, mutateState bool) {
 
 // --- HostRoots & RootCell (docs/engine-heap-design.md, "Public values") ---
 
-// ClosedValue is what a RootCell knows of its value once the heap has closed,
-// recorded right before Close() unmaps the cage (docs/engine-heap-design.md, "Closing a runtime").
-type ClosedValue struct {
-	Kind uint8
-	// Neg and Words are a BigInt's, Text a string's, or an error object's name
-	// and message, where they are to be had without a script's code (HasText),
-	// and Stack gives that object's stack, nil for none: where it is asked
-	// for, since writing it may call the host (its source maps' loader).
-	Neg, HasText bool
-	Text         string
-	Stack        func() string
-	Words        []uint64
+// ClosedError is what is known of what a script threw once it cannot be read any more, of which
+// the host has an error of Go's: taken as the heap is closed, or as the value is released
+// (docs/engine-heap-design.md, "Closing a runtime").
+type ClosedError struct {
+	// Text is an error object's name and message, where they are to be had
+	// without a script's code (HasText), or a string's or a BigInt's, and Stack
+	// gives the object's stack, nil for none: where it is asked for, since
+	// writing it may call the host (its source maps' loader).
+	Text    string
+	HasText bool
+	Stack   func() string
 }
-
-// The kinds of a ClosedValue; none, of a cell that has none.
-const (
-	ClosedKindNone uint8 = iota
-	ClosedKindString
-	ClosedKindBigInt
-	ClosedKindObject
-	ClosedKindArray
-	ClosedKindFunction
-	ClosedKindSymbol
-)
 
 // RootCell is the Go-heap handle backing a public Value, vm.Root, or Realm.
 // It names one slot of HostRoots by (slot, gen), and is found dead by the weak pointer of
@@ -181,28 +169,22 @@ type RootCell struct {
 	slot     uint32
 	gen      uint32
 	released atomic.Bool
-	closed   *ClosedValue
-	next     *RootCell // the next of its group, a ring, or nil where it is in none
+	thrown   bool         // NoteThrown
+	closed   *ClosedError // of one thrown
+	next     *RootCell    // the next of its group, a ring, or nil where it is in none
 }
 
 // Released reports whether Release has already been called on this cell.
 func (c *RootCell) Released() bool { return c.released.Load() }
 
-// SetClosed records v on c before the cage is unmapped.
-func (c *RootCell) SetClosed(v ClosedValue) { c.closed = &v }
+// Thrown reports whether c is that of an error of Go's (NoteThrown).
+func (c *RootCell) Thrown() bool { return c.thrown }
 
-// ClosedKind returns the kind recorded on c before the cage was unmapped, or
-// ClosedKindNone if nothing was.
-func (c *RootCell) ClosedKind() uint8 {
-	if v := c.Closed(); v != nil {
-		return v.Kind
-	}
-	return ClosedKindNone
-}
+// SetClosed records on c, which is Thrown, what is known of its value from here on.
+func (c *RootCell) SetClosed(e *ClosedError) { c.closed = e }
 
-// Closed returns what was recorded on c before the cage was unmapped, nil if
-// nothing was.
-func (c *RootCell) Closed() *ClosedValue {
+// Closed returns what SetClosed recorded on c, or nil.
+func (c *RootCell) Closed() *ClosedError {
 	if c == nil {
 		return nil
 	}
@@ -213,7 +195,7 @@ type hostRootSlot struct {
 	val      Value
 	gen      uint32
 	no       uint32 // how many had been made before it (hostRootTable.made)
-	nextFree uint32
+	nextFree uint32 // of one in use isThrown, or 0
 	inUse    bool
 	grouped  bool         // the cell is in a group,
 	first    placeInGroup // whether it is the one that the weak pointer of that names
@@ -228,6 +210,9 @@ const (
 	firstOfSome
 	onlyOne // and there is no other
 )
+
+// isThrown is what the slot of an error of Go's has in the place of the next free one's number.
+const isThrown = 1
 
 const (
 	rootShift = 10
@@ -302,6 +287,7 @@ type hostRootTable struct {
 	singles          singleCells // the cells in no group, in the order their groups were broken up
 	room             int         // no chunk before this one has a slot free
 	liveCount        int
+	thrown           int // of which so many are errors of Go's (NoteThrown)
 	retiredCount     int
 	built            map[uint32]builtRoot // by slot, what the host's realms are made of (EndBuilt)
 	held             builtRoot            // of those made since the last major collection and not freed
@@ -458,6 +444,9 @@ func (h *Heap) freeSlot(idx, gen uint32) bool {
 	c, at := &t.chunks[idx>>rootShift], idx%rootSlots
 	if !s.grouped {
 		t.groups.single--
+	}
+	if s.nextFree == isThrown {
+		t.thrown--
 	}
 	s.inUse, s.grouped = false, false
 	s.val = Undefined
@@ -1135,23 +1124,69 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 // HostRootsLiveCount returns the number of currently active host-root slots.
 func (h *Heap) HostRootsLiveCount() int { return h.hostRoots.liveCount }
 
-// SnapshotHostRoots visits every currently live RootCell just before the cage
-// is unmapped so each cell can record its post-close equality and
-// conversion data. If the heap is broken (h.Broken()), snapshotting is
-// skipped safely (TestHeapBrokenHeapClose).
-func (h *Heap) SnapshotHostRoots(fn func(cell *RootCell, val Value)) {
-	if h == nil || h.closed || h.Broken() || fn == nil {
+// NoteThrown notes that cell, the last that was given, is that of what a script threw and the
+// host has as an error of Go's, whose text it may ask for once the heap is closed (VisitThrown).
+// The slot says so, and the group, whose weak pointer finds the cell.
+func (h *Heap) NoteThrown(cell *RootCell) {
+	t := &h.hostRoots
+	t.thrown++
+	cell.thrown = true
+	t.at(cell.slot).nextFree = isThrown
+	if n := len(t.groups.list); n != 0 {
+		t.groups.list[n-1].thrown = true // if its group is not broken up by now
+	}
+}
+
+// VisitThrown visits what was thrown of which the host has an error of Go's yet, just before the
+// heap is closed: no other value is readable after it, and a host that has no error has none
+// visited and no weak pointer asked. What the host has dropped since Go's last cycle is visited
+// too, where it is in a group with what it has not. Such a group is cut up, so that an error
+// that is kept holds no other's text. A broken heap's are not visited (TestErrorsOfABrokenHeap).
+func (h *Heap) VisitThrown(fn func(cell *RootCell, val Value)) {
+	if h == nil || h.closed || h.Broken() {
 		return
 	}
-	h.BreakGroups() // a value that is kept is to hold no other's
-	for i := range h.hostRoots.singles.n {
-		e := *h.hostRoots.singles.at(i)
-		if s := h.hostRoots.single(&e); s != nil {
-			if c := e.cell.Value(); c != nil && !c.released.Load() {
-				fn(c, s.val)
+	t := &h.hostRoots
+	for i := len(t.groups.list) - 1; i >= 0 && t.thrown > 0; i-- {
+		e := &t.groups.list[i]
+		if !e.thrown {
+			continue
+		}
+		first := e.group.Value()
+		if first == nil {
+			continue
+		}
+		for cell, last := first.next, false; !last; {
+			if s := t.at(cell.slot); cell.thrown && s != nil && s.inUse && s.gen == cell.gen {
+				fn(cell, s.val)
+				t.thrown--
 			}
+			last = cell == first
+			cell.next, cell = nil, cell.next
+		}
+		runtime.KeepAlive(first)
+	}
+	for i := 0; i < t.singles.n && t.thrown > 0; i++ {
+		e := *t.singles.at(i)
+		if s := t.single(&e); s != nil && s.nextFree == isThrown {
+			if cell := e.cell.Value(); cell != nil {
+				fn(cell, s.val)
+			}
+			t.thrown--
 		}
 	}
+	t.thrown = 0
+}
+
+// letGo lets go of all slots, of a heap that is closed. What was counted stays.
+func (t *hostRootTable) letGo() {
+	if len(t.chunks[0].slots) == 0 {
+		return // none was ever given, or they are let go of
+	}
+	t.chunks, t.slots, t.room, t.liveCount, t.thrown = []rootChunk{{gen: 1}}, 0, 0, 0, 0
+	t.singles, t.built = singleCells{}, nil
+	t.lookFrom, t.lookTo, t.lookSure, t.sure = 0, 0, 0, 0
+	t.groups.list, t.groups.filling, t.groups.left, t.groups.single = nil, false, 0, 0
 }
 
 // triggerBackgroundGoGC has Go's collector run a cycle on a goroutine of its

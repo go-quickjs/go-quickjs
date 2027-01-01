@@ -901,11 +901,12 @@ func TestLocalZoneNameOfUTCLinks(t *testing.T) {
 		rt := quickjs.New()
 		rt.SetTimeZone(zone)
 		v, err := rt.Eval(`Intl.DateTimeFormat().resolvedOptions().timeZone + " " + Temporal.Now.timeZoneId()`)
-		rt.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := v.String(), tc.want+" "+tc.want; got != want {
+		got := v.String()
+		rt.Close()
+		if want := tc.want + " " + tc.want; got != want {
 			t.Errorf("host zone %s: got %q, want %q", tc.zone, got, want)
 		}
 	}

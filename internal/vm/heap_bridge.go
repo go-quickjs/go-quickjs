@@ -6,7 +6,6 @@ import (
 	"math/bits"
 	"os"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -662,7 +661,7 @@ func (r *Runtime) forgetStates() {
 
 // closeHeap idempotently closes and unmaps the runtime's engine heap.
 // It is called from ReleaseClosed once no frames, host calls, or entries
-// remain active on the runtime, and snapshotHostRoots has run.
+// remain active on the runtime, and keepThrown has run.
 func (r *Runtime) closeHeap() {
 	if r == nil || r.heapClosed {
 		return
@@ -678,74 +677,52 @@ func (r *Runtime) closeHeap() {
 	}
 }
 
-// snapshotHostRoots records on every live RootCell what its Value answers
-// once the heap is unmapped: its equality, its text, an error's stack. It
-// reads objects, their layouts and the code their traces name, so it runs
-// before ReleaseClosed lets go of any table of these. A broken heap is not
-// read (TestHeapClosePrimitiveEquality, TestHeapBrokenHeapClose).
-func (r *Runtime) snapshotHostRoots() {
-	if r.heap != nil && !r.heapClosed && !r.heap.Broken() {
-		var seen map[heap.Value]heap.ClosedValue
-		r.heap.SnapshotHostRoots(func(cell *heap.RootCell, val heap.Value) {
-			r.snapshotHostRoot(cell, val, &seen)
-		})
+// keepThrown records of each error of Go's that the host has of what a script threw the text and
+// the stack it answers with once the heap is closed. It reads objects, their layouts and the
+// code their traces name, so it runs before ReleaseClosed lets go of any table of these. It
+// runs none of a script's code and allocates nothing in the heap, and reads no broken one. Of
+// any other value nothing is kept (TestEndedValues).
+func (r *Runtime) keepThrown() {
+	if r.heap != nil && !r.heapClosed {
+		r.heap.VisitThrown(func(cell *heap.RootCell, val heap.Value) { cell.SetClosed(r.closedThrown(Value(val))) })
 	}
 }
 
-// snapshotHostRoot records on cell what a Value of val answers once the cage
-// is unmapped. It runs none of a script's code and allocates nothing in the
-// heap. Immutable string and BigInt payloads are memoized in seen for the
-// duration of one close so repeated host roots to the same heap value share
-// a single Go copy.
-func (r *Runtime) snapshotHostRoot(cell *heap.RootCell, val heap.Value, seen *map[heap.Value]heap.ClosedValue) {
-	v := Value(val)
-	switch {
-	case v.IsHeapBigInt():
-		if seen != nil {
-			if cv, ok := (*seen)[val]; ok {
-				cell.SetClosed(cv)
-				return
-			}
-		}
-		neg, words := r.heap.HeapBigIntParts(val.Ref())
-		cv := heap.ClosedValue{Kind: heap.ClosedKindBigInt, Neg: neg, Words: slices.Clone(words)}
-		if seen != nil {
-			if *seen == nil {
-				*seen = make(map[heap.Value]heap.ClosedValue)
-			}
-			(*seen)[val] = cv
-		}
-		cell.SetClosed(cv)
-	case v.IsString():
-		if seen != nil {
-			if cv, ok := (*seen)[val]; ok {
-				cell.SetClosed(cv)
-				return
-			}
-		}
-		cv := heap.ClosedValue{Kind: heap.ClosedKindString, Text: r.heap.CopyGo(val.Ref())}
-		if seen != nil {
-			if *seen == nil {
-				*seen = make(map[heap.Value]heap.ClosedValue)
-			}
-			(*seen)[val] = cv
-		}
-		cell.SetClosed(cv)
-	case val.IsSymbol():
-		cell.SetClosed(heap.ClosedValue{Kind: heap.ClosedKindSymbol})
-	case v.IsObject():
-		c := heap.ClosedValue{Kind: heap.ClosedKindObject}
-		switch o := v.Object(); {
-		case r.objIsCallable(o):
-			c.Kind = heap.ClosedKindFunction
-		case r.standsForArray(o):
-			c.Kind = heap.ClosedKindArray
-		case r.objClass(o) == ClassError:
-			c.Text, c.HasText = r.errorText(o)
-			c.Stack = r.closedStack(o, c.Text)
-		}
-		cell.SetClosed(c)
+// ClosedThrown is what an error of Go's answers with whose value is v, with the cell given,
+// once v is not to be read any more, or nil where nothing is known.
+func (r *Runtime) ClosedThrown(cell *heap.RootCell, v Value) *heap.ClosedError {
+	if !cell.Thrown() || cell.Released() || r.heapClosed || r.heap.Broken() {
+		return nil
 	}
+	return r.closedThrown(v)
+}
+
+// closedThrown is what is known of the value v of an error of Go's from here on.
+func (r *Runtime) closedThrown(v Value) *heap.ClosedError {
+	c := &heap.ClosedError{HasText: true}
+	switch {
+	case v.IsString():
+		c.Text = r.strCopyGo(v.String())
+	case v.IsHeapBigInt():
+		c.Text = r.ValueBigIntText(v)
+	default:
+		c.Text, c.HasText = r.errorText(v.Object())
+		c.Stack = r.closedStack(v.Object(), c.Text)
+	}
+	return c
+}
+
+// NewThrownRoot is NewHostRoot of what a script threw, for the error of Go's that the host gets
+// of it, which answers with its text and its stack also once r is closed or v released.
+func (r *Runtime) NewThrownRoot(v Value) *heap.RootCell {
+	if !v.NeedsHostRoot() {
+		return nil
+	}
+	cell := r.NewHostRoot(v)
+	if cell != nil && (v.IsString() || v.IsHeapBigInt() || v.IsObject() && r.objClass(v.Object()) == ClassError) {
+		r.heap.NoteThrown(cell)
+	}
+	return cell
 }
 
 // NewHostRoot allocates a host-root cell in r's engine heap for v.
@@ -780,14 +757,13 @@ func (r *Runtime) ReleaseHostRoot(cell *heap.RootCell) {
 	r.heap.ReleaseHostRoot(cell)
 }
 
-// ReleaseHostValue is ReleaseHostRoot of v's own cell, which keeps what kind
-// of value v was.
+// ReleaseHostValue is ReleaseHostRoot of v's own cell, which keeps the text of an error of Go's.
 func (r *Runtime) ReleaseHostValue(cell *heap.RootCell, v Value) {
 	if r == nil || r.heap == nil || cell == nil {
 		return
 	}
-	if !cell.Released() && !r.heapClosed && !r.heap.Broken() && (v.IsObject() || v.Kind() == KindSymbol) {
-		r.snapshotHostRoot(cell, v.HeapValue(), nil)
+	if c := r.ClosedThrown(cell, v); c != nil {
+		cell.SetClosed(c)
 	}
 	r.heap.ReleaseHostRoot(cell)
 }

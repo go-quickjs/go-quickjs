@@ -2,8 +2,10 @@ package heap
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
@@ -423,4 +425,61 @@ func TestPassedMarksGroups(t *testing.T) {
 		}
 	}
 	runtime.KeepAlive(kept)
+}
+
+// TestCloseVisitsErrorsAlone: as the heap is to be closed those values alone are visited of
+// which the host has an error of Go's yet, each once, in a group or after it was broken up. No
+// weak pointer is made for these or for any other, none of them holds the next after that, and
+// then all slots are let go of.
+func TestCloseVisitsErrorsAlone(t *testing.T) {
+	t.Parallel()
+	for _, every := range []int{0, 1, 7} { // each so many-th value is an error's
+		for _, broken := range []bool{false, true} {
+			g := newGroupedHost(t)
+			table := &g.h.hostRoots
+			cells := cellList(1000)
+			want := map[*RootCell]Value{}
+			for i := range 1000 {
+				ref, err := g.h.AllocObject(1, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := g.h.NewHostRoot(ObjectValue(ref))
+				if cells = append(cells, c); every != 0 && i%every == 0 {
+					if g.h.NoteThrown(c); i%2 == 0 {
+						g.h.ReleaseHostRoot(c)
+					} else {
+						want[c] = ObjectValue(ref)
+					}
+				}
+			}
+			if broken {
+				g.h.BreakGroups()
+			}
+			if table.thrown != len(want) {
+				t.Errorf("each %d, broken up %t: %d errors are counted of %d there are", every, broken, table.thrown, len(want))
+			}
+			kept, weaks := slices.Collect(maps.Keys(want)), table.groups.weaks
+			g.h.VisitThrown(func(c *RootCell, v Value) {
+				if w, ok := want[c]; !ok || w != v {
+					t.Errorf("each %d, broken up %t: slot %d was visited with %#x, want %#x, once: %t", every, broken, c.slot, v, w, ok)
+				}
+				delete(want, c)
+			})
+			if len(want) != 0 || table.groups.weaks != weaks {
+				t.Errorf("each %d, broken up %t: %d errors were not visited, and %d weak pointers made", every, broken, len(want), table.groups.weaks-weaks)
+			}
+			for _, c := range kept {
+				if c.next != nil {
+					t.Fatalf("each %d, broken up %t: an error holds another's cell", every, broken)
+				}
+			}
+			g.h.Close()
+			if n := g.h.HostRootsLiveCount(); n != 0 || table.slots != 0 || len(table.singles.parts) != 0 || len(table.groups.list) != 0 || table.thrown != 0 {
+				t.Errorf("each %d, broken up %t: %d values, %d slots, %d groups, %d parts of those in none and %d errors are held yet",
+					every, broken, n, table.slots, len(table.groups.list), len(table.singles.parts), table.thrown)
+			}
+			runtime.KeepAlive(cells)
+		}
+	}
 }

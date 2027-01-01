@@ -72,7 +72,8 @@ would be, and then ends it as node ends a worker: the script stops at that
 call, running no `catch` and no `finally`; what was posted to an `AsyncWork`
 is called with `ErrClosed`; the runtime's `Context` is cancelled; and the hooks
 `OnClose` registered run, newest first, before `Close` returns. Those hooks are
-where a host releases what it holds for the script. `Close` is never for
+where a host releases what it holds for the script. A `Value` is not to be read
+after it ([Embedding](embedding.md#before-the-runtime-is-closed)). `Close` is never for
 another goroutine: that one closes the channel given to `AbortOn`, and the
 runtime's own goroutine closes it.
 

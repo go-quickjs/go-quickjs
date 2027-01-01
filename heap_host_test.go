@@ -214,6 +214,9 @@ func TestHeapReleasedValue(t *testing.T) {
 	for _, src := range []string{"({ a: { b: 1 } })", "[1, 2]", "(x => x)", "'a string' + churn()", "10n ** 40n", "Symbol('s')"} {
 		v := mustEval(t, r, src)
 		kind, copied := v.Kind(), v
+		if v.IsObject() {
+			kind = quickjs.KindObject // of an array and a function no more is known
+		}
 		v.Release()
 		mustEval(t, r, "churn()")
 		if got := copied.Kind(); got != kind {

@@ -230,15 +230,15 @@ func TestClosedRuntimesValues(t *testing.T) {
 	if got := p.Value(); got.IsObject() {
 		t.Errorf("Promise.Value = %v, want the zero Value", got)
 	}
-	// A conversion of an object would run its script, which a closed
-	// runtime runs none of; a primitive's needs none.
-	if s := obj.String(); s != "<object>" {
-		t.Errorf("String = %q, want the placeholder", s)
+	// What lies in the heap is refused, and no script runs for an object's
+	// conversion; a number lies in the value.
+	if s := obj.String(); s != "<closed>" {
+		t.Errorf("String = %q, want <closed>", s)
 	}
 	if f := obj.Float(); !math.IsNaN(f) {
 		t.Errorf("Float = %v, want NaN", f)
 	}
-	if s, f := str.String(), num.Float(); s != "str" || f != 42 {
+	if s, f := str.String(), num.Float(); s != "<closed>" || f != 42 {
 		t.Errorf("String, Float of primitives = %q, %v", s, f)
 	}
 	if len(ran) != 0 {
@@ -267,10 +267,10 @@ func TestClosedRuntimesValues(t *testing.T) {
 	if !errors.Is(err, quickjs.ErrClosed) {
 		t.Errorf("closed from inside: %v, want ErrClosed", err)
 	}
-	if got := strings.Join(inner, ","); got != "true,<object>" || len(ran) != 0 {
+	if got := strings.Join(inner, ","); got != "true,<closed>" || len(ran) != 0 {
 		t.Errorf("closed from inside: Get closed, String = %s; ran %q", got, ran)
 	}
-	if !obj.IsObject() || obj.Kind() != quickjs.KindObject || !arr.IsArray() || !obj.StrictEqual(obj) {
-		t.Error("a closed runtime's value lost what it is")
+	if !obj.IsObject() || obj.Kind() != quickjs.KindObject || arr.IsArray() || arr.Kind() != quickjs.KindObject || !obj.StrictEqual(obj) {
+		t.Error("a closed runtime's value is not an object, or known for an array yet")
 	}
 }

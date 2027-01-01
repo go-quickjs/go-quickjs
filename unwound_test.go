@@ -344,8 +344,8 @@ func TestPanicGoesOnWithItsValue(t *testing.T) {
 				if _, err := fn.Call(); !errors.Is(err, quickjs.ErrClosed) {
 					t.Errorf("Value.Call after: %v; want ErrClosed", err)
 				}
-				if s, f := obj.String(), obj.Float(); s != "<object>" || f == f || ran != 0 {
-					t.Errorf("String and Float after: %q, %v, script ran %d times; want the placeholder, NaN and none", s, f, ran)
+				if s, f := obj.String(), obj.Float(); s != "<closed>" || f == f || ran != 0 {
+					t.Errorf("String and Float after: %q, %v, script ran %d times; want <closed>, NaN and none", s, f, ran)
 				}
 			})
 		}

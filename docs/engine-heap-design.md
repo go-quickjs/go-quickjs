@@ -4125,21 +4125,40 @@ anew](#when-its-addresses-go-back) (`TestEveryWayOutReleasesTheHeap`). This is a
 from the [mapping's owner](#who-keeps-the-mapping), which only holds back the
 cleanup of a runtime nobody closed.
 
-**What is kept.** Before the runtime lets go of any of its tables, the occupied slots
-are walked through their weak pointers, all groups being broken up, and each live
-`RootCell` is given (`snapshotHostRoots`):
+**What is kept.** Nothing, of a value. A host has dropped most of what it was given by
+the time it closes the runtime, and nothing tells which before Go's next cycle; so the slots
+are let go of as a whole, and the table of payloads, and none is looked at. Reading the heap
+is refused from then on, and a released value is refused in the same way: a method that has
+an error to return gives `ErrClosed`, and the others what cannot be taken for an answer,
+`String` `"<closed>"`, `Float` NaN, `Bool` false, `Len` 0. What lies in the value itself is
+readable for good:
 
-| Kind | Kept |
+| Kind | Is still known |
 |---|---|
-| object, array, function | its kind and its identity, the runtime and the `Ref`, so that `Kind`, `IsObject`, `IsArray`, `IsFunction` and `StrictEqual` answer, across runtimes too |
-| symbol | its identity, that of `Symbol.for`'s registry included |
-| string | its text as a Go string; two equal ones made apart are still equal |
-| BigInt of the heap | sign and words; two equal ones are still equal, and `String` works |
-| number | nothing: it is in `prim`; `-0 === +0`, `NaN !== NaN` |
-| error object | its text and its stack, of its own and its chain's data properties: no script runs for them |
-| the realm of a public `Realm` | nothing: its methods answer `ErrClosed` |
+| number, boolean, `undefined`, `null`, a [BigInt in the word](#values-and-references) | all of it |
+| string, BigInt of the heap, symbol | its `Kind` |
+| object | that it is one; not that it was an array or a function, which is its header's to say |
+| the realm of a public `Realm` | nothing |
 
-(`TestHeapClosePrimitiveEquality`)
+`StrictEqual` tells what it can without reading: two values of a closed runtime with one
+`Ref` are one, as no slot of its heap is given again, and of a released value a copy alone
+is it. Two strings made apart are not equal, whatever they were.
+
+**Errors** are kept. A host prints an error it got after its deferred `Close`, so an
+`*Error` has its text and its stack for good. As one is made its slot is marked and its
+group (`NoteThrown`), and those there are are counted. A close visits these alone, by their
+groups' own weak pointers, before the runtime lets go of any of its tables, and gives the
+cell the text, a string's, a BigInt's, or an error object's of its own and its chain's data
+properties, and what writes the stack when it is asked for (`keepThrown`): no script runs
+for them. So does `Release()` of an error's value, and an `*Error` that is asked while the
+script runs yet that closed the runtime reads the same. Where no error was given nothing is
+done. Of a heap that a panic has broken nothing is read.
+
+(`TestEndedValues`, `TestErrorsStayReadable`, `TestErrorsOfABrokenHeap`,
+`TestCloseVisitsErrorsAlone`)
+
+A `[]byte` that `Value.Bytes` gave of one of JavaScript's own buffers is Go's memory and the
+host's to keep (`TestBytesAreTheHosts`).
 
 ---
 

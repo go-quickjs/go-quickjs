@@ -1922,7 +1922,7 @@ func (r *Runtime) releaseClosed() {
 		return
 	}
 	r.atEnd = 0
-	r.snapshotHostRoots()
+	r.keepThrown()
 	if r.left {
 		r.releaseLeft()
 	}

@@ -696,7 +696,15 @@ func New(opts ...Option) *Runtime {
 
 // Close releases the runtime. Using a Runtime after Close returns ErrClosed
 // from every method, and so does each method of its Values and Promises that
-// returns an error (Value has what the rest do).
+// returns an error. Its Values cannot be read any more, and those of their
+// methods that return no error say so as they can: String is "<closed>" (Value
+// has the rest). Take what you need of a Value before Close; an *Error can be
+// read after it.
+//
+//	v, _ := rt.Eval("'a'")
+//	s := v.String() // "a"
+//	rt.Close()
+//	v.String() // "<closed>"
 //
 // It may be called from inside the runtime's own script -- by a Go function
 // the script called, as process.exit is -- and then stops that script: it
@@ -1068,9 +1076,7 @@ func (r *Runtime) closeBroken() {
 		r.cancel()
 	}
 	if r.rt != nil {
-		// What would run script of it stops at its first call: a
-		// Value's String or Float, whose conversion is the script's,
-		// gives the placeholder or NaN, as once the runtime is closed.
+		// What would run script of it stops at its first call.
 		r.rt.Halt(ErrClosed)
 		r.rt.CloseHostJobs()
 	}

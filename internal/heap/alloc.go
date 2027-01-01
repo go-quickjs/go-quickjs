@@ -390,8 +390,9 @@ func (h *Heap) Close() {
 	h.steps.on = false // no mark is open of what is given up
 	h.profiles = nil
 	h.goPace.Close()
-	// A host may keep the closed runtime, and h with it: what Go has of its objects is let go of
-	// as a whole.
+	// A host may keep the closed runtime, and h with it: what Go has of its values and its
+	// objects is let go of as a whole.
+	h.hostRoots.letGo()
 	h.externs.letGo()
 	for _, s := range h.stacks {
 		s.mem, s.basePtr = nil, nil

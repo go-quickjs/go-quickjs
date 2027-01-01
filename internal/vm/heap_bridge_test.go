@@ -843,61 +843,39 @@ func TestHeapStepsOfNurseryBounds(t *testing.T) {
 	}
 }
 
-// TestHeapCloseSnapshotSharesImmutablePayloads verifies that closing a runtime
-// memoizes immutable string and heap BigInt snapshots by exact tagged value so
-// repeated host roots share one Go copy instead of duplicating the payload
-// once per cell.
-func TestHeapCloseSnapshotSharesImmutablePayloads(t *testing.T) {
+// TestClosedHeapKeepsErrorsAlone: once a runtime is closed the cell of a value has nothing of
+// it, however long the string or large the BigInt was; but that of an error of Go's its text,
+// each its own.
+func TestClosedHeapKeepsErrorsAlone(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
-	const n = 64
-	sv, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
-	if err != nil {
-		t.Fatal(err)
+	type cells struct {
+		src, text               string // what an error of Go's has for it, "" nothing
+		given, released, thrown *heap.RootCell
 	}
-	strCells := make([]*heap.RootCell, n)
-	for i := range n {
-		strCells[i] = r.NewHostRoot(sv)
+	all := []cells{
+		{src: `'x'.repeat(1 << 20)`, text: strings.Repeat("x", 1<<20)},
+		{src: `10n ** 90n`, text: "1" + strings.Repeat("0", 90)},
+		{src: `new Error("e")`, text: "Error: e"},
+		{src: `[1]`}, {src: `() => 1`}, {src: `Symbol("s")`},
 	}
-	bv, err := r.Run(compileForTest(t, `(1n << 512n) + 12345n`))
-	if err != nil {
-		t.Fatal(err)
+	for i := range all {
+		c := &all[i]
+		v, err := r.Run(compileForTest(t, c.src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.given, c.released, c.thrown = r.NewHostRoot(v), r.NewHostRoot(v), r.NewThrownRoot(v)
+		r.ReleaseHostValue(c.released, v)
 	}
-	bigCells := make([]*heap.RootCell, n)
-	for i := range n {
-		bigCells[i] = r.NewHostRoot(bv)
-	}
-	// Independently created equal string should still snapshot cleanly.
-	sv2, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherStrCell := r.NewHostRoot(sv2)
-
-	r.snapshotHostRoots()
 	r.Close()
 	r.ReleaseClosed()
-
-	wantStrData := unsafe.StringData(strCells[0].Closed().Text)
-	if len(strCells[0].Closed().Text) != 1<<20 {
-		t.Fatalf("string snapshot len = %d, want %d", len(strCells[0].Closed().Text), 1<<20)
-	}
-	for i := 1; i < n; i++ {
-		if got := unsafe.StringData(strCells[i].Closed().Text); got != wantStrData {
-			t.Fatalf("strCells[%d] did not share backing string data", i)
+	for _, c := range all {
+		if c.given.Closed() != nil || c.released.Closed() != nil {
+			t.Errorf("%s: a value has %+v, one that was released %+v", c.src, c.given.Closed(), c.released.Closed())
 		}
-	}
-	if otherStrCell.Closed().Text != strCells[0].Closed().Text {
-		t.Fatal("independent equal string snapshot mismatch")
-	}
-
-	wantWords := unsafe.SliceData(bigCells[0].Closed().Words)
-	if len(bigCells[0].Closed().Words) == 0 {
-		t.Fatal("bigInt snapshot words empty")
-	}
-	for i := 1; i < n; i++ {
-		if got := unsafe.SliceData(bigCells[i].Closed().Words); got != wantWords {
-			t.Fatalf("bigCells[%d] did not share backing BigInt words", i)
+		if e := c.thrown.Closed(); (e != nil) != (c.text != "") || e != nil && (e.Text != c.text || !e.HasText) {
+			t.Errorf("%s: an error of it has a record %t, want %t with its text", c.src, e != nil, c.text != "")
 		}
 	}
 }

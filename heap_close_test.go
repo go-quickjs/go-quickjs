@@ -8,22 +8,25 @@ import (
 	"github.com/go-quickjs/go-quickjs"
 )
 
-// TestHeapClosePrimitiveEquality verifies docs/engine-heap-design.md's
-// TestHeapClosePrimitiveEquality requirement: equal strings and large BigInts
-// constructed independently remain equal and convertible after Runtime.Close(),
-// copies preserve equality and conversions, and object/symbol identities remain
-// distinct across runtimes and consistent within their runtime.
+// TestHeapClosePrimitiveEquality: once their runtimes are closed a string and a large BigInt
+// are equal to themselves alone, not to another made of the same text, in their own runtime or
+// in another, and have no text. Numbers are as they were, an object and a symbol are what they
+// were to every Value of them, and never another runtime's.
 func TestHeapClosePrimitiveEquality(t *testing.T) {
 	t.Parallel()
 
 	rt1 := quickjs.New()
 	rt2 := quickjs.New()
 
-	s1a, err := rt1.Eval(`"hel" + "lo" + "_" + "world_1234567890"`)
+	s1a, err := rt1.Eval(`s1a = "hel" + "lo" + "_" + "world_1234567890"`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1b, err := rt1.Eval(`"hello_world_" + "1234567890"`)
+	s1aSame, err := rt1.Eval(`s1a`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1b, err := rt1.Eval(`"hello_world_" + Number("1234567890")`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +35,11 @@ func TestHeapClosePrimitiveEquality(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b1a, err := rt1.Eval(`(1n << 120n) + 123456789n`)
+	b1a, err := rt1.Eval(`b1a = (1n << 120n) + 123456789n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1aSame, err := rt1.Eval(`b1a`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,27 +67,18 @@ func TestHeapClosePrimitiveEquality(t *testing.T) {
 	rt1.Close()
 	rt2.Close()
 
-	// Equal strings made apart stay equal, convertible, and equal across runtimes.
-	if !s1a.StrictEqual(s1b) || !s1a.StrictEqual(s2) {
-		t.Fatalf("closed strings not StrictEqual: %q vs %q vs %q", s1a.String(), s1b.String(), s2.String())
-	}
-	if s1a.String() != "hello_world_1234567890" || s1b.String() != "hello_world_1234567890" {
-		t.Fatalf("closed string conversions = %q, %q", s1a.String(), s1b.String())
-	}
-	if !s1a.Bool() || s1a.Kind() != quickjs.KindString {
-		t.Fatalf("closed string Bool/Kind = %v/%v", s1a.Bool(), s1a.Kind())
-	}
-
-	// Equal large BigInts made apart stay equal, convertible, and equal across runtimes.
-	if !b1a.StrictEqual(b1b) || !b1a.StrictEqual(b2) {
-		t.Fatalf("closed BigInts not StrictEqual: %s vs %s vs %s", b1a.String(), b1b.String(), b2.String())
-	}
-	b1aCopy := b1a
-	if !b1aCopy.StrictEqual(b1b) || b1aCopy.String() != b2.String() {
-		t.Fatalf("closed BigInt copy mismatch: %s vs %s", b1aCopy.String(), b2.String())
-	}
-	if b1a.Kind() != quickjs.KindBigInt || !b1a.Bool() {
-		t.Fatalf("closed BigInt Kind/Bool = %v/%v", b1a.Kind(), b1a.Bool())
+	for _, c := range []struct {
+		kind         quickjs.Kind
+		a, same      quickjs.Value // two Values of one
+		apart, other quickjs.Value // of the same text, in its runtime and in another
+	}{{quickjs.KindString, s1a, s1aSame, s1b, s2}, {quickjs.KindBigInt, b1a, b1aSame, b1b, b2}} {
+		if copied := c.a; !copied.StrictEqual(c.a) || !c.a.StrictEqual(c.same) || c.a.StrictEqual(c.apart) || c.apart.StrictEqual(c.a) || c.a.StrictEqual(c.other) || c.other.StrictEqual(c.a) {
+			t.Errorf("a closed runtime's %v is === its copy %t, a Value of the same one %t, one made apart %t, and another runtime's %t; want true, true, false, false",
+				c.kind, copied.StrictEqual(c.a), c.a.StrictEqual(c.same), c.a.StrictEqual(c.apart), c.a.StrictEqual(c.other))
+		}
+		if c.a.Kind() != c.kind || c.a.Bool() || c.a.String() != "<closed>" || !math.IsNaN(c.a.Float()) {
+			t.Errorf("a closed runtime's %v: Kind %v, Bool %t, String %q, Float %v, want its kind, false, \"<closed>\" and NaN", c.kind, c.a.Kind(), c.a.Bool(), c.a.String(), c.a.Float())
+		}
 	}
 
 	// Numbers: -0 === +0, NaN !== NaN after Close.

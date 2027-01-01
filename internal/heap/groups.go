@@ -38,6 +38,7 @@ type groupEntry struct {
 	first, last uint32                 // hostRootSlot.no
 	n           uint32
 	judged      bool // the answer of the first look after a mark is counted (groupFit)
+	thrown      bool // one of its cells is an error of Go's (NoteThrown)
 	slots       []uint32
 }
 

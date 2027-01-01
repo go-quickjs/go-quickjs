@@ -22,7 +22,7 @@ var heapCalls = map[string]string{
 	"heap.TraceLast":                "as LookAhead",
 	"heap.Stack":                    "the host's to call, of a root in a snapshot's list",
 	"heap.Heap.RegisterWeakSweeper": "an object's finalizer puts a sequence's end into a queue (keepSeq)",
-	"heap.Heap.SnapshotHostRoots":   "called of a runtime that is closed, where nothing is collected",
+	"heap.Heap.VisitThrown":         "called of a runtime that is closed, where nothing is collected",
 }
 
 // TestWhatTheHeapCalls holds the functions that package heap is given to call to what the

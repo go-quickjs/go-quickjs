@@ -440,6 +440,36 @@ For an object with some dozens of fields that is a third of what it takes to rea
 them one by one. Where Go needs the fields themselves it is no gain: to parse the
 text again costs more than the reads do.
 
+### Before the runtime is closed
+
+Take what you need of a `Value` before you `Close` its runtime, or `Release` it: after
+that it cannot be read. Its methods that return an error return `ErrClosed`, and so does the
+runtime where it is handed the value. The others have no error to return, and say nothing
+that could be taken for an answer:
+
+```go
+v, _ := rt.Eval("'a'")
+s := v.String() // "a"
+rt.Close()
+v.String()      // "<closed>"
+```
+
+| Once closed or released | |
+|---|---|
+| `String`, and so `%v` | `"<closed>"` |
+| `Float`, `Int`, `Bool` | `NaN`, 0, false |
+| `Len`, `Keys`, `Bytes` | 0, none, none |
+| `Kind`, `IsString`, `IsObject` | as before; an array and a function are of `KindObject` |
+
+A number, a boolean, `undefined`, `null` and a BigInt below 2^49 lie in the `Value` itself:
+of these the methods in the table answer as before, and only those that return an error
+return `ErrClosed` once the runtime is closed. A runtime that a panic has broken
+([Hosting](hosting.md)) is closed too.
+
+An error that you got as a Go error is there to read for good, `*quickjs.Error`'s
+`Error`, `Stack` and `Unwrap`, so a program that closes the runtime in a `defer` can
+return it. What it has thrown, its `Value()`, is a `Value` like any other.
+
 ### The zero Value
 
 The zero `quickjs.Value` -- a field the host never set, or what a call that

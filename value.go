@@ -67,14 +67,28 @@ func (k Kind) String() string {
 // Value is a JavaScript value.
 //
 // A Value is only meaningful while the Runtime that produced it is open, and
-// only to that Runtime: another refuses it with ErrForeignValue. Once the
-// Runtime is closed, each of the Value's methods that returns an error
-// returns ErrClosed, as the Runtime's do; Len, Keys and Bytes find nothing,
-// and SetCloneBrand brands nothing. String and Float run no script of a
-// closed runtime: an *Error's message stays readable, and an object whose
-// conversion is the script's gives the placeholder or NaN. Values
-// are compared with Equal and StrictEqual rather than ==, because JavaScript
-// equality is not Go equality.
+// only to that Runtime: another refuses it with ErrForeignValue. So take what
+// you need of it -- its String, its Float, what it decodes to -- before you
+// close the Runtime. Once that is closed, by the host or because a panic broke
+// it (ErrInternal), or the Value released, it cannot be read. Each of its
+// methods that returns an error returns ErrClosed, as the Runtime's do, and
+// where it is handed to the Runtime it is refused with the same. The others
+// have no error to return:
+//
+//   - String is "<closed>" of a string, a symbol, an object and a BigInt of
+//     2^49 or more, Float NaN, Int 0 and Bool false;
+//   - Len is 0, Keys and Bytes find nothing, and SetCloneBrand brands
+//     nothing;
+//   - Kind and the Is methods tell what the Value itself says, which of an
+//     object is not that it was an array or a function: it is of KindObject.
+//
+// A number, a boolean, undefined, null and a BigInt below 2^49 lie in the
+// Value: of these the methods that return no error tell what they told before.
+//
+// An *Error stays readable: its Error and its Stack, not its Value.
+//
+// Values are compared with Equal and StrictEqual rather than ==, because
+// JavaScript equality is not Go equality.
 //
 // A Value keeps what it names alive -- an object, and all that it reaches --
 // until Go's collector has found that the host dropped it, or Release is
@@ -93,8 +107,7 @@ type Value struct {
 }
 
 // wrapValue wraps a vm.Value for return to the Go host, allocating a host-root
-// cell for engine-heap values so the collector traces them and Close() can
-// snapshot them before unmapping the cage.
+// cell for engine-heap values so the collector traces them.
 func wrapValue(rt *vm.Runtime, v vm.Value) Value {
 	var root *heap.RootCell
 	if rt != nil && v.NeedsHostRoot() {
@@ -142,10 +155,18 @@ func (v Value) closed() bool {
 	return host != nil && host.closed
 }
 
-// gone reports whether what v names is not to be read: v was released, or its
+// refused reports whether v is not to be read: it lies in the heap, and its
+// runtime was closed or v released. What lies in the Value itself is readable
+// for good.
+func (v Value) refused() bool { return v.v.NeedsHostRoot() && v.closed() }
+
+// closedText is the String of a Value that is refused.
+const closedText = "<closed>"
+
+// gone reports whether what v names is not there any more: v was released, or its
 // runtime's heap closed. That of a runtime closed from inside its script, or
 // broken by a panic, is there until the call that ran it has ended or the
-// host closes it.
+// host closes it, which an *Error's text is read from until then.
 func (v Value) gone() bool { return v.released() || v.rt != nil && v.rt.HeapClosed() }
 
 // released reports whether v or a copy of it was released (Release).
@@ -162,9 +183,9 @@ func (v Value) released() bool { return v.root != nil && v.root.Released() }
 // goroutine, Post it. Nothing tells the host of that mistake.
 //
 // A released value and its copies name nothing any more. Their methods answer
-// as those of a closed runtime's values do -- with ErrClosed, or with what a
-// Value knows without its runtime, which of a string or a BigInt is nothing --
-// and passing one to the runtime is ErrClosed.
+// as those of a closed runtime's values do (Value) -- with ErrClosed, or with
+// what cannot be taken for an answer -- and passing one to the runtime is
+// ErrClosed.
 func (v Value) Release() {
 	if v.root != nil && v.rt != nil {
 		v.rt.BeginUse()
@@ -175,7 +196,8 @@ func (v Value) Release() {
 }
 
 // Kind returns the value's type, distinguishing arrays and functions from plain
-// objects because that is usually what a caller wants to branch on.
+// objects because that is usually what a caller wants to branch on. Once the
+// runtime is closed or the value released each of them is KindObject.
 func (v Value) Kind() Kind {
 	switch v.v.Kind() {
 	case vm.KindUndefined:
@@ -193,15 +215,7 @@ func (v Value) Kind() Kind {
 	case vm.KindBigInt:
 		return KindBigInt
 	}
-	if v.rt == nil || v.gone() {
-		if v.root != nil {
-			switch v.root.ClosedKind() {
-			case heap.ClosedKindFunction:
-				return KindFunction
-			case heap.ClosedKindArray:
-				return KindArray
-			}
-		}
+	if v.rt == nil || v.closed() {
 		return KindObject
 	}
 	kind := KindObject
@@ -231,20 +245,22 @@ func (v Value) IsString() bool { return v.v.Kind() == vm.KindString }
 // functions.
 func (v Value) IsObject() bool { return v.v.IsObject() }
 
-// IsFunction reports whether the value can be called.
+// IsFunction reports whether the value can be called, which nothing can once the
+// runtime is closed or the value released.
 func (v Value) IsFunction() bool {
-	if v.rt == nil || v.gone() {
-		return v.root != nil && v.root.ClosedKind() == heap.ClosedKindFunction
+	if v.rt == nil || v.closed() {
+		return false
 	}
 	f := v.rt.IsCallable(v.v)
 	v.keep()
 	return f
 }
 
-// IsArray reports whether the value is an array.
+// IsArray reports whether the value is an array. It reports false once the
+// runtime is closed or the value released.
 func (v Value) IsArray() bool {
-	if v.rt == nil || v.gone() {
-		return v.root != nil && v.root.ClosedKind() == heap.ClosedKindArray
+	if v.rt == nil || v.closed() {
+		return false
 	}
 	a := v.rt.IsArray(v.v)
 	v.keep()
@@ -256,9 +272,15 @@ func (v Value) IsArray() bool {
 // It satisfies fmt.Stringer, so a Value can be printed directly. A conversion
 // that would throw -- a symbol, or an object whose toString throws -- yields a
 // placeholder rather than panicking, because a String method must not fail.
+// For the same reason it is "<closed>" where the value cannot be read any more:
+// of a string, a symbol, an object or a large BigInt, once the runtime is closed
+// or the value released.
 func (v Value) String() string {
 	if v.rt == nil {
 		return "0" // the zero Value
+	}
+	if v.refused() {
+		return closedText
 	}
 	if v.v.IsString() {
 		text, _ := v.stringText()
@@ -289,41 +311,16 @@ func (v Value) String() string {
 			v.keep()
 			return text
 		}
-		if neg, words, ok := v.bigIntParts(); ok {
-			text := vm.FormatBigIntParts(neg, words)
-			v.keep()
-			return text
-		}
-		return ""
 	}
-	return "<" + v.Kind().String() + ">"
+	return closedText // the runtime was closed since
 }
 
-// Bool returns the value's truthiness, as a condition would treat it.
+// Bool returns the value's truthiness, as a condition would treat it. Of a value
+// that cannot be read any more, the runtime closed or the value released, it is
+// false (Value).
 func (v Value) Bool() bool {
-	if v.gone() {
-		if c := v.root.Closed(); c != nil {
-			switch c.Kind {
-			case heap.ClosedKindString:
-				return c.Text != ""
-			case heap.ClosedKindBigInt:
-				return len(c.Words) > 0
-			}
-			return true
-		}
-		switch v.v.Kind() {
-		case vm.KindUndefined, vm.KindNull:
-			return false
-		case vm.KindBool:
-			return v.v.BoolValue()
-		case vm.KindNumber:
-			n := v.v.Number()
-			return n != 0 && !math.IsNaN(n)
-		case vm.KindBigInt:
-			return v.v.IsHeapBigInt() || v.v.HeapValue().ShortBigInt() != 0
-		default:
-			return true
-		}
+	if v.refused() {
+		return false
 	}
 	if v.rt == nil {
 		n := v.v.Number()
@@ -335,7 +332,8 @@ func (v Value) Bool() bool {
 }
 
 // Float returns the value as a float64, converting if necessary. A value that
-// cannot be converted yields NaN.
+// cannot be converted yields NaN, and so does one that cannot be read any more,
+// the runtime closed or the value released (Value).
 func (v Value) Float() float64 {
 	if v.rt == nil {
 		return 0 // the zero Value
@@ -354,10 +352,6 @@ func (v Value) Float() float64 {
 		return n
 	}
 	switch v.v.Kind() {
-	case vm.KindString:
-		if text, ok := v.stringText(); ok {
-			return jsnum.ToNumber(text)
-		}
 	case vm.KindNull:
 		return 0
 	case vm.KindBool:
@@ -369,7 +363,8 @@ func (v Value) Float() float64 {
 	return math.NaN()
 }
 
-// Int returns the value as an int, truncating toward zero.
+// Int returns the value as an int, truncating toward zero. It is 0 where Float
+// is NaN.
 func (v Value) Int() int {
 	f := v.Float()
 	if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -381,9 +376,6 @@ func (v Value) Int() int {
 func (v Value) stringText() (string, bool) {
 	if !v.v.IsString() {
 		return "", false
-	}
-	if c := v.root.Closed(); c != nil {
-		return c.Text, c.Kind == heap.ClosedKindString
 	}
 	if v.rt != nil && !v.gone() {
 		if s := v.v.String(); !v.rt.StrFlat(s) {
@@ -403,9 +395,6 @@ func (v Value) bigIntParts() (neg bool, words []uint64, ok bool) {
 	if !v.v.IsHeapBigInt() {
 		return false, nil, false
 	}
-	if c := v.root.Closed(); c != nil {
-		return c.Neg, c.Words, c.Kind == heap.ClosedKindBigInt
-	}
 	if v.rt != nil && !v.gone() {
 		neg, words, ok := v.rt.HeapBigIntParts(v.v)
 		v.keep()
@@ -416,54 +405,45 @@ func (v Value) bigIntParts() (neg bool, words []uint64, ok bool) {
 
 // StrictEqual reports whether two values are === to each other. Objects and
 // symbols of two runtimes never are.
+//
+// Of values of a closed runtime, and of those released, it tells what it can
+// without reading them: two Values of one object, symbol, string or BigInt are
+// equal yet once the runtime is closed, while a released Value is equal to its
+// copies alone; and no string or BigInt is equal to another of the same text,
+// which is not known any more.
 func (v Value) StrictEqual(other Value) bool {
 	if v.v.Kind() != other.v.Kind() {
 		return false
 	}
-	if v.v.IsString() && other.v.IsString() {
-		if v.rt == other.rt && v.rt != nil && !v.gone() && !other.gone() {
-			if !v.rt.StrFlat(v.v.String()) || !v.rt.StrFlat(other.v.String()) {
-				v.rt.BeginUse()
-				defer v.rt.EndUse()
-			}
-			eq := v.rt.StrictEquals(v.v, other.v)
-			v.keep()
-			other.keep()
-			return eq
+	if v.v.NeedsHostRoot() || other.v.NeedsHostRoot() {
+		ended := v.closed() || other.closed()
+		if ended || !v.v.IsString() && !v.v.IsHeapBigInt() {
+			// An object or a symbol is named by its place in its runtime's heap, as a
+			// string and a BigInt are that cannot be read. That of another runtime may
+			// have the same, and so may what was made there since one was released.
+			return v.v == other.v && v.rt == other.rt && (v.root == other.root || !v.released() && !other.released())
 		}
-		a, okA := v.stringText()
-		b, okB := other.stringText()
-		if !okA || !okB {
-			return v.root != nil && v.root == other.root
-		}
-		return a == b
-	}
-	if v.v.IsHeapBigInt() && other.v.IsHeapBigInt() {
-		if v.rt == other.rt && v.rt != nil && !v.gone() && !other.gone() {
-			eq := v.rt.StrictEquals(v.v, other.v)
-			v.keep()
-			other.keep()
-			return eq
-		}
-		negA, wordsA, okA := v.bigIntParts()
-		negB, wordsB, okB := other.bigIntParts()
-		if !okA || !okB {
-			return v.root != nil && v.root == other.root
-		}
-		eq := vm.EqualBigIntParts(negA, wordsA, negB, wordsB)
-		v.keep()
-		other.keep()
-		return eq
-	}
-	if v.v.NeedsHostRoot() && other.v.NeedsHostRoot() && v.root != other.root && (v.rt != other.rt || v.released() || other.released()) {
-		// An object or a symbol is named by its place in its runtime's heap:
-		// that of another runtime may have the same, and so may what was made
-		// there since one was released.
-		return false
 	}
 	rt := v.rt
-	if rt == nil {
+	switch {
+	case rt == nil:
 		rt = other.rt
+	case rt != other.rt:
+		if a, ok := v.stringText(); ok {
+			b, _ := other.stringText()
+			return a == b
+		}
+		if v.v.IsHeapBigInt() && other.v.IsHeapBigInt() {
+			negA, wordsA, _ := v.bigIntParts()
+			negB, wordsB, _ := other.bigIntParts()
+			eq := vm.EqualBigIntParts(negA, wordsA, negB, wordsB)
+			v.keep()
+			other.keep()
+			return eq
+		}
+	case v.v.IsString() && (!rt.StrFlat(v.v.String()) || !rt.StrFlat(other.v.String())):
+		rt.BeginUse()
+		defer rt.EndUse()
 	}
 	eq := rt.StrictEquals(v.v, other.v)
 	v.keep()
@@ -859,7 +839,8 @@ func wrapThrown(rt *vm.Runtime, err error) error {
 	// The engine wraps no exception, and what stopped a script may be an error of the host's,
 	// which is not asked for one.
 	if thrown, ok := err.(*vm.Thrown); ok {
-		return &Error{value: wrapValue(rt, thrown.Value), stack: thrown.Stack(), thrown: thrown}
+		v := Value{v: thrown.Value, root: rt.NewThrownRoot(thrown.Value), rt: rt}
+		return &Error{value: v, stack: thrown.Stack(), thrown: thrown}
 	}
 	return err
 }
@@ -892,24 +873,48 @@ func (e *thrownWithText) Unwrap() error { return e.err }
 // error object it is the error's name and message also once a panic has
 // broken the runtime (ErrInternal) or its context has stopped it, where
 // they are data properties: a Go function may panic with the *Error of a
-// call it made, and a host report it.
+// call it made, and a host report it. So it is once the runtime is closed or
+// the thrown value released, of a string and a BigInt as well.
 func (e *Error) Error() string {
-	if c := e.value.root.Closed(); c != nil && c.HasText {
-		return c.Text
+	v := e.value
+	refused := v.refused()
+	if refused {
+		if c := e.ended(); c != nil && c.HasText {
+			return c.Text
+		}
 	}
-	if rt := e.value.rt; rt != nil && !e.value.gone() {
+	if rt := v.rt; rt != nil && !v.gone() {
 		rt.BeginUse()
-		s, ok := rt.StoppedErrorText(e.value.v)
+		s, ok := rt.StoppedErrorText(v.v)
 		rt.EndUse()
-		e.value.keep()
+		v.keep()
 		if ok {
 			return s
 		}
 	}
-	return e.value.String()
+	if refused {
+		return "<" + v.Kind().String() + ">" // it has no text but what a script would give it
+	}
+	return v.String()
 }
 
-// Value returns the thrown value.
+// ended is what e answers with once its value cannot be read any more, nil before and
+// where nothing is known.
+func (e *Error) ended() *heap.ClosedError {
+	v := e.value
+	if c := v.root.Closed(); c != nil || !v.refused() || v.gone() {
+		return c
+	}
+	// The runtime was closed by its script, or broken, and its heap is there yet.
+	v.rt.BeginUse()
+	c := v.rt.ClosedThrown(v.root, v.v)
+	v.rt.EndUse()
+	v.keep()
+	return c
+}
+
+// Value returns the thrown value, which is as any other: once the runtime is
+// closed its String is "<closed>", where e still has the text.
 func (e *Error) Value() Value { return e.value }
 
 // Unwrap returns the Go error the exception was made from: what a Go function
@@ -930,7 +935,7 @@ func (e *Error) Unwrap() error {
 // the throw.
 func (e *Error) Stack() string {
 	if len(e.stack) == 0 {
-		if c := e.value.root.Closed(); c != nil {
+		if c := e.ended(); c != nil {
 			if c.Stack != nil {
 				if text := c.Stack(); text != "" {
 					return text
@@ -959,11 +964,10 @@ func (e *Error) Stack() string {
 }
 
 // ownStack is the stack property of the value thrown, "" where it has none.
-// It is read as Get would, but also of a runtime that is closed and has its
-// heap still.
+// It is read as Get would.
 func (e *Error) ownStack() (text string) {
 	rt := e.value.rt
-	if rt == nil || e.value.gone() {
+	if rt == nil || e.value.refused() {
 		return ""
 	}
 	g := rt.EnterEntry(true, nil)
