@@ -2085,6 +2085,9 @@ const wholeIndex = indexedTable
 // indexedTable.
 const afterAddition = indexedTable
 
+// readSlot marks an ElemWrite whose read already checked the slot.
+const readSlot = indexedTable
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2343,6 +2346,9 @@ func (c *core) findLazy() error {
 					}
 				}
 			case ssa.OpElemRead, ssa.OpElemWrite, ssa.OpElemStore, ssa.OpBigElemRead, ssa.OpBigElemWrite:
+				if v.Op == ssa.OpElemWrite && v.Known && v.Index != ssa.StoreFresh && readBeforeWrite(b.Values[:i], v) {
+					flags[v.ID] |= readSlot
+				}
 				// A constant only element reads and writes name, as the key:
 				// a part of their instructions (constIndex), whose double a
 				// call of Go takes as its bits (keyBits).
@@ -8275,6 +8281,29 @@ type callRecord struct {
 	// big marks a BigInt's box, whose words the call makes of the BigInt
 	// (bigKept), the box made or not.
 	big bool
+}
+
+// readBeforeWrite recognizes a numeric update such as a[i] += x.
+// Look back at most 32 values in this block, through arithmetic and
+// its guards alone. A call, poll or other write could change the
+// length or put a reference in the slot. The array may still share
+// its backing store, which the write checks as usual.
+func readBeforeWrite(before []*ssa.Value, store *ssa.Value) bool {
+	for i := len(before) - 1; i >= 0 && i >= len(before)-32; i-- {
+		v := before[i]
+		switch v.Op {
+		case ssa.OpElemRead:
+			return v.Known && v.Args[0] == store.Args[0] && v.Args[1] == store.Args[1]
+		case ssa.OpConstF64, ssa.OpConstI32, ssa.OpBoxF64, ssa.OpUnboxF64,
+			ssa.OpToInt32, ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpCheckI32,
+			ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64,
+			ssa.OpAddI32, ssa.OpSubI32, ssa.OpMulI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov,
+			ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32, ssa.OpNotI32:
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // indexStep recognizes a loop stepping a double by an integer. A

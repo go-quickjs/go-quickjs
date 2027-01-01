@@ -171,3 +171,33 @@ func TestPostIndexStep(t *testing.T) {
 	step.Args[1], step.Args[0] = one, start
 	check(true, false)
 }
+
+func TestReadBeforeWrite(t *testing.T) {
+	t.Parallel()
+	array, key := &ssa.Value{Op: ssa.OpArrayOf}, &ssa.Value{Op: ssa.OpPhi}
+	read := &ssa.Value{Op: ssa.OpElemRead, Known: true, Args: []*ssa.Value{array, key}}
+	store := &ssa.Value{Op: ssa.OpElemWrite, Known: true, Args: []*ssa.Value{array, key}}
+	between := &ssa.Value{Op: ssa.OpAddF64}
+	before := []*ssa.Value{read, between}
+	if !readBeforeWrite(before, store) {
+		t.Fatal("lost the checks on a numeric update")
+	}
+	for _, op := range []ssa.Op{ssa.OpPoll, ssa.OpCall, ssa.OpElemStore, ssa.OpElemWrite, ssa.OpPropWrite} {
+		between.Op = op
+		if readBeforeWrite(before, store) {
+			t.Errorf("kept the read across %s", op)
+		}
+	}
+	before = before[:1]
+	for i := range read.Args {
+		store.Args[i] = &ssa.Value{}
+		if readBeforeWrite(before, store) {
+			t.Errorf("accepted a different operand %d", i)
+		}
+		store.Args[i] = read.Args[i]
+	}
+	read.Known = false
+	if readBeforeWrite(before, store) {
+		t.Fatal("accepted a possibly typed read")
+	}
+}

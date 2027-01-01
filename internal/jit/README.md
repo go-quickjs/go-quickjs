@@ -4288,6 +4288,13 @@ is set once and never taken
 back, so a site that meets both stays with the store that serves both.
 `TestJITNumberOverOtherElementNatively`.
 
+For a numeric store back into the slot just read, both backends
+use the read's index, length and number checks. The array and key
+must be the same SSA values at both accesses. `readBeforeWrite`
+looks back at most 32 values in the block, through arithmetic,
+conversions and their guards alone. Even then the write reloads
+the backing store and checks for shared elements.
+
 ### Array loops
 
 A call of `Array.prototype`'s `forEach`, `reduce`, `map`, `filter`, `some`,

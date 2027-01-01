@@ -18009,7 +18009,18 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			p := c.addr(arg(0), scratchC)
 			c.a.TestMem8(p, c.enc.ObjectFlags, c.enc.FlagShared)
 			fail.jump(amd64.CondNE)
-			at := c.elementPtr(p, arg(1), fail)
+			var at int32
+			if c.useFlags[v.ID]&readSlot != 0 {
+				key := arg(1)
+				if key.Type == ssa.Float64 && key.Op != ssa.OpConstF64 {
+					c.a.Cvttsd2si(scratchA, c.xmm(key, xScratch0))
+				} else if _, ok := dispIndex(key); !ok {
+					c.indexBounded(key, fail)
+				}
+				at = c.elementsFrom(p, key, scratchC)
+			} else {
+				at = c.elementPtr(p, arg(1), fail)
+			}
 			if x := arg(2); exactF64(x) {
 				c.a.MovQFromX(scratchB, c.xmm(x, xScratch0))
 			} else {

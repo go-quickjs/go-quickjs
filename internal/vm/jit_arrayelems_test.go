@@ -88,3 +88,38 @@ func TestJITArraysShortenedWhileMarking(t *testing.T) {
 		arraysShortened(t, m.cfg, m.set, "poison")
 	}
 }
+
+// A write through an alias or a call between the read and store can
+// replace the number or shrink the array. A shared array must detach
+// even when the read already checked the slot.
+func TestJITNumericUpdate(t *testing.T) {
+	t.Parallel()
+	const setup = `
+		function update(a,k,x) { a[k] = (a[k] + x) | 0; return a[k] }
+		function change(a,b,k,v) {
+			let n=a[k]; b[k]=v; a[k]=n+1; return a[k]
+		}
+		function shrink(a,k,f) {
+			let n=a[k]; f(a); a[k]=n+1; return a.length+":"+a[k]
+		}
+		function keep(a) {}
+		function cut(a) { a.length=0 }
+		function warm() {
+			const a=[3,5,7],b=[2,4,6]
+			for(let i=0;i<1500;i++) {
+				update(a,i%3,1)
+				change(a,b,i%3,3)
+				shrink(a,2,keep)
+			}
+			return a[0]
+		}
+		function copy() {
+			let a=[1,2,3],b=a.slice()
+			update(a,1,7)
+			return a[1]+":"+b[1]
+		}
+		const a=[3,5,7]
+	`
+	jitAgreesForTest(t, setup, "warm()", "copy()", "change(a,a,1,{})", "shrink(a,2,cut)",
+		"update(a,2,0.5)", "update([2,,4],1,7)", "update(new Uint8Array([254]),0,5)")
+}

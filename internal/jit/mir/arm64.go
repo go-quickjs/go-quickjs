@@ -14413,13 +14413,18 @@ func (c *a64Compiler) elementPtr(guard a64Guard) {
 	c.a.LoadU32(a64B, a64C, c.enc.ArrLen)
 	c.a.Cmp(a64A, a64B, true)
 	guard.jump(arm64.HS)
-	c.a.LoadU32(a64B, a64C, c.enc.ArrElems)
-	c.refToPtr(a64B, a64B)
-	c.a.AddLsl(a64A, a64B, a64A, 3)
+	c.elementAddr()
 	c.a.Load(a64B, a64A, 0)
 	c.movImm(a64C, abi.NumberLimit)
 	c.a.Cmp(a64B, a64C, true)
 	guard.jump(arm64.HS)
+}
+
+// elementAddr takes the array in C and the checked index in A.
+func (c *a64Compiler) elementAddr() {
+	c.a.LoadU32(a64B, a64C, c.enc.ArrElems)
+	c.refToPtr(a64B, a64B)
+	c.a.AddLsl(a64A, a64B, a64A, 3)
 }
 
 // indexedOf finds an array or a typed array (OpIndexedOf), as amd64's.
@@ -15836,7 +15841,12 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(a64Cold{kind: a64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
 			c.typedArrayPtr(arg(0), typed)
 		}
-		c.indexBounded(arg(1), fail)
+		checked := c.useFlags[v.ID]&readSlot != 0
+		if checked && arg(1).Type == ssa.Float64 && arg(1).Op != ssa.OpConstF64 {
+			c.a.Fcvtzs(a64A, c.fpr(arg(1), a64F0))
+		} else {
+			c.indexBounded(arg(1), fail)
+		}
 		if fresh {
 			// The new cell holds a hole: writing the number's word is all,
 			// as for an existing numeric element.
@@ -15849,7 +15859,11 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.LoadU8(a64B, a64C, c.enc.ObjectFlags)
 			c.a.TstImm(a64B, uint64(c.enc.FlagShared), false)
 			fail.jump(arm64.NE)
-			c.elementPtr(fail)
+			if checked {
+				c.elementAddr()
+			} else {
+				c.elementPtr(fail)
+			}
 		}
 		if x := arg(2); exactF64(x) {
 			c.a.StoreF(a64A, c.enc.NumOffset, c.fpr(x, a64F0))
