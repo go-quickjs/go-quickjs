@@ -280,7 +280,13 @@ func TestWhoStopsWhat(t *testing.T) {
 						t.Errorf("the next RunJobs returned %v", err)
 					}
 				}
-				if n, m := s.outer.registered(), s.own.registered(); n != 0 || m != 0 {
+				// Where the run's context ends the call's, it does so on a goroutine of
+				// Go's, which lets go of the call's own once it has ended it.
+				n, m := s.outer.registered(), s.own.registered()
+				for end := time.Now().Add(10 * time.Second); n+m != 0 && time.Now().Before(end); n, m = s.outer.registered(), s.own.registered() {
+					time.Sleep(time.Millisecond)
+				}
+				if n != 0 || m != 0 {
 					t.Errorf("%d functions are left with the run's context and %d with the call's", n, m)
 				}
 			})
