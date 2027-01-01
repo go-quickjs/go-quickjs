@@ -1521,6 +1521,44 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Note:** split the file, or the function, in two.
 - **Status:** open.
 
+### KI-122 Some uses of `await`, `yield` and strict mode's reserved words are judged wrongly
+- **Where:** `internal/parser`. Five rules for where a name may stand are
+  applied in some places and not in others.
+- **Effect:** some programs run that should be refused with a SyntaxError
+  before they start, and others are refused that should run:
+  1. strict code and modules read the names that strict mode reserves, such as
+     `let`, `static` and `implements`, as variables, and take them as labels.
+     To declare or assign one is refused, as it should be;
+  2. `await` is refused as a name in a class field's initializer, in a script
+     too. Node takes it there, but for a static field's;
+  3. an arrow function in an async function or a generator may have an `await`
+     or a `yield` in a parameter's default where it stands inside a template, a
+     computed key or another nested expression. Such an arrow function that is
+     called ends the script with
+     `internal error: f has no register code`, f being the arrow function's
+     name, if it has one. `catch` and `finally` do not see the error. In an
+     async function it is the function's promise that is rejected, with that
+     text. One that is made and never called does no harm;
+  4. after a class with a field's initializer or a static block, `await` is
+     refused as a name in the rest of a script, up to the next function. The
+     other way round, a static block takes `await` as a name after a function
+     written in it;
+  5. the parameter of an async arrow function written without parentheses is
+     not checked: it may be `await`, and in strict code `yield`, `eval` and the
+     other names that are reserved there.
+- **Repro:** each in a script, with Node's answer:
+  1. `"use strict"; typeof static` is `"undefined"`; Node: SyntaxError.
+  2. `(class { x = await })` is a SyntaxError; Node runs it.
+  3. ``function* g() { ((a = `${yield 1}`) => a)() } g().next()`` ends with the
+     internal error; Node: SyntaxError.
+  4. `(class { x = 1 }); var await = 1` is a SyntaxError; Node runs it.
+     `(class { static { () => 1; await } })` is a ReferenceError; Node:
+     SyntaxError.
+  5. `async await => 1` is a function; Node: SyntaxError.
+- **Expected:** what Node does, which is what the standard says but for the
+  static field of 2, where the standard takes the name.
+- **Status:** open.
+
 ## P3: small divergences
 
 ### KI-56 Intl details
