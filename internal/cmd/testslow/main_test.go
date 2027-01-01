@@ -6,9 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // testslow passes the tests' output through as go test -v prints it,
@@ -32,7 +35,7 @@ func TestRelayAndSlowest(t *testing.T) {
 		`{"Action":"pass","Package":"p","Elapsed":10}`,
 	}, "\n")
 	var out strings.Builder
-	results, err := relay(strings.NewReader(in), &out, true, false)
+	results, err := relay(strings.NewReader(in), &out, true, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,9 +82,15 @@ func TestRelayWhole(t *testing.T) {
 		`{"Action":"pass","Package":"p","Test":"TestB/x","Elapsed":2}`,
 		`{"Action":"pass","Package":"p","Test":"TestB","Elapsed":3}`,
 	}, "\n")
-	results, err := relay(strings.NewReader(in), new(strings.Builder), false, false)
+	results, err := relay(strings.NewReader(in), new(strings.Builder), false, false, nil)
 	if err != nil || len(results) != 2 || results[0].whole != 11 || results[0].elapsed != 1 || results[1].whole != 3 {
 		t.Errorf("%+v, %v; want 11 s of TestA and 3 of TestB", results, err)
+	}
+	// The table is by it: a times' file is made from the table, and one that
+	// had none for the parallel tests put twelve minutes of them in one shard.
+	var sum strings.Builder
+	if err := summary(&sum, "", slowest(results, 1), -1); err != nil || !strings.Contains(sum.String(), "| TestA | p | 11.00 | pass |") {
+		t.Errorf("summary %q, %v", sum.String(), err)
 	}
 }
 
@@ -103,7 +112,7 @@ func TestRelayQuiet(t *testing.T) {
 		`{"Action":"fail","Package":"p","Elapsed":0.1}`,
 	}, "\n")
 	var out strings.Builder
-	if _, err := relay(strings.NewReader(in), &out, false, false); err != nil {
+	if _, err := relay(strings.NewReader(in), &out, false, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	const want = "=== RUN   TestB\n    b_test.go:3: bad\n--- FAIL: TestB (0.00s)\nFAIL\tp\t0.1s\npanic: boom\n"
@@ -141,8 +150,50 @@ func TestRelayEach(t *testing.T) {
 		n++
 		return copy(b, steps[n-1].in+"\n"), nil
 	})
-	if results, err := relay(r, &out, false, true); err != nil || len(results) != 3 {
+	if results, err := relay(r, &out, false, true, nil); err != nil || len(results) != 3 {
 		t.Errorf("%d results, %v; want 3", len(results), err)
+	}
+}
+
+// What runs is told at each tick and each signal, by name and for how long: a
+// test that has begun and not ended, the longest first, and no subtest.
+func TestTellsWhatRuns(t *testing.T) {
+	t.Parallel()
+	on := newRunning()
+	in := strings.Join([]string{
+		`{"Action":"run","Package":"p","Test":"TestB"}`,
+		`{"Action":"run","Package":"p","Test":"TestB/x"}`,
+		`{"Action":"run","Package":"p","Test":"TestC"}`,
+		`{"Action":"pass","Package":"p","Test":"TestC","Elapsed":1}`,
+		`{"Action":"run","Package":"p","Test":"TestA"}`,
+		`{"Action":"pass","Package":"p","Test":"TestB/x","Elapsed":1}`,
+		`{"Action":"pass","Package":"p","Elapsed":1}`,
+	}, "\n")
+	if _, err := relay(strings.NewReader(in), io.Discard, false, false, on); err != nil {
+		t.Fatal(err)
+	}
+	on.mu.Lock()
+	on.start = on.start.Add(-time.Hour)
+	on.began[[2]string{"p", "TestB"}] = time.Now().Add(-10 * time.Minute)
+	on.began[[2]string{"p", "TestA"}] = time.Now().Add(-5 * time.Minute)
+	on.mu.Unlock()
+	var out strings.Builder
+	ticks, signals := make(chan time.Time), make(chan os.Signal)
+	stops, ends := 0, 0
+	done := make(chan bool)
+	go func() {
+		on.tell(&out, ticks, signals, func() { stops++ }, func() { ends++ })
+		done <- true
+	}()
+	ticks <- time.Now()
+	signals <- os.Interrupt
+	signals <- syscall.SIGTERM
+	close(ticks)
+	<-done
+	line := `after 36\d\d s 1 tests have ended, and 2 run: TestB for 6\d\d s, TestA for 3\d\d s\n`
+	want := `^testslow: ` + line + `testslow: interrupt: ` + line + `testslow: terminated: ` + line + `$`
+	if !regexp.MustCompile(want).MatchString(out.String()) || stops != 1 || ends != 1 {
+		t.Errorf("%d stops, %d ends, and it says\n%s", stops, ends, out.String())
 	}
 }
 
@@ -196,5 +247,16 @@ func TestRunsTheCommand(t *testing.T) {
 	}
 	if peak := strings.Contains(s, "Peak memory of a process of the command: "); peak != (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
 		t.Errorf("summary %q: peak memory given %v on %s", s, peak, runtime.GOOS)
+	}
+}
+
+// A test that had a process of its own is told by what that took, any other
+// by its seconds.
+func TestTableInSpent(t *testing.T) {
+	t.Parallel()
+	results := []result{{test: "TestAlone", whole: 30, elapsed: 1}, {test: "TestBeside", whole: 20, elapsed: 20}}
+	inSpent(results, map[string]float64{"TestAlone": 12})
+	if got := slowest(results, 2); got[0].test != "TestBeside" || got[0].whole != 20 || got[1].whole != 12 {
+		t.Errorf("%+v, want TestBeside of 20 s and TestAlone of 12", got)
 	}
 }

@@ -19,8 +19,12 @@ TestStrAppendRandom 68 big
 TestJITOperators 61 own
 TestJITStrAppend 57 own
 TestJITEscapeRandom 56 own
+TestJITRawNaNsOverACollection 55
+TestJITProgramsLeaveNoLearning 55
 TestJITArrowThisAllocate 52 own
 TestJITCallsKeepOperands 49 own
+TestJITMeterLimitAtPoll 45 own
+TestStressedPrograms 45
 TestJITCallStateLiveInSets 43
 TestJITLazyAnswersOfCalls 43
 TestJITKeepCellsPerValue 42 big
@@ -42,6 +46,8 @@ TestIntendedInlining 26 source
 TestJITBreakingUses 26
 TestJITRegStressAgrees 26 own
 TestJITCallStatesBigInts 26 big own
+TestJITRegCallRoom 25 own
+TestJITWholeWindowCleared 25
 TestJITKeptArgumentsKinds 25
 TestJITMeterCountsNativeValues 25 own
 TestJITBindingCopies 24
@@ -78,18 +84,17 @@ TestJITCompareLeftToItsExit 12
 TestJITDifferentialRandom 12 alone
 TestJITLoopCallbackShown 12
 TestJITOperatorSweep 12
+TestNoReferenceInFuncValues 12
 TestJITLongCodeCompilesARM64 11 big own
 TestBaselineTieredStress 10
 TestJITArrowGetterAgrees 10 own
 TestJITLiteralsUpvalueAddsPushes 10
 TestJITOperandOrder 10
-TestJITRegCallRoom 10 own
 TestJITSpillMoreCompiles 10 own
 TestNumberFormattingMatchesExactDigits 10
 TestBridgeTailKeptArguments 9
 TestJITCapturedBindingsFoundAgain 9 own
 TestJITCompareKeepsOperands 9 own
-TestJITMeterLimitAtPoll 9 own
 TestJITPlainLoopAfterGenerators 9
 TestJITRegLongFrameApart 9 own
 TestJITTruncatedIntArithmetic 9 own
@@ -102,6 +107,8 @@ TestJITEarlyResult 8
 TestJITFrameSlotsWhole 8
 TestJITFunctionsInScopes 8
 TestJITTurnBindings 8
+TestDroppedRuntimesOfALargeHost 8
+TestJITEndedLevelIsNoView 8
 TestJITComparePlain 7
 TestJITCompileWork 7 big own
 TestJITFrameFunctions 7
@@ -110,6 +117,8 @@ TestJITLongCode 7 big own
 TestJITRegExpGlueMatchSplitSearchSemantics 7
 TestJITTypedOwnLength 7
 TestStringCutLoopStaysLinear 7
+TestBaselinePieceRoom 7
+TestLengthRaisedOverRoom 7
 TestJITAssignedParameterCopied 6
 TestJITCallStateLive 6
 TestJITClosuresOfOneCode 6
@@ -125,6 +134,8 @@ TestJITRealmsHaveTheirOwnCode 6 own
 TestJITRegExpGlueReplaceSemantics 6
 TestJITSpillMore 6 own
 TestStringCutsUnderALimit 6
+TestJITCodeLetsClassesGo 6
+TestJITMegamorphicStoreFillsItsEntry 6
 TestBridgeStackClosureHeldTail 5
 TestJITBigLeaf 5
 TestJITContextFrameKinds 5
@@ -138,6 +149,14 @@ TestJITRegArrowsOfArrowsThis 5 own
 TestJITRegGoCallDepth 5 own
 TestJITRegSortRestarts 5 own
 TestJITSortRestarts 5 own
+TestJITRealmsWithinTheBudget 5
+TestAsmJITRecursionContexts 5
+TestJITRegClosures 5
+TestJITRegTailMutual 5
+TestJITArgumentsObjectReads 5
+TestJITInt32Phis 5
+TestJITStrAppendRandom 5
+TestJITKeptArgumentsRandom 5
 TestJITAddNumbersOfStringSites 4
 TestJITCallStatesShared 4 own
 TestJITCompareStubs 4 own

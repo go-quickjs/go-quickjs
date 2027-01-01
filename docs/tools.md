@@ -877,7 +877,9 @@ with a third word: `alone`, for a test that reads time against a deadline
 or sets `GOMAXPROCS` (`TestClockTestsRunAlone` finds one that is missing),
 and `big`, for one of gigabytes: it has half of `-memory`, where another's
 smaller share would start the collector though the test holds it off. A
-process that fails is followed by the command that repeats it. The package
+process that fails is followed by the command that repeats it. The jobs with
+a mark in steps held open have a second file after a comma,
+`.github/vm-held-times.txt`, of the CPU seconds the tests take there. The package
 comment has the rest.
 
 `-together` has the tests that call `t.Parallel` in one process, as many at

@@ -696,10 +696,11 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		pw.Close()
 		done <- err
 	}()
-	results, rerr := relay(pr, stdout, r.verbose, r.each)
+	results, rerr := relay(pr, stdout, r.verbose, r.each, r.running)
 	io.Copy(io.Discard, pr)
 	err = errors.Join(rerr, <-done)
 	r.wall, r.cpu, r.procs = time.Since(start), u.cpu, procs
+	inSpent(results, b.spent)
 	verdict := "ok  "
 	wrong := notRun(names, results)
 	if o.budget != 0 && code == 0 && err == nil && wrong == nil {
@@ -717,4 +718,16 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		err = errors.Join(err, e)
 	}
 	return code, errors.Join(err, wrong)
+}
+
+// inSpent has the results of the tests spent names, each of which had a process
+// of its own, say what that took of the CPUs: the seconds of parallel subtests
+// have the waits for a CPU in them, one test's twice what it took and another's
+// five times.
+func inSpent(results []result, spent map[string]float64) {
+	for i, r := range results {
+		if s, ok := spent[r.test]; ok {
+			results[i].whole = s
+		}
+	}
 }

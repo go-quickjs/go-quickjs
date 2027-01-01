@@ -84,12 +84,7 @@ func TestSplitFindsLostAndDoubled(t *testing.T) {
 // or other: a test of one system's alone is no fault.
 func TestTimesAreTests(t *testing.T) {
 	t.Parallel()
-	f, err := os.Open("../../../.github/vm-stress-times.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	times, err := readTimes(f)
+	times, err := readTimesFile("../../../.github/vm-stress-times.txt,../../../.github/vm-held-times.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +107,86 @@ func TestTimesAreTests(t *testing.T) {
 		t.Error("no times")
 	}
 	for _, x := range times {
-		if !have[x.name] {
-			t.Errorf("%s has a time in .github/vm-stress-times.txt and is no test of internal/vm: take its line out, or give it the test's new name", x.name)
+		if !have[x.name] && x.name != others {
+			t.Errorf("%s has a time in .github/vm-stress-times.txt or vm-held-times.txt and is no test of internal/vm: take its line out, or give it the test's new name", x.name)
+		}
+	}
+}
+
+// A test that takes long under the JIT's stress takes some time in the lane of
+// the second file too: a 0 there is the time of a parallel test without its
+// subtests, not the test's, and shards made by it leave one of them the time
+// of all such.
+func TestLaneTimesHoldLongTests(t *testing.T) {
+	t.Parallel()
+	const long = 20
+	first, err := readTimesOf("../../../.github/vm-stress-times.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane, err := readTimesOf("../../../.github/vm-held-times.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]float64{}
+	for _, x := range lane {
+		in[x.name] = x.seconds
+	}
+	n := 0
+	for _, x := range first {
+		if x.name == others || x.seconds < long {
+			continue
+		}
+		n++
+		if s, ok := in[x.name]; ok && s < 1 {
+			t.Errorf("%s has %v seconds in .github/vm-held-times.txt and %v in vm-stress-times.txt: give it those of a run of the lane, its subtests' with its own", x.name, s, x.seconds)
+		}
+	}
+	if n == 0 {
+		t.Errorf("no test of %d seconds in .github/vm-stress-times.txt", long)
+	}
+}
+
+// A lane's file gives its seconds and leaves the first file's kinds.
+func TestReadTimesOfALane(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first := file("first", "TestA 5 big own\nTestB 7\n")
+	got, err := readTimesFile(first + "," + file("lane", "TestC 9\nTestA 50\n"))
+	want := []timed{{name: "TestA", seconds: 50, kind: big, own: true}, {name: "TestB", seconds: 7}, {name: "TestC", seconds: 9}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("%v, %v, want %v", got, err, want)
+	}
+	lane := file("kinds", "TestB 9 alone\n")
+	if _, err := readTimesFile(first + "," + lane); err == nil || err.Error() != lane+": TestB has a kind, which is "+first+"'s to say" {
+		t.Errorf("a kind in a lane's file: %v", err)
+	}
+}
+
+// A test the times do not name counts for what they say of others.
+func TestShardsCountOthers(t *testing.T) {
+	t.Parallel()
+	// By their names' last characters three are the first shard's.
+	names := []string{"TestLong", "TestX", "TestAX", "TestBX", "TestE"}
+	for _, c := range []struct {
+		others float64
+		want   int
+	}{{0, 0}, {2, 1}} {
+		times := []timed{{name: "TestLong", seconds: 5}, {name: others, seconds: c.others}}
+		shards, gone := planShards(names, times, 2)
+		in, err := split(names, shards)
+		if err != nil || len(gone) != 0 {
+			t.Fatalf("%v, %v left out", err, gone)
+		}
+		if !slices.Contains(in[c.want], "TestLong") {
+			t.Errorf("with others at %v the shards are %v, want TestLong in the one of index %d", c.others, in, c.want)
 		}
 	}
 }

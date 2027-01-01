@@ -1,0 +1,72 @@
+name: Next Go
+
+# The engine's collector reads the goroutine's stack, whose layout Go promises
+# to nobody (docs/engine-heap-design.md, "What is relied on of Go"). This looks
+# at Go's development tree, so that a change is known before it is released.
+# It runs by itself once a week and is no part of a push's checks: a failure
+# says that something is to be looked at, here or in Go, and holds nothing up.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tip:
+    name: Go tip (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Build Go's development tree
+        run: |
+          go install golang.org/dl/gotip@latest
+          gotip download
+          gotip version
+
+      # The first says what changed of what the collector relies on. The rest
+      # runs whatever it says: without the scan the engine has to work too.
+      - name: What the collector relies on of Go
+        run: gotip test -count=1 -v -run '^TestGoStack$' ./internal/heap
+
+      - name: The heap
+        if: ${{ !cancelled() }}
+        run: gotip test -count=1 ./internal/heap
+
+      # A build without optimizations keeps in memory what another has in
+      # registers, and in other forms.
+      - name: The stack's scan, without optimizations
+        if: ${{ !cancelled() }}
+        run: gotip test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
+
+      - name: The VM's collections
+        if: ${{ !cancelled() }}
+        run: gotip test -count=1 -short -timeout 20m -run 'Heap|Stack|Scan|Hold|Collect' ./internal/vm
+
+      - name: The VM's collections with the JIT
+        if: ${{ !cancelled() }}
+        run: gotip test -count=1 -short -timeout 20m -tags quickjs_jit -run 'Heap|Stack|Scan|Hold|Collect|JITSameWork' ./internal/vm
+
+      - name: The embedding API
+        if: ${{ !cancelled() }}
+        run: gotip test -count=1 -short -timeout 20m .
+
+      - name: The 386 build
+        if: ${{ !cancelled() && runner.arch == 'X64' }}
+        run: |
+          GOARCH=386 gotip test -count=1 ./internal/heap
+          GOARCH=386 gotip test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap

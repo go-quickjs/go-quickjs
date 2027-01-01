@@ -29,7 +29,7 @@ concurrency:
 # same Go and runner, not a job of its own -- vet, the loop hoists and the
 # fuzzing one job, the race detector with the portability builds, the 386
 # spec scripts with the newest Go's tests, the WebAssembly spec with the
-# JIT's test262 -- and the run is 34 jobs, those past 20 starting when the
+# JIT's test262 -- and the run is 37 jobs, those past 20 starting when the
 # first end, after 5 to 18 minutes, in no order of the file's: one of 34
 # minutes once began after 12. So the shorter jobs, of less than 18 minutes
 # but on macOS, ask for their machines after the long ones, by needing the
@@ -89,16 +89,6 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-      # Go 1.27's loop invariant pass moves unsafe.Add's sums out of the
-      # branch that guards them, which with a nil base leaves nil+32 in a
-      # pointer slot live across calls (jitSortCopy's a.extAt()). hoistcheck
-      # builds the toolchain's compiler with a report of each sum the pass
-      # moves, builds every package and test binary with it, with and
-      # without the JIT and checkptr, and fails for a sum it does not know
-      # to be safe.
-      - name: Check the sums the compiler moves
-        run: go run ./internal/cmd/hoistcheck
-
       # The layout lock (AGENTS.md, "Package vm's code layout"), of every
       # platform with targets, since the builds are cross-compiled. The
       # targets are one toolchain's, the one layoutlock.txt names, which no
@@ -137,6 +127,25 @@ jobs:
             internal/vm/testdata/fuzz/FuzzJITDifferential
             internal/vm/testdata/fuzz/FuzzJITBigInts
           if-no-files-found: ignore
+
+      # Go 1.27's loop invariant pass moves unsafe.Add's sums out of the
+      # branch that guards them, which with a nil base leaves nil+32 in a
+      # pointer slot live across calls (jitSortCopy's a.extAt()). hoistcheck
+      # builds the toolchain's compiler with a report of each sum the pass
+      # moves, builds every package and test binary with it, with and
+      # without the JIT and checkptr, and fails for a sum it does not know
+      # to be safe. Go 1.27.5 has the pass mended: 1.27.4 is the last whose
+      # users meet the fault. It is installed here, last: the compiler is
+      # built from its sources, which Go does not allow of a toolchain it
+      # keeps in its module cache.
+      - name: Set up the last Go that moves them
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Check the sums the compiler moves
+        run: go run ./internal/cmd/hoistcheck
 
   test:
     name: Test (${{ matrix.os }})
@@ -179,6 +188,14 @@ jobs:
       # and the next job with the newest.
       - name: Run tests
         run: go test -count=1 ${{ matrix.os != 'ubuntu-24.04-arm' && '-skip TestNoFusedArithmetic' || '' }} ./...
+
+      # What the heap's scan of the goroutine's stack finds rests on the forms
+      # the compiler keeps a reference in, which are its own in each version
+      # and on each architecture, and others without optimizations (the heap's
+      # stackscan tests, one of them over random values). The jobs below run
+      # them with the other versions and on 386.
+      - name: The stack's scan, without optimizations
+        run: go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
 
       # The VM's tests with the JIT made to compile on the first call and
       # in the background, each compile installed at the third check after
@@ -249,6 +266,12 @@ jobs:
       - name: Run tests
         run: go test -count=1 ./...
 
+      - name: The stack's scan, without optimizations and on 386
+        run: |
+          go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
+          GOARCH=386 go test -count=1 ./internal/heap
+          GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
+
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
@@ -280,6 +303,67 @@ jobs:
         run: |
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
           go test -tags quickjs_wasm ./wasm/wasmjs -count=1
+
+  # The words of the heap in the other byte order, and what Go's compiler
+  # makes of the engine for the architectures it is tested least on: s390x,
+  # big-endian, and ppc64le, both interpreted by qemu. The heap's tests, and
+  # of the VM's some 170 of values, typed arrays, strings, keys and
+  # collections; a fault of either kind had typed arrays read and write
+  # their elements reversed, or have a length of -1, and no test ran there.
+  # Left out: the heap in 3 GB of address space, which qemu shares.
+  byte-order:
+    name: The other byte order (s390x and ppc64le, qemu)
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Install qemu
+        run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends qemu-user
+
+      - name: Run the tests
+        shell: bash
+        run: |
+          set -eo pipefail
+          tests=$(tr -s ' \n' '|' <<'EOF'
+          BindingCopies HostArrayBuffers RegTableFastPaths
+          Reg(TypedElements|Int32Exact|StringOperands|FusedElements|LiteralKeysShareALayout)
+          TreeTypedArray.* Typed(OwnLength|Iterate)
+          TypedArray(Callbacks.*|Constructor.*|DenseSourcePolls|From(ChunkOrder|IterableStore|Unmapped.*)|NumericSourceSnapshot|OverBufferLength|PrimitiveStores|Source.*)
+          DataView.*
+          Big(Int(Blocks|ResultRooms)|MulPair|OperandsKeepTheirDigits|WordOperators)
+          FastAddAndShortBigInts Array(Extension|Fill|Growth|Searches).*
+          Densify.* SliceDense.* SpliceDense.* SortIndexedKeys JSON.*
+          Map.* Set.* WeakCollections.*
+          String(Facts|Chain|EndsConcurrentRuntimes|RopeSearch|SearchWide|UnitCalls)
+          SubstringCutsMatchUnits LoneSurrogate.* SearchUnits.*
+          StrKeyHash ConcatMemo.* RopesOfEveryShapeFlatten
+          RegExp(Exec.*Direct|Leaves|Match.*|Reuse.*) Generator.* ForIn.*
+          Private.*
+          Shape(Fanout|Reruns|DictionarySites|SweepKeepsIdentity) Date.*
+          FeatureMix ExpressionKinds LogicalExpressions StressedReruns
+          Heap[A-Z].*
+          EOF
+          )
+          for arch in s390x ppc64le; do
+            echo "== $arch"
+            GOARCH=$arch go test -exec qemu-$arch -count=1 -skip '^TestSmallAddressSpace$' ./internal/heap
+            GOARCH=$arch go test -exec qemu-$arch -count=1 -short -v -timeout 15m -run "^Test(${tests%|})$" ./internal/vm > vm.log || { grep -v '^=== \|^--- PASS\|^    --- PASS' vm.log; exit 1; }
+            ran=$(grep -c '^--- PASS' vm.log)
+            echo "$ran of the VM's tests passed"
+            test "$ran" -ge 160 # fewer: tests renamed, which this list names
+          done
 
   # Every target builds, plain, with the JIT's tag and with WebAssembly's
   # beside it, whatever builds it natively: an int is 32 bits on 386 and
@@ -329,6 +413,11 @@ jobs:
       - name: Test lengths past an int32 on 386
         run: GOARCH=386 go test . -run TestLengthsPastAnInt32
 
+      - name: The heap on 386
+        run: |
+          GOARCH=386 go test -count=1 ./internal/heap
+          GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
+
       # Runtimes that share go-intl's data, and that share one Program.
       - name: Test runtimes sharing go-intl's data and a program
         run: go test -race -count=1 -run 'TestIntlConcurrentRuntimes|TestProgramRunsOnManyRuntimes' .
@@ -357,6 +446,20 @@ jobs:
           go test -tags quickjs_wasm -race -count=1 -timeout 15m -run InstallInManyRuntimes ./wasm/wasmjs
           go test -tags quickjs_wasm -race -count=1 -timeout 15m ./wasm/wasmjs
           go test -tags 'quickjs_jit quickjs_wasm' -race -count=1 -timeout 15m ./wasm/wasmjs
+
+      # The version between go.mod's and the newest, which no other job runs.
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+
+      - name: The heap with Go 1.26
+        run: |
+          for arch in amd64 386; do
+            GOARCH=$arch go test -count=1 ./internal/heap || exit 1
+            GOARCH=$arch go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap || exit 1
+          done
 
   # Each lane (below) is a job of its own: "execution" native execution,
   # vet and the encodings, "cross-checks" the compiler's cross-checks,
@@ -697,10 +800,98 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; without=; fi
           go run ./internal/cmd/testslow -procs -1 -memory 14 $without -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
 
+  # The VM's short tests with a mark in steps held open nearly all the time
+  # (QJS_GC_STEPS): a minor collection comes at each call and back edge, and
+  # in a long run at ever fewer, a step of a few objects after each, and each
+  # step and each end of a mark is looked at for a store that no barrier told
+  # of (docs/engine-heap-design.md, "Checking the collector").
+  # TestProcessMarksInSteps fails where no mark is held open after all. The
+  # jobs of the small nursery force no collection: one comes after each 64 KB
+  # allocated and opens a mark, and code runs from one to the next, so that
+  # the tests end too whose code would call Go all the time.
+  # The JIT's jobs are eight, their tests shared out by what each takes there
+  # (vm-held-times.txt): as six the longest would take over 30 minutes on a
+  # runner of the slower kind. The longest single test, whose subtests a process
+  # of its own runs two at a time, takes over 30 there: hence go test's 45.
+  gc-steps:
+    name: Marks held open (${{ matrix.build }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: interpreter
+            tags: ""
+          - build: JIT
+            shard: 1/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 2/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 3/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 4/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 5/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 6/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 7/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 8/8
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT, small nursery
+            shard: 1/3
+            tags: quickjs_jit
+            steps: every=1,objects=5000,hold=4,nursery=64
+          - build: JIT, small nursery
+            shard: 2/3
+            tags: quickjs_jit
+            steps: every=1,objects=5000,hold=4,nursery=64
+          - build: JIT, small nursery
+            shard: 3/3
+            tags: quickjs_jit
+            steps: every=1,objects=5000,hold=4,nursery=64
+    env:
+      CGO_ENABLED: "0"
+      QJS_GC_STEPS: ${{ matrix.steps || 'every=1,objects=300,hold=4' }}
+      QJS_GC_STRESS: ${{ !matrix.steps && 'minor' || '' }}
+      QJS_HEAP_POISON: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Test the VM's short tests
+        shell: bash
+        run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 45m ./internal/vm
+
   # Code the runners' CPUs would not choose, on runners that would: the
   # JIT's jumps padded off 32-byte boundaries as on Intel cores with the
   # JCC erratum, which no runner has (QJS_JIT_PADJCC=1), with the
-  # encodings; amd64 without AVX, SSE4.1, SSE4.2, POPCNT and FMA, whose
+  # encodings; amd64 without AVX, BMI2, SSE4.1, SSE4.2, POPCNT and FMA, whose
   # roundings and vectors run in Go, the optimizing tiers leaving what
   # needs them to Go or to the baseline; and arm64 without FEAT_JSCVT,
   # whose FJCVTZS every arm64 runner has. The tests expect what the CPU
@@ -735,15 +926,15 @@ jobs:
             godebug: ""
             others: ./internal/jit/...
           - os: ubuntu-latest
-            variant: no AVX, SSE4.1 or SSE4.2
+            variant: no AVX, BMI2, SSE4.1 or SSE4.2
             shard: 1/2
             padjcc: ""
-            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off
+            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off,cpu.bmi2=off
           - os: ubuntu-latest
-            variant: no AVX, SSE4.1 or SSE4.2
+            variant: no AVX, BMI2, SSE4.1 or SSE4.2
             shard: 2/2
             padjcc: ""
-            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off
+            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off,cpu.bmi2=off
             others: ./internal/jit/... ./wasm/...
           - os: ubuntu-24.04-arm
             variant: no FJCVTZS

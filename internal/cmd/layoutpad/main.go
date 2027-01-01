@@ -1626,7 +1626,11 @@ func (s *solver) solve() (*symtab, error) {
 		}
 	}
 	clear(s.leverBefore)
-	for iter := 0; iter < 12; iter++ {
+	// A build that sets a data lever finds each code anchor where the one
+	// before had it, and tries one value of one lever (solveData), of which
+	// several can need all they have: those are not counted with the code's.
+	const mostCode, mostData = 12, 5 * dataVars
+	for nCode, nData := 0, 0; nCode < mostCode && nData < mostData; {
 		if err := writeValues(c, v); err != nil {
 			return nil, err
 		}
@@ -1644,6 +1648,7 @@ func (s *solver) solve() (*symtab, error) {
 			return nil, err
 		}
 		if code {
+			nCode++
 			continue
 		}
 		data, err := s.solveData(syms, v)
@@ -1651,6 +1656,7 @@ func (s *solver) solve() (*symtab, error) {
 			return nil, err
 		}
 		if data {
+			nData++
 			continue
 		}
 		fmt.Fprintf(s.out, "%s: every anchor at its target (%s)\n", c, describe(v))

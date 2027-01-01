@@ -15,7 +15,13 @@ func TestReadGC(t *testing.T) {
 	b := ReadGC()
 	keep := make([][]byte, 0, 64)
 	for range 64 {
-		keep = append(keep, make([]byte, 64<<10))
+		// Written to: memory fresh from the system is in use, but not
+		// resident, until something touches it.
+		b := make([]byte, 64<<10)
+		for i := range b {
+			b[i] = 1
+		}
+		keep = append(keep, b)
 	}
 	runtime.GC()
 	runtime.GC()

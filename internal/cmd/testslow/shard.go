@@ -32,6 +32,11 @@ type timed struct {
 	own     bool
 }
 
+// others, in a test's name's place in the times' file, gives the seconds that
+// each test the file does not name takes, about: without it such a test counts
+// for none.
+const others = "others"
+
 // lastName is every character but a test's name's last can be, of the
 // ASCII ones, by which a test of no known time finds its shard (rest).
 const lastName = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
@@ -44,7 +49,8 @@ func rest(c byte, n int) int { return int(c>>2) % n }
 
 // planShards is n shards of the tests names. A test in times goes, the
 // longest first, to the shard with the fewest seconds yet; every other, a
-// new one among them, by its name's last character (rest). The flags name
+// new one among them, by its name's last character (rest), where it counts for
+// what the times say of others. The flags name
 // only the tests of times: thousands of names are past what a command's
 // line holds on Windows. gone is the tests of times names has not.
 func planShards(names []string, times []timed, n int) (shards []shard, gone []string) {
@@ -55,6 +61,19 @@ func planShards(names []string, times []timed, n int) (shards []shard, gone []st
 		have[name] = true
 	}
 	order := slices.Clone(times)
+	if i := slices.IndexFunc(order, func(t timed) bool { return t.name == others }); i >= 0 {
+		each := order[i].seconds
+		order = slices.Delete(order, i, i+1)
+		named := map[string]bool{}
+		for _, t := range order {
+			named[t.name] = true
+		}
+		for _, name := range names {
+			if !named[name] {
+				seconds[rest(name[len(name)-1], n)] += each
+			}
+		}
+	}
 	slices.SortStableFunc(order, func(a, b timed) int {
 		if a.seconds != b.seconds {
 			if a.seconds > b.seconds {
@@ -146,8 +165,42 @@ func split(names []string, shards []shard) ([][]string, error) {
 	return in, errors.Join(errs...)
 }
 
-// readTimesFile is readTimes of the file path.
-func readTimesFile(path string) ([]timed, error) {
+// readTimesFile is readTimes of the files of paths, commas between them. Each
+// after the first is a lane's whose switches change what the tests take: its
+// seconds stand in place of the first's, and it has names and seconds alone, a
+// test's kind the first file's to say.
+func readTimesFile(paths string) ([]timed, error) {
+	first, lanes, _ := strings.Cut(paths, ",")
+	times, err := readTimesOf(first)
+	if err != nil || lanes == "" {
+		return times, err
+	}
+	at := map[string]int{}
+	for i, x := range times {
+		at[x.name] = i
+	}
+	for path := range strings.SplitSeq(lanes, ",") {
+		lane, err := readTimesOf(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range lane {
+			if x.kind != "" || x.own {
+				return nil, fmt.Errorf("%s: %s has a kind, which is %s's to say", path, x.name, first)
+			}
+			if i, ok := at[x.name]; ok {
+				times[i].seconds = x.seconds
+				continue
+			}
+			at[x.name] = len(times)
+			times = append(times, x)
+		}
+	}
+	return times, nil
+}
+
+// readTimesOf is readTimes of the file path.
+func readTimesOf(path string) ([]timed, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -160,9 +213,9 @@ func readTimesFile(path string) ([]timed, error) {
 	return times, nil
 }
 
-// readTimes reads a times' file: a test's name, its seconds and, of one that
-// has one, its kind and "own" a line, but for empty lines and those that begin
-// with #.
+// readTimes reads a times' file: a test's name, or others, its seconds and, of
+// a test that has one, its kind and "own" a line, but for empty lines and those
+// that begin with #.
 func readTimes(r io.Reader) ([]timed, error) {
 	var times []timed
 	seen := map[string]bool{}
@@ -190,7 +243,7 @@ func readTimes(r io.Reader) ([]timed, error) {
 		if err != nil || !(s >= 0) {
 			return nil, fmt.Errorf("line %d: %q is no number of seconds", line, f[1])
 		}
-		if !isTest(f[0]) {
+		if !isTest(f[0]) && !(f[0] == others && len(f) == 2) {
 			return nil, fmt.Errorf("line %d: %q is no test's name", line, f[0])
 		}
 		if seen[f[0]] {
@@ -322,7 +375,7 @@ func dealt(w io.Writer, names []string, times []timed, k, n int, timesPath strin
 		if i == k-1 {
 			at = ", this one"
 		}
-		fmt.Fprintf(w, "shard %d of %d: %d of %d tests, %.0f seconds of those with a known time%s\n", i+1, n, len(in[i]), len(names), s.seconds, at)
+		fmt.Fprintf(w, "shard %d of %d: %d of %d tests, %.0f seconds by the times' file%s\n", i+1, n, len(in[i]), len(names), s.seconds, at)
 	}
 	for _, name := range gone {
 		fmt.Fprintf(w, "%s has a time in %s and is no test of this build: left out\n", name, timesPath)
