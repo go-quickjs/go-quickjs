@@ -41,20 +41,22 @@
 //     mallocgc's tables (runtime.mallocScanTable) in the initialized
 //     data; and bytes (DF), which it sorts before the runtime's small
 //     variables (runtime.gcphase, gcBlackenEnabled, gomaxprocs).
-//   - An outer pad (X, XA, XN, XJ, XB, XR, XS), a function pad in a
-//     package linked before vm, in the file that sorts first there, or
-//     in a file of its own sorted between two of the package's files
-//     (XA: internal/wtf8/wtf8_a_layoutpad.go, before wtf8_ascii.go)
+//   - An outer pad (X, XA, XN, XH, XO, XP, XJ, XB, XR, XS), a function
+//     pad in a package linked before vm, in the file that sorts first
+//     there, or in a file of its own sorted between two of the package's
+//     files (XA: internal/wtf8/wtf8_a_layoutpad.go, before wtf8_ascii.go;
+//     XO and XP: internal/heap/bar_layoutpad.go and vm_a_layoutpad.go)
 //     (internal/regexp/aa_layoutpad.go, internal/bignum/aa_layoutpad.go,
-//     internal/jit/aa_layoutpad.go,
+//     internal/heap/aa_layoutpad.go, internal/jit/aa_layoutpad.go,
 //     internal/vm/baselineroutines/aa_layoutpad.go,
 //     internal/vm/regexproutines/aa_layoutpad.go,
 //     internal/vm/stringroutines/aa_layoutpad.go),
 //     its constant in that package's configuration files: it moves the
 //     whole package, which a change growing the packages linked before it
 //     moves as much as vm, and which vm's pads, after it, cannot reach.
-//     XR and XS are kept by their package's Code rather than an init
-//     (outer's keptBy), so that they bring no data but a page.
+//     XR and XS are kept by their package's Code rather than an init,
+//     and XH, XO and XP by internal/heap's New (outer's keptBy), so that
+//     they bring no data but a page.
 //   - An assembly pad (H), a function of raw bytes in an assembly file
 //     sorted before the native handlers' files
 //     (native_a_layoutpad_*.s), its size a whole number of 32-byte
@@ -280,6 +282,9 @@ var outers = []outer{
 	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search", "", ""},
 	{"XA", "internal/wtf8", "wtf8", "after wtf8.go, before wtf8_ascii.go: ASCIIPrefix, JSON.stringify's strings' ASCII prefix", "", "wtf8_a_layoutpad.go"},
 	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add", "", ""},
+	{"XH", "internal/heap", "heap", "before every file of package heap: the allocation, AllocValueArray, AllocObject and AllocExotic", "New", ""},
+	{"XO", "internal/heap", "heap", "after alloc.go, before barrier.go: the barriers, ObjectBarrier and StoreElem", "New", "bar_layoutpad.go"},
+	{"XP", "internal/heap", "heap", "after verify.go, before vm_helpers.go: an object's properties' append and its elements, ObjAppendPropInRoom and ObjSetElems", "New", "vm_a_layoutpad.go"},
 	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall", "", ""},
 	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code", "", ""},
 	{"XR", "internal/vm/regexproutines", "regexproutines", "before every file of package regexproutines: the RegExp built-ins' routines, code", "Code", ""},

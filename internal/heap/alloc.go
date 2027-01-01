@@ -316,6 +316,13 @@ func New(cfg Config) (*Heap, error) {
 	if err != nil {
 		return nil, err
 	}
+	// No heap is without its cage: the layout lock's pads are kept in the
+	// binary, never called (internal/cmd/layoutpad's keptBy).
+	if c == nil {
+		layoutPadXH()
+		layoutPadXO()
+		layoutPadXP()
+	}
 	h := &Heap{
 		cfg:          cfg,
 		maxElems:     MaxValueArrayCap,
