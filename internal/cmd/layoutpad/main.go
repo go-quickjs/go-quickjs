@@ -516,17 +516,9 @@ func main() {
 		}
 		fatal(errors.New(msg))
 	}
-	var picked []*config
-	for _, c := range t.configs {
-		if *only != "" {
-			name := c.goos + "/" + c.goarch + "/" + c.kind()
-			if !slices.Contains(strings.Split(*only, ","), name) {
-				continue
-			}
-		} else if (*check || *show || *hot) && (c.goos != runtime.GOOS || c.goarch != runtime.GOARCH) {
-			continue
-		}
-		picked = append(picked, c)
+	picked, err := pick(t.configs, *only, *check || *show || *hot)
+	if err != nil {
+		fatal(err)
 	}
 	if len(picked) == 0 {
 		if *check {
@@ -898,6 +890,30 @@ func leverDoc(name string) string {
 func fatal(err error) {
 	fmt.Fprintln(os.Stderr, "layoutpad:", err)
 	os.Exit(2)
+}
+
+// pick is those of configs that only names, and an error where one of its names is none
+// of them, which would be left unchecked in silence; where it is "", this machine's where
+// local is set, and else all.
+func pick(configs []*config, only string, local bool) ([]*config, error) {
+	if only == "" {
+		return slices.DeleteFunc(slices.Clone(configs), func(c *config) bool {
+			return local && (c.goos != runtime.GOOS || c.goarch != runtime.GOARCH)
+		}), nil
+	}
+	names := strings.Split(only, ",")
+	var picked []*config
+	for _, c := range configs {
+		name := c.goos + "/" + c.goarch + "/" + c.kind()
+		if slices.Contains(names, name) {
+			picked = append(picked, c)
+			names = slices.DeleteFunc(names, func(n string) bool { return n == name })
+		}
+	}
+	if len(names) != 0 {
+		return nil, fmt.Errorf("-config: the targets have no %s", strings.Join(names, ", "))
+	}
+	return picked, nil
 }
 
 func repoRoot() (string, error) {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -460,5 +461,24 @@ func TestSolveCodeWrapsPastRoom(t *testing.T) {
 	setPages(c, syms)
 	if got := c.anchors[0].at; got != now || got/codeMod >= recorded/codeMod {
 		t.Fatalf("recorded %#x, want %#x, a page below %#x", got, now, uint64(recorded))
+	}
+}
+
+// -config picks what it names, and a name that is no configuration's is an error: left
+// out, -check would have passed it.
+func TestConfigsPicked(t *testing.T) {
+	t.Parallel()
+	all := []*config{{goos: "linux", goarch: "amd64"}, {goos: "linux", goarch: "amd64", jit: true}, {goos: "plan9", goarch: "arm64"}}
+	if got, err := pick(all, "linux/amd64/jit,plan9/arm64/plain", true); err != nil || len(got) != 2 || got[0] != all[1] || got[1] != all[2] {
+		t.Errorf("two named: %v, %v", got, err)
+	}
+	if got, err := pick(all, "linux/amd64/jit,linux/amd64/jitt", true); err == nil || !strings.Contains(err.Error(), "no linux/amd64/jitt") {
+		t.Errorf("one misspelt: %v, %v", got, err)
+	}
+	if got, err := pick(all, "", false); err != nil || len(got) != 3 {
+		t.Errorf("none named: %v, %v", got, err)
+	}
+	if got, err := pick(all, "", true); err != nil || slices.Contains(got, all[2]) {
+		t.Errorf("none named, of this machine's: %v, %v", got, err)
 	}
 }
