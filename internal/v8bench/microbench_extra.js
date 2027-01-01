@@ -8658,3 +8658,24 @@ function array_read_frozen(n)
     global_res = sum;
     return n * 8;
 }
+
+/* Array.prototype.toSorted of len numbers or objects, a permutation, by a
+   comparator: an operation is an element sorted, as array_sort's */
+function extra_to_sorted(n, len, objects)
+{
+    var r, s, i, j;
+    s = [];
+    for (i = 0; i < len; i++) {
+        j = (i * 617) % len;
+        s[i] = objects ? { key: j } : j;
+    }
+    for (j = 0; j < n; j++)
+        r = objects ? s.toSorted((a, b) => a.key - b.key) : s.toSorted((a, b) => a - b);
+    global_res = objects ? r[len - 1].key : r[len - 1];
+    return n * len;
+}
+
+function to_sorted_short(n) { return extra_to_sorted(n, 3, false); }
+function to_sorted_long(n) { return extra_to_sorted(n, 1000, false); }
+function to_sorted_objects_short(n) { return extra_to_sorted(n, 3, true); }
+function to_sorted_objects_long(n) { return extra_to_sorted(n, 1000, true); }
