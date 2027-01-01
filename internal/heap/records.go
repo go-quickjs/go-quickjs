@@ -420,7 +420,11 @@ func (l *recordLook) noteNames(rec weakName) {
 }
 
 // noteReached keeps which layouts the mark has reached, as a part of the look is done
-// with its records: a mark that is ended at once has no part after it.
+// with its records: a mark that is ended at once has no part after it. A site of a
+// template found clean may note the layout that arrays start with later, with no word:
+// it is among those. A part begins with nothing on the mark's lists, so that all that the
+// template leads to had been reached: its realm, the Array.prototype of that, and the
+// layout with it.
 func (l *recordLook) noteReached() {
 	if m := l.h.noted; m != nil {
 		m.reached = m.reached[:0]

@@ -491,7 +491,9 @@ func TestJITRunBeginsAtTheLastContext(t *testing.T) {
 			if err != nil || v.Number() != 5 {
 				t.Fatalf("%s = %v, %v; want 5", src, v, err)
 			}
-			if got := begun() != before; got != c.begun {
+			if got := begun() != before; !got && c.begun {
+				countErrorf(t, "no run begun at context %d", c.top)
+			} else if got != c.begun {
 				t.Errorf("a run begun at context %d: %v, want %v", c.top, got, c.begun)
 			}
 		})
@@ -593,7 +595,7 @@ func TestJITHandlersSpans(t *testing.T) {
 			t.Errorf("%d of %d calls into the handlers count their run's levels from another depth than its own level's", off, calls)
 		}
 		if r.runNative && calls == 0 && r.jitTest.breaks == nil {
-			t.Error("no call into the handlers was under way where a run began: the test tests nothing")
+			countErrorf(t, "no call into the handlers was under way where a run began: the test tests nothing")
 		}
 		t.Logf("%d calls into the handlers under way at the runs' starts, %d of them of levels with no frame of Go's", calls, unframed)
 	})

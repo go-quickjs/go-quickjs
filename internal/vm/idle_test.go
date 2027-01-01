@@ -157,6 +157,7 @@ func (c *idleTestClock) alone(t *testing.T) (waits []time.Duration) {
 func TestIdleAfterLittle(t *testing.T) {
 	t.Parallel()
 	idleTestModes(t, func(t *testing.T, r *Runtime) {
+		noGoCycles(t, r) // one that finds what the tests beside this made asks for a collection
 		c := newIdleTestClock(r)
 		c.run(t, r, `globalThis.big = new Array(1500000).fill(1); globalThis.n = 0;`)
 		c.alone(t)

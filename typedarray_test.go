@@ -2,11 +2,13 @@ package quickjs_test
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 )
 
 func TestTypedArrayMethods(t *testing.T) {
@@ -308,8 +310,9 @@ func TestTypedArrayIterableSources(t *testing.T) {
 	t.Parallel()
 	// 0.5 GB at its peak on a 32-bit platform.
 	heavy(t)
+	n := fmt.Sprint(apitest.Fewer(5_000_000, 50_000))
 	checkEval(t, `var src = [], out = []
-		for (let i = 0; i < 5e6; i++) src.push(i / 2)
+		for (let i = 0; i < `+n+`; i++) src.push(i / 2)
 		for (const make of [() => new Float64Array(src), () => Float64Array.from(src),
 				() => new Float64Array(src.values())]) {
 			const a = make()
@@ -317,7 +320,7 @@ func TestTypedArrayIterableSources(t *testing.T) {
 			for (let i = 0; same && i < src.length; i++) same = a[i] === src[i]
 			out.push(a.length + " " + same)
 		}
-		out.join()`, "5000000 true,5000000 true,5000000 true")
+		out.join()`, n+" true,"+n+" true,"+n+" true")
 
 	endless := `({[Symbol.iterator]: () => ({next: () => step})})`
 	for _, src := range []string{
@@ -325,7 +328,7 @@ func TestTypedArrayIterableSources(t *testing.T) {
 		`Uint8Array.from(` + endless + `)`,
 		`Float64Array.from(` + endless + `, x => x + 1)`,
 	} {
-		rt := quickjs.New(quickjs.WithMemoryLimit(8 << 20))
+		rt := quickjs.New(quickjs.WithMemoryLimit(int64(apitest.Fewer(8<<20, 1<<20))))
 		v, err := rt.Eval(`var step = {value: 0, done: false}
 			try { ` + src + `; "made" } catch (e) { e.name + ": " + e.message }`)
 		if !errors.Is(err, quickjs.ErrMemoryLimit) {

@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"testing"
@@ -16,7 +17,12 @@ type groupedHost struct {
 
 func newGroupedHost(t *testing.T) *groupedHost {
 	t.Helper()
-	h, err := New(Config{GoGC: func() {}, MajorMinBytes: math.MaxInt64 / 4, Checks: Checks{VerifyHeap: true}})
+	return newGroupedHostWith(t, nil)
+}
+
+func newGroupedHostWith(t *testing.T, hooks *ReserveHooks) *groupedHost {
+	t.Helper()
+	h, err := New(Config{GoGC: func() {}, MajorMinBytes: math.MaxInt64 / 4, Checks: Checks{VerifyHeap: true}, Hooks: hooks})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,8 +30,9 @@ func newGroupedHost(t *testing.T) *groupedHost {
 	return &groupedHost{t, h}
 }
 
-func (g *groupedHost) give(n int) (cells []*RootCell) {
+func (g *groupedHost) give(n int) []*RootCell {
 	g.t.Helper()
+	cells := cellList(n)
 	for range n {
 		ref, err := g.h.AllocObject(1, 0)
 		if err != nil {
@@ -57,10 +64,14 @@ func (g *groupedHost) cycle() {
 
 func (g *groupedHost) left(what string, want int) {
 	g.t.Helper()
-	if n := g.h.HostRootsLiveCount(); n != want {
-		g.t.Errorf("%s: %d values are held, want %d", what, n, want)
+	if held, in := g.count(); held != want || in != want {
+		g.t.Errorf("%s: %d values are held and %d are in groups or have a weak pointer, want %d", what, held, in, want)
 	}
-	in := g.h.hostRoots.groups.single
+}
+
+// count is how many values are held, and how many are in groups or have a weak pointer.
+func (g *groupedHost) count() (held, in int) {
+	in = g.h.hostRoots.groups.single
 	for i := range g.h.hostRoots.groups.list {
 		e := &g.h.hostRoots.groups.list[i]
 		for j := range e.n {
@@ -69,22 +80,45 @@ func (g *groupedHost) left(what string, want int) {
 			}
 		}
 	}
-	if in != want {
-		g.t.Errorf("%s: %d values are in groups or have a weak pointer, want %d", what, in, want)
-	}
+	return g.h.HostRootsLiveCount(), in
 }
 
 // TestGroupsHoldNothingForGood: values given one after another go in one cycle of Go's
 // where the host keeps none of them, and in one more where it keeps one in each group. A
 // value kept has a weak pointer of its own then.
+//
+// The counts are exact, and are wanted in one of five tries. A word left in the registers of
+// a thread is a pointer to Go's collector where it stops another goroutine there, and one
+// word is enough for a value, a group or the whole list, which is one object: so no number
+// can be allowed for. What the heap itself holds too long it holds in each try.
 func TestGroupsHoldNothingForGood(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
+	var said string
+	for range 5 {
+		if said = holdsForGood(t); said == "" {
+			return
+		}
+		t.Log(said)
+	}
+	t.Error("so in each of five tries")
+}
+
+// holdsForGood is what a heap holds too much, or too little, in one try.
+func holdsForGood(t *testing.T) string {
 	const n = 40 * groupMost
 	g := newGroupedHost(t)
+	said := func(what string, want int) string {
+		if held, in := g.count(); held != want || in != want {
+			return fmt.Sprintf("%s: %d values are held and %d are in groups or have a weak pointer, want %d", what, held, in, want)
+		}
+		return ""
+	}
 	g.give(n)
 	g.cycle()
-	g.left("none kept, after a cycle", 0)
-	var kept []*RootCell
+	if s := said("none kept, after a cycle", 0); s != "" {
+		return s
+	}
+	kept := cellList(n / groupMost)
 	cells := g.give(n)
 	for i := 0; i < n; i += groupMost {
 		kept = append(kept, cells[i])
@@ -92,9 +126,11 @@ func TestGroupsHoldNothingForGood(t *testing.T) {
 	cells = nil
 	g.cycle()
 	g.cycle()
-	g.left("one in each group kept, after two", len(kept))
+	if s := said("one in each group kept, after two", len(kept)); s != "" {
+		return s
+	}
 	if single := g.h.hostRoots.groups.single; single != len(kept) {
-		t.Errorf("%d values have a weak pointer of their own, want %d", single, len(kept))
+		return fmt.Sprintf("%d values have a weak pointer of their own, want %d", single, len(kept))
 	}
 	for i, c := range kept {
 		if v, ok := g.h.ReadHostRoot(c); !ok || !v.IsObject() {
@@ -104,7 +140,7 @@ func TestGroupsHoldNothingForGood(t *testing.T) {
 	runtime.KeepAlive(kept)
 	kept = nil
 	g.cycle()
-	g.left("those dropped too", 0)
+	return said("those dropped too", 0)
 }
 
 // TestReleaseLeavesTheGroup: a value let go of by hand leaves its group: a copy of it that
@@ -138,7 +174,7 @@ func TestReleaseLeavesTheGroup(t *testing.T) {
 func TestLargeValuesHaveNoNeighbours(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	g := newGroupedHost(t)
-	var kept []*RootCell
+	kept := cellList(32 / 4)
 	for i := range 32 {
 		if c := g.giveLarge(); i%4 == 0 {
 			kept = append(kept, c)

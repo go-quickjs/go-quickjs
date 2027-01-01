@@ -510,7 +510,7 @@ func TestJITOperatorAppendsWhileConverting(t *testing.T) {
 				}
 				run(`(function () { if (` + fn.name + ` !== "` + fn.want + `") throw new Error(` + fn.name + `); return "as wanted"; })()`)
 				if _, calls, _ := r.JITCompareCounts(); r.jitInOn() && calls == 0 {
-					t.Errorf("%s: no method called by the native routine", fn.name)
+					countErrorf(t, "%s: no method called by the native routine", fn.name)
 				}
 			}
 		})

@@ -71,16 +71,22 @@ func TestMemoryCountsCode(t *testing.T) {
 
 // TestMemoryLimitCountsCode has a script that keeps the functions it makes of
 // texts meet its limit by them, called or not, and one that drops them never.
+//
+// The memory is measured every so many functions here (look). By itself that comes with a
+// check for an interrupt, which a collection asks for, some hundred functions apart, or
+// the count of the calls does, two thousand apart: as many more may be kept, by what else
+// the process is doing.
 func TestMemoryLimitCountsCode(t *testing.T) {
 	t.Parallel()
 	const limit = 2 << 20
 	for _, c := range []struct {
 		name, src string
-		most      float64 // functions kept, by what one takes at the least
+		look      int
+		least     [2]float64 // bytes that a function takes, of 64 bits and of 32
 	}{
-		{"not called", `const f = new Function("a", "return a + " + i)`, limit / 700},
-		{"called", `const f = new Function("o", "let s = 0; for (const k in o) s += o[k].length; return s + " + i); f({})`, limit / 1000},
-		{"long", `const f = new Function("a", "a = a * 2 + 1; if (a > 1e6) a = a.x;".repeat(100) + i); f(1)`, limit / 10000},
+		{"not called", `const f = new Function("a", "return a + " + i)`, 50, [2]float64{1200, 750}},
+		{"called", `const f = new Function("o", "let s = 0; for (const k in o) s += o[k].length; return s + " + i); f({})`, 50, [2]float64{2000, 1200}},
+		{"long", `const f = new Function("a", "a = a * 2 + 1; if (a > 1e6) a = a.x;".repeat(100) + i); f(1)`, 5, [2]float64{14000, 11000}},
 	} {
 		for _, jit := range []bool{false, true} {
 			if jit && !jitBuilt {
@@ -88,14 +94,18 @@ func TestMemoryLimitCountsCode(t *testing.T) {
 			}
 			r := newTestRuntime(t, Config{MemoryLimit: limit, JIT: jit, test: &testConfig{heapChecks: &heap.Checks{}}})
 			r.SetEvaluator(captureEvaluator)
+			r.defMethod(r.global, "look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				return Undefined, r.measureMemory(0)
+			})
 			stressRun(t, r, `var n = 0; for (let i = 0; i < 4000; i++) { `+c.src+`; n++ }`)
-			_, err := r.Run(compileForTest(t, `n = 0; var keep = []; for (let i = 0; i < 1e5; i++) { `+c.src+`; keep.push(f); n = i }`))
+			_, err := r.Run(compileForTest(t, `n = 0; var keep = []; for (let i = 0; i < 1e5; i++) { `+c.src+`; keep.push(f); n = i; if (i % `+fmt.Sprint(c.look)+` == 0) look() }`))
 			if !errors.Is(err, ErrMemoryLimit) {
 				t.Fatalf("%s, JIT %v: functions kept without end: %v, want %v", c.name, jit, err, ErrMemoryLimit)
 			}
 			n, _ := r.GetProp(Obj(r.Global()), r.Intern("n"))
-			if got := n.Number(); got > c.most || got < c.most/8 {
-				t.Errorf("%s, JIT %v: %v functions kept at %d bytes, want %v at the most and an eighth of that at the least", c.name, jit, got, limit, c.most)
+			most := limit/c.least[8/unsafe.Sizeof(uintptr(0))-1] + float64(c.look)
+			if got := n.Number(); got > most || got < most/4 {
+				t.Errorf("%s, JIT %v: %v functions kept at %d bytes, want %.0f at the most and a quarter of that at the least", c.name, jit, got, limit, most)
 			}
 		}
 	}

@@ -77,7 +77,7 @@ func TestJITCallsOfGoAtLoops(t *testing.T) {
 		countErrorf(t, "integers retried %d times", tries)
 	}
 	if calls, entries := e.ssaStats.goCalls-calls, e.ssaStats.entries-entries; entries != tries || calls > tries*jitSSAProbe {
-		t.Fatalf("integers, judged not to pay, was entered again: %d calls of Go, %d entries, %d retries", calls, entries, tries)
+		countFatalf(t, "integers, judged not to pay, was entered again: %d calls of Go, %d entries, %d retries", calls, entries, tries)
 	}
 }
 

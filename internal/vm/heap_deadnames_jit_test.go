@@ -7,6 +7,22 @@ import "reflect"
 func init() {
 	// The lists a prune left are compared with, by their arrays, never read.
 	deadPassed[reflect.TypeFor[jitPruneMark]()] = true
+	// A compile in the background is its worker's until it is done, its
+	// workspace too. It is waited for, not installed, and walked as it is; one
+	// that no worker is given is nobody's to write.
+	deadStill = func(r *Runtime) {
+		if r.jit == nil {
+			return
+		}
+		for _, j := range r.jit.regJobs {
+			if !j.unstarted {
+				<-j.done
+			}
+		}
+		for _, j := range r.jit.blJobs {
+			<-j.done
+		}
+	}
 	first := func(r *Runtime) {
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)

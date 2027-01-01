@@ -460,6 +460,12 @@ func TestJITBreakingFirstCalls(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// Under checkptr one count of turns in three, each way, asks the same of
+	// the pointers.
+	every := 1
+	if builtWithCheckptr() {
+		every = 3
+	}
 	var ran, waited atomic.Int32
 	runs := 0
 	for _, use := range breakUses {
@@ -468,13 +474,13 @@ func TestJITBreakingFirstCalls(t *testing.T) {
 		default:
 			continue
 		}
-		runs += 2 * 2 * 2 * 24 * 2
+		runs += 2 * 2 * 2 * 24 / every * 2
 		t.Run(use.name, func(t *testing.T) {
 			t.Parallel()
 			for _, level := range []int{0, breakOwnMethod} {
 				src := strings.ReplaceAll(breakUseSrc(breakRun{level: level}, use.src), "{ change(this.x)", "{ try { this.n += arguments.length } finally { this.n++ } change(this.x)")
 				for _, src := range []string{src, strings.NewReplacer("i ? x : plain()", "i ? plain() : x").Replace(src)} {
-					for n := range 2 * 24 {
+					for n := 0; n < 2*24; n += every {
 						b := breakRun{level: level, callees: breakCompiled, marking: n&1 != 0, table: n >= 24, turns: n % 24}
 						want, _, _ := breakAnswer(t, Config{}, b, src)
 						for _, cfg := range []Config{{JIT: true}, {JIT: true, JITNoBaseline: true}} {

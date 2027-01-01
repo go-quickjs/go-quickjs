@@ -662,6 +662,7 @@ func TestShapeTreeHoldsWhatLives(t *testing.T) {
 func TestShapeTreeMadeUpKeysStayLive(t *testing.T) {
 	// Serial: forces collections (runtime.GC, liveShapes), each a cycle
 	// over the process's heap, and reads the process's heap.
+	collectSeldom(t, 3000)
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `

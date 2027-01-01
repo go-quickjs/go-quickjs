@@ -51,7 +51,7 @@ func TestJITRegCallRoom(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	for _, marking := range []bool{false, true} {
+	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)

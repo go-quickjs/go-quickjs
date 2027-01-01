@@ -172,10 +172,30 @@ func scanWiped(a *[4096]uintptr) {
 
 // scanRead is the string r names, unless it was freed.
 func scanRead(h *Heap, r Ref) string {
-	if h.Poisoned(r) {
+	if !scanHas(h, h.cage.ptrAt(r)) || h.Poisoned(r) {
 		return "freed"
 	}
 	return h.CopyGo(r)
+}
+
+// scanText is the n bytes at p, unless they are no memory of the heap's any more.
+func scanText(h *Heap, p unsafe.Pointer, n int) string {
+	if !scanHas(h, p) {
+		return "freed"
+	}
+	return unsafe.String((*byte)(p), n)
+}
+
+// scanHas reports whether p is in h's memory. With 32 bits a mapping whose objects are
+// all dead goes back to the system in the collection that finds them so, and another heap
+// of the process may have the address at once: TestStackScanRandom's, whose objects have
+// the same words in them.
+func scanHas(h *Heap, p unsafe.Pointer) bool {
+	if is64Bit == 1 {
+		return true // the addresses are the heap's until it closes
+	}
+	_, ok := h.cage.dir.ValidateAndSlice(uintptr(p), 1)
+	return ok
 }
 
 // scanForms are the forms a variable of Go may hold a reference in, the only
@@ -198,32 +218,32 @@ var scanForms = []struct {
 	{"a reference into an object", "insi", func(h *Heap, collect func()) string {
 		o := scanMake(h, "insi") + StringHdrSize>>refShift
 		collect()
-		return unsafe.String((*byte)(h.Ptr(o)), 4)
+		return scanText(h, h.Ptr(o), 4)
 	}},
 	{"a reference into a large object", "large", func(h *Heap, collect func()) string {
 		o := scanLarge(h)
 		collect()
-		return unsafe.String((*byte)(h.Ptr(o)), 5)
+		return scanText(h, h.Ptr(o), 5)
 	}},
 	{"a field's address", "ldfi", func(h *Heap, collect func()) string {
 		p := scanField(h)
 		collect()
-		return unsafe.String(p, 4)
+		return scanText(h, unsafe.Pointer(p), 4)
 	}},
 	{"the address of an object's end", "endendendendendx", func(h *Heap, collect func()) string {
 		p := scanEnd(h)
 		collect()
-		return unsafe.String((*byte)(unsafe.Add(p, -16)), 16)
+		return scanText(h, unsafe.Add(p, -16), 16)
 	}},
 	{"a reference as a byte offset", "shiftshift", func(h *Heap, collect func()) string {
 		o := scanShift(h)
 		collect()
-		return unsafe.String((*byte)(h.Ptr(refAt(o+StringHdrSize))), 10)
+		return scanText(h, h.Ptr(refAt(o+StringHdrSize)), 10)
 	}},
 	{"a field's byte offset", "shiftshift", func(h *Heap, collect func()) string {
 		o := scanShiftField(h)
 		collect()
-		return unsafe.String((*byte)(h.Ptr(refAt(o))), 10)
+		return scanText(h, h.Ptr(refAt(o)), 10)
 	}},
 	{"the distance from the heap's base", "deltadelta", func(h *Heap, collect func()) string {
 		d := scanDelta(h)
@@ -263,7 +283,7 @@ var scanForms = []struct {
 		p, n, s := scanLoop(h)
 		for i := range n {
 			collect()
-			s += string(rune(*(*byte)(unsafe.Add(p, i))))
+			s += scanText(h, unsafe.Add(p, i), 1)
 		}
 		return s
 	}},
@@ -271,7 +291,7 @@ var scanForms = []struct {
 		p, n, s := scanLoop(h)
 		for end := unsafe.Add(p, n); p != end; p = unsafe.Add(p, 1) {
 			collect()
-			s += string(rune(*(*byte)(p)))
+			s += scanText(h, p, 1)
 		}
 		return s
 	}},
@@ -698,6 +718,9 @@ func scanSpareLeft(t *testing.T, major bool) {
 	} else {
 		h.CollectMinor()
 	}
+	if !spareThere(&spare) {
+		t.Fatalf("major %v: the words above the outermost frame are not what was written there: the test shows nothing", major)
+	}
 	if n := scanSpareKept(h, &spare); n != 0 {
 		t.Errorf("major %v: %d of %d words above the outermost frame keep an object", major, n, len(spare))
 	}
@@ -710,18 +733,45 @@ func scanSpareLeft(t *testing.T, major bool) {
 // returns their complements, which no scan takes for them, and one more.
 //
 //go:noinline
-//go:nocheckptr
 func scanSpare(h *Heap) (spare [stackSpare]uintptr, held Ref) {
-	_, top := goStackTop()
 	for i := range spare {
-		ref := uintptr(scanMake(h, "sparespare"))
-		spare[i] = ^ref
-		*(*uintptr)(unsafe.Add(unsafe.Pointer(nil), top-uintptr(i+1)*wordSize)) = ref
+		spare[i] = ^uintptr(scanMake(h, "sparespare"))
 	}
+	writeSpare(&spare)
 	// On a 32-bit system a reference is an address, and so may be that of the
 	// end of the object before it.
 	scanMake(h, "between")
 	return spare, scanMake(h, "heldheld")
+}
+
+// writeSpare writes the complements of spare's words to the stack's spare
+// ones, the first to the outermost. It finds the stack's end itself and calls
+// nothing by which the stack could move before all are written: any other call
+// may have Go move it, and the end of before is then memory that Go has given
+// to something else.
+//
+//go:noinline
+//go:nosplit
+//go:nocheckptr
+//go:norace
+func writeSpare(spare *[stackSpare]uintptr) {
+	_, top := goStackTop()
+	for i := range spare {
+		*(*uintptr)(unsafe.Add(unsafe.Pointer(nil), top-uintptr(i+1)*wordSize)) = ^spare[i]
+	}
+}
+
+// spareThere reports whether the stack's spare words are the complements of
+// spare's: Go takes them with it as it moves the stack.
+func spareThere(spare *[stackSpare]uintptr) bool {
+	var words [stackSpare]uintptr
+	copyStack(words[:], 0, len(words))
+	for i, w := range words {
+		if w != ^spare[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // TestClearStack: what a call that is over left on the stack is gone after

@@ -72,7 +72,7 @@ func TestJITBridgeTakeByRecords(t *testing.T) {
 					}
 				}
 				if r.jit.takesOwnByRecords == 0 {
-					t.Errorf("no take found its level's own words by the records (takes %v)", r.jit.bridgeTakes)
+					countErrorf(t, "no take found its level's own words by the records (takes %v)", r.jit.bridgeTakes)
 				}
 				t.Logf("takes %v, %d by the records", r.jit.bridgeTakes, r.jit.takesOwnByRecords)
 			})

@@ -1,6 +1,7 @@
 package jit
 
 import (
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -41,7 +42,7 @@ func TestEngineHeapApplyExit(t *testing.T) {
 
 	// Simulated 8-byte aligned cage memory holding a closed Cell (16 bytes:
 	// Header{Kind,Flags,Aux16,Aux32} + Value) and an open stack slot.
-	var cage [16]uint64
+	cage := onHeap([16]uint64{})
 	cageBase := uintptr(unsafe.Pointer(&cage[0]))
 	// Cell at word index 2 (ref = 2, byte offset 16): Aux32 points to word 3
 	// (ref = 3, byte offset 24), where Value = TagString | 77 lives.
@@ -54,7 +55,7 @@ func TestEngineHeapApplyExit(t *testing.T) {
 	upvals := [1]uint32{cellRef}
 
 	// Frame slots: 5 locals + 4 operands + header slot (at operand index 4).
-	var frame [16]uint64
+	frame := onHeap([16]uint64{})
 	for i := range frame {
 		frame[i] = enc.Undefined
 	}
@@ -83,7 +84,7 @@ func TestEngineHeapApplyExit(t *testing.T) {
 	}
 	ef.Header[abi.LevelUpvalues] = 4
 
-	desc := &abi.ExitDescriptor{
+	desc := onHeap(abi.ExitDescriptor{
 		Kind:      uint32(abi.ExitDeopt),
 		PC:        12,
 		Depth:     0,
@@ -92,11 +93,11 @@ func TestEngineHeapApplyExit(t *testing.T) {
 		Root:      1,
 		LocalsReg: 4,
 		StackReg:  5,
-	}
+	})
 
-	var in abi.InWords
+	in := onHeap(abi.InWords{})
 	var ctx abi.Context
-	ctx.SetIns(&in)
+	ctx.SetIns(in)
 	ctx.CageBase = cageBase
 	ctx.ObjCageBase = cageBase - uintptr(enc.TagObject<<3)
 	ctx.ExitKind = abi.ExitTable
@@ -110,6 +111,8 @@ func TestEngineHeapApplyExit(t *testing.T) {
 	var scratch ExitScratch
 	var notes ExitNotes
 	refs := scratch.Apply(&ctx, &notes)
+	runtime.KeepAlive(desc)
+	runtime.KeepAlive(cage)
 
 	// Slot 0: boxed Object Ref.
 	if want := enc.TagObject | 0x1234; frame[0] != want {
@@ -155,7 +158,7 @@ func TestEngineHeapExpandCallAndGoCall(t *testing.T) {
 	t.Parallel()
 	enc := engineHeapTestEncoding()
 
-	var frame [16]uint64
+	frame := onHeap([16]uint64{})
 	for i := range frame {
 		frame[i] = enc.Undefined
 	}
@@ -176,7 +179,7 @@ func TestEngineHeapExpandCallAndGoCall(t *testing.T) {
 		ef.Header[i] = -1
 	}
 
-	callSt := &abi.CallState{
+	callSt := onHeap(abi.CallState{
 		PC:         7,
 		Depth:      1,
 		Site:       2,
@@ -185,22 +188,23 @@ func TestEngineHeapExpandCallAndGoCall(t *testing.T) {
 		Records: []abi.CallRecord{
 			{Slot: 0, At: 0},
 		},
-	}
+	})
 
-	var in abi.InWords
+	in := onHeap(abi.InWords{})
 	var ctx abi.Context
-	ctx.SetIns(&in)
+	ctx.SetIns(in)
 	ctx.Locals = unsafe.Pointer(&frame[0])
 	ctx.Stack = unsafe.Pointer(&frame[5])
 	ctx.CallState = uintptr(unsafe.Pointer(callSt))
 
 	ExpandCall(&ctx)
+	runtime.KeepAlive(callSt)
 	if ctx.Records != 1 || ctx.Record[0].Word != wantObj {
 		t.Fatalf("ExpandCall: records=%d word=%#x", ctx.Records, ctx.Record[0].Word)
 	}
 
 	// Verify ExpandGoCall reads 8-byte frame word without touching RefOffset.
-	goSt := &abi.GoCallState{
+	goSt := onHeap(abi.GoCallState{
 		Op:    1,
 		Keep:  2,
 		Enc:   &enc,
@@ -209,9 +213,11 @@ func TestEngineHeapExpandCallAndGoCall(t *testing.T) {
 			{Kind: abi.GoArgWord, At: abi.FrameOffset(0)},
 			{Kind: abi.GoArgConst, Word: wantStr},
 		},
-	}
+	})
 	ctx.GoState = uintptr(unsafe.Pointer(goSt))
 	ExpandGoCall(&ctx)
+	runtime.KeepAlive(goSt)
+	runtime.KeepAlive(in)
 	if ctx.GoArgs[0].Num != wantObj || ctx.GoArgs[0].Ref != 0 || ctx.GoArgs[1].Num != wantStr || ctx.GoArgs[1].Ref != 0 {
 		t.Fatalf("ExpandGoCall: args=%+v", ctx.GoArgs[:2])
 	}

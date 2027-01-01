@@ -348,7 +348,9 @@ func TestWarmMemoryIsLookedAt(t *testing.T) {
 func TestWarmMemoryGivenBackInUse(t *testing.T) {
 	t.Parallel()
 	unfenced(t, "it keeps no memory for its next use")
-	h := warmed(t, nil)
+	// With hooks its warm memory is none of the process's, of which other tests' heaps
+	// beside it may have come to the most there is (warmMost).
+	h := warmed(t, &ReserveHooks{})
 	c := h.cage
 	stop, done := make(chan struct{}), make(chan struct{})
 	var gone atomic.Int32

@@ -139,7 +139,7 @@ func TestJITExitTakenThenCall(t *testing.T) {
 			}
 		}
 		if native && r.jit.lazyExits == 0 {
-			t.Errorf("no level left at a native call")
+			countErrorf(t, "no level left at a native call")
 		}
 		return r.strGo(v.String()), after
 	}
@@ -309,7 +309,7 @@ func TestJITExitTakenRunEnds(t *testing.T) {
 						next()
 					}
 					if native && r.jit.lazyExits == 0 {
-						t.Errorf("no level left at a native call")
+						countErrorf(t, "no level left at a native call")
 					}
 					return strings.Join(out, "\n")
 				}

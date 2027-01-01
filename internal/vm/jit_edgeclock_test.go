@@ -249,7 +249,7 @@ func TestJITWorkIsEdgesRun(t *testing.T) {
 				stretches, bridged = l.ssaStats.work-stretches, l.bridgeWork-bridged
 				t.Logf("work %d in stretches, %d in the bridge's levels; a turn's length %d", stretches, bridged, e.loopMean)
 				if entry == "bridge" && bridged == 0 {
-					t.Error("no work of a level the bridge entered counted")
+					countErrorf(t, "no work of a level the bridge entered counted")
 				}
 				if low, high := uint64(c*(n-1)*e.loopMean), uint64(c*(n+1)*e.loopMean+c*100); stretches+bridged < low || stretches+bridged > high {
 					t.Errorf("turn credited work %d, want the edges it ran at %d each: %d to %d", stretches+bridged, e.loopMean, low, high)

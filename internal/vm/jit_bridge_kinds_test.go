@@ -161,7 +161,7 @@ func TestBridgeConstruct(t *testing.T) {
 				t.Fatalf("got %.300s\nwant %.300s", got, want)
 			}
 			if ins == 0 {
-				t.Error("no construction entered its constructor's code by the bridge")
+				countErrorf(t, "no construction entered its constructor's code by the bridge")
 			}
 		})
 	}
@@ -232,7 +232,7 @@ func TestBridgeKeptArguments(t *testing.T) {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 			if ins == 0 {
-				t.Error("no call of a callee that keeps its arguments entered its code by the bridge")
+				countErrorf(t, "no call of a callee that keeps its arguments entered its code by the bridge")
 			}
 		})
 	}
@@ -501,7 +501,7 @@ func TestBridgeConstructKeptArguments(t *testing.T) {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 			if ins == 0 {
-				t.Error("no construction entered its constructor's code by the bridge")
+				countErrorf(t, "no construction entered its constructor's code by the bridge")
 			}
 		})
 	}
@@ -550,7 +550,7 @@ func TestBridgeConstructPlainHandlers(t *testing.T) {
 				t.Fatalf("got %.300s\nwant %.300s", got, want)
 			}
 			if ins == 0 {
-				t.Error("no plain-handler construction entered its constructor by the bridge")
+				countErrorf(t, "no plain-handler construction entered its constructor by the bridge")
 			}
 		})
 	}

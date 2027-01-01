@@ -3157,8 +3157,13 @@ func TestJITPromotionRuntimeIsolation(t *testing.T) {
 }
 
 func TestJITPromotionKeepsFramelessCalls(t *testing.T) {
-	// Serial: the collector is held. A cycle of it that ends in the loop has
-	// a check made at one of the calls, which arms f's count.
+	// Serial: the collector is held, and its cycles are counted. One that is
+	// counted while the loop runs has the check at its next back edge let go
+	// of the call caches (releaseRegCallsAtCycle): the call after it misses,
+	// goes through Go and gives f the JIT's state. Held, the collector still
+	// runs a cycle that the process's memory limit asks for, and one from
+	// before may be counted late. So a run that gives f state is judged only
+	// if no count came into it, and is made again otherwise.
 	holdCollector(t)
 	// The optimizing tier alone: f's calls give f none of its state.
 	// That holds while f's count is left at its first run's end, -1
@@ -3169,22 +3174,39 @@ func TestJITPromotionKeepsFramelessCalls(t *testing.T) {
 	// counted toward its budget: f is then given the optimizing tier's
 	// state and code with either tier.
 	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
-	r := newTestRuntime(t, Config{JIT: true})
-	jitDefaultsForTest(r)
-	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
-	v, err := r.Run(compileForTest(t, `function f(a) { return a+1 } var result; for(var i=0;i<1000;i++) result=f(i); result`))
-	if err != nil || v.Number() != 1000 {
-		t.Fatalf("frameless calls = %v, %v", v, err)
+	hot := func() bool {
+		r := newTestRuntime(t, Config{JIT: true})
+		jitDefaultsForTest(r)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+		v, err := r.Run(compileForTest(t, `function f(a) { return a+1 } var result; for(var i=0;i<1000;i++) result=f(i); result`))
+		if err != nil || v.Number() != 1000 {
+			t.Fatalf("frameless calls = %v, %v", v, err)
+		}
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
+		return r.jitRegLifeIfAny(cl) != nil || r.jitRegHas(cl)
 	}
-	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// Register code: f's calls, which the interpreter answers without
 	// a frame, give f no budget, nor code. The loop of the script
 	// running them is given its state once its back edges have done
 	// V8's work for feedback allocation (jitBudgetForFeedback), less
 	// than its thousand turns, where the stack form's is given it at
 	// a sample, a full back-edge budget (1,024).
-	if r.jitRegLifeIfAny(cl) != nil || r.jitRegHas(cl) {
-		countFatalf(t, "frameless calls accumulated framed hotness")
+	const attempts = 10
+	for attempt := 1; ; attempt++ {
+		e := gcEpoch.Load()
+		if !hot() {
+			return
+		}
+		if gcEpoch.Load() == e {
+			countFatalf(t, "frameless calls accumulated framed hotness")
+			return
+		}
+		if attempt == attempts {
+			countFatalf(t, "frameless calls accumulated framed hotness in %d runs, each with a cycle of the collector's counted in it", attempt)
+			return
+		}
+		t.Logf("attempt %d: a cycle of the collector's was counted during the calls; running them again", attempt)
+		nativeSettled()
 	}
 }
 
@@ -3343,7 +3365,14 @@ func BenchmarkJITCallPromotion(b *testing.B) {
 						}
 						v, err := r.Run(p)
 						native := r.jit != nil && r.jit.entries != 0
-						coldState := r.jit != nil
+						// The runtime's own state is made at its first run of a
+						// function (jitBLFirstRun), a function's at its second
+						// call (jitRegCallTier): neither is code.
+						coldCode, coldState := false, false
+						if s := r.jit; s != nil {
+							coldCode = s.compiled != 0 || s.blCompiles != 0 || len(s.regCache) != 0
+							coldState = len(s.regLearned) != 0
+						}
 						r.Close()
 						r.ReleaseClosed()
 						if err != nil || v.Number() != float64(iterations*(iterations-1)/2) {
@@ -3352,8 +3381,11 @@ func BenchmarkJITCallPromotion(b *testing.B) {
 						if mode != "existing" && (mode == "eager" || calls >= jitInvocationsForFeedback || iterations > backEdgeCheckInterval+1) && !native {
 							b.Fatal("hot benchmark did not enter native code")
 						}
-						if mode == "automatic" && calls < jitInvocationsForFeedback && iterations < backEdgeCheckInterval && coldState {
-							b.Fatal("cold benchmark allocated native state")
+						if mode == "automatic" && calls < jitInvocationsForFeedback && iterations < backEdgeCheckInterval && coldCode {
+							b.Fatal("cold benchmark was given code")
+						}
+						if mode == "automatic" && calls == 1 && iterations < backEdgeCheckInterval && coldState {
+							b.Fatal("a function run once was given the JIT's state of it")
 						}
 					}
 				})
@@ -4019,10 +4051,21 @@ func jitMarkingForTest(t *testing.T) *uint8 {
 // idle runs are the ordinary builds'. Used by the tests whose runs under
 // checkptr are long.
 func jitMarkingModes() []bool {
-	if !allocsOrdinary() {
+	if builtWithCheckptr() {
 		return []bool{true}
 	}
 	return []bool{false, true}
+}
+
+// underCheckptr is all, the settings a test runs its programs under, or
+// under checkptr the last n of them alone: whether a pointer is made
+// rightly one pass over each path answers, and code left part way and
+// entered again takes the paths of the code that is not, and more.
+func underCheckptr[T any](all []T, n int) []T {
+	if builtWithCheckptr() {
+		return all[len(all)-n:]
+	}
+	return all
 }
 
 // jitClobberStoresForTest has the code the test compiles store pointer
@@ -6512,7 +6555,7 @@ func TestJITSSAProfitReturns(t *testing.T) {
 	proto := r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("T")).value().Object(), r.atoms.intern("prototype")).value().Object()
 	step := r.objFn(r.objGetOwn(proto, r.atoms.intern("step")).value().Object()).closure
 	if e := jitPortCode(r, step); e == nil || !e.entrySlow || e.ssaStats.entries > 2*jitSSAProbe {
-		t.Fatalf("step kept running natively: %+v", e)
+		countFatalf(t, "step kept running natively: %+v", e)
 	}
 	heavy := r.objFn(r.objGetOwn(r.global, r.atoms.intern("heavy")).value().Object()).closure
 	if true && slices.Contains(jitInlinedNamesForTest(r, "drive"), "heavy") {

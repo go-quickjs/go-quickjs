@@ -3,11 +3,13 @@ package stdlib_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/stdlib"
 )
 
@@ -358,7 +360,8 @@ func TestStopEndsOneRun(t *testing.T) {
 // Each callback calls step, and the queue is run by the loop.
 func TestQueueMicrotaskStops(t *testing.T) {
 	t.Parallel()
-	const queue = `var n = 0, kept = []; (() => { for (let i = 0; i < 200000; i++) queueMicrotask(() => { n++; step(i) }) })`
+	queued := apitest.Fewer(200_000, 20_000)
+	queue := `var n = 0, kept = []; (() => { for (let i = 0; i < ` + fmt.Sprint(queued) + `; i++) queueMicrotask(() => { n++; step(i) }) })`
 	enqueue := func(t *testing.T, rt *quickjs.Runtime, step string) {
 		t.Helper()
 		// By a promise's job, as the queue is run at the end of an Eval.
@@ -379,7 +382,7 @@ func TestQueueMicrotaskStops(t *testing.T) {
 		if err := loop.Run(ctx); !errors.Is(err, context.Canceled) {
 			t.Errorf("Run returned %v", err)
 		}
-		if v, err := rt.Eval(`n`); err != nil || v.Int() < 1001 || v.Int() > 150000 {
+		if v, err := rt.Eval(`n`); err != nil || v.Int() < 1001 || v.Int() > queued/4*3 {
 			t.Errorf("%v callbacks ran, %v", v, err)
 		}
 	})
@@ -390,7 +393,7 @@ func TestQueueMicrotaskStops(t *testing.T) {
 		if err := loop.Run(context.Background()); !errors.Is(err, quickjs.ErrMemoryLimit) {
 			t.Errorf("Run returned %v", err)
 		}
-		if v, err := rt.Eval(`kept = null; n`); err != nil || v.Int() < 1001 || v.Int() == 200000 {
+		if v, err := rt.Eval(`kept = null; n`); err != nil || v.Int() < 1001 || v.Int() == queued {
 			t.Errorf("%v callbacks ran, %v", v, err)
 		}
 	})

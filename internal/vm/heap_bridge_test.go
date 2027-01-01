@@ -2,7 +2,9 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,19 +263,34 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 // that a host that calls in often enough missed most of them, and what it
 // had dropped stayed.
 func TestGoCycleIsSeenBesideCalls(t *testing.T) {
-	// Serial: forces collections (runtime.GC).
+	// Serial: forces collections (runtime.GC) and lifts Go's memory limit.
 	if runtime.GOARCH == "wasm" {
 		t.Skip("this waits for a cycle beside its loop, which has the one thread there is to itself")
 	}
+	// Under a limit the process is near to, Go begins the next cycle as one
+	// ends, and there is no look between two.
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64))
 	r := newTestRuntime(t, Config{})
 	// Enough for Go to mark that calls fall into the marking.
 	ballast := make([]*[4]*int, 1<<20)
 	for i := range ballast {
 		ballast[i] = new([4]*int)
 	}
-	const rounds = 60
-	seen := 0
-	for range rounds {
+	// A round is judged if calls came in while Go marked, no cycle began within
+	// the last look, which waits until Go does not mark, and no more than one was
+	// counted since the look before the round: once two are, a look may be made
+	// while Go marks (heap.Looks), and that keeps what was dropped. What runs
+	// beside may begin a cycle at any time.
+	const rounds, most = 20, 200
+	judged, seen, n := 0, 0, 0
+	for ; judged < rounds && n < most; n++ {
+		had := gopace.Passed()
+		for nativeWB.enabled || gopace.Passed() == had {
+			runtime.GC()
+			runtime.Gosched() // for the goroutine that counts it
+		}
+		had = gopace.Passed()
+		r.PollGoGC()
 		slots := r.heap.HostRootsLiveCount()
 		func() { runtime.KeepAlive(r.heap.NewHostRoot(Undefined.HeapValue())) }()
 		var done atomic.Bool
@@ -281,22 +298,37 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 			runtime.GC()
 			done.Store(true)
 		}()
+		looks := 0
 		for !done.Load() {
-			r.PollGoGC()
+			// Only while Go is seen to mark: a look as the marking begins may
+			// read the pointer after it has, about one cycle in ten.
+			if nativeWB.enabled {
+				r.PollGoGC()
+				looks++
+			} else {
+				runtime.Gosched()
+			}
+		}
+		for nativeWB.enabled {
+			runtime.Gosched()
 		}
 		r.PollGoGC()
-		if r.heap.HostRootsLiveCount() == slots {
-			seen++
+		if looks != 0 && !nativeWB.enabled && gopace.Passed()-had <= 1 {
+			judged++
+			if r.heap.HostRootsLiveCount() == slots {
+				seen++
+			}
 		}
-		runtime.GC()
-		r.PollGoGC()
 	}
 	runtime.KeepAlive(ballast)
-	// The marking may begin between the look at the flag and that at the
-	// pointer, which this loop does little else than: about one cycle in ten.
-	// Without the look at the flag half of them and more are missed.
-	if seen < rounds*2/3 {
-		t.Errorf("%d of %d cycles of Go's collector were seen", seen, rounds)
+	t.Logf("%d of %d cycles seen, in %d rounds", seen, judged, n)
+	if judged < rounds {
+		t.Fatalf("%d rounds of %d had calls while Go marked and no other cycle, want %d", judged, n, rounds)
+	}
+	// Without the look at the flag some are missed, where there is more than one
+	// processor.
+	if seen != judged {
+		t.Errorf("%d of %d cycles of Go's collector were seen", seen, judged)
 	}
 }
 

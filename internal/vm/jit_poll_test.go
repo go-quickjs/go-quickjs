@@ -36,6 +36,7 @@ func TestJITRegNativeHonoursLimits(t *testing.T) {
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			collectSeldom(t, 300) // of a heap near its 16 MB
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -71,7 +72,9 @@ func TestJITRegNativeHonoursLimits(t *testing.T) {
 			// The time given only ends a tree nothing stops: how soon the limit
 			// did is judged below. Under GC stress it takes 24 s by itself, and
 			// more than a minute beside other tests or under an emulator.
-			if err := call("tree", 30, 10*time.Minute); !errors.Is(err, ErrMemoryLimit) {
+			if err := call("tree", 30, 10*time.Minute); errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("tree(30): the 10 minutes given were over before the memory limit stopped it, after %d major collections", r.heap.MemoryStats().MajorGCs)
+			} else if !errors.Is(err, ErrMemoryLimit) {
 				t.Errorf("tree(30): %v, want the memory limit's error", err)
 			}
 			if took := time.Since(start); took > 20*time.Second {

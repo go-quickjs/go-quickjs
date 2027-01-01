@@ -194,8 +194,10 @@ func TestPromiseCombinatorsCollect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := r.HeapStats().MinorGCs - before.MinorGCs; n < 2 {
-			t.Errorf("%s: %d minor collections within it, want some", of, n)
+		// Major ones where a run has all be that (QJS_GC_STRESS).
+		after := r.HeapStats()
+		if n := after.MinorGCs - before.MinorGCs + after.MajorGCs - before.MajorGCs; n < 2 {
+			t.Errorf("%s: %d collections within it, want some", of, n)
 		}
 		r.heap.PinValue(p.HeapValue())
 		r.objSetOwnRaw(r.global, r.atoms.intern("all"), p, propDefault)

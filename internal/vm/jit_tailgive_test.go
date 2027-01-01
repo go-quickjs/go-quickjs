@@ -314,7 +314,7 @@ func TestJITTailGiveRefused(t *testing.T) {
 				before, entries := r.RegNativeStats().HostOps, tailGoEntries(r)
 				_, given := tailGiveRun(t, rts, "both", tc.entry, Float(8))
 				if n := tailGoEntries(r) - entries; n < 4 {
-					t.Errorf("Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
+					countErrorf(t, "Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
 				}
 				exits := uint64(0)
 				for op, n := range r.RegNativeStats().HostOps {
@@ -326,11 +326,14 @@ func TestJITTailGiveRefused(t *testing.T) {
 				if e := invalid; e != nil {
 					// Compiled again meanwhile, whose code the frames are
 					// given to: never to the code invalidated.
-					if e.runs != 0 || exits == 0 {
-						t.Errorf("invalidated code held by %d runs; %d calls in tail position left", e.runs, exits)
+					if e.runs != 0 {
+						t.Errorf("invalidated code held by %d runs", e.runs)
 					}
-				} else if given != 0 || exits == 0 {
-					t.Errorf("%d frames given natively, %d calls in tail position left: want none given, the calls left", given, exits)
+				} else if given != 0 {
+					t.Errorf("%d frames given natively, want none", given)
+				}
+				if exits == 0 {
+					countErrorf(t, "no call in tail position left native code")
 				}
 			})
 		}
@@ -533,7 +536,7 @@ func TestJITTailGivenLeavesAfterGo(t *testing.T) {
 			t.Errorf("bothG(8, 5, gH2) = %q, want %q", got, want)
 		}
 		if given == 0 {
-			t.Error("no frame given natively")
+			countErrorf(t, "no frame given natively")
 		}
 	}
 	regFourParallel(t, test)
@@ -587,7 +590,7 @@ function probe(n) { var s = ""; for (var i = 0; i < n; i++) s += even(40 + (i & 
 		regStressForTest(rts[0], jitStressConfig{budget: 1, deopt: 2})
 		tailGiveRun(t, rts, "warm", Float(1))
 		if _, given := tailGiveRun(t, rts, "probe", Float(64)); given == 0 {
-			t.Errorf("no frame given natively")
+			countErrorf(t, "no frame given natively")
 		}
 	}
 	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
@@ -655,7 +658,7 @@ func TestJITTailGivenCapturesClosed(t *testing.T) {
 			}
 		}
 		if rts[0].RegNativeStats().TailsGiven == 0 {
-			t.Error("no frame given natively")
+			countErrorf(t, "no frame given natively")
 		}
 	}
 	regFourParallel(t, test)

@@ -82,6 +82,10 @@ func TestJITInEntersBaselineCode(t *testing.T) {
 	regBothMarking(t, func(t *testing.T) {
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 		defer r.Close()
+		// With the JIT's own budgets: with QJS_JIT_STRESS's of a few
+		// back edges and a collection at every safepoint, a check is due at nearly
+		// every call, and the handlers leave a call where one is to Go.
+		jitDefaultsForTest(r)
 		r.jitState().blFirst = true
 		r.jitCallThreshold, r.jitICThreshold = 400, 30
 		r.SetJITBackground(false)
@@ -122,10 +126,10 @@ func TestJITInEntersBaselineCode(t *testing.T) {
 			}
 		}
 		if tcc == nil || withBL < 4 {
-			t.Errorf("T's run called by jitIn with baseline code in %d steps; want the 4 modes'", withBL)
+			countErrorf(t, "T's run called by jitIn with baseline code in %d steps; want the 4 modes'", withBL)
 		}
 		if dropped < 2 {
-			t.Errorf("T's run called by jitIn with its baseline code dropped in %d steps; want 2 or more", dropped)
+			countErrorf(t, "T's run called by jitIn with its baseline code dropped in %d steps; want 2 or more", dropped)
 		}
 		if tcc != nil && tcc.jitReg != nil && tcc.jitReg.code != nil {
 			t.Errorf("T's run compiled; its calls were to stay jitIn's")

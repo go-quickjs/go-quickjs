@@ -623,6 +623,20 @@ func TestLookAheadToldOfStores(t *testing.T) {
 	}
 }
 
+// The site of an empty array literal notes the layout that arrays start with and tells
+// nobody: the mark has reached it by the look (heap's noteReached). It is that one
+// whatever a script has done to Array.prototype meanwhile.
+func TestLookAheadLetsTheArraysLayoutPass(t *testing.T) {
+	t.Parallel()
+	const p = `Object.setPrototypeOf(Array.prototype, {}); `
+	for _, store := range []string{`empty()`, p + `empty()`, `Array.prototype.more = 1; empty()`, p + `[1]; ` + p + `empty(); ` + p + `[2]`} {
+		c := toldCase{name: "an empty array", fn: "empty", warm: `function empty() { return [] }`, store: store}
+		if found := c.run(t, toldRuntime(t, Config{}, testConfig{}), true); found != "" {
+			t.Errorf("%s: %s", store, found)
+		}
+	}
+}
+
 // toldRuntime is a runtime whose marks go on by the test's minor collections alone.
 func toldRuntime(t *testing.T, cfg Config, test testConfig) *Runtime {
 	t.Helper()

@@ -179,7 +179,7 @@ func TestJITScrubsWhatNoVisitTook(t *testing.T) {
 	}
 	for _, major := range []bool{false, true} {
 		c := r.jit.ssaCtxs[0]
-		st := &abi.GoCallState{Op: uint64(ssa.GoCall) | abi.GoCallMethod<<abi.GoOpKindShift}
+		st := onHeap(abi.GoCallState{Op: uint64(ssa.GoCall) | abi.GoCallMethod<<abi.GoOpKindShift})
 		o := r.NewObject()
 		c.GoState = uintptr(unsafe.Pointer(st))
 		c.GoArgs[0].Num = uint64(Obj(o))

@@ -530,7 +530,7 @@ func TestJITBridgeTakesJudgedByTheirCallsOfGo(t *testing.T) {
 		t.Fatal("no level of g's the bridge entered was taken over at its call of Go")
 	}
 	if g.life.entrySlow || g.life.slowJudged != 0 {
-		t.Errorf("g judged slow %d times (slow now %v), %d takes", g.life.slowJudged, g.life.entrySlow, g.life.takes)
+		countErrorf(t, "g judged slow %d times (slow now %v), %d takes", g.life.slowJudged, g.life.entrySlow, g.life.takes)
 	}
 	h := jitClosureOfForTest(t, r, "h").closureCode.jitReg
 	if h == nil || h.life == nil || h.life.takes == 0 {

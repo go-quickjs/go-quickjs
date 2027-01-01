@@ -637,6 +637,10 @@ func TestJITCallFeedbackThrough(t *testing.T) {
 	}
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
+	// Whatever QJS_JIT_STRESS says: a function compiled at its first call, with
+	// a check at each back edge, runs its loop natively before the call handler
+	// has met the built-in, which it is to note.
+	jitDefaultsForTest(r)
 	r.SetJITWarmUp(1<<20, 1<<20)
 	const setup = `
 		function f1(x) { return this.k + x }

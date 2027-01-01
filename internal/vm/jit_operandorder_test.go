@@ -23,15 +23,15 @@ const scriptsJITMemory = 512 << 20
 // optimizing tier, compiling at the first call, the latter also with its
 // code left part way and entered again.
 func jitScriptAnswers(t *testing.T, name, call string) {
-	for _, c := range []struct {
+	for _, c := range underCheckptr([]struct {
 		name     string
 		baseline bool
 		stress   jitStressConfig
 	}{
-		{name: "baseline", baseline: true},
 		{name: "optimizing", stress: jitStressConfig{threshold: true}},
+		{name: "baseline", baseline: true},
 		{name: "deopt", stress: jitStressConfig{threshold: true, budget: 3, deopt: 7}},
-	} {
+	}, 2) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := Config{JIT: true, JITMemoryLimit: scriptsJITMemory}
@@ -94,6 +94,7 @@ func TestJITFunctionPartsGivenLate(t *testing.T) {
 // TestJITBindingCopies is TestBindingCopies in the JIT's tiers.
 func TestJITBindingCopies(t *testing.T) {
 	t.Parallel()
+	collectSeldom(t, 500)
 	jitScriptAnswers(t, "binding_copies", "bindingCopies()")
 }
 

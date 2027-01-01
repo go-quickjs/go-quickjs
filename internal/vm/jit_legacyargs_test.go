@@ -76,7 +76,7 @@ func TestJITLegacyArgumentsOfConversions(t *testing.T) {
 				}
 				// A form of valueOf or toString alone is the routine's.
 				if _, calls, _ := r.JITCompareCounts(); c.want == "0:undefined" && !strings.Contains(c.src, "hinted") && s.name == "default" && r.jitInOn() && calls == 0 {
-					t.Errorf("%s: %s: the native routine called no method", c.name, c.src)
+					countErrorf(t, "%s: %s: the native routine called no method", c.name, c.src)
 				}
 			}
 		})

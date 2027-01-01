@@ -1458,17 +1458,6 @@ func compileNativeAt(p *ir.Program, l layout, opts mir.Options, at int) (*compil
 	return &compiled{f, mc, code}, nil
 }
 
-// onHeap is a pointer to a copy of v on the heap. A context names some
-// blocks by their address, a uintptr -- its In words, a call's state, an
-// exit's description -- which neither makes a block escape nor is followed
-// as a goroutine's stack moves: a block of a test's own frame, kept alive
-// all the same, was left behind as the stack grew, the context naming the
-// old stack. A value returned by a function that is not inlined is always
-// on the heap.
-//
-//go:noinline
-func onHeap[T any](v T) *T { return &v }
-
 // nativeMismatch enters native code and the SSA evaluator at pc on the same
 // slots, with polls every poll back-edges (0: none), and describes any
 // difference in exit, return word or frame; "" if there is none.
@@ -2754,7 +2743,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 
 	t.Run("ApplyExit", func(t *testing.T) {
 		t.Parallel()
-		var slots [12]testValue
+		slots := onHeap([12]testValue{})
 		for i := 2; i < 9; i++ {
 			slots[i] = stale
 		}
@@ -2785,7 +2774,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 
 	t.Run("ExpandCall", func(t *testing.T) {
 		t.Parallel()
-		var slots [12]testValue
+		slots := onHeap([12]testValue{})
 		for i := 2; i < 6; i++ {
 			slots[i] = stale
 		}
@@ -2825,7 +2814,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 
 	t.Run("FrameArgs", func(t *testing.T) {
 		t.Parallel()
-		var slots [12]testValue
+		slots := onHeap([12]testValue{})
 		arg0 := testValue(0x3ff0000000000000)
 		arg1 := testValue(0x4000000000000000)
 		slots[2], slots[3] = arg0, arg1
@@ -2855,7 +2844,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 
 	t.Run("ApplyExitShadowSameAddr", func(t *testing.T) {
 		t.Parallel()
-		var slots [12]testValue
+		slots := onHeap([12]testValue{})
 		live := testValue(heap.TagObject | 0x33)
 		for _, i := range []int{2, 4, 5} {
 			slots[i] = stale
@@ -2891,7 +2880,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 
 	t.Run("ApplyExitOriginSameAddr", func(t *testing.T) {
 		t.Parallel()
-		var slots [12]testValue
+		slots := onHeap([12]testValue{})
 		live := testValue(heap.TagObject | 0x33)
 		for _, i := range []int{2, 4, 5} {
 			slots[i] = stale
@@ -2969,26 +2958,26 @@ func growStack(n int) int {
 // is at), and moves the locals' register of an exit of its own code.
 func TestRebaseExitLocalsReadsNoDescription(t *testing.T) {
 	t.Parallel()
-	var from, to, other [2]testValue
+	from, to, other := onHeap([2]testValue{}), onHeap([2]testValue{}), onHeap([2]testValue{})
 	s := &SSACode{exits: []*abi.ExitDescriptor{{LocalsReg: 3}}}
 	word := func(p *[2]testValue) uint64 { return uint64(uintptr(unsafe.Pointer(p))) }
 	ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: 1}
-	ctx.Regs[3], ctx.Regs[4] = word(&from), word(&from)
-	s.RebaseExitLocals(ctx, unsafe.Pointer(&from), unsafe.Pointer(&to))
-	if ctx.Regs[3] != word(&to) || ctx.Regs[4] != word(&from) {
-		t.Errorf("registers 3 and 4 are %#x and %#x, want the locals' moved to %#x alone", ctx.Regs[3], ctx.Regs[4], word(&to))
+	ctx.Regs[3], ctx.Regs[4] = word(from), word(from)
+	s.RebaseExitLocals(ctx, unsafe.Pointer(from), unsafe.Pointer(to))
+	if ctx.Regs[3] != word(to) || ctx.Regs[4] != word(from) {
+		t.Errorf("registers 3 and 4 are %#x and %#x, want the locals' moved to %#x alone", ctx.Regs[3], ctx.Regs[4], word(to))
 	}
-	ctx.Regs[3] = word(&other)
-	s.RebaseExitLocals(ctx, unsafe.Pointer(&from), unsafe.Pointer(&to))
-	if ctx.Regs[3] != word(&other) {
+	ctx.Regs[3] = word(other)
+	s.RebaseExitLocals(ctx, unsafe.Pointer(from), unsafe.Pointer(to))
+	if ctx.Regs[3] != word(other) {
 		t.Error("a register that was not at the frame was moved")
 	}
-	ctx.ExitKind, ctx.Regs[3] = abi.ExitHost, word(&from)
-	s.RebaseExitLocals(ctx, unsafe.Pointer(&from), unsafe.Pointer(&to))
-	(&SSACode{}).RebaseExitLocals(&abi.Context{ExitKind: abi.ExitTable, ExitDesc: 1}, unsafe.Pointer(&from), unsafe.Pointer(&to))
-	if ctx.Regs[3] != word(&from) {
+	ctx.ExitKind, ctx.Regs[3] = abi.ExitHost, word(from)
+	s.RebaseExitLocals(ctx, unsafe.Pointer(from), unsafe.Pointer(to))
+	(&SSACode{}).RebaseExitLocals(&abi.Context{ExitKind: abi.ExitTable, ExitDesc: 1}, unsafe.Pointer(from), unsafe.Pointer(to))
+	if ctx.Regs[3] != word(from) {
 		t.Error("an exit that wrote its frame itself was moved")
 	}
-	runtime.KeepAlive(&from)
-	runtime.KeepAlive(&other)
+	runtime.KeepAlive(from)
+	runtime.KeepAlive(other)
 }

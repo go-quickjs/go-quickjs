@@ -296,11 +296,23 @@ param 1: 0,11,12,d|21,31/22,32 0,0,11,12,d|21,31/22,32 0,11,12,d|21,31/22,32 0,1
 param 2: 0,1,12,d|22,32 0,0,1,1,12,d|22,32 0,1,12,d|22,32 0,1,12,d|22,32 0,1,12,d|22,32 0,1,12,d|22,32
 `
 
-// runCursorsAgain runs cursorsAgain, genCursorsAgain and endedPatterns so many
-// times over in r.
+// runCursorsAgain runs cursorsAgain and genCursorsAgain so many times over in r.
 func runCursorsAgain(t *testing.T, r *Runtime, rounds int) {
 	t.Helper()
-	for _, c := range [][2]string{{cursorsAgain, cursorsAgainWant}, {genCursorsAgain, genCursorsAgainWant}, {endedPatterns, endedPatternsWant}} {
+	runCursorPrograms(t, r, rounds, [2]string{cursorsAgain, cursorsAgainWant}, [2]string{genCursorsAgain, genCursorsAgainWant})
+}
+
+// runEndedPatterns runs endedPatterns so many times over in r.
+func runEndedPatterns(t *testing.T, r *Runtime, rounds int) {
+	t.Helper()
+	runCursorPrograms(t, r, rounds, [2]string{endedPatterns, endedPatternsWant})
+}
+
+// runCursorPrograms runs each of programs, a source and what it gives, so many
+// times over in r.
+func runCursorPrograms(t *testing.T, r *Runtime, rounds int, programs ...[2]string) {
+	t.Helper()
+	for _, c := range programs {
 		prog := compileForTest(t, c[0])
 		for round := range rounds {
 			v, err := r.Run(prog)
@@ -335,7 +347,9 @@ func TestCursorTakenAgain(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/native=%v", name, native), func(t *testing.T) {
 				t.Parallel()
 				c := c
-				runCursorsAgain(t, newTestRuntime(t, Config{test: &c}.withNative(native)), 10)
+				r := newTestRuntime(t, Config{test: &c}.withNative(native))
+				runCursorsAgain(t, r, 10)
+				runEndedPatterns(t, r, 10)
 			})
 		}
 	}

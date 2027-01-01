@@ -164,11 +164,11 @@ func TestCollectedAsTurnsEnd(t *testing.T) {
 	}
 	// With nothing left to spend, only time gives any, and it is not asked for at
 	// each turn.
-	h.turnTime, h.turnLook = -time.Millisecond, time.Now()
+	h.turnTime, h.turnLook = -time.Hour, time.Now()
 	if turn(turnLarge, true) {
 		t.Error("collected with no time left for it")
 	}
-	h.turnLook = h.turnLook.Add(-turnShare * turnMost)
+	h.turnTime, h.turnLook = 0, h.turnLook.Add(-turnShare*turnMost)
 	for i := range quietTurns {
 		if got, want := turn(0, true), i == quietTurns-1; got != want {
 			t.Fatalf("collected %d turns later: %v, want %v", i+1, got, want)

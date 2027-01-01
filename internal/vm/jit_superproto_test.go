@@ -89,6 +89,9 @@ func TestJITSuperRetry(t *testing.T) {
 		"threshold": {threshold: true},
 		"budget":    {threshold: true, budget: 3, deopt: 7},
 	} {
+		if name == "threshold" && builtWithCheckptr() {
+			continue // As underCheckptr says.
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			osrOwnModes(t, func(t *testing.T, native bool) {

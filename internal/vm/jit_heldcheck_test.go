@@ -229,7 +229,10 @@ func heldFieldsOf(t reflect.Type) []heldField {
 }
 
 // heldFieldsIn adds what the pointers among v's own fields point to, and r's
-// objects.
+// objects. It loads each pointer atomically, since the fields of atomic types
+// are among them, which other goroutines may write: a cleanup of the runtime's
+// takes away what waits for its rest (idleState.rest). The others are written by
+// the runtime's own goroutine alone, which is the one here.
 func heldFieldsIn[T any](h heldSet, r *Runtime, v *T) {
 	for _, f := range heldFieldsOf(reflect.TypeFor[T]()) {
 		at := unsafe.Add(unsafe.Pointer(v), f.off)
@@ -241,7 +244,7 @@ func heldFieldsIn[T any](h heldSet, r *Runtime, v *T) {
 				h.object(r, x.Object())
 			}
 		default:
-			h.add(*(*unsafe.Pointer)(at))
+			h.add(atomic.LoadPointer((*unsafe.Pointer)(at)))
 		}
 	}
 }

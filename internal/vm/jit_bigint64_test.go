@@ -198,7 +198,7 @@ func TestJITBigIntDivideInCallee(t *testing.T) {
 				t.Fatal("rem has no code")
 			}
 			if native && r.jit.bridgeIns == 0 {
-				t.Fatal("the bridge entered no code")
+				countFatalf(t, "the bridge entered no code")
 			}
 			for _, c := range []struct {
 				src  string

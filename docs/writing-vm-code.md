@@ -501,7 +501,8 @@ go test ./internal/cmd/rootcheck                               # all of them, he
 
 - **`QJS_GC_STRESS=major`** or **`minor`**, with `,every=N` for one
   collection to N back edges or calls: collects at every back edge, call and
-  native function's start the runtime can collect at, so that a value which only a Go local
+  native function's start the runtime can collect at, past 500 collections of
+  its heap at ever fewer unless N is given (`,every=1` for each to the end), so that a value which only a Go local
   holds across a call into script is dead when that call returns. Poison is
   on with it.
 - **`QJS_NOSTACKSCAN=1`**: runs every runtime as where the collector cannot

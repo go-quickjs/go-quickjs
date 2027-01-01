@@ -12,7 +12,8 @@ import (
 // script that keeps some.
 type givingHost struct {
 	*droppingHost
-	script []Value
+	script  []Value
+	release func() // of the hold that the last cycle's end left
 }
 
 // treeSize is what a tree has, about: more than any slack of the heap's lines.
@@ -20,13 +21,25 @@ const treeSize = 100 * 4096
 
 func newGivingHost(t *testing.T, steps StepMode) *givingHost {
 	t.Helper()
-	g := &givingHost{droppingHost: newDroppingHost(t, steps)}
+	g := &givingHost{droppingHost: newDroppingHost(t, steps), release: func() {}}
+	t.Cleanup(func() { g.release() })
 	g.h.TraceRoots = func(v *Visitor) {
 		for _, val := range g.script {
 			v.VisitValue(val)
 		}
 	}
 	return g
+}
+
+// cycle is droppingHost's, after which no cycle is asked for until the next: one that began
+// and ended before the heap is told would tell of what was given while this one ran.
+func (g *givingHost) cycle(during func()) {
+	g.t.Helper()
+	g.release()
+	g.droppingHost.cycle(func() {
+		g.release = gopace.Hold()
+		during()
+	})
 }
 
 // tree is an array of 100 strings, the first of which, where one is given, is under.
@@ -50,8 +63,9 @@ func (g *givingHost) tree(under ...Value) Value {
 }
 
 // trees is n trees that the host is given and holds.
-func (g *givingHost) trees(n int) (cells []*RootCell) {
+func (g *givingHost) trees(n int) []*RootCell {
 	g.t.Helper()
+	cells := cellList(n)
 	for range n {
 		cells = append(cells, g.h.NewHostRoot(g.tree()))
 	}
@@ -173,7 +187,8 @@ func TestYoungPayloadsAreNotKept(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// Serial: forces collections (runtime.GC).
 			g := newGivingHost(t, steps)
-			give := func(vals ...Value) (cells []*RootCell) {
+			give := func(vals ...Value) []*RootCell {
+				cells := cellList(len(vals))
 				for _, v := range vals {
 					cells = append(cells, g.h.NewHostRoot(v))
 				}
@@ -234,6 +249,11 @@ func TestPayloadsWhileAMarkIsOpen(t *testing.T) {
 		}
 	}
 	h.CollectMinor()
+	if h.steps.on {
+		// It has opened a mark for what there is and ended it in the same pause, but where
+		// the machine had the goroutine stand still for as long as a pause may last.
+		h.lastStep()
+	}
 	h.collectDropped()
 	if !h.steps.on || !h.steps.youngDue || reads == 0 {
 		t.Fatalf("a mark is open: %v; the young values are to come: %v; the roots were read %d times", h.steps.on, h.steps.youngDue, reads)
@@ -298,10 +318,6 @@ func TestYoungByACycleOfGosOwn(t *testing.T) {
 	g := newGivingHost(t, StepMode{})
 	g.cycle(func() {}) // the last that is asked for
 	g.look()
-	// Nor is any asked for from here on, by a collection of the heap's or of another's.
-	defer gopace.Hold()()
-	for !gopace.Await(waitMost) {
-	}
 	g.h.CycleSeen()
 	before := g.trees(4)
 	runtime.GC()

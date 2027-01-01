@@ -98,7 +98,10 @@ func baselineOwnedWait(t *testing.T, how string) {
 		}
 		probes++
 		s := r.jit
-		if rec.jitBL != nil && s.blOnStack(rec.jitBL) {
+		// Code that no record returns into may go: none does where a
+		// collection is due at each call, which Go makes then.
+		onStack := rec.jitBL != nil && s.blOnStack(rec.jitBL)
+		if onStack {
 			kept++
 		}
 		b := rec.jitBL
@@ -117,7 +120,7 @@ func baselineOwnedWait(t *testing.T, how string) {
 			s.keepWithin()
 			r.jitMemoryLimit = lim
 		}
-		if rec.jitBL != b {
+		if onStack && rec.jitBL != b {
 			t.Errorf("%s dropped code frames' records return into", how)
 		}
 		return Int(1), nil
@@ -149,7 +152,7 @@ func baselineOwnedWait(t *testing.T, how string) {
 		t.Fatalf("probes = %d, want 4", probes)
 	}
 	if kept == 0 {
-		t.Error("no record returned into rec's baseline code: its calls are not the owned variant's")
+		countErrorf(t, "no record returned into rec's baseline code: its calls are not the owned variant's")
 	}
 	// Once every frame has returned, the code may go.
 	blClearUsed(r.jit)

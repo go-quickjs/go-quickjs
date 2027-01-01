@@ -16,6 +16,7 @@ import (
 //
 // piece is the most a case allocates at once besides, and more than callWorth:
 // the list of N results it makes, or a call's own, which grows by half; the copy of a list; a text.
+// Of "native, concat" it is what a turn of map allocates, 65,736 bytes (grownTo), past callWorth.
 var callbackCases = []struct {
 	name, before, src string
 	piece             uint64
@@ -76,7 +77,7 @@ var callbackCases = []struct {
 	{"native, slice", "", `few.forEach(Array.prototype.slice.bind(all, 0))`, 0},
 	{"native, entries", `const o = Object.fromEntries(all.map((x, i) => ["k" + i, x])), a = few.map(x => o)`, `a.forEach(Object.entries)`, 0},
 	{"native, from", "", `Array.from({length: 16000}, Array.from.bind(null, all))`, 0},
-	{"native, concat", `const a = few.map(x => all)`, `a.reduce((x, y) => 0 || y.concat(y), all); a.map(Array.prototype.concat.bind(all, all))`, 0},
+	{"native, concat", `const a = few.map(x => all)`, `a.reduce((x, y) => 0 || y.concat(y), all); a.map(Array.prototype.concat.bind(all, all))`, grownTo(3*200+1+2000) - callWorth},
 	{"native, getter", `const k = {}; for (const x of few) Object.defineProperty(k, "k" + x, {enumerable: true, get: Array.prototype.slice.bind(all, 0)})`, `Object.assign({}, k)`, callbackList},
 	{"leaf, String", halves, `for (let k = 0; k < 4; k++) a.map(String)`, callbackList},
 	{"leaf, BigInt", halves, `const b = turns.map((x, i) => 2 ** 70 + i * 2 ** 30); for (let k = 0; k < 4; k++) b.forEach(BigInt)`, 0},
@@ -100,6 +101,19 @@ var callbackCases = []struct {
 	{"finally, thrown", "", `turns.forEach(x => { try { throw {a: x, b: [x, x, x]} } catch (e) { kept = e } })`, 0},
 	{"concat", "", `for (let i = 0; i < 4000; i++) kept = few.slice(0, 500).concat([i])`, 0},
 	{"tagged", "", `const t = (s, ...v) => { kept = {v} }; turns.forEach(x => t` + "`${x},${x},${x}`" + `)`, 0},
+}
+
+// grownTo is what an array allocates that comes to n elements one at a time: itself,
+// and storage for 4 values, then for twice as many each time. Where a built-in's call
+// makes it, all of that may lie between a collection asked for and the next call.
+func grownTo(n uint32) uint64 {
+	sum := uint64(heap.ArrayHdrSize)
+	for room := uint32(4); ; room *= 2 {
+		size, _, _ := heap.ValueArraySize(room)
+		if sum += size; room >= n {
+			return sum
+		}
+	}
 }
 
 // halves is an array of numbers whose text no cache has.

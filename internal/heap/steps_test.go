@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"reflect"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"testing"
 	"time"
@@ -95,14 +96,15 @@ func TestStepsComparedByTheSameStack(t *testing.T) {
 	h.InFrame = func() bool { return true }
 	word := [1]uintptr{1}
 	hidden, looks := scanOldAndDead(t, h), 0
-	_, top := goStackTop() // from which the word is as far wherever the stack is moved
-	far := top - uintptr(unsafe.Pointer(&word))
+	far := scanFar(&word)
+	if far == 0 {
+		t.Fatal("the word is not on the stack")
+	}
 	scanWipe()
 	h.TraceRoots = func(*Visitor) {}
 	h.TraceLast = func(*Visitor, func()) {
 		looks++
-		_, top := goStackTop()
-		scanPoke(top-far, uintptr(^hidden))
+		scanPoke(far, uintptr(^hidden))
 	}
 	h.markOpened()
 	h.minorOnly()
@@ -131,13 +133,36 @@ func scanOldAndDead(t *testing.T, h *Heap) uint64 {
 //go:noinline
 func scanUse(*[1]uintptr) {}
 
-// scanPoke writes w to the goroutine's stack at the address at. Checkptr takes
-// an address made of a number for none.
+// scanFar is how far below the end of the goroutine's stack word is, which it is
+// wherever the stack is moved, and 0 if it is not there: scanPoke would then write to
+// memory of something else. It is a function of its own because one that checkptr or the
+// address sanitizer looks at has each variable on Go's heap whose address it makes an
+// unsafe.Pointer.
 //
+//go:nosplit
+//go:nocheckptr
+//go:noinline
+func scanFar(word *[1]uintptr) uintptr {
+	_, top := goStackTop()
+	if at := uintptr(unsafe.Pointer(word)); at >= goStackLow() && at < top {
+		return top - at
+	}
+	return 0
+}
+
+// scanPoke writes w to the goroutine's stack, far below its end. It finds the
+// end itself and calls nothing by which the stack could move before it writes:
+// the end of before is then memory that Go has given to something else.
+// Checkptr takes an address made of a number for none.
+//
+//go:nosplit
 //go:nocheckptr
 //go:norace
 //go:noinline
-func scanPoke(at, w uintptr) { *(*uintptr)(unsafe.Add(unsafe.Pointer(nil), at)) = w }
+func scanPoke(far, w uintptr) {
+	_, top := goStackTop()
+	*(*uintptr)(unsafe.Add(unsafe.Pointer(nil), top-far)) = w
+}
 
 // A store into an object that an open mark has been through is found by the
 // look after a step where no barrier told of it, and the mark comes to what was
@@ -528,6 +553,10 @@ func TestStepsEndWhereMemoryIsShort(t *testing.T) {
 // the rest done at once.
 func TestStepsGoOnWhereGoHeapHadGrownBefore(t *testing.T) {
 	// Serial: forces Go's collections.
+	percent := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	if metrics.Read(percent); percent[0].Value.Uint64() < 100 {
+		t.Skip("with GOGC under 100 a cycle of Go's own is due for what the cases make before the opening")
+	}
 	const mb = 1 << 20
 	// So much is alive that the next cycle, of Go's own accord, is not due for what
 	// each case makes before the opening.

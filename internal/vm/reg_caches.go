@@ -64,7 +64,7 @@ func RegCacheDigest(r *Runtime) string {
 				n = int(s.poly.n)
 			}
 			fmt.Fprintf(&b, " ic%d own=%v shape=%v next=%v p1=%v p2=%v cell=%v idx=%d get=%v fills=%d poly=%d\n", i,
-				s.ownShape != nil, s.shape != nil, s.next != nil, s.p1 != 0, s.p2 != 0, s.cell != nil, s.idx, s.getter, s.fills, n)
+				s.ownShape != nil && s.ownShape != noShape, s.shape != nil && s.shape != noShape, s.next != nil, s.p1 != 0, s.p2 != 0, s.cell != nil, s.idx, s.getter, s.fills, n)
 		}
 		for i, ep := range cc.regEpochs {
 			fmt.Fprintf(&b, " g%d %v\n", i, ep == r.shapes.globalEpoch+1)

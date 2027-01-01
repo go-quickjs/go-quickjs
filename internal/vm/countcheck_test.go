@@ -71,3 +71,21 @@ func collectWhenDue(t testing.TB) {
 		c.heapChecks = &checks
 	})
 }
+
+// collectSeldom has the heaps of t's runtimes made from here on collect at each
+// every-th safepoint, where the process's stress (QJS_GC_STRESS) has them collect
+// at more. It is for a test that is about much at once -- levels by the thousand,
+// objects by the ten thousand, a program of thousands of functions -- all of which
+// each collection reads, and the checks of it besides: at each safepoint it takes
+// hours. Such a lane shows nothing of the places between.
+func collectSeldom(t testing.TB, every int) {
+	t.Helper()
+	if heapChecksDefault.Stress == 0 || heapChecksDefault.Every >= every {
+		return
+	}
+	setTestSwitch(t, func(c *testConfig) {
+		checks := heapChecksDefault
+		checks.Every = every
+		c.heapChecks = &checks
+	})
+}

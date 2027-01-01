@@ -30,6 +30,7 @@ Go's still, and a collection here [walks through them](#webassembly).
 - [Profiles](#profiles)
 - [The memory limit](#the-memory-limit)
 - [Checking the collector](#checking-the-collector)
+- [What is open](#what-is-open)
 - [What is not built](#what-is-not-built)
 
 ---
@@ -3648,15 +3649,18 @@ only set the process's defaults, read once. `QJS_GC_IDLE=eager`
 has every runtime collected [whenever its host is
 away](#a-collection-while-the-host-is-away) for some milliseconds.
 
-1. **Stress** (`QJS_GC_STRESS=major` or `minor`): collect at every safepoint
-   where `noGC` is 0, and have the runtime make as many safepoints as it can:
+1. **Stress** (`QJS_GC_STRESS=major` or `minor`): collect at every safepoint,
+   and in a long run at ever fewer, where `noGC` is 0, and have the runtime make as many safepoints as it can:
    each asks for the next one, so that the next back edge, the next call and
    the next native function's start polls. Every call from Go into script is
    then a collection, which is what finds a value a Go local alone holds
    across it. A major collection finds it whatever its age, a minor one finds
    a missing barrier too. The first 500 collections come at each back edge
    and call; each further 500 double how many run between two, so that a long
-   program ends. `,every=N` has N run throughout.
+   program ends. `,every=N` has N run throughout, so that with 1 a collection
+   comes at each to the end. What a test claims of one place late in a long run
+   it shows by a collection it makes there itself, from a function of the host's,
+   and counts.
 2. **Poison** (`QJS_HEAP_POISON`, and with stress but for `Leaves`): overwrite with
    `0xDEAD_B00F_DEAD_B00F` each line a collection frees and each object it
    finds dead on a line that stays for a live neighbor. The heap keeps the
@@ -3777,6 +3781,61 @@ What no run finds, a check of the code may:
 | `TestHeapContextFields` | a field of the native context without a kind |
 | `TestNoDeadNames` | a name of a dead object left in a structure of the runtime's after a collection |
 | `TestBuiltinsRunInOnePlace`, `TestEntriesGuardTheirFrames`, `TestHeapAuditedHostEntries` | a built-in or an entry called past the code that does what a collection relies on |
+
+---
+
+## What is open
+
+**What a host drops faster than Go's cycles come.** Memory that a host has dropped is let
+go of by Go's collector and this heap's in turn, and stays as long as that takes. Two cases
+have a higher peak than the engine had while its objects lay on Go's heap. Both were
+measured on an AMD Ryzen Threadripper PRO 9985WX (128 threads) with other work on it,
+beside goroutines that never wait, the two builds run in turn. Every run is listed; the
+figures are the process's peak in MB, and the load is the machine's average as a run began.
+What waits for a cycle grows with the rate at which the host drops, and a script that does
+so as fast as it can does it at the rate the machine gives it: figures of two days do not
+compare.
+
+*Buffers at a high rate.* A script calls a host function that makes a buffer of 64 KB, has
+its bytes by `Bytes()`, reads and writes one, and drops it, so many times a second. Two
+busy goroutines, 5 runs of 4 seconds:
+
+| | a second | on Go's heap | now | load |
+|---|---|---|---|---|
+| 1 processor | 500 | 21, 21, 21, 21, 20 | 24, 22, 21, 23, 22 | 29 to 35 |
+| | 2,000 | 25, 22, 23, 22, 24 | 33, 35, 33, 33, 34 | 29 to 35 |
+| | 10,000 | 26, 25, 26, 26, 25 | 102, 92, 98, 107, 102 | 29 to 35 |
+| | 2,000, `GOMEMLIMIT=200MiB` | 22, 22, 22, 21, 24 | 37, 32, 34, 32, 34 | 29 to 34 |
+| 4 processors | 500 | 20, 19, 19, 20, 20 | 23, 21, 21, 22, 21 | 30 to 34 |
+| | 2,000 | 21, 21, 21, 21, 21 | 21, 20, 21, 21, 22 | 29 to 36 |
+| | 10,000 | 22, 23, 26, 29, 23 | 25, 26, 26, 32, 24 | 29 to 35 |
+| | 2,000, `GOMEMLIMIT=200MiB` | 21, 21, 21, 21, 21 | 22, 21, 23, 20, 22 | 28 to 35 |
+
+The rate was held in all of them, to 1.5%. With four processors the two are nearly
+level: what is open is a processor that others take. The cause: the bytes come free only
+after three of Go's cycles. The one under way as a buffer is dropped says nothing of it;
+the next finds the host's handle dead, but has the bytes alive, for the buffer's object
+holds them; that dies in the collection of this heap that follows, and the third frees
+them. On Go's heap one cycle finds handle, object and bytes dead at once.
+
+The way: the host's handle holds the bytes, and the engine's object has them weakly while
+nothing but the handle keeps it, so that the cycle that finds the handle dead frees them,
+one in place of three. First is to be shown why another way lowered nothing: a store of the
+bytes of dead buffers, which the next ones were made of, left the peak as it was. As long as
+that is not known, the cause above is not known to be the whole of it.
+
+*Trees of a megabyte where busy goroutines outnumber the processors.* A script calls a host
+function that is given an array of 8,000 pairs of objects and drops it, as often as it can.
+One processor, 5 runs of 2 seconds:
+
+| busy goroutines | on Go's heap | now | trees a second: on Go's heap | now | load |
+|---|---|---|---|---|---|
+| 2 | 28, 28, 28, 28, 28 | 115, 117, 119, 118, 127 | 435 to 451 | 738 to 828 | 29 to 30 |
+| 4 | 27, 28, 28, 27, 27 | 118, 109, 109, 118, 121 | 261 to 275 | 432 to 505 | 29 to 30 |
+
+A cycle of Go's takes as many turns of the scheduler as its marking needs, each behind all
+who are busy, some 60 ms in all. The trees dropped meanwhile stay, and the script makes 1.8
+times as many here in that time.
 
 ---
 

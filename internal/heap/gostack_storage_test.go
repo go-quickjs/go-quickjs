@@ -2,6 +2,8 @@ package heap
 
 import (
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"testing"
 	"unsafe"
 )
@@ -19,8 +21,8 @@ func TestDroppedStorageOnTheStack(t *testing.T) {
 		for _, at := range []uint32{0, 1, n / 2, n - 1, n} {
 			for _, majors := range [][]bool{{false}, {false, false, false}, {true}, {false, true, false}} {
 				for _, told := range []bool{true, false} {
-					if at > n || !told && majors[0] {
-						continue
+					if at > n || !told && slices.Contains(majors, true) {
+						continue // a major traces the element wherever it is, or finds it freed
 					}
 					h, err := New(Config{Checks: Checks{Poison: true}})
 					if err != nil {
@@ -40,7 +42,11 @@ func TestDroppedStorageOnTheStack(t *testing.T) {
 						}
 					}
 					// Where the store did not tell of it, it is gone, by which this test sees that.
-					if got := storageAt(h, p, i, at); (got == "an element") != told {
+					read := storageAt
+					if !told {
+						read = storageGone
+					}
+					if got := read(h, p, i, at); (got == "an element") != told {
 						t.Errorf("%d elements, the address of element %d, major collections %v, told of the store %v: element %d is %q", n, at, majors, told, i, got)
 					}
 					runtime.KeepAlive(p)
@@ -78,6 +84,19 @@ func droppedStorage(h *Heap, n, at uint32, told bool) (unsafe.Pointer, uint32) {
 	return unsafe.Pointer(h.ValueArraySlotPtr(store, at)), i
 }
 
+// storageGone is storageAt of what was freed, which may be unreadable (Checks.Fences).
+func storageGone(h *Heap, p unsafe.Pointer, i, at uint32) (got string) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if recover() != nil {
+			got = "unreadable"
+		}
+	}()
+	return storageAt(h, p, i, at)
+}
+
+// storageAt is the string that the element i is, by the address of element at.
+//
 //go:noinline
 func storageAt(h *Heap, p unsafe.Pointer, i, at uint32) string {
 	return scanRead(h, (*(*Value)(unsafe.Add(p, (int(i)-int(at))*int(ValueSize)))).Ref())

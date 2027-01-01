@@ -64,8 +64,11 @@ func TestJITInRebindUnderLoop(t *testing.T) {
 				}
 				// drive's 400 runs of a: the level's calls run by the
 				// handlers in each, the throwing callees' ends Go's.
-				if ends < 100 || ins < 1000 || att != 0 {
-					t.Errorf("ends %d, calls %d, native contexts given %d: the level under the loop not taken natively", ends, ins, att)
+				if ends < 100 || ins < 1000 {
+					countErrorf(t, "ends %d, calls %d: the level under the loop not taken natively", ends, ins)
+				}
+				if att != 0 {
+					t.Errorf("%d native contexts given, want none", att)
 				}
 				t.Logf("calls %d, left to Go %d, ended by Go %d, refused %v", ins, fall, ends, r.JITInRefusals())
 			})

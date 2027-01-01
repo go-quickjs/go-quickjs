@@ -274,7 +274,7 @@ func TestJITC2CountsExactly(t *testing.T) {
 		"run(around(-30, 400, 50, 31))",
 		"run(around(3, 200, 700, 3))",
 	}
-	for _, marking := range []bool{false, true} {
+	for _, marking := range jitMarkingModes() {
 		for _, script := range cases {
 			t.Run(fmt.Sprintf("%s marking %v", script, marking), func(t *testing.T) {
 				t.Parallel()

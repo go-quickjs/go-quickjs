@@ -30,8 +30,19 @@ func TestLookBetweenMarksKeepsOffTheNext(t *testing.T) {
 	h.GoMarks = func() bool { return marks }
 	kept := give()
 	runtime.GC()
-	h.SweepDroppedHostRoots()
-	at := gopace.Passed()
+	// at is with how many cycles counted the last look was made. They are counted on another
+	// goroutine, and a look at which one more was is made again.
+	at := uint64(0)
+	look := func() {
+		for {
+			at = gopace.Passed()
+			h.SweepDroppedHostRoots()
+			if gopace.Passed() == at {
+				return
+			}
+		}
+	}
+	look()
 	for range 6 {
 		give()
 		now := gopace.Passed()
@@ -41,8 +52,7 @@ func TestLookBetweenMarksKeepsOffTheNext(t *testing.T) {
 		}
 		marks = false
 		runtime.GC()
-		h.SweepDroppedHostRoots()
-		at = gopace.Passed()
+		look()
 	}
 	marks = true
 	if h.mayLook(at+1) || !h.mayLook(at+2) {

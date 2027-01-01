@@ -130,6 +130,7 @@ function drive(n) { return f({ big: mk(n) }, n); }
 				continue
 			}
 			t.Run(fmt.Sprintf("jit=%v/marking=%v", jit, marking), func(t *testing.T) {
+				collectSeldom(t, 300) // of a heap near its 16 MB
 				if marking {
 					jitMarkingForTest(t)
 				}

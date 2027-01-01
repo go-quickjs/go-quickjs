@@ -64,8 +64,12 @@ function evens(n) { var s = 0; for (var i = 0; i < n; i++) s += even(40 + (i & 7
 		{"called", calledSetup, nil, 0},
 		{"lexThis", regLexThisSetup, nil, 0},
 	}
+	configs := regStressConfigs
+	if builtWithCheckptr() {
+		configs = configs[:2] // One of code left part way, marking, as underCheckptr says, and one of code that is not.
+	}
 	for _, c := range cases {
-		for k, sc := range regStressConfigs {
+		for k, sc := range configs {
 			marking := k == 0
 			t.Run(fmt.Sprintf("%s/budget=%d,deopt=%d/marking=%v", c.name, sc.budget, sc.deopt, marking), func(t *testing.T) {
 				if marking {

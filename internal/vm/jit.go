@@ -48,10 +48,10 @@ const (
 // tier, Maglev's flags: TurboFan's invocation_count_for_turbofan (3000)
 // has no counterpart here.
 const (
-	// jitInvocationsForFeedback is invocation_count_for_feedback_allocation:
-	// a function is given its entry, which holds its budget and its
-	// caches' mark as V8's feedback vector holds its budget, after so many
-	// invocations; one called fewer times costs no native state.
+	// jitInvocationsForFeedback is invocation_count_for_feedback_allocation,
+	// the baseline tier's budget (jitBLRuns). A function's entry, which holds
+	// its optimizing budget and its caches' mark, is made before that, at its
+	// second call (jitRegCallTier); one run once has none.
 	jitInvocationsForFeedback = 8
 	// jitInvocationsForCompile is V8's invocation_count_for_maglev, the
 	// budget of its first optimizing tier: a function is

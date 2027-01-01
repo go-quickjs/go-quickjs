@@ -66,6 +66,7 @@ func TestJITAnswerUnderAView(t *testing.T) {
 // test of their own, by which CI shares out its jobs.
 func TestJITAnswerUnderADeepView(t *testing.T) {
 	t.Parallel()
+	collectSeldom(t, 1000)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -154,7 +155,7 @@ func jitAnswersUnderViews(t *testing.T, has func(call, level string) bool) {
 				}
 				src := strings.Replace(setup, "DECL", "function level(n, k) { "+body+" }\n"+level.decl, 1)
 				for _, how := range []string{"none", "left", "twice", "ended"} {
-					for _, stress := range []bool{false, true} {
+					for _, stress := range underCheckptr([]bool{false, true}, 1) {
 						t.Run(fmt.Sprintf("%s/%s/stress=%v", level.name, how, stress), func(t *testing.T) {
 							// Serial: a runtime or two at a time, each
 							// closed before the next (the calls run in

@@ -91,7 +91,7 @@ func TestJITHoleStores(t *testing.T) {
 	// Each array's 300 stores had been as many calls of Go; what calls Go
 	// is the rest: the concatenations, Object.keys.
 	if calls-before >= 300 {
-		t.Errorf("filling holes natively: %d calls of Go in the last run", calls-before)
+		countErrorf(t, "filling holes natively: %d calls of Go in the last run", calls-before)
 	}
 	jitNativeForTest(t, r, "fill")
 	rounds := []string{}

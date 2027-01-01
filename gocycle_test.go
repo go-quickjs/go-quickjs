@@ -55,11 +55,10 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestGoCyclesForWhatDied$", "-test.count=1", "-test.v")
 			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d %d", child, tc.busy, tc.rounds), "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
 			// It is about when collections are due: none are made to be, and
-			// no heap lists its objects, on Go's.
-			cmd.Env = append(cmd.Env, "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=")
-			if strings.Contains(os.Getenv("QJS_GC_STEPS"), "every=") {
-				cmd.Env = append(cmd.Env, "QJS_GC_STEPS=1")
-			}
+			// no heap lists its objects, on Go's. Each marks at a stroke: a mark in
+			// steps, which are of so much time, keeps what the script makes until its
+			// end, and that is by how fast the machine marks (TestOutrunMarksSettle).
+			cmd.Env = append(cmd.Env, "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=", "QJS_GC_STEPS=0")
 			cmd.Env = append(cmd.Env, tc.env...)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
@@ -75,8 +74,8 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 			if idle != 0 {
 				t.Errorf("an idle runtime made %d collections", idle)
 			}
-			if tc.none && asked != 0 {
-				t.Errorf("%d cycles were asked for, want none", asked)
+			if tc.none && cycles != 0 { // where another case has one for each ten functions at the most
+				t.Errorf("%d cycles ran and %d were asked for, want none", cycles, asked)
 			}
 			if !tc.none && (asked == 0 || alive > tc.most) {
 				t.Errorf("%d cycles were asked for, and one found %.0f MB alive, want some, and at most %.0f", asked, alive, tc.most)
@@ -116,8 +115,9 @@ func TestGoIsToldWhatDied(t *testing.T) {
 			t.Fatalf("no major collection was due: %v", err)
 		}
 	}
-	// Go's figures are looked at now and then.
-	for i := 0; i < 1000 && gopace.Begun() == begun; i++ {
+	// Go's figures are looked at now and then, and what is asked for then runs
+	// on a goroutine of its own, which waits for a CPU as others do.
+	for start := time.Now(); gopace.Begun() == begun && time.Since(start) < 10*time.Second; time.Sleep(10 * time.Microsecond) {
 		if _, err := rt.Eval(`0`); err != nil {
 			t.Fatal(err)
 		}

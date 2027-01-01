@@ -718,7 +718,7 @@ func TestRegNativeLeafInterrupt(t *testing.T) {
 	}
 	after := nativeExitOps(t)
 	if n := after[bytecode.RCallW] - before[bytecode.RCallW]; n > 1000 {
-		t.Errorf("call_w exited %d times of 400020 calls", n)
+		countErrorf(t, "call_w exited %d times of 400020 calls", n)
 	}
 }
 

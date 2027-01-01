@@ -169,7 +169,7 @@ func TestJITLoopCallbackOwnName(t *testing.T) {
 					rounds = append(rounds, "'"+name+": ' + times("+name+", 60)", "'"+name+": ' + times("+name+", 20)")
 				}
 			}
-			for _, s := range []jitStressConfig{{threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+			for _, s := range underCheckptr([]jitStressConfig{{threshold: true}, {threshold: true, budget: 3, deopt: 7}}, 1) {
 				jitAgreesForTestWith(t, s, defs.String(), rounds...)
 			}
 		})

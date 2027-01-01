@@ -65,7 +65,7 @@ func TestJITLinkTailLearnedCallees(t *testing.T) {
 					t.Errorf("got %s, want %s", got, want)
 				}
 				if tails == 0 {
-					t.Error("no call in tail position made by linkTail")
+					countErrorf(t, "no call in tail position made by linkTail")
 				}
 				t.Logf("linkTail calls %d", tails)
 			})
@@ -119,7 +119,7 @@ func TestJITLinkInFromLevelWithTailCalls(t *testing.T) {
 					t.Errorf("got %s, want %s", got, want)
 				}
 				if ins == 0 {
-					t.Error("no call made by linkIn")
+					countErrorf(t, "no call made by linkIn")
 				}
 				t.Logf("linkIn calls %d", ins)
 			})

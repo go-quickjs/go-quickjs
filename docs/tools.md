@@ -1324,10 +1324,18 @@ their end --, and
 whose heap poisons (as every stress has it do) as its test ends, for words
 in Go's memory that name what a major collection has freed (`deadNames`);
 `TestNoDeadNames` does so always.
-`QJS_GC_STRESS=major` or `minor` has the engine's heap collect at every
-safepoint (docs/writing-vm-code.md): the root package's and
-internal/vm's tests then judge every answer, but only log their checks of
-how much work a run did, allocated or took in time (`countErrorf`). CI's
+`QJS_GC_STRESS=major` or `minor` has the engine's heap collect at each call and back
+edge, and in a long run at ever fewer: past 500 collections of one runtime's heap at
+every second, past 1,000 at every fourth, and so on (docs/writing-vm-code.md). With
+`,every=1` it stays at each. So a run of a long test with the first says little of what
+comes late in it. A test that needs a collection at one place makes it there and counts
+it: a function of the host's that the script calls has the heap collect (`CollectMinor`,
+`CollectMajor`; `TestDecodeOfAListThatItsScriptChanges`). Under the variable the root
+package's and internal/vm's tests judge every answer, but only log their checks of
+how much work a run did, allocated or took in time (`countErrorf`). A test of much
+at once makes less there, or has every n-th safepoint collect and no more
+(internal/apitest's `Fewer` and `CollectSeldom`, internal/vm's `collectSeldom`),
+since each collection reads all that is alive. CI's
 "Marks held open" jobs set `minor`, with `QJS_GC_STEPS=every=N,objects=K,hold=M`,
 which has major collections mark in steps and holds each mark open, and those of
 the small nursery, in place of `minor`, `,nursery=64` after these: a collection

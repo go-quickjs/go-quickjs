@@ -86,7 +86,9 @@ func TestWaitsForWhatIsAsked(t *testing.T) {
 			g.h.SetChecks(Checks{Stress: StressMinor, Every: 1})
 		}, true},
 	} {
-		h := newGroupedHost(t)
+		// By a clock that stands still a step ends where there is no more to mark, however
+		// long the machine has the goroutine wait.
+		h := newGroupedHostWith(t, &ReserveHooks{Clock: func() time.Duration { return 0 }})
 		h.h.Safepoint()
 		h.h.Waited()
 		if h.h.Waits() {
@@ -114,6 +116,8 @@ func TestObjectInRoom(t *testing.T) {
 	t.Parallel()
 	a, b := newGroupedHost(t).h, newGroupedHost(t).h
 	none := 0
+	// Its place in its block: where a reference is an address the two heaps lie apart.
+	place := func(ref Ref) uintptr { return placeOf(ref) & BlockMask }
 	for i := range uint32(100_000) {
 		want, err := a.AllocObjectWithFlags(i, 0, 3)
 		if err != nil {
@@ -127,7 +131,7 @@ func TestObjectInRoom(t *testing.T) {
 			}
 		}
 		words := func(h *Heap, ref Ref) [2]uint64 { return *(*[2]uint64)(h.cage.ptrAt(ref)) }
-		if got != want || words(b, got) != words(a, want) {
+		if place(got) != place(want) || words(b, got) != words(a, want) {
 			t.Fatalf("object %d is %x at %d, want %x at %d", i, words(b, got), got, words(a, want), want)
 		}
 		if a.gcDue != b.gcDue || a.TotalAllocatedBytes() != b.TotalAllocatedBytes() {

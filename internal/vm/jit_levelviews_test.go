@@ -102,6 +102,10 @@ func TestBridgedLevelEndsItsContext(t *testing.T) {
 	}
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
+	// With the JIT's own budgets: with QJS_JIT_STRESS's of a few
+	// back edges and a collection at every safepoint, a check is due at nearly
+	// every call, and the handlers leave a call where one is to Go.
+	jitDefaultsForTest(r)
 	r.SetJITWarmUp(1, 1)
 	if _, err := r.Run(compileForTest(t, `
 function f(x) { var t = 0; for (var k = 0; k < 20; k++) t += x; return t }
@@ -114,7 +118,7 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s 
 		t.Fatalf("caller(100) = %q, want 99000", got)
 	}
 	if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
-		t.Fatal("no call entered f's code by the bridge")
+		countFatalf(t, "no call entered f's code by the bridge")
 	}
 	s := r.jit
 	for i, c := range s.ssaCtxs {

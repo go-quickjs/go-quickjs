@@ -96,7 +96,7 @@ type stoppedRun struct {
 func newStoppedRun(t *testing.T, stop, fn string, opts ...quickjs.Option) *stoppedRun {
 	t.Helper()
 	if stop == "limit" {
-		opts = append(opts, quickjs.WithMemoryLimit(32<<20))
+		opts = append(opts, quickjs.WithMemoryLimit(12<<20))
 	}
 	s := &stoppedRun{t: t, rt: quickjs.New(opts...), outer: newEndable("outer"), own: newEndable("own"), abort: make(chan struct{})}
 	t.Cleanup(func() { s.rt.Close() })
@@ -125,7 +125,7 @@ func newStoppedRun(t *testing.T, stop, fn string, opts ...quickjs.Option) *stopp
 	must(s.rt.Set("log", s.say))
 	body := "stop(); for (;;);"
 	if stop == "limit" {
-		body = "const a = []; for (;;) a.push(new Array(1000).fill(a));"
+		body = "const a = []; for (;;) a.push(new Array(1e5).fill(0));" // large ones: few collections see them
 	}
 	var err error
 	s.stopping, err = s.rt.Eval("(" + fn + " { " + body + " })")
@@ -270,7 +270,9 @@ func TestWhoStopsWhat(t *testing.T) {
 					t.Errorf("the log is %q and RunJobsContext ended with %s, want %q and %s", s.log, run, want, row.run)
 				}
 				s.log = nil
-				if after := ended(s.rt.Eval("(() => { for (let i = 0; i < 1e5; i++); })()")); after != row.after || len(s.log) != 0 {
+				// It asks for a stop at every 1,024 elements, and collects nothing there, as a
+				// loop does.
+				if after := ended(s.rt.Eval("new Uint8Array(1e5).reverse(); 0")); after != row.after || len(s.log) != 0 {
 					t.Errorf("the next Eval ended with %s and ran %q, want %s and nothing", after, s.log, row.after)
 				}
 				if row.after == "ok" {

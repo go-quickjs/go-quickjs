@@ -611,7 +611,9 @@ jobs:
       # compiler's (ssa, mir, lsra and the rest) have no file the JIT's tag
       # builds and run nothing natively, so that the Test jobs' runs of
       # them, with go.mod's Go and 1.27, are the same build; ssa's run again
-      # under the cross-checks.
+      # under the cross-checks. It ends with the JIT's benchmarks, each run
+      # once: for what they check of a run (a hot function entered native code,
+      # a cold one was given none), not for their times.
       - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
         shell: bash
         run: |
@@ -641,12 +643,23 @@ jobs:
               go build -tags "quickjs_nativelayout$tags" -o "$RUNNER_TEMP/layout" ./internal/vm/internal/nativegen/cmd/layout || return
             done
           }
+          # benchmarks LEAST PATTERN: the VM's benchmarks of PATTERN, once each.
+          # Fewer results than LEAST fail: a pattern that finds nothing passes,
+          # and so would benchmarks renamed or gone.
+          benchmarks() {
+            local least=$1 pattern=$2 out="$RUNNER_TEMP/benchmarks.txt" ran
+            go test -tags quickjs_jit -count=1 -timeout=10m ./internal/vm -run '^$' -bench "$pattern" -benchtime 1x | tee "$out" || return
+            ran=$(grep -c ' ns/op' "$out") || true
+            echo "$ran benchmarks of $pattern ran, where $least at the least are wanted"
+            test "$ran" -ge "$least"
+          }
           execution() {
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
               go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
               go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' &&
               layout "" ,quickjs_jit &&
-              vm 4400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'
+              vm 4400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native' &&
+              benchmarks 58 '^BenchmarkJIT'
           }
           cross_checks() {
             local run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
@@ -1271,71 +1284,3 @@ jobs:
             go run ./internal/cmd/skipsall -package github.com/go-quickjs/go-quickjs/internal/vm "${files[@]}" 2>&1 || end=$?
             echo '```'
             [ "${end:-0}" -eq 0 ] || echo "::warning title=Tests that skip in every job::skipsall exits $end: see the summary"; } | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # The JIT's kernels and the tree tier's, on arm64 (macOS and Linux)
-  # and amd64 (Linux). A shared
-  # runner's times are noisy, so the summary compares the tiers within one
-  # run: medians, and the JIT's time over the tree tier's.
-  jit-bench:
-    name: JIT kernels (${{ matrix.os }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/jit-wip'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15, ubuntu-24.04-arm]
-    env:
-      CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Run the kernels
-        run: go test -tags quickjs_jit -run '^$' -bench '^BenchmarkJIT(NumericKernels|ArrayKernels|DenseKernels|NumericFields|HostRoundTrip|ScalarCalls)$' -benchtime 300ms -count 5 ./internal/vm | tee bench.txt
-
-      # Each includes compiling, so it shows first use too.
-      - name: Run the promotion benchmarks
-        run: go test -tags quickjs_jit -run '^$' -bench '^BenchmarkJIT(CallPromotion|KernelPromotion)$' -benchtime 200ms -count 3 ./internal/vm | tee promotion.txt
-
-      - name: Summarize
-        shell: python
-        run: |
-          import collections, os, re, statistics
-
-          def medians(path):
-              runs = collections.defaultdict(list)
-              for line in open(path):
-                  m = re.match(r"(Benchmark\S+?)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", line)
-                  if m:
-                      runs[m.group(1)].append(float(m.group(2)))
-              kernels = collections.defaultdict(dict)
-              for name, times in runs.items():
-                  kernel, mode = name.rsplit("/", 1)
-                  kernels[kernel][mode] = statistics.median(times)
-              return kernels
-
-          rows = []  # name, tree, JIT
-          for kernel, modes in sorted(medians("bench.txt").items()):
-              if "ssa" in modes:
-                  rows.append((kernel, modes.get("existing"), modes["ssa"]))
-          for kernel, modes in sorted(medians("promotion.txt").items()):
-              for mode in ("eager", "automatic"):
-                  if mode in modes:
-                      rows.append((f"{kernel}/{mode}", modes.get("existing"), modes[mode]))
-          out = ["| Kernel | tree tier (us) | JIT (us) | JIT / tree |", "|---|---:|---:|---:|"]
-          us = lambda t: f"{t / 1000:.1f}" if t else "-"
-          for name, tree, jit in rows:
-              ratio = f"{jit / tree:.2f}x" if tree else "-"
-              out.append(f"| {name.removeprefix('BenchmarkJIT')} | {us(tree)} | {us(jit)} | {ratio} |")
-          table = "\n".join(out)
-          print(table)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write(f"### {os.environ['RUNNER_OS']} {os.environ['RUNNER_ARCH']}\n\n{table}\n")

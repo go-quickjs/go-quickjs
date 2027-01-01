@@ -244,8 +244,8 @@ func TestBaselineDifferential(t *testing.T) {
 	for _, mode := range []string{"first", "budget"} {
 		for _, stress := range []int32{0, 1, 3} {
 			for _, marking := range []bool{false, true} {
-				if marking && stress != 0 {
-					continue
+				if marking != (stress == 0) && (marking || builtWithCheckptr()) {
+					continue // Under checkptr as jitMarkingModes says.
 				}
 				what := fmt.Sprintf("%s/stress=%d/marking=%v", mode, stress, marking)
 				t.Run(what, func(t *testing.T) {

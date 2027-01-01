@@ -274,3 +274,11 @@ func (h *Heap) ObjGetExtern(obj Ref) any {
 	}
 	return nil
 }
+
+// cellList is an empty list for n values of a host's that is to drop them: they go into it
+// one by one, and it never grows. The last copy of a list may keep values alive for a
+// cycle or more after they were dropped, in registers the collector reads as pointers: Go
+// copies by the vector registers, up to 128 bytes on 386 and 256 on others, nothing clears
+// them, and they are saved where a goroutine is preempted, be it another that the thread
+// runs by then.
+func cellList(n int) []*RootCell { return make([]*RootCell, 0, n) }

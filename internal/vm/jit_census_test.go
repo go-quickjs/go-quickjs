@@ -59,7 +59,7 @@ func TestJITGoEntriesCensus(t *testing.T) {
 	}
 	atCall, _ := r.JITBridgeTakes()
 	if r.jit.bridgeIns == 0 || atCall == 0 {
-		t.Fatalf("bridge entries %d, levels taken over at a call of Go %d: host's call of String is no longer Go's", r.jit.bridgeIns, atCall)
+		countFatalf(t, "bridge entries %d, levels taken over at a call of Go %d: host's call of String is no longer Go's", r.jit.bridgeIns, atCall)
 	}
 	var takes uint64
 	for _, f := range r.JITReport() {

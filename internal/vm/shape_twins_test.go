@@ -77,11 +77,13 @@ func (r *Runtime) shapeInUse(s *shape) (found bool) {
 
 // shapesOf runs each of srcs, a script of its own, so that no site of one
 // remembers a layout through the next, and gives the layouts of the objects of
-// the array the last returns. The scripts have collect, a full collection.
+// the array the last returns. The scripts have collect, a full collection that reads no
+// stack: a word another test's runtime left there names the same place in this one's heap,
+// where its first objects lie as that one's do.
 func shapesOf(t *testing.T, r *Runtime, srcs ...string) (shapes []*shape) {
 	t.Helper()
 	if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), r.NewFunction("collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-		r.heap.CollectMajor()
+		collectApart(r)
 		return Undefined, nil
 	})); err != nil {
 		t.Fatal(err)

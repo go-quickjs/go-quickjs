@@ -104,8 +104,11 @@ func TestJITInLevelsOfOtherCode(t *testing.T) {
 		if r.jit.jitInDepthOff != 0 {
 			t.Errorf("%d levels' frames at another depth than jitIn made their callees' past", r.jit.jitInDepthOff)
 		}
-		if ins == 0 || att != 0 {
-			t.Errorf("%d calls by the handlers, %d native contexts given: want calls, no context given", ins, att)
+		if ins == 0 {
+			countErrorf(t, "no call by the handlers")
+		}
+		if att != 0 {
+			t.Errorf("%d native contexts given, want none", att)
 		}
 		t.Logf("%d calls by the handlers, %d left to Go, %d ended by Go, refused %v", ins, fall, ends, r.JITInRefusals())
 	})

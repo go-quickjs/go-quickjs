@@ -153,7 +153,11 @@ func TestJITRehomeLeavesWrittenParameters(t *testing.T) {
 							return r
 						}
 						r, want := mk(true), mk(false)
-						// The polls of f's loop alone: run's makes too few.
+						// The polls of f's loop alone. Run's makes too few in
+						// native code for one, but polls at each turn where a
+						// collection is due at each, and writes registers of
+						// its own: it is not compiled.
+						jitClosureOfForTest(t, r, "run").closureCode.jitRegRefused = true
 						before := r.jitState().rehomed
 						for i := range 30 {
 							var got [2]string

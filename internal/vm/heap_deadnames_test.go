@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -20,6 +21,9 @@ import (
 // it keeps. The heap is to be one that knows its objects (heap.Checks'
 // Poison), just after a major collection, with nothing running.
 func deadNames(r *Runtime) []string {
+	if deadStill != nil {
+		deadStill(r)
+	}
 	w := deadWalk{r: r, seen: map[deadSeen]bool{}, found: map[string]string{}}
 	w.pointer(reflect.ValueOf(r), "")
 	var names []string
@@ -29,6 +33,9 @@ func deadNames(r *Runtime) []string {
 	sort.Strings(names)
 	return names
 }
+
+// deadStill, where set, waits for what other goroutines write of a runtime's.
+var deadStill func(r *Runtime)
 
 type deadSeen struct {
 	p unsafe.Pointer
@@ -68,6 +75,7 @@ var (
 	deadShape      = reflect.TypeFor[shape]()
 	deadMega       = reflect.TypeFor[abi.MegaEntry]()
 	deadHeap       = reflect.TypeFor[heap.Heap]()
+	deadLater      = reflect.TypeFor[bytecode.RegLater]()
 
 	deadMu    sync.Mutex
 	deadHolds = map[reflect.Type]bool{} // by type: whether a walk of it may meet a name
@@ -216,6 +224,9 @@ func (w *deadWalk) value(v reflect.Value, at string) {
 		}
 		return
 	}
+	if t == deadLater {
+		v = laterNow(v)
+	}
 	switch v.Kind() {
 	case reflect.Interface:
 		if !v.IsNil() {
@@ -252,6 +263,21 @@ func (w *deadWalk) value(v reflect.Value, at string) {
 			w.value(v.Field(i), deadPath(at, t, f.Name))
 		}
 	}
+}
+
+// laterNow is a copy of the RegLater v, made with its lock held. The process's
+// freezing worker and another runtime of the program may write a function's at
+// any time, but under that lock alone; and what they put there -- a block of
+// frozen bodies, compiled code -- is whole before, and never written after, so
+// that it is read without.
+func laterNow(v reflect.Value) reflect.Value {
+	l := reflect.NewAt(deadLater, v.Addr().UnsafePointer()).Elem()
+	now := reflect.New(deadLater).Elem()
+	mu := l.FieldByName("mu").Addr().UnsafePointer()
+	(*sync.Mutex)(mu).Lock()
+	defer (*sync.Mutex)(mu).Unlock()
+	now.Set(l)
+	return now
 }
 
 // inside is value for what is not addressable: a map's or an interface's.

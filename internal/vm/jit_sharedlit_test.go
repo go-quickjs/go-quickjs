@@ -22,6 +22,8 @@ func TestJITWritesSharedLiteral(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The hold is what keeps all of Go's memory the test makes: gigabytes, where
+	// a collection of the engine's heap is forced at every safepoint.
 	holdCollector(t)
 	ops := map[string]string{
 		"storeAny":  `a[i] = 'x'`,

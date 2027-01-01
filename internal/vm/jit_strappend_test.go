@@ -24,13 +24,13 @@ func TestJITStrAppend(t *testing.T) {
 	src := strings.Replace(strAppendTestSrc, "out.push(tooLong())\n", "", 1)
 	want := strAppendTestWant[:strings.LastIndexByte(strAppendTestWant, '|')]
 	for _, marking := range jitMarkingModes() {
-		for _, c := range []jitStressConfig{
+		for _, c := range underCheckptr([]jitStressConfig{
 			{},
 			{threshold: true},
 			{threshold: true, budget: 1},
 			{threshold: true, budget: 5, deopt: 2},
 			{threshold: true, budget: 3, deopt: 7},
-		} {
+		}, 2) {
 			t.Run(fmt.Sprintf("marking %v, %+v", marking, c), func(t *testing.T) {
 				t.Parallel()
 				if marking {

@@ -453,7 +453,11 @@ func TestEntriesLeaveNoGarbage(t *testing.T) {
 			if err := rt.Set("begin", func() { bodies++ }); err != nil {
 				t.Fatal(err)
 			}
-			mustEval(t, rt, `var many = 1e6
+			many := 1_000_000
+			if h.Forced() {
+				many /= 100 // whose garbage goes, however it would else: what is asked is the answer
+			}
+			mustEval(t, rt, fmt.Sprintf("var many = %d", many)+`
 				function body() { begin(); let g; for (let i = 0; i < many; i++) { g = [i]; if (i % 1e5 == 0) look() } look(); many = 1 }`)
 			v, err := rt.Eval(c.src)
 			if err != nil {

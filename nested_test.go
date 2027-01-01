@@ -91,12 +91,14 @@ func TestWithinOneCallIsCollected(t *testing.T) {
 // value; the limit is told as the script's outermost call ends, with the JIT and without.
 func TestLimitWithinOneCall(t *testing.T) {
 	t.Parallel()
+	limit, values := apitest.Fewer(8<<20, 1<<20), apitest.Fewer(300_000, 60_000)
 	for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
-		rt := quickjs.New(append(opts, quickjs.WithMemoryLimit(8<<20))...)
+		rt := quickjs.New(append(opts, quickjs.WithMemoryLimit(int64(limit)))...)
 		defer rt.Close()
+		apitest.CollectSeldom(rt, 5000)
 		var kept []quickjs.Value
 		rt.Set("make", func() (int, error) {
-			for i := range 300_000 {
+			for i := range values {
 				v := rt.NewObject()
 				if !v.IsObject() {
 					return 0, fmt.Errorf("value %d is %v", i, v)

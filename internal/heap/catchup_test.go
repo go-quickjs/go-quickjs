@@ -33,7 +33,7 @@ func TestCatchUp(t *testing.T) {
 	defer h.Close()
 	const size = 4 << 20
 	text := strings.Repeat("x", size)
-	give := func(n int) (cells []*RootCell) {
+	giveTo := func(cells []*RootCell, n int) []*RootCell {
 		for range n {
 			s, err := h.AllocFlatASCIIString(text)
 			if err != nil {
@@ -43,6 +43,7 @@ func TestCatchUp(t *testing.T) {
 		}
 		return cells
 	}
+	give := func(n int) []*RootCell { return giveTo(cellList(n), n) }
 	// The pace asks for cycles of its own, which are not h's, at a major collection.
 	major := func() {
 		h.CollectMajor()
@@ -51,14 +52,16 @@ func TestCatchUp(t *testing.T) {
 	}
 	// caught calls in, as a host does turn after turn, until the heap was collected for a
 	// cycle or there is nothing to wait for. A call that goes on without has waited its
-	// time.
+	// time, or for a cycle that h did not ask for, which tells it nothing: the pace's, put
+	// off until one that Go began by itself had marked. The next call has the next.
 	caught := func() bool {
 		for h.hostRoots.behind {
 			h.hostRoots.waitedAt, h.stats.WaitedMost = 0, 0
+			ended := gopace.Ended()
 			if h.CatchUp() {
 				return true
 			}
-			if waited := time.Duration(h.stats.WaitedMost); waited < waitMost {
+			if waited := time.Duration(h.stats.WaitedMost); waited < waitMost && (h.hostRoots.asked || gopace.Ended() == ended) {
 				t.Errorf("went on after %v, want %v", waited, waitMost)
 				return false
 			}
@@ -90,7 +93,7 @@ func TestCatchUp(t *testing.T) {
 	// allocation as well, and is caught up with in the end.
 	gate.Lock()
 	was := begun.Load()
-	kept = give(40)
+	kept = giveTo(cellList(43), 40)
 	h.CollectMajor()
 	for begun.Load() == was { // one of the pace's may be under way
 		h.hostRoots.waitedAt = 0
@@ -106,7 +109,7 @@ func TestCatchUp(t *testing.T) {
 	if n := h.stats.CatchUps - waits; n != 1 {
 		t.Errorf("waited %d times with nothing allocated, want 1", n)
 	}
-	kept = append(kept, give(3)...)
+	kept = giveTo(kept, 3)
 	if n := h.stats.CatchUps - waits; n < 2 {
 		t.Errorf("waited %d times by 12 MB later, want 2 at least", n)
 	}
@@ -123,9 +126,13 @@ func TestCatchUp(t *testing.T) {
 		t.Errorf("%d MB are left once the cycle is over", n>>20)
 	}
 
-	// Kept: a cycle finds them alive, and nothing waits for them again.
+	// Kept: a cycle finds them alive, and nothing waits for them again. One that another
+	// asked for says nothing of them.
 	kept = give(40)
 	major()
+	if !gopace.Collect(func() { time.Sleep(time.Millisecond); runtime.GC() }, nil) {
+		t.Error("a cycle is under way after the wait for it")
+	}
 	caught()
 	waits = h.stats.CatchUps
 	major()
@@ -178,8 +185,9 @@ func newDroppingHost(t *testing.T, steps StepMode) *droppingHost {
 }
 
 // give is n strings that the host is given and holds.
-func (d *droppingHost) give(n int) (cells []*RootCell) {
+func (d *droppingHost) give(n int) []*RootCell {
 	d.t.Helper()
+	cells := cellList(n)
 	for range n {
 		s, err := d.h.AllocFlatASCIIString(d.text)
 		if err != nil {
@@ -215,9 +223,9 @@ func (d *droppingHost) cycle(during func()) {
 // bufferSize is what each of giveBuffers' says it has on Go's heap.
 const bufferSize = 16 << 20
 
-// giveBuffers is n objects that the host is given and holds, each with a payload that is
-// charged as a buffer.
-func (d *droppingHost) giveBuffers(n int) (cells []*RootCell) {
+// giveBuffers gives the host n objects more that it holds in cells, each with a payload that
+// is charged as a buffer.
+func (d *droppingHost) giveBuffers(cells []*RootCell, n int) []*RootCell {
 	d.t.Helper()
 	for range n {
 		ref, err := d.h.AllocExotic(KindExotic, 0, 0, 0)
@@ -237,7 +245,7 @@ func TestCatchUpWithBuffers(t *testing.T) {
 	d := newDroppingHost(t, StepMode{})
 	h := d.h
 	h.CollectMajor()
-	cells := d.giveBuffers(1)
+	cells := d.giveBuffers(cellList(25), 1)
 	if n := h.grown(); n >= bufferSize {
 		t.Errorf("%d bytes may have been dropped of a buffer that may be garbage", n)
 	}
@@ -245,11 +253,11 @@ func TestCatchUpWithBuffers(t *testing.T) {
 	if n := h.grown(); n < bufferSize {
 		t.Errorf("%d bytes may have been dropped with a buffer of 16 MB", n)
 	}
-	cells = append(cells, d.giveBuffers(11)...)
+	cells = d.giveBuffers(cells, 11)
 	if h.CollectMinor(); h.hostRoots.behind {
 		t.Error("behind with 192 MB of buffers, which are Go's to pace")
 	}
-	cells = append(cells, d.giveBuffers(8)...)
+	cells = d.giveBuffers(cells, 8)
 	if h.CollectMinor(); !h.hostRoots.behind {
 		t.Fatal("not behind with 320 MB of buffers")
 	}
@@ -270,13 +278,15 @@ func TestCatchUpWithBuffers(t *testing.T) {
 	if n := h.stats.CatchUps - waits; n != 1 {
 		t.Errorf("waited %d times with nothing allocated, want 1", n)
 	}
-	cells = append(cells, d.giveBuffers(5)...)
+	cells = d.giveBuffers(cells, 5)
 	if h.CatchUp(); h.stats.CatchUps-waits != 2 {
 		t.Errorf("waited %d times by 80 MB later, want 2", h.stats.CatchUps-waits)
 	}
-	d.gate.Unlock()
+	// Before the cycle begins, which else may mark while they are held, and be over as the
+	// host asks: it finds them alive, and nothing waits for the next.
 	runtime.KeepAlive(cells)
 	cells = nil
+	d.gate.Unlock()
 	for n := 0; h.hostRoots.behind; n++ {
 		if n == 1000 {
 			t.Fatal("behind for good")
@@ -306,7 +316,7 @@ func TestCatchUpOfManyHeaps(t *testing.T) {
 	for range 8 {
 		d := newDroppingHost(t, StepMode{})
 		d.h.CollectMajor()
-		held = append(held, d.giveBuffers(3)...)
+		held = d.giveBuffers(held, 3)
 		d.h.CollectMinor()
 		hosts = append(hosts, d)
 	}

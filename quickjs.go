@@ -425,6 +425,11 @@ var gcYieldModes = [3]vm.GCYieldMode{vm.GCYieldOff, vm.GCYieldAuto, vm.GCYieldOn
 // with all that it reaches, until Go finds the host has dropped it, which the
 // engine has Go look for before it stops a script.
 //
+// A script that is stopped leaves what it made. What its globals and its functions
+// name still counts, and the next call may meet the limit at once, however little it
+// asks for. A host that goes on with the runtime has the script drop what is not
+// wanted, or drops it itself, or makes a new runtime.
+//
 // A script is to leave a 32nd of its limit free. One that does not may be
 // stopped with ErrMemoryLimit though what it asks for would fit: it is once it
 // has met its limit four times in a row with less than that free. Else a

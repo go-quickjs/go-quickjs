@@ -230,7 +230,7 @@ func TestNativeEntriesReadTheirCode(t *testing.T) {
 			}
 			n := k.count(r.jit) - before
 			if n < 100 {
-				t.Errorf("%d calls made by the handlers, want 100 or more: the test tests nothing", n)
+				countErrorf(t, "%d calls made by the handlers, want 100 or more: the test tests nothing", n)
 			}
 			t.Logf("%d calls made by the handlers", n)
 		})
@@ -285,7 +285,7 @@ func TestNativeCallsPlaceInATrace(t *testing.T) {
 				}
 				n := k.count(r.jit) - before
 				if n == 0 {
-					t.Errorf("own level %v: no call made by the handlers: the test tests nothing", own)
+					countErrorf(t, "own level %v: no call made by the handlers: the test tests nothing", own)
 				}
 				t.Logf("own level %v: %d calls made by the handlers", own, n)
 			}

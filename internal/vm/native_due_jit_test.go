@@ -85,7 +85,8 @@ function runs(k) {
 					return regNativeShow(r, got, nil), calls, uint64(r.jit.guards) - guards
 				}
 				want := ""
-				for _, at := range []int{1, 50, 730, 4096, dueFar} {
+				// Under checkptr due at the first call and at none.
+				for _, at := range underCheckptr([]int{50, 730, 4096, 1, dueFar}, 2) {
 					got, n, guards := of(at)
 					if want == "" {
 						want = got

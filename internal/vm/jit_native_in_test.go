@@ -90,7 +90,7 @@ func TestJITInCalls(t *testing.T) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			if runtime.GOARCH == "amd64" && n[0] == 0 {
-				t.Errorf("no call made by the handlers: counts %v", n)
+				countErrorf(t, "no call made by the handlers: counts %v", n)
 			}
 			t.Logf("calls %d, left to Go %d, contexts %d, regions %d", n[0], n[1], n[2], n[3])
 		})
@@ -125,7 +125,7 @@ func TestJITInChain(t *testing.T) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			if runtime.GOARCH == "amd64" && n[0] == 0 {
-				t.Errorf("no call made by the handlers: counts %v", n)
+				countErrorf(t, "no call made by the handlers: counts %v", n)
 			}
 			t.Logf("calls %d, left to Go %d, contexts %d, regions %d", n[0], n[1], n[2], n[3])
 		})
@@ -614,7 +614,7 @@ func TestJITInFromInlined(t *testing.T) {
 				t.Errorf("%d levels' frame depths off Go's", off)
 			}
 			if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (ins == 0 || why["missed: inlined frame"] > 10) {
-				t.Errorf("calls by the handlers %d, from inlined frames left to Go %d; refused %v", ins, why["missed: inlined frame"], why)
+				countErrorf(t, "calls by the handlers %d, from inlined frames left to Go %d; refused %v", ins, why["missed: inlined frame"], why)
 			}
 			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v", ins, fall, att, reg, why)
 		})

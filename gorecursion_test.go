@@ -1,9 +1,11 @@
 package quickjs_test
 
 import (
+	"fmt"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 )
 
 // TestGoRecursionIsBounded pins that recursion the engine does in Go ends in
@@ -20,6 +22,18 @@ func TestGoRecursionIsBounded(t *testing.T) {
 	// The chains are four times as long as what the limit refuses, which is a
 	// little over 50,000 links and half of that on a 32-bit platform: with no
 	// limit they would be followed to their end, and be no RangeError.
+	// A collection reads the whole chain. Where every safepoint is to collect
+	// (QJS_GC_STRESS), it is every 2,000th here and no more, whatever the lane
+	// says: that lane shows nothing of the places between.
+	eval := func(t *testing.T, src, want string, opts ...quickjs.Option) {
+		t.Helper()
+		rt := quickjs.New(opts...)
+		defer rt.Close()
+		apitest.CollectSeldom(rt, 2000)
+		if got := evalString(t, rt, src); got != want {
+			t.Errorf("%s\n got: %s\nwant: %s", src, got, want)
+		}
+	}
 	for name, src := range map[string]string{
 		"proxy cycle get": `var a = {}; var p = new Proxy(a, {}); Object.setPrototypeOf(a, p); a.x`,
 		"proxy cycle set": `var a = {}; var p = new Proxy(a, {}); Object.setPrototypeOf(a, p); a.x = 1`,
@@ -40,20 +54,16 @@ func TestGoRecursionIsBounded(t *testing.T) {
 			var P = new Proxy([1], {has(t, k) { if (lvl++ < 500) D.flat(Infinity); return k in t }});
 			D = P; for (var i = 0; i < 1e5; i++) D = [D]; D.flat(Infinity)`,
 	} {
-		t.Run(name, func(t *testing.T) { checkEval(t, catch(src), rangeError) })
+		t.Run(name, func(t *testing.T) { eval(t, catch(src), rangeError) })
 	}
 
 	// A proxy chain long enough to reach the limit is refused only there:
 	// one of a few thousand links works, and is quick to make.
-	checkEval(t, `var p = {x: 7}; for (var i = 0; i < 5000; i++) p = new Proxy(p, {}); [p.x, typeof p].join()`, "7,object")
-	checkEval(t, `var f = function () {}; for (var i = 0; i < 5000; i++) f = new Proxy(f, {}); typeof f`, "function")
+	eval(t, `var p = {x: 7}; for (var i = 0; i < 5000; i++) p = new Proxy(p, {}); [p.x, typeof p].join()`, "7,object")
+	eval(t, `var f = function () {}; for (var i = 0; i < 5000; i++) f = new Proxy(f, {}); typeof f`, "function")
 
 	// A host asking for more depth than the Go stack holds gets what it holds.
-	rt := quickjs.New(quickjs.WithMaxCallDepth(400000), quickjs.WithStackSize(1<<24))
-	defer rt.Close()
-	if got := evalString(t, rt, catch(`function f() { f() } f()`)); got != rangeError {
-		t.Errorf("recursion with a raised depth limit: %s", got)
-	}
+	eval(t, catch(`function f() { f() } f()`), rangeError, quickjs.WithMaxCallDepth(400000), quickjs.WithStackSize(1<<24))
 }
 
 // TestLongAsyncGeneratorQueue pins that a long queue of requests on an async
@@ -61,12 +71,13 @@ func TestGoRecursionIsBounded(t *testing.T) {
 // deep as the queue is long (KI-04).
 func TestLongAsyncGeneratorQueue(t *testing.T) {
 	t.Parallel()
+	n := fmt.Sprint(apitest.Fewer(300_000, 3000))
 	checkAsync(t, `
 		var settled = 0, release;
 		async function* g() { await new Promise(r => release = r); }
 		var it = g();
 		it.next();
-		for (var i = 0; i < 300000; i++) it.next().then(() => settled++);
+		for (var i = 0; i < `+n+`; i++) it.next().then(() => settled++);
 		release();`,
-		`settled`, "300000")
+		`settled`, n)
 }

@@ -266,7 +266,7 @@ func TestBridgeOperationsInterrupt(t *testing.T) {
 		t.Errorf("the loop stopped %v after it began, its context cancelled after 50ms", d)
 	}
 	if r.jit.bridgeUntaken == u0 && r.jitStress.budget == 0 {
-		t.Errorf("no call of Go passed a level the bridge entered over: the test tests nothing")
+		countErrorf(t, "no call of Go passed a level the bridge entered over: the test tests nothing")
 	}
 }
 
@@ -301,7 +301,7 @@ func TestBridgeOperationsCollect(t *testing.T) {
 		t.Fatalf("got %.200q, want the interpreter's %.200q", got, want)
 	}
 	if untaken == 0 && !paced {
-		t.Errorf("no call of Go passed a level the bridge entered over: the test tests nothing")
+		countErrorf(t, "no call of Go passed a level the bridge entered over: the test tests nothing")
 	}
 	bridgeOpsTookNone(t, took)
 }

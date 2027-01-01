@@ -236,12 +236,12 @@ func TestJITGeneratorsAmongLevels(t *testing.T) {
 					})
 					r := jitAgreesForTestWith(t, c, gensAmongSetup, rounds...)
 					if !jitGensLinkedForTest(r) {
-						t.Fatal("no generator's steps linked to native callers: the test tests nothing")
+						countFatalf(t, "no generator's steps linked to native callers: the test tests nothing")
 					}
 					mu.Lock()
 					defer mu.Unlock()
 					if deepest[0] < 4 || deepest[1] < 4 {
-						t.Errorf("the deepest levels asked of: %d with none among them, %d with one; want at least 4 of each", deepest[0], deepest[1])
+						countErrorf(t, "the deepest levels asked of: %d with none among them, %d with one; want at least 4 of each", deepest[0], deepest[1])
 					}
 					t.Logf("the deepest levels asked of: %d with none among them, %d with one", deepest[0], deepest[1])
 				})

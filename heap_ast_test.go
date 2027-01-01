@@ -8,15 +8,20 @@ import (
 	"runtime/metrics"
 	"strings"
 	"testing"
+	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // TestASTsGoWithTheEnginesCycles has the syntax trees of a large program's
 // functions that nothing calls let go of, and collected, while a script runs
 // that allocates on the engine heap alone: Go's own cycles, which nothing it
-// allocates brings about, are not waited for. What is left at the end is a
-// count under stress: the engine makes as many major collections there as
+// allocates brings about, are not waited for. The cycle is asked for once the
+// worker that freezes the functions is done, on a goroutine of its own, and the
+// script runs on until that cycle is over: the race detector slows the worker,
+// not the loop, whose code is native. What is left at the end is a count under
+// stress: the engine makes as many major collections there as
 // without it, but whether Go has collected what the last of them let go of
 // goes by when its own cycle came, and stress and its checks bring those about
 // at other times. So is it with what is dead poisoned: the heap lists its
@@ -44,12 +49,24 @@ func TestASTsGoWithTheEnginesCycles(t *testing.T) {
 	src.Reset()
 	const objects = "/memory/classes/heap/objects:bytes" // Go's alone: the trees are
 	loaded := figure(objects)
-	turns := 25_000_000
-	if strings.HasPrefix(os.Getenv("QJS_GC_STRESS"), "major") {
-		turns /= 1000 // each some turns marks the program whole: an hour was not enough
+	text, more := `var kept; for (let i = 0; i < 25000000; i++) kept = {i, next: null}`, `for (let i = 0; i < 1000000; i++) kept = {i, next: null}`
+	if os.Getenv("QJS_GC_STRESS") != "" {
+		// A collection at each turn or each few goes over the program's functions: as much
+		// is allocated in few turns, or it does not end in an hour.
+		text, more = `var kept; for (let i = 0; i < 100; i++) kept = new Array(100000).fill(i)`, `for (let i = 0; i < 10; i++) kept = new Array(100000).fill(i)`
 	}
-	if _, err := rt.Eval(fmt.Sprintf(`var kept; for (let i = 0; i < %d; i++) kept = {i, next: null}`, turns)); err != nil {
-		t.Fatal(err)
+	begun, start := gopace.Begun(), time.Now()
+	for asked := false; !asked || gopace.Collecting(); asked = gopace.Begun() != begun {
+		if _, err := rt.Eval(text); err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(start) > time.Minute {
+			countErrorf(t, "%d cycles of Go's were asked for in %v of a script that runs on after a large program's load", gopace.Begun()-begun, time.Since(start))
+			break
+		}
+		// In short calls: with one processor the worker goes on between two of them.
+		text = more
+		runtime.Gosched()
 	}
 	after := figure(objects)
 	t.Logf("Go's objects: %d MB once the program is loaded, %d MB after the loop", loaded>>20, after>>20)

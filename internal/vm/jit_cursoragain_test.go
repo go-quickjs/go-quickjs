@@ -17,12 +17,21 @@ func TestJITCursorTakenAgain(t *testing.T) {
 	}
 	for name, c := range cursorHeaps {
 		for stress, cfg := range map[string]jitStressConfig{"": {}, "/stress": {threshold: true, budget: 3, deopt: 7}} {
+			if stress == "" && builtWithCheckptr() {
+				continue // As underCheckptr says.
+			}
 			t.Run(name+stress, func(t *testing.T) {
 				t.Parallel()
 				c := c
 				r := jitRuntimeForTest(t, Config{JIT: true, test: &c})
 				r.jitStress = cfg
 				runCursorsAgain(t, r, 40)
+				// These patterns take the longest to compile: they run in one heap
+				// as the tiers come to them and in one compiled at the first call,
+				// each of which finds a cursor taken too early in its first round.
+				if name+stress == "plain" || name+stress == "poison/stress" {
+					runEndedPatterns(t, r, 10)
+				}
 				if r.jit == nil || r.jit.entries == 0 {
 					countErrorf(t, "no native code ran")
 				}

@@ -237,10 +237,10 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += mk(i)(i) + [i, 
 	bridgeStackEmptyForTest(t, r, args)
 	s := r.jit
 	if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
-		t.Error("no call entered its code by the bridge")
+		countErrorf(t, "no call entered its code by the bridge")
 	}
 	if s.bridgeTakes[0]+s.bridgeTakes[1] == 0 {
-		t.Error("Go took no level over")
+		countErrorf(t, "Go took no level over")
 	}
 }
 
@@ -859,7 +859,7 @@ function drive(n) { return down(n, 0) + "/" + down(n, 40) + "/" + later() }`
 				}
 				bridgeStackEmptyForTest(t, r, args)
 				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 200 {
-					t.Errorf("%d calls entered by the bridge, want 200 at least", bridged-bridged0)
+					countErrorf(t, "%d calls entered by the bridge, want 200 at least", bridged-bridged0)
 				}
 				if r.jit.tailsGiven-given0 < 20 {
 					t.Errorf("Go gave %d frames, want 20 at least", r.jit.tailsGiven-given0)
@@ -920,7 +920,7 @@ func TestBridgeStackClosureHeldTail(t *testing.T) {
 	}
 	bridgeStackEmptyForTest(t, r, args)
 	if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
-		t.Error("no call entered its code by the bridge")
+		countErrorf(t, "no call entered its code by the bridge")
 	}
 	if r.jit.bridgeTakes[0]+r.jit.bridgeTakes[1] == 0 {
 		t.Error("Go took no level the bridge entered over")
@@ -1038,7 +1038,7 @@ mk0(1); mk0(1); mk1(1); mk1(1); mk2(1); mk2(1); mk3(1); mk3(1); mk4(1); mk4(1);`
 				ins, _, _, _ := r.JITInCounts()
 				links, _, _ := r.JITLinkCounts()
 				if c.letGo == nil && ins == ins0 || c.letGo != nil && links == links0 {
-					t.Errorf("no call made by %s (jitIn %d, linkIn %d)", c.name, ins-ins0, links-links0)
+					countErrorf(t, "no call made by %s (jitIn %d, linkIn %d)", c.name, ins-ins0, links-links0)
 				}
 				t.Logf("calls by jitIn %d, by linkIn %d", ins-ins0, links-links0)
 			})

@@ -456,12 +456,20 @@ func TestJITGlobalCellsNamesLetGo(t *testing.T) {
 	}
 	const warm = "for (var j = 0; j < 600; j++) f(100);"
 	run(warm)
+	// The first round ends the binding, and with it each code that read it: f's,
+	// and the warm loop's own where that is compiled by then.
+	again := func() { run("K = K + 1; delete globalThis.K; globalThis.K = 5;" + warm) }
 	breaks := r.jit.depBreaks
-	for range 4 {
-		run("K = K + 1; delete globalThis.K; globalThis.K = 5;" + warm)
+	again()
+	if r.jit.depBreaks == breaks {
+		t.Error("a name written, deleted and added broke no code")
 	}
-	if n := r.jit.depBreaks - breaks; n != 1 {
-		t.Errorf("a name written, deleted and added four times broke code %d times, want once", n)
+	breaks = r.jit.depBreaks
+	for range 3 {
+		again()
+	}
+	if n := r.jit.depBreaks - breaks; n != 0 {
+		t.Errorf("the name written, deleted and added three times more broke %d codes, want none", n)
 	}
 	if g().cells[r.Intern("K")] != brokenCell {
 		t.Errorf("K, whose end broke code, is not kept")

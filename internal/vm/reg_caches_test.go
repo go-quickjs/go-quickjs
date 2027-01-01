@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/v8bench"
 )
 
@@ -27,8 +28,11 @@ import (
 // before that test and the other's not. The engine heap's major collections,
 // which the records of what the program makes bring on, are held off too:
 // they clear the caches of what has died, and the two runs, which allocate a
-// few hundred bytes apart, had one land five layouts apart. What the heap
-// counts for the records is the same in both.
+// few hundred bytes apart, had one land five layouts apart. So are its minor
+// ones, which empty a site whose objects died young and leave one whose
+// objects had lived through the collection before: native code takes room
+// ahead for the strings it builds, so that they come at other tests in the
+// two runs. What the heap counts for the records is the same in both.
 func TestRegNativeCaches(t *testing.T) {
 	// Serial: holds the collector (holdCollector).
 	if testing.Short() {
@@ -51,7 +55,9 @@ var global_res;
 	text := prog.String()
 	var records [2]uint64
 	digest := func(native bool) string {
-		r := newTestRuntime(t, nativeConfig(native))
+		cfg := nativeConfig(native)
+		cfg.test.heapSteps = &heap.StepMode{Nursery: 1 << 20} // in KB
+		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		r.heap.SetMajorMinBytes(1 << 30)
 		// No poll comes at a call: the native handler counts none for a
@@ -64,8 +70,8 @@ var global_res;
 			t.Fatal(err)
 		}
 		st := r.heap.MemoryStats()
-		if st.MajorGCs != 0 {
-			countFatalf(t, "native %v: %d major collections ran", native, st.MajorGCs)
+		if st.MinorGCs != 0 || st.MajorGCs != 0 {
+			countFatalf(t, "native %v: %d minor and %d major collections ran", native, st.MinorGCs, st.MajorGCs)
 		}
 		if records[0] == 0 {
 			records[0] = st.RecordBytes

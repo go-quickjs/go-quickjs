@@ -270,7 +270,7 @@ func TestJITLinkInHalted(t *testing.T) {
 				}
 			}
 			if ins1 == ins0 {
-				t.Error("no call made by linkIn before the stop")
+				countErrorf(t, "no call made by linkIn before the stop")
 			}
 			t.Logf("linkIn calls %d before the stop", ins1-ins0)
 		})
@@ -336,7 +336,7 @@ func TestJITLinkTailCalls(t *testing.T) {
 					t.Errorf("got %s, want %s", got, want)
 				}
 				if tails == 0 || ends == 0 {
-					t.Errorf("%d calls in tail position made by linkTail, %d of the callees' frames ended by Go; want some of each", tails, ends)
+					countErrorf(t, "%d calls in tail position made by linkTail, %d of the callees' frames ended by Go; want some of each", tails, ends)
 				}
 				t.Logf("linkTail calls %d, frames Go ended %d", tails, ends)
 			})
@@ -387,7 +387,7 @@ func TestJITLinkTailRefusedFloats(t *testing.T) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			if tails == 0 {
-				t.Error("no call in tail position made by linkTail")
+				countErrorf(t, "no call in tail position made by linkTail")
 			}
 			t.Logf("linkTail calls %d", tails)
 		})

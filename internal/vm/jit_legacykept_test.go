@@ -128,10 +128,11 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 	`
 	// The whole of it is some 80 s of CPU. A short run has each pair of a call and a
 	// callee in one of the three modes, all three for each call and each callee, and
-	// so has one under the collector's stress, which takes ten times as long. Where
-	// each compile and each call of Go is checked at length (quickjs_verify) a pair
-	// is also in one of the two orders of calls alone, so that each call and each
-	// callee has the six of a mode and an order.
+	// so has one under the collector's stress, which takes ten times as long, and one
+	// under checkptr, where a pair in its other two modes makes its pointers as other
+	// pairs do in these. Where each compile and each call of Go is checked at length
+	// (quickjs_verify) a pair is also in one of the two orders of calls alone, so that
+	// each call and each callee has the six of a mode and an order.
 	//
 	// What is not tested is not paid for in each of the 4,000 runs: the interpreter
 	// answers once for all the rounds of as many turns, and show, which took as long to
@@ -139,7 +140,7 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 	// code off, show is the script's, since its exits have a part in which seventh:
 	// with Go's two of the 1,364 cases that an engine before the arguments of native
 	// calls were kept fails were not met.
-	some := testing.Short() || !countsJudged() || verifyShapes
+	some := testing.Short() || !countsJudged() || verifyShapes || builtWithCheckptr()
 	for i, call := range legacyKeptCalls {
 		for l, first := range []struct{ name, src string }{
 			{"", "function run(a, b) { return f(a, b) }"},

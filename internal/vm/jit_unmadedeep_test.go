@@ -240,7 +240,7 @@ func TestJITUnmadeClosureLeftOut(t *testing.T) {
 	}
 	unmade, made := strings.ReplaceAll(unmadeDeepSetup, "KEEP", ""), strings.ReplaceAll(unmadeDeepSetup, "KEEP", "sink = test;")
 	for _, name := range []string{"counts", "throws", "traces", "sites", "args", "odds", "polls", "takes", "keeps"} {
-		for _, marking := range []bool{false, true} {
+		for _, marking := range jitMarkingModes() {
 			t.Run(fmt.Sprintf("%s marking %v", name, marking), func(t *testing.T) {
 				t.Parallel()
 				if marking {

@@ -121,7 +121,8 @@ func (r *Runtime) callObject(o Object, this Value, args []Value, newTarget Value
 // made until the built-in is back (mayCollect). this and args are its frame's,
 // which the collector reads (nativeFrame), or it is a leaf that runs no script.
 // What a built-in has the collector keep (heldrefs.go) is let go as it
-// returns, so that one opens no scope of its own.
+// returns, so that one opens no scope of its own: they count on the scope
+// here, which is opened for every one, whatever it holds.
 func (r *Runtime) callNative(fd *funcData, this Value, args []Value) (Value, error) { // gcroot: args are its frame's (nativeFrame), or a leaf's, which does not collect (watchLeaf)
 	sc := r.openHeld()
 	v, err := fd.native(r, this, args)

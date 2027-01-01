@@ -21,15 +21,15 @@ func TestNativeMakeTopClearsFrame(t *testing.T) {
 	callee := r.newObj(r.proto.function, ClassFunction)
 	r.stack[wb] = Obj(callee)
 	r.stackWritten(wb + 1)
-	f := &frame{
+	f := onHeap(frame{
 		regKind:    regFrameCall,
 		thisRef:    &thisBinding{},
 		evalVars:   callee,
 		withScopes: []Object{callee},
 		native:     "left",
 		base:       -1,
-	}
-	cl := &closure{}
+	})
+	cl := onHeap(closure{})
 	ctx := &nativeCtx{depth: 1, framed: 0}
 	ctx.nf = uintptr(unsafe.Pointer(f))
 	ctx.cl = uintptr(unsafe.Pointer(cl))
