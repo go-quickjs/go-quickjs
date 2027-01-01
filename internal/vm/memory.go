@@ -52,6 +52,7 @@ type memoryMeter struct {
 	// allocsAt is the process's allocations at the last measurement.
 	allocsAt uint64
 	sample   []metrics.Sample
+	reads    uint64 // how often sample was read
 	// fruitless is how many measurements in a row that were made for the
 	// limit being met left less than meterRoom of it free.
 	fruitless int
@@ -106,6 +107,7 @@ func (r *Runtime) setMemoryLimit(limit int64) {
 // since it began.
 func (m *memoryMeter) allocated(r *Runtime) uint64 {
 	var goBytes uint64
+	m.reads++
 	metrics.Read(m.sample)
 	if m.sample[0].Value.Kind() == metrics.KindUint64 {
 		goBytes = m.sample[0].Value.Uint64()

@@ -256,7 +256,7 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead Objec
 	}
 	var check func() error
 	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(r.strASCII(s)) {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	if check == nil && l.spent.s != 0 && l.spends(r, re, s, 0) {
 		// A leaf's call found it past the budget: made again with a frame,
@@ -339,7 +339,7 @@ func (l *regexpLeaf[_]) stateful(r *Runtime, o Object, d *regexpData, s String, 
 		}
 		var check func() error
 		if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(j.ascii) {
-			check = r.checkInterruptNow
+			check = r.checkInterruptInside
 		}
 		if check == nil && l.spent.s != 0 && l.spends(r, re, s, start) {
 			r.LeaveNoGC()

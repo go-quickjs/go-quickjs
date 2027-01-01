@@ -2092,7 +2092,7 @@ func (c *compiler) runCold(i int) {
 		guard := c.decodeGuard(v, it.l3, it.flags)
 		c.a.Bind(it.l0)
 		if v.Index&ssa.LengthOfFunction != 0 && c.enc.FuncName != 0 {
-			c.functionLength(it.l1, it.l2, guard)
+			c.functionLength(v, it.l1, it.l2, guard)
 		}
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
 		if v.Index&ssa.LengthOfArguments != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
@@ -14981,33 +14981,57 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 // scratchC, on to have, where the function answers it itself, or in
 // xScratch0, on to done, where it is the first property of its table, a
 // number. Another function's is the guard's failure; any other object goes
-// on past it, as it was.
-func (c *compiler) functionLength(have, done amd64.Label, guard guardTo) {
-	made, other := c.a.NewLabel(), c.a.NewLabel()
+// on past it, as it was. The table is asked first where the site met a
+// function with a length of its own first (ssa.LengthOfOwn): a function
+// whose table begins with a length does not answer it itself, and what says
+// whether it does lies four loads away, in its Go record.
+func (c *compiler) functionLength(v *ssa.Value, have, done amd64.Label, guard guardTo) {
+	other := c.a.NewLabel()
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassFunction), false)
 	c.a.Jcc(amd64.CondNE, other)
-	c.heapExternOf(scratchB, scratchC, scratchA, c.enc.FuncExtern, c.enc.FuncData, guard)
-	c.a.CmpMem8(scratchB, c.enc.FuncOwnProps, 0)
-	c.a.Jcc(amd64.CondNE, made)
-	c.a.LoadS32(scratchC, scratchB, c.enc.FuncLength)
-	c.a.Jmp(have)
-	c.a.Bind(made)
+	itself := func(own guardTo) {
+		c.heapExternOf(scratchB, scratchC, scratchA, c.enc.FuncExtern, c.enc.FuncData, guard)
+		c.a.CmpMem8(scratchB, c.enc.FuncOwnProps, 0)
+		own.jump(amd64.CondNE)
+		c.a.LoadS32(scratchC, scratchB, c.enc.FuncLength)
+		c.a.Jmp(have)
+	}
+	if v.Index&ssa.LengthOfOwn != 0 {
+		synth := c.a.NewLabel()
+		c.a.CmpMem8(scratchC, c.enc.ObjValn, 0)
+		c.a.Jcc(amd64.CondE, synth)
+		c.ownLength(done, guardLabel(c, synth), guard)
+		c.a.Bind(synth)
+		itself(guard)
+	} else {
+		made := c.a.NewLabel()
+		itself(guardLabel(c, made))
+		c.a.Bind(made)
+		c.ownLength(done, guard, guard)
+	}
+	c.a.Bind(other)
+}
+
+// ownLength reads the first property of the table of the object whose
+// address is in scratchC, which has one: in xScratch0, on to done, where it
+// is a data property length, a number; to none where it is no such
+// property, and the guard's failure where it is no number.
+func (c *compiler) ownLength(done amd64.Label, none, guard guardTo) {
 	c.a.LoadU32(scratchB, scratchC, c.enc.HeaderAux32)
 	c.heapShapeOf(scratchB, scratchA)
-	guard.jump(amd64.CondE)
+	none.jump(amd64.CondE)
 	c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
 	c.a.LoadU32(scratchA, scratchB, c.enc.PropertyKey)
 	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.LengthKey), false)
-	guard.jump(amd64.CondNE)
+	none.jump(amd64.CondNE)
 	c.a.TestMem8(scratchB, c.enc.PropertyFlags, uint8(c.enc.PropNotData))
-	guard.jump(amd64.CondNE)
+	none.jump(amd64.CondNE)
 	c.heapObjPropsPtr(scratchA, scratchC)
 	c.a.Load(scratchB, scratchA, 0)
 	c.cmpWord(scratchB, abi.NumberLimit)
 	guard.jump(amd64.CondAE)
 	c.a.MovQToX(xScratch0, scratchB)
 	c.a.Jmp(done)
-	c.a.Bind(other)
 }
 
 // argumentsLength reads the length of the arguments object at scratchC,

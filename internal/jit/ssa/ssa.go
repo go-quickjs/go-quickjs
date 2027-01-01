@@ -915,12 +915,15 @@ const ObjectOfTry = 1
 // OpLength's Index, say what its site has met beside arrays and strings
 // (ArgumentsSite): ordinary objects, whose length is their property in the
 // shapes of its cases; functions, whose length they answer themselves or
-// have as the first property of their table; and arguments objects, whose
-// length is their property in the shapes of its cases too.
+// have as the first property of their table, LengthOfOwn beside it where
+// the first the site met had it so, which native code then looks for first;
+// and arguments objects, whose length is their property in the shapes of its
+// cases too.
 const (
 	LengthOfObject = 1 << iota
 	LengthOfFunction
 	LengthOfArguments
+	LengthOfOwn
 )
 
 // ArrayOfArguments, an OpArrayOf's Index, has it take an unmapped arguments

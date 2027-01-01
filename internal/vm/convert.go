@@ -801,16 +801,7 @@ func (n *propertyName) lookup(r *Runtime) (Atom, bool) {
 // copied in pairs of them, a read that waits for the writes just made, which had
 // been most of what a call of hasOwnProperty took.
 func (r *Runtime) toPropertyName(v Value, n *propertyName) error {
-	switch v.Kind() {
-	case KindNumber:
-		f := v.Number()
-		if i := uint32(f); float64(i) == f && i < atomIndexTag {
-			n.atom, n.hasAtom = Atom(atomIndexTag|i), true
-			return nil
-		}
-		n.name = jsnum.FormatFloat(f)
-		return nil
-	case KindString:
+	if v.IsString() { // most keys, asked before the kind, which many tests tell
 		s := v.String()
 		if e := r.keyFind(s); e != nil {
 			if !e.none {
@@ -834,6 +825,16 @@ func (r *Runtime) toPropertyName(v Value, n *propertyName) error {
 		}
 		r.keyPut(keyAtom{s: s, atom: r.atoms.version(), none: true})
 		n.str, n.noAtom = s, true
+		return nil
+	}
+	switch v.Kind() {
+	case KindNumber:
+		f := v.Number()
+		if i := uint32(f); float64(i) == f && i < atomIndexTag {
+			n.atom, n.hasAtom = Atom(atomIndexTag|i), true
+			return nil
+		}
+		n.name = jsnum.FormatFloat(f)
 		return nil
 	case KindSymbol:
 		n.sym = v.Symbol()

@@ -632,6 +632,11 @@ func (e *jsonEncoder) writeWordRecord(buf []byte, v Value, o Object, b uint64, r
 		l.recBits, l.recText, l.recEnds = b, string(t), ends
 	}
 	text, ends := l.recText, l.recEnds
+	// The record's values, read where they are until a script may have run.
+	var vals []Value // gcroot: pinned; o, which the encoder holds, has the record
+	if rwRef != heap.RefNull {
+		vals = e.rt.recordWordVals(rwRef)
+	}
 	written := false
 	from := 0
 	j := 0
@@ -650,8 +655,8 @@ func (e *jsonEncoder) writeWordRecord(buf []byte, v Value, o Object, b uint64, r
 		var val Value
 		var err error
 		ok := false
-		if rwRef != heap.RefNull {
-			val, ok = e.rt.recordWordVals(rwRef)[j], true
+		if j < len(vals) {
+			val, ok = vals[j], true
 		} else if e.rt.objHasRecord(o) {
 			val, ok = e.rt.recGet(o, uint32(bits.TrailingZeros64(x)))
 		}
@@ -662,7 +667,7 @@ func (e *jsonEncoder) writeWordRecord(buf []byte, v Value, o Object, b uint64, r
 			}
 		}
 		if e.needsApply(val) {
-			rwRef = heap.RefNull
+			vals = nil
 			if val, err = e.apply(v, indexAtomOf(uint32(bits.TrailingZeros64(x))), val); err != nil {
 				return buf, written, err
 			}

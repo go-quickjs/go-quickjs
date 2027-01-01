@@ -2067,7 +2067,7 @@ func (c *a64Compiler) runCold(i int) {
 		guard := c.decodeA64Guard(v, it.l3, it.flags)
 		c.a.Bind(it.l0)
 		if v.Index&ssa.LengthOfFunction != 0 && c.enc.FuncName != 0 {
-			c.functionLength(it.l1, it.l2, guard)
+			c.functionLength(v, it.l1, it.l2, guard)
 		}
 		c.a.CmpImm(a64B, int64(c.enc.ClassTypedArray), false)
 		if v.Index&ssa.LengthOfArguments != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
@@ -13013,30 +13013,55 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 
 // functionLength is amd64's: the object in C, its class in B, the length in
 // C or F0. It uses A and D.
-func (c *a64Compiler) functionLength(have, done arm64.Label, guard a64Guard) {
-	made, other, noShape := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+func (c *a64Compiler) functionLength(v *ssa.Value, have, done arm64.Label, guard a64Guard) {
+	other := c.a.NewLabel()
 	c.a.CmpImm(a64B, int64(c.enc.ClassFunction), false)
 	c.a.BCond(arm64.NE, other)
-	c.objectData(a64B, a64C, a64D, c.enc.FuncData, guard)
-	c.a.LoadU8(a64A, a64B, c.enc.FuncOwnProps)
-	c.a.Cbnz(a64A, made, false)
-	c.a.LoadS32(a64C, a64B, c.enc.FuncLength)
-	c.a.B(have)
-	c.a.Bind(noShape)
-	c.a.Cmp(a64A, a64A, true)
-	guard.jump(arm64.EQ)
-	c.a.Bind(made)
+	itself := func(own a64Guard) {
+		c.objectData(a64B, a64C, a64D, c.enc.FuncData, guard)
+		c.a.LoadU8(a64A, a64B, c.enc.FuncOwnProps)
+		c.a.CmpImm(a64A, 0, false)
+		own.jump(arm64.NE)
+		c.a.LoadS32(a64C, a64B, c.enc.FuncLength)
+		c.a.B(have)
+	}
+	if v.Index&ssa.LengthOfOwn != 0 {
+		synth := c.a.NewLabel()
+		c.refToPtr(a64A, a64C)
+		c.a.LoadU8(a64B, a64A, c.enc.ObjValn)
+		c.a.Cbz(a64B, synth, false)
+		c.ownLength(done, a64GuardLabel(c, synth), guard)
+		c.a.Bind(synth)
+		itself(guard)
+	} else {
+		made := c.a.NewLabel()
+		itself(a64GuardLabel(c, made))
+		c.a.Bind(made)
+		c.ownLength(done, guard, guard)
+	}
+	c.a.Bind(other)
+}
+
+// ownLength is amd64's: the object in C, the length in F0. It uses A, B and
+// D.
+func (c *a64Compiler) ownLength(done arm64.Label, none, guard a64Guard) {
+	table, noShape := c.a.NewLabel(), c.a.NewLabel()
 	c.refToPtr(a64A, a64C)
 	c.a.LoadU32(a64A, a64A, c.enc.HeaderAux32)
 	c.heapShapePtr(a64A, a64A, a64D, noShape)
+	c.a.B(table)
+	c.a.Bind(noShape)
+	c.a.Cmp(a64A, a64A, true)
+	none.jump(arm64.EQ)
+	c.a.Bind(table)
 	c.a.Load(a64A, a64A, c.enc.ShapeKeys)
 	c.a.LoadU32(a64B, a64A, c.enc.PropertyKey)
 	c.a.CmpImm(a64B, int64(c.enc.LengthKey), false)
-	guard.jump(arm64.NE)
+	none.jump(arm64.NE)
 	c.a.LoadU8(a64B, a64A, c.enc.PropertyFlags)
 	c.movImm(a64D, uint64(c.enc.PropNotData))
 	c.a.Tst(a64B, a64D, false)
-	guard.jump(arm64.NE)
+	none.jump(arm64.NE)
 	c.refToPtr(a64B, a64C)
 	c.heapObjPropsPtr(a64B, a64B)
 	c.a.Load(a64B, a64B, 0)
@@ -13045,7 +13070,6 @@ func (c *a64Compiler) functionLength(have, done arm64.Label, guard a64Guard) {
 	guard.jump(arm64.HS)
 	c.a.FMovToF(a64F0, a64B)
 	c.a.B(done)
-	c.a.Bind(other)
 }
 
 // argumentsLength reads the length of the arguments object in C, its class

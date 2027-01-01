@@ -194,10 +194,10 @@ type jsonEncoder struct {
 	// same reason the parser's is: the stack cannot grow for ever, and running
 	// out of it would take the host down rather than the script.
 	depth int
-	// stack is the objects being written, innermost last, and deep those
-	// past jsonStackScan of them, which detect the cycles that would
-	// otherwise recurse forever.
-	stack []Object
+	// stack is the objects being written, innermost last, the first depth of
+	// them, 0 the rest, and deep those past jsonStackScan, which detect the
+	// cycles that would otherwise recurse forever.
+	stack [jsonStackScan]Object
 	deep  map[Object]bool
 	// seen has a bit for each object of stack, by its reference, and was, for
 	// each, the word its bit is in as it was before: where an object's bit is
@@ -219,9 +219,9 @@ type jsonEncoder struct {
 	// raw text wider than ASCII.
 	rescan bool
 
-	// layouts are those of the objects being written whose keys writeLayout
-	// reads.
-	layouts []*shape
+	// layouts are the numbers of those of the objects being written whose
+	// keys writeLayout reads.
+	layouts []uint32
 
 	// met is the object apply gave back last, and metLayout its layout's
 	// jsonLayout, or 0: encodeObject comes next, for the same object, and
@@ -248,15 +248,15 @@ func (e *jsonEncoder) traceHeld(v *heap.Visitor) {
 	for _, a := range e.allowed {
 		v.VisitAtom(uint32(a))
 	}
-	for _, o := range e.stack {
+	for _, o := range e.stack[:min(e.depth, jsonStackScan)] {
 		visitObjRef(v, o)
 	}
 	for o := range e.deep {
 		visitObjRef(v, o)
 	}
-	for _, s := range e.layouts {
-		if s.recordID != 0 {
-			v.VisitRecord(heap.RecordShape, s.recordID)
+	for _, id := range e.layouts {
+		if id != 0 {
+			v.VisitRecord(heap.RecordShape, id)
 		}
 	}
 }
@@ -342,16 +342,16 @@ func (e *jsonEncoder) finish() {
 	if cap(e.buf) > jsonKeepBytes {
 		e.buf = nil
 	}
-	clear(e.stack)
+	// What leave has not undone, since an error ended the call.
+	clear(e.stack[:min(e.depth, jsonStackScan)])
 	clear(e.seen[:])
-	e.stack, e.deep, e.depth = e.stack[:0], nil, 0
+	e.deep, e.depth = nil, 0
 	e.pad, e.indent = e.pad[:0], ""
 	e.replacer, e.hasFn, e.allowed, e.hasAllowed = Undefined, false, nil, false
 	e.argv = [2]Value{}
 	e.met, e.metLayout = 0, nil
 	e.meter = heldMeter{}
 	e.rt = nil
-	clear(e.layouts[:cap(e.layouts)])
 	e.layouts = e.layouts[:0]
 }
 
@@ -686,43 +686,11 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 	e.met = 0
 	h := e.rt.head(o)
 	cls := headClass(h)
-	switch cls {
-	case ClassObject:
-		// What JSON.rawJSON made is its text, and is written as it is.
-		if headFlags(h)&objHasExt != 0 && e.rt.isRawJSON(v) {
-			text, err := e.rt.getValueProp(v, e.rt.atoms.intern("rawJSON"))
-			if err != nil {
-				return buf, false, err
-			}
-			s := e.rt.strFlatView(text.String())
-			if !wtf8.IsASCII(s) {
-				e.rescan = true
-			}
-			return append(buf, s...), true, nil
+	plain := cls == ClassObject && headFlags(h)&objHasExt == 0
+	if !plain && cls != ClassArray {
+		if buf, ok, err, done := e.encodeExotic(buf, v, o, h); done {
+			return buf, ok, err
 		}
-	// A wrapper object stands for its primitive, which is what makes
-	// JSON.stringify(new Number(1)) produce 1 rather than {}.
-	case ClassNumberWrapper:
-		n, err := e.rt.toNumber(v)
-		if err != nil {
-			return buf, false, err
-		}
-		return e.encode(buf, Float(n))
-	case ClassStringWrapper:
-		sv, err := e.rt.toString(v)
-		if err != nil {
-			return buf, false, err
-		}
-		return e.encode(buf, Str(sv))
-	case ClassBooleanWrapper:
-		b, _ := e.rt.objData(o).(bool)
-		return e.encode(buf, Bool(b))
-	case ClassBigIntWrapper:
-		return e.encodeBigIntWrapper(buf, v)
-	}
-
-	if cls == ClassFunction || cls == ClassProxy && (e.rt.objIsCallable(o) || hostNoJSON(e.rt, o)) {
-		return buf, false, nil
 	}
 	if e.enter(o) {
 		return buf, false, e.rt.throwTypeError("converting a circular structure to JSON")
@@ -743,14 +711,14 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 	switch {
 	case isArr:
 		buf, err = e.encodeElements(buf, v, o)
-	case cls == ClassObject && headFlags(h)&objHasExt == 0 && !e.hasAllowed:
+	case plain && !e.hasAllowed:
 		if l == nil {
 			l = e.rt.jsonLayoutOf(o)
 		}
 		if l != nil && l.ordinary {
 			// The layout's keys are read after what a value's getter or
 			// toJSON runs, which may give o another and drop this one.
-			e.layouts = append(e.layouts, e.rt.headShape(h))
+			e.layouts = append(e.layouts, h.Aux32)
 			buf, err = e.writeLayout(buf, v, o, l)
 			e.layouts = e.layouts[:len(e.layouts)-1]
 			break
@@ -768,6 +736,56 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 		e.rt.unnest()
 	}
 	return buf, true, nil
+}
+
+// encodeExotic is encodeObject's start for an object that is neither a plain
+// one nor an array: it writes what stands for a primitive or has no JSON form,
+// and says in done whether that was all of it.
+func (e *jsonEncoder) encodeExotic(buf []byte, v Value, o Object, h *heap.ObjectHeader) (_ []byte, ok bool, err error, done bool) {
+	cls := headClass(h)
+	switch cls {
+	case ClassObject:
+		// What JSON.rawJSON made is its text, and is written as it is.
+		if headFlags(h)&objHasExt != 0 && e.rt.isRawJSON(v) {
+			text, err := e.rt.getValueProp(v, e.rt.atoms.intern("rawJSON"))
+			if err != nil {
+				return buf, false, err, true
+			}
+			s := e.rt.strFlatView(text.String())
+			if !wtf8.IsASCII(s) {
+				e.rescan = true
+			}
+			return append(buf, s...), true, nil, true
+		}
+	// A wrapper object stands for its primitive, which is what makes
+	// JSON.stringify(new Number(1)) produce 1 rather than {}.
+	case ClassNumberWrapper:
+		n, err := e.rt.toNumber(v)
+		if err != nil {
+			return buf, false, err, true
+		}
+		buf, ok, err = e.encode(buf, Float(n))
+		return buf, ok, err, true
+	case ClassStringWrapper:
+		sv, err := e.rt.toString(v)
+		if err != nil {
+			return buf, false, err, true
+		}
+		buf, ok, err = e.encode(buf, Str(sv))
+		return buf, ok, err, true
+	case ClassBooleanWrapper:
+		b, _ := e.rt.objData(o).(bool)
+		buf, ok, err = e.encode(buf, Bool(b))
+		return buf, ok, err, true
+	case ClassBigIntWrapper:
+		buf, ok, err = e.encodeBigIntWrapper(buf, v)
+		return buf, ok, err, true
+	}
+
+	if cls == ClassFunction || cls == ClassProxy && (e.rt.objIsCallable(o) || hostNoJSON(e.rt, o)) {
+		return buf, false, nil, true
+	}
+	return buf, false, nil, false
 }
 
 // jsonStackScan is how many of the objects being written are compared with
@@ -790,32 +808,43 @@ func jsonSeen(o Object) (word int, bit uint64) {
 // bit; a look through these for each had made the walk of a deep document
 // quadratic in its depth.
 func (e *jsonEncoder) enter(o Object) (cycle bool) {
+	n := uint(e.depth)
+	if n >= jsonStackScan {
+		return e.enterDeep(o)
+	}
 	w, bit := jsonSeen(o)
-	was := e.seen[w&(jsonSeenWords-1)]
-	if was&bit != 0 && slices.Contains(e.stack, o) || e.deep != nil && e.deep[o] {
+	seen := &e.seen[w&(jsonSeenWords-1)]
+	was := *seen
+	if was&bit != 0 && slices.Contains(e.stack[:n], o) {
 		return true
 	}
-	if n := len(e.stack); n < jsonStackScan {
-		e.stack = append(e.stack, o)
-		e.was[n], e.seen[w&(jsonSeenWords-1)] = was, was|bit
-	} else {
-		if e.deep == nil {
-			e.deep = map[Object]bool{}
-		}
-		e.deep[o] = true
+	e.stack[n], e.was[n], *seen = o, was, was|bit
+	e.depth = int(n) + 1
+	return false
+}
+
+// enterDeep is enter past the objects stack has room for.
+func (e *jsonEncoder) enterDeep(o Object) (cycle bool) {
+	w, bit := jsonSeen(o)
+	if e.seen[w&(jsonSeenWords-1)]&bit != 0 && slices.Contains(e.stack[:], o) || e.deep[o] {
+		return true
 	}
+	if e.deep == nil {
+		e.deep = map[Object]bool{}
+	}
+	e.deep[o] = true
 	e.depth++
 	return false
 }
 
 // leave ends what enter began.
 func (e *jsonEncoder) leave(o Object) {
-	e.depth--
-	if e.depth < jsonStackScan {
+	n := uint(e.depth - 1)
+	e.depth = int(n)
+	if n < jsonStackScan {
 		w, _ := jsonSeen(o)
-		e.seen[w&(jsonSeenWords-1)] = e.was[e.depth]
-		e.stack[e.depth] = 0
-		e.stack = e.stack[:e.depth]
+		e.seen[w&(jsonSeenWords-1)] = e.was[n]
+		e.stack[n] = 0
 		return
 	}
 	delete(e.deep, o)

@@ -922,7 +922,11 @@ func (r *Runtime) objDropLast(o Object, h *heap.ObjectHeader, s *shape) {
 	} else {
 		r.objSetValn(o, uint32(i))
 	}
-	h.Aux32 = r.layoutNumber(s.parent)
+	id := s.parent.recordID // layoutNumber's, which is not inlined
+	if id == 0 {
+		id = r.layoutNumbered(s.parent)
+	}
+	h.Aux32 = id
 	r.layoutTold(o, h)
 	if headFlags(h)&objInlineProps == 0 {
 		r.noteApart(o, apartMoved)

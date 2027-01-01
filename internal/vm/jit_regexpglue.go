@@ -759,7 +759,7 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	}
 	var check func() error
 	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(r.strASCII(s)) {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	if re.Flags()&regexp.FlagGlobal == 0 {
 		li, err := r.toLength(r.objValAt(o, 0))
@@ -863,7 +863,7 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	j.enter(r, s)
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	size := j.len()
 	if size == 0 {
@@ -967,7 +967,7 @@ func (jitSearchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, err
 	re := d.re
 	var check func() error
 	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(r.strASCII(s)) {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	var j subject
 	j.enter(r, s)

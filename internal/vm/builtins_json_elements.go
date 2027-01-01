@@ -98,7 +98,7 @@ func (e *jsonEncoder) encodeProps(buf []byte, v Value, o Object) ([]byte, error)
 		if s != nil && !s.unique && !s.loose && !e.anyIndex(props) {
 			// It holds the keys while a getter or a toJSON gives o another, and
 			// the encoder holds o.
-			e.layouts = append(e.layouts, s)
+			e.layouts = append(e.layouts, s.recordID)
 			buf, err := e.writePinnedKeys(buf, v, o, nil, s)
 			e.layouts = e.layouts[:len(e.layouts)-1]
 			return buf, err

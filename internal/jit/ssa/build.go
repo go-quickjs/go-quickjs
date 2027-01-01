@@ -1830,8 +1830,9 @@ type ArgumentsSite struct {
 	Objects [4]uintptr
 	Indices [4]int32
 	// Function says the site has met functions, whose length native code
-	// reads too (LengthOfFunction).
-	Function bool
+	// reads too (LengthOfFunction); FunctionOwn, that the first of them had
+	// a length property of its own (LengthOfOwn).
+	Function, FunctionOwn bool
 }
 
 // argumentsRead is ArgumentsFeedback's answer at pc.
@@ -13258,6 +13259,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 			}
 			if site.Function {
 				n.Index |= LengthOfFunction
+				if site.FunctionOwn {
+					n.Index |= LengthOfOwn
+				}
 			}
 		}
 		b.assign(in.Dest, blk, boxF(n))

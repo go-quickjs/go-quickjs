@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,6 +173,65 @@ func TestJITLengthLearnedEachTime(t *testing.T) {
 					t.Fatalf("after its code was let go of %d times", n)
 				}
 				leave(t, r)
+			}
+		})
+	}
+}
+
+// A length's site whose first function has a length property of its own
+// looks into a function's table before it asks whether the function answers
+// its length itself: every function met after it reads as the interpreter
+// reads it, natively where its length is a number it answers or has first,
+// whichever kind the site met first.
+func TestJITLengthOfOwnFirst(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = lengthKindsSrc + `
+		function two(a, b) {}
+		function having(d) { return Object.defineProperty(function (a) {}, "length", d) }
+		function but(f, how) { how(f); return f }
+		Object.assign(kinds, {
+			bound: function () { return two.bind(null, 1) },
+			redefined: function () { return having({ value: 9 }) },
+			frozen: function () { return Object.freeze(function (a, b, c) {}) },
+			fraction: function () { return having({ value: -0.5 }) },
+			itself: function () { return function (a, b, c, d) {} },
+			itselfWithOthers: function () { return but(function (a, b, c, d, e) {}, function (f) { f.p = 1; f.q = 2; f.prototype.r = 3 }) },
+			builtin: function () { return Math.max },
+			string: function () { return having({ value: "12" }) },
+			getter: function () { return having({ get: function () { return 5 } }) },
+			deleted: function () { return but(function (a) {}, function (f) { delete f.length }) },
+			deletedNative: function () { return but(two.bind(null), function (f) { delete f.length }) },
+			last: function () { return but(function (a) {}, function (f) { delete f.length; f.z = 1; Object.defineProperty(f, "length", { value: 8 }) }) },
+		})`
+	native := []string{"bound", "redefined", "frozen", "fraction", "itself", "itselfWithOthers", "builtin"}
+	others := []string{"string", "getter", "deleted", "deletedNative", "last"}
+	for _, first := range native {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			both := jitBothForTest(t, setup)
+			r := both.jit
+			jitDefaultsForTest(r)
+			r.SetJITBackground(false)
+			r.SetJITWarmUp(8, 8)
+			run := func(kinds ...string) string { return fmt.Sprintf("run(%q)", strings.Join(kinds, " ")) }
+			for range 20 {
+				both.agree(t, run(first))
+			}
+			cl := jitGlobalClosureForTest(r, "len")
+			l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
+			site := slices.IndexFunc(cl.reg.rc.Code, func(w bytecode.RInstr) bool { return w.Op() == bytecode.RGetLength })
+			own := !strings.HasPrefix(first, "itself") && first != "builtin"
+			if !jitListHas(l.typedReads, int32(site)|jitFuncLength) || jitListHas(l.typedReads, int32(site)|jitFuncOwnLength) != own {
+				t.Errorf("learned %x at %d: want a function's length, its own %v", l.typedReads, site, own)
+			}
+			lengthReadNatively(t, both, run(append([]string{first}, native...)...))
+			for _, kind := range others {
+				for range 3 {
+					both.agree(t, run(kind, first))
+				}
 			}
 		})
 	}

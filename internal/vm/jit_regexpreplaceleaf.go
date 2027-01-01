@@ -86,7 +86,7 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 	}
 	var check func() error
 	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(sASCII) {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	tvView, tvASCII := r.heap.StringFlatASCII(heap.Ref(tv))
 	var tvLen int

@@ -586,7 +586,7 @@ func (r *Runtime) regexpMatch(this Value, s String) ([]int, *regexp.Regexp, erro
 	// bounds it instead.
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	// The indices are read into the legacy statics' spare buffer, which
 	// they take: the caller is done with them -- copies them into the
@@ -743,7 +743,7 @@ func (r *Runtime) execMatchAllFrom(o Object, s String, fullUnicode bool, spans [
 	re := d.re
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	first, next := len(spans), 0
 	err := r.regexpLoopStop(false)
@@ -813,7 +813,7 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, s String, limit int64, fullUni
 	re := d.re
 	var check func() error
 	if r.abort != nil || r.ctxDone != nil {
-		check = r.checkInterruptNow
+		check = r.checkInterruptInside
 	}
 	// Where the pieces are is gathered first, in the runtime's room for
 	// spans, a pair of indices for each -- -1 for a group that did not take

@@ -49,6 +49,9 @@ type debugState struct {
 	// requested is set by RequestPause, from any goroutine, and turned into
 	// pauseNext by the next interrupt check.
 	requested atomic.Bool
+	// inside says that the check under way is in the middle of a built-in's own
+	// work (checkInterruptInside).
+	inside bool
 	// posted is the work other goroutines posted for the runtime's, and
 	// hasWork says some waits, for the next interrupt check to run.
 	posted  debugInbox
@@ -541,10 +544,11 @@ func (r *Runtime) debugLoad(fn *bytecode.Function) {
 }
 
 // debugInterrupt turns a pause asked for from another goroutine into one at
-// the next statement. The interrupt check calls it.
+// the next statement, and runs what other goroutines posted, but inside a
+// built-in's own work. The interrupt check calls it.
 func (r *Runtime) debugInterrupt() {
 	d := r.debug
-	if d.hasWork.Load() {
+	if !d.inside && d.hasWork.Load() {
 		r.DebugDrain()
 	}
 	if d.requested.Load() {

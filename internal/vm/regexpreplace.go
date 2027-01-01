@@ -130,7 +130,7 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s String, spans []int, whole
 	if err == nil {
 		var check func() error
 		if r.abort != nil || r.ctxDone != nil {
-			check = r.checkInterruptNow
+			check = r.checkInterruptInside
 		}
 		first := len(spans)
 		var next int
@@ -299,7 +299,7 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv String, lit string, units
 		r.interruptCounter--
 		if r.interruptCounter <= 0 {
 			r.LeaveNoGC()
-			err = r.checkInterruptNow()
+			err = r.checkInterruptInside()
 			r.EnterNoGC()
 			src = r.strBorrowGo(s)
 		}
@@ -538,7 +538,7 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv String, class *[2]uint64, r
 			r.interruptCounter--
 			if r.interruptCounter <= 0 {
 				r.LeaveNoGC()
-				err = r.checkInterruptNow()
+				err = r.checkInterruptInside()
 				r.EnterNoGC()
 				src = r.strBorrowGo(s)
 			}

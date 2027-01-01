@@ -517,6 +517,12 @@ const jitArgsRead = 1 << 28
 // property (ssa.LengthOfFunction).
 const jitFuncLength = 1 << 27
 
+// jitFuncOwnLength marks one marked jitFuncLength too whose first function
+// had its length in its table: native code looks there first
+// (ssa.LengthOfOwn). Nothing but its size keeps a function's PC below these
+// marks; past this one it would say no more than which is asked first.
+const jitFuncOwnLength = 1 << 26
+
 // jitArgsElemReadable reports whether o[k] is an unmapped arguments
 // object's element, k an index it has a dense element at: what native code
 // reads of one (ssa.ArrayOfArguments).
@@ -580,6 +586,9 @@ func (r *Runtime) jitRegLengthSeen(l *jitEntry, c *regCode, e *jitRegEntry, wb, 
 			return false
 		}
 		jitHintInsert(&l.typedReads, pc, &l.hintSteps)
+		if !r.objSynthesizes(obj, atomLength) {
+			jitHintInsert(&l.typedReads, int32(rpc)|jitFuncOwnLength, &l.hintSteps)
+		}
 		return true
 	case ClassArguments:
 		if sh := r.objShape(obj); !slices.Contains(r.argsLayouts[:], sh) || jitArgsLengthAt(sh) < 0 {
@@ -692,6 +701,7 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 	}
 	var site ssa.ArgumentsSite
 	site.Function = jitHintHas(l.typedReads, int32(rpc)|jitFuncLength, &l.hintSteps)
+	site.FunctionOwn = site.Function && jitHintHas(l.typedReads, int32(rpc)|jitFuncOwnLength, &l.hintSteps)
 	met := site.Function
 	k := f.fb.keep()
 	if p := jitPolyAt(l.poly, rpc); p != nil {

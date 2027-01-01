@@ -1952,12 +1952,32 @@ func (r *Runtime) checkInterruptWithin() error {
 	if jitBuilt {
 		r.jitBreakHold(true)
 	}
+	if r.backEdges <= 0 && r.callsHeld != 0 {
+		// Spent, or a host's stop: the checks answer for either, and the
+		// counts after them are to find it filled, or every one checks.
+		r.fillEdges(backEdgeCheckInterval)
+	}
 	polls := r.askedPolls
-	err := r.checkInterruptNow()
+	err := r.checkInterruptInside()
 	r.askedPolls = polls
 	if jitBuilt {
 		r.jitBreakHold(false)
 	}
+	return err
+}
+
+// checkInterruptInside is checkInterruptNow in the middle of a built-in's own work,
+// whose values may be in Go's hands alone. What a debugger has posted, which may run a
+// script and collect, waits there for the next check between two instructions.
+func (r *Runtime) checkInterruptInside() error {
+	d := r.debug
+	if d == nil {
+		return r.checkInterruptNow()
+	}
+	was := d.inside
+	d.inside = true
+	err := r.checkInterruptNow()
+	d.inside = was
 	return err
 }
 

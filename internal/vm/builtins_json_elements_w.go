@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // JSON.stringify's writing of an object by its layout's jsonLayout:
 // writeLayout, with lacksToJSON before it. The file is the layout lock's
 // position JW (docs/optimizing.md), which holds writeLayout where the
@@ -46,7 +48,7 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) 
 		var err error
 		// A call of few arguments, out of line, so that the frame of
 		// the loop below stays as it is.
-		if buf, written, err = e.writeLayoutRecord(buf, o, l); err != nil {
+		if buf, written, err = e.writeLayoutRecord(buf, h, o, l); err != nil {
 			return buf, err
 		}
 	}
@@ -112,18 +114,20 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) 
 // writeLayoutRecord is writeLayout's start of o, an object with a record of
 // its index keys: the record's indices and values, and whether it wrote any.
 // It finds o's value and margin again, which writeLayout has, so that its
-// call passes six words where writeRecord's passes eleven.
+// call passes seven words where writeRecord's passes eleven.
 //
 //go:noinline
-func (e *jsonEncoder) writeLayoutRecord(buf []byte, o Object, l *jsonLayout) ([]byte, bool, error) {
+func (e *jsonEncoder) writeLayoutRecord(buf []byte, h *heap.ObjectHeader, o Object, l *jsonLayout) ([]byte, bool, error) {
 	v := Obj(o)
 	var inner []byte
 	if e.indent != "" {
 		inner = e.margin(e.depth)
-	}
-	if rs := e.rt.objShape(o).recSlot; rs > 0 && inner == nil {
-		if ref, idx := e.rt.recordRefOf(o); idx >= 0 && e.rt.isRecordWordRef(ref) {
-			return e.writeWordRecord(buf, v, o, e.rt.heap.RecordWordHeader(ref).Mask, ref, l)
+	} else if rs := e.rt.headShape(h).recSlot; rs > 0 {
+		ref := e.rt.headVal(h, int32(rs-1)).HeapValue().Ref()
+		if ref != heap.RefNull {
+			if rw := e.rt.recordWord(ref); rw.Kind == heap.KindRecordWord {
+				return e.writeWordRecord(buf, v, o, rw.Mask, ref, l)
+			}
 		}
 	}
 	return e.writeRecord(buf, v, o, inner, l)
