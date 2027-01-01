@@ -16,6 +16,7 @@ func (h *Heap) VerifyMinor() {
 	by := referrer{root: "a stack of values"}
 	var work []Ref
 	var ephs []Ref
+	var waits verifyPairs
 
 	mark := func(ref Ref) {
 		if ref == RefNull || seen[ref] {
@@ -64,6 +65,9 @@ func (h *Heap) VerifyMinor() {
 				work = work[:n]
 				by = referrer{ref: ref}
 				h.scan(ref, v)
+				for _, val := range waits[ref] {
+					mark(val)
+				}
 			}
 			for len(h.verifyRecordWork) > 0 {
 				n := len(h.verifyRecordWork) - 1
@@ -79,31 +83,18 @@ func (h *Heap) VerifyMinor() {
 	}
 	drain()
 
-	// Independent ephemeron fixed point using `seen` as liveness.
-	for len(ephs) > 0 {
-		before := len(seen)
-		for _, tbl := range ephs {
-			by = referrer{ref: tbl}
-			va := h.ValueArrayHeader(tbl)
-			pairs := va.InitLen / 2
-			base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
-			for i := uint32(0); i < pairs; i++ {
-				k := *(*Value)(unsafe.Add(base, uintptr(2*i)*ValueSize))
-				if !k.IsHeapRef() {
-					continue
-				}
-				if seen[k.Ref()] {
-					val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
-					if val.IsHeapRef() {
-						mark(val.Ref())
-					}
-				}
+	// The weak tables, by `seen` as what lives and by a list of pairs of the verifier's own.
+	for ; len(ephs) > 0; drain() {
+		tbl := ephs[0]
+		ephs = ephs[1:]
+		by = referrer{ref: tbl}
+		h.eachPair(tbl, func(key, val Ref) {
+			if seen[key] {
+				mark(val)
+			} else {
+				waits.add(key, val)
 			}
-		}
-		drain()
-		if len(seen) == before {
-			break
-		}
+		})
 	}
 
 	var missing []Ref
@@ -182,6 +173,7 @@ func (h *Heap) VerifyHeap() {
 	clear(kept.layouts)
 	work := kept.work[:0]
 	var ephs []Ref
+	var waits verifyPairs
 
 	mark := func(ref Ref) {
 		if ref == RefNull || seen.has(ref) {
@@ -283,6 +275,9 @@ func (h *Heap) VerifyHeap() {
 				ref := work[n]
 				work = work[:n]
 				h.scan(ref, v)
+				for _, val := range waits[ref] {
+					mark(val)
+				}
 			}
 			for len(h.verifyRecordWork) > 0 {
 				n := len(h.verifyRecordWork) - 1
@@ -297,27 +292,27 @@ func (h *Heap) VerifyHeap() {
 	}
 	drain()
 
-	for len(ephs) > 0 {
-		before := count
-		for _, tbl := range ephs {
-			va := h.ValueArrayHeader(tbl)
-			pairs := va.InitLen / 2
-			base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
-			for i := uint32(0); i < pairs; i++ {
-				k := *(*Value)(unsafe.Add(base, uintptr(2*i)*ValueSize))
-				if k.IsHeapRef() && seen.has(k.Ref()) {
-					val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
-					if val.IsHeapRef() {
-						mark(val.Ref())
-					}
-				}
+	for ; len(ephs) > 0; drain() {
+		tbl := ephs[0]
+		ephs = ephs[1:]
+		h.eachPair(tbl, func(key, val Ref) {
+			if seen.has(key) {
+				mark(val)
+			} else {
+				waits.add(key, val)
 			}
-		}
-		drain()
-		if count == before {
-			break
-		}
+		})
 	}
+}
+
+// verifyPairs is, by the key, what a verifier has not found the key of.
+type verifyPairs map[Ref][]Ref
+
+func (p *verifyPairs) add(key, val Ref) {
+	if *p == nil {
+		*p = verifyPairs{}
+	}
+	(*p)[key] = append((*p)[key], val)
 }
 
 // verified is what VerifyHeap keeps for its next look.

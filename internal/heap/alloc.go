@@ -296,6 +296,8 @@ type Heap struct {
 	payloadsAt uint64
 	// asksFrom is how large a piece of Go's memory is asked for before it is made (MakeForGo).
 	asksFrom uint64
+
+	waiting waiting
 }
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.

@@ -1108,7 +1108,7 @@ func TestCollectorsLists(t *testing.T) {
 		}
 	}
 	rest := room(h.remSet) + room(h.worklist) + room(h.recordWorklist) + room(h.touchedRecords) + room(h.deadRecords) +
-		room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns)
+		room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns) + room(h.waiting.pairs) + room(h.waiting.first)
 	if got := h.listBytes(); got != lists+rest {
 		t.Errorf("%d bytes of lists are counted, want %d: one is not among them", got, lists+rest)
 	}

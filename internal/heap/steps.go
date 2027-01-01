@@ -580,13 +580,14 @@ func (h *Heap) scanPairs(tbl Ref, v *Visitor, from, to uint32) bool {
 		m.settled[tbl] = settled
 	}
 	base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
-	progressed := false
+	progressed, waits := false, h.waiting.on
 	for start := from; start < min(to, n); start += CardSlots {
 		card := start >> CardShift
 		if settled[card/64]&(1<<(card%64)) != 0 {
 			continue
 		}
 		all := true
+		h.waiting.looked += uint64(min(CardSlots, n-start) / 2)
 		for slot := start; slot < min(start+CardSlots, n); slot += 2 {
 			k := *(*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
 			if !k.IsHeapRef() {
@@ -594,6 +595,11 @@ func (h *Heap) scanPairs(tbl Ref, v *Visitor, from, to uint32) bool {
 			}
 			if !h.isLiveMajor(k.Ref()) {
 				all = false
+				if waits {
+					if val := *(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)); val.IsHeapRef() && !h.isLiveMajor(val.Ref()) {
+						h.waiting.add(k.Ref(), val)
+					}
+				}
 				continue
 			}
 			if val := *(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)); val.IsHeapRef() && !h.isLiveMajor(val.Ref()) {

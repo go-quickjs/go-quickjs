@@ -2723,8 +2723,9 @@ marked one by one.
 2. **Ephemerons.** For each [table](#weak-references) on the list, `visit` the
    value of every entry whose key is alive; of an old carded table, the entries
    of its dirty cards.
-3. **Repeat** draining and step 2 until nothing new is marked, so that chains
-   over several maps hold in any order (`TestHeapEphemeronFixedPoint`).
+3. **Repeat** draining and step 2, and where that finds something once more, let
+   the pairs [wait for their keys](#weak-references), so that chains over several
+   maps hold in any order (`TestHeapEphemeronFixedPoint`).
 4. **Weak references.** The [verifier](#checking-the-collector) runs here,
    before anything is cleared. Then clear dead targets and entries, queue the
    `FinalizationRegistry` callbacks that are due, and sweep the touched
@@ -2910,9 +2911,9 @@ table whose keys are all reached is *settled* (`scanPairs`): their values are
 reached, and nothing changes that but a write into the card. No later round reads
 it, nor does the end. The last step then
 reads all of them once more, WebAssembly's walks and what the caches took too,
-follows what is new, and goes on as a major collection does after marking. The
-caches that name layouts and atoms by number are swept in it, before a number
-is given out again.
+follows what is new, pairs that [wait](#weak-references) among it, and goes on as
+a major collection does after marking. The caches that name layouts and atoms by
+number are swept in it, before a number is given out again.
 
 What the program has made since the last round, and keeps, only the roots lead to: a
 tool that was parsing left the last step a tree of 190,000 objects, which it took 8
@@ -3109,6 +3110,33 @@ content with the end of the mark that is open.
   (`TestHeapWeakMapOldKeyYoungValue`). A key holds nothing of the maps it is
   in, so the values die with the map (`TestHeapWeakMapDropped`). A dead entry
   becomes a deleted one, so that the probes of the others still pass.
+- **Pairs wait for their keys** ([waiting.go](../internal/heap/waiting.go)). A
+  value may lead to the key of another pair, and that one's value to a third. So
+  once all else is marked the tables are gone over, and again after what that
+  found is marked. Two passes do for nearly every program: the second finds
+  nothing, and a pair whose key is dead costs a look in each. If it does find
+  something, every pair whose key is not marked is put in a list by its key, and
+  whatever is marked from then on is looked up there, which has the value visited.
+  So a collection looks at each pair a few times, in whichever order the pairs
+  lie, in one table or in many (`TestWeakPairsLookedAt`, `TestWeakPairsNotWaiting`).
+  That holds for a minor collection, one under an open mark, a major one and the
+  last step of a mark in steps alike; between two steps nothing waits.
+  - The lookups end when no pair waits any more, and, where more objects are found
+    at once than there are pairs, after as many: the rest is marked as ever, and
+    the key of each pair is asked for after it (`drainWaiting`). So a late value
+    that leads to many objects costs no more for the pairs.
+  - A key must pass the worklist after it is marked, or be found marked as its
+    table is gone over. What marks something without putting it on the list, as
+    `drainWorklistFast` does an array with nothing in it, is not used while pairs
+    wait. A heap that is checked asks each pair, at the end of every collection,
+    for a key that is marked and a value that is not (`pairsDone`,
+    `TestKeyMarkedPastTheList`; `TestWeakMapKeyKinds` has a key of each kind).
+  - The pause is one: the pairs that wait are followed in the collection that comes
+    to them, or in the last step of a mark, and take time by their number.
+  - The list is on Go's heap: 16 bytes a pair that waits and 8 to 16 for the table
+    of its keys, and as much again while a list grows. That is beside the script's
+    memory limit, which counts none of the collector's lists; `CollectorListBytes`
+    has it. It is let go of at the end of the collection, but for a thousand pairs.
 - **`FinalizationRegistry`:** callback, async context and the held values are
   strong, so a held value that reaches its target keeps it. When a target
   dies, the callback is queued and runs between jobs, outside the collection;

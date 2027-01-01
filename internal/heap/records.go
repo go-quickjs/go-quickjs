@@ -616,6 +616,7 @@ func (h *Heap) lookAhead(most time.Duration) bool {
 	v := &Visitor{h: h, isMajor: true, stepping: true}
 	if h.LookAhead != nil && m.lookTable+m.lookAt == 0 {
 		h.LookAhead(v, func() { h.drainWorklist(v) })
+		h.endWait()
 		h.stepLoose(v)
 	}
 	done := false

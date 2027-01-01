@@ -67,9 +67,11 @@ type CheckRuns struct {
 	StepsKept, StepsMore     atomic.Uint64 // the objects those marks kept, and those of them that the stroke did not find
 	Lists                    atomic.Uint64 // no runs, but the bytes of Go's heap that the lists of objects took as they grew, for who counts what a script has allocated there
 
-	// With the fences' two counts, New and Lists 64 bytes, so that the variables of Go's runtime
+	WeakPairs atomic.Uint64 // collections after which every pair of a weak table was looked at
+
+	// With the fences' two counts, New, Lists and WeakPairs 64 bytes, so that the variables of Go's runtime
 	// that the linker lays out after these stay where the layout lock has them.
-	_ [4]uint64
+	_ [3]uint64
 }
 
 // Ran are the process's. A run of tests that is to have a check prints them at
@@ -89,8 +91,8 @@ func (c *CheckRuns) FencesQuiet() string {
 
 // String is the counts in one line, each after its check's name.
 func (c *CheckRuns) String() string {
-	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, fences %d, fences-refused %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d, new %d",
-		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.Fences.Load(), c.FencesRefused.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load(), c.New.Load())
+	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, fences %d, fences-refused %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d, new %d, weak-pairs %d",
+		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.Fences.Load(), c.FencesRefused.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load(), c.New.Load(), c.WeakPairs.Load())
 }
 
 // Stress is the kind of collection a heap makes at every safepoint.

@@ -674,6 +674,13 @@ func (h *Heap) drainMarks(v *Visitor) {
 		h.drainPromoted(v)
 		return
 	}
+	if h.waiting.left != 0 {
+		h.drainWaiting(v)
+	}
+	h.drainAll(v)
+}
+
+func (h *Heap) drainAll(v *Visitor) {
 	for len(h.worklist) > 0 || len(h.recordWorklist) > 0 {
 		h.drainSome(v)
 		if len(h.recordWorklist) > 0 {
@@ -1369,42 +1376,6 @@ func (h *Heap) scanCardedValueArray(store Ref, v *Visitor) {
 	}
 }
 
-func (h *Heap) processEphemerons(v *Visitor, remEphemerons []Ref) {
-	// Loop to fixed point: whenever a live key reveals a newly marked value,
-	// drain the worklist and re-check ephemeron tables until no new edges fire.
-	for {
-		beforeWork := len(h.worklist)
-		beforeEph := len(h.ephemerons)
-		discovered := false
-
-		// 1. Newly marked tables (all pairs [0, InitLen/2)).
-		for _, tbl := range h.ephemerons {
-			if h.steps.on && v.isMajor {
-				discovered = h.scanPairs(tbl, v, 0, ^uint32(0)) || discovered
-			} else if h.scanEphemeronAllPairs(tbl, v) {
-				discovered = true
-			}
-		}
-		// 2. Old tables from remSet during minor GC (dirty cards if carded, else all pairs).
-		for _, tbl := range remEphemerons {
-			if h.Header(tbl).IsCarded() {
-				if h.scanEphemeronDirtyCards(tbl, v) {
-					discovered = true
-				}
-			} else {
-				if h.scanEphemeronAllPairs(tbl, v) {
-					discovered = true
-				}
-			}
-		}
-
-		if !discovered && len(h.worklist) == beforeWork && len(h.ephemerons) == beforeEph {
-			break
-		}
-		h.drainWorklist(v)
-	}
-}
-
 func (h *Heap) scanEphemeronAllPairs(tbl Ref, v *Visitor) bool {
 	va := h.ValueArrayHeader(tbl)
 	pairs := va.InitLen / 2
@@ -1414,18 +1385,27 @@ func (h *Heap) scanEphemeronAllPairs(tbl Ref, v *Visitor) bool {
 	if v.isMajor {
 		isLive = h.isLiveMajor
 	}
+	waits := h.waiting.on
+	h.waiting.looked += uint64(pairs)
 	for i := uint32(0); i < pairs; i++ {
 		k := *(*Value)(unsafe.Add(base, uintptr(2*i)*ValueSize))
 		if !k.IsHeapRef() {
 			continue
 		}
-		if isLive(k.Ref()) {
-			val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
-			if val.IsHeapRef() && !isLive(val.Ref()) {
-				v.VisitRef(val.Ref())
-				progressed = true
-			}
+		live := isLive(k.Ref())
+		if !live && !waits {
+			continue
 		}
+		val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
+		if !val.IsHeapRef() || isLive(val.Ref()) {
+			continue
+		}
+		if !live {
+			h.waiting.add(k.Ref(), val)
+			continue
+		}
+		v.VisitRef(val.Ref())
+		progressed = true
 	}
 	return progressed
 }
@@ -1457,19 +1437,27 @@ func (h *Heap) scanEphemeronDirtyCards(tbl Ref, v *Visitor) bool {
 			if end > initLen {
 				end = initLen
 			}
+			h.waiting.looked += uint64((end - start) / 2)
 			// CardSlots (64) is even, so every (2*i, 2*i+1) pair stays within one card.
 			for slot := start; slot+1 < end; slot += 2 {
 				k := *(*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
 				if !k.IsHeapRef() {
 					continue
 				}
-				if h.IsLive(k.Ref()) {
-					val := *(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize))
-					if val.IsHeapRef() && !h.IsLive(val.Ref()) {
-						v.VisitRef(val.Ref())
-						progressed = true
-					}
+				live := h.IsLive(k.Ref())
+				if !live && !h.waiting.on {
+					continue
 				}
+				val := *(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize))
+				if !val.IsHeapRef() || h.IsLive(val.Ref()) {
+					continue
+				}
+				if !live {
+					h.waiting.add(k.Ref(), val)
+					continue
+				}
+				v.VisitRef(val.Ref())
+				progressed = true
 			}
 		}
 	}
@@ -1651,6 +1639,7 @@ func (h *Heap) collectMinor() {
 	// Tables of weak keys, until a round finds nothing.
 	if len(h.ephemerons) > 0 || len(remEphemerons) > 0 {
 		h.processEphemerons(v, remEphemerons)
+		h.pairsDone(v, remEphemerons)
 	}
 
 	// The verifier looks before the dead entries of weak tables are cleared.
@@ -1934,7 +1923,7 @@ func (h *Heap) listBytes() uint64 {
 	return room(h.remSet) + room(h.worklist) + room(h.recordWorklist) + room(h.touchedRecords) +
 		room(h.deadRecords) + room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns) +
 		room(m.work) + room(m.records) + room(m.ephemerons) + room(m.large) + room(m.tables) + room(m.walks) + room(m.noted) +
-		room(m.starts) + room(m.externs) +
+		room(m.starts) + room(m.externs) + room(h.waiting.pairs) + room(h.waiting.first) +
 		room(s.words) + room(s.open) + room(s.found) + room(s.pointers) + room(s.owned) + room(s.near) + room(s.starts) + room(s.spare) +
 		room(s.before) + room(s.young) + room(s.blocks) + room(s.youngAt) + room(s.first) + room(s.next) + room(s.los)
 }
@@ -2135,6 +2124,7 @@ func (h *Heap) markAll(v *Visitor) {
 			}
 		})
 	}
+	h.pairsDone(v, nil)
 }
 
 //go:noinline

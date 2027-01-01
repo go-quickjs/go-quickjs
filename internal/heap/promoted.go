@@ -88,6 +88,7 @@ func (h *Heap) drainPromoted(v *Visitor) {
 		starts = starts[:len(reachedStarts)]
 	}
 	var bytes, count uint64
+	h.waiting.ready()
 	for {
 		n := len(h.worklist) - 1
 		if n < 0 {
@@ -102,6 +103,9 @@ func (h *Heap) drainPromoted(v *Visitor) {
 		}
 		ref := h.worklist[n]
 		h.worklist = h.worklist[:n]
+		if h.waiting.left != 0 {
+			h.waiting.wake(ref, v)
+		}
 		hdr := h.Header(ref)
 		if hdr.Color() != reached {
 			if ok, _ := promotable(hdr); !ok {
