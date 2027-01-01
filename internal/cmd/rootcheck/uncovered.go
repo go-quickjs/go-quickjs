@@ -131,30 +131,3 @@ func (c *checker) names(e ast.Expr) bool {
 func nativeSig(sig *types.Signature) bool {
 	return (&fn{sig: sig}).native() && strings.HasSuffix(sig.Params().At(0).Type().String(), "vm.Runtime")
 }
-
-// overTurns lists the references that a function outside has in a variable of its
-// own over a call that ends a turn, or runs jobs: the collection there reads the
-// goroutine's stack only under a frame or a use.
-func overTurns(p *pkgInfo, r rules) (out []string) {
-	r.sinks, r.words = set("Runtime.PollGoGC", "Runtime.GC", "Runtime.DrainJobs"), false
-	c, vars := newChecker(p, r)
-	for _, f := range c.fns {
-		if !c.outside(f) || f.body() == nil {
-			continue
-		}
-		for v, x := range vars[f] {
-			param := isParam(f, v)
-			if own, _ := c.kept(v.Type()); !own || x.pinned || !param && (v.Pos() < f.body().Pos() || v.Pos() > f.body().End() || c.litAt(f, v.Pos()) != f) {
-				continue
-			}
-			if _, ok := p.notes[p.at(v.Pos())]; ok {
-				continue
-			}
-			if s := c.over(f, x, param); s != nil {
-				out = append(out, fmt.Sprintf("%s: %s: %s is held over %s: %s", p.fset.Position(v.Pos()), f.name, v.Name(), p.at(s.expr.Pos()), s.reach()))
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
-}

@@ -285,6 +285,8 @@ func TestNestedRuntimesKeepVariables(t *testing.T) {
 			return newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
 		}
 		a, b := made(), made()
+		calledBelowAnother(t, a) // below b, and b below it again
+		calledBelowAnother(t, b)
 		if !b.heap.ScansStack() {
 			t.Skip("no collection is made there where the goroutine's stack is not read")
 		}

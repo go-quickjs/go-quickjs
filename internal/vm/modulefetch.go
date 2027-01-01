@@ -414,7 +414,7 @@ func (g *graphFetch) receive(res fetchResult) {
 	if g.err != nil {
 		return
 	}
-	c := g.calls[res.callID]
+	c := g.calls[res.callID] // gcroot: its references are g's, which the wait for it holds, or the list of fetches
 	if res.err != nil {
 		g.err = r.loaderError(c.specifier, res.err)
 		return
@@ -449,7 +449,7 @@ func (g *graphFetch) receive(res fetchResult) {
 // runtime's context ends.
 func (r *Runtime) fetchNow(start func(g *graphFetch)) error {
 	defer r.closeHeld(r.openHeld())
-	results := &resultQueue{ready: make(chan struct{}, 1)}
+	results := &resultQueue{ready: make(chan struct{}, 1)} // gcroot: text, and a host's error, which has a root for its value
 	g := r.newGraphFetch()
 	r.hold(g)
 	g.syncResults = results

@@ -81,7 +81,7 @@ func joinSize(r *Runtime, a *arrayLike, sep String) int {
 // it to itself is on the method's stack rather than the heap: the work is
 // readArrayLike's.
 func (r *Runtime) viewArrayLike(this Value) (*arrayLike, error) {
-	a := new(arrayLike)
+	a := new(arrayLike) // gcroot: nothing is put in it before the last call that may collect
 	return a, r.readArrayLike(a, this)
 }
 

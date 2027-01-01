@@ -499,7 +499,7 @@ func (r *Runtime) reviveJSONAt(holder Object, key, val Value, reviver *jsonReviv
 				return Undefined, err
 			}
 			for i := int64(0); i < a.n; i++ {
-				var child *jsonRecord
+				var child *jsonRecord // gcroot: a part of rec, which the call of JSON.parse holds
 				if rec != nil && i < int64(len(rec.elements)) {
 					child = rec.elements[i]
 				}
@@ -561,7 +561,7 @@ func (r *Runtime) reviveJSONAt(holder Object, key, val Value, reviver *jsonReviv
 				r.heap.PinAtom(uint32(pk))
 			}
 			for j, pk := range keys {
-				var child *jsonRecord
+				var child *jsonRecord // gcroot: a part of rec, which the call of JSON.parse holds
 				if rec != nil {
 					child = rec.entries[pk]
 				}

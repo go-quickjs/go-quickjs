@@ -26,6 +26,7 @@ type fn struct {
 	vars   map[int]*types.Var
 	held   map[int]bool     // the parameters its caller must keep alive over the call
 	first  map[int]heldOver // why held says so
+	fills  map[int]bool     // the parameters into whose memory it, or what it calls, puts a reference
 }
 
 // all are f's parameters by their numbers, a method's receiver -1.
@@ -90,6 +91,7 @@ type graph struct {
 	sets   map[types.Object]*valueSet
 	busy   map[*fn]bool
 	bySig  map[string][]*fn
+	open   bool // every entry of the host's is taken for one that lets collections run
 }
 
 type valueSet struct {
@@ -427,6 +429,10 @@ func (g *graph) ofType(sig *types.Signature) []*fn {
 	return l
 }
 
+// hostsCode is in the name of what a call reaches where it is code of the host's. Among
+// what link cuts it says that such a call reaches no collection that is asked about.
+const hostsCode = "the host's"
+
 // link finds each call's callees and marks what may collect: whatever
 // reaches one of the sinks by a call that cut does not name.
 func (g *graph) link(sinks, cut map[string]bool) {
@@ -442,7 +448,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 		if b == nil {
 			continue
 		}
-		quiet := g.stretches(b, isNoGC, "LeaveNoGC", "Exit", "ExitTo")
+		quiet := g.stretches(b, func(name string, x *ast.CallExpr) bool {
+			return isNoGC(name, x) && !(g.open && isEntry(name))
+		}, "LeaveNoGC", "Exit", "ExitTo")
 		deferred := map[*ast.CallExpr]bool{}
 		ast.Inspect(b, func(n ast.Node) bool {
 			if _, ok := n.(*ast.FuncLit); ok {
@@ -562,6 +570,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 			mark(f, f.name, nil, nil)
 		}
 		for _, c := range f.calls {
+			if cut[hostsCode] && strings.Contains(c.sink, hostsCode) {
+				c.sink = ""
+			}
 			if c.sink != "" && !c.quiet {
 				mark(f, c.sink, c, nil)
 			}
@@ -687,11 +698,17 @@ func isNoGC(name string, x *ast.CallExpr) bool {
 	switch name {
 	case "EnterNoGC", "startMaking":
 		return true
-	case "enterHost", "EnterEntry", "EnterGuard":
+	}
+	if isEntry(name) {
 		id, ok := unparen(x.Args[0]).(*ast.Ident)
 		return ok && id.Name == "false"
 	}
 	return false
+}
+
+// isEntry reports whether name is that of a function by which the host enters.
+func isEntry(name string) bool {
+	return name == "enterHost" || name == "EnterEntry" || name == "EnterGuard"
 }
 
 // outside reports whether f is of a package that uses p.

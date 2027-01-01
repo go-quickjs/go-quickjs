@@ -307,7 +307,7 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 		fs.calls[len(fs.calls)-1] = nil
 		fs.calls = fs.calls[:len(fs.calls)-1]
 	}()
-	s := &jspiStack{a: a, sig: sig, result: a.rt.NewHostPromise(),
+	s := &jspiStack{a: a, sig: sig, result: a.rt.NewHostPromise(), // gcroot: a channel of its has a message only while both goroutines are at it
 		toJS: make(chan stackMsg), toWasm: make(chan error), act: act}
 	life := &stackLife{canceled: make(chan struct{}), ended: make(chan struct{})}
 	ctx := &stackContext{r: a.rt, toJS: s.toJS, toWasm: s.toWasm, canceled: life.canceled,
@@ -316,7 +316,7 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 	// Once nothing can resume the stack, its goroutine is told so and ends.
 	runtime.AddCleanup(s.handle, (*stackLife).cancel, life)
 	a.jspi.started(a.qrt, life)
-	go func() {
+	go func() { // gcroot: it has the stack's channels, as s
 		defer a.jspi.ended(life)
 		defer func() {
 			// A panic of the stack's own -- the engine's -- is the
@@ -428,11 +428,11 @@ func (a *api) suspendArgs(su *suspension) []vm.Value {
 // rejection.
 func (a *api) await(s *jspiStack, su *suspension, ret vm.Value) error {
 	r := a.rt
-	h := s.handle
+	h := s.handle // gcroot: a channel of the stack's has a message only while both goroutines are at it
 	p := r.NewHostPromise()
 	p.Resolve(ret)
 	resume := func(err error) (vm.Value, error) {
-		st := h.s
+		st := h.s // gcroot: a message is taken from it before a script runs, as from h
 		st.toWasm <- err
 		return vm.Undefined, a.service(st)
 	}

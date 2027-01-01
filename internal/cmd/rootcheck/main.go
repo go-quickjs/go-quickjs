@@ -6,7 +6,7 @@
 // With -outside it lists those of the packages that use package vm.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...]
-//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-layouts [-tags quickjs_jit]
+//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-layouts|-unread [-tags quickjs_jit]
 package main
 
 import (
@@ -29,6 +29,7 @@ func main() {
 	views := flag.Bool("views", false, "list where a view of a string's text is kept, instead")
 	numbers := flag.Bool("made", false, "list the numbers made of references, which the stack's scan may not know, instead")
 	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
+	frameless := flag.Bool("unread", false, "list what is in a variable alone over a collection that does not read the goroutine's stack, instead")
 	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
 	names := flag.Bool("names", false, "list the writes of names into what the JIT keeps of which nobody is told, instead")
 	layouts := flag.Bool("layouts", false, "list where a layout is kept for other objects without asking whether objects share it, instead")
@@ -47,9 +48,20 @@ func main() {
 		for _, f := range uncovered(p, vmRules()) {
 			fmt.Println(f)
 		}
-		fmt.Println("held over a turn's end:")
-		for _, f := range overTurns(p, vmRules()) {
-			fmt.Println(f)
+		return
+	}
+	if *frameless {
+		framed, err := framedCalls(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for _, u := range overUnread(p, vmRules(), framed) {
+			if why := keptUnread[u.name]; why != "" {
+				fmt.Printf("%s: %s: kept: %s\n", u.at, u.name, why)
+				continue
+			}
+			fmt.Println(u)
 		}
 		return
 	}
@@ -251,6 +263,8 @@ func vmRules() rules {
 			// the script's runs, and so none that is called by one: what holds a
 			// reference with no entry is another list's (uncovered).
 			"Runtime.entrySafepoint",
+			// It calls the cancel of the context it made, which is Go's own.
+			"quickjs.ctxLeave.leave",
 			// It closes the runtime after a panic, which goes on.
 			"quickjs.Runtime.closeBroken"),
 	}

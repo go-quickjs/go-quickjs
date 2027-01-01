@@ -76,9 +76,9 @@ func (r *Runtime) EnterGuard(audited bool, g *EntryGuard, onAbnormal func()) {
 	}
 }
 
-// enterGoroutine is for an entry while frames wait: a collection reads the
-// stack of the goroutine it runs on, so that none is made on another than the
-// frames' until the entry has ended. Go code holds references in those frames'
+// enterGoroutine is for an entry while frames wait, or another entry does: a
+// collection reads the stack of the goroutine it runs on, so that none is made on
+// another than theirs until the entry has ended. Go code holds references in those
 // calls. Where no stack is read, none is made either in an entry made under a
 // function of the engine that may hold one (nothingHeld), frames or not.
 func (r *Runtime) enterGoroutine(g *EntryGuard) {
@@ -98,7 +98,7 @@ func (r *Runtime) enterGoroutine(g *EntryGuard) {
 		r.scanG, r.entered = now, entry
 		return
 	}
-	if r.frameDepth > 0 && r.scanG != now {
+	if (r.frameDepth > 0 || r.entryDepth > 1 && r.scanG != 0) && r.scanG != now {
 		g.foreign = true
 		r.EnterNoGC()
 		return

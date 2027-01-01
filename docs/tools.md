@@ -575,13 +575,23 @@ go run ./internal/cmd/rootcheck -words=false                 # words of the goro
 go run ./internal/cmd/rootcheck -why Runtime.toPrimitive     # by which calls it reaches a collection
 go run ./internal/cmd/rootcheck -held Runtime.callObject     # over which call it holds its parameters
 go run ./internal/cmd/rootcheck -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+go run ./internal/cmd/rootcheck -unread -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 ```
 
 With `-outside`, two more lists are to be read, not held empty: `-fields` has the
 fields and variables there that hold a reference, each right only if its owner is
 rooted, and `-uncovered` the functions that may have a reference while nobody has
-taken the runtime, when an idle collection may come at any time, or in a variable
-over the end of a turn. The checker cannot see there that a caller has taken it.
+taken the runtime, when an idle collection may come at any time. The checker cannot
+see there that a caller has taken it.
+
+What a variable alone holds is found in the goroutine's stack, but for a collection that
+comes where no frame runs, no entry lies within another and nobody uses the runtime:
+nothing reads the stack there. `-unread` lists what a function has in a variable alone over
+such a collection. It asks from every function by which the host enters, those that hold
+collections off among them (what it has of one would need a root before the entry could let
+them run), by the calls that make no frame. The functions that make one are
+`internal/vm/testdata/framed.txt`, and the package's tests fail where a collection within
+one of these reads no stack. A test holds the list to what `keptUnread` has a reason for.
 
 A finding is mended by holding what it names (`openHeld`, `hold`,
 `holdValues`, `heap.PinValue`) or by keeping it on the value stack. Where

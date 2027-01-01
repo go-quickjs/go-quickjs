@@ -129,6 +129,46 @@ func TestNoReferenceHeldOutside(t *testing.T) {
 	}
 }
 
+// TestNothingHeldWhereNoStackIsRead fails for a reference that a function has in a
+// variable alone over a collection that comes where no frame runs, whose stack is not
+// read: what is there needs a root, as what lies in Go's memory does everywhere. It asks
+// after each public entry, those too that hold collections off.
+func TestNothingHeldWhereNoStackIsRead(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
+	}
+	t.Parallel()
+	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
+		t.Run("tags="+tags, func(t *testing.T) {
+			t.Parallel()
+			p, err := loaded(tags, "internal/vm", around...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			framed, err := framedCalls(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]bool{}
+			for _, u := range overUnread(p, vmRules(), framed) {
+				found[u.name] = true
+				if keptUnread[u.name] == "" {
+					t.Error(u)
+				}
+			}
+			for name := range keptUnread {
+				if tags != "" && !found[name] {
+					t.Errorf("%s is said to be kept, and is held over nothing", name)
+				}
+			}
+			// The rule sees: without the calls that make a frame, it finds many.
+			if n := len(overUnread(p, vmRules(), nil)); n < 50 {
+				t.Errorf("%d variables held over calls of functions", n)
+			}
+		})
+	}
+}
+
 // TestRulesName fails for a name in the rules that package vm, or one of those
 // around it, no longer has: a rule that says nothing hides that what it was for
 // has changed.
@@ -138,6 +178,10 @@ func TestRulesName(t *testing.T) {
 	}
 	t.Parallel()
 	p, err := loaded("quickjs_jit,quickjs_wasm", "internal/vm", around...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	framed, err := framedCalls(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +209,7 @@ func TestRulesName(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, vmBare()} {
+	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, framed, vmBare()} {
 		for n := range m {
 			if strings.HasPrefix(n, "Heap.") || strings.HasPrefix(n, "heap.") || strings.HasPrefix(n, "Handle.") || strings.HasPrefix(n, "Value.") || n == "Grow" {
 				continue // the heap's, and the standard library's
@@ -991,7 +1035,7 @@ func TestArgsSample(t *testing.T) {
 	}
 	var wants, got []string
 	for i, l := range strings.Split(string(src), "\n") {
-		if strings.HasSuffix(l, "// want") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
 			wants = append(wants, "sample.go:"+strconv.Itoa(i+1))
 		}
 	}

@@ -1470,8 +1470,8 @@ above 0, the heap grows, and a collection that is due waits. It is for:
   setter with values in locals, and the conversions of Go maps, slices and
   iterators hold half-built objects (`TestHeapHostEntryLocals`,
   `TestHeapAuditedHostEntries`);
-- **an entry from another goroutine** while a frame waits ([one
-  goroutine](#the-goroutines-stack)).
+- **an entry from another goroutine** while a frame waits, or another entry
+  ([one goroutine](#the-goroutines-stack)).
 
 No function lowers the count for another's frame. A host function is audited:
 it holds public values, which are roots, so that the handlers of a server run
@@ -1526,7 +1526,9 @@ the scan: such code holds the value itself too, or a handle, or copies.
 - **When.** While a frame runs, or a call is made from Go whose frame is not
   there yet (`Heap.InFrame`, `callSafepoint`): the standard library's code that
   calls a built-in with no script running has references in variables too
-  (`TestCallFromGoKeepsVariables`). And between `BeginUse` and `EndUse`, whatever
+  (`TestCallFromGoKeepsVariables`). While an entry of the host's lies within
+  another, with a frame or without: the engine's code that waits for the host's
+  may have some (`TestEntryWithinAnotherFindsWhatWaits`). And between `BeginUse` and `EndUse`, whatever
   collects there (`TestUseKeepsVariables`). A job loop at rest has nothing there.
 - **A minor collection** looks for young objects alone. The part of the stack
   that is, word for word, what the last collection read has only old ones,
@@ -1553,7 +1555,7 @@ the scan: such code holds the value itself too, or a handle, or copies.
   frame running, before the next call (`Runtime.forgetStop`), and so without
   the stack.
 - **One goroutine.** The stack read is that of the goroutine that collects. An
-  entry from another one while a frame waits -- a host function that hands the
+  entry from another one while a frame or an entry waits -- a host function that hands the
   runtime to a goroutine and waits, `iter.Pull` -- raises `noGC` until it is
   back, since Go may move the waiting one's stack or make it smaller
   (`Runtime.enterGoroutine`, `TestStackScanOneGoroutine`).

@@ -102,6 +102,10 @@ type barrierChecker struct {
 	// to VisitRecord, and their type says nothing of it.
 	numbers map[*types.Var]bool
 	memo    map[types.Type]bool
+	// asking are the types that holds has come to in this round, and more whether the
+	// round has found one that has a reference.
+	asking map[types.Type]bool
+	more   bool
 	// without is where a call lies that is taken for none that tells, for what the
 	// rule then finds.
 	without [2]token.Pos
@@ -118,10 +122,29 @@ func (c *barrierChecker) holds(t types.Type) bool {
 	if h, ok := c.memo[t]; ok {
 		return h
 	}
-	c.memo[t] = false
-	h := c.holds1(t)
-	c.memo[t] = h
-	return h
+	// A type may have itself in it, by way of others: that one of these has nothing is
+	// known only once none has (checker.kept).
+	if c.asking != nil {
+		if c.asking[t] {
+			return false
+		}
+		c.asking[t] = true
+		h := c.holds1(t)
+		if h {
+			c.memo[t] = true
+			c.more = true
+		}
+		return h
+	}
+	for c.more = true; c.more; {
+		c.asking, c.more = map[types.Type]bool{}, false
+		c.holds(t)
+	}
+	for t := range c.asking {
+		c.memo[t] = c.memo[t]
+	}
+	c.asking = nil
+	return c.memo[t]
 }
 
 func (c *barrierChecker) holds1(t types.Type) bool {

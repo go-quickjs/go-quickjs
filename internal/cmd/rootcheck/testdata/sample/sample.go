@@ -467,3 +467,54 @@ func Use(vs ...Value) {}
 
 // Bare gives a reference that nothing keeps.
 var Bare func(x any) Value
+
+type builder struct {
+	r    *Runtime
+	made []Value
+}
+
+func (b *builder) fill(i int) {
+	if i > 0 {
+		b.fill(i - 1)
+	}
+	b.made[i] = b.r.make()
+	b.r.collect()
+}
+
+func filledByAnother(r *Runtime, n int) {
+	b := &builder{r: r, made: make([]Value, n)} // want
+	b.fill(n - 1)
+	use(b.made...)
+}
+
+func filledByAnotherAndHeld(r *Runtime, n int) {
+	b := &builder{r: r, made: make([]Value, n)}
+	r.hold(&list{b.made})
+	b.fill(n - 1)
+	use(b.made...)
+}
+
+//go:noinline
+func (r *Runtime) builder() *builder { return &builder{r: r, made: r.all()} }
+
+type pair struct{ one, other *list }
+
+//go:noinline
+func (r *Runtime) pair() *pair { return &pair{one: listOf(r), other: listOf(r)} }
+
+func aPartHeld(r *Runtime) {
+	p := r.pair() // want
+	r.hold(p.one)
+	r.collect()
+	use(p.other.vals...)
+}
+
+func aFieldOfNoReferenceHeld(r *Runtime) {
+	b := r.builder() // want
+	r.hold(listOf(b.r))
+	r.collect()
+	use(b.made...)
+}
+
+//go:noinline
+func listOf(r *Runtime) *list { return &list{r.all()} }

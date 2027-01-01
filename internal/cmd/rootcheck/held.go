@@ -46,6 +46,8 @@ type rules struct {
 	// words has the collector find what lies in a word of the goroutine's
 	// stack; without it, a reference in a local variable is reported too.
 	words bool
+	// open takes every entry of the host's for one that lets collections run.
+	open bool
 }
 
 type held struct {
@@ -64,19 +66,44 @@ type checker struct {
 	// rawErrors are the functions outside that return an error of p's as it is.
 	rawErrors map[*fn]bool
 	memo      map[types.Type][2]bool
+	// asking are the types that kept has come to in this round, found what it has of each
+	// as yet, and more whether the round has found more than the one before.
+	asking map[types.Type]bool
+	found  map[types.Type][2]bool
+	more   bool
 }
 
 // kept says where a value of type t has references: in its own words, and
 // in memory it points to.
+//
+// A type may have itself in it, by way of others: what is found of one of these is only
+// right once it is of all, so they are asked again until nothing more is found.
 func (c *checker) kept(t types.Type) (own, far bool) {
 	t = types.Unalias(t)
 	if m, ok := c.memo[t]; ok {
 		return m[0], m[1]
 	}
-	c.memo[t] = [2]bool{}
-	own, far = c.kept1(t)
-	c.memo[t] = [2]bool{own, far}
-	return
+	if c.asking != nil {
+		if c.asking[t] {
+			return c.found[t][0], c.found[t][1]
+		}
+		c.asking[t] = true
+		own, far = c.kept1(t)
+		if m := [2]bool{own, far}; m != c.found[t] {
+			c.found[t], c.more = m, true
+		}
+		return
+	}
+	c.found, c.more = map[types.Type][2]bool{}, true
+	for c.more {
+		c.asking, c.more = map[types.Type]bool{}, false
+		c.kept(t)
+	}
+	for t := range c.asking {
+		c.memo[t] = c.found[t]
+	}
+	c.asking = nil
+	return c.memo[t][0], c.memo[t][1]
 }
 
 func (c *checker) kept1(t types.Type) (own, far bool) {
@@ -363,6 +390,9 @@ func (c *checker) safeVar(f *fn, vars map[*types.Var]*variable, v *types.Var) bo
 	if c.rootedMemory(x) {
 		return true
 	}
+	if len(x.mades) != 0 && c.filled(f, x) {
+		return false
+	}
 	for _, l := range [2][]ast.Expr{x.froms, x.stores} {
 		for _, e := range l {
 			if !c.safeExpr(f, vars, e) {
@@ -605,7 +635,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 	var pin func(v *types.Var, d int)
 	pin = func(v *types.Var, d int) {
 		x := get(v)
-		if x == nil || x.pinned && d > 0 || d > 4 {
+		if x == nil || x.pinned && d > 0 || d > 4 || !c.keepsAny(v.Type()) && !c.hasInterface(v.Type(), 0) {
 			return
 		}
 		x.pinned = true
@@ -628,7 +658,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 			}
 			ast.Inspect(a, func(m ast.Node) bool {
 				if id, ok := m.(*ast.Ident); ok {
-					if v, ok := c.info.Uses[id].(*types.Var); ok {
+					if v, ok := c.info.Uses[id].(*types.Var); ok && !c.partOnly(id, a) {
 						pin(v, 0)
 					}
 				}
@@ -638,6 +668,37 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 		return true
 	})
 	return vars
+}
+
+// partOnly reports whether e, where id stands, has only a part of what id's variable has:
+// a field that has no reference, or beside which another has one.
+func (c *checker) partOnly(id *ast.Ident, e ast.Expr) bool {
+	for n := ast.Node(id); n != ast.Node(e); {
+		s, ok := c.parents[n].(*ast.SelectorExpr)
+		if !ok || ast.Node(s.X) != n {
+			return false
+		}
+		sel := c.info.Selections[s]
+		if sel == nil || sel.Kind() != types.FieldVal {
+			return false
+		}
+		if !c.keepsAny(sel.Type()) {
+			return true
+		}
+		t := sel.Recv()
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if u, ok := t.Underlying().(*types.Struct); ok {
+			for f := range u.Fields() {
+				if f != sel.Obj() && c.keepsAny(f.Type()) {
+					return true
+				}
+			}
+		}
+		n = s
+	}
+	return false
 }
 
 func within(n, of ast.Node) bool { return n.Pos() >= of.Pos() && n.End() <= of.End() }
@@ -1398,6 +1459,7 @@ func (h *held) String(p *pkgInfo) string {
 
 func newChecker(p *pkgInfo, r rules) (*checker, map[*fn]map[*types.Var]*variable) {
 	c := &checker{graph: newGraph(p), rules: r, memo: map[types.Type][2]bool{}}
+	c.graph.open = r.open
 	c.link(r.sinks, r.cut)
 	c.setParents()
 	c.setArgs()
@@ -1408,8 +1470,55 @@ func newChecker(p *pkgInfo, r rules) (*checker, map[*fn]map[*types.Var]*variable
 			vars[f] = c.variables(f)
 		}
 	}
+	c.fillers(vars)
 	c.params(vars)
 	return c, vars
+}
+
+// fillers finds, to a fixed point, the parameters into whose memory a function puts a
+// reference: what a caller has made and put nothing in has one after the call.
+func (c *checker) fillers(vars map[*fn]map[*types.Var]*variable) {
+	for changed := true; changed; {
+		changed = false
+		for _, f := range c.fns {
+			for i, v := range f.all() {
+				x := vars[f][v]
+				if f.fills[i] || x == nil || x.pinned || !c.keepsFar(v.Type()) || c.payload(v.Type()) {
+					continue
+				}
+				puts := len(x.fills) != 0 && slices.ContainsFunc(x.stores, func(e ast.Expr) bool {
+					return !c.zero(e) && c.keepsAny(c.info.Types[e].Type)
+				})
+				if puts || c.filled(f, x) {
+					if f.fills == nil {
+						f.fills = map[int]bool{}
+					}
+					f.fills[i], changed = true, true
+				}
+			}
+		}
+	}
+}
+
+// filled reports whether f gives x to a function that puts a reference in its memory.
+func (c *checker) filled(f *fn, x *variable) bool {
+	for _, s := range f.calls {
+		for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+			if a == nil || c.root(a) != x.v || !c.keepsFar(c.info.Types[a].Type) {
+				continue
+			}
+			for _, t := range s.to {
+				j := i - 1
+				if t.sig != nil && t.sig.Variadic() {
+					j = min(j, t.sig.Params().Len()-1)
+				}
+				if t.fills[j] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // passed is the callee that holds x, an operand of its, and as which of its

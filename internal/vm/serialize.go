@@ -663,6 +663,8 @@ type deserializer struct {
 func (r *Runtime) Deserialize(s *Serialized, codec *Codec) (Value, error) {
 	defer r.hostLeave(r.frameDepth)
 	d := &deserializer{r: r, codec: codec, in: s, made: make([]Value, len(s.nodes)), done: make([]bool, len(s.nodes))}
+	defer r.closeHeld(r.openHeld())
+	r.HoldValues(d.made) // while the codec runs the host's code
 	return d.value(s.root)
 }
 

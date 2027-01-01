@@ -121,7 +121,7 @@ func (s *sorter) insertion(lo, hi int) {
 
 // merge merges the sorted runs vals[lo:mid] and vals[mid:hi].
 func (s *sorter) merge(lo, mid, hi int) {
-	v := s.vals
+	v := s.vals // gcroot: who sorts holds them
 	if s.err != nil || !s.lessThan(v[mid], v[mid-1]) {
 		// Already in order, or failed.
 		return
@@ -135,7 +135,7 @@ func (s *sorter) merge(lo, mid, hi int) {
 			s.keep.holdValues(s.buf)
 		}
 	}
-	left := s.buf[:mid-lo]
+	left := s.buf[:mid-lo] // gcroot: the buffer is held since it was made
 	copy(left, v[lo:mid])
 	i, j, k := 0, mid, lo
 	for i < len(left) && j < hi {

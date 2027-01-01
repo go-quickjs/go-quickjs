@@ -1,0 +1,11 @@
+Runtime.callObject
+Runtime.callDirect
+Runtime.callNative
+Runtime.run
+Runtime.regRunFD
+Runtime.runFD
+Runtime.runReg
+Runtime.nativeRun
+Runtime.nativeLoop
+Runtime.regGenRun
+Runtime.regGenResume
