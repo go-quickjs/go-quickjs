@@ -163,7 +163,7 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 			// Again where a collection has let go of them all before.
 			fb = functionsOfText(t, tc.src, tc.module)
 			for _, f := range fb {
-				if f.Reg != nil && f.Reg.DropAST() {
+				if f.Reg.DropAST() != 0 {
 					dropped++
 				}
 			}
@@ -205,7 +205,7 @@ func TestFunctionsThatKeepTheirAST(t *testing.T) {
 				if name == "add" && !f.HasRegTyped() {
 					t.Errorf("%q: add is not an asm.js module's function", tc.src)
 				}
-				if f.Reg != nil && f.Reg.DropAST() {
+				if f.Reg.DropAST() != 0 {
 					t.Errorf("%q: %q let go of its AST", tc.src, f.Name)
 				}
 			}

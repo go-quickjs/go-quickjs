@@ -3,19 +3,20 @@ package regcomp
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // ASTGroup is the functions of one compile whose ASTs are let go of
-// together (AgeASTs): those not called by the time the collector has run
-// ASTAge times since the compile. A function called later parses its text
-// again (Later). What else those functions keep until their first calls is
-// frozen from then on (freeze.go). Each such function's body keeps the group
-// until it is compiled or frozen, and the aging holds it weakly, so that a
-// compile none of whose functions waits for its first call any more is not
-// kept for the aging's sake.
+// together (AgeASTs): those not called ASTAge cycles after the compile. A
+// function called later parses its text again (Later). What else those
+// functions keep until their first calls is frozen from then on (freeze.go).
+// Each such function's body keeps the group until it is compiled or frozen,
+// and the aging holds it weakly, so that a compile none of whose functions
+// waits for its first call any more is not kept for the aging's sake.
 type ASTGroup struct {
 	// fns are the functions, each before the one that makes it.
 	fns []*bytecode.Function
@@ -25,11 +26,12 @@ type ASTGroup struct {
 	Whole bool
 }
 
-// ASTAge is how many of the collector's cycles a function not called
-// keeps its AST for: two, long enough that what a load calls at once --
-// a server's first render, a program run as it is loaded -- is seldom
-// parsed twice, and short enough that what it does not call is let go of
-// before the load's ASTs reach their peak.
+// ASTAge is how many cycles a function not called keeps its AST for: Go's
+// collector's, and those of the memory as a whole (gopace.OnCycle), since a
+// script allocates most of what it does outside Go's heap. Two, long enough
+// that what a load calls at once -- a server's first render, a program run as
+// it is loaded -- is seldom parsed twice, and short enough that what it does
+// not call is let go of before the load's ASTs reach their peak.
 const ASTAge = 2
 
 // astAging is the process's groups whose aging has started, by the cycle
@@ -38,7 +40,9 @@ var astAging struct {
 	mu     sync.Mutex
 	cycle  uint32
 	groups []agingGroup
-	start  sync.Once
+	// waiting says groups has any.
+	waiting atomic.Bool
+	started sync.Once
 	// sentinel is the aging's garbage of the next collection. It reads nil
 	// from the collection until the aging it begins has queued its groups
 	// to be frozen and has made another (AwaitFreezing).
@@ -57,10 +61,21 @@ func AgeASTs(g *ASTGroup) {
 	if g == nil || len(g.fns) == 0 {
 		return
 	}
-	astAging.start.Do(newAgingSentinel)
+	astAging.started.Do(startAging)
 	astAging.mu.Lock()
 	astAging.groups = append(astAging.groups, agingGroup{born: astAging.cycle, group: weak.Make(g)})
+	astAging.waiting.Store(true)
 	astAging.mu.Unlock()
+}
+
+// startAging has the process's cycles counted from now on.
+func startAging() {
+	newAgingSentinel()
+	gopace.OnCycle(func() {
+		if astAging.waiting.Load() {
+			go ageASTs()
+		}
+	})
 }
 
 // agingSentinel is garbage as soon as it is made: its finalizer runs after
@@ -91,26 +106,31 @@ func ageASTs() {
 	rest := copy(astAging.groups, astAging.groups[n:])
 	clear(astAging.groups[rest:])
 	astAging.groups = astAging.groups[:rest]
+	astAging.waiting.Store(rest != 0)
 	astAging.mu.Unlock()
 	var freeze []weak.Pointer[ASTGroup]
+	dropped := uint64(0)
 	for _, a := range due {
 		if g := a.group.Value(); g != nil {
-			g.dropASTs()
+			dropped += g.dropASTs()
 			if !g.Whole {
 				freeze = append(freeze, a.group)
 			}
 		}
 	}
-	freezes.add(freeze)
+	freezes.add(freeze, dropped)
 }
 
 // dueAt reports whether a group whose aging started at cycle born lets go
 // of its ASTs at cycle, the count wrapping as it may.
 func dueAt(cycle, born uint32) bool { return cycle-born >= ASTAge }
 
-// dropASTs lets go of the ASTs of g's functions not compiled yet.
-func (g *ASTGroup) dropASTs() {
+// dropASTs lets go of the ASTs of g's functions not compiled yet, and returns
+// about how many bytes they take.
+func (g *ASTGroup) dropASTs() uint64 {
+	n := uint64(0)
 	for _, f := range g.fns {
-		f.Reg.DropAST()
+		n += f.Reg.DropAST()
 	}
+	return n
 }

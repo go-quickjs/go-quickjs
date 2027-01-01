@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
@@ -62,6 +63,9 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *by
 		return nil
 	}
 	x := &later{lit: lit, rec: rec, opts: optsOf(src.Opts)}
+	if src.Group != nil && src.Group.Whole {
+		x.tree.Store(uint32(min(astBytes+identBytes*uint64(lit.TreeIdents), math.MaxUint32)))
+	}
 	x.body.Lazy = x
 	l := bytecode.NewRegLaterBody(&x.body)
 	if fn.Debug == nil {
@@ -99,6 +103,9 @@ type later struct {
 	// parameters begin, from which it is parsed again
 	// (ast.FuncLit.ParamsStart), or 0.
 	params int32
+	// tree is EvalAST's answer, 0 but for evaluated code's function
+	// (ASTGroup.Whole) and once lit is let go of.
+	tree atomic.Uint32
 }
 
 // reparseOpts is what a function's text is parsed again under
@@ -127,14 +134,28 @@ func (x reparseOpts) options() ast.FunctionOptions {
 	return ast.FunctionOptions{Strict: x&optStrict != 0, Module: x&optModule != 0, NodeQuirks: x&optNodeQuirks != 0, Await: x&optAwait != 0, Yield: x&optYield != 0}
 }
 
+// astBytes and identBytes are what an AST takes at the least, for its
+// function's node and for each identifier it has, the other nodes counted with
+// them. The programs of the benchmark suites and a bundle of 31 MB take from
+// 116 bytes an identifier (compiled asm.js) to 390, the bundle 139.
+const (
+	astBytes   = 256
+	identBytes = 112
+)
+
 // DropAST lets go of x's AST, where its text can be parsed again.
-func (x *later) DropAST() bool {
+func (x *later) DropAST() uint64 {
 	if !x.reparse || x.lit == nil {
-		return false
+		return 0
 	}
+	n := astBytes + identBytes*uint64(x.lit.Idents)
 	x.lit = nil
-	return true
+	x.tree.Store(0)
+	return n
 }
+
+// EvalAST is about what x's AST takes, where it is evaluated code's.
+func (x *later) EvalAST() uint64 { return uint64(x.tree.Load()) }
 
 // KeepAST has x keep its AST until it is compiled.
 func (x *later) KeepAST() { x.reparse = false }

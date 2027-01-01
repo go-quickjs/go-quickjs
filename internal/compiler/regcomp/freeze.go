@@ -7,6 +7,7 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // Freezing: when functions no call has run go into blocks (frozenBlock), and
@@ -39,6 +40,11 @@ type freezeQueue struct {
 	mu      sync.Mutex
 	queue   []weak.Pointer[ASTGroup]
 	running bool
+	// dropped is about what the ASTs let go of take that Go's pace has not
+	// been told of. A load's were live at Go's last cycle, which set the next
+	// for a heap that holds them; the worker tells once it is done, so that
+	// one cycle finds them and what it has frozen dead.
+	dropped uint64
 	// work is held while functions are written and let go of, by the worker,
 	// a block at a time, or by FreezeNow: of two at once, each would leave
 	// alone what the other holds the lock of.
@@ -48,14 +54,16 @@ type freezeQueue struct {
 // freezes is the process's queue.
 var freezes freezeQueue
 
-// add queues groups, and starts the worker where there is none.
-func (q *freezeQueue) add(groups []weak.Pointer[ASTGroup]) {
-	if len(groups) == 0 {
+// add queues groups, whose ASTs let go of took about dropped bytes with those
+// of what is not to be frozen, and starts the worker where there is none.
+func (q *freezeQueue) add(groups []weak.Pointer[ASTGroup], dropped uint64) {
+	if len(groups) == 0 && dropped == 0 {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.queue = append(q.queue, groups...)
+	q.dropped += dropped
 	if !q.running {
 		q.running = true
 		go q.run()
@@ -74,7 +82,10 @@ func (q *freezeQueue) next() (weak.Pointer[ASTGroup], bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.queue) == 0 {
-		q.queue, q.running = nil, false
+		if q.dropped != 0 {
+			gopace.Dropped(q.dropped)
+		}
+		q.queue, q.running, q.dropped = nil, false, 0
 		return weak.Pointer[ASTGroup]{}, false
 	}
 	g := q.queue[0]
@@ -83,6 +94,12 @@ func (q *freezeQueue) next() (weak.Pointer[ASTGroup], bool) {
 }
 
 func (q *freezeQueue) run() {
+	bytes := freezeBytes
+	if runtime.GOARCH == "wasm" {
+		// It runs only as a script's goroutine lets it, some times a second
+		// at most (gopace's settle).
+		bytes *= 4
+	}
 	for {
 		w, ok := q.next()
 		if !ok {
@@ -95,7 +112,7 @@ func (q *freezeQueue) run() {
 			}
 			start := time.Now()
 			q.work.Lock()
-			more := g.freeze(freezeBytes)
+			more := g.freeze(bytes)
 			q.work.Unlock()
 			g = nil
 			if !more {
@@ -109,9 +126,10 @@ func (q *freezeQueue) run() {
 // freezeRest is the worker's rest after a block that took d. With one P it
 // has the runtime's goroutine to share it with, and takes a tenth of it: a
 // large program's functions, some 0.1 s of work, spread over a second rather
-// than all in one of its calls.
+// than all in one of its calls. On wasm the script's goroutine is what lets it
+// run at all, and seldom.
 func freezeRest(d time.Duration) {
-	if runtime.GOMAXPROCS(0) == 1 {
+	if runtime.GOMAXPROCS(0) == 1 && runtime.GOARCH != "wasm" {
 		time.Sleep(9 * d)
 		return
 	}
@@ -180,7 +198,7 @@ func FreezeNow(f *bytecode.Function) {
 // held, counts none of the worker's.
 func AwaitFreezing() {
 	// The aging's sentinel is there before the collection, which ages.
-	astAging.start.Do(newAgingSentinel)
+	astAging.started.Do(startAging)
 	runtime.GC()
 	for {
 		astAging.mu.Lock()

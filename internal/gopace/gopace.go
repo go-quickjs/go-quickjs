@@ -1,0 +1,468 @@
+// Package gopace tells Go's collector, and what counts its cycles, of the
+// memory of the engine heaps (package heap).
+//
+// A program's memory lies on two kinds of heap, and Go's collector is paced
+// by what is allocated on its own alone. Three things went by its cycles that
+// a script no longer drives, once its objects lie elsewhere:
+//
+//   - What lets go of something not used for some cycles, as the compiler
+//     does of its functions' syntax trees: the cycles were a measure of the
+//     work the process has done since. OnCycle's functions are told of a
+//     cycle of the memory as a whole: each time both kinds have allocated
+//     what was live on both (more or less, by GOGC), which is when a
+//     collector of one heap would have run. Nothing is collected for it.
+//   - When Go's own next cycle is due: at a goal set by what its last one
+//     found live. Where much of that has died since, and is known to have
+//     (Dropped), the goal is too high by as much: a program's syntax trees
+//     had stayed until Go's heap had doubled over them, which a script that
+//     allocates on the engine heap may never bring about. So the goal is
+//     reckoned anew without what has died, and a cycle asked for if Go's
+//     heap is past it.
+//   - When a runtime is found that its host has dropped without closing it.
+//     It takes a few hundred KB of Go's heap, whatever its own heap holds, so
+//     that hundreds of dropped ones had waited for Go's next cycle, gigabytes
+//     with them. What the engine heaps have come to hold since Go's last
+//     cycle counts as allocated since, and what they held then as live, as if
+//     it lay on Go's heap; a cycle is asked for once both kinds together have
+//     grown by GOGC percent.
+//
+// A cycle asked for costs what Go's own would: it marks what lives, once GOGC
+// percent of that has been allocated or has died. For the last of the three
+// a heap counts only where a cycle could free it: one that grows in a host's
+// call is held while the call lasts (Entered), one that nobody uses counts
+// for what it has grown since the last cycle, and so once, however many
+// cycles find it alive, and the garbage in an engine heap is its own
+// collector's. So a host with one runtime has no more cycles than Go itself
+// makes and what its scripts let go of asks for. One runs at a time in the
+// process, on a goroutine of its own. With GOGC=off none is asked for, but for
+// a limit.
+//
+// A limit the host sets for Go's memory (GOMEMLIMIT) was one for its scripts'
+// objects too, and is again: near it, with what the engine heaps hold counted
+// beside Go's own memory, a cycle is asked for each time a sixteenth of the
+// limit has been allocated on Go's heap or may be freed with a heap, and the
+// engine heaps collect sooner and keep nothing in reserve (Look). Like Go's
+// own, it is a goal: what is alive may exceed it. A process that lives near its
+// limit would collect all the time, so that no cycle is asked for the limit's
+// sake until as long has passed as the last one took: Go too gives its
+// collector half the time at most. Or until as much has come to be as was alive
+// after that one: it has paid for itself then, as at GOGC=100, and is no cycle of
+// a process that lives near its limit. By the clock alone, a cycle that waited
+// for the CPUs for most of a second, others having them, was followed by as long
+// without one: dropped runtimes took 370 MB of a limit of 200.
+package gopace
+
+import (
+	"math"
+	"math/bits"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	// look is how much an engine heap allocates between two looks at Go's
+	// figures, a few microseconds each.
+	look = 4 << 20
+	// goMinHeap is the smallest goal Go gives its heap at GOGC=100.
+	goMinHeap = 4 << 20
+	// soonAt is how many eighths of the way to its goal Go's heap has come when
+	// its next cycle is near. Go begins one at seven tenths of the way at the
+	// earliest, as it does where its marking gets little of a CPU, or the program
+	// allocates fast, and most often past nine: by three quarters of the way, a
+	// busy machine's cycles had all begun before they were near.
+	soonAt = 5
+	// step is how much more the engine heaps come to hold, together, between
+	// two looks at whether a cycle of Go's is due for it.
+	step = 1 << 20
+)
+
+// pace is the process's.
+var pace struct {
+	mu sync.Mutex
+	pacer
+	readings [7]metrics.Sample
+	onCycle  []func()
+	heaps    []*Heap // those that are not gone
+}
+
+// moved is what the engine heaps have come to hold since the last look for it.
+var moved atomic.Uint64
+
+// pacer is what the pace goes by.
+type pacer struct {
+	cycles  uint64 // Go's cycles when last looked at
+	alloc   uint64 // what the engine heaps have allocated since the last cycle of the whole
+	objects uint64 // Go's objects' bytes then
+	inUse   uint64 // what the engine heaps have in use
+	dropped uint64 // what has died of what Go's last cycle found live (Dropped)
+	held    uint64 // what the engine heaps there are held at Go's last cycle
+	grown   uint64 // what those that may have been dropped have come to hold since
+	all     uint64 // what all of them hold now
+	near    bool   // Go's memory and theirs are near the limit
+	told    uint64 // more of what has died, told since the last look
+	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
+	soon    bool   // Go's next cycle is near (Soon)
+	waiting bool   // the last cycle that was due was for heaps dropped, or the limit
+}
+
+// figures are Go's.
+type figures struct {
+	cycles  uint64 // its collector's cycles
+	live    uint64 // the bytes its last one found live
+	objects uint64 // the bytes of objects now, dead ones not swept yet among them
+	percent uint64 // GOGC; math.MaxUint64 is off
+	memory  uint64 // what Go has of the system's memory
+	limit   uint64 // GOMEMLIMIT; math.MaxInt64 is none
+	tired   bool   // the last cycle asked for ended a shorter while ago than it took
+}
+
+// Heap is what an engine heap tells the pace of itself. Its methods, but
+// Close, are for the goroutine that uses the heap.
+type Heap struct {
+	allocated, inUse uint64
+	entered          bool   // a host's call is in the heap's runtime
+	told             bool   // busy is set
+	near             bool   // what Look reported last
+	soon             bool   // what Soon reports, as of the last look, and
+	live             uint64 // what Go's last cycle had found alive then
+
+	// What the looks of others read.
+	holds atomic.Uint64 // the memory it has (Holds)
+	busy  atomic.Bool   // it has grown in a host's call that is not over
+
+	// With pace's lock held.
+	at   int    // where it is in pace.heaps
+	then uint64 // what it held at Go's last cycle
+	gone bool
+}
+
+// NewHeap is the entry of a heap just made. The pace keeps it until Close,
+// which the heap's end calls, or a cleanup once Go has found the heap dead: it
+// refers to nothing of the heap's.
+func NewHeap() *Heap {
+	h := new(Heap)
+	pace.mu.Lock()
+	h.at = len(pace.heaps)
+	pace.heaps = append(pace.heaps, h)
+	pace.mu.Unlock()
+	return h
+}
+
+// Holds tells what h has now of the system's memory, for its objects and for
+// what they keep that is not on Go's heap.
+func (h *Heap) Holds(n uint64) {
+	old := h.holds.Load()
+	if n == old {
+		return
+	}
+	h.holds.Store(n)
+	if h.entered && !h.told {
+		h.told = true
+		h.busy.Store(true)
+	}
+	// This is where a script allocates: it waits for no other goroutine's look,
+	// and has its own once more is held.
+	if n > old && moved.Add(n-old) >= step && pace.mu.TryLock() {
+		moved.Store(0)
+		h.settle()
+	}
+}
+
+// Entered tells that a host's call into h's runtime begins, and Left that it
+// is over.
+func (h *Heap) Entered() { h.entered = true }
+
+// Left is Entered's end.
+func (h *Heap) Left() {
+	h.entered = false
+	if h.told {
+		h.told = false
+		h.busy.Store(false)
+	}
+}
+
+// Look is called after each collection of h: allocated is what it has
+// allocated since it was made, inUse what it has in use. It reports whether
+// the process's memory was near its limit when a heap last looked. It looks
+// once h has allocated enough since it last did, or where it asks to, for what
+// Soon says.
+func (h *Heap) Look(allocated, inUse uint64, ask bool) bool {
+	n := allocated - h.allocated
+	if n < look && !ask {
+		return h.near
+	}
+	h.allocated = allocated
+	pace.mu.Lock()
+	pace.alloc += n
+	pace.inUse += inUse - h.inUse
+	h.inUse = inUse
+	h.near = h.settle()
+	return h.near
+}
+
+// Soon reports, as of h's last look, whether Go's next cycle is near, of its
+// own accord, and what the last one found alive. What an engine heap keeps on
+// Go's for its dead objects is alive to that cycle, which sets the goal of the
+// one after for twice as much: a heap that collects first has it freed.
+func (h *Heap) Soon() (live uint64, soon bool) { return h.live, h.soon }
+
+// Begin asks for Go's next cycle, which Soon said is near, once the heap has
+// collected for it.
+func (h *Heap) Begin() {
+	h.soon = false
+	if !Collect(runtime.GC, nil) {
+		return
+	}
+	waited.Store(false)
+	runtime.Gosched() // to the cycle, as settle does
+	for runtime.GOARCH == "wasm" && Collecting() {
+		runtime.Gosched()
+	}
+}
+
+// Close tells that h is gone, on any goroutine, once or more.
+func (h *Heap) Close() {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	if h.gone {
+		return
+	}
+	h.gone = true
+	pace.inUse -= h.inUse
+	last := len(pace.heaps) - 1
+	pace.heaps[h.at] = pace.heaps[last]
+	pace.heaps[h.at].at = h.at
+	pace.heaps[last] = nil
+	pace.heaps = pace.heaps[:last]
+}
+
+// Live is what Go's last cycle found live, in bytes, over the process.
+func Live() uint64 {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	r := samples()[1:2]
+	metrics.Read(r)
+	return r[0].Value.Uint64()
+}
+
+// OnCycle has f called, on a goroutine that holds nothing, at each cycle of
+// the memory as a whole that is none of Go's. f does its work elsewhere.
+func OnCycle(f func()) {
+	pace.mu.Lock()
+	pace.onCycle = append(pace.onCycle, f)
+	pace.mu.Unlock()
+}
+
+// Dropped tells that at least n bytes of Go's heap are dead which were alive
+// at its last cycle, or have been allocated since. Told while a cycle runs, it
+// is forgotten at its end, whether the cycle found them dead or not.
+func Dropped(n uint64) {
+	pace.mu.Lock()
+	pace.told += n
+	(*Heap)(nil).settle()
+}
+
+// GivenBack is Dropped where little is expected to be allocated for a while: a
+// cycle this asks for gives what it frees back to the system. Go's collector
+// keeps that else for what is allocated next, until its cycle after.
+func GivenBack(n uint64) {
+	pace.mu.Lock()
+	pace.told += n
+	pace.back = true
+	(*Heap)(nil).settle()
+}
+
+// samples is what Go is asked its figures with, with pace's lock held.
+func samples() []metrics.Sample {
+	r := pace.readings[:]
+	if r[0].Name == "" {
+		r[0].Name = "/gc/cycles/total:gc-cycles"
+		r[1].Name = "/gc/heap/live:bytes"
+		r[2].Name = "/memory/classes/heap/objects:bytes"
+		r[3].Name = "/gc/gogc:percent"
+		r[4].Name = "/memory/classes/total:bytes"
+		r[5].Name = "/memory/classes/heap/released:bytes"
+		r[6].Name = "/gc/gomemlimit:bytes"
+	}
+	return r
+}
+
+// settle looks at Go's figures and the engine heaps', with pace's lock held,
+// which it lets go of. h, whose goroutine looks, is alive, or nil. It reports
+// whether memory is near the limit.
+func (h *Heap) settle() bool {
+	r := samples()
+	metrics.Read(r)
+	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
+	g := figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
+		total - min(total, rel), r[6].Value.Uint64(), time.Now().UnixNano() < rested.Load()}
+	pace.held, pace.grown, pace.all = 0, 0, 0
+	for _, o := range pace.heaps {
+		n := o.holds.Load()
+		if g.cycles != pace.cycles {
+			o.then = n
+		}
+		pace.all += n
+		pace.held += min(n, o.then)
+		if n > o.then && o != h && !o.busy.Load() {
+			pace.grown += n - o.then
+		}
+	}
+	whole, due := pace.look(g)
+	begun := false
+	marked := g.cycles != asked.Load() // the last cycle asked for, if one is under way
+	gc := runtime.GC
+	if pace.back {
+		gc = debug.FreeOSMemory
+	}
+	if due && (Collect(gc, nil) || marked && collect(gc, nil)) {
+		pace.dropped, pace.back, marked, begun = 0, false, false, true
+		waited.Store(pace.waiting)
+	}
+	var tell []func()
+	if whole {
+		tell = pace.onCycle
+	}
+	near := pace.near
+	if h != nil {
+		h.soon, h.live = pace.soon, g.live
+	}
+	pace.mu.Unlock()
+	if h != nil && (begun || runtime.GOARCH == "wasm") {
+		// To the cycle, which else begins once this goroutine is stopped.
+		// Nothing stops one on wasm, where what else is to run -- the worker
+		// that freezes functions and lets go of their trees, a cycle asked
+		// for where no heap looks (Dropped) -- would wait for the script's
+		// end, and a cycle begun mark until then.
+		runtime.Gosched()
+		for runtime.GOARCH == "wasm" && Collecting() {
+			runtime.Gosched()
+		}
+	} else if h != nil && marked && waited.Load() {
+		helpSweep()
+	}
+	for _, f := range tell {
+		f()
+	}
+	return near
+}
+
+func addSat64(a, b uint64) uint64 {
+	s, c := bits.Add64(a, b, 0)
+	if c != 0 {
+		return math.MaxUint64
+	}
+	return s
+}
+
+func mulPercent64(a, pct uint64) uint64 {
+	hi, lo := bits.Mul64(a, pct)
+	if hi >= 100 {
+		return math.MaxUint64
+	}
+	q, _ := bits.Div64(hi, lo, 100)
+	return q
+}
+
+// look reports, at Go's figures g, whether a cycle of the memory as a whole is
+// over, none of Go's, and whether Go's collector is due a cycle for what has
+// been dropped, or may have been.
+func (p *pacer) look(g figures) (whole, due bool) {
+	if g.cycles != p.cycles {
+		p.cycles, p.alloc, p.objects, p.dropped, p.back = g.cycles, 0, g.live, 0, p.back && p.told != 0
+	}
+	p.dropped += p.told
+	p.told = 0
+	since := g.objects - min(g.objects, g.live) // allocated since Go's last cycle
+	p.near = addSat64(g.memory, p.all) >= g.limit-g.limit/16
+	if more := addSat64(since, p.grown); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
+		due = true
+	}
+	p.soon = false
+	if g.percent == math.MaxUint64 {
+		p.waiting = due
+		return false, due
+	}
+	least := mulPercent64(goMinHeap, g.percent)
+	goal := max(addSat64(g.live, mulPercent64(g.live, g.percent)), least)
+	p.soon = since >= (goal-min(goal, g.live))/8*soonAt
+	if addSat64(p.alloc, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
+		p.alloc, p.objects = 0, g.objects
+		whole = true
+	}
+	if p.grown != 0 {
+		due = due || addSat64(since, p.grown) >= max(mulPercent64(addSat64(g.live, p.held), g.percent), least)
+	}
+	p.waiting = due
+	if p.dropped != 0 {
+		left := g.live - min(g.live, p.dropped)
+		due = due || g.objects >= max(addSat64(left, mulPercent64(left, g.percent)), least)
+	}
+	return whole, due
+}
+
+// collecting is how many cycles asked for are under way: one, or two where the
+// first has marked, and is still sweeping, as another is due.
+var collecting atomic.Int32
+
+// asked is how many cycles Go's collector had run as the last was asked for.
+var asked atomic.Uint64
+
+// waited is whether the last was for heaps dropped, or the limit.
+var waited atomic.Bool
+
+// rested is when, after the last cycle asked for, as long has passed as it took.
+var rested atomic.Int64
+
+// Collect has gc, which runs a cycle of Go's collector, called on a goroutine
+// of its own, and then done, if it is not nil. It reports false where a cycle
+// so asked for is under way.
+func Collect(gc, done func()) bool {
+	if !collecting.CompareAndSwap(0, 1) {
+		return false
+	}
+	return start(gc, done)
+}
+
+// collect is Collect though a cycle asked for is under way, which has marked:
+// this one's start sweeps what that one has not swept yet.
+func collect(gc, done func()) bool {
+	collecting.Add(1)
+	return start(gc, done)
+}
+
+// start runs gc for Collect, and reports true.
+func start(gc, done func()) bool {
+	cycles := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(cycles)
+	asked.Store(cycles[0].Value.Uint64())
+	go func() {
+		defer collecting.Add(-1)
+		start := time.Now()
+		gc()
+		end := time.Now()
+		rested.Store(end.Add(end.Sub(start)).UnixNano())
+		if done != nil {
+			done()
+		}
+	}()
+	return true
+}
+
+// Collecting reports whether a cycle asked for is under way.
+func Collecting() bool { return collecting.Load() != 0 }
+
+// helpSweep has the cycle asked for, which has marked, sweep for a millisecond
+// at most, where dropped runtimes wait for it or memory is near its limit. What it found dead is let go of once it is swept, and runtime.GC lets
+// others run after every span: where all CPUs are taken -- the only one, by the
+// script -- each span had waited for the ten milliseconds a goroutine may run,
+// and dropped runtimes by the hundred for the end of it.
+func helpSweep() {
+	for start := time.Now(); Collecting() && time.Since(start) < time.Millisecond; {
+		runtime.Gosched()
+	}
+}

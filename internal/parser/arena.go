@@ -221,6 +221,9 @@ type arena struct {
 	// nIdents is how many identifiers the function being parsed has
 	// numbered (ast.Ident.ID).
 	nIdents uint32
+	// allIdents is how many the parse has numbered, a function's and those of
+	// the functions in it alike (ast.FuncLit.TreeIdents).
+	allIdents uint32
 
 	exprs  lists[ast.Expr]
 	stmts  lists[ast.Stmt]
@@ -328,6 +331,7 @@ func (a *arena) name(name string, start int) *ast.Ident {
 // numberIdent gives n the next number of the function being parsed.
 func (a *arena) numberIdent(n *ast.Ident) {
 	a.nIdents++
+	a.allIdents++
 	n.SetID(a.nIdents)
 }
 

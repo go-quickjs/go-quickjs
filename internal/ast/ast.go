@@ -256,6 +256,9 @@ type FuncLit struct {
 	// functions in it, nor an arrow's parameters, numbered as the code
 	// around it before the arrow is seen.
 	Idents uint32
+	// TreeIdents is about how many it numbered in the function and in all
+	// those in it: what the function's tree is measured by.
+	TreeIdents uint32
 	// ParamsEnd is, for an arrow, the position of its =>: its parameters,
 	// before it, are numbered as the code around the arrow is (Idents),
 	// which a parse of the arrow's text alone does not do.

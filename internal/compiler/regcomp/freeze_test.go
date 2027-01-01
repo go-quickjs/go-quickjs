@@ -53,7 +53,7 @@ func TestFreezeQueueFreezesAndEnds(t *testing.T) {
 	var q freezeQueue
 	for range 2 {
 		main, g := frozenProgramForTest(3000)
-		q.add([]weak.Pointer[ASTGroup]{weak.Make(g)})
+		q.add([]weak.Pointer[ASTGroup]{weak.Make(g)}, 0)
 		waitForTest(t, "the queue empty and its goroutine done", q.idle)
 		for i, c := range main.Constants {
 			if !c.Fn.Frozen() {
@@ -84,11 +84,11 @@ func TestFreezeQueueHoldsNoProgram(t *testing.T) {
 		if half == 1 && !g.freeze(freezeBytes) {
 			t.Fatal("one block froze the whole program")
 		}
-		q.add([]weak.Pointer[ASTGroup]{weak.Make(g)})
+		q.add([]weak.Pointer[ASTGroup]{weak.Make(g)}, 0)
 		queued = append(queued, weak.Make(main))
 	}
 	live, g := frozenProgramForTest(10)
-	q.add([]weak.Pointer[ASTGroup]{weak.Make(g)})
+	q.add([]weak.Pointer[ASTGroup]{weak.Make(g)}, 0)
 	for _, p := range queued {
 		waitForTest(t, "collected while it was queued", func() bool { runtime.GC(); return p.Value() == nil })
 	}

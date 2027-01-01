@@ -14,12 +14,10 @@ type RegKind uint8
 const (
 	// RegValue is a Value, as every register of ordinary code.
 	RegValue RegKind = iota
-	// RegInt is a raw int32 in the register's number word: its low 32
-	// bits, which an int operation reads and writes, the 32 above them
-	// unread.
+	// RegInt is a raw int32 in the register: its low 32 bits, which an
+	// int operation reads and writes, the 32 above them unread.
 	RegInt
-	// RegFloat is a raw float64 in the register's number word, its NaN of
-	// any payload.
+	// RegFloat is a raw float64 in the register, its NaN of any payload.
 	RegFloat
 )
 

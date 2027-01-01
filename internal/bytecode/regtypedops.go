@@ -5,7 +5,7 @@ import "fmt"
 // The typed operations: the values of the cold range (RNewRegExp ..
 // RFarInit), which typed code never holds, read through the typed table
 // (docs/register-interpreter.md, "The typed table"). An I register holds
-// an int32 in its number word's low 32 bits, the bits above them unread;
+// an int32 in its low 32 bits, the bits above them unread;
 // an F register a float64 of any NaN payload; V is a Value. A float32 is
 // an F holding a float64 that is a float32's value.
 //

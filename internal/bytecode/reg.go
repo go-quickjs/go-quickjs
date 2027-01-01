@@ -70,7 +70,7 @@ const (
 	RArithFreshB ArithMarks = 2
 	RArithFreshC ArithMarks = 4
 	// RArithOwnA marks register A as a local that holds its values alone
-	// (SoleLocals): the BigInt it held may be given back once the
+	// (regcomp's soleLocals): the BigInt it held may be given back once the
 	// operator has made its result, which the local holds alone after.
 	RArithOwnA ArithMarks = 8
 
@@ -1256,12 +1256,17 @@ type Lazy interface {
 	// Compile is f's register code, called once, under its RegLater's lock.
 	Compile(f *Function, b *Body) *RegCode
 	// DropAST lets go of what Compile can make again, the function's AST,
-	// parsed again at the first call, and reports whether it did. It is
-	// called under the RegLater's lock.
-	DropAST() bool
+	// parsed again at the first call, and returns about how many bytes that
+	// is at the least, 0 where it let go of nothing. It is called under the
+	// RegLater's lock.
+	DropAST() uint64
 	// KeepAST has DropAST do nothing from then on: what else compiles from
 	// the same AST (typed code) keeps it anyway.
 	KeepAST()
+	// EvalAST is about how many bytes the AST takes, with those of the
+	// functions in it, where it is of evaluated code and not let go of, else
+	// 0. It may be called from any goroutine, with no lock held.
+	EvalAST() uint64
 }
 
 // Block is frozen bodies (RegLater.Freeze). Thaw makes f's, which is at at.
@@ -1273,8 +1278,9 @@ type Block struct {
 type lazyFunc func() *RegCode
 
 func (f lazyFunc) Compile(*Function, *Body) *RegCode { return f() }
-func (lazyFunc) DropAST() bool                       { return false }
+func (lazyFunc) DropAST() uint64                     { return 0 }
 func (lazyFunc) KeepAST()                            {}
+func (lazyFunc) EvalAST() uint64                     { return 0 }
 
 // RegNone is a RegLater with no code: top-level code's that the register
 // backend refused, whose run a runtime reports as an internal error.
@@ -1368,14 +1374,34 @@ func (l *RegLater) KeepAST() { l.body.Load().Lazy.KeepAST() }
 
 // DropAST lets go of what l's body holds that can be made again -- the
 // function's AST -- where l is not compiled yet nor being compiled, and
-// reports whether it did. It may be called from any goroutine.
-func (l *RegLater) DropAST() bool {
+// returns about how many bytes that is at the least, 0 where it did not. It
+// may be called from any goroutine.
+func (l *RegLater) DropAST() uint64 {
 	if l == nil || l.done.Load() || !l.mu.TryLock() {
-		return false
+		return 0
 	}
 	defer l.mu.Unlock()
 	b := l.body.Load()
-	return b != nil && b.Lazy.DropAST()
+	if b == nil {
+		return 0
+	}
+	return b.Lazy.DropAST()
+}
+
+// EvalAST is about how many bytes the AST takes that l keeps until its code is
+// compiled, with those of the functions in it: 0 where it keeps none, and for
+// a program's function, whose AST the program keeps, not what runs it. It takes
+// no lock: a runtime asks it of each function an evaluated text has, as it makes
+// their templates.
+func (l *RegLater) EvalAST() uint64 {
+	if l == nil || l.done.Load() {
+		return 0
+	}
+	b := l.body.Load()
+	if b == nil {
+		return 0
+	}
+	return b.Lazy.EvalAST()
 }
 
 // RegReady returns rc, register code compiled already, as a RegLater, or

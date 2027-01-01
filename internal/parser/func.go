@@ -84,10 +84,10 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 		p.allowSuperCall = false
 	}
 
-	outer := p.nodes.beginIdents()
+	outer, before := p.nodes.beginIdents(), p.nodes.allIdents
 	fn.Params = p.parseParams()
 	fn.Body = p.parseFunctionBody(fn)
-	fn.Idents = p.nodes.endIdents(outer)
+	fn.Idents, fn.TreeIdents = p.nodes.endIdents(outer), p.nodes.allIdents-before
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
 	p.restoreContext(ctx)
@@ -450,7 +450,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	// applies: `async function f(a = async () => await 1) {}` is fine.
 	p.inParams = false
 
-	outer := p.nodes.beginIdents()
+	outer, before := p.nodes.beginIdents(), p.nodes.allIdents
 	if p.tok.Code == lexer.TokLBrace {
 		fn.Body = p.parseFunctionBody(fn)
 	} else {
@@ -466,7 +466,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 		// before whatever token follows.
 		fn.End = p.prevEnd
 	}
-	fn.Idents = p.nodes.endIdents(outer)
+	fn.Idents, fn.TreeIdents = p.nodes.endIdents(outer), p.nodes.allIdents-before
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
 	p.restoreContext(ctx)
