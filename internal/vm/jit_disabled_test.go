@@ -8,6 +8,10 @@ import "testing"
 // QJS_JIT_STRESS says (jit_test.go): nothing without the JIT.
 func jitDefaultsForTest(*Runtime) {}
 
+// jitDecidedForTest has r's compiles installed at points the program itself
+// reaches (jit_test.go): nothing without the JIT.
+func jitDecidedForTest(*Runtime) {}
+
 // jitStepFlushForTest steps the clocks of r's JIT (jit_clocks_test.go): nothing without
 // it.
 func jitStepFlushForTest(*Runtime) func() { return func() {} }

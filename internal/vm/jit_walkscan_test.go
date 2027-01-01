@@ -695,6 +695,7 @@ func TestJITRunContextNamesTheTop(t *testing.T) {
 				want := newTestRuntime(t, Config{})
 				defer func() { want.Close(); want.ReleaseClosed() }()
 				r := newTestRuntime(t, Config{JIT: true}.withNative(native))
+				jitDecidedForTest(r)
 				r.jitCallThreshold, r.jitICThreshold = 30, 30
 				for _, rt := range []*Runtime{want, r} {
 					if _, err := rt.Run(compileForTest(t, src)); err != nil {

@@ -1756,6 +1756,17 @@ func jitDefaultsForTest(r *Runtime) {
 	r.fillCalls(interruptCheckInterval)
 }
 
+// jitDecidedForTest has r's compiles installed at points the program itself
+// reaches: on the spot, or, where QJS_JIT_STRESS's background names one, at
+// that check of a run. Its background alone installs each when its worker is
+// through, and a test that wants a count of native runs then asks how busy the
+// machine is.
+func jitDecidedForTest(r *Runtime) {
+	if r.jitStress.checks == 0 {
+		r.jitStress.background = false
+	}
+}
+
 // jitOtherGuards is how many guards failed in r's code but the map checks
 // of property sites, which deoptimize for a shape the code was not compiled
 // for, or at a site that knew none, and the calls that knew none, which

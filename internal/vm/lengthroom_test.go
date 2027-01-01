@@ -122,6 +122,7 @@ func TestLengthRaisedOverRoom(t *testing.T) {
 		}
 		run := func(dirty bool) (*Runtime, *int) {
 			r := newTestRuntime(t, Config{JIT: jit})
+			jitDecidedForTest(r)
 			filled := new(int)
 			def := func(name string, fn func(*Runtime, Value, []Value) (Value, error)) {
 				r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 1, fn)), propDefault)
