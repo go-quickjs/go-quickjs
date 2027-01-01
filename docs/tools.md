@@ -1512,7 +1512,9 @@ the name and why, and it only shrinks; an entry that ran in some lane is
 printed as stale. The round's report runs it over every lane, which logs
 its tests one by one; a file in which no test ran -- a lane that prints a
 package's result alone, -v output not made -json -- is refused (exit 2).
-The report's head says how many tests each lane ran, and names those that
+With `-package PATH` the report is of that package's tests, and a file in
+which only others' ran is passed over and named; where every file is, it is
+refused too. The report's head says how many tests each lane ran, and names those that
 began and never ended, a lane cut short, which count as run in no lane. A
 test is known by its name: test2json gives no package.
 

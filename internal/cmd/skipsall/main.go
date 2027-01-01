@@ -23,8 +23,9 @@
 // gives no package where the go command's -json does, and a lane's -v
 // output says it nowhere a test's lines can be told by. Where some lanes run
 // other packages' tests too, which no other lane given does, -package names
-// the one whose tests the report is of. A test that
-// skipped as its parent did is no test of its own here: it never ran.
+// the one whose tests the report is of: a lane that ran tests, and none of that
+// package's, is passed over and named, and where every lane is, skipsall exits 2.
+// A test that skipped as its parent did is no test of its own here: it never ran.
 package main
 
 import (
@@ -51,13 +52,15 @@ type event struct {
 
 // lane is what one lane's output says of its tests: which ran to an end
 // -- passed, failed or skipped -- which skipped, each skipped one's
-// message, and which began and never ended, the lane cut short.
+// message, and which began and never ended, the lane cut short. others is how
+// many tests of other packages than the one asked for it began.
 type lane struct {
 	name       string
 	ran        map[string]bool
 	skipped    map[string]bool
 	why        map[string]string
 	unfinished []string
+	others     int
 }
 
 // message is a line a test's t.Skip and t.Log write: its file and line,
@@ -65,7 +68,8 @@ type lane struct {
 var message = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 
 // readLane reads a lane's output, passing over the tests of a package
-// other than pkg where the output says one's and pkg is not "".
+// other than pkg where the output says one's and pkg is not "". A lane with
+// such tests alone has none that ran; a file with no test at all is an error.
 func readLane(path, pkg string, r io.Reader) (*lane, error) {
 	l := &lane{
 		name:    strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
@@ -87,6 +91,9 @@ func readLane(path, pkg string, r io.Reader) (*lane, error) {
 			continue
 		}
 		if pkg != "" && e.Package != "" && e.Package != pkg {
+			if e.Action == "run" {
+				l.others++
+			}
 			continue
 		}
 		switch e.Action {
@@ -108,7 +115,7 @@ func readLane(path, pkg string, r io.Reader) (*lane, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	if len(began) == 0 {
+	if len(began)+l.others == 0 {
 		return nil, fmt.Errorf("no test ran in it: give a lane's go test -json output, or its -v output through go tool test2json")
 	}
 	for _, t := range slices.Sorted(maps.Keys(began)) {
@@ -117,6 +124,32 @@ func readLane(path, pkg string, r io.Reader) (*lane, error) {
 		}
 	}
 	return l, nil
+}
+
+// readLanes reads the lanes of paths, apart those in which tests ran but none
+// of pkg. It is an error that all are such: the report would be of nothing, and
+// say that nothing skips.
+func readLanes(paths []string, pkg string) (lanes, over []*lane, err error) {
+	for _, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		l, err := readLane(path, pkg, f)
+		f.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if len(l.ran)+len(l.unfinished) == 0 {
+			over = append(over, l)
+		} else {
+			lanes = append(lanes, l)
+		}
+	}
+	if len(lanes) == 0 {
+		return nil, nil, fmt.Errorf("no test of %s ran in any of the %d lanes", pkg, len(paths))
+	}
+	return lanes, over, nil
 }
 
 // readReviewed reads the reviewed list: a test's name and why it skips, a
@@ -200,20 +233,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "skipsall:", err)
 		os.Exit(2)
 	}
-	var lanes []*lane
-	for _, path := range flag.Args() {
-		f, err := os.Open(path)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "skipsall:", err)
-			os.Exit(2)
-		}
-		l, err := readLane(path, *pkg, f)
-		f.Close()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "skipsall: %s: %v\n", path, err)
-			os.Exit(2)
-		}
-		lanes = append(lanes, l)
+	lanes, over, err := readLanes(flag.Args(), *pkg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "skipsall:", err)
+		os.Exit(2)
 	}
 	rep := compare(lanes, reviewed)
 	for _, l := range lanes {
@@ -225,6 +248,9 @@ func main() {
 			}
 			fmt.Printf("  never ended: %s\n", t)
 		}
+	}
+	for _, l := range over {
+		fmt.Printf("passed over %s: its %d tests are all of other packages\n", l.name, l.others)
 	}
 	fmt.Printf("skipped in every lane that ran them, %d not on the reviewed list:\n", len(rep.skipped))
 	for _, t := range rep.skipped {
