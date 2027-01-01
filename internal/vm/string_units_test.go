@@ -157,6 +157,12 @@ func TestSubstringCutsMatchUnits(t *testing.T) {
 			}
 		}
 		r.heap.CloseHandleScope(sc)
+		if iter%100 == 99 {
+			// These inner calls come to no safepoint, as a host's do as each
+			// ends (entrySafepoint), and left 320 MB by the end, much of a
+			// 32-bit process's address space.
+			r.heap.CollectMajor()
+		}
 	}
 }
 

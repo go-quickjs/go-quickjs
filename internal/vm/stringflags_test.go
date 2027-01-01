@@ -75,8 +75,9 @@ func TestPartsBuilderSurrogateChain(t *testing.T) {
 // much again as the pieces before it with it: String.raw, near the longest string, held
 // 640 MB for one that it then refused, on 32 bits where that ends a process.
 func TestPartsRefusedAreNotCopied(t *testing.T) {
-	t.Parallel()
-	heavy(t)
+	// On 32 bits the longest string alone, 256 MB in one piece, is much of the
+	// address space: no parallel test runs beside it there.
+	heavyAlone(t)
 	r := newTestRuntime(t, Config{})
 	b := r.newParts()
 	b.WriteString("a")
