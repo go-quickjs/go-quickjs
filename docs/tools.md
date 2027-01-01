@@ -127,6 +127,11 @@ go run -tags quickjs_jit ./internal/cmd/v8bench -jit -jitreport -bench awfy -dir
 fails a process one of whose runs answered otherwise than the same run in
 the file, or that makes more runs than the file holds: babel's answer grows
 with each run in a runtime. A file of one run serves processes of one run.
+Nothing else hashes its results, so the two are refused with another suite or
+mode. A run fails, too, where a name of `-suite` is no benchmark's, or in the micro
+mode begins no test's, and where a micro-benchmark throws. `-mode score` is the
+suites' own harness, which prints a benchmark's error among its scores and ends
+with 0: it is to be read.
 AGENTS.md ("Validation") gives the Web Tooling runs that use them. With
 `-jit`, a compile that crashed fails the process however right its answers
 (it names the first on stderr and exits 1): the crashes a runtime noted by

@@ -3,6 +3,7 @@ package v8bench
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -313,7 +314,8 @@ var __work = %s, __only = %s, __runs = %d;
 		}
 		console.log(pad(__name, 24) + pad_left(__n, 10) + pad_left(__best.toFixed(3), 12));
 	}
-})().catch(function (e) { console.log("error: " + e); });
+	globalThis.__ended = true;
+})().catch(function (e) { console.log("error: " + e); globalThis.__error = String(e); });
 `
 
 // microDriver is the driver script: microbench.js without the call of its
@@ -379,7 +381,36 @@ if (typeof performance === "undefined") globalThis.performance = { now: now };
 	if err := run(); err != nil {
 		fail(err)
 	}
+	if err := microEnded(rt); err != nil {
+		fail(err)
+	}
 	return rt
+}
+
+// microEnded is an error where the driver that rt ran did not come to the end of its tests:
+// one of them threw, or its promise was never settled. Neither throws out of the script,
+// whose loop is an async function's.
+func microEnded(rt Runtime) error {
+	how, err := rt.EvalString(`globalThis.__error !== undefined ? "a test threw " + __error : globalThis.__ended ? "" : "a test's promise was never settled"`)
+	if err == nil && how != "" {
+		err = errors.New(how)
+	}
+	return err
+}
+
+// checkMicroNames is an error where only, runMicro's, has a name that selects no test.
+func checkMicroNames(only string) error {
+	for _, name := range strings.Split(only, ",") {
+		if name != "" && !slices.ContainsFunc(microWork, func(w struct {
+			name string
+			n    int
+		}) bool {
+			return microSelected(name, w.name)
+		}) {
+			return fmt.Errorf("-suite: no test %q", name)
+		}
+	}
+	return nil
 }
 
 // A sharingRuntime runs a script compiled once in another runtime of its

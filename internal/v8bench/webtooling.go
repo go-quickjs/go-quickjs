@@ -339,6 +339,16 @@ func systemTar() (string, error) {
 // runs or more, each run's hash must equal the same run's of.
 var wtHashes, wtWant string
 
+// checkHashing is an error where -hashes or -want is given (asked) to a run of another suite
+// or mode than hashes its results, or of no runs, which would write no hash and hold none to
+// the reference.
+func checkHashing(s *suite, mode string, n int, asked bool) error {
+	if !asked || s.webtooling && mode == "fixed" && n > 0 {
+		return nil
+	}
+	return fmt.Errorf("-hashes and -want are of -bench webtooling -mode fixed, with -n 1 or more: nothing else hashes its results")
+}
+
 // webtoolingHashing opens -hashes' file, or a discarded one where only
 // -want is given, and reads -want's: nil and nil without either.
 func webtoolingHashing() (io.WriteCloser, map[string][]string) {

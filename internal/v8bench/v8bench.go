@@ -133,6 +133,14 @@ func Main(name string, e Engine) {
 	flag.StringVar(&wtWant, "want", "", "fixed mode, -bench webtooling: fail where a run's result hash differs from the same run's in this file (-hashes of a reference process of as many runs or more)")
 	flag.Parse()
 	s := suiteNamed(*which)
+	if err := checkHashing(s, *mode, *n, wtHashes != "" || wtWant != ""); err != nil {
+		fail(err)
+	}
+	if *mode == "micro" {
+		if err := checkMicroNames(*only); err != nil {
+			fail(err)
+		}
+	}
 	src := map[string]string{}
 	if *mode != "micro" {
 		if *dir == "" {
@@ -269,6 +277,26 @@ func Main(name string, e Engine) {
 			fail(err)
 		}
 	}
+	if *mode == "fixed" {
+		if err := checkNames(*only, reported); err != nil {
+			fail(err)
+		}
+	}
+}
+
+// reported are the benchmarks that report has printed a line of.
+var reported = map[string]bool{}
+
+// checkNames is an error where only, the fixed mode's -suite, has a name that is not in
+// ran: a run that was asked for one and made none has shown nothing of it.
+// jitdiff knows a benchmark that a build does not have by what this says.
+func checkNames(only string, ran map[string]bool) error {
+	for _, name := range strings.Split(only, ",") {
+		if name != "" && !ran[name] {
+			return fmt.Errorf("-suite: no benchmark %q", name)
+		}
+	}
+	return nil
 }
 
 // runFixed loads the suite and runs each benchmark n times, reporting each
@@ -382,6 +410,7 @@ func runAWFY(e Engine, s *suite, src map[string]string, n int, only string) Runt
 // the collector's on other threads included, which the time does not show
 // on a machine with cores to spare -- and what it allocated.
 func report(name string, d, cpu time.Duration, m0, m1 *runtime.MemStats) {
+	reported[name] = true
 	fmt.Printf("%-13s %9.1f ms %9.1f cpu %10.1f MB %11d allocs\n", name,
 		float64(d.Microseconds())/1000, float64(cpu.Microseconds())/1000,
 		float64(m1.TotalAlloc-m0.TotalAlloc)/(1<<20), m1.Mallocs-m0.Mallocs)
