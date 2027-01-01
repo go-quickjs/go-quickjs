@@ -225,7 +225,7 @@ func TestHandlersHoldWhatTheyRead(t *testing.T) {
 }
 
 // TestCollectsWithoutTheScan counts the collections of programs that call no
-// built-in, whose functions are all known to hold nothing: where no
+// built-in but forEach, whose functions are all known to hold nothing: where no
 // collection reads the goroutine's stack, these are what keeps a script's
 // memory bounded.
 func TestCollectsWithoutTheScan(t *testing.T) {
@@ -235,6 +235,7 @@ func TestCollectsWithoutTheScan(t *testing.T) {
 		{"loop", `for (let i = 0; i < 300; i++) ({ i })`},
 		{"calls", `for (let i = 0; i < 30; i++) W()`},
 		{"deep calls", `function f(n) { return n ? f(n - 1) + W() : 0 } f(30)`},
+		{"deep calls of Go", `(function f(n) { [n].forEach(n => { W(); if (n) f(n - 1) }) })(80)`}, // some hundreds under way
 		{"closures", `(() => { let k = 0; const g = () => { k += W() }; for (let i = 0; i < 30; i++) g(); return k })()`},
 		{"methods", `class A { m() { return W() } static s() { return new A().m() } } for (let i = 0; i < 30; i++) A.s()`},
 		{"constructors", `class A { constructor() { this.x = W() } } for (let i = 0; i < 30; i++) new A`},
@@ -269,7 +270,8 @@ func TestCollectsWithoutTheScan(t *testing.T) {
 
 // TestUnknownFunctionHoldsCollections has a Go function that nothing is
 // known of keep an object in a variable over a call of script: where no
-// collection reads the goroutine's stack none is made until it has returned.
+// collection reads the goroutine's stack none is made until it has returned, however
+// many calls are under way above it.
 func TestUnknownFunctionHoldsCollections(t *testing.T) {
 	t.Parallel()
 	for _, noScan := range []bool{false, true} {
@@ -286,7 +288,7 @@ func TestUnknownFunctionHoldsCollections(t *testing.T) {
 					return Undefined, err
 				}
 				r.GC()
-				during = majors() - before
+				during += majors() - before
 				return Str(s), nil
 			})
 			if err := r.SetProp(Obj(r.Global()), r.Intern("hold"), hold); err != nil {
@@ -295,13 +297,14 @@ func TestUnknownFunctionHoldsCollections(t *testing.T) {
 			before := majors()
 			got, err := hostRun(t, r, `
 				function churn() { let a; for (let i = 0; i < 300; i++) a = [{ i }, "s" + i]; return a.length }
+				function deep(n) { [n].forEach(n => { for (let i = 0; i < 3; i++) ({ i }); if (n) deep(n - 1) }) }
 				const kept = hold(churn);
 				churn();
-				kept`)
+				kept + hold(() => deep(80))`)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != "held by a variable alone" {
+			if got != strings.Repeat("held by a variable alone", 2) {
 				t.Errorf("stack read %v, native handlers %v: got %q", !noScan, native, got)
 			}
 			if noScan && during != 0 {

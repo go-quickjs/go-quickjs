@@ -38,9 +38,9 @@ func (r *Runtime) nothingHeld() bool {
 	if !engineNamed {
 		return false
 	}
-	var pcs [64]uintptr
-	for skip := 2; ; skip += len(pcs) {
-		n := runtime.Callers(skip, pcs[:])
+	var first [64]uintptr
+	for skip, pcs := 2, first[:]; ; {
+		n := runtime.Callers(skip, pcs)
 		for _, pc := range pcs[:n] {
 			if name := r.unlistedAt(pc); name != "" {
 				in, ok := strings.CutPrefix(name, r.entered)
@@ -51,6 +51,9 @@ func (r *Runtime) nothingHeld() bool {
 			// An entry not met is another goroutine's.
 			return r.entryDepth == 0 || r.entered == ""
 		}
+		// Go goes through the calls from the top each time, so that a list as long as
+		// the last would take the square of their number.
+		skip, pcs = skip+n, make([]uintptr, 4*n)
 	}
 }
 
