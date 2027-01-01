@@ -188,7 +188,7 @@ func (r *Runtime) HoldKeys(keys []Atom) { r.pinKeys(keys) }
 // IterateValues is what iterating v gives, kept until the scope that is open
 // is closed.
 func (r *Runtime) IterateValues(v Value) ([]Value, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	l := r.newHeldList()
 	err := r.iterate(v, func(v Value) error {
 		l.add(v)

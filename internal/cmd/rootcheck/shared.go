@@ -53,6 +53,9 @@ func (k *knownBy) link(p *pkgInfo, r rules) {
 	if k.g == nil {
 		k.g = newGraph(p)
 		k.g.open = r.open
+		if r.taken {
+			k.g.within = k.g.runtimeTaken
+		}
 		k.g.link(r.sinks, r.cut)
 	}
 }

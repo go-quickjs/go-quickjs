@@ -8,6 +8,7 @@
 # comes after it is so on a platform that the JIT has no code for.
 == tags= outside=false
 Runtime.NewArrayWith: one is a function of which none is known
+Runtime.NewHostFunction$1: fn is a function of which none is known
 Runtime.SetBreakpointMatching: match is a function of which none is known
 Runtime.debugLoad: b.match is a function of which none is known
 Runtime.debugLoad: vm.DebugHandler.BreakpointResolved is an interface's, which no type has
@@ -47,6 +48,7 @@ serializer.value: vm.HostCloneable.CloneToken is an interface's, which no type h
 sorter.lessThan: s.less is a function of which none is known
 == tags=quickjs_jit outside=false
 Runtime.NewArrayWith: one is a function of which none is known
+Runtime.NewHostFunction$1: fn is a function of which none is known
 Runtime.SetBreakpointMatching: match is a function of which none is known
 Runtime.debugLoad: b.match is a function of which none is known
 Runtime.debugLoad: vm.DebugHandler.BreakpointResolved is an interface's, which no type has
@@ -77,6 +79,7 @@ sourceMaps.mapOf: sm.load is a function of which none is known
 == tags=quickjs_jit,quickjs_wasm outside=true
 sorter.lessThan: s.less is a function of which none is known
 == in any of them
+CheckHostCode is set by a test or another build
 Closing is set by a test or another build
 Evaluate is set by a test or another build
 Lost is set by a test or another build

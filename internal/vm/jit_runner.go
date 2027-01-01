@@ -347,7 +347,7 @@ type RegLowerResult struct {
 // good. For tests: the differential test of the register lowering
 // (TestRegLowerEvaluate) compares it with an ordinary call.
 func (r *Runtime) RegLowerCall(fnv Value, args []Value, budget uint64) RegLowerResult {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	var o Object
 	var fd *funcData
 	if fnv.IsObject() {

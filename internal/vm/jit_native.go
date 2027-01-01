@@ -7360,7 +7360,7 @@ func (s *jitState) noteRegEnded(c *regCode, rpc int) {
 // RegLowerCall runs it -- its exits going on in the register frame
 // (jitRegRun). For tests, which compare it with an ordinary call.
 func (r *Runtime) RegNativeCall(fnv Value, args []Value, osr bool) RegNativeResult {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	var o Object
 	var fd *funcData
 	if fnv.IsObject() {

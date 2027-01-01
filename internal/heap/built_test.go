@@ -10,10 +10,24 @@ import (
 // several blocks, one of them with a payload, a store too large for a block,
 // and a record. One of the objects refers to a young one made before, which is
 // old with them. The next minor collection marks none of it, and one after a
-// store into what was built keeps what was stored.
+// store into what was built keeps what was stored. So it is where no stack is read.
 func TestBuiltIsOld(t *testing.T) {
 	t.Parallel()
-	h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}})
+	for name, cfg := range map[string]Config{
+		"checked":            {Checks: Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}},
+		"unchecked":          {},
+		"the stack not read": {NoStackScan: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testBuiltIsOld(t, cfg)
+		})
+	}
+}
+
+func testBuiltIsOld(t *testing.T, cfg Config) {
+	cfg.MinorTrigger = 32 << 20
+	h, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

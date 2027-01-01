@@ -1,12 +1,16 @@
 package vm
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -307,22 +311,34 @@ func askMayCollect(r *Runtime, may chan<- bool) { may <- r.mayCollect() }
 
 // TestHoldsNothingNamesFunctions looks for each function holdsNothing names in
 // the source, under the name Go gives it: one that was renamed would hold
-// collections off and no other test say so.
+// collections off and no other test say so. And it asks Go what it names the
+// closure of a host's function.
 func TestHoldsNothingNamesFunctions(t *testing.T) {
 	t.Parallel()
-	declared := map[string]bool{}
+	if name := strings.TrimPrefix(goFuncName(hostFunc[struct{}](nil)), enginePath); !holdsNothing[name] {
+		t.Errorf("%s is the closure of a host's function and is not known to hold nothing", name)
+	}
+	declared, kept := map[string]bool{}, map[string]bool{} // kept: as functions of their own
 	for dir, prefix := range map[string]string{".": "/internal/vm.", "../..": "."} {
 		// What does not parse is a newer Go's (buffers_go127.go).
-		pkgs, _ := parser.ParseDir(token.NewFileSet(), dir, func(fs.FileInfo) bool { return true }, parser.SkipObjectResolution)
+		pkgs, _ := parser.ParseDir(token.NewFileSet(), dir, func(fs.FileInfo) bool { return true }, parser.SkipObjectResolution|parser.ParseComments)
 		for _, pkg := range pkgs {
 			for _, file := range pkg.Files {
 				for _, d := range file.Decls {
 					if fn, ok := d.(*ast.FuncDecl); ok {
-						declared[prefix+goName(fn)] = true
+						name := prefix + goName(fn)
+						declared[name] = true
+						if fn.Doc != nil && slices.ContainsFunc(fn.Doc.List, func(c *ast.Comment) bool { return c.Text == "//go:noinline" }) {
+							kept[name] = true
+						}
 					}
 				}
 			}
 		}
+	}
+	list, err := os.ReadFile("heap_noscan.go")
+	if err != nil {
+		t.Fatal(err)
 	}
 	closure := regexp.MustCompile(`(\.func\d+|\.\d+)+$`)
 	inlined := regexp.MustCompile(`^(/internal/vm\.)\w+\.`)
@@ -332,6 +348,12 @@ func TestHoldsNothingNamesFunctions(t *testing.T) {
 		outer := closure.ReplaceAllString(name, "")
 		if !declared[outer] && !(outer != name && (declared[inlined.ReplaceAllString(outer, "$1")] || strings.HasPrefix(name, "/internal/vm.init."))) {
 			t.Errorf("%s: no such function in %s", name, path.Join(enginePath, "internal/vm"))
+		}
+		// Inlined, a function gives its closures other names, by the version of
+		// Go. Those listed by their value (listHoldsNothing) have the name that
+		// Go gives them, whatever that is.
+		if outer != name && bytes.Contains(list, []byte(strconv.Quote(name))) && !kept[outer] {
+			t.Errorf("%s: %s is not marked go:noinline, without which its closure may have another name", name, outer)
 		}
 	}
 }
@@ -354,4 +376,111 @@ func goName(fn *ast.FuncDecl) string {
 		return t.Name + "." + name
 	}
 	return name
+}
+
+// TestEntryAllocatesNothingWithoutTheScan: an entry where no stack is read asks which
+// function of the public API makes it, of Go once for each place of a call.
+func TestEntryAllocatesNothingWithoutTheScan(t *testing.T) {
+	// Serial: counts the process's allocations (testing.AllocsPerRun), Go's alone: the
+	// names are of Go's functions. No entry makes a collection, whatever the process's
+	// settings: one allocates.
+	checks := heapChecksDefault
+	checks.Stress, checks.Every = 0, 0
+	r := newTestRuntime(t, Config{test: &testConfig{noStackScan: true, heapChecks: &checks, heapSteps: &heap.StepMode{On: true}}})
+	enter := func() {
+		var g EntryGuard
+		r.EnterGuard(true, &g, nil)
+		defer g.Exit()
+		g.Complete()
+	}
+	if n := testing.AllocsPerRun(100, enter); n != 0 {
+		t.Errorf("an entry makes %v objects on Go's heap, want none", n)
+	}
+	outer := r.EnterEntry(true, nil)
+	defer outer.Exit()
+	if n := testing.AllocsPerRun(100, enter); n != 0 {
+		t.Errorf("one inside another makes %v objects on Go's heap, want none", n)
+	}
+	outer.Complete()
+}
+
+// TestHostCallCollectsWithoutTheScan: a host's function that makes values, and calls
+// script, for as long as it likes. Every function of the engine's between an entry
+// and the collection, and those that end one, are to be known to hold nothing: where
+// one is not, collections are held off until the host's function returns.
+func TestHostCallCollectsWithoutTheScan(t *testing.T) {
+	t.Parallel()
+	for _, native := range nativeModes {
+		r := newTestRuntime(t, Config{test: &testConfig{
+			noStackScan: true, heapChecks: &heap.Checks{Stress: heap.StressMajor, Poison: true},
+		}}.withNative(native))
+		majors := func() uint64 { return uint64(r.heap.MemoryStats().MajorGCs) }
+		var values, calls uint64
+		host := r.NewHostFunction("host", 1, func(r *Runtime, _ Value, args []Value, open bool) (Value, error) {
+			r.HostCode(open)
+			defer r.HostBack(open)
+			from := majors()
+			for range 20 {
+				makeAsHost(r)
+			}
+			values = majors() - from
+			from = majors()
+			for range 20 {
+				if err := callAsHost(r, args[0]); err != nil {
+					return Undefined, err
+				}
+			}
+			calls = majors() - from
+			return Undefined, nil
+		})
+		if err := r.SetProp(Obj(r.Global()), r.Intern("host"), host); err != nil {
+			t.Fatal(err)
+		}
+		for _, src := range []string{
+			"host(() => { [1]; [2] })",
+			"(function () { return host(() => { [1]; [2] }) })()",
+			"(async () => { await 1; host(() => { [1]; [2] }) })()",
+		} {
+			values, calls = 0, 0
+			if err := runProgramAsHost(r, compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+			if values < 20 || calls < 40 {
+				t.Errorf("native handlers %v, %s: %d collections for 20 values and %d for 20 calls, want one and two for each", native, src, values, calls)
+			}
+		}
+	}
+}
+
+// Entries as the public API makes them, each a function with a name (enteredBy).
+func makeAsHost(r *Runtime) {
+	var g EntryGuard
+	r.EnterGuard(true, &g, nil)
+	defer g.Exit()
+	r.NewObject()
+	g.Complete()
+}
+
+func callAsHost(r *Runtime, fn Value) error {
+	var g EntryGuard
+	r.EnterGuard(true, &g, nil)
+	defer g.Exit()
+	r.SayEntry(&g)
+	_, err := r.Call(fn, Undefined, nil)
+	g.Complete()
+	return err
+}
+
+func runProgramAsHost(r *Runtime, fn *bytecode.Function) error {
+	var g EntryGuard
+	r.EnterGuard(true, &g, nil)
+	defer g.Exit()
+	r.SayEntry(&g)
+	_, err := r.Run(fn)
+	if err == nil {
+		r.SayEntry(&g)
+		err = r.DrainJobs()
+	}
+	g.Complete()
+	return err
 }

@@ -529,9 +529,7 @@ func (h *Heap) RawArrayHeader(ref Ref) *RawArrayHeader {
 func (h *Heap) reconcileConsumed() {
 	if h.cursor > h.cursorAtReconcile {
 		delta := uint64(h.cursor - h.cursorAtReconcile)
-		if h.notesSpans() {
-			h.noteSpan(h.cursorAtReconcile, h.cursor)
-		}
+		h.noteSpan(h.cursorAtReconcile, h.cursor)
 		h.totalAllocated += delta
 		h.smallAllocSinceGC += delta
 		h.allocSinceMinor += delta
@@ -773,9 +771,7 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 		ptr := h.cursor + padLong(size, kind, h.cursor, h.blockEnd)
 		h.cursor = ptr + uintptr(size)
 		h.cursorAtReconcile = h.cursor
-		if h.notesSpans() {
-			h.noteSpan(ptr, h.cursor)
-		}
+		h.noteSpan(ptr, h.cursor)
 		h.totalAllocated += size
 		h.smallAllocSinceGC += size
 		h.allocSinceMinor += size
@@ -814,9 +810,7 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 	ptr := h.cursor + padLong(size, kind, h.cursor, h.blockEnd)
 	h.cursor = ptr + uintptr(size)
 	h.cursorAtReconcile = h.cursor
-	if h.notesSpans() {
-		h.noteSpan(ptr, h.cursor)
-	}
+	h.noteSpan(ptr, h.cursor)
 	h.totalAllocated += size
 	h.smallAllocSinceGC += size
 	h.allocSinceMinor += size
@@ -848,9 +842,7 @@ func (h *Heap) allocFromOverflow(size uint64, kind Kind) (Ref, bool, error) {
 	}
 	ptr := h.ovCursor + padLong(size, kind, h.ovCursor, h.ovBlockEnd)
 	h.ovCursor = ptr + uintptr(size)
-	if h.notesSpans() {
-		h.noteSpan(ptr, h.ovCursor)
-	}
+	h.noteSpan(ptr, h.ovCursor)
 	h.totalAllocated += size
 	h.smallAllocSinceGC += size
 	h.allocSinceMinor += size

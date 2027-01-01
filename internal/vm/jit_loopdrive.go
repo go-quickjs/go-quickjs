@@ -714,6 +714,8 @@ func (r *Runtime) jitUnwindEnd(n *nativeCtx, v Value, err error) (Value, bool) {
 // the loop's top frame its caller's -- and the level's end
 // (jitLevelEnded). It reports what nativeEnd does.
 func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) {
+	b := r.below
+	r.below = belowHolds // as jitRegRunHolding
 	err := s.err
 	s.err = nil
 	f, wb := s.f, s.wb
@@ -741,7 +743,9 @@ func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) 
 	} else {
 		r.nativePop(n, wb)
 	}
-	return r.jitLevelEnded(n, v, err)
+	v, done := r.jitLevelEnded(n, v, err)
+	r.below = b
+	return v, done
 }
 
 // jitLevelReturned is a level's frame's native return to its record's

@@ -88,6 +88,9 @@ type generator struct {
 	// the job queue itself (resumeAwait): an await of a settled value
 	// there may go on in place (reg_generator.go).
 	awaitJob bool
+	// level says that whoever makes the generator's next step holds nothing
+	// (Runtime.below), nor what it calls to make it.
+	level bool
 }
 
 // genUpval pairs a captured cell with its index in g.vals so the cell can be

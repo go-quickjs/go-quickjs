@@ -236,7 +236,7 @@ func init() {
 		return r.objData(v.Object())
 	}
 	HostProtoFromNewTarget = func(r *Runtime, fallback Object) (Object, error) {
-		defer r.hostLeave(r.frameDepth)
+		defer r.hostLeave(r.hostEnter())
 		return r.protoFromNewTargetErr(fallback)
 	}
 	HostToBigInt64 = func(r *Runtime, v Value) (int64, error) {
@@ -402,7 +402,7 @@ func init() {
 		return nil, false
 	}
 	HostCaptureStack = func(r *Runtime, o Object) {
-		defer r.hostLeave(r.frameDepth)
+		defer r.hostLeave(r.hostEnter())
 		e := r.newErrorObject(r.proto.nativeErrors[errError])
 		r.attachStack(e, r.captureTrace(0, true))
 		v, err := r.getProp(e, atomStack, Obj(e))
@@ -413,7 +413,7 @@ func init() {
 	}
 	HostSetPrototype = func(r *Runtime, o, proto Object) { r.objSetProto(o, proto) }
 	HostHasProperty = func(r *Runtime, o Object, key Atom) (bool, error) {
-		defer r.hostLeave(r.frameDepth)
+		defer r.hostLeave(r.hostEnter())
 		return r.hasPropErr(o, key)
 	}
 	HostStringFromUnits = func(r *Runtime, u []uint16) String { return r.fromUnits(u) }

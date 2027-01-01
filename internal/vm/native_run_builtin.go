@@ -19,11 +19,12 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // A built-in it applies without a frame -- Math's functions, push and pop,
 // the native leaves whose checks pass (regNative's first cases) -- is
 // applied first, with none of the state an exit makes: it throws nothing,
-// runs no code and reads nothing of the frame. Anything else is
-// regNative's, which asks again.
+// runs no code and reads nothing of the frame. A function of the host's is
+// regHost's at once, and anything else regNative's, which asks again.
 func nativeBuiltin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if r := st.r; r.meter == nil {
-		fd := st.r.objFn(st.cl.regCalls[w.C()].callee)
+		o := st.cl.regCalls[w.C()].callee
+		fd := r.objFn(o)
 		if fd.mathOp != 0 || fd.elemOp != 0 {
 			base := st.wb + int(w.A())
 			args := r.stack[base+2 : base+2+int(w.X())]
@@ -49,6 +50,10 @@ func nativeBuiltin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 				r.stack[st.wb+int(w.B())] = v
 				return pc + 1
 			}
+		} else if fd.planned {
+			st.kept.pc = pc + 1
+			st.f.pc = uint32(pc) + 1
+			return st.done(r.regHost(o, fd, w, st.wb))
 		}
 	}
 	st.kept.pc = pc + 1

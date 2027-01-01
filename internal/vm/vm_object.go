@@ -1592,7 +1592,8 @@ type funcData struct {
 	arrow bool
 	// bound marks a function produced by Function.prototype.bind.
 	bound bool
-	// planned records that planCall has decided about the function.
+	// planned records that planCall has decided about the function, and of a
+	// built-in that it is the host's (NewFunction), which regHost calls.
 	planned bool
 	// callerMade records that a sloppy function's own caller, in standards
 	// mode, has been put in its table; see materializeCaller. It is in the

@@ -83,27 +83,39 @@ const hostileJS = `(function () {
 
 const hostiles = 4
 
+// hostedJS makes the same values, with boom itself, a function of the host's, for each
+// function of a script's: what uses one calls the host with no script between.
+const hostedJS = `(function () {
+	const traps = {}
+	for (const k of ["get", "set", "has", "deleteProperty", "ownKeys", "getOwnPropertyDescriptor", "defineProperty",
+		"getPrototypeOf", "setPrototypeOf", "isExtensible", "preventExtensions", "apply", "construct"])
+		traps[k] = boom
+	const object = { toString: boom, valueOf: boom }
+	for (const k of ["a", "0", "length", "then", "stack"])
+		Object.defineProperty(object, k, { get: boom, set: boom, enumerable: true })
+	Object.defineProperty(globalThis, "a", { get: boom, configurable: true })
+	return [new Proxy(boom, traps), object, boom, [object]]
+})()`
+
 // ending is how a call from script to Go ends: errSentinel panicked, or the
-// goroutine's exit.
-type ending bool
+// goroutine's exit, or neither.
+type ending int
 
 const (
-	panics ending = false
-	exits  ending = true
+	panics ending = iota
+	exits
+	returns // it does not end so, but returns
 )
 
-func (e ending) String() string {
-	if e == exits {
-		return "exit"
-	}
-	return "panic"
-}
+func (e ending) String() string { return [...]string{"panic", "exit", "return"}[e] }
 
 func (e ending) end() {
-	if e == exits {
+	switch e {
+	case exits:
 		runtime.Goexit()
+	case panics:
+		panic(errSentinel)
 	}
-	panic(errSentinel)
 }
 
 // entryHost is a runtime whose hostile value i is v.
@@ -113,10 +125,15 @@ type entryHost struct {
 	re   *quickjs.Realm
 	boom int // how often boom, or a callback, ran once armed
 	// armed has boom, or a callback, end as the test asks.
-	armed bool
+	armed   bool
+	modules int // how many it has been given (calls)
 }
 
 func newEntryHost(t *testing.T, i int, end ending) *entryHost {
+	return newHostOf(t, hostileJS, i, end)
+}
+
+func newHostOf(t *testing.T, values string, i int, end ending) *entryHost {
 	h := &entryHost{rt: quickjs.New(quickjs.WithJIT())}
 	must := func(err error) {
 		if err != nil {
@@ -133,7 +150,7 @@ func newEntryHost(t *testing.T, i int, end ending) *entryHost {
 	h.rt.SetModuleLoader(func(specifier, referrer string) (string, string, error) {
 		return "export let e = 1; a", specifier, nil
 	})
-	all, err := h.rt.Eval(hostileJS)
+	all, err := h.rt.Eval(values)
 	must(err)
 	h.v, err = all.Index(i)
 	must(err)
@@ -253,7 +270,8 @@ func (h *entryHost) calls(t *testing.T, name string, m reflect.Value) []func() [
 		return []func() []reflect.Value{call(reflect.ValueOf(one))}
 	case "Value.Keys":
 		// A module imported deferred runs as its names are asked for.
-		if _, err := h.rt.EvalModule("m", `import defer * as ns from "dep"; globalThis.ns = ns`); err != nil {
+		h.modules++
+		if _, err := h.rt.EvalModule(fmt.Sprint("m", h.modules), fmt.Sprintf(`import defer * as ns from "dep%d"; globalThis.ns = ns`, h.modules)); err != nil {
 			t.Fatal(err)
 		}
 		ns, err := h.rt.Get("ns")
@@ -471,6 +489,94 @@ func checkEntry(t *testing.T, name, typ string, i, v, k int, end ending, nested 
 		t.Errorf("%s: panicked with %v and returned %v; want the panic's value, or ErrInternal naming it", what, p, err)
 	}
 	return len(calls)
+}
+
+// TestEveryEntryOfTheHostsCode calls every exported method as TestEveryEntry does, from a
+// Go function that script called, with values whose use calls script, or a Go function with
+// no script between, that returns: the host's code has had the runtime alone, and is not
+// taken for one that another goroutine calls the runtime beside. A new method is called too.
+func TestEveryEntryOfTheHostsCode(t *testing.T) {
+	t.Parallel()
+	found := make(chan string, 1<<16)
+	t.Run("methods", func(t *testing.T) {
+		// Serial: its return, once its parallel subtests have ended, is what
+		// tells the test that it has all they found.
+		probe := newEntryHost(t, 0, returns)
+		types := probe.receivers(t)
+		probe.rt.Close()
+		for typ, rv := range types {
+			for i := range rv.NumMethod() {
+				name := typ + "." + rv.Type().Method(i).Name
+				if notCalled[name] != "" {
+					continue
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					for v := range hostiles {
+						checkAlone(t, name, typ, i, v, found)
+					}
+				})
+			}
+		}
+	})
+	close(found)
+	ran := map[string]bool{}
+	for name := range found {
+		ran[name] = true
+	}
+	for _, name := range runScript {
+		if refused := name == "Value.Await"; ran[name] == refused { // it does not run the jobs in a script
+			t.Errorf("%s called a script or the host: %v", name, ran[name])
+		}
+	}
+}
+
+// checkAlone makes each call there is of method i of the type typ, twice, with value v of
+// hostedJS's and then of hostileJS's, all on one runtime and those of a value in one call
+// of the script's: where every safepoint collects, a runtime for each takes long. A job
+// of the host's then makes them with the first.
+func checkAlone(t *testing.T, name, typ string, i, v int, found chan<- string) {
+	h := newHostOf(t, hostedJS, v, returns)
+	defer h.rt.Close()
+	var calls []func() []reflect.Value
+	k, ranOn := 0, 0
+	all := func() {
+		for k = range calls {
+			calls[k]()
+			calls[k]()
+		}
+	}
+	h.rt.Set("call", all)
+	h.rt.Set("on", func() { ranOn++ })
+	for _, hosted := range []bool{true, false} {
+		if !hosted {
+			values, err := h.rt.Eval(hostileJS)
+			if err == nil {
+				h.v, err = values.Index(v)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		calls = h.calls(t, name, h.receivers(t)[typ].Method(i))
+		ranOn = 0
+		var err error
+		if p := onGoroutine(func() { _, err = h.rt.Eval("on(); call(); on()") }); p != nil || err != nil || ranOn != 2 {
+			t.Errorf("hosted %v, value %d, call %d: panicked with %v and returned %v, with %d of the two calls around them made", hosted, v, k, p, err, ranOn)
+			return
+		}
+	}
+	if h.boom != 0 {
+		found <- name
+	}
+	if v == 0 { // for a job of the host's ends as its function does, whatever the values
+		h.rt.EnqueueJob(all)
+		var err error
+		if p := onGoroutine(func() { err = h.rt.RunJobs() }); p != nil || err != nil {
+			t.Errorf("in a job, call %d: panicked with %v and returned %v", k, p, err)
+			return
+		}
+	}
 }
 
 // onGoroutine runs fn on a goroutine of its own, which it may exit, and

@@ -1598,7 +1598,8 @@ above 0, the heap grows, and a collection that is due waits. It is for:
   package outside holds them off around what may run a script, and its test holds the
   list empty;
 - **an entry from another goroutine** while a frame waits, or another entry
-  ([one goroutine](#the-goroutines-stack)).
+  ([one goroutine](#the-goroutines-stack)), unless every call that waits is
+  [known to hold nothing](#calls-that-hold-nothing).
 
 No function lowers the count for another's frame. A host function is audited:
 it holds public values, which are roots, so that the handlers of a server run
@@ -1611,9 +1612,10 @@ A call within a host's call collects at its end as the outermost does
 values in one call for as long as it likes (`TestWithinOneCallIsCollected`), and a
 mark in steps goes on, and ends, meanwhile (`TestMarkEndsWithinOneCall`). It asks one
 word first, whether anything may wait for a safepoint (`Heap.Waits`), which whatever
-comes to wait sets (`TestWaitsForWhatIsAsked`). None is made at the end of a call
-from another goroutine than the one that waits, whose stack could not be read, nor
-where collections are held off.
+comes to wait sets (`TestWaitsForWhatIsAsked`). None is made where collections are
+held off, nor at the end of a call from another goroutine than the one that waits,
+whose stack could not be read, unless the calls that wait
+[hold nothing](#calls-that-hold-nothing).
 
 That adds no place where a collection may come: a host's function could always run a
 script. What waits for one holds what it needs as it does for a script's:
@@ -1634,6 +1636,55 @@ script. What waits for one holds what it needs as it does for a script's:
 | the source maps' loader | the error whose stack is asked for | | the goroutine's stack |
 | WebAssembly's imports, streaming and modules | the arguments | what an instance refers to | the argument stack; the bridge's own roots |
 
+### Calls that hold nothing
+
+A program may be one call of a host's function that waits for as long as the program
+runs, a server's, whose work is script that comes in from other goroutines. A
+collection made there reads the stack of its own goroutine, not that of the call that
+waits. It is made all the same where every call below that function is known to have no
+reference in a variable of Go's that the frames, the value stack, a handle or a root
+does not have too.
+
+`Runtime.below` ([entry_below.go](../internal/vm/entry_below.go)) is what is known.
+**Who says nothing is taken to hold something**: an entry begins with "holds", and
+whatever a function nobody has read runs is held.
+
+- An audited entry that runs a program, a call, jobs or a module says that it holds
+  nothing (`SayEntry`), if it is the outermost or was made by the host's own code that
+  runs open itself. What runs the script takes that first of all (`levelBegin`) and
+  has the levels open.
+- They stay open through a script's calls of a script, an async function's steps and a
+  job, whose callee and arguments are in registers of a frame. A caller that may hold
+  closes them round the call: a built-in's callback, an operator's conversion, a getter,
+  a proxy's trap, a construction, `eval` (`runRegHolding`, `callClosure` and the like).
+- A call of a host's function names that function right before it enters it (`sayHost`);
+  the host's own code runs open only if the function named is the one entered
+  (`NewHostFunction`, `HostCode`). So a function of the engine's own, or a call that was
+  refused and made again by a holder, takes nothing said of another.
+- While that code runs, what is known says so (`belowCode`). What it calls runs the
+  engine's own code first, and may come to a function of the host's with no script
+  between. So each entry, and each exported function of package vm that may run script
+  (`hostEnter`, `hostLeave`), closes the levels as it begins and puts `belowCode` back at
+  its end: where it is not there as the host's code returns, a call of another
+  goroutine's is under way.
+- A posted function of the host's (`HostWork.PostHost`) and one that `EnqueueJob` was
+  given (`EnqueueHostCode`) run open too, the engine's own posts and jobs do not.
+- Optimized code is a holder: its registers and its frame's slots are found by the maps
+  of its own goroutine's stack. Baseline code is none: it has every value in the
+  window before it leaves for Go, and reads it there again after.
+
+The state goes back with each call's return, and with the entry's guard where a panic
+or a goroutine's exit passes the calls.
+
+The functions that leave the levels open are a list, each with the reason why it may
+(`TestRunRegCallersHoldNothing`, which reads the calls of the package: one that reaches
+the loop and is not listed must close them). In the root package's tests every call of
+the host's code that runs open has the calls under way read, and panics at one that is
+not in `holdsNothing` (`Runtime.WhoHolds`). `TestWhatWaitsBelow` has what is found for
+each way to a host's function, `TestCollectionFromElsewhereKeepsWhatWaits` collects
+during the wait in each tier, and `TestWorkWhileTheProgramWaits` holds the heap of such
+a program to its size.
+
 `internal/cmd/rootcheck` follows the calls from each of these to the host's code and
 back (`hostCode`), and `TestCallbacksMayMakeValues` has each callback of the public API
 make values, all that is dead overwritten at each one's end.
@@ -1644,7 +1695,8 @@ A built-in keeps references in variables while it calls script. A collection
 made below it reads the stack of the goroutine it runs on
 ([gostack.go](../internal/heap/gostack.go)). There is one rule, on every
 architecture and version of Go: each word between the frame that asked for the
-collection and the end of the stack is read, aligned to a word, as every form
+collection and the [host's outermost call](#where-the-hosts-stack-begins), or the
+end of the stack where that is not known, is read, aligned to a word, as every form
 a reference takes in Go code. What a word may refer to is kept. Nothing is
 moved and nothing is written, so that a word which is a number and only looks
 like a reference costs memory, not correctness. Every word is read in all of
@@ -1741,7 +1793,7 @@ the scan: such code holds the value itself too, or a handle, or copies.
   often an address where a payload came to lie later: in some 7 of 100 runs one
   of 301 dropped objects stayed so while the script waited in a loop, another
   each time (`TestWaitingFramesKeepNothing`). The others are those of a built-in that waits for its callback, of an operator that
-  waits for a conversion or a getter, and the host's. In 28 of 420 combinations
+  waits for a conversion or a getter, and of a host function that a script has called. In 28 of 420 combinations
   of what a script did before and what it then waited in, one or two of the
   hundreds of objects it had dropped stayed for as long as one of these waited.
   Clearing 2 KB of stack before each built-in that is given a function left 6
@@ -1750,6 +1802,56 @@ the scan: such code holds the value itself too, or a handle, or copies.
   callback come later; neither comes too early. A test of what is let go of
   collects on a goroutine of its own (`collectApart`), whose stack has none of
   these words, and fails for what is still alive.
+
+#### Where the host's stack begins
+
+The frames above the host's outermost call are the host's and whatever called it. No
+reference lies there that nothing else has: what the public API gives a host has a
+root. But a program may make one call of the engine's and be in it for all of its run,
+so that a word there which looks like a reference, a number or what a function before
+it left, keeps what it leads to for as long. Such words kept hundreds of megabytes of
+a benchmark's dropped trees in some of its runs. So the
+outermost entry says where the stack ends for the collections within it
+(`Heap.HostEnters`, [gostack_end.go](../internal/heap/gostack_end.go)), and they read
+nothing further out.
+
+- **Whose.** An entry of the public API's (`EnterGuard`) alone, made while nobody has
+  the runtime: no entry, no use (`BeginUse`), no frame and no call from Go whose frame
+  is not there yet. Those are the entries before which a collection would not read the
+  stack at all. The others, `EnterEntry`'s among them, have the stack read to its end:
+  the debugger's, those of a WebAssembly stack on a goroutine of its own. An entry
+  within the outermost changes nothing: a host function that a script has called may
+  have a reference from the engine alone, and its frames are below the end. Code of the
+  engine's that called the host under a frame and with no entry would lose what it has;
+  the test packages' check finds it (`HeapsShut`,
+  `TestHostUnderAFrameNobodyEntered`), and elsewhere such an entry has no end.
+- **What the host has.** That no function outside packages `vm` and `heap` has a
+  reference in a variable over an entry, but one the script's list or a root has too,
+  is asked of the source (`rootcheck -above`, `TestNothingHeldAboveAnEntry`).
+- **Where.** At the caller of the function that has the guard, whichever that is and
+  whatever was inlined into it: each frame has a word with the address of the same word
+  of its caller's (amd64's `BP`, arm64's `R29`), and the first such word above the guard
+  ends the guard's frame. The arguments that came in registers have their homes above
+  that, in the caller's frame, so that as many words are read there as any method of the
+  public API has of arguments and results (`ArgumentHomes`, which `TestArgumentHomes`
+  counts from the signatures). Where the words do not lead there, and on the
+  architectures that have none (`EndsStack`), the stack is read to its end.
+- **How it is kept.** As a number of words from the stack's outermost, which stays as
+  it is where Go moves the stack or makes it smaller (`TestHostEndWhereTheStackMoves`),
+  with the goroutine it is of: a collection on another reads all of that one's stack.
+  It is dropped as the entry ends, by a panic or the goroutine's exit too, though a use
+  begun within goes on. What the last collection read is not taken as read by one with
+  another end (`TestHostEndMovesOut`).
+- **Two runtimes** whose scripts call each other through the host on one goroutine each
+  have an end of their own (`TestTwoRuntimesOnOneStack`).
+- **What is left.** A word within the end may still look like a reference by chance:
+  half of an address of Go's, a pointer that a frame of the engine's has, may equal one.
+  It keeps the object there, and what that leads to, until its frame goes, which under a
+  host's one long call may be the end of the run. In 8 of 960 runs of the benchmark that
+  builds and drops trees such words held more than 100 MB. They were in frames of
+  several functions, and the address, where it was looked up, was of Go's heap, a stack
+  there among it, or of its collector's own memory. No rule passes over a word that is an
+  address as a whole: a reference beside a number of 32 bits may look the same.
 
 #### The forms the compiler makes
 
@@ -1800,6 +1902,7 @@ It looks for:
 | Go writes both as it moves a stack | `copystack` in `runtime/stack.go` | `checkGoStack` grows a stack by 500 calls, finds the first call at the new end, and each call's word between. |
 | Frames lie one below the other in one piece, under four words that are no frame's | `newproc1` in `runtime/proc.go`: `totalSize := uintptr(4*goarch.PtrSize + sys.MinFrameSize)` | The same check; `TestStackScanSpare` for the four words. |
 | No register keeps a value over a call, so that what a function still needs is in its frame | [Below](#no-register-keeps-a-value-over-a-call) | `keepOverCall` has 32 whole numbers and 32 floats live over a call, more than any architecture has registers, and looks for each on the stack. |
+| On amd64 and arm64 each frame has a word with the address of its caller's, the innermost in a register | `cmd/internal/obj/x86/obj6.go`, `cmd/internal/obj/arm64/obj7.go`; `src/cmd/compile/abi-internal.md`, "frame pointer" | `wordsAbove` takes only words that lead further out and come past the guard, and otherwise has the stack read to its end; `TestHostEnds` fails then. A frame with no such word is passed over, and more is read. |
 | A stack is moved, or made smaller, only where its goroutine calls a function, and not where it is stopped between two instructions | `newstack` and `isShrinkStackSafe` in `runtime/stack.go` | Nothing looks for it. The words of the stack are copied by a function that calls none (`copyStack`), and no address of one is kept after that. |
 
 `TestGoStack` fails where the check does, and says which of these it was. A
@@ -1865,8 +1968,9 @@ slower.
   nobody has read is not on it, so that a new one is safe from the start: it
   holds collections off until it returns. Built-ins that call back, getters,
   generators, `super()`, spread calls and `eval` do.
-- **An entry of the host's inside a running script** holds them off in the same
-  way for what called the host, and always from another goroutine.
+- **An entry of the host's inside a running script** holds them off unless the
+  calls it was made under are [known to hold nothing](#calls-that-hold-nothing), on
+  its goroutine or another.
 
 What it costs is memory: a program that spends its life in one `forEach`
 collects nothing until that returns. A loop, calls, methods and promises
@@ -3977,6 +4081,7 @@ What no run finds, a check of the code may:
 | Check | Finds |
 |---|---|
 | [rootcheck](tools.md#rootcheck), `TestGoCodeHoldsWhatItReads` | a reference in Go's memory, held over a call that may collect, of which nobody is told |
+| `rootcheck -above`, `TestNothingHeldAboveAnEntry` | a reference of the public package's, the library's, the bridge's or the inspector's in a variable alone while an entry of the host's may begin |
 | `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
 | `rootcheck -names`, `TestEveryNameTheJITKeepsIsTold` | a name written into what the JIT keeps with no word of it, and a table of the JIT's that no collection reads |
 | `rootcheck -elems`, `TestStorageIsReadAfresh` | a slice or a pointer into elements, properties or entries, used after a call that may run a script or give the object other storage |

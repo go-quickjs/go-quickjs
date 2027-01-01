@@ -51,6 +51,8 @@ type rules struct {
 	words bool
 	// open takes every entry of the host's for one that lets collections run.
 	open bool
+	// taken has the calls count only where nobody has the runtime (runtimeTaken).
+	taken bool
 }
 
 type held struct {

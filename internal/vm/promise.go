@@ -155,13 +155,13 @@ func (r *Runtime) resumeAwait(g *generator, k awaitKind, v Value, rejected bool)
 	case k == awaitAsync && rejected:
 		// A rejected await throws at the await expression, so a try inside
 		// the body can catch it.
-		g.awaitJob = true
+		g.awaitJob, g.level = true, true
 		r.stepAsync(g, v, resumeThrow)
-		g.awaitJob = false
+		g.awaitJob, g.level = false, false
 	case k == awaitAsync:
-		g.awaitJob = true
+		g.awaitJob, g.level = true, true
 		r.stepAsync(g, v, resumeNext)
-		g.awaitJob = false
+		g.awaitJob, g.level = false, false
 	case rejected:
 		// In an async generator a rejection is a throw where it waited: at
 		// the await, at the yield -- a try round it can catch it, and an
@@ -455,7 +455,8 @@ func (r *Runtime) enqueueImport(run func(*Runtime, string, string, Object), requ
 
 // jobKind identifies what a queued microtask runs without capturing VM
 // references inside an opaque Go func value (docs/engine-heap-design.md,
-// "Func values"). Only jobHost, a host's and an import()'s, uses run.
+// "Func values"). Only jobHost, a job of a package of the module's or an import()'s,
+// and jobHostCode, the host's own code (EnqueueHostCode), use run.
 type jobKind uint8
 
 const (
@@ -463,6 +464,7 @@ const (
 	jobThenable
 	jobReaction
 	jobMicrotask
+	jobHostCode
 )
 
 // job is a queued microtask, the realm that queued it, which it runs in --
@@ -472,7 +474,7 @@ const (
 // Internal jobs carry all VM values in explicit struct fields rather than in a
 // Go closure so the engine collector traces them directly.
 type job struct {
-	run      func() // of jobHost alone: a host's callback, which holds public values, or enqueueImport's
+	run      func() // of jobHost and jobHostCode: a host's callback, which holds public values, or enqueueImport's
 	realm    *Realm
 	ctx      Value
 	prevCtx  Value // the context there was before, while the job runs
@@ -517,7 +519,7 @@ func (j *job) call(r *Runtime) {
 			}
 			return
 		}
-		res, err := r.call(handler, Undefined, []Value{value})
+		res, err := r.callHost(handler, Undefined, []Value{value})
 		if result == 0 && cap == nil {
 			// A combinator's own reaction, whose promise nobody has. Its
 			// functions throw nothing of a script's.
@@ -544,8 +546,22 @@ func (j *job) call(r *Runtime) {
 	case jobMicrotask:
 		// What it throws has no caller to reach, so it goes to the host
 		// (OnUncaughtException) rather than into an unrelated turn.
-		if _, err := r.call(j.value, Undefined, nil); err != nil {
+		if _, err := r.callHost(j.value, Undefined, nil); err != nil {
 			r.reportUncaught(err)
+		}
+	case jobHostCode:
+		if r.below != belowOpen {
+			j.run()
+			return
+		}
+		r.HostCode(true)
+		j.run()
+		if r.below == belowCode { // as HostBack asks first
+			r.below = belowOpen
+			return
+		}
+		if !r.HostBack(true) {
+			panic(SharedBy("a function that EnqueueJob was given"))
 		}
 	default:
 		if j.run != nil {
@@ -654,9 +670,13 @@ func (r *Runtime) runJobIn(j *job) {
 // the engine's own job or one of the host's, a posted function, a handler.
 // Until the outermost drain has returned it, no call forgets it (ClearStop).
 func (r *Runtime) DrainJobs() error {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
+	b := r.levelBegin()
 	r.draining++
-	defer func() { r.draining-- }()
+	defer func() {
+		r.draining--
+		r.levelEnd(b)
+	}()
 	if r.stopped != nil {
 		return r.stopped
 	}

@@ -110,6 +110,7 @@ func TestStorageBound(t *testing.T) {
 				n := c.holds - less
 				rt := quickjs.New()
 				apitest.Heap(rt).SetMaxElems(mostHere)
+				apitest.CollectSeldom(rt, 50)
 				mustEval(t, rt, fmt.Sprintf(boundScript+`var x, N = %d
 					function add() { %s }
 					%s`, n, c.add, c.make))

@@ -72,14 +72,33 @@ func (r *Runtime) unwoundBy(p any) *Unwound {
 	return u
 }
 
+// hostEnter begins a call of the host's that may run script, and gives what
+// hostLeave, deferred with it, is to end it with: the frame depth. Whoever
+// calls says nothing of what it holds (Runtime.below), and what runs under
+// the call is told so: it is the engine's code first, which may hold a
+// reference, and not the host's.
+func (r *Runtime) hostEnter() int {
+	if r.below == belowCode {
+		r.below = belowHolds
+		return r.frameDepth | fromCode
+	}
+	return r.frameDepth
+}
+
+// fromCode, with a call's frame depth, says that belowCode is to be put back.
+const fromCode = 1 << 30
+
 // hostLeave, deferred by each of the package's exported functions that may
 // run script, ends the call of the host's it guards, which began at frame
-// depth depth. A call that ends as it should leaves the depth as it was.
+// depth depth (hostEnter). A call that ends as it should leaves the depth as it was.
 // One that a panic or its goroutine's exit unwinds left frames, which
 // nothing takes down: it is recorded (Unwound), and a panic goes on with
 // its own value. A function that can answer without running script does so
 // before it defers this (TestEntriesGuardTheirFrames).
 func (r *Runtime) hostLeave(depth int) {
+	if depth&fromCode != 0 {
+		depth, r.below = depth&^fromCode, belowCode
+	}
 	if r.frameDepth == depth {
 		return
 	}
@@ -154,7 +173,7 @@ func (r *Runtime) hostBigInt(v Value) (Value, error) {
 	if !v.IsObject() {
 		return r.toBigIntOperandVal(v)
 	}
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.toBigIntOperandVal(v)
 }
 
@@ -245,7 +264,7 @@ func (r *Runtime) unwoundCheck(depth int) {
 		return
 	}
 	if r.unwound == nil {
-		r.unwoundBy(fmt.Errorf("vm: a call into the runtime under a Go function ended abnormally, %d frames left (a panic the function recovered, or its goroutine's exit)", r.frameDepth-depth))
+		r.unwoundBy(fmt.Errorf("vm: a call into the runtime under a Go function ended abnormally, %d frames left (a panic the function recovered, its goroutine's exit, or a call that another goroutine made and that is under way still)", r.frameDepth-depth))
 	}
 	panic(r.unwound.Value)
 }

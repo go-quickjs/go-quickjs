@@ -211,6 +211,10 @@ func AwaitFreezing() {
 	}
 }
 
+// Frozen, the tests', reports whether no compile's functions wait to be aged, nor
+// the freezing worker has any left.
+func Frozen() bool { return !astAging.waiting.Load() && freezes.idle() }
+
 // freezeNow is FreezeNow, the queue's work held.
 func freezeNow(f *bytecode.Function) {
 	if x := freezable(f); x != nil {

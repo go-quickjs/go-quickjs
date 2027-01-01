@@ -12,7 +12,7 @@ import (
 // callee -- as register code entered as its own (regRunFD), which makes the
 // chain of tail calls the frame ends in.
 func (r *Runtime) runFD(cl *closure, this Value, args []Value, newTarget Value, callee Object, fd *funcData) (Value, error) {
-	v, err, ok := r.regRunFD(cl, this, args, newTarget, callee, fd)
+	v, err, ok := r.regRunFDHolding(cl, this, args, newTarget, callee, fd)
 	if !ok {
 		return Undefined, errNoRegCode(cl.fn)
 	}

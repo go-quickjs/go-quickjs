@@ -11,16 +11,20 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // TestASTsGoWithTheEnginesCycles has the syntax trees of a large program's
 // functions that nothing calls let go of, and collected, while a script runs
 // that allocates on the engine heap alone: Go's own cycles, which nothing it
-// allocates brings about, are not waited for. The cycle is asked for once the
-// worker that freezes the functions is done, on a goroutine of its own, and the
-// script runs on until that cycle is over: the race detector slows the worker,
-// not the loop, whose code is native. What is left at the end is a count under
+// allocates brings about, are not waited for. The cycle for them is asked for once
+// the worker that freezes the functions is done, on a goroutine of its own, and the
+// script runs on until they are gone. Another may come before that, which the heap
+// asks for: the race detector slows the worker, not the loop, whose code is native.
+// And one comes in the end though nobody asks for theirs, some thousands of turns
+// later, so that the turns after the worker's end with none under way are counted.
+// What is left at the end is a count under
 // stress: the engine makes as many major collections there as
 // without it, but whether Go has collected what the last of them let go of
 // goes by when its own cycle came, and stress and its checks bring those about
@@ -55,8 +59,10 @@ func TestASTsGoWithTheEnginesCycles(t *testing.T) {
 		// is allocated in few turns, or it does not end in an hour.
 		text, more = `var kept; for (let i = 0; i < 100; i++) kept = new Array(100000).fill(i)`, `for (let i = 0; i < 10; i++) kept = new Array(100000).fill(i)`
 	}
-	begun, start := gopace.Begun(), time.Now()
-	for asked := false; !asked || gopace.Collecting(); asked = gopace.Begun() != begun {
+	const most = 90 << 20 // without the trees
+	counted := os.Getenv("QJS_GC_STRESS") == "" && os.Getenv("QJS_HEAP_POISON") == ""
+	begun, start, turns := gopace.Begun(), time.Now(), 0
+	for asked := false; !asked || gopace.Collecting() || counted && figure(objects) > most; asked = gopace.Begun() != begun {
 		if _, err := rt.Eval(text); err != nil {
 			t.Fatal(err)
 		}
@@ -64,16 +70,23 @@ func TestASTsGoWithTheEnginesCycles(t *testing.T) {
 			countErrorf(t, "%d cycles of Go's were asked for in %v of a script that runs on after a large program's load", gopace.Begun()-begun, time.Since(start))
 			break
 		}
+		if regcomp.Frozen() && !gopace.Collecting() {
+			turns++
+		}
+		if counted && turns > 500 {
+			t.Errorf("Go's objects take %d MB, the trees were let go of %d turns ago, and no cycle is under way", figure(objects)>>20, turns)
+			break
+		}
 		// In short calls: with one processor the worker goes on between two of them.
 		text = more
 		runtime.Gosched()
 	}
 	after := figure(objects)
-	t.Logf("Go's objects: %d MB once the program is loaded, %d MB after the loop", loaded>>20, after>>20)
-	runtime.GC()
+	t.Logf("Go's objects: %d MB once the program is loaded, %d MB after the loop, %d turns of it with the worker done and no cycle under way", loaded>>20, after>>20, turns)
+	regcomp.AwaitFreezing() // a cycle may have come before the worker had let go of all
 	runtime.GC()
 	settled := figure(objects)
-	if settled > 90<<20 {
+	if settled > most {
 		t.Errorf("Go's objects take %d MB after the loop and two collections: the trees are held", settled>>20)
 	}
 	// Before the loop, by how often Go collects (GOGC), there may be little of

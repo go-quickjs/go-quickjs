@@ -1,6 +1,10 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/heap"
+import (
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // EntryGuard tracks an entry into the VM from outside (root package, Wasm
 // bridge, or inspector) as specified in docs/engine-heap-design.md ("Go code
@@ -35,25 +39,39 @@ type EntryGuard struct {
 	prevG              uintptr
 	prevEntered        string
 	foreign            bool
+	engine             bool   // EnterEntry's
+	outermost          bool   // the stack is read no further out than its frame (heap.Heap.HostEnters)
+	open               bool   // the entry may say that nothing below it holds a reference (SayEntry)
+	prevBelow          uint32 // Runtime.below as it was
 	onAbnormal         func()
 }
 
 // EnterEntry begins a guarded host entry. Unaudited entries raise noGC by 1;
 // audited entries leave noGC unchanged.
 func (r *Runtime) EnterEntry(audited bool, onAbnormal func()) EntryGuard {
-	var g EntryGuard
+	g := EntryGuard{engine: true}
 	r.EnterGuard(audited, &g, onAbnormal)
 	return g
 }
 
-// EnterGuard is EnterEntry whose guard is g, a zero one, which it fills where it
-// is: a method of the public API has one for each call the host makes, on its own
-// stack.
+// EnterGuard is EnterEntry of the public API, whose guard is g, a zero one, which it
+// fills where it is: a method there has one for each call the host makes, on its own
+// stack. Where nobody has the runtime, what lies further out than that method's frame
+// is the host's, whose values have roots, and no collection reads it until the entry
+// ends (heap.Heap.HostEnters).
 func (r *Runtime) EnterGuard(audited bool, g *EntryGuard, onAbnormal func()) {
 	if r == nil {
 		return
 	}
 	if r.entryDepth == 0 {
+		if !g.engine {
+			// Where a frame waits, code of the engine's called the host without an entry,
+			// and has what it holds in frames further out.
+			g.outermost = r.frameDepth == 0 && !r.atCall
+			if !g.outermost && r.idle.shuts {
+				panic("vm: the host enters under a frame that nobody has entered for")
+			}
+		}
 		r.take()
 	}
 	if r.heap != nil && !r.heapClosed {
@@ -69,8 +87,16 @@ func (r *Runtime) EnterGuard(audited bool, g *EntryGuard, onAbnormal func()) {
 	g.prevFrameDepth = r.frameDepth
 	g.prevHeld = len(r.held)
 	g.onAbnormal = onAbnormal
+	g.prevBelow = r.below
+	g.open = audited && (r.entryDepth == 0 || g.prevBelow == belowCode)
+	r.below = belowHolds
 	r.entryDepth++
-	r.enterGoroutine(g)
+	if g.outermost && r.heap != nil && r.heap.ScansStack() {
+		g.prevG = r.scanG
+		r.scanG = r.heap.HostEnters(unsafe.Pointer(g))
+	} else {
+		r.enterGoroutine(g)
+	}
 	if !audited {
 		r.EnterNoGC()
 	}
@@ -78,27 +104,29 @@ func (r *Runtime) EnterGuard(audited bool, g *EntryGuard, onAbnormal func()) {
 
 // enterGoroutine is for an entry while frames wait, or another entry does: a
 // collection reads the stack of the goroutine it runs on, so that none is made on
-// another than theirs until the entry has ended. Go code holds references in those
-// calls. Where no stack is read, none is made either in an entry made under a
-// function of the engine that may hold one (nothingHeld), frames or not.
+// another than theirs until the entry has ended, but where those calls are known to
+// hold no reference (Runtime.below). Where no stack is read, none is made either in
+// an entry made under a function of the engine that may hold one (nothingHeld),
+// frames or not. An outermost entry of the host's, before which nothing waits, is let
+// in on any (EnterGuard).
 func (r *Runtime) enterGoroutine(g *EntryGuard) {
 	g.prevG, g.prevEntered = r.scanG, r.entered
 	if r.heap == nil {
 		return
 	}
 	now := heap.Goroutine()
+	open := g.prevBelow == belowCode
 	if !r.heap.ScansStack() {
-		entry := enteredBy()
 		// With no entry under it but only a use (BeginUse), it is the outermost.
-		if r.entryDepth > 1 && r.scanG != 0 && (r.scanG != now || !r.nothingHeld(entry)) {
+		if r.entryDepth > 1 && r.scanG != 0 && !open {
 			g.foreign = true
 			r.EnterNoGC()
 			return
 		}
-		r.scanG, r.entered = now, entry
+		r.scanG, r.entered = now, r.enteredBy()
 		return
 	}
-	if (r.frameDepth > 0 || r.entryDepth > 1 && r.scanG != 0) && r.scanG != now {
+	if (r.frameDepth > 0 || r.entryDepth > 1 && r.scanG != 0) && r.scanG != now && !open {
 		g.foreign = true
 		r.EnterNoGC()
 		return
@@ -161,6 +189,10 @@ func (g *EntryGuard) exit() {
 		return
 	}
 	r.entryDepth--
+	r.below = g.prevBelow
+	if g.outermost && r.heap != nil {
+		r.heap.HostLeft() // though a use begun in it goes on
+	}
 	r.scanG = g.prevG
 	if !g.active {
 		if g.foreign {
@@ -244,11 +276,11 @@ func (r *Runtime) catchUp() bool {
 // may make values for as long as it likes in one call of a script's. The engine's functions
 // that wait for it have what they hold where a collection finds it, as for a script that it
 // calls: on the goroutine's stack, which is read, or in roots, or they hold collections off.
-// So none is made on another goroutine than theirs.
+// So none is made on another goroutine than theirs, but where they hold nothing.
 //
 //go:noinline
 func (r *Runtime) nestedSafepoint(g *EntryGuard) {
-	if g.active || g.foreign || r.releaseDue || r.heapClosed || r.heap.ScansStack() && g.prevG != heap.Goroutine() {
+	if g.active || g.foreign || r.releaseDue || r.heapClosed || r.heap.ScansStack() && g.prevBelow != belowCode && g.prevG != heap.Goroutine() {
 		return
 	}
 	r.uses++ // for the stack to be read though no frame waits

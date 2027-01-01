@@ -119,6 +119,9 @@ type graph struct {
 	givenAway map[*types.TypeName]bool
 	loud      bool // where collections are held off makes no difference
 	open      bool // every entry of the host's is taken for one that lets collections run
+	// within, where it is set, says instead which parts of a function's text the calls
+	// asked about do not count in.
+	within func(b *ast.BlockStmt) stretches
 }
 
 // A valueSet is what a variable, field, parameter or operand may be.
@@ -293,6 +296,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 		quiet := g.stretches(b, func(name string, x *ast.CallExpr) bool {
 			return isNoGC(name, x) && !(g.open && isEntry(name))
 		}, "LeaveNoGC", "Exit", "ExitTo")
+		if g.within != nil {
+			quiet = g.within(b)
+		}
 		deferred := map[*ast.CallExpr]bool{}
 		ast.Inspect(b, func(n ast.Node) bool {
 			if _, ok := n.(*ast.FuncLit); ok {

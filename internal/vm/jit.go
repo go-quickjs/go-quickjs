@@ -3680,7 +3680,7 @@ func (r *Runtime) leaveJIT() {
 			r.leaveFailed(p)
 		}
 	}()
-	r.jitLazyTop, s.lazy, s.calleeOpen = 0, nil, nil
+	r.jitLazyTop, s.lazy, s.regLazyLevels, s.calleeOpen = 0, nil, nil, nil
 	s.ctxTop, s.bridged = 0, 0
 	r.jitRunSet(jitRunMark{})
 	s.goRuns, s.goPinned = nil, nil

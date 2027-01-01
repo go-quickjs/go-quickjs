@@ -201,7 +201,14 @@ func (*Runtime) checkJITListed()                                    {}
 func (*Runtime) jitRegResumed(*closure, *regCode) {}
 func (*Runtime) jitRegHas(*closure) bool          { return false }
 func jitResumeSkipped(*closure) bool              { return false }
+
+// compiledBelow reports whether compiled code is under way.
+func (*Runtime) compiledBelow() bool { return false }
+
 func (*Runtime) jitRegEnter(*frame, *closure, *regCode, int, int) (Value, error) {
+	return Undefined, nil
+}
+func (*Runtime) jitRegEnterHolding(*frame, *closure, *regCode, int, int) (Value, error) {
 	return Undefined, nil
 }
 func (*Runtime) jitRegScopedTier(*closure, *regCode)          {}
@@ -241,6 +248,12 @@ func (*Runtime) SetJITBackgroundAuto() {}
 
 // SetJITBaselineFirst does nothing: there is no JIT to give code.
 func (*Runtime) SetJITBaselineFirst(bool) {}
+
+// SetJITBaselineStress does nothing: there is no baseline code.
+func (*Runtime) SetJITBaselineStress(int32) {}
+
+// BaselineFrames is 0: there is no baseline code.
+func (*Runtime) BaselineFrames() (int, bool) { return 0, false }
 
 // JITBackground is false: there is no JIT to compile in the background.
 func (*Runtime) JITBackground() bool      { return false }

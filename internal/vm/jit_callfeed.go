@@ -401,7 +401,10 @@ func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int
 // no note of the JIT's.
 func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState, e *regCallCache) int {
 	f, c, prev := st.f, st.c, *e
+	b := r.below
+	r.below = belowHolds // prev is held
 	next := regTable[w.Op()](regs, w, pc, st)
+	r.below = b
 	if e.callee != 0 && e.callee != prev.callee && e.kind&regCallThrough != 0 {
 		if e.kind&regCallNative != 0 {
 			r.jitNoteCallFeed(f.cl, c, int(w.C()), &prev, e.callee, nil, true, true)

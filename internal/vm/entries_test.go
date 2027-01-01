@@ -109,6 +109,11 @@ type callGraph struct {
 	entries []types.Object             // the exported ones
 	frames  map[types.Object]bool      // those that raise the frame depth
 	guards  map[types.Object]token.Pos // where those that do defer hostLeave
+
+	handlers map[types.Object]bool   // those that call a handler by its table
+	levels   map[types.Object]bool   // those that have a generator run as a level's own (generator.level)
+	closes   map[types.Object]bool   // those that set Runtime.below to belowHolds
+	files    map[types.Object]string // where each is
 }
 
 // namedCall is a function a function's code names, and where.
@@ -183,22 +188,52 @@ func readCallGraph(t *testing.T, tags []string) *callGraph {
 	}
 	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}}
 	conf := types.Config{Importer: emptyImporter{}, Error: func(error) {}}
-	conf.Check("vm", fset, files, info)
+	pkg, _ := conf.Check("vm", fset, files, info)
 
-	g := &callGraph{calls: map[types.Object][]namedCall{}, frames: map[types.Object]bool{}, guards: map[types.Object]token.Pos{}}
+	g := &callGraph{calls: map[types.Object][]namedCall{}, frames: map[types.Object]bool{}, guards: map[types.Object]token.Pos{},
+		handlers: map[types.Object]bool{}, levels: map[types.Object]bool{}, closes: map[types.Object]bool{}, files: map[types.Object]string{}}
+	level, _, _ := types.LookupFieldOrMethod(pkg.Scope().Lookup("generator").Type(), true, pkg, "level")
+	isFalse := func(e ast.Expr) bool {
+		x, ok := e.(*ast.Ident)
+		return ok && x.Name == "false"
+	}
 	read := func(o types.Object, body *ast.BlockStmt) {
 		if o.Exported() {
 			g.entries = append(g.entries, o)
 		}
+		g.files[o] = fset.File(body.Pos()).Name()
 		for _, s := range body.List {
 			if d, ok := s.(*ast.DeferStmt); ok {
 				if f, ok := d.Call.Fun.(*ast.SelectorExpr); ok && f.Sel.Name == "hostLeave" {
 					g.guards[o] = d.Pos()
+					if x, ok := d.Call.Args[0].(*ast.CallExpr); !ok || x.Fun.(*ast.SelectorExpr).Sel.Name != "hostEnter" {
+						t.Errorf("%s: hostLeave is not given what hostEnter gives", fset.Position(d.Pos()))
+					}
 				}
 			}
 		}
 		ast.Inspect(body, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.CallExpr:
+				fn := ast.Unparen(n.Fun)
+				if x, ok := fn.(*ast.IndexExpr); ok {
+					if table, ok := x.X.(*ast.Ident); ok && strings.HasSuffix(table.Name, "Table") {
+						if _, ok := info.Uses[table].(*types.Var); ok {
+							g.handlers[o] = true
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for i, x := range n.Lhs {
+					if x, ok := x.(*ast.SelectorExpr); ok && info.Uses[x.Sel] == level && level != nil && !isFalse(n.Rhs[min(i, len(n.Rhs)-1)]) {
+						g.levels[o] = true
+					}
+					if x, ok := x.(*ast.SelectorExpr); ok && x.Sel.Name == "below" {
+						if to, ok := n.Rhs[min(i, len(n.Rhs)-1)].(*ast.Ident); ok && to.Name == "belowHolds" {
+							g.closes[o] = true
+						}
+					}
+				}
 			case *ast.Ident:
 				switch u := info.Uses[n].(type) {
 				case *types.Func:

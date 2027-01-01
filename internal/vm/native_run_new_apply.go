@@ -340,7 +340,11 @@ func (r *Runtime) nativePop(ctx *nativeCtx, wb int) (retPC, saved int) {
 // popped, the stack's top saved: its value v, or s's error, the call's,
 // which the level goes on after (jit_native_in.go's jitInEnd).
 func (r *Runtime) nativeJITInEnd(s *regState, ctx *nativeCtx, nf *frame, kind uint8, saved int, v Value) (Value, bool) {
-	return r.jitInEnd(s, ctx, nf, kind, saved, v)
+	b := r.below
+	r.below = belowHolds // as jitRegRunHolding
+	v, done := r.jitInEnd(s, ctx, nf, kind, saved, v)
+	r.below = b
+	return v, done
 }
 
 // nativeMake makes the Go frames of the frames the code entered above

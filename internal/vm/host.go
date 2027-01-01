@@ -278,7 +278,7 @@ func (h *HostPromise) Resolve(v Value) {
 		return
 	}
 	h.used = true
-	defer h.rt.hostLeave(h.rt.frameDepth)
+	defer h.rt.hostLeave(h.rt.hostEnter())
 	defer h.settled()
 	_, _ = h.rt.callObject(h.resolve, Undefined, []Value{v}, Undefined)
 }
@@ -289,7 +289,7 @@ func (h *HostPromise) Reject(v Value) {
 		return
 	}
 	h.used = true
-	defer h.rt.hostLeave(h.rt.frameDepth)
+	defer h.rt.hostLeave(h.rt.hostEnter())
 	defer h.settled()
 	_, _ = h.rt.callObject(h.reject, Undefined, []Value{v}, Undefined)
 }
@@ -316,6 +316,13 @@ func (r *Runtime) SetAsyncContext(v Value) Value {
 
 // EnqueueJob adds a microtask, which runs when the queue is next drained.
 func (r *Runtime) EnqueueJob(fn func()) { r.enqueueJob(fn) }
+
+// EnqueueHostCode is EnqueueJob for a function that is the host's own code, and nothing
+// of the engine's that runs script or the host's code in its turn (Runtime.below).
+func (r *Runtime) EnqueueHostCode(fn func()) {
+	j := r.newJob()
+	j.run, j.realm, j.ctx, j.kind = fn, r.Realm, r.asyncCtx, jobHostCode
+}
 
 // NewHostIterator is an iterator over a host's sequence, as for-of, spread
 // and the iterator helpers use one: it inherits from %IteratorPrototype%,

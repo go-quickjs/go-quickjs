@@ -31,6 +31,7 @@ func main() {
 	numbers := flag.Bool("made", false, "list the numbers made of references, which the stack's scan may not know, instead")
 	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
 	frameless := flag.Bool("unread", false, "list what is in a variable alone over a collection that does not read the goroutine's stack, instead")
+	above := flag.Bool("above", false, "list what is in a variable alone over an entry of the host's that may be the outermost, instead")
 	toHost := flag.Bool("given", false, "list what the packages outside give the host that has no root of its own, instead")
 	unplaced := flag.Bool("lost", false, "list the calls of which it is not known what they call, instead")
 	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
@@ -51,6 +52,17 @@ func main() {
 	if *idle {
 		for _, f := range uncovered(p, vmRules()) {
 			fmt.Println(f)
+		}
+		return
+	}
+	if *above {
+		framed, err := framedCalls(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for _, u := range overOutermost(p, vmRules(), hostEntries, framed) {
+			fmt.Println(u)
 		}
 		return
 	}

@@ -38,11 +38,18 @@ func TestHostErrorMakesValues(t *testing.T) {
 		"Array.from({ length: 9 }, (_, i) => ({ i: 9 - i })).sort((a, b) => { try { f() } catch (e) { return a.i - b.i } }).map(o => o.i).join()",
 	} {
 		for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+			if interpreterAgain(opts) {
+				continue
+			}
+			runs := 10 // for code to be compiled, and run
+			if opts == nil {
+				runs = 2
+			}
 			run := func(rt *quickjs.Runtime, fail error) (got string) {
 				if err := rt.Set("f", func() error { return fail }); err != nil {
 					t.Fatal(err)
 				}
-				for range 10 { // for code to be compiled, and run
+				for range runs {
 					v, err := rt.Eval(src)
 					if err != nil {
 						return "error: " + err.Error()

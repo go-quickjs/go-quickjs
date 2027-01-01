@@ -49,7 +49,7 @@ func (h *Heap) BeginBuilt() Built { return h.built() }
 //
 // A stressed heap collects where it is told to.
 func (h *Heap) EndBuilt(from Built, root *RootCell) {
-	if root == nil || h.closed || h.cfg.Stress != 0 || h.steps.on || !h.notesSpans() {
+	if root == nil || h.closed || h.cfg.Stress != 0 || h.steps.on {
 		return
 	}
 	b := h.built().builtRoot

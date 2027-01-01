@@ -487,6 +487,7 @@ func (r *Runtime) runJobs() (err error) {
 	rt := r.rt
 	// An interrupt the last call ended with is that call's.
 	rt.ClearStop()
+	rt.SayEntry(&g)
 	err = rt.DrainJobs()
 	if r.closed {
 		// A job closed the Runtime, which stopped the rest; the stack the
@@ -510,7 +511,7 @@ func (r *Runtime) EnqueueJob(fn func()) {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	r.rt.EnqueueJob(fn)
+	r.rt.EnqueueHostCode(fn)
 }
 
 // HasPendingJobs reports whether any microtask is waiting to run.

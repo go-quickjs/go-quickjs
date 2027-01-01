@@ -601,6 +601,8 @@ type runtimeTail struct {
 	// (hostLeave): what its frames were in runs no more, though the depths
 	// say otherwise. releaseDue says ReleaseClosed was called before then.
 	left, releaseDue bool
+	// below is what the calls under way hold (entry_below.go).
+	below uint32
 
 	// keyStringsNew are the atoms whose keyStrings were made since the last
 	// collection. The others' strings are old, and what a minor one keeps.

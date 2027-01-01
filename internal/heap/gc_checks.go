@@ -263,9 +263,6 @@ func (h *Heap) SetChecks(c Checks) {
 	if !h.lists() {
 		h.spans = spanSet{fresh: h.spans.fresh}
 	}
-	if !h.notesSpans() {
-		h.spans.fresh = nil
-	}
 	if c.Stress != 0 {
 		h.askStress()
 	}
@@ -317,9 +314,6 @@ func (h *Heap) OnStack(not Ref) bool {
 	}
 	return false
 }
-
-// notesSpans reports whether h notes where objects are allocated (spanSet).
-func (h *Heap) notesSpans() bool { return h.goStack.on || h.lists() }
 
 // lists reports whether h keeps a list of its objects (spanSet's objs).
 func (h *Heap) lists() bool { return h.cfg.Poison || h.cfg.Stress != 0 || h.cfg.Remembered != 0 }

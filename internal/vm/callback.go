@@ -51,6 +51,9 @@ type regCallback struct {
 	// pure says the callback's calls are pureCall's while that answers them
 	// (callPure).
 	pure bool
+	// below is Runtime.below as the callback was kept, put back at its end: the
+	// built-in that calls it may hold references.
+	below uint32
 	// next is the next of the runtime's callbacks not in use (cbFree).
 	next *regCallback
 }
@@ -139,7 +142,8 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	} else {
 		cb = new(regCallback)
 	}
-	*cb = regCallback{r: r, o: o, cl: fd.closure, c: c, this: this, base: base, ownThis: !fd.arrow, pure: pure}
+	*cb = regCallback{r: r, o: o, cl: fd.closure, c: c, this: this, base: base, ownThis: !fd.arrow, pure: pure, below: r.below}
+	r.below = belowHolds
 	cb.reads = int(c.params)
 	if c.args {
 		cb.reads = math.MaxInt
@@ -323,6 +327,7 @@ func (cb *regCallback) end() {
 		r.regLeave(cb.st)
 	}
 	r.stackTop = cb.base
+	r.below = cb.below
 	*cb = regCallback{next: r.cbFree}
 	r.cbFree = cb
 }

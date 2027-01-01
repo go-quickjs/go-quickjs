@@ -27,6 +27,9 @@ type hostJob struct {
 	run    func()
 	cancel func()
 	work   *HostWork
+	// host is a job whose run is the host's own code, and nothing of the engine's
+	// that runs script or the host's code in its turn (Runtime.below).
+	host bool
 }
 
 // hostQueue is what other goroutines have finished for the runtime.
@@ -124,6 +127,8 @@ func (r *Runtime) runHostJob() (bool, error) {
 			q.update(w, was)
 		}
 		q.mu.Unlock()
+		open := j.host && r.below == belowOpen
+		r.HostCode(open)
 		if j.work != nil {
 			prev := r.asyncCtx
 			sc := r.heap.OpenHandleScope()
@@ -135,6 +140,9 @@ func (r *Runtime) runHostJob() (bool, error) {
 			r.heap.CloseHandleScope(sc)
 		} else {
 			j.run()
+		}
+		if !r.HostBack(open) {
+			panic(SharedBy("a function that was posted"))
 		}
 		if r.stopped != nil {
 			return true, r.stopped
@@ -256,6 +264,15 @@ const (
 // Post queues run for the runtime's goroutine, with cancel to call instead if
 // the runtime closes before it runs. It is safe from any goroutine.
 func (w *HostWork) Post(run, cancel func()) PostOutcome {
+	return w.post(hostJob{run: run, cancel: cancel, work: w})
+}
+
+// PostHost is Post for a run that is the host's own code.
+func (w *HostWork) PostHost(run, cancel func()) PostOutcome {
+	return w.post(hostJob{run: run, cancel: cancel, work: w, host: true})
+}
+
+func (w *HostWork) post(j hostJob) PostOutcome {
 	q := &w.r.hostJobs
 	q.mu.Lock()
 	if w.done && !q.closed {
@@ -263,7 +280,7 @@ func (w *HostWork) Post(run, cancel func()) PostOutcome {
 		return Refused
 	}
 	q.mu.Unlock()
-	if w.r.enqueueHostJob(hostJob{run: run, cancel: cancel, work: w}) {
+	if w.r.enqueueHostJob(j) {
 		return Queued
 	}
 	return Cancelled

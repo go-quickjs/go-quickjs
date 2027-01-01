@@ -63,7 +63,10 @@
 // # Concurrency
 //
 // A Runtime is not safe for concurrent use. Give each goroutine its own, which
-// also isolates untrusted scripts from one another.
+// also isolates untrusted scripts from one another. A Go function that a script
+// called may have other goroutines use the Runtime, one at a time, while it waits
+// for them. If it returns while a call of theirs is under way, two goroutines use
+// the Runtime at once: it panics where it finds that out.
 package quickjs
 
 import (
@@ -1163,7 +1166,10 @@ func (r *Runtime) runIn(ctx context.Context, re *vm.Realm, fn *bytecodeFunc) (re
 	return r.runCode(ctx, re, fn, false)
 }
 
-// runCode is runIn for fn, as a program a host may run again, if program.
+// runCode is runIn for fn, as a program a host may run again, if program. Not
+// inlined: its closure is known by its name (vm's holdsNothing).
+//
+//go:noinline
 func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, program bool) (result Value, err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
@@ -1181,6 +1187,7 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 	defer ctxL.leave(&err)
 
 	var v vm.Value
+	rt.SayEntry(&g)
 	switch {
 	case program && re == nil:
 		v, err = vm.RunProgram[struct{}](rt, fn)
@@ -1213,6 +1220,7 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 	// script would never run. From inside a running script it is left for
 	// that script's turn to drain, as its own reactions are.
 	if !nested {
+		rt.SayEntry(&g)
 		if err := rt.DrainJobs(); err != nil {
 			if !r.closed && !rt.HeapClosed() {
 				rt.Heap().CloseHandleScope(sc)
@@ -1825,6 +1833,7 @@ func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (v V
 	// its failure -- if any -- surfaces as a rejection rather than being lost.
 	// A failure while this waits is its error, and so not an unhandled
 	// rejection too: the host would hear of it twice.
+	rt.SayEntry(&g)
 	done, err := rt.EvaluateModule(mod)
 	if r.closed {
 		// The module closed the Runtime, which stopped it; the stack it ran
@@ -1838,6 +1847,7 @@ func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (v V
 		return Value{}, r.wrapError(err)
 	}
 	hold := rt.HoldModuleResult(done)
+	rt.SayEntry(&g)
 	err = rt.DrainJobs()
 	hold.Release()
 	if r.closed {

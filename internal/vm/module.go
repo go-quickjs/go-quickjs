@@ -146,7 +146,7 @@ func (r *Runtime) SetModuleLoader(fn ModuleLoader) {
 // ModuleNamespace returns a module's namespace object, for a host that wants to
 // read its exports.
 func (r *Runtime) ModuleNamespace(m *Module) (Object, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.namespaceObject(m)
 }
 
@@ -234,7 +234,7 @@ type ModuleImportRequest struct {
 // than copies -- a cyclic import reads a binding that does not have a value
 // yet, and must see it appear rather than capture undefined.
 func (r *Runtime) Link(m *Module) error {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	switch m.state {
 	case ModuleLinked, ModuleEvaluating, ModuleEvaluated:
 		return nil
@@ -583,7 +583,14 @@ func isInternalModuleName(name string) bool {
 // and the modules that depend on it are run later, when it finishes, in the
 // order they were reached.
 func (r *Runtime) EvaluateModule(m *Module) (Value, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
+	b := r.levelBegin()
+	defer r.levelEnd(b)
+	return r.evaluateGraph(m)
+}
+
+// evaluateGraph is EvaluateModule at its level.
+func (r *Runtime) evaluateGraph(m *Module) (Value, error) {
 	if m.state == ModuleEvaluatingAsync || m.state == ModuleEvaluated {
 		if m.cycleRoot != nil {
 			// A module of a cycle is evaluated as part of its root, which is
@@ -751,7 +758,7 @@ func (r *Runtime) executeModuleBody(m *Module) error {
 	}
 	cl := r.prepareIn(m.fn, m.env)
 	// Module code has undefined as its top-level `this`.
-	_, err := r.run(cl, Undefined, nil, Undefined, 0)
+	_, err := r.runProgram(cl, Undefined)
 	return err
 }
 
@@ -799,7 +806,10 @@ func (r *Runtime) executeHostModule(m *Module) error {
 // the graph settles.
 func asyncModuleFulfilledFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
 	m := rt.objData(rt.capture(0).Object()).(*Module)
+	b := rt.below
+	rt.below = belowHolds // the bodies it runs are for a level that holds nothing
 	rt.asyncModuleFulfilled(m)
+	rt.below = b
 	return Undefined, nil
 }
 
@@ -815,7 +825,9 @@ func (r *Runtime) executeAsyncModule(m *Module) error {
 	if err != nil {
 		return err
 	}
-	promise := r.runAsync(r.genOf(gen))
+	g := r.genOf(gen)
+	g.level = true
+	promise := r.runAsync(g)
 	modObj := r.newObjExt(0, ClassObject, 0)
 	r.objSetData(modObj, m)
 	onFulfilled, onRejected := r.newNativeFuncPairWith(0, 1,

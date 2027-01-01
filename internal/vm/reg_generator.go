@@ -426,6 +426,8 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start, at int, sent Value)
 	if has && f.savedSP < 0 && r.debug == nil {
 		start = r.regGenCaught(f, c)
 	}
+	open := g.level
+	g.level = false
 	var v Value
 	var err error
 	switch {
@@ -435,9 +437,15 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start, at int, sent Value)
 		// Native code made from its register code, entered where the
 		// frame resumes (jitRegEnter); a first run past gen_entry, which
 		// does nothing there.
-		v, err = r.jitRegEnter(f, g.cl, c, base, max(start, 1))
-	default:
+		if start = max(start, 1); open {
+			v, err = r.jitRegEnter(f, g.cl, c, base, start)
+		} else {
+			v, err = r.jitRegEnterHolding(f, g.cl, c, base, start)
+		}
+	case open:
 		v, err = r.runReg(f, c, start)
+	default:
+		v, err = r.runRegHolding(f, c, start)
 	}
 	var sig *suspendSignal
 	if s, ok := err.(*suspendSignal); ok {
@@ -612,9 +620,9 @@ func (r *Runtime) regGenDelegate(f *frame, c *regCode, start int, has bool) (Val
 		}
 	}
 	if has {
-		return r.jitRegEnter(f, f.cl, c, f.base, k.pc)
+		return r.jitRegEnterHolding(f, f.cl, c, f.base, k.pc)
 	}
-	return r.runReg(f, c, k.pc)
+	return r.runRegHolding(f, c, k.pc)
 }
 
 // suspendGenUpvalues closes every open cell pointing into kept and records

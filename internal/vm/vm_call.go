@@ -124,6 +124,9 @@ func (r *Runtime) callObject(o Object, this Value, args []Value, newTarget Value
 // returns, so that one opens no scope of its own: they count on the scope
 // here, which is opened for every one, whatever it holds.
 func (r *Runtime) callNative(fd *funcData, this Value, args []Value) (Value, error) { // gcroot: args are its frame's (nativeFrame), or a leaf's, which does not collect (watchLeaf)
+	if verifyWindows && r.below > belowOpen && (r.below >= belowCode || !fd.planned) {
+		panic("vm: a built-in is entered under what was said of the host's code: " + fd.name.text())
+	}
 	sc := r.openHeld()
 	v, err := fd.native(r, this, args)
 	r.closeHeld(sc)
@@ -417,8 +420,20 @@ func (r *Runtime) callCopiedArgs(target, this Value, elems []Value) (Value, erro
 	return r.call(target, this, r.argStack[start:end:end])
 }
 
-// callClosure calls a compiled function, in the realm it belongs to.
-func (r *Runtime) callClosure(o Object, fd *funcData, this Value, args []Value, newTarget Value) (Value, error) { // gcroot: args are the frame's: regRunFD refuses before it has run any
+// callClosure calls a compiled function, in the realm it belongs to, for a caller that
+// may hold a reference (Runtime.below).
+//
+//go:noinline
+func (r *Runtime) callClosure(o Object, fd *funcData, this Value, args []Value, newTarget Value) (Value, error) {
+	b := r.below
+	r.below = belowHolds
+	v, err := r.callClosureOpen(o, fd, this, args, newTarget)
+	r.below = b
+	return v, err
+}
+
+// callClosureOpen is callClosure for a caller that holds nothing.
+func (r *Runtime) callClosureOpen(o Object, fd *funcData, this Value, args []Value, newTarget Value) (Value, error) { // gcroot: args are the frame's: regRunFD refuses before it has run any
 	// An arrow ignores the this and new.target it was called with.
 	if fd.arrow {
 		this = r.arrowThis(o)
@@ -464,6 +479,7 @@ func (r *Runtime) callClosure(o Object, fd *funcData, this Value, args []Value, 
 			// returns a promise.
 			return Obj(gen), nil
 		case fn.Async:
+			g.level = true
 			return r.runAsync(g), nil
 		}
 		return Obj(gen), nil
@@ -524,7 +540,7 @@ func (r *Runtime) run(cl *closure, this Value, args []Value, newTarget Value, ca
 		fd = r.objFn(callee)
 	}
 	if cl.fn.Reg != nil {
-		if v, err, ok := r.regRunFD(cl, this, args, newTarget, callee, fd); ok {
+		if v, err, ok := r.regRunFDHolding(cl, this, args, newTarget, callee, fd); ok {
 			return v, err
 		}
 	}

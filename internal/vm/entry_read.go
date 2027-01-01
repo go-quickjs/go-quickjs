@@ -122,7 +122,7 @@ func (r *Runtime) endRead(read *bool) {
 //go:noinline
 func (r *Runtime) readBroke(p any) {
 	g := EntryGuard{r: r, active: true, audited: true, prevNoGC: r.noGC, prevFrameDepth: r.frameDepth,
-		prevHeld: len(r.held), prevG: r.scanG, prevEntered: r.entered, onAbnormal: r.OnUnwound}
+		prevHeld: len(r.held), prevG: r.scanG, prevEntered: r.entered, prevBelow: r.below, onAbnormal: r.OnUnwound}
 	g.prevHandleValMark, g.prevHandleAtomMark = r.heap.HandleMarks()
 	g.ended(p)
 	g.exit()

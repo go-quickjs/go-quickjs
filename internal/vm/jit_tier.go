@@ -2591,10 +2591,40 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 		// A run of code that makes no call a native loop serves: entered
 		// with none, its stretches Go's (jitRegRunGo).
 		r.jit.unlooped++
-		return r.jitRegRunGo(f, c, e, f.base-int(c.locals), start)
+		return r.jitRegRunHolding(f, c, e, start, true)
 	}
-	return r.jitRegRun(f, c, e, f.base-int(c.locals), start)
+	return r.jitRegRunHolding(f, c, e, start, false)
 }
+
+// jitRegRunHolding runs f in e's code, by Go's loop alone (byGo) or a native one.
+// Go's functions round the code, those that go on where it left among them, may
+// hold references (Runtime.below).
+func (r *Runtime) jitRegRunHolding(f *frame, c *regCode, e *jitRegEntry, start int, byGo bool) (v Value, err error) {
+	b := r.below
+	r.below = belowHolds
+	if wb := f.base - int(c.locals); byGo {
+		v, err = r.jitRegRunGo(f, c, e, wb, start)
+	} else {
+		v, err = r.jitRegRun(f, c, e, wb, start)
+	}
+	r.below = b
+	return v, err
+}
+
+// jitRegEnterHolding is jitRegEnter for a caller that may hold a reference
+// (runRegHolding).
+func (r *Runtime) jitRegEnterHolding(f *frame, cl *closure, c *regCode, base, start int) (Value, error) {
+	b := r.below
+	r.below = belowHolds
+	v, err := r.jitRegEnter(f, cl, c, base, start)
+	r.below = b
+	return v, err
+}
+
+// compiledBelow reports whether compiled code is under way: a run of it, by Go
+// or by the handlers' bridge, has the next free context past its own until it
+// ends.
+func (r *Runtime) compiledBelow() bool { return r.jit != nil && r.jit.ctxTop != 0 }
 
 // jitRegLoop is the back edge to register pc target's sample, in the frame
 // st runs (regBackEdge): its function's hotness, and its code entered at
@@ -2823,6 +2853,15 @@ func jitRunSlow(life *jitEntry, osr bool) bool {
 // the loop (osr) or not, and returns the pc the dispatcher goes on at, as
 // jitRegLoop does.
 func (r *Runtime) jitRegLoopGoOn(st *regState, e *jitRegEntry, target int, osr bool) int {
+	b := r.below
+	r.below = belowHolds // as jitRegRunHolding
+	pc := r.jitRegLoopRun(st, e, target, osr)
+	r.below = b
+	return pc
+}
+
+// jitRegLoopRun is what jitRegLoopGoOn does.
+func (r *Runtime) jitRegLoopRun(st *regState, e *jitRegEntry, target int, osr bool) int {
 	r.jit.goEntries[jitFromLoop]++
 	if !st.c.typed && r.jitInOn() {
 		// The frame a level of a native loop of its own (jitRegLoopNest).

@@ -97,7 +97,7 @@ func (r *Runtime) regDirectTail(o Object, cl *closure, c *regCode, base, m int, 
 	if r.nodeQuirks {
 		v, err = r.regDirectLegacy(o, cl, c, base, m, args)
 	} else {
-		v, err = r.regEnterW(o, cl, c, base, m, args, Undefined)
+		v, err = r.regEnterHolding(o, cl, c, base, m, args)
 	}
 	return r.regTailEntryEnd(v, err, base)
 }
@@ -288,10 +288,10 @@ func (r *Runtime) regRestartRun(f *frame) (Value, error) {
 			r.checkedSafepoint()
 		}
 		if jitBuilt && f.cl.jitEnters && f.cl.reg == rc {
-			v, err = r.jitRegEnter(f, f.cl, rc, f.base-int(rc.locals), 0)
+			v, err = r.jitRegEnterHolding(f, f.cl, rc, f.base-int(rc.locals), 0)
 			continue
 		}
-		v, err = r.runReg(f, rc, 0)
+		v, err = r.runRegHolding(f, rc, 0)
 	}
 	// The captures of the code the frame was given, which its caller
 	// closes only by the first code's.
@@ -548,7 +548,7 @@ type regExtra struct {
 func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
 	if !legacyKept(true, cl.fn, c) {
 		// No f.arguments, or the arguments kept in the frame's args.
-		return r.regEnterW(o, cl, c, base, m, args, Undefined)
+		return r.regEnterHolding(o, cl, c, base, m, args)
 	}
 	d := r.frameDepth
 	for len(r.regExtras) <= d {
@@ -557,7 +557,7 @@ func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int
 	e := &r.regExtras[d]
 	e.base, e.callee, e.all = base, o, true
 	e.vals = append(e.vals[:0], args...)
-	v, err := r.regEnterW(o, cl, c, base, m, args, Undefined)
+	v, err := r.regEnterHolding(o, cl, c, base, m, args)
 	if e := &r.regExtras[d]; e.all && e.base == base && e.callee == o {
 		clear(e.vals)
 		e.vals, e.callee, e.all = e.vals[:0], 0, false

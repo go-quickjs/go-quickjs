@@ -52,6 +52,9 @@ func checkedHandler(h regHandler) regHandler {
 		checkTailToInvariants(st, w)
 		checkFrameKind(st)
 		checkTagWord(st)
+		if st != nil && st.r.below > belowOpen {
+			panic("vm: an instruction runs under what was said of the host's code")
+		}
 		if checkDead != nil && st != nil {
 			checkDead(regs, w, pc, st)
 		}

@@ -136,7 +136,7 @@ func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 	if r.unwound != nil {
 		return Undefined, ErrUnwound
 	}
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	if r.frameDepth == 0 && r.noGC == 0 {
 		r.PollGoGC()
 	}
@@ -144,7 +144,9 @@ func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 	if r.frameDepth == 0 {
 		r.turnStarts()
 	}
-	v, err := r.run(cl, r.globalThis, nil, Undefined, 0)
+	b := r.levelBegin()
+	v, err := r.runProgram(cl, r.globalThis)
+	r.levelEnd(b)
 	r.endTurn()
 	if !p.listed {
 		p = relistSites[struct{}](r, p, cl)

@@ -7,6 +7,12 @@ TEXT ·goRecord(SB), NOSPLIT, $0-8
 	MOVD g, ret+0(FP)
 	RET
 
+// func framePointer() (record, border uintptr)
+TEXT ·framePointer(SB), NOSPLIT, $0-16
+	MOVD g, record+0(FP)
+	MOVD R29, border+8(FP)
+	RET
+
 // func clearBelow(low uintptr)
 TEXT ·clearBelow(SB), NOSPLIT, $0-8
 	MOVD low+0(FP), R0

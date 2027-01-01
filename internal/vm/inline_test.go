@@ -109,6 +109,14 @@ var intendedInlining = []string{
 	// An append's mark, its test of the JIT inline and its call behind
 	// it: inlined, a runtime without the JIT makes no call for it.
 	"(*regState).stringSeen",
+	// What a call of the host's code, either way, says of the calls below it.
+	"(*Runtime).sayHost",
+	"(*Runtime).HostCode",
+	"(*Runtime).HostBack",
+	"(*Runtime).levelBegin",
+	"(*Runtime).levelEnd",
+	"(*Runtime).SayEntry",
+	"(*Runtime).compiledBelow",
 }
 
 // intendedInlining64 are those of a 64-bit machine alone: elsewhere a payload

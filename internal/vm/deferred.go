@@ -100,7 +100,7 @@ var (
 // the queue -- so a graph that awaits at the top level cannot be, nor one part
 // of which is running already, being what led here.
 func (r *Runtime) RequireModule(specifier, referrer string) (*Module, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	m, err := r.loadDependency(specifier, referrer)
 	if err != nil {
 		return nil, err

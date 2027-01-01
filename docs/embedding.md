@@ -797,7 +797,10 @@ on a single CPU.
 ## Concurrency
 
 A `Runtime` is not safe for concurrent use. Give each goroutine its own, which
-also isolates untrusted scripts from one another. Runtimes share nothing unless
+also isolates untrusted scripts from one another. A Go function that a script
+called may have other goroutines use the runtime, one at a time, while it waits for
+them. If it returns while a call of theirs is under way, two goroutines use the
+runtime at once: it panics where it finds that out. Runtimes share nothing unless
 a host shares it: a `SharedArrayBuffer`, or a message, which `stdlib`'s workers
 post.
 

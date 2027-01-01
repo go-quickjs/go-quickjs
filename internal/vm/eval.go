@@ -159,7 +159,7 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 	if r.unwound != nil {
 		return Undefined, ErrUnwound
 	}
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	if r.initErr != nil {
 		return Undefined, r.initErr
 	}
@@ -177,8 +177,20 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 	if r.frameDepth == 0 {
 		r.turnStarts()
 	}
-	v, err := r.run(cl, this, nil, Undefined, 0)
+	b := r.levelBegin()
+	v, err := r.runProgram(cl, this)
+	r.levelEnd(b)
 	r.endTurn()
+	return v, err
+}
+
+// runProgram runs cl, a program's or a module's body, as run does, for a level
+// that holds nothing.
+func (r *Runtime) runProgram(cl *closure, this Value) (Value, error) {
+	v, err, ok := r.regRunFD(cl, this, nil, Undefined, 0, nil)
+	if !ok {
+		return Undefined, errNoRegCode(cl.fn)
+	}
 	return v, err
 }
 
@@ -187,19 +199,58 @@ func (r *Runtime) Call(fn Value, this Value, args []Value) (Value, error) {
 	if r.unwound != nil {
 		return Undefined, ErrUnwound
 	}
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	if r.initErr != nil {
 		return Undefined, r.initErr
 	}
+	b := r.levelBegin()
 	if r.frameDepth != 0 {
-		return r.call(fn, this, args)
+		v, err := r.callHost(fn, this, args)
+		r.levelEnd(b)
+		return v, err
 	}
 	if r.turnAsked() {
 		r.turnStarts()
 	}
-	v, err := r.call(fn, this, args)
+	v, err := r.callHost(fn, this, args)
+	r.levelEnd(b)
 	if r.turnHeld() {
 		r.turnCachesAway()
+	}
+	return v, err
+}
+
+// callHost is call for the host, and for any level that holds nothing: a function
+// of a script's in this realm, which most are, is entered here (regRunFD), without
+// what callObject and callClosure ask of every callee. Any other is theirs.
+func (r *Runtime) callHost(fn, this Value, args []Value) (Value, error) {
+	if !fn.IsObject() {
+		return r.call(fn, this, args)
+	}
+	o := fn.Object()
+	fd := r.objFn(o)
+	if fd == nil || fd.closure == nil || fd.bound || fd.closure.realm != r.Realm {
+		return r.call(fn, this, args)
+	}
+	// Counted as callObject counts a call.
+	if r.interruptCounter--; r.interruptCounter <= 0 {
+		if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
+			return Undefined, err
+		}
+	}
+	if fn := fd.closure.fn; isGeneratorTemplate(fn) || isClassConstructorKind(fn.Kind) {
+		return r.callClosureOpen(o, fd, this, args, Undefined)
+	}
+	newTarget := Undefined
+	if fd.arrow {
+		this, newTarget = r.arrowThis(o), fd.extra.newTarget()
+	}
+	v, err, ok := r.regRunFD(fd.closure, this, args, newTarget, o, fd)
+	if !ok {
+		return Undefined, errNoRegCode(fd.closure.fn)
+	}
+	if err == errNoSuper {
+		err = r.throwError(errReference, "%s", errNoSuper.Error())
 	}
 	return v, err
 }
@@ -224,7 +275,7 @@ func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
 	if r.unwound != nil {
 		return Undefined, ErrUnwound
 	}
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	if r.initErr != nil {
 		return Undefined, r.initErr
 	}
@@ -243,12 +294,20 @@ func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
 
 // NewFunction wraps a Go function as a callable JavaScript value.
 func (r *Runtime) NewFunction(name string, length int, fn NativeFunc) Value {
-	return Obj(r.newNativeFunc(name, length, hostFunc[struct{}](fn)))
+	o, fd := r.newGoFuncObject()
+	*fd = funcData{native: hostFunc[struct{}](fn), name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm, planned: true}
+	return Obj(o)
 }
 
 // hostFunc is a host's function fn, which may have stopped the script that
 // calls it, by its context say: native code comes to its next poll within the
 // budget it has (Runtime.edgeStamp).
+//
+// Not inlined: the closure is known to hold nothing by its name
+// (holdsNothing), which before Go 1.27 begins with the function that hostFunc
+// is inlined into.
+//
+//go:noinline
 func hostFunc[_ any](fn NativeFunc) NativeFunc {
 	return func(r *Runtime, this Value, args []Value) (Value, error) {
 		v, err := fn(r, this, args)
@@ -310,13 +369,13 @@ func (r *Runtime) GetProp(v Value, key Atom) (Value, error) {
 
 // getByGetter is a property's value got from its getter, for a host.
 func (r *Runtime) getByGetter(getter, v Value) (Value, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.callScriptMethod(getter, v, nil)
 }
 
 // getGuarded is GetProp where the read may run script in another way.
 func (r *Runtime) getGuarded(v Value, key Atom) (Value, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.getValueProp(v, key)
 }
 
@@ -401,7 +460,7 @@ func (r *Runtime) SetProp(v Value, key Atom, val Value) error {
 
 // setGuarded is SetProp where the write may run script.
 func (r *Runtime) setGuarded(v Value, key Atom, val Value) error {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.setValueProp(v, key, val, true)
 }
 
@@ -444,7 +503,7 @@ func (r *Runtime) OwnKeys(o Object) []Atom {
 // scriptKeys is OwnKeys of a proxy, whose traps are the script's, or of a
 // module's namespace, which may evaluate the module.
 func (r *Runtime) scriptKeys(o Object) []Atom {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	keys := r.objOwnKeys(o, false, r.atoms)
 	// What is asked of each key may run script, which may leave the names of
 	// the others to the list alone.
@@ -477,7 +536,7 @@ func (r *Runtime) ToString(v Value) (String, error) {
 
 // objectToString is ToString of an object, whose conversion may be a script's.
 func (r *Runtime) objectToString(v Value) (String, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.toString(v)
 }
 
@@ -491,7 +550,7 @@ func (r *Runtime) ToNumber(v Value) (float64, error) {
 
 // objectToNumber is ToNumber of an object, whose conversion may be a script's.
 func (r *Runtime) objectToNumber(v Value) (float64, error) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	return r.toNumber(v)
 }
 
@@ -570,7 +629,7 @@ func (r *Runtime) LooseEquals(a, b Value) (Value, error) {
 		eq, err := r.looseEquals(a, b)
 		return Bool(eq), err
 	}
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	eq, err := r.looseEquals(a, b)
 	if err != nil {
 		return Undefined, err
@@ -610,7 +669,7 @@ func (r *Runtime) newTarget() Value {
 
 // SetEvaluator installs eval and the Function constructor.
 func (r *Runtime) SetEvaluator(fn Evaluator) {
-	defer r.hostLeave(r.frameDepth)
+	defer r.hostLeave(r.hostEnter())
 	r.evaluator = fn
 	if r.meter != nil {
 		r.evaluator = ownEvaluator[struct{}](fn)

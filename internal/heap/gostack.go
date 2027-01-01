@@ -39,6 +39,12 @@ type goStack struct {
 	stale bool // a collection has been made since ClearStack
 	depth int  // the words above the frames of the collection that runs
 
+	// The words above the outermost entry of the host's, which are not read (HostEnters), 0
+	// for none, and the goroutine it is on; and how many the last scan did not read.
+	hostEnd int
+	host    uintptr
+	past    int
+
 	// open are the words that lead to a place of the heap where no object
 	// was: one allocated there since may be what they refer to.
 	open, found []openWord
@@ -209,17 +215,19 @@ func (h *Heap) scanGoStack(v *Visitor) {
 		s.work, s.pointers = 0, s.pointers[:0]
 		same = s.readStack()
 	}
-	if v.isMajor || !s.kept {
-		same = 0
+	past := s.unread()
+	if v.isMajor || !s.kept || past != s.past {
+		same = 0 // what is as it was may not have been read
 	}
+	s.past = past
 	s.kept, s.sorted = true, false
 	h.scanReady(v.isMajor)
-	s.work = uint64(same)*scanSameCost + uint64(len(s.words)-same)*scanWordCost
+	s.work = uint64(same)*scanSameCost + uint64(max(len(s.words)-max(same, past), 0))*scanWordCost
 	// What a word that is as it was refers to was kept, and is old. Where
 	// there was no object, one may be now.
 	open := s.open[:0]
 	for _, o := range s.open {
-		if int(o.at) >= same {
+		if int(o.at) >= same || int(o.at) < past {
 			continue
 		}
 		place := placeOf(o.ref)
@@ -233,7 +241,7 @@ func (h *Heap) scanGoStack(v *Visitor) {
 	}
 	_, top := goStackTop()
 	low := top - uintptr(len(s.words))*wordSize
-	for i := max(same, stackSpare); i < len(s.words); i++ {
+	for i := max(same, stackSpare, past); i < len(s.words); i++ {
 		w := s.words[i]
 		if w == 0 {
 			continue

@@ -73,7 +73,10 @@ func noGoCycles(t testing.TB, r *Runtime) {
 func TestNoGoCyclesHearsOfNone(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	holdCollector(t) // no cycle but those
-	r := newTestRuntime(t, Config{})
+	// The script makes no major collection by itself, whatever the process's settings.
+	checks := heapChecksDefault
+	checks.Stress, checks.Every = 0, 0
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &checks, heapSteps: &heap.StepMode{On: true}}})
 	garbage := compileForTest(t, `for (let i = 0; i < 20000; i++) ({ i, next: [i] }); 0`)
 	turn := func() (majors uint64) {
 		t.Helper()

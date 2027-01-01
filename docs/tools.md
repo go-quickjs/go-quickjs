@@ -622,6 +622,7 @@ go run ./internal/cmd/rootcheck -held Runtime.callObject     # over which call i
 go run ./internal/cmd/rootcheck -lost                        # the calls of which it does not know what they call
 go run ./internal/cmd/rootcheck -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 go run ./internal/cmd/rootcheck -unread -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+go run ./internal/cmd/rootcheck -above -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 go run ./internal/cmd/rootcheck -off -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 go run ./internal/cmd/rootcheck -given -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 ```
@@ -640,6 +641,13 @@ collections off among them (what it has of one would need a root before the entr
 them run), by the calls that make no frame. The functions that make one are
 `internal/vm/testdata/framed.txt`, and the package's tests fail where a collection within
 one of these reads no stack. A test holds the list to what `keptUnread` has a reason for.
+
+With `-outside`, `-above` lists what a function there has in a variable alone over an entry of
+the public API that may be the outermost, or over code of the host's, which may enter: where
+nobody has the runtime and no frame runs. A test holds it empty (`TestNothingHeldAboveAnEntry`),
+so that a collection in such an entry need not read the frames above it. `calledIn` has the
+exported functions that the engine calls itself, `entersNot` those from which no such entry
+begins, each with its reason, and a note on a variable's line says what has its value.
 
 With `-outside`, `-given` lists what an exported function of the public package gives the
 host, or puts where the host has given it a place, that has a reference and no root of its

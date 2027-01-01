@@ -53,12 +53,16 @@ func (r *Runtime) StartAsyncWork() *AsyncWork {
 
 // Post hands fn to the runtime, from any goroutine: fn is called exactly once,
 // as AsyncWork describes.
+//
+// Not inlined: its closures are known by their names (vm's holdsNothing).
+//
+//go:noinline
 func (w *AsyncWork) Post(fn func(err error)) {
 	if w.w == nil {
 		fn(ErrClosed)
 		return
 	}
-	switch w.w.Post(func() { fn(nil) }, func() { fn(ErrClosed) }) {
+	switch w.w.PostHost(func() { fn(nil) }, func() { fn(ErrClosed) }) {
 	case vm.Refused:
 		fn(ErrWorkDone)
 	}
@@ -301,7 +305,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	// while the jobs run.
 	defer runtime.KeepAlive(v)
 	var p *Promise
-	pv, err := func() (pv vm.Value, err error) {
+	pv, err := func() (pv vm.Value, err error) { // gcroot: v or p has it, and each is kept to the end of this
 		var g vm.EntryGuard
 		ok := host.enterHost(true, &g)
 		if !ok {
@@ -325,7 +329,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 			pv = hp.Value()
 		}
 		g.Complete()
-		return pv, nil // gcroot: v or p has it, and each is kept to the end of this
+		return pv, nil // gcroot: as above
 	}()
 	if err != nil {
 		return Value{}, err

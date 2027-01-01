@@ -734,6 +734,7 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 		v.rt.Heap().PinValue(enc.HeapValue())
 	}
 	v.rt.ClearStop()
+	v.rt.SayEntry(&g)
 	res, err := v.rt.CallPinned(v.v, this.v, sc, 2)
 	if host != nil && host.closed {
 		// The function closed its Runtime, which stopped it.

@@ -12,7 +12,7 @@ import (
 // keptListed are the variables of functions in vm's holdsNothing that are used after a call
 // in which a collection may come, each with what else has what is in it.
 var keptListed = map[string]string{
-	"Runtime.EvaluateModule: cap":      "the module has it (topLevel), and the runtime has every module",
+	"Runtime.evaluateGraph: cap":       "the module has it (topLevel), and the runtime has every module",
 	"job.call: result":                 "the job has it, which jobNow is",
 	"job.call: cap":                    "the job has it, which jobNow is",
 	"Runtime.runAsync: result":         "the generator has it (promiseOf), and that is pinned",

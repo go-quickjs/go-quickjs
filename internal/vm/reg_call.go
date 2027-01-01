@@ -116,7 +116,7 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 	if f.savedSP != 0 {
 		f.savedSP = 0
 	}
-	v, err := r.runReg(f, c, 0)
+	v, err := r.runRegHolding(f, c, 0)
 	r.popFrameOf(f, base)
 	if err != nil {
 		return r.regCallEnd(v, err)
@@ -183,7 +183,9 @@ func (r *Runtime) regGenCall(o Object, cl *closure, method bool, base, argc int)
 		return Undefined, err
 	}
 	if async {
-		return r.runAsync(r.genOf(gen)), nil
+		g := r.genOf(gen)
+		g.level = true
+		return r.runAsync(g), nil
 	}
 	return Obj(gen), nil
 }
@@ -474,6 +476,11 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 	if regReportOn {
 		r.regCrossOf(regCrossOut, callee)
 	}
+	if r.below == belowOpen {
+		if v, err, ok := r.regCallOpen(w, base, argc, callee); ok {
+			return v, err
+		}
+	}
 	this := Undefined
 	if method {
 		this = r.stack[base+1]
@@ -493,6 +500,47 @@ func (r *Runtime) regCallsMake(cl *closure, c *regCode) {
 	} else {
 		cl.regCalls = r.newRegCalls(cl.closureCode, c.rc.CallSites)
 	}
+}
+
+// regCallOpen is regCallSlow's call of what is called as well by a site's own means,
+// or an entry's, which hold nothing (Runtime.below), at the first call too: that may be
+// the one that waits for as long as the program runs. It reports false for any other.
+//
+//go:noinline
+func (r *Runtime) regCallOpen(w bytecode.RInstr, base, argc int, callee Value) (Value, error, bool) {
+	if !callee.IsObject() {
+		return Undefined, nil, false
+	}
+	o := callee.Object()
+	fd := r.objFn(o)
+	if fd == nil || fd.bound {
+		return Undefined, nil, false
+	}
+	if fd.native != nil {
+		if !fd.planned || fd.realm != nil && fd.realm != r.Realm {
+			return Undefined, nil, false
+		}
+		// A function of the host's. Its value is left in the window's first
+		// register, as regCallThrough leaves one.
+		if err := r.regHost(o, fd, bytecode.MakeR(w.Op(), w.X(), 0, 0, w.C()), base); err != nil {
+			return Undefined, err, true
+		}
+		return r.stack[base], nil, true
+	}
+	if fd.closure == nil || fd.closure.realm != r.Realm {
+		return Undefined, nil, false
+	}
+	// One that no site enters: with a direct eval of its own, an async arrow, an arrow
+	// of more than a this.
+	this := Undefined
+	if w.Op().MethodCall() {
+		this = r.stack[base+1]
+	}
+	v, err := r.callHost(callee, this, r.stack[base+2:base+2+argc])
+	if !fd.planned {
+		planCall(fd)
+	}
+	return v, err, true
 }
 
 // regCallThrough is call_method_w's call of the realm's
@@ -1324,7 +1372,10 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		// As regCallSlow keeps a call's.
 		r.regKeepWindow(base, int(rc.keep), argc)
 	}
+	b := r.below
+	r.below = belowHolds // the object made is this function's alone
 	res, err := r.regEnterW(o, cl, rc, base, argc, args, Obj(o))
+	r.below = b
 	if err != nil {
 		return Undefined, err
 	}

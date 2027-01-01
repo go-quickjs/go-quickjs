@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/vm"
@@ -377,6 +379,10 @@ func (e *crossedError) Unwrap() error { return e.cause }
 // Two shapes get special treatment. A first parameter of type *Runtime receives
 // the runtime so the function can call back into the engine, and a final result
 // of type error becomes a thrown exception rather than a returned value.
+//
+// Not inlined: its closure is known by its name (vm's holdsNothing).
+//
+//go:noinline
 func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 	t := fv.Type()
 
@@ -400,7 +406,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 	arity := fixed - firstArg
 	name := "" // a Go function has no name the engine can see
 
-	native := func(callRT *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
+	native := func(callRT *vm.Runtime, this vm.Value, args []vm.Value, open bool) (vm.Value, error) {
 		in := make([]reflect.Value, 0, max(t.NumIn(), firstArg+len(args)))
 		if wantsRuntime {
 			// The function is given the Runtime the host made, so that what
@@ -444,7 +450,11 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 		// script would go on in them, and the recorded panic goes on in
 		// its place (vm.HostUnwoundCheck).
 		depth := callRT.FrameDepth()
+		callRT.HostCode(open)
 		out := fv.Call(in)
+		if !callRT.HostBack(open) {
+			panic(vm.SharedBy("the Go function " + goFuncPlace(fv)))
+		}
 		hostReturned(callRT, depth)
 
 		// A function that closed its runtime -- as process.exit does -- has
@@ -467,7 +477,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 		return encodeResults(callRT, out)
 	}
 
-	return rt.NewFunction(name, arity, native), nil
+	return rt.NewHostFunction(name, arity, native), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -817,4 +827,14 @@ func describeKind(rt *vm.Runtime, v vm.Value) string {
 		return "function"
 	}
 	return v.Kind().String()
+}
+
+// goFuncPlace names the Go function fv, with the file and the line it begins at.
+func goFuncPlace(fv reflect.Value) string {
+	f := runtime.FuncForPC(fv.Pointer())
+	if f == nil {
+		return fv.Type().String()
+	}
+	file, line := f.FileLine(f.Entry())
+	return fmt.Sprintf("%s (%s:%d)", f.Name(), filepath.Base(file), line)
 }

@@ -761,7 +761,18 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 // stretch to the next (the level's stretch's drive), no loop of Go's of its
 // own.
 // It reports what nativeEnd does.
+//
+// Its functions hold what the code left (Runtime.below).
 func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
+	b := r.below
+	r.below = belowHolds
+	v, done := r.nativeJITExited(st, n)
+	r.below = b
+	return v, done
+}
+
+// nativeJITExited is what nativeJITExit does.
+func (r *Runtime) nativeJITExited(st *regState, n *nativeCtx) (Value, bool) {
 	s := r.jit
 	if s.levelRet != 0 {
 		// The frame of a level Go unwound as a frame of the loop returned

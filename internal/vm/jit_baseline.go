@@ -79,6 +79,21 @@ func (r *Runtime) SetJITBaselineFirst(on bool) {
 	}
 }
 
+// SetJITBaselineStress has every nth instruction of the baseline code compiled
+// from now on run by its handler, QJS_BLSTRESS of the runtime's own.
+func (r *Runtime) SetJITBaselineStress(n int32) { r.jitTest.blStress = n }
+
+// BaselineFrames is how many of the frames under way are of functions that have
+// baseline code, and whether any can: the handlers of the Go table run none.
+func (r *Runtime) BaselineFrames() (n int, can bool) {
+	for i := range r.frameDepth {
+		if cl := r.frameAt(i).cl; cl != nil && cl.closureCode != nil && cl.closureCode.jitBLMap != 0 {
+			n++
+		}
+	}
+	return n, r.jitBaseline && r.runNative
+}
+
 // blAdopt gives cc, a template of c's function whose code is not the
 // baseline tier's yet, the function's baseline code where the runtime has
 // made it, as a closure of a function whose SharedFunctionInfo has

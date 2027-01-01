@@ -64,7 +64,7 @@ func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args
 	} else if c.coerceThis && !this.IsObject() {
 		if !this.IsNullish() {
 			// The this made an object as runFD makes it.
-			v, err, _ := r.regRunFD(fd.closure, this, args, Undefined, o, fd)
+			v, err, _ := r.regRunFDHolding(fd.closure, this, args, Undefined, o, fd)
 			return v, err
 		}
 		this = r.globalThis
@@ -89,7 +89,7 @@ func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args
 		// f.arguments reads the arguments as the built-in passed them.
 		return r.regDirectLegacy(o, fd.closure, c, base, m, args)
 	}
-	return r.regEnterW(o, fd.closure, c, base, m, args, Undefined)
+	return r.regEnterHolding(o, fd.closure, c, base, m, args)
 }
 
 // regNative is call_w's call of the built-in o a site has cached, made as
@@ -125,8 +125,13 @@ func (r *Runtime) regNative(o Object, w bytecode.RInstr, wb int) error {
 		if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
 			return err
 		}
+		b := r.below
+		if fd.planned {
+			r.sayHost(o)
+		}
 		var err error
 		v, err = r.callNative(fd, this, args)
+		r.below = b // as regHost
 		r.frameDepth--
 		if r.meter != nil && err == nil {
 			err = r.chargeResult(v)
@@ -304,4 +309,36 @@ func (r *Runtime) regCloseUpvalues(f *frame) {
 	for _, u := range f.openUpvalues {
 		r.closeUpval(u)
 	}
+}
+
+// regHost is nativeBuiltin's call of the host's function o, made as regNative
+// makes one, without what regNative asks of a built-in.
+func (r *Runtime) regHost(o Object, fd *funcData, w bytecode.RInstr, wb int) error {
+	base := wb + int(w.A())
+	args := r.stack[base+2 : base+2+int(w.X())]
+	this := Undefined
+	if w.Op().MethodCall() {
+		this = r.stack[base+1]
+	}
+	if r.interruptCounter--; r.interruptCounter <= 0 {
+		if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
+			return err
+		}
+	}
+	if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
+		return err
+	}
+	b := r.below
+	r.sayHost(o)
+	v, err := r.callNative(fd, this, args)
+	r.below = b // which a function of the engine's own, made as the host's are, leaves
+	r.frameDepth--
+	if r.meter != nil && err == nil {
+		err = r.chargeResult(v)
+	}
+	if err != nil {
+		return err
+	}
+	r.stack[wb+int(w.B())] = v
+	return nil
 }
