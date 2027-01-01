@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -88,8 +89,9 @@ type idleState struct {
 	// rest is set while the runtime has no timer, or a slow one (idleLook): it has the
 	// runtime looked at soon, where values are found dropped (resting).
 	rest atomic.Pointer[func()]
-	// listed says that resting has the runtime. It is resting's lock's.
-	listed bool
+	// listed says that resting's list has the runtime, settles that its settling has.
+	// They are resting's lock's.
+	listed, settles bool
 	// never says that the runtime is not to be looked at, for a test (IdleClock).
 	never bool
 	// broke is the panic that ended a collection, which the host's next call is to
@@ -265,6 +267,8 @@ func (r *Runtime) askIdle() {
 	r.idle.made = r.heap.TotalAllocatedBytes()
 	if r.heap.IdleSoon() {
 		r.lookIn(idleAfter)
+		// Or sooner, where the process goes on without it.
+		r.settle()
 	} else {
 		r.lookIn(idleLook)
 		// Or sooner, where the host drops what the call gave it.
@@ -282,9 +286,29 @@ var resting struct {
 	going bool // the goroutine runs
 	at    int  // where it goes on
 	looks heap.Looks
+
+	// settling are those that are to be collected once nobody has used them from one
+	// turn of the process's to the next (settle), and turns is how many there had been as
+	// they were last looked at. That may be while Go marks: one that has been dropped is
+	// found unused at the second look and leaves the list, so that these looks keep it for
+	// two cycles at most.
+	settling []settling
+	turns    uint64
 }
 
-func init() { gopace.EachCycle(cycleOver) }
+// settling is a runtime with what it had allocated as it was last looked at.
+type settling struct {
+	r    weak.Pointer[Runtime]
+	made uint64
+}
+
+// inUse is settling's made of a runtime not looked at yet, or that somebody had then.
+const inUse = math.MaxUint64
+
+func init() {
+	gopace.EachCycle(cycleOver)
+	gopace.OnTurn(func() { cycleOver() })
+}
 
 // rests has look called once values are found dropped, of a runtime that nobody calls.
 func (r *Runtime) rests(look func()) {
@@ -306,7 +330,7 @@ func (r *Runtime) rests(look func()) {
 func cycleOver() bool {
 	resting.mu.Lock()
 	defer resting.mu.Unlock()
-	if len(resting.list) == 0 {
+	if len(resting.list) == 0 && len(resting.settling) == 0 {
 		return false
 	}
 	if !resting.going {
@@ -321,6 +345,7 @@ func cycleOver() bool {
 // that is as seldom as with the values themselves (heap.Looks), and the list is
 // gone on with at the next cycle.
 func lookAtResting() {
+	lookAtSettling()
 	passed := gopace.Passed()
 	resting.mu.Lock()
 	inMark := resting.looks.May(passed, true)
@@ -353,6 +378,91 @@ func lookAtResting() {
 	}
 	resting.going = false
 	resting.mu.Unlock()
+}
+
+// settle has the runtime collected once nobody has used it for a whole turn of the
+// process's (gopace.Turns), where that comes before idleAfter has gone by. What a runtime
+// left alone keeps of its garbage is in the process's peak as soon as the others allocate
+// as much, so that the time to wait is counted by that. One that nobody uses in a process
+// that does not allocate has idleAfter.
+func (r *Runtime) settle() {
+	if r.idle.never {
+		return
+	}
+	resting.mu.Lock()
+	if !r.idle.settles {
+		r.idle.settles = true
+		resting.settling = append(resting.settling, settling{weak.Make(r), inUse})
+	}
+	resting.mu.Unlock()
+}
+
+// lookAtSettling looks at each of the settling runtimes once, and has those collected
+// that are at rest: no more of them at a time than idleSlots has room for.
+func lookAtSettling() {
+	turns := gopace.Turns()
+	resting.mu.Lock()
+	if turns == resting.turns {
+		resting.mu.Unlock()
+		return
+	}
+	resting.turns = turns
+	l := resting.settling
+	resting.settling = nil
+	resting.mu.Unlock()
+	left := l[:0]
+	for _, s := range l {
+		if r := s.r.Value(); r != nil && r.settling(&s.made) {
+			left = append(left, s)
+		}
+	}
+	clear(l[len(left):])
+	resting.mu.Lock()
+	resting.settling = append(left, resting.settling...)
+	resting.mu.Unlock()
+}
+
+// settling looks whether the runtime has been used since it had allocated made, which it
+// sets, and has it collected if not. It reports whether it is to be looked at again.
+func (r *Runtime) settling(made *uint64) bool {
+	d := &r.idle
+	if !d.mu.TryLock() {
+		return true // it is being collected
+	}
+	was := uint32(useNone)
+	if !d.use.CompareAndSwap(useNone, useIdle) {
+		if was = useShut; !d.use.CompareAndSwap(useShut, useIdle) {
+			broke := d.use.Load() == useBroken
+			if broke {
+				resting.mu.Lock()
+				d.settles = false
+				resting.mu.Unlock()
+			}
+			d.mu.Unlock()
+			*made = inUse
+			return !broke // which may have been dropped
+		}
+	}
+	rests, worth := true, false
+	if r.heap != nil && !r.heapClosed && !d.never {
+		now := r.heap.TotalAllocatedBytes()
+		if rests, *made = now == *made, now; rests {
+			worth = r.heap.IdleWorth()
+			d.made = now // it is not busy
+		}
+	}
+	after, clock := d.after, d.clock
+	if rests {
+		resting.mu.Lock()
+		d.settles = false
+		resting.mu.Unlock()
+	}
+	d.use.Store(was)
+	d.mu.Unlock()
+	if worth {
+		lookAfter(r, weak.Make(r), after, 0, clock)
+	}
+	return !rests
 }
 
 // lookAtRest looks for what the runtime's host has dropped, a cycle of Go's having ended,

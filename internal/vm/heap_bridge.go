@@ -603,6 +603,25 @@ func (r *Runtime) maxStackWindowEnd() uint32 {
 	return uint32(top)
 }
 
+// forgetStates clears the windows of the register frames' states, which are pointers into
+// the value stack: the states are dead with the lists that had them, but Go's collector may
+// come to them yet, and the stack is no more the runtime's (addrwait's GiveLate).
+func (r *Runtime) forgetStates() {
+	for _, st := range [...]*regState{r.regFree, r.regFreeTyped} {
+		for ; st != nil; st = st.next {
+			st.regs = nil
+			if st.native == nil {
+				continue
+			}
+			for _, s := range st.native.states {
+				if s != nil {
+					s.regs = nil
+				}
+			}
+		}
+	}
+}
+
 // closeHeap idempotently closes and unmaps the runtime's engine heap.
 // It is called from ReleaseClosed once no frames, host calls, or entries
 // remain active on the runtime, and snapshotHostRoots has run.
@@ -614,6 +633,7 @@ func (r *Runtime) closeHeap() {
 	r.stopLooks()
 	r.stack = nil
 	r.heapStack = nil
+	r.refs = heap.Refs{}
 	if r.heap != nil {
 		r.heap.Close()
 		r.heapUnmapCount++

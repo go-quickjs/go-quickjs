@@ -3718,6 +3718,7 @@ func (r *Runtime) releaseJIT() bool {
 	// stretches when the instruction is done.
 	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 && len(r.jit.regRetired) == 0 {
 		r.jit.arena.ReleaseEmpty()
+		r.jit.forgetStack()
 		r.jit = nil
 	}
 	return optimized

@@ -132,17 +132,17 @@ func (h *Heap) fenceBlock(blk *blockMeta) bool {
 		return false
 	}
 	at := blk.baseAddr - blk.chunk.base
-	blk.fenced = f.fence(blk.chunk.mem[at:at+BlockSize], fencedPart{blk: blk})
+	blk.fenced = f.fence(blk.chunk.mem()[at:at+BlockSize], fencedPart{blk: blk})
 	return blk.fenced
 }
 
 // fenceSpan fences a large object's memory, as freeLOSSpan has it.
-func (c *cage) fenceSpan(ref Ref, mem, raw []byte) bool {
-	p := fencedPart{span: cageSpan{off: uint64(ref) << refShift, size: uint64(len(mem))}}
+func (c *cage) fenceSpan(ref Ref, size uint64) bool {
+	p := fencedPart{span: cageSpan{off: uint64(ref) << refShift, size: size}}
 	if is64Bit == 0 {
-		mem, p.base = raw, sliceBase(raw)
+		p.base = uintptr(ref)
 	}
-	if c.fences == nil || !c.fences.fence(mem, p) {
+	if c.fences == nil || !c.fences.fence(memAt(c.addrOf(ref), size), p) {
 		return false
 	}
 	if is64Bit == 0 {
@@ -168,7 +168,7 @@ func (c *cage) unfence(most uint64) bool {
 		switch {
 		case p.blk != nil:
 			at := p.blk.baseAddr - p.blk.chunk.base
-			if err := c.hooks.commit(p.blk.chunk.mem[at : at+BlockSize]); err != nil {
+			if err := c.hooks.commit(p.blk.chunk.mem()[at : at+BlockSize]); err != nil {
 				panic(fmt.Sprintf("heap: a fenced block is not given again: %v", err))
 			}
 			p.blk.fenced = false
@@ -178,7 +178,7 @@ func (c *cage) unfence(most uint64) bool {
 			c.insertFreeLOSSpan(p.span.off, p.span.size)
 		default:
 			if e, ok := c.owner.set.remove(p.base); ok {
-				_ = c.hooks.release(e.raw)
+				c.owner.set.giveBack(e)
 			}
 		}
 	}

@@ -635,13 +635,11 @@ func (h *Heap) freeLarge(e *losEntry, warm uint64) {
 	if goMemory && h.poisons() {
 		poisonRegion(h.cage.ptrAt(e.ref), uintptr(e.allocSz))
 	}
-	h.cage.freeLOSSpan(e.ref, e.mem, e.raw, warm)
+	e.hold = memHold{} // a list of large objects may have e past its end still
+	h.cage.freeLOSSpan(e.ref, e.spanSize, warm)
 	if h.GoMarks == nil || !h.GoMarks() {
 		warmOver()
 	}
-	// A list of large objects may have e past its end still, and the memory
-	// may be Go's.
-	e.mem, e.raw = nil, nil
 }
 
 // sizeNow is the size of o, which was noted as it was made. A string the JIT's

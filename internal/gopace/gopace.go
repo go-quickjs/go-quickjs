@@ -65,6 +65,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,8 +88,9 @@ const (
 var pace struct {
 	mu sync.Mutex
 	pacer
-	readings [7]metrics.Sample
+	readings [8]metrics.Sample
 	onCycle  []func()
+	onTurn   []func()
 	heaps    []*Heap              // those that are not gone
 	ending   []func() (more bool) // what is left to give back of dropped ones (EndsWith)
 }
@@ -101,6 +103,7 @@ type pacer struct {
 	cycles  uint64 // Go's cycles when last looked at
 	alloc   uint64 // what the engine heaps have allocated since the last cycle of the whole
 	objects uint64 // Go's objects' bytes then
+	engine  uint64 // what the engine heaps have allocated since Go's last cycle
 	inUse   uint64 // what the engine heaps have in use
 	dropped uint64 // what has died of what Go's last cycle found live (Dropped)
 	held    uint64 // what the engine heaps there are held at Go's last cycle
@@ -113,6 +116,10 @@ type pacer struct {
 	waits   bool   // one was due as another was under way (ended)
 	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
 	ask     bool   // a cycle is over since the heaps were last asked who was dropped (dead)
+	stands  bool   // whether the process is still is looked at soon, for what has died (standsStill)
+	made    uint64 // what the engine heaps have allocated, ever
+	turns   uint64 // Turns
+	turned  uint64 // what they and Go had allocated at the last
 }
 
 // figures are Go's.
@@ -124,6 +131,7 @@ type figures struct {
 	memory  uint64 // what Go has of the system's memory
 	limit   uint64 // GOMEMLIMIT; math.MaxInt64 is none
 	tired   bool   // the last cycle asked for ended a shorter while ago than it took
+	made    uint64 // the bytes allocated, ever
 }
 
 // Heap is what an engine heap tells the pace of itself. Its methods, but
@@ -135,6 +143,7 @@ type Heap struct {
 	entered          bool // a host's call is in the heap's runtime
 	told             bool // busy is set
 	near             bool // what Look reported last
+	asked            bool // it had a cycle begin, which Asked has not told of
 
 	dropped atomic.Uint64 // MayBeDropped's last
 
@@ -167,6 +176,7 @@ func NewHeap() *Heap {
 	h.at = len(pace.heaps)
 	pace.heaps = append(pace.heaps, h)
 	pace.mu.Unlock()
+	Passed()
 	return h
 }
 
@@ -305,6 +315,8 @@ func (h *Heap) Look(allocated, inUse uint64, ask bool) bool {
 	h.allocated = allocated
 	pace.mu.Lock()
 	pace.alloc += n
+	pace.engine += n
+	pace.made += n
 	pace.inUse += inUse - h.inUse
 	h.inUse = inUse
 	h.near = h.settle()
@@ -478,19 +490,54 @@ func samples() []metrics.Sample {
 		r[4].Name = "/memory/classes/total:bytes"
 		r[5].Name = "/memory/classes/heap/released:bytes"
 		r[6].Name = "/gc/gomemlimit:bytes"
+		r[7].Name = "/gc/heap/allocs:bytes"
 	}
 	return r
+}
+
+// read reads Go's figures, with pace's lock held.
+func read() figures {
+	r := samples()
+	metrics.Read(r)
+	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
+	return figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
+		total - min(total, rel), r[6].Value.Uint64(), int64(spanclock.Now()) < rested.Load(), r[7].Value.Uint64()}
+}
+
+// Turns counts the process's time by what it allocates: one more each time that both
+// kinds of heap have allocated, together, GOGC percent of what lives on both. No cycle
+// moves it, Go's own or one asked for: what is done at each turn may ask for one.
+func Turns() uint64 {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	pace.turn(read())
+	return pace.turns
+}
+
+// OnTurn has f called, on a goroutine that holds nothing, as a heap that looks finds that
+// there is one more turn. f does its work elsewhere.
+func OnTurn(f func()) {
+	pace.mu.Lock()
+	pace.onTurn = append(pace.onTurn, f)
+	pace.mu.Unlock()
+}
+
+// turn looks whether there is one more.
+func (p *pacer) turn(g figures) bool {
+	made := g.made + p.made
+	if g.percent == math.MaxUint64 || made-p.turned < max(mulPercent64(addSat64(g.live, p.inUse), g.percent), mulPercent64(goMinHeap, g.percent)) {
+		return false
+	}
+	p.turns++
+	p.turned = made
+	return true
 }
 
 // settle looks at Go's figures and the engine heaps', with pace's lock held,
 // which it lets go of. h, whose goroutine looks, is alive, or nil. It reports
 // whether memory is near the limit.
 func (h *Heap) settle() bool {
-	r := samples()
-	metrics.Read(r)
-	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
-	g := figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
-		total - min(total, rel), r[6].Value.Uint64(), int64(spanclock.Now()) < rested.Load()}
+	g := read()
 	pace.held, pace.grown, pace.all = 0, 0, 0
 	pace.ask = pace.ask || g.cycles != pace.cycles
 	// A weak pointer read while Go marks keeps what it names for another cycle.
@@ -530,14 +577,18 @@ func (h *Heap) settle() bool {
 		pace.grown += grown
 	}
 	marked := g.cycles != asked.Load() // the last cycle asked for, if one is under way
-	pace.marking = !marked && Collecting()
+	// While a cycle marks, whoever's it is, none is asked for: runtime.GC would wait for its
+	// end, and share the one that follows with whoever else asked meanwhile. What comes to
+	// be due by then is asked for once it has ended (cycleEnded).
+	marks := Marks != nil && Marks()
+	pace.marking = !marked && Collecting() || marks
 	whole, due := pace.look(g)
 	var began <-chan struct{}
 	gc := runtime.GC
 	if pace.back {
 		gc = debug.FreeOSMemory
 	}
-	if due {
+	if due && !marks {
 		if began = begin(gc, nil); began == nil && marked {
 			began = second(gc)
 		}
@@ -550,9 +601,21 @@ func (h *Heap) settle() bool {
 	if whole {
 		tell = pace.onCycle
 	}
+	if pace.turn(g) {
+		tell = append(slices.Clip(tell), pace.onTurn...)
+	}
 	near := pace.near
 	ending := len(pace.ending) != 0
+	stands := began == nil && !pace.stands && pace.dropped >= idleLeast && g.percent != math.MaxUint64
+	pace.stands = pace.stands || stands
+	made := g.made + pace.made
 	pace.mu.Unlock()
+	if stands {
+		standsStill(made)
+	}
+	if h != nil && began != nil {
+		h.asked = true
+	}
 	if h != nil && (began != nil || runtime.GOARCH == "wasm") {
 		letBegin(began)
 	}
@@ -587,7 +650,7 @@ func mulPercent64(a, pct uint64) uint64 {
 // been dropped, or may have been.
 func (p *pacer) look(g figures) (whole, due bool) {
 	if g.cycles != p.cycles {
-		p.cycles, p.alloc, p.objects, p.dropped, p.late = g.cycles, 0, g.live, p.late, 0
+		p.cycles, p.alloc, p.objects, p.engine, p.dropped, p.late = g.cycles, 0, g.live, 0, p.late, 0
 		p.back = p.back && p.dropped+p.told != 0
 	}
 	p.dropped += p.told
@@ -597,7 +660,7 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	p.told = 0
 	since := g.objects - min(g.objects, g.live) // allocated since Go's last cycle
 	p.near = addSat64(g.memory, p.all) >= g.limit-g.limit/16
-	if more := addSat64(since, p.grown); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
+	if more := addSat64(addSat64(since, p.grown), min(p.dropped, g.live)); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
 		due = true
 	}
 	if g.percent == math.MaxUint64 {
@@ -613,7 +676,18 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	}
 	if p.dropped != 0 {
 		left := g.live - min(g.live, p.dropped)
-		due = due || g.objects >= max(addSat64(left, mulPercent64(left, g.percent)), least)
+		if p.back {
+			due = due || g.objects >= max(addSat64(left, mulPercent64(left, g.percent)), least)
+		} else {
+			// Go's own goal, had its last cycle found what is left. What has died does not
+			// count as allocated since: a cycle marks what lives, on both heaps in the end,
+			// and as much as that is allocated between two, or a process whose heaps tell of
+			// a little by turns has one after another. Nor has it to wait for Go's heap to
+			// grow, which a script may not have it do: it is due as well once both heaps
+			// have allocated what lives on both. Where neither allocates Idle asks.
+			due = due || since >= mulPercent64(addSat64(left, p.inUse), g.percent) && g.objects >= least ||
+				addSat64(since, p.engine) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least)
+		}
 	}
 	return whole, due
 }
@@ -644,6 +718,26 @@ var rested atomic.Int64
 // of its own, and then done, if it is not nil. It reports false where a cycle
 // so asked for is under way.
 func Collect(gc, done func()) bool { return begin(gc, done) != nil }
+
+// Collect is Collect as h asks for it.
+func (h *Heap) Collect(gc, done func()) bool {
+	if !Collect(gc, done) {
+		return false
+	}
+	h.asked = true
+	return true
+}
+
+// Asked reports, once, whether h had a cycle begin that has marked. A host that has Go run
+// one as its call returns may come before that begins to mark, and has the same one, which
+// is not counted then as the host's (HostCycles): so h takes it for the host's.
+func (h *Heap) Asked() bool {
+	if !h.asked || Marking() {
+		return false
+	}
+	h.asked = false
+	return true
+}
 
 // begin is Collect. What it returns is closed once the goroutine that runs gc runs, and
 // is nil where it asked for nothing.
@@ -688,7 +782,7 @@ func start(gc, done func()) <-chan struct{} {
 		close(began)
 		start := spanclock.Now()
 		begun.Add(1)
-		gc()
+		own.run(gc)
 		over.Add(1)
 		end := spanclock.Now()
 		rested.Store(int64(end + (end - start)))
@@ -697,6 +791,109 @@ func start(gc, done func()) <-chan struct{} {
 		}
 	}()
 	return began
+}
+
+// own tells the cycles that were asked for here from those the host has Go run
+// (runtime.GC, debug.FreeOSMemory): both are forced ones to Go, which counts them
+// together.
+var own ownCycles
+
+type ownCycles struct {
+	mu   sync.Mutex
+	done uint64 // how many of the forced cycles were asked for here
+
+	// open has the calls under way, in the order they began: after how many forced
+	// cycles its own can come.
+	open []*uint64
+}
+
+// Run runs a whole cycle of Go's on the caller's goroutine, for one that cannot go on
+// without what it frees, and reports whether it did. It counts as one that was asked for
+// here (HostCycles). It runs none under a Hold, nor on a goroutine that runs Go's cleanups
+// or finalizers, which would stand still for as long. The caller is to have no lock that
+// others wait for; the tests look (Unlocked).
+func Run() bool {
+	Unlocked("gopace's pace", &pace.mu)
+	Unlocked("gopace's own", &own.mu)
+	if held.Load() != 0 || OnCleanup() {
+		return false
+	}
+	own.run(runtime.GC)
+	return true
+}
+
+// OnCleanup reports whether the caller is on a goroutine of Go's that runs cleanups or
+// finalizers, by the function it began with. It walks the whole stack.
+func OnCleanup() bool {
+	pcs := make([]uintptr, 64)
+	n := runtime.Callers(1, pcs)
+	for n == len(pcs) {
+		pcs = make([]uintptr, 2*n)
+		n = runtime.Callers(1, pcs)
+	}
+	for frames, more := runtime.CallersFrames(pcs[:n]), n > 0; more; {
+		var f runtime.Frame
+		f, more = frames.Next()
+		switch f.Function {
+		case "runtime.runCleanups", "runtime.runFinalizers", "runtime.runfinq":
+			return true
+		}
+	}
+	return false
+}
+
+// ran is how many cycles Go has run, and how many of them it was made to.
+func ran() (all, forced uint64) {
+	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/cycles/forced:gc-cycles"}}
+	metrics.Read(r)
+	return r[0].Value.Uint64(), r[1].Value.Uint64()
+}
+
+// run has gc run a cycle that was asked for here.
+//
+// Asked for while a cycle marks, runtime.GC waits for that one's end and has another
+// follow, which is one for all that have asked meanwhile: the host's call and this one are
+// told apart no more, and it is taken for the host's. The pace asks for none then (settle).
+// What the host asks for once this one marks is a cycle of its own; what it asks for in the
+// moment before has this one, and is not counted. The heap that asked goes by it as by the
+// host's (Heap.Asked), since its turn is what the host had last.
+func (o *ownCycles) run(gc func()) {
+	o.mu.Lock()
+	all, forced := ran()
+	at := &forced
+	o.open = append(o.open, at)
+	o.mu.Unlock()
+	gc()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	i := slices.Index(o.open, at)
+	o.open = slices.Delete(o.open, i, i+1)
+	// Where two have ended and one of them was forced, another began just before gc's
+	// could, and what followed may have been for the host too: it is taken for the host's.
+	if nowAll, now := ran(); now-forced >= 2 || now != forced && nowAll-all == 1 {
+		o.done++
+		// Two that were asked for at one moment have one cycle: it is counted once.
+		for _, other := range o.open {
+			if *other == forced {
+				*other++
+			}
+		}
+	}
+}
+
+// HostCycles is how many cycles the host has had Go run. It never goes back.
+func HostCycles() uint64 {
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	_, forced := ran()
+	ours := own.done
+	for i, last := len(own.open)-1, uint64(0); i >= 0; i-- {
+		if forced-*own.open[i] > last { // one of them is its, and none of a later call's
+			last++
+			ours++
+		}
+	}
+	return forced - min(forced, ours)
 }
 
 // begins notes what the heaps have told of as a cycle that was asked for begins. It says
@@ -722,6 +919,19 @@ func ended() {
 		return
 	}
 	(*Heap)(nil).settle()
+}
+
+// cycleEnded has the cycle asked for that was due as another marked, now that this has
+// ended, whoever's it was, and reports whether the next is to be told of: there is a heap.
+func cycleEnded() bool {
+	pace.mu.Lock()
+	heaps := len(pace.heaps) != 0
+	if (pace.waits || pace.late != 0) && !Collecting() { // else ended is to come
+		(*Heap)(nil).settle()
+	} else {
+		pace.mu.Unlock()
+	}
+	return heaps
 }
 
 // Collecting reports whether a cycle asked for is under way.
@@ -783,6 +993,33 @@ func Idle(dropped uint64) {
 		scan := []metrics.Sample{{Name: "/gc/scan/total:bytes"}}
 		metrics.Read(scan)
 		if idleDue(live, objects, scan[0].Value.Uint64(), percent, idleDropped.Swap(0)) {
+			Collect(debug.FreeOSMemory, nil)
+		}
+	})
+}
+
+// standsStill looks, once idleWait has gone by, whether the process is still that had
+// allocated made on both heaps, where some of Go's is known to have died: what is allocated
+// next would have a cycle due for it, and there may be nothing. It looks again for as long as
+// the process is not and there is that.
+func standsStill(made uint64) {
+	time.AfterFunc(idleWait, func() {
+		scan := []metrics.Sample{{Name: "/gc/scan/total:bytes"}}
+		metrics.Read(scan)
+		pace.mu.Lock()
+		g := read()
+		dead, now := pace.dropped+pace.told, g.made+pace.made
+		if g.cycles != pace.cycles {
+			dead = pace.late + pace.told // the rest has gone
+		}
+		if dead >= idleLeast && now-made >= idleMakes {
+			pace.mu.Unlock()
+			standsStill(now)
+			return
+		}
+		pace.stands = false
+		pace.mu.Unlock()
+		if idleDue(g.live, g.objects, scan[0].Value.Uint64(), g.percent, dead) {
 			Collect(debug.FreeOSMemory, nil)
 		}
 	})

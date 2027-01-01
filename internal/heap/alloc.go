@@ -71,8 +71,7 @@ type MemoryStats struct {
 
 type losEntry struct {
 	ref      Ref
-	mem      []byte // committed OS span
-	raw      []byte // full OS mapping on 32-bit
+	hold     memHold
 	allocSz  uint64 // object's allocSize
 	spanSize uint64 // OS page-aligned span size
 }
@@ -153,6 +152,8 @@ type Heap struct {
 	lookedOnGo      uint64  // onGo's when it last asked for a look at Go's figures, or the least since
 	keptOf          float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
 	goRest          uint64  // what the last of Go's cycles AfterGoCycle was told of found live that onGo does not count
+	hostCycles      uint64  // how many the host had had Go run as AfterGoCycle was last called (gopace.HostCycles)
+	passedBy        bool    // one has passed since the last major collection that this heap, small and changed since, was not collected for
 	goRestLow       uint64  // the least one has since the last major collection, 0 before the first
 	countedBefore   uint64  // onGo as major collections began since AfterGoCycle was last told of a cycle, the most, 0 where none has
 	youngWait       bool    // the mark is to come to the host's youngest values last (markYoung)
@@ -327,9 +328,11 @@ func New(cfg Config) (*Heap, error) {
 		alsoLive:     ColorOldA,
 		lineMark:     1,
 		goPace:       gopace.NewHeap(),
+		hostCycles:   gopace.HostCycles(),
 		remSet:       make([]Ref, 0, 1024),
 	}
 	c.owner.setPace(h.goPace)
+	c.collects = &h.busy
 	if cfg.Fences || fencesDefault {
 		c.startFences(h)
 	}
@@ -356,12 +359,16 @@ func (h *Heap) Close() {
 	h.goPace.Close()
 	// Clear extern table handles so Go payloads become unreachable.
 	h.externs.each(h.externs.release)
+	// A host may keep the closed runtime, and h with it.
+	for _, s := range h.stacks {
+		s.mem, s.basePtr = nil, nil
+	}
 	if !h.busy && h.cfg.Checks == (Checks{}) && h.cage.keep() {
-		// Another heap's from here on.
-		h.cage = &cage{}
+		h.cage.forget()
+		h.cage = &cage{} // another heap's from here on
 		return
 	}
-	h.cage.close()
+	h.cage.close() // forgets once no other goroutine gives warm memory back
 }
 
 // KeepAlive keeps the heap's mappingOwner alive through the caller's last mapped access.
@@ -958,13 +965,10 @@ func (h *Heap) unmadeBlocks() int {
 // as the system gave it, zero, its line marks with it.
 func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 	off := uintptr(len(ch.blocks)) * BlockSize
-	basePtr := unsafe.Add(unsafe.Pointer(unsafe.SliceData(ch.mem)), off)
 	blk := &blockMeta{
 		chunk:    ch,
 		idx:      h.nextBlockIdx,
 		baseAddr: ch.base + off,
-		basePtr:  basePtr,
-		hdr:      (*blockHeader)(basePtr),
 		state:    blockRecyclable,
 	}
 	h.nextBlockIdx++
@@ -976,12 +980,12 @@ func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 
 func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
-	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
+	ref, mem, err := h.cage.allocLOSSpan(size, zero)
 	if err != nil && (h.cage.finishAside() || h.cage.unfence(0)) {
-		ref, mem, raw, err = h.cage.allocLOSSpan(size, zero)
+		ref, mem, err = h.cage.allocLOSSpan(size, zero)
 	}
 	if err != nil && h.spaceSpent() {
-		if ref, mem, raw, err = h.cage.allocLOSSpan(size, zero); err != nil {
+		if ref, mem, err = h.cage.allocLOSSpan(size, zero); err != nil {
 			h.spaceSpent()
 		}
 	}
@@ -996,8 +1000,7 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.initHeader(ref, kind, ColorYoung|FlagLogged|FlagLargeObj)
 	entry := &losEntry{
 		ref:      ref,
-		mem:      mem,
-		raw:      raw,
+		hold:     holdMem(mem),
 		allocSz:  size,
 		spanSize: uint64(len(mem)),
 	}

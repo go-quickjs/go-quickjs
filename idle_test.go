@@ -125,8 +125,13 @@ func TestIdleRuntimeIsCollected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rt := quickjs.New()
 		defer rt.Close()
-		// The product's clock, whatever QJS_GC_IDLE says.
-		hostaccess.VM(rt).IdleClock(func(d time.Duration, f func()) { time.AfterFunc(d, f) }, false)
+		// The product's clock, whatever QJS_GC_IDLE says, but for what is at once: that is
+		// by what the process's other tests allocate (TestSettledByTheTurns).
+		hostaccess.VM(rt).IdleClock(func(d time.Duration, f func()) {
+			if d != 0 {
+				time.AfterFunc(d, f)
+			}
+		}, false)
 		if _, err := rt.Eval(garbage); err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +179,11 @@ func TestIdleAnswerDropped(t *testing.T) {
 		look func()
 	}
 	waits := make(chan wait, 10)
-	r.IdleClock(func(d time.Duration, f func()) { waits <- wait{d, f} }, false)
+	r.IdleClock(func(d time.Duration, f func()) {
+		if d != 0 { // which is by what the process allocates (TestSettledByTheTurns)
+			waits <- wait{d, f}
+		}
+	}, false)
 	// look makes the look that was asked for to come after d.
 	look := func(what string, d time.Duration) {
 		t.Helper()

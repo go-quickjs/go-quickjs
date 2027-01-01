@@ -7643,6 +7643,23 @@ func jitGrowTo[T any](s []T, n int) []T {
 	return append(make([]T, 0, n), s...)
 }
 
+// forgetStack clears the pointers into the value stack of what the runtime, which is being
+// closed, has no more: as forgetStates does, for the contexts, their In words and what they
+// share.
+func (s *jitState) forgetStack() {
+	for _, c := range s.ssaCtxs {
+		*c = abi.Context{}
+	}
+	if s.rtCtx != nil {
+		*s.rtCtx = abi.Context{}
+	}
+	for _, in := range s.inBlocks {
+		clear(in)
+	}
+	s.rtIn = abi.InWords{}
+	s.ssaShared.stackBase = nil
+}
+
 // jitGrowContexts adds a chunk of contexts -- jitContexts, or as many as
 // there are -- if there are fewer than there may be (jitContextsMost), and
 // reports whether it did.

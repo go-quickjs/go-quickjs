@@ -276,7 +276,7 @@ func TestTrimmedAsideIsThereInNeed(t *testing.T) {
 		var refs []Ref
 		var mems [][]byte
 		for {
-			ref, mem, _, err := c.allocLOSSpan(size, true)
+			ref, mem, err := c.allocLOSSpan(size, true)
 			if err != nil {
 				break
 			}
@@ -287,7 +287,7 @@ func TestTrimmedAsideIsThereInNeed(t *testing.T) {
 			refs, mems = append(refs, ref), append(mems, mem)
 		}
 		for i, ref := range refs {
-			c.freeLOSSpan(ref, mems[i], nil, math.MaxUint64)
+			c.freeLOSSpan(ref, uint64(len(mems[i])), math.MaxUint64)
 		}
 		c.trimAside(0)
 		if len(w.going) == 0 {
@@ -305,6 +305,54 @@ func TestTrimmedAsideIsThereInNeed(t *testing.T) {
 	if c.giveAside(); w.gone != nil {
 		t.Error("the memory of a closed heap was given back")
 	}
+}
+
+// TestClosedWhileMemoryGoesBackAside: a heap that is closed while another goroutine gives a
+// piece of its memory back waits for that piece, and lets go of its memory after.
+func TestClosedWhileMemoryGoesBackAside(t *testing.T) {
+	t.Parallel()
+	unfenced(t, "it keeps no memory for its next use")
+	if is64Bit != 1 || goMemory {
+		t.Skip("each large object is a mapping of its own")
+	}
+	begun, goOn := make(chan struct{}, 1), make(chan struct{})
+	h, err := New(Config{Hooks: &ReserveHooks{Decommit: func(mem []byte) error {
+		begun <- struct{}{}
+		<-goOn
+		return osDecommit(mem)
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.cage
+	w := &c.warm
+	ref, mem, err := c.allocLOSSpan(4*lateBytes, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.freeLOSSpan(ref, uint64(len(mem)), math.MaxUint64)
+	c.trimAside(0)
+	<-begun
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		h.Close()
+	}()
+	// What is left to give is taken from the other goroutine, and it is waited for.
+	for waits := false; !waits; runtime.Gosched() {
+		w.mu.Lock()
+		if waits = w.going == nil; waits && (c.mem == nil || !w.giving) {
+			t.Errorf("another goroutine gives memory back: %v; the heap has let go of it: %v", w.giving, c.mem == nil)
+		}
+		w.mu.Unlock()
+	}
+	select {
+	case <-closed:
+		t.Error("the heap is closed while its memory is given back")
+	default:
+	}
+	close(goOn)
+	<-closed
 }
 
 // TestWarmMemoryIsLookedAt: a cycle of Go's has the heaps with warm memory

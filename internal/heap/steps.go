@@ -1023,7 +1023,7 @@ func (h *Heap) endMark() {
 
 // reachedLines has the lines that a mark in steps reached be the marked ones.
 func (b *blockMeta) reachedLines() {
-	marks := &b.hdr.lineMarks
+	marks := &b.hdr().lineMarks
 	for l := 0; l < LinesPerBlock; l += 8 {
 		w := (*uint64)(unsafe.Pointer(&marks[l]))
 		*w = *w >> 1 & 0x0101010101010101

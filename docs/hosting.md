@@ -83,8 +83,10 @@ runtimes have come to hold as much, since the last one, as was live in the
 process then (`GOGC` percent of it), as Go does for its own heap; so a host that
 makes a runtime for each request and drops it holds, for a while, about as much
 again as it has live. `Close` gives the memory back at once, and the next
-runtime may take it over, which is faster than a cycle. The `OnClose` hooks of
-a dropped runtime do not run. Three things to know:
+runtime may take it over, which is faster than a cycle. The addresses that the
+memory had stay the process's until Go's collector has marked once more, which
+only a limit of the address space (`ulimit -v`) counts, and are used again before
+that. The `OnClose` hooks of a dropped runtime do not run. Three things to know:
 
 - With `GOGC=off` (`debug.SetGCPercent(-1)`) and no `GOMEMLIMIT` no cycle is
   asked for: the host's own `runtime.GC()` finds the dropped runtimes.

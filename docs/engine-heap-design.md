@@ -405,6 +405,59 @@ collector. So:
    `Heap.KeepAlive` after the last access or the native return
    (`TestHeapMappingOwnerLiveness`).
 
+### When its addresses go back
+
+An address the system has back may be Go's next. If Go's collector then comes
+upon a pointer from before, that is one into its own heap, to an object that is
+free or was never made, and it ends the process. Clearing the last pointer is
+not enough while it marks: the store that clears one hands the old pointer to
+the collector, which looks at it later, and what it has read before is with it
+still. So [`internal/addrwait`](../internal/addrwait/addrwait.go) has addresses
+wait. By what they were:
+
+| Memory | Pointers there are to it | Its addresses go back |
+|---|---|---|
+| a 32-bit chunk, a large object on 32-bit | in frames alone, for as long as a function works on it | at once, or, where Go marks, as that mark has ended |
+| a 32-bit heap's anchor page, a value stack, a 64-bit cage | also in the runtime, the states of the interpreter, the JIT's contexts: all cleared by closing | as a mark that began afterwards has ended |
+
+The pages of what waits go back at once. The first row is a rule for the code:
+**no structure has a pointer or a slice into a chunk or a large object.** What
+says where they are, `cageChunk`, `blockMeta`, `losEntry`, has the address as a
+number, and a pointer is made of it where it is used (`memAt`, `blockMeta.ptr`).
+Without that rule every chunk would wait for a whole mark. The second holds for
+a runtime that is dropped and not closed too, and for one whose making failed.
+
+- *A whole mark* is needed where something dead may have the pointer still, as
+  the interpreter's states of frames that a panic left. A dead object is not
+  marked, but a word of a frame may lead there by chance; what the mark finds
+  dead is swept before the next begins.
+- *Nothing waits after its mark.* What waits is looked at as each of Go's cycles
+  is counted, as more is given back and as a mapping is made. No goroutine stays
+  for it, and no cycle is begun, but where the system refuses a mapping while
+  something waits: then a whole one is run, and the system asked again
+  (`TestHeapsInTurnsWhileGoIsQuiet`). None is run within a collection of the
+  heap, nor on Go's goroutine for cleanups or finalizers: the refusal stands
+  there. That who asks for memory has no lock, for which others would wait as
+  long, is looked at in the tests' builds alone (`gopace.CheckLocks`).
+- *Go's heap needs addresses too*, and ends the process where it gets none. So
+  a heap's next mapping is made of a range that waits if one fits. Where none
+  does and more than 128 MB wait on 32-bit, or an eighth of a smaller space,
+  the mapping waits for the end of the mark that runs, and the script that needs
+  it stands still for as long as that takes (`TestGoHeapBesideWhatWaits`): no
+  limit of the engine's ends it, and it lasts what is left of the mark. The longest
+  in 20 runs of that test was 179 ms, beside a chain of four million pointers, which
+  Go's collector follows one by one, on a Ryzen 9 9950X3D2. Many
+  runtimes closed one after another may have more wait, no more than they had
+  themselves, until Go's next mark is over: a value stack each on 32-bit, and a
+  cage's addresses on 64-bit.
+- *What the system refuses to take back* waits with the rest and is given back
+  again after each cycle (`TestReleaseRefused`).
+
+`TestNoPointerIntoWhatIsGiven` keeps the rule. As memory goes back it has Go
+write down its whole heap (`debug.WriteHeapDump`), the variables and every
+frame with it, and looks for a pointer into that memory among all the words
+that Go's collector takes for one.
+
 ---
 
 ## Layouts
@@ -1569,7 +1622,11 @@ On a system of 32 bits a reference is an address, and so is each word looked
 up, and, since `ptrAt` adds to the first chunk's address, a distance from
 there, which is what the compiler keeps of a reference it reads twice. A
 value's halves are two words, which the compiler may lay anywhere, or keep one
-of, and the one with the reference tells by itself.
+of, and the one with the reference tells by itself. The addresses of Go's code
+and data are small there, and lie, read as such distances, in the chunks behind
+the first: a word of the stack that is one of them keeps one object, with all it
+leads to, for as long as its frame is there. That is one object a word at the
+most, and on 32 bits alone.
 
 A value that is held only as something made of it -- an index, a length, a
 slice of bytes in Go's memory -- is none of these. The audit finds that and not
@@ -1835,7 +1892,7 @@ a `vm.Value` out of a public value nor frees a slot. These are the entries:
 | `DebugPost`, `RequestPause`, a debugger target's `Detach` | queue a function, set a flag |
 | `Serialized` and its `Copy` ([clone.go](../clone.go)) | hold bytes and tokens, no reference of a heap |
 | `Atomics.notify` in another runtime, the timeout of a `waitAsync` | queue the number of the waiter's slot |
-| the cleanup that counts Go's cycles ([passed.go](../internal/gopace/passed.go)) | adds to a count, and has the runtimes that rest [looked through](#values-a-host-has-dropped) on a goroutine, which takes each as a collection of an idle runtime does |
+| the cleanup that counts Go's cycles ([passed.go](../internal/gopace/passed.go)) | adds to a count, asks for the cycle that came to be due while that one marked (`cycleEnded`), and has the runtimes that rest [looked through](#values-a-host-has-dropped) on a goroutine, which takes each as a collection of an idle runtime does |
 | a compile's worker | reads and writes [its job](#background-compiles) alone |
 
 A `Post` to a closed runtime calls the host's function with `ErrClosed` on the
@@ -2273,6 +2330,19 @@ collections if the runtime is busy by then. The last step, which sweeps, is the 
 an entry may wait for: 6.8 ms with 200 MB alive, where the others take 2. A host that
 calls often and allocates little makes none of the steps itself (`stepMark.byIdle`). As
 many runtimes as a quarter of the CPUs are collected at once.
+
+**In a process that goes on, it is collected sooner.** What a runtime at rest keeps of its
+garbage is in the process's peak as soon as the others have allocated as much, which on a
+busy machine is long before eight seconds have gone by. So the process has a second
+clock, of what it allocates (`gopace.Turns`): a turn is over once both kinds of heap have
+allocated what lives on both. A runtime that nobody has used from one turn to the next is
+at rest, and is collected as above if it is worth it, or if a cycle of Go's has [passed it
+by](#values-a-host-has-dropped) (`settle`, `lookAtSettling`, `TestSettledByTheTurns`). No
+cycle moves that clock (`TestTurns`), so that the cycle an idle collection asks for brings
+no other about; the collection itself allocates next to nothing. As many are collected at
+once as above, a quarter of the CPUs, however many are at rest. The eight seconds stand
+beside it, for a process that allocates nothing and so has no turns. The list has the
+runtimes by weak pointers, and a look at one keeps it for two of Go's cycles at the most.
 
 **It gives back what the turn's end keeps**, too. `Runtime.GC` keeps the blocks of a
 nursery, for the script that may run next; after an idle collection four heaps of a
@@ -2958,6 +3028,8 @@ drops each result would keep them all. So the engine looks after it:
    No count that was there does: Go's own (`MemStats.NumGC`) stops the world to be read,
    and those of the cycles that heaps have asked for (`gopace.Begun`, `gopace.Ended`)
    leave out all others.
+   A dropped value may be found alive a cycle later still: the last copy of a list stays in
+   registers, which Go's collector reads as pointers where it stops a goroutine.
 
    To register a weak pointer costs several times what giving a value does otherwise, and
    most values are dropped soon. So the cells of up to 32 values given one after another,
@@ -2979,12 +3051,25 @@ drops each result would keep them all. So the engine looks after it:
    in again (`PollGoGC`). The slots are looked through, and what they alone
    held is garbage as any other. Whether that is collected at once goes by the
    heap (`AfterGoCycle`):
-   - *A small one is:* 4 MiB in use or less. It costs about what Go's cycle
-     has, and a host that has Go collect finds realms, a `WeakRef`'s target and
+   - *A small one is,* of 4 MiB in use or less, after a cycle **that the host has Go
+     run**: a host that calls `runtime.GC` finds realms, a `WeakRef`'s target and
      iterators gone (`TestRealmsPerRequestAreCollected`,
-     `TestFinalizationRegistryIsCalled`). The realms the host has dropped since
-     the last major collection do not count, at the bytes each was made of:
-     they cost a collection next to nothing (`TestDroppedRealmsAreCollected`).
+     `TestFinalizationRegistryIsCalled`). Go counts the cycles it was made to run, and
+     the pace those of them that were asked for here, which it takes off
+     (`gopace.HostCycles`, `TestHostCycles`, `TestHostCyclesBesideOurs`). Where one of
+     Go's own ends just before, one asked for here is taken for the host's: a heap is
+     collected once too often. A host that calls `runtime.GC` in the moment between the
+     asking and the marking gets the cycle asked for here, and Go counts one. So the heap
+     that asked goes by its cycle as by the host's (`Heap.Asked`), its call being the one
+     that has just returned; what the host had dropped of another runtime then goes with
+     the next cycle, or as that one is left alone. After any other cycle, Go's own or
+     one asked for here, it is collected once it has made as much as it had in use, which
+     pays for the mark. A process of many runtimes has cycles all the time, for what each
+     of them does. One that has made less is **passed by**, and is collected once its
+     runtime is [left alone](#what-a-heap-keeps-when-nobody-calls-it)
+     (`TestGoCyclePaysForItself`). The realms the host has dropped since the last major
+     collection do not count, at the bytes each was made of: they cost a collection next
+     to nothing (`TestDroppedRealmsAreCollected`).
    - *A larger one is* once dropped realms are half of it, or where what Go's
      cycle found live **beyond what this heap counts there**, and this heap's use,
      have together come to twice what they were at the last major collection, and to
@@ -3050,6 +3135,29 @@ drops each result would keep them all. So the engine looks after it:
 
 ### What goes by Go's collector
 
+**What has died on Go's heap waits: for as much to be allocated as lives, or for the
+process to stand still.** The engine tells Go's collector of the memory there that its
+scripts' garbage kept, and has a cycle run for it. That cycle does not come at once. It
+comes when the process has allocated, on Go's heap and the engine heaps together, as much
+as lives on both (at `GOGC=100`; half of it at 50), or a second after it has stopped
+allocating. What a host may notice of it:
+
+- *Memory that a script let go of is still in the process's figures for a while.* It is
+  bounded: by the allocation of as much again as lives, as is Go's own garbage.
+- *A process that then does nothing gives it back a second or two later,* if it is
+  4 MB and a quarter of what lives on Go's heap, not at the next call
+  (`TestStillProcessLetsGoOfTheDead`).
+- *A host that wants it gone calls `Runtime.GC` and `runtime.GC`,* as before. After a cycle
+  that the host has Go run a small heap is collected, as it was
+  ([above](#values-a-host-has-dropped), with the one moment that is not so).
+- *Finalizers and cleanups of the host's own* on what a script held come with that cycle:
+  in a process that does nothing more, up to a second later than they did.
+- *Near `GOMEMLIMIT`* nothing waits: the rule at the end of this section is as it was.
+
+It had come as soon as Go's heap was past the goal reckoned without the dead, which
+each of many runtimes that let go of a little by turns brought about anew: a cycle marks
+all that lives, however little has died.
+
 Go paces its collector by what is allocated on its own heap, which a script no
 longer drives. Some things go by its cycles all the same, and package
 `gopace`, the process's, tells each what it needs (`TestPacer`,
@@ -3064,10 +3172,17 @@ longer drives. Some things go by its cycles all the same, and package
   allocated what is live on both (by `GOGC`). Nothing is collected for it.
 - **Go's goal for what has died since.** Go starts its next cycle at a goal set
   by what the last one found live, a load's trees among it. Once they are let
-  go of, the goal is reckoned anew without them, and a cycle is asked for if
-  Go's heap is past it: on a goroutine of its own, one at a time in the
+  go of, the goal is reckoned anew without them, and a cycle is asked for once
+  as much has been allocated there since the last as that goal is above what is left and
+  the engine heaps have in use; or, for a script that allocates nothing on Go's heap, once
+  both kinds of heap have allocated what lives on both. The dead do not count as allocated
+  (`TestPacer`). It runs on a goroutine of its own, one at a time in the
   process. The bytes are reckoned low, so that the goal is never under Go's
-  own rule for what really lives.
+  own rule for what really lives. In a process that stands still, which is looked at a
+  second after it was told of 4 MB or more, and again each second in which it allocated a
+  megabyte, the cycle comes by that look (`standsStill`). While a cycle marks, whoever's
+  it is, none is asked for, since it would be shared with who else asks: it is as that one
+  has ended (`cycleEnded`, `TestDueWhileGoMarks`).
   What a collection after one of Go's cycles lets go of (`AfterGoCycle`) is
   told so too: a realm the host has dropped was alive to that cycle, for the
   engine heap held it until it had seen the host's hold dead, and goes with the
@@ -3082,21 +3197,23 @@ longer drives. Some things go by its cycles all the same, and package
   `TestGoIsToldWhatDied`, `TestGoCyclesForWhatDied`). With `GOGC=off` no cycle is
   asked for.
 
-  One large program gains little by it: 16 that keep up to a million objects took
-  1.4% more instructions, most of those of 300,000 objects at a peak a tenth to a
-  quarter lower. It is for the process of many runtimes, of which each frees a
-  little on the heap they share. Eight runtimes in a process, but one in the last
-  row but one; medians of five runs on one processor of a Threadripper PRO 9985WX,
-  the peaks the highest:
+  It is for the process of many runtimes, of which each frees a little on the heap they
+  share. That what died waits for as much to be allocated, that a small heap is not
+  collected at each cycle, and that a runtime at rest is collected by turns, each gives up
+  something of the others: without the three, every cycle came at once and had every small
+  heap collected. That kept the peak lowest where all are at work, and took the most
+  instructions. The medians of ten runs each on a Ryzen 9 9950X3D2, the peaks the
+  highest of the ten:
 
-  | 10^9 instructions, peak | told | not told |
-  |---|---:|---:|
-  | one grows, the others rest | 8.75, 250 MB | 8.76, 262 MB |
-  | one grows and lets go, again and again | 21.25, 142 MB | 20.58, 178 MB |
-  | each has let go of much and rests, one goes on | 23.84, 231 MB | 21.58, 288 MB |
-  | each a little by turns | 41.73, 58 MB | 36.33, 81 MB |
-  | the host drops values it was given | 3.01, 33 MB | 2.55, 61 MB |
-  | the same with eight | 3.53, 127 MB | 3.48, 173 MB |
+  | 10^9 instructions, peak | 1 processor: each at once | as it is | 6 processors: each at once | as it is |
+  |---|---:|---:|---:|---:|
+  | eight runtimes, each lets go of a little by turns | 41.5, 60 MB | 31.6, 123 MB | 44.2, 64 MB | 30.5, 132 MB |
+  | each has let go of much and rests, one goes on | 23.4, 221 MB | 24.6, 149 MB | 24.2, 227 MB | 23.4, 131 MB |
+  | the host drops values that one gave it | 3.5, 31 MB | 3.3, 40 MB | 2.9, 33 MB | 4.1, 47 MB |
+  | the same with eight | 3.9, 124 MB | 3.7, 162 MB | 4.1, 130 MB | 3.8, 184 MB |
+
+  At six processors the third row's instructions are from 3.1 to 4.8 from run to run, at
+  1.05 to 1.43 thousand million cycles: threads that look for work.
 - **Runtimes dropped without `Close`.** One has a few hundred KB on Go's heap,
   however much its own holds, so that Go's goal may be hundreds of them away.
   What the engine heaps have come to hold since Go's last cycle -- blocks that
@@ -3406,8 +3523,10 @@ call, with values only a frame has.
 **When it is unmapped.** `Close()` has every later call answer `ErrClosed`.
 Every [entry](#go-code-and-the-collector) that can touch the heap or run script
 runs between `EnterEntry()` and a deferred `Exit()`, which count `entryDepth`.
-A close inside sets `releaseDue`, and the last `Exit` unmaps before it returns
-to the host, exactly once (`TestHeapDeferredCloseAllEntries`). This is apart
+A close inside sets `releaseDue`, and the last `Exit` gives the heap back before it
+returns to the host, exactly once (`TestHeapDeferredCloseAllEntries`): every page then,
+and the addresses once Go's collector has [marked
+anew](#when-its-addresses-go-back) (`TestEveryWayOutReleasesTheHeap`). This is apart
 from the [mapping's owner](#who-keeps-the-mapping), which only holds back the
 cleanup of a runtime nobody closed.
 

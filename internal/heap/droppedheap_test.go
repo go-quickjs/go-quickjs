@@ -80,15 +80,16 @@ func TestReleasedInParts(t *testing.T) {
 				}
 				return nil
 			},
-			Release: func(mem []byte) error {
-				if released++; len(mem) != 3*part+1 {
-					t.Errorf("%d bytes released", len(mem))
+			Release: func(_ uintptr, size uint64) error {
+				if released++; size != 3*part+1 {
+					t.Errorf("%d bytes released", size)
 				}
 				return nil
 			},
 		}
 		set = &mappingSet{hooks: hooks}
-		set.add(mappingEntry{raw: make([]byte, 3*part+1)})
+		mem := make([]byte, 3*part+1)
+		set.add(mappingEntry{base: sliceBase(mem), size: 3*part + 1})
 		want := 3
 		set.release(part)
 		switch all {
@@ -107,5 +108,6 @@ func TestReleasedInParts(t *testing.T) {
 		if given != want*part || released != 1 {
 			t.Errorf("all waited for %s: %d bytes given back and %d mappings released, want %d and 1", all, given, released, want*part)
 		}
+		runtime.KeepAlive(mem)
 	}
 }

@@ -20,8 +20,10 @@ import (
 // in a process with a collector of its own. The functions' code and syntax trees lie on
 // Go's heap, which would grow to twice what the dead ones keep there: Go's cycles find
 // about as much alive as one program is, by one runtime as by six, on one CPU as on
-// all. No cycle is asked for where Go's collector is off, and no collection made in
-// a runtime that is idle.
+// all. Most of them Go begins by itself, the process allocating there as it goes; those
+// that are asked for alone are where a limit alone has it run (TestGoIsToldWhatDied has a
+// process that allocates nothing on Go's heap). No cycle runs where the collector is off,
+// and no collection is made in a runtime that is idle.
 func TestGoCyclesForWhatDied(t *testing.T) {
 	t.Parallel()
 	const child = "QUICKJS_TEST_GO_CYCLES"
@@ -77,8 +79,8 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 			if tc.none && cycles != 0 { // where another case has one for each ten functions at the most
 				t.Errorf("%d cycles ran and %d were asked for, want none", cycles, asked)
 			}
-			if !tc.none && (asked == 0 || alive > tc.most) {
-				t.Errorf("%d cycles were asked for, and one found %.0f MB alive, want some, and at most %.0f", asked, alive, tc.most)
+			if !tc.none && (cycles == 0 || alive > tc.most) {
+				t.Errorf("%d cycles ran, and one found %.0f MB alive, want some, and at most %.0f", cycles, alive, tc.most)
 			}
 		})
 	}
@@ -86,8 +88,10 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 
 // TestGoIsToldWhatDied: Go's collector sets its goal by what it found alive, and what a
 // major collection has let go of there since is told it, so that a cycle comes for that
-// by itself, though the process allocates nothing more. A process of many runtimes had
-// up to twice the memory at its peak where nobody told.
+// once the process has allocated as much on both heaps as lives on them, though all of it
+// is the engine's: Go's own would never come. One that allocates nothing more has it when
+// it is still (TestStillProcessLetsGoOfTheDead). A process of many runtimes had up to
+// twice the memory at its peak where nobody told.
 func TestGoIsToldWhatDied(t *testing.T) {
 	// Serial: forces collections, in a process of its own.
 	const child = "QUICKJS_TEST_GO_TOLD"
@@ -115,16 +119,19 @@ func TestGoIsToldWhatDied(t *testing.T) {
 			t.Fatalf("no major collection was due: %v", err)
 		}
 	}
-	// Go's figures are looked at now and then, and what is asked for then runs
-	// on a goroutine of its own, which waits for a CPU as others do.
-	for start := time.Now(); gopace.Begun() == begun && time.Since(start) < 10*time.Second; time.Sleep(10 * time.Microsecond) {
-		if _, err := rt.Eval(`0`); err != nil {
+	// It lies on the engine heap alone, 100,000 objects of 24 bytes a turn.
+	const turn = 2400 << 10
+	lives, made := live+stats().OccupiedLineBytes, uint64(0)
+	for ; gopace.Begun() == begun && !gopace.Collecting(); made += turn {
+		if made > lives {
+			t.Fatalf("no cycle of Go's, whose last found %d MB alive, is asked for after most of it was let go of and %d MB were allocated, where %d lived on both heaps", live>>20, made>>20, lives>>20)
+		}
+		if _, err := rt.Eval(`for (let i = 0; i < 100000; i++) more = {i}`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if gopace.Begun() == begun {
-		t.Fatalf("no cycle of Go's, whose last found %d MB alive, is asked for after most of it was let go of", live>>20)
-	}
+	t.Logf("a cycle after %d MB, where %d lived on both heaps", made>>20, lives>>20)
+	// It runs on a goroutine of its own, which waits for a CPU as others do.
 	for gopace.Collecting() {
 		time.Sleep(time.Millisecond)
 	}

@@ -41,6 +41,46 @@ func mappedAt(t *testing.T, addr uintptr) bool {
 	return false
 }
 
+// residentIn is how many KB of the process's memory lie in the size bytes at base, where the
+// system says so (Linux).
+func residentIn(t *testing.T, base uintptr, size uint64) (kb int) {
+	t.Helper()
+	f, err := os.Open("/proc/self/smaps")
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	in := false
+	for s := bufio.NewScanner(f); s.Scan(); {
+		var from, to uintptr
+		var n int
+		if _, err := fmt.Sscanf(s.Text(), "%x-%x ", &from, &to); err == nil {
+			in = from < base+uintptr(size) && base < to
+		} else if _, err := fmt.Sscanf(s.Text(), "Rss: %d kB", &n); err == nil && in {
+			kb += n
+		}
+	}
+	return kb
+}
+
+// unmappedAfter has Go's collector run until the process has nothing mapped at addr, and
+// is after how many cycles at most that was, or 0 where twelve did not do.
+func unmappedAfter(t *testing.T, addr uintptr) int {
+	t.Helper()
+	for n := 1; n <= 6; n++ {
+		runtime.GC()
+		// What the cycle queued has run once a cleanup queued after it has.
+		ran := make(chan struct{})
+		runtime.SetFinalizer(new([64]byte), func(*[64]byte) { close(ran) })
+		runtime.GC()
+		<-ran
+		if !mappedAt(t, addr) {
+			return 2 * n
+		}
+	}
+	return 0
+}
+
 // wayOut is a runtime about to be ended, in TestEveryWayOutReleasesTheHeap.
 type wayOut struct {
 	rt *quickjs.Runtime
@@ -92,7 +132,9 @@ func (e wayOut) panics(fn func()) (p any) {
 // TestEveryWayOutReleasesTheHeap ends a runtime in each way a host or its
 // script has. The heap is released as the outermost call ends or in the
 // Close, with no help of Go's collector, and not before the call ends: what
-// is under way runs on the heap.
+// is under way runs on the heap. Its memory is the system's again then, all of
+// it; the addresses are once Go's collector has marked anew, which may have a
+// pointer to them until then (internal/addrwait).
 func TestEveryWayOutReleasesTheHeap(t *testing.T) {
 	// Serial: reads the process's mappings.
 	for _, tc := range []struct {
@@ -220,9 +262,9 @@ func TestEveryWayOutReleasesTheHeap(t *testing.T) {
 			defer rt.Close()
 			e := wayOut{rt, hostaccess.VM(rt), t}
 			e.eval(fillHeap)
-			base := e.vm.Heap().Base()
-			if runtime.GOOS == "linux" && bits.UintSize == 64 && !mappedAt(t, base) {
-				t.Fatal("the open runtime's heap is not mapped: the test tests nothing")
+			base, size := e.vm.Heap().Base(), e.vm.Heap().MemoryStats().ReservedAddressBytes
+			if runtime.GOOS == "linux" && bits.UintSize == 64 && (!mappedAt(t, base) || residentIn(t, base, size) < 512) {
+				t.Fatalf("the open runtime's heap is mapped: %t, with %d KB: the test tests nothing", mappedAt(t, base), residentIn(t, base, size))
 			}
 			e.set("stop", func() {
 				rt.Close()
@@ -232,8 +274,13 @@ func TestEveryWayOutReleasesTheHeap(t *testing.T) {
 			if n := e.vm.HeapUnmapCount(); !e.vm.HeapClosed() || n != 1 {
 				t.Errorf("the heap closed: %v, released %d times, want once", e.vm.HeapClosed(), n)
 			}
-			if bits.UintSize == 64 && mappedAt(t, base) {
-				t.Error("the heap's memory is still mapped")
+			if bits.UintSize == 64 {
+				if kb := residentIn(t, base, size); kb != 0 {
+					t.Errorf("%d KB of the heap's memory are the process's still", kb)
+				}
+				if unmappedAfter(t, base) == 0 {
+					t.Error("the heap's addresses are still mapped after twelve cycles of Go's")
+				}
 			}
 		})
 	}
@@ -256,17 +303,9 @@ func TestDroppedRuntimeReleasesItsHeap(t *testing.T) {
 	if !mappedAt(t, base) {
 		t.Fatal("the heap is not mapped: the test tests nothing")
 	}
-	for n := 1; n <= 6; n++ {
-		runtime.GC()
-		// What the cycle queued has run once a cleanup queued after it has.
-		ran := make(chan struct{})
-		runtime.SetFinalizer(new([64]byte), func(*[64]byte) { close(ran) })
-		runtime.GC()
-		<-ran
-		if !mappedAt(t, base) {
-			t.Logf("released after %d cycles at most", 2*n)
-			return
-		}
+	if n := unmappedAfter(t, base); n != 0 {
+		t.Logf("released after %d cycles at most", n)
+		return
 	}
 	t.Error("the heap of a runtime dropped twelve cycles ago is still mapped")
 }

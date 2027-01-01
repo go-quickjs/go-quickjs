@@ -2,6 +2,7 @@ package heap
 
 import (
 	"math/rand"
+	"runtime"
 	"slices"
 	"testing"
 	"unsafe"
@@ -14,17 +15,17 @@ func TestSweepLines(t *testing.T) {
 	t.Parallel()
 	mem := make([]uint64, 2*BlockSize/8)
 	base := (uintptr(unsafe.Pointer(&mem[0])) + BlockSize - 1) &^ (BlockSize - 1)
-	at := unsafe.Pointer(&mem[(base-uintptr(unsafe.Pointer(&mem[0])))/8])
+	defer runtime.KeepAlive(mem) // of which a block has the address alone
 	rng := rand.New(rand.NewSource(1))
 	for round := range 2000 {
 		const lines, first = LinesPerBlock, firstLine
-		b := &blockMeta{baseAddr: base, basePtr: at, hdr: (*blockHeader)(at)}
+		b := &blockMeta{baseAddr: base}
 		b.clearLineMarks()
 		// Runs of marked and unmarked lines, of any length up to most.
 		most := 1 + rng.Intn(1+rng.Intn(lines))
 		for l, mark := int(first), byte(rng.Intn(2)); l < lines; mark ^= 1 {
 			for n := 1 + rng.Intn(most); n > 0 && l < lines; n-- {
-				b.hdr.lineMarks[l] = mark
+				b.hdr().lineMarks[l] = mark
 				l++
 			}
 		}
@@ -33,7 +34,7 @@ func TestSweepLines(t *testing.T) {
 		for l := first; l < lines; l++ {
 			start := base + uintptr(l)*LineSize
 			switch n := len(want); {
-			case b.hdr.lineMarks[l] != 0:
+			case b.hdr().lineMarks[l] != 0:
 				used++
 			case n != 0 && want[n-1].end == start:
 				want[n-1].end += LineSize

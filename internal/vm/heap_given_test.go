@@ -1,0 +1,269 @@
+package vm
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/goheap"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// TestNoPointerIntoWhatIsGiven dumps Go's heap as the engine's gives memory back, and finds
+// no word in it, of those that Go's collector takes for pointers, that leads there: in no
+// object, not even a dead one, in no variable and in no frame of any goroutine (package
+// addrwait says why there may be none). On 32-bit a heap gives back chunks and large
+// objects while the script runs, and everywhere what is left as the runtime is closed, or
+// dropped.
+func TestNoPointerIntoWhatIsGiven(t *testing.T) {
+	// Serial: dumps the process's heap, and samples each object made (runtime.MemProfileRate).
+	if heap.StackInGo {
+		t.Skip("the engine's heap is Go's memory, which goes with the last pointer to it")
+	}
+	rate := runtime.MemProfileRate
+	runtime.MemProfileRate = 1
+	defer func() { runtime.MemProfileRate = rate }()
+	for _, c := range []struct {
+		name string
+		jit  bool
+		end  func(r *Runtime)
+		dead bool // what is dead has pointers still
+	}{
+		{"closed", false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }, false},
+		{"closed, with the JIT", true, func(r *Runtime) { r.Close(); r.ReleaseClosed() }, false},
+		{"its script unwound", false, func(r *Runtime) {
+			func() {
+				defer func() { recover() }()
+				r.Run(compileForTest(t, `for (const x of [1, 2, 3]) [x].forEach(function f(y) { new Array(9).fill(0).map(() => unwind(y)) })`))
+			}()
+			r.Close()
+			r.ReleaseClosed()
+		}, true},
+	} {
+		if c.jit && !jitBuilt {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			g := &givenRanges{t: t, dead: c.dead}
+			r := newTestRuntime(t, Config{JIT: c.jit, HeapHooks: &heap.ReserveHooks{OnRelease: g.given}})
+			g.stack = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
+			r.defMethod(r.global, "collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				r.heap.CollectAll()
+				return Undefined, nil
+			})
+			r.defMethod(r.global, "unwind", 1, func(*Runtime, Value, []Value) (Value, error) { panic("unwound") })
+			if _, err := r.Run(compileForTest(t, givenScript)); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.DrainJobs(); err != nil {
+				t.Fatal(err)
+			}
+			if v, err := r.Run(compileForTest(t, `kept.length`)); err != nil || v.Number() < 100 {
+				t.Fatalf("the script kept %v values (%v)", v, err)
+			}
+			// A runtime has pointers into its value stack: that they are found.
+			if d := g.read(g.stack, 1<<12); len(d.Words) == 0 {
+				t.Fatal("no pointer into the value stack is found while the runtime has it")
+			}
+			alive, chunks := g.looks, g.chunks
+			g.ending = true
+			c.end(r)
+			if g.looks == alive || g.stackGiven == 0 || chunkedHeap && (alive < 3 || chunks == 0) {
+				t.Errorf("the heap was dumped as %d ranges were given back while the script ran, with %d chunks given till then, and as %d were after, the value stack with %d", alive, chunks, g.looks-alive, g.stackGiven)
+			}
+			runtime.KeepAlive(r) // which a host may have for as long as it likes
+		})
+	}
+	t.Run("dropped", func(t *testing.T) {
+		g := &givenRanges{t: t, ending: true, dead: true}
+		least := 0 // on 64-bit the value stack's is the one range there is
+		if chunkedHeap {
+			least = 1
+		}
+		func() {
+			r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{OnRelease: g.given}})
+			g.stack = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
+			if _, err := r.Run(compileForTest(t, `globalThis.kept = []; for (let i = 0; i < 20; i++) kept.push(new Array(50000).fill(i))`)); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+			g.mu.Lock()
+			looks, stack := g.looks, g.stackGiven
+			g.off = stack != 0 && looks > least // what is left goes when it likes
+			done := g.off
+			g.mu.Unlock()
+			if done {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("of a runtime that was dropped %d ranges were looked at, the value stack with %d", looks, stack)
+			}
+			runtime.GC()
+		}
+	})
+	// refused is a runtime that hooks have not made whole, and reports whether they have.
+	refused := func(t *testing.T, hooks *heap.ReserveHooks) bool {
+		g := &givenRanges{t: t, ending: true, all: true}
+		hooks.OnRelease = g.given
+		r := newTestRuntime(t, Config{HeapHooks: hooks})
+		if r.initErr == nil {
+			g.off = true
+			return false
+		}
+		if g.looks == 0 {
+			t.Errorf("nothing was given back (%v)", r.initErr)
+		}
+		runtime.KeepAlive(r)
+		return true
+	}
+	t.Run("half made, with no room for the globals", func(t *testing.T) {
+		if !refused(t, &heap.ReserveHooks{MaxCageBytes: 1 << 20}) && chunkedHeap {
+			t.Error("a runtime was made in 1 MB: the test shows nothing")
+		}
+	})
+	// The system refuses memory at one commit after the other, until a runtime is made.
+	at := 1
+	for more := true; more && !t.Failed(); at++ {
+		more = false // where -run leaves the case out
+		t.Run(fmt.Sprintf("half made, refused commit %d", at), func(t *testing.T) {
+			commits := 0
+			more = refused(t, &heap.ReserveHooks{Commit: func([]byte) error {
+				if commits++; commits >= at {
+					return errors.New("refused")
+				}
+				return nil
+			}})
+			if !more && at < 3 {
+				t.Errorf("a runtime was made with %d commits: the test shows nothing", at)
+			}
+		})
+	}
+}
+
+// givenRanges looks for pointers into the ranges that a heap gives back.
+type givenRanges struct {
+	t          *testing.T
+	mu         sync.Mutex // a runtime that was dropped goes on another goroutine
+	stack      uint64     // where the value stack begins
+	ending     bool       // the runtime is being closed
+	dead       bool       // what is dead may have a pointer to the value stack
+	all        bool       // each range is looked at
+	off        bool       // none is
+	n, looks   int        // the ranges given that are no chunk, and those looked at
+	chunks     int        // those that are
+	stackGiven int
+}
+
+// read is a dump's words that lead to the size bytes at base.
+func (g *givenRanges) read(base, size uint64) *goheap.Dump {
+	g.t.Helper()
+	rate := runtime.MemProfileRate
+	runtime.MemProfileRate = 0
+	defer func() { runtime.MemProfileRate = rate }()
+	d, err := goheap.Read(g.t.TempDir(), func(v uint64) bool { return v-base < size })
+	if err != nil {
+		g.t.Error(err)
+		return new(goheap.Dump)
+	}
+	return d
+}
+
+func (g *givenRanges) given(base uintptr, size uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.off {
+		return
+	}
+	stack := g.stack-uint64(base) < size
+	if stack {
+		g.stackGiven++
+	}
+	// A dump stops the world for some milliseconds: of many gives these few are looked at.
+	n := &g.n
+	if chunkedHeap && size >= heap.ChunkSize { // no object of the script's is as large
+		n = &g.chunks
+	}
+	if *n++; !stack && !g.all && !slices.Contains([]int{1, 2, 5, 20, 50}, *n) && !(g.ending && *n%16 == 0) {
+		return
+	}
+	if g.looks++; stack && g.dead {
+		// The states of the frames that were left are nowhere but in those: this is the
+		// mark that addrwait has the range wait for (GiveLate).
+		runtime.GC()
+	}
+	d := g.read(uint64(base), size)
+	for i, w := range d.Words {
+		if i == 10 {
+			g.t.Errorf("and %d more", len(d.Words)-i)
+			break
+		}
+		where := w.In
+		switch {
+		case w.In == "frame":
+			where = "the frame of " + w.Func
+		case w.In != "object":
+			where = fmt.Sprintf("the program's variables (%s) at %#x", w.In, w.At+w.Off)
+		case w.Bucket != 0:
+			where = "an object made by " + strings.Join(d.Alloc[w.Bucket], " < ")
+		}
+		g.t.Errorf("the range %d of its kind, of %d bytes, is given back (closing: %v), and a pointer to its byte %d is at byte %d of the %d of %s", *n, size, g.ending, w.Value-uint64(base), w.Off, w.Size, where)
+	}
+}
+
+// givenScript makes what has room of its own in the heap, drops most of it and collects,
+// from within calls of each kind: what the frames below then have is there as memory goes.
+const givenScript = `
+globalThis.kept = [];
+const o = { a: 1, b: { c: 2 } }, m = new Map([[1, 2]]), s = new Set(['x']);
+class A { #p = 1; constructor(x) { this.x = x } get g() { return this.#p } m(y) { return this.x + y } }
+class B extends A { m(y) { return super.m(y) * 2 } }
+function* gen() { let i = 0; while (i < 50) yield i++ }
+async function later(n) { let t = 0; for (let i = 0; i < n; i++) t += await i; collect(); return t }
+function hot(n) {
+	let t = 0;
+	const f = new Float64Array(64), a = [];
+	for (let i = 0; i < n; i++) { f[i & 63] += i; a.push(i * 1.5); t += new B(i).m(1) + f[i & 63]; [t, a.last] = [t + 1, i]; o['k' + (i & 7)] = i }
+	return t + a.length;
+}
+const large = () => { for (let i = 0; i < 20; i++) new Array(20000 + i).fill(i) };
+let str = '';
+for (let i = 0; i < 3000; i++) str += 'abc' + i;
+for (let i = 0; i < 40; i++) {
+	hot(1500);
+	for (const v of gen()) kept.push({ v });
+	new Array(3000).fill(i);
+	m.set('k' + i, i); s.add(i);
+}
+kept.length = 200;
+collect();
+// Whole chunks. On 32-bit the scan of Go's stack takes the address of a function or a type for a
+// distance from the first chunk, and so may keep an object that nothing holds, for as long as
+// the frame is there: of one list that was all of them, and no chunk went. Of ten it is a tenth
+// for each such word, and most of the chunks go. That none does is an error still.
+(function () {
+	let lists = [];
+	for (let i = 0; i < 20000; i++) { if (i % 2000 == 0) lists.push([]); lists[lists.length - 1].push(new Array(100).fill(i)) }
+	while (lists.length) lists.pop();
+	collect(); collect();
+})();
+large();
+[3, 1, 2].sort((a, b) => { large(); collect(); return a - b });
+str.replace(/7a/, x => { large(); collect(); return x });
+JSON.stringify({ toJSON() { large(); collect(); return str + str } });
+JSON.parse('[1,2]', (k, v) => { large(); collect(); return v });
+for (const x of { *[Symbol.iterator]() { yield new Uint8Array(100000); large(); collect(); yield 1 } }) kept.push(x);
+new Proxy({}, { get: () => { large(); collect(); return 1 } }).x;
+new (class extends A { constructor() { super(new Array(30000).fill(0)); large(); collect() } });
+try { null.x } catch (e) { kept.push(e) } finally { large(); collect() }
+kept.push('x'.repeat(30000).split('').length, 'aXb'.repeat(5000).match(/X/g).length, 10n ** 200n, new DataView(new ArrayBuffer(5000)),
+	[...Array(500).keys()].map(String).join('-').toUpperCase(), [1, 2, 3].map(x => { try { throw x } catch (e) { return e } }), new WeakMap([[o, 1]]));
+large();
+later(100).then(v => { kept.push(v); large(); collect() });
+`

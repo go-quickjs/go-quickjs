@@ -4,13 +4,19 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // What only the package's own tests read of a heap, or make in one.
 
 // QJS_HEAP_FENCES=1 has every heap of the package's tests fence what it frees.
 func init() { fencesDefault = os.Getenv("QJS_HEAP_FENCES") == "1" }
+
+// Every mapping the package's tests make looks whether it is made under a lock.
+func init() { gopace.CheckLocks(time.Minute) }
 
 // unfenced skips a test of how much memory a heap keeps, gives back or asks the system
 // for, where every heap fences what it frees, and says why. A test of what is alive

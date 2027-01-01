@@ -11,14 +11,15 @@ var passed struct {
 	n     atomic.Uint64
 	armed atomic.Bool // there is an object whose cleanup is to count
 	asked atomic.Bool // somebody has asked since the last was counted
-	then  atomic.Pointer[func() bool]
+	then  []func() (more bool)
 }
 
 // Passed is how many of Go's cycles are known to have ended since the process first asked.
 // It may be fewer than there were, and never more: each is counted by an object made as
 // the one before was, which the cycle has found dead. So between the time at which Passed
 // is n and that at which it is n+2 lies the whole mark of a cycle at the least. While
-// nobody asks nothing is counted.
+// nobody asks nothing is counted, but where there is an engine heap: a cycle that is due
+// while another marks is asked for as that one has ended (cycleEnded).
 func Passed() uint64 {
 	if !passed.asked.Load() {
 		passed.asked.Store(true)
@@ -30,9 +31,9 @@ func Passed() uint64 {
 }
 
 // EachCycle has f called as each cycle is counted, on Go's goroutine for cleanups, and as
-// long as it returns true they are counted though nobody asks. There is one for the
-// process, set before there is any heap.
-func EachCycle(f func() (more bool)) { passed.then.Store(&f) }
+// long as it returns true they are counted though nobody asks. It is called as the program
+// is initialized.
+func EachCycle(f func() (more bool)) { passed.then = append(passed.then, f) }
 
 // awaitCycle has the next cycle counted. The object is not of those Go puts together with
 // others in one of 16 bytes, which would keep it.
@@ -43,8 +44,13 @@ func awaitCycle() {
 func cyclePassed() {
 	passed.n.Add(1)
 	more := passed.asked.Swap(false)
-	if f := passed.then.Load(); f != nil && (*f)() {
+	if cycleEnded() {
 		more = true
+	}
+	for _, f := range passed.then {
+		if f() {
+			more = true
+		}
 	}
 	if more {
 		awaitCycle()

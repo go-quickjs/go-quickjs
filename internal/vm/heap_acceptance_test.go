@@ -546,7 +546,7 @@ func TestHeapInitReservationFailure(t *testing.T) {
 			MapChunk: func(size uint64) ([]byte, error) {
 				return nil, errRefused
 			},
-			Release: func(b []byte) error {
+			Release: func(uintptr, uint64) error {
 				activeMaps--
 				return nil
 			},
@@ -590,7 +590,7 @@ func TestHeapInitReservationFailure(t *testing.T) {
 			Commit: func(b []byte) error {
 				return errRefused
 			},
-			Release: func(b []byte) error {
+			Release: func(uintptr, uint64) error {
 				leaked--
 				return nil
 			},

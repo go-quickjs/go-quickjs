@@ -1922,6 +1922,7 @@ func (r *Runtime) releaseClosed() {
 			r.test.released(r.stack)
 		}
 		r.stackTop, r.stackHigh = 0, 0
+		r.forgetStates()
 		r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
 	}
 	r.closeHeap()

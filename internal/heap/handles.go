@@ -463,6 +463,7 @@ func (h *Heap) noteAlive() {
 	t.own, t.givenThen = min(t.own, t.alive), t.given
 	t.heldThen, t.freedThen, t.asked = t.liveCount, t.freed, false
 	t.foundThen, t.unheard, t.told, t.madeThen = t.found, false, false, h.madeAll()
+	h.passedBy = false
 	t.payloads, t.broke = h.externs.goBytes, false
 	t.largeThen = h.largeInUse()
 	h.noteGoal()
@@ -640,7 +641,7 @@ func (h *Heap) waitDue(turns uint64) bool {
 func (h *Heap) waitForGo() bool {
 	t := &h.hostRoots
 	h.stats.CatchUps++
-	if gopace.Collect(h.goGC, nil) {
+	if h.goPace.Collect(h.goGC, nil) {
 		t.asked = true
 	}
 	start := spanclock.Now()
@@ -907,7 +908,7 @@ func (h *Heap) SnapshotHostRoots(fn func(cell *RootCell, val Value)) {
 // own (Rule 2 of "Values a host has dropped"), and reports false where one so
 // asked for is under way.
 func (h *Heap) triggerBackgroundGoGC() bool {
-	if !gopace.Collect(h.goGC, h.LookSoon) {
+	if !h.goPace.Collect(h.goGC, h.LookSoon) {
 		return false
 	}
 	h.hostRoots.madeSinceGoGC = 0

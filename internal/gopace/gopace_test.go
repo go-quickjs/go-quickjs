@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,11 +58,18 @@ func TestPacer(t *testing.T) {
 		{name: "Go has run a cycle since", p: pacer{alloc: 500 * mb, objects: 50 * mb, dropped: 40 * mb}, g: figuresOf(1, 50*mb, 50*mb, 100)},
 		{name: "however much the engine allocates, nothing being dropped", p: pacer{alloc: 9000 * mb, objects: 50 * mb}, g: figuresOf(0, 50*mb, 99*mb, 100), whole: true},
 		{name: "a little of what was live dropped", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100)},
-		{name: "past the goal without it", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 180*mb, 100), whole: false, due: true},
-		{name: "half of what was live dropped", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
-		{name: "more dropped than was live", p: pacer{objects: 100 * mb, dropped: 500 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
-		{name: "half of what is live told dead, the first look after a cycle", p: pacer{objects: 100 * mb, told: 50 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100), due: true},
-		{name: "half of what is live told dead before the last cycle had marked", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 50 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100), due: true},
+		{name: "past the goal without it", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 190*mb, 100), whole: false, due: true},
+		{name: "half of what was live dropped, nothing allocated since", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100)},
+		{name: "as much allocated as is left", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 150*mb, 100), due: true},
+		{name: "not as much as is left on both heaps", p: pacer{objects: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 169*mb, 100)},
+		{name: "as much as is left on both", p: pacer{objects: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100), due: true},
+		{name: "a little dropped, less than lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, engine: 109 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
+		{name: "a little dropped, what lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, engine: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100), due: true},
+		{name: "nothing dropped, the same allocated", p: pacer{objects: 100 * mb, inUse: 20 * mb, engine: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
+		{name: "half dropped by one to be left unused", p: pacer{objects: 100 * mb, dropped: 50 * mb, back: true}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
+		{name: "more dropped than was live, nothing allocated since", p: pacer{objects: 100 * mb, dropped: 500 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
+		{name: "half of what is live told dead, the first look after a cycle", p: pacer{objects: 100 * mb, told: 50 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
+		{name: "half of what is live told dead before the last cycle had marked", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 50 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
 		{name: "a little of it, more before the cycle began", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 10 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100)},
 		{name: "a small heap", p: pacer{objects: 3 * mb, dropped: 3 * mb}, g: figuresOf(0, 3*mb, 3*mb, 100)},
 		{name: "heaps grown by less than is live on both", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 389 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100)},
@@ -76,6 +85,7 @@ func TestPacer(t *testing.T) {
 		{name: "near the limit, the last cycle just over", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 81 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb))},
 		{name: "near the limit, the last cycle just over, as much grown as it found alive", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 80 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)), due: true},
 		{name: "as much, not a sixteenth of the limit", p: pacer{objects: 2 * mb, grown: 9 * mb, all: 160 * mb}, g: tired(limited(figuresOf(0, 2*mb, 2*mb, off), 50*mb))},
+		{name: "near the limit, a sixteenth of it dead", p: pacer{objects: 20 * mb, dropped: 10 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 20*mb, off), 50*mb), due: true},
 		{name: "not near the limit", p: pacer{objects: 20 * mb, grown: 90 * mb, all: 99 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)},
 		{name: "near the limit at GOGC=100", p: pacer{objects: 100 * mb, grown: 10 * mb, all: 50 * mb}, g: limited(figuresOf(0, 100*mb, 100*mb, 100), 110*mb), due: true},
 	} {
@@ -900,4 +910,82 @@ func TestLetBeginWaitsForItsOwn(t *testing.T) {
 		}
 		<-other
 	}
+}
+
+// TestRun: a cycle run where the caller stands is none of the host's, and there is none
+// under a Hold, nor on a goroutine of Go's that runs cleanups or finalizers.
+func TestRun(t *testing.T) {
+	// Serial: runs cycles of Go's collector and counts them.
+	cycles := func() uint64 { all, _ := ran(); return all }
+	host, was := HostCycles(), cycles()
+	if !Run() || cycles() == was {
+		t.Error("none was run")
+	}
+	if n := HostCycles() - host; n != 0 {
+		t.Errorf("%d cycles are taken for the host's", n)
+	}
+	refused := func(where string) {
+		t.Helper()
+		was := cycles()
+		if Run() || cycles() != was {
+			t.Errorf("one was run %s", where)
+		}
+	}
+	release := Hold()
+	refused("under a hold")
+	release()
+
+	on := make(chan bool)
+	runtime.AddCleanup(new([4]uint64), func(int) { on <- Run() }, 0)
+	runtime.SetFinalizer(new([4]uint64), func(*[4]uint64) { on <- Run() })
+	runtime.GC()
+	for range 2 {
+		select {
+		case ran := <-on:
+			if ran {
+				t.Error("one was run on a goroutine that runs cleanups or finalizers")
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("neither a cleanup nor a finalizer was called")
+		}
+	}
+	if OnCleanup() {
+		t.Error("the test's goroutine is taken for one that runs cleanups")
+	}
+	if !Run() {
+		t.Error("none was run once all that is over")
+	}
+}
+
+// TestUnlocked: where the tests look, a lock that is let go of is waited for, and one that
+// is not panics with its name.
+func TestUnlocked(t *testing.T) {
+	// Serial: how long is waited for a lock is the process's.
+	defer CheckLocks(CheckLocks(time.Minute))
+	var mu sync.Mutex
+	mu.Lock()
+	time.AfterFunc(5*time.Millisecond, mu.Unlock)
+	Unlocked("the test's", &mu)
+	if !mu.TryLock() {
+		t.Fatal("the lock is left locked")
+	}
+	CheckLocks(time.Millisecond)
+	panics := func(of string, f func()) {
+		t.Helper()
+		defer func() {
+			if s, _ := recover().(string); !strings.Contains(s, of+" is locked") {
+				t.Errorf("panicked with %q, want that %s is locked", s, of)
+			}
+		}()
+		f()
+	}
+	panics("the test's", func() { Unlocked("the test's", &mu) })
+	own.mu.Lock()
+	panics("gopace's own", func() { Run() })
+	own.mu.Unlock()
+	pace.mu.Lock()
+	panics("gopace's pace", func() { Run() })
+	pace.mu.Unlock()
+	CheckLocks(0)
+	Unlocked("the test's", &mu)
 }

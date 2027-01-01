@@ -194,8 +194,7 @@ func scanHas(h *Heap, p unsafe.Pointer) bool {
 	if is64Bit == 1 {
 		return true // the addresses are the heap's until it closes
 	}
-	_, ok := h.cage.dir.ValidateAndSlice(uintptr(p), 1)
-	return ok
+	return h.cage.dir.has(uintptr(p), 1)
 }
 
 // scanForms are the forms a variable of Go may hold a reference in, the only

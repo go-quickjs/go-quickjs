@@ -67,6 +67,7 @@ func (h *Heap) NewValueStack(maxSlots uint32) (*ValueStack, error) {
 	}
 	// Commit an initial page so slot 0 is immediately addressable.
 	if err := s.commitTo(1); err != nil {
+		s.mem, s.basePtr = nil, nil // which Close does not find
 		return nil, err
 	}
 	h.stacks = append(h.stacks, s)

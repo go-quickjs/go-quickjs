@@ -245,6 +245,7 @@ func initImmortal32() error {
 			page = 4096
 		}
 		size := alignUp64(BlockSize/2, page) // 16 KiB (or 1 OS page)
+		// Never given back: a runtime whose host keeps its values has references there.
 		mem, err := osMapChunk(size)
 		if err != nil {
 			immortalState.err = err
@@ -255,7 +256,8 @@ func initImmortal32() error {
 			return Ref(base + uintptr(off))
 		})
 		if err := osProtectReadOnly(mem); err != nil {
-			_ = osRelease(mem)
+			mem = nil
+			osSystem.Give(base, size)
 			immortalState.err = err
 			return
 		}

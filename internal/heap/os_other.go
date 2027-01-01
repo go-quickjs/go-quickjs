@@ -21,6 +21,11 @@ const osReserveAlign = 64 << 10
 // paced by it as by the rest, so that package gopace is told nothing of it.
 const goMemory = true
 
+// memHold keeps memory of Go's, of which else there is the address alone.
+type memHold []byte
+
+func holdMem(mem []byte) memHold { return mem }
+
 // osPage is the page of Go's allocator: a large object's memory is a number of
 // these, where WebAssembly's own are 64 KB.
 func osPage() int { return 8 << 10 }
@@ -39,7 +44,7 @@ func osMapChunk(size uint64) ([]byte, error) { return make([]byte, size), nil }
 func osCommit(mem []byte) error              { return nil }
 func osDecommit(mem []byte) error            { clear(mem); return nil }
 func osProtectReadOnly(mem []byte) error     { return nil }
-func osRelease(mem []byte) error             { return nil }
+func osRelease(uintptr, uint64) error        { return nil }
 
 // osDiscard keeps mem: it is Go's.
 func osDiscard(mem []byte) error { return nil }

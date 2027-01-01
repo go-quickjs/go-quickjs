@@ -222,6 +222,16 @@ func (h *Heap) lastInUse() uint64 { return h.lastMajorInUse + h.hostRoots.held.b
 // what lives, and a realm of its own for each request is what a host counts on
 // having back.
 //
+// That is for a cycle the host has Go run (gopace.HostCycles). After another, Go's own
+// or one that was asked for here, a small heap is collected once it has made as much as
+// it had in use, which pays for the mark: a process of many runtimes has cycles all the
+// time, for what each of them does, and each cycle would have all of them mark what has
+// not changed. One that has made less is passed by, and collected once the runtime is
+// left alone (IdleWorth). A cycle that this heap asked for counts as the host's, who may
+// have had Go run one as the call returned and so got this one (gopace.Heap.Asked). Where
+// that was another runtime's call, what the host dropped here goes after the next cycle, or
+// once the runtime is left alone.
+//
 // A larger heap is collected where the realms dropped are half of it or more,
 // and where what is alive on Go's heap beyond what the heap counts there has grown
 // by as much as that and the heap itself were at its last major collection, and the
@@ -249,7 +259,14 @@ func (h *Heap) cycleTells() bool {
 	freed := h.droppedFreed()
 	grown := h.goGrown(gopace.Live())
 	inUse, dropped := h.inUse(), h.hostRoots.dropped
-	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && !grown && !freed {
+	made, hosts, asked := h.madeAll()-h.hostRoots.madeThen, gopace.HostCycles(), h.goPace.Asked()
+	small := inUse <= h.cfg.MajorMinBytes+dropped
+	paid := made >= h.lastInUse() || hosts > h.hostCycles || asked
+	h.hostCycles = max(h.hostCycles, hosts)
+	if !(small && paid) && (dropped == 0 || inUse > 2*dropped) && !grown && !freed {
+		if small && !h.passedBy && (made != 0 || h.DroppedWaits()) {
+			h.passedBy, h.idleWanted = true, true
+		}
 		h.noteGoal()
 		return false
 	}

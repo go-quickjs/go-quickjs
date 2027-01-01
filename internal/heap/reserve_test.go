@@ -83,20 +83,19 @@ func TestCageFreeAccounting(t *testing.T) {
 	type span struct {
 		ref Ref
 		mem []byte
-		raw []byte
 	}
 	var spans []span
 	for i := range 40 {
-		ref, mem, raw, err := h.cage.allocLOSSpan(uint64(1+i%7)<<16, true)
+		ref, mem, err := h.cage.allocLOSSpan(uint64(1+i%7)<<16, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		spans = append(spans, span{ref, mem, raw})
+		spans = append(spans, span{ref, mem})
 	}
 	for _, step := range []int{3, 2, 1} {
 		for i := 0; i < len(spans); i += step {
 			if s := spans[i]; s.mem != nil {
-				h.cage.freeLOSSpan(s.ref, s.mem, s.raw, 0)
+				h.cage.freeLOSSpan(s.ref, uint64(len(s.mem)), 0)
 				spans[i].mem = nil
 			}
 		}

@@ -54,10 +54,9 @@ func (c *cage) keep() bool {
 	if full || osDecommit(c.mem[c.stackFloor:]) != nil {
 		return false
 	}
-	clear(ch.mem[:used])
+	clear(ch.mem()[:used])
 	k := &cage{
 		owner:        c.owner,
-		raw:          c.raw,
 		mem:          c.mem,
 		basePtr:      c.basePtr,
 		baseAddr:     c.baseAddr,

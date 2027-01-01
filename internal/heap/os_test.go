@@ -41,7 +41,8 @@ func TestLargeObjectSpansReadZero(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mem := h.youngLOS[len(h.youngLOS)-1].mem[RawArrayHdrSize:]
+			e := h.youngLOS[len(h.youngLOS)-1]
+			mem := memAt(h.cage.addrOf(e.ref), e.spanSize)[RawArrayHdrSize:]
 			for k, b := range mem {
 				if b != 0 {
 					t.Fatalf("decommit refused %v: byte %d of large object %d (%#x) is %#x as it is made", refused, k, i, ref, b)

@@ -32,9 +32,10 @@ func (h *Heap) SinceGivenBack() uint64 {
 }
 
 // IdleWorth reports whether CollectIdle is worth it: also where the host has dropped
-// values, each of which may have kept most of what is in use.
+// values, each of which may have kept most of what is in use, and where a cycle of Go's
+// has passed the heap by (AfterGoCycle).
 func (h *Heap) IdleWorth() bool {
-	return !h.closed && !h.ended && (h.SinceGivenBack() >= max(idleLeast, h.inUse()/8) || h.DroppedWaits() && h.inUse() >= idleLeast)
+	return !h.closed && !h.ended && (h.SinceGivenBack() >= max(idleLeast, h.inUse()/8) || h.passedBy || h.DroppedWaits() && h.inUse() >= idleLeast)
 }
 
 // noteMade is where what has been allocated is counted: past idleAt the heap wants
@@ -59,7 +60,7 @@ func (h *Heap) IdleWanted() bool {
 func (h *Heap) WantIdle() { h.idleWanted = true }
 
 // IdleSoon reports whether the heap has allocated enough for that.
-func (h *Heap) IdleSoon() bool { return h.SinceGivenBack() >= idleLeast }
+func (h *Heap) IdleSoon() bool { return h.passedBy || h.SinceGivenBack() >= idleLeast }
 
 // CalledSince reports whether a call of the host's has begun since it was last
 // asked.
@@ -175,7 +176,7 @@ func (h *Heap) GiveFree() {
 		free = free[n:]
 		at := uint64(run[0].baseAddr - ch.base)
 		from, to := alignUp64(at, osPageSize), (at+uint64(n)*BlockSize)&^(osPageSize-1)
-		if from >= to || c.hooks.discard(ch.mem[from:to]) != nil {
+		if from >= to || c.hooks.discard(ch.mem()[from:to]) != nil {
 			continue
 		}
 		for _, blk := range run {

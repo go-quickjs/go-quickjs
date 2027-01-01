@@ -4,7 +4,6 @@ import (
 	"errors"
 	"runtime"
 	"testing"
-	"unsafe"
 )
 
 // TestHeapBuildsEverywhere verifies that internal/heap compiles and allocates
@@ -89,7 +88,7 @@ func TestHeapDefaultReservation(t *testing.T) {
 		LiveRuntimeCount: func() int64 { return 1 },
 		Reserve: func(size uint64) ([]byte, error) {
 			attempts = append(attempts, size)
-			if len(attempts) == 1 {
+			if size == attempts[0] { // which it may ask for again, as what other heaps gave back has gone
 				return nil, errors.New("simulated ENOMEM")
 			}
 			return osReserve(size)
@@ -310,7 +309,7 @@ func TestHeap32BitSingleBase(t *testing.T) {
 
 // TestHeap32BitMappingDir verifies the overflow-safe uint64 bounds checks of
 // mappingDir: accepts first/last valid offsets and exact-end empty
-// ranges without forming out-of-bounds pointers, and rejects null, addresses
+// ranges, and rejects null, addresses
 // below base, gaps, released chunks, one-byte overruns, and wraparound sums
 // (off=16, extent=0xfffffff8).
 func TestHeap32BitMappingDir(t *testing.T) {
@@ -319,11 +318,6 @@ func TestHeap32BitMappingDir(t *testing.T) {
 	var dir mappingDir
 	b1 := make([]byte, 4096)
 	b2 := make([]byte, 8192)
-	b1[0] = 0x11
-	b1[4095] = 0x22
-	b2[0] = 0x33
-	b2[8191] = 0x44
-
 	dir.insert(b1)
 	dir.insert(b2)
 
@@ -331,7 +325,7 @@ func TestHeap32BitMappingDir(t *testing.T) {
 	base2 := sliceBase(b2)
 
 	// Null Ref rejected.
-	if _, ok := dir.ValidateAndSlice(0, 8); ok {
+	if dir.has(0, 8) {
 		t.Fatal("null addr accepted")
 	}
 	// Address below base rejected before subtraction.
@@ -340,45 +334,45 @@ func TestHeap32BitMappingDir(t *testing.T) {
 		minBase = base2
 	}
 	if minBase > 16 {
-		if _, ok := dir.ValidateAndSlice(minBase-16, 8); ok {
+		if dir.has(minBase-16, 8) {
 			t.Fatal("addr below lowest base accepted")
 		}
 	}
 	// First and last valid offsets accepted.
-	if s, ok := dir.ValidateAndSlice(base1, 1); !ok || len(s) != 1 || s[0] != 0x11 {
-		t.Fatalf("first byte: ok=%v s=%x", ok, s)
+	if !dir.has(base1, 1) {
+		t.Fatal("first byte rejected")
 	}
-	if s, ok := dir.ValidateAndSlice(base1+4095, 1); !ok || len(s) != 1 || s[0] != 0x22 {
-		t.Fatalf("last byte: ok=%v s=%x", ok, s)
+	if !dir.has(base1+4095, 1) {
+		t.Fatal("last byte rejected")
 	}
-	if s, ok := dir.ValidateAndSlice(base2+8191, 1); !ok || len(s) != 1 || s[0] != 0x44 {
-		t.Fatalf("second slice last byte: ok=%v s=%x", ok, s)
+	if !dir.has(base2+8191, 1) {
+		t.Fatal("second slice last byte rejected")
 	}
 	// Exact-end empty range accepted without panicking; past-end empty range rejected.
-	if s, ok := dir.ValidateAndSlice(base1+4096, 0); !ok || len(s) != 0 {
-		t.Fatalf("exact-end empty range: ok=%v len=%d", ok, len(s))
+	if !dir.has(base1+4096, 0) {
+		t.Fatal("exact-end empty range rejected")
 	}
 	// Past the higher of the two, for Go may put one right after the other.
-	if _, ok := dir.ValidateAndSlice(max(base1+4096, base2+8192)+1, 0); ok {
+	if dir.has(max(base1+4096, base2+8192)+1, 0) {
 		t.Fatal("past-end empty range accepted")
 	}
 	// One-byte overrun rejected.
-	if _, ok := dir.ValidateAndSlice(base1+4095, 2); ok {
+	if dir.has(base1+4095, 2) {
 		t.Fatal("one-byte overrun accepted")
 	}
 	// 32-bit wraparound sum (off=16, extent=0xfffffff8) rejected.
-	if _, ok := dir.ValidateAndSlice(base1+16, 0xfffffff8); ok {
+	if dir.has(base1+16, 0xfffffff8) {
 		t.Fatal("32-bit wraparound extent accepted")
 	}
 	// 64-bit wraparound sum rejected.
-	if _, ok := dir.ValidateAndSlice(base1+16, ^uint64(0)-7); ok {
+	if dir.has(base1+16, ^uint64(0)-7) {
 		t.Fatal("64-bit wraparound extent accepted")
 	}
 	// Removed chunk rejected.
 	dir.remove(base1)
-	if _, ok := dir.ValidateAndSlice(base1, 1); ok {
+	if dir.has(base1, 1) {
 		t.Fatal("released chunk accepted")
 	}
-	_ = unsafe.Pointer(&b1[0])
-	_ = unsafe.Pointer(&b2[0])
+	runtime.KeepAlive(b1)
+	runtime.KeepAlive(b2)
 }

@@ -87,7 +87,7 @@ func TestUnusedBlocksAreNotTouched(t *testing.T) {
 			t.Errorf("round %d: %d blocks are free, want %d", round, n, blocksPerChunk-1)
 		}
 		pages := max(1, 4096/os.Getpagesize())
-		if n := residentPages(t, h.cage.chunks[0].mem); n > pages {
+		if n := residentPages(t, h.cage.chunks[0].mem()); n > pages {
 			t.Errorf("round %d: %d pages of the chunk are backed, want %d", round, n, pages)
 		}
 	}

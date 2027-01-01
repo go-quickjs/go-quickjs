@@ -14,6 +14,11 @@ const osReserveAlign = 64 << 10 // Windows VirtualAlloc reservation granularity
 // goMemory is whether a heap's memory is of Go's heap.
 const goMemory = false
 
+// memHold is nothing where memory is the system's: an address says where it is.
+type memHold struct{}
+
+func holdMem([]byte) memHold { return memHold{} }
+
 // osPage is the unit memory is asked for by.
 func osPage() int { return os.Getpagesize() }
 
@@ -22,7 +27,7 @@ func osReserve(size uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return osBytes(addr, size), nil
+	return memAt(addr, size), nil
 }
 
 func osMapChunk(size uint64) ([]byte, error) {
@@ -30,7 +35,7 @@ func osMapChunk(size uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return osBytes(addr, size), nil
+	return memAt(addr, size), nil
 }
 
 func osCommit(mem []byte) error {
@@ -56,18 +61,8 @@ func osProtectReadOnly(mem []byte) error {
 	return windows.VirtualProtect(uintptr(unsafe.Pointer(unsafe.SliceData(mem))), uintptr(len(mem)), windows.PAGE_READONLY, &old)
 }
 
-func osRelease(mem []byte) error {
-	if len(mem) == 0 {
-		return nil
-	}
-	return windows.VirtualFree(uintptr(unsafe.Pointer(unsafe.SliceData(mem))), 0, windows.MEM_RELEASE)
-}
-
-// osBytes views OS-owned memory at addr as a byte slice without converting a
-// uintptr into a Go heap pointer.
-func osBytes(addr uintptr, size uint64) []byte {
-	p := *(*unsafe.Pointer)(unsafe.Pointer(&addr))
-	return unsafe.Slice((*byte)(p), size)
+func osRelease(base uintptr, _ uint64) error {
+	return windows.VirtualFree(base, 0, windows.MEM_RELEASE)
 }
 
 var discardVirtualMemory = windows.NewLazySystemDLL("kernel32.dll").NewProc("DiscardVirtualMemory")

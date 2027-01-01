@@ -4,12 +4,18 @@ package heap
 
 import (
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
 // goMemory is whether a heap's memory is of Go's heap.
 const goMemory = false
+
+// memHold is nothing where memory is the system's: an address says where it is.
+type memHold struct{}
+
+func holdMem([]byte) memHold { return memHold{} }
 
 // osPage is the unit memory is asked for by.
 func osPage() int { return os.Getpagesize() }
@@ -19,12 +25,25 @@ const osReserveAlign = 64 << 10 // 64 KB satisfies 32 KB block alignment everywh
 // osReserve reserves size bytes of virtual address space with PROT_NONE and
 // no swap reservation where supported.
 func osReserve(size uint64) ([]byte, error) {
-	return unix.Mmap(-1, 0, int(size), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANON|mapNoReserve)
+	return mapAt(nil, size, unix.PROT_NONE, mapNoReserve)
 }
 
 // osMapChunk maps size bytes of readable and writable anonymous OS memory.
 func osMapChunk(size uint64) ([]byte, error) {
-	return unix.Mmap(-1, 0, int(size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	return mapAt(nil, size, unix.PROT_READ|unix.PROT_WRITE, 0)
+}
+
+// mapAt maps size bytes, at p if it is not nil. By addresses (MmapPtr, MunmapPtr), and not
+// with unix.Mmap and unix.Munmap, which note each mapping's slice in a map, a package's
+// variable, and take it out only once the memory is unmapped: Go's heap may have the
+// address by then, and a mark of its collector finds it in the map, or in what the write
+// barrier noted as the entry went (package addrwait).
+func mapAt(p unsafe.Pointer, size uint64, prot, flags int) ([]byte, error) {
+	p, err := unix.MmapPtr(-1, 0, p, uintptr(size), prot, unix.MAP_PRIVATE|unix.MAP_ANON|flags)
+	if err != nil {
+		return nil, err
+	}
+	return unsafe.Slice((*byte)(p), size), nil
 }
 
 // osCommit makes a previously reserved or decommitted region readable and writable.
@@ -43,10 +62,7 @@ func osProtectReadOnly(mem []byte) error {
 	return unix.Mprotect(mem, unix.PROT_READ)
 }
 
-// osRelease unmaps an entire OS mapping returned by osReserve or osMapChunk.
-func osRelease(mem []byte) error {
-	if len(mem) == 0 {
-		return nil
-	}
-	return unix.Munmap(mem)
+// osRelease unmaps the size bytes at base, a whole mapping of osReserve's or osMapChunk's.
+func osRelease(base uintptr, size uint64) error {
+	return unix.MunmapPtr(*(*unsafe.Pointer)(unsafe.Pointer(&base)), uintptr(size))
 }

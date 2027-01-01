@@ -1,0 +1,372 @@
+package heap
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
+)
+
+// TestGivenMemoryIsTakenZero has memory that was written, whose pages were given back and
+// whose addresses were kept, taken again: it holds zeros, on every system, and may be
+// written.
+func TestGivenMemoryIsTakenZero(t *testing.T) {
+	t.Parallel()
+	if goMemory {
+		t.Skip("it goes back with the last pointer to it")
+	}
+	const size = 4 << 20
+	mem, err := osMapChunk(size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := sliceBase(mem)
+	defer func() {
+		if err := osRelease(base, size); err != nil {
+			t.Errorf("not released: %v", err)
+		}
+	}()
+	for round := range 3 {
+		for i, b := range mem {
+			if b != 0 {
+				t.Fatalf("round %d: byte %d is %#x", round, i, b)
+			}
+		}
+		for i := range mem {
+			mem[i] = 0xa5
+		}
+		if err := osSystem.Empty(base, size); err != nil {
+			t.Fatalf("the pages are not given back: %v", err)
+		}
+		if err := osCommit(mem); err != nil {
+			t.Fatalf("they are not to be had again: %v", err)
+		}
+	}
+}
+
+// TestReleaseRefused: a mapping that the system refuses to take back is not lost. The heap
+// is without it, and it is given back again, once, as one of Go's cycles has ended.
+func TestReleaseRefused(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	if goMemory {
+		t.Skip("Go's collector frees it")
+	}
+	unfenced(t, "what is freed waits")
+	var refuse atomic.Bool
+	var mu sync.Mutex
+	kept, twice := map[uintptr]uint64{}, 0 // the mappings that were refused and not taken since
+	hooks := &ReserveHooks{Release: func(base uintptr, size uint64) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if refuse.Load() {
+			kept[base] = size
+			return errors.New("too many mappings")
+		}
+		if err := osRelease(base, size); err != nil {
+			twice++
+			return nil
+		}
+		delete(kept, base)
+		return nil
+	}}
+	left := func() (n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		if twice != 0 {
+			t.Fatalf("%d mappings were given back again after they had gone", twice)
+		}
+		return len(kept)
+	}
+	goes := func(what string) {
+		t.Helper()
+		if left() == 0 {
+			t.Fatalf("%s: no mapping was refused", what)
+		}
+		refuse.Store(false)
+		for end := time.Now().Add(10 * time.Second); left() != 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: %d mappings that were refused are not given back again", what, left())
+			}
+			runtime.GC()
+		}
+	}
+	h, err := New(Config{Hooks: hooks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveRoots(h)
+	if is64Bit == 0 {
+		before := h.cage.committedBytes
+		if _, err := h.AllocRawArray(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		refuse.Store(true)
+		h.CollectAll()
+		if at := h.cage.committedBytes; at > before {
+			t.Errorf("%d bytes count as committed, %d before what was refused was made", at, before)
+		}
+		goes("a large object")
+		h.VerifyHeap()
+	}
+	refuse.Store(true)
+	h.Close()
+	goes("a heap that is closed")
+}
+
+// TestGoHeapBesideWhatWaits has a heap give large objects back as fast as it makes them, in
+// a process of few addresses and while Go's collector always marks, so that they wait for
+// it; and Go's own heap asks for much of what is left all the while. Go ends the process
+// where the system refuses that.
+func TestGoHeapBesideWhatWaits(t *testing.T) {
+	// Serial: forces collections (runtime.GC), if in a process of its own, and has four CPUs busy.
+	const child = "HEAP_TEST_GO_BESIDE_WAITS"
+	if os.Getenv(child) != "" {
+		goHeapBesideWhatWaits(t)
+		return
+	}
+	if runtime.GOOS != "linux" || is64Bit == 1 || testing.Short() && raceEnabled {
+		t.Skip("limits the address space of a Linux process whose large objects are mappings of their own")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `ulimit -v 819200 && exec "$0" -test.v -test.run='^TestGoHeapBesideWhatWaits$'`, exe)
+	cmd.Env = append(os.Environ(), child+"=1", "GOMAXPROCS=4")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Errorf("in 800 MB: %v\n%.3000s", err, out)
+	}
+	t.Logf("%s", out)
+}
+
+func goHeapBesideWhatWaits(t *testing.T) {
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	liveRoots(h)
+	// What makes a mark long: 16 MB of pointers.
+	type node struct{ next *node }
+	var list *node
+	for range 4 << 20 {
+		list = &node{list}
+	}
+	stop := make(chan struct{})
+	var ended sync.WaitGroup
+	ended.Add(1)
+	go func() {
+		defer ended.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	most, gave, next, asked, size := uint64(0), uint64(0), uint64(0), 0, 1e6
+	for begun := time.Now(); asked < 10 && time.Since(begun) < time.Minute; {
+		// Each is a seventh larger than the one before, so that none is made of what waits
+		// until 700 MB would.
+		if size *= 1.15; size > 90<<20 {
+			size = 1 << 20
+		}
+		if _, err := h.AllocRawArray(uint32(size)); err != nil {
+			t.Fatal(err)
+		}
+		gave += uint64(size)
+		h.CollectMajor()
+		most = max(most, h.cage.owner.set.sys.Waiting())
+		// Go's own dead memory is no more than two of these: one is gone when two of its
+		// cycles have ended.
+		if n := gopace.Passed(); n >= next {
+			next = n + 2
+			b := make([]byte, 120<<20)
+			b[len(b)-1] = 1
+			runtime.KeepAlive(b)
+			asked++
+		}
+	}
+	close(stop)
+	ended.Wait()
+	runtime.KeepAlive(list)
+	fmt.Printf("%d MB given back, %d MB the most that waited, Go's heap asked for 120 MB %d times\n", gave>>20, most>>20, asked)
+	if most == 0 || asked < 10 {
+		t.Error("nothing waited: the test shows nothing")
+	}
+	if most > 200<<20 {
+		t.Error("more waited than an eighth of the addresses and the last object")
+	}
+}
+
+// TestHeapsInTurnsWhileGoIsQuiet closes heaps in a process of few addresses whose collector
+// runs for nothing that Go allocates, so that no mark comes for the addresses they had: one
+// heap after another has those of the one before. And where what closed heaps left is all
+// that waits, nothing of it is fit for a mapping and the system has no addresses, the cycle
+// that is run for the refusal lets them go, and the mapping is made.
+func TestHeapsInTurnsWhileGoIsQuiet(t *testing.T) {
+	// Serial: maps most of what a process of its own may.
+	const child = "HEAP_TEST_IN_TURNS"
+	if os.Getenv(child) != "" {
+		heapsInTurns(t)
+		return
+	}
+	if runtime.GOOS != "linux" || is64Bit == 1 {
+		t.Skip("limits the address space of a Linux process whose value stacks are mappings of their own")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `ulimit -v 819200 && exec "$0" -test.v -test.run='^TestHeapsInTurnsWhileGoIsQuiet$'`, exe)
+	cmd.Env = append(os.Environ(), child+"=1", "GOGC=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Errorf("in 800 MB: %v\n%.3000s", err, out)
+	}
+	t.Logf("%s", out)
+}
+
+func heapsInTurns(t *testing.T) {
+	cycles := func() uint32 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.NumGC
+	}
+	const stack = 1 << 19 // the slots of 4 MB
+	made := func(slots uint32) *Heap {
+		h, err := New(Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.NewValueStack(slots); err != nil {
+			t.Fatalf("a value stack of %d MB: %v", slots>>17, err)
+		}
+		return h
+	}
+	const turns = 1000
+	for range turns {
+		made(stack).Close()
+	}
+	if n := cycles(); n != 0 {
+		t.Errorf("%d cycles of Go's while heaps were made and closed in turns, want none", n)
+	}
+	fmt.Printf("%d MB of value stacks in turns\n", turns*stack>>17)
+
+	var heaps []*Heap
+	for range 48 {
+		heaps = append(heaps, made(stack))
+	}
+	for _, h := range heaps {
+		h.Close()
+	}
+	if n := osSystem.Waiting(); n < 48*stack*8 {
+		t.Errorf("%d MB wait of 192 that were given back: the test shows nothing", n>>20)
+	}
+	// Each is twice what the last was, and all of them wait.
+	slots := uint32(stack)
+	for cycles() == 0 && !t.Failed() {
+		slots *= 2
+		made(slots).Close()
+	}
+	fmt.Printf("a cycle ran for a value stack of %d MB\n", slots>>17)
+}
+
+// TestCycleForARefusal: where the system refuses a mapping while addresses wait, a cycle is
+// run for them, once; and none within a collection of the heap, where the refusal stands. A
+// mapping made under one of the heap's locks panics in a test, refused or not.
+func TestCycleForARefusal(t *testing.T) {
+	// Serial: runs cycles of Go's collector.
+	if goMemory {
+		t.Skip("no address is given back")
+	}
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	liveRoots(h)
+	system := h.cage.owner.set.sys
+	// refused asks for a mapping that is refused as long as what is given here waits, or,
+	// always, each time. It returns how often the system was asked.
+	refused := func(always bool) (asked int, err error) {
+		mem, err := osReserve(osReserveAlign)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := sliceBase(mem)
+		mem = nil
+		system.GiveLate(base, osReserveAlign)
+		waits := system.Waiting()
+		_, _, _, err = h.cage.newMapping(1<<40, func(uint64) ([]byte, error) {
+			if asked++; always || system.Waiting() >= waits {
+				return nil, errors.New("refused")
+			}
+			return make([]byte, 1), nil
+		})
+		return asked, err
+	}
+	// asks has the system asked want times, and fails where that is not so in five tries: a
+	// cycle that Go begins by itself, and a range of a heap dropped before that is just going
+	// back as this one is refused, have it asked once more.
+	asks := func(where string, always bool, want int) {
+		var said []string
+		for range 5 {
+			n, err := refused(always)
+			if err != nil && n == want {
+				return
+			}
+			said = append(said, fmt.Sprintf("%d times (%v)", n, err))
+		}
+		t.Errorf("%s the system was asked %s, want %d and its refusal", where, strings.Join(said, ", "), want)
+	}
+	asks("for what it never has", true, 2)
+	within := func(where string, do func(f func())) {
+		do(func() { asks(where, false, 1) })
+	}
+	within("within a collection", func(f func()) {
+		trace := h.TraceRoots
+		defer func() { h.TraceRoots = trace }()
+		done := false
+		h.TraceRoots = func(v *Visitor) {
+			if !done {
+				done = true
+				f()
+			}
+			trace(v)
+		}
+		h.CollectMajor()
+		if !done {
+			t.Error("no collection was made")
+		}
+	})
+	defer gopace.CheckLocks(gopace.CheckLocks(time.Millisecond)) // the test has the process alone
+	set, also := h.cage.owner.set, new(sync.Mutex)
+	h.AlsoUnlocked(func() { gopace.Unlocked("the runtime's", also) })
+	for name, l := range map[string]sync.Locker{
+		"the mappings' list": &set.mu, "the mappings' giving back": &set.releasing, "the cage's warm spans": &h.cage.warm.mu,
+		"the list of cages with warm spans": &warmCages, "the list of kept cages": &keptCages, "the runtime's": also,
+	} {
+		func() {
+			defer l.Unlock()
+			defer func() {
+				if s, _ := recover().(string); !strings.Contains(s, name+" is locked") {
+					t.Errorf("a mapping made under %s: %q", name, s)
+				}
+			}()
+			l.Lock()
+			h.cage.newMapping(1<<20, func(uint64) ([]byte, error) { return make([]byte, 1), nil })
+		}()
+	}
+}

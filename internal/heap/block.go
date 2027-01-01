@@ -52,9 +52,7 @@ type hole struct {
 type blockMeta struct {
 	chunk       *cageChunk
 	idx         uint32
-	baseAddr    uintptr
-	basePtr     unsafe.Pointer
-	hdr         *blockHeader
+	baseAddr    uintptr // of which ptr and hdr are made: no pointer into it is kept
 	state       blockState
 	markedLines int
 	usedSinceGC bool
@@ -65,9 +63,14 @@ type blockMeta struct {
 	holeBuf     [8]hole
 }
 
+// ptr is where the block's memory begins, made of its address by the load of a pointer.
+func (b *blockMeta) ptr() unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&b.baseAddr)) }
+
+func (b *blockMeta) hdr() *blockHeader { return (*blockHeader)(b.ptr()) }
+
 func (b *blockMeta) clearLineMarks() {
-	clear(b.hdr.lineMarks[:])
-	b.hdr.usedLines = 0
+	clear(b.hdr().lineMarks[:])
+	b.hdr().usedLines = 0
 }
 
 // nextLine is the first line from l on whose bit in used is set, or, with flip
@@ -96,7 +99,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 
 	inHole := false
 	holeStartLine := 0
-	marks := &b.hdr.lineMarks
+	marks := &b.hdr().lineMarks
 
 	// The exact sweep of a heap that poisons nothing goes by a bit for each line:
 	// most of the blocks that a minor collection sweeps have been filled in the
@@ -123,7 +126,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 			free += l - from
 		}
 		markedLines = LinesPerBlock - firstLine - free
-		b.hdr.usedLines = uint16(markedLines)
+		b.hdr().usedLines = uint16(markedLines)
 		switch {
 		case markedLines == 0:
 			b.state = blockFree
@@ -132,7 +135,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 		default:
 			b.state = blockFull
 		}
-		b.hdr.state = uint8(b.state)
+		b.hdr().state = uint8(b.state)
 		return markedLines, uint64(free) * LineSize
 	}
 
@@ -150,7 +153,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 			continue
 		}
 		if poison {
-			poisonRegion(unsafe.Add(b.basePtr, uintptr(l)*LineSize), LineSize)
+			poisonRegion(unsafe.Add(b.ptr(), uintptr(l)*LineSize), LineSize)
 		}
 		if !inHole {
 			inHole = true
@@ -164,7 +167,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 		freeBytes += uint64(end - start)
 	}
 
-	b.hdr.usedLines = uint16(markedLines)
+	b.hdr().usedLines = uint16(markedLines)
 	switch {
 	case markedLines == 0:
 		b.state = blockFree
@@ -173,7 +176,7 @@ func (b *blockMeta) sweepLines(poison bool) (markedLines int, freeBytes uint64) 
 	default:
 		b.state = blockFull
 	}
-	b.hdr.state = uint8(b.state)
+	b.hdr().state = uint8(b.state)
 	return markedLines, freeBytes
 }
 

@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
@@ -22,7 +23,16 @@ type idleTestClock struct {
 	look  func()
 }
 
+// newIdleTestClock has r looked at as its test says alone. So the turns of the process,
+// which the other tests' allocation makes, leave it alone too (settle): they would look at
+// its heap while the test, which has not taken the runtime, does.
 func newIdleTestClock(r *Runtime) *idleTestClock {
+	r.idle.settles = true
+	return newSettlingTestClock(r)
+}
+
+// newSettlingTestClock is newIdleTestClock for a test of what the turns do.
+func newSettlingTestClock(r *Runtime) *idleTestClock {
 	c := &idleTestClock{}
 	r.IdleClock(func(d time.Duration, f func()) {
 		c.mu.Lock()
@@ -124,7 +134,8 @@ func TestIdleCollectedOnce(t *testing.T) {
 			t.Errorf("%d KB committed, of %d before", after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
 		}
 		c.run(t, r, `globalThis.few = [1, 2, 3].map(x => ({ x }));`)
-		if got := c.asked(); !slices.Equal(got, []time.Duration{idleLook}) {
+		// A cycle of Go's, which any test may force, may have passed the heap by within that.
+		if got := c.asked(); !slices.Equal(got, []time.Duration{idleLook}) && !r.heap.IdleSoon() {
 			t.Errorf("asked for looks after %v with next to nothing allocated, want one after %v", got, idleLook)
 		}
 		c.run(t, r, idleTestGarbage)
@@ -489,7 +500,11 @@ func TestIdleByTheClock(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newTestRuntime(t, Config{})
-		r.IdleClock(func(d time.Duration, f func()) { time.AfterFunc(d, f) }, false)
+		r.IdleClock(func(d time.Duration, f func()) {
+			if d != 0 { // which is by what other tests allocate (TestSettledByTheTurns)
+				time.AfterFunc(d, f)
+			}
+		}, false)
 		c := &idleTestClock{}
 		c.run(t, r, idleTestGarbage)
 		had := r.heap.MemoryStats().GivenBack
@@ -614,6 +629,104 @@ func TestRestingRuntimesAreLookedThrough(t *testing.T) {
 			t.Fatal("a runtime that rests is kept alive")
 		}
 		runtime.GC()
+	}
+}
+
+var turnSink []byte
+
+// goTurn has the process allocate until it has had one more turn (gopace.Turns), and waits
+// until the runtimes that settle have been looked at for it.
+func goTurn(t *testing.T) {
+	t.Helper()
+	for before := gopace.Turns(); gopace.Turns() == before; {
+		turnSink = make([]byte, 1<<20)
+	}
+	turnSink = nil
+	turns := gopace.Turns()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		runtime.GC() // whose end has them looked at
+		resting.mu.Lock()
+		done := (resting.turns >= turns || len(resting.settling) == 0) && !resting.going
+		resting.mu.Unlock()
+		if done {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("the runtimes that settle are not looked at")
+		}
+	}
+}
+
+// A runtime that has made garbage is collected once nobody has used it for a whole turn of
+// the process's, though idleAfter has not gone by, and not before; one that is used in each
+// turn, or that somebody has at each look, is not; and one that is dropped is not kept.
+func TestSettledByTheTurns(t *testing.T) {
+	// Serial: forces collections, and counts what the process allocates.
+	const garbage = `globalThis.last = Array.from({ length: 30000 }, (_, i) => ({ i })); last = 0`
+	settles := func() (*Runtime, *idleTestClock) {
+		r := newTestRuntime(t, Config{})
+		c := newSettlingTestClock(r)
+		c.run(t, r, garbage)
+		if got := c.asked(); !slices.Equal(got, []time.Duration{idleAfter}) {
+			t.Fatalf("asked for looks after %v, want one after %v", got, idleAfter)
+		}
+		return r, c
+	}
+	left, leftClock := settles()
+	used, usedClock := settles()
+	had, hadClock := settles()
+	had.BeginUse()
+	turns := gopace.Turns()
+	for range 5 {
+		goTurn(t)
+		if got := leftClock.asked(); len(got) != 0 {
+			if n := gopace.Turns() - turns; n < 2 || !slices.Equal(got, []time.Duration{0}) {
+				t.Errorf("asked for looks after %v in turn %d, want one at once after a whole turn", got, n)
+			}
+			break
+		}
+		usedClock.run(t, used, `last = {}`)
+	}
+	made, before := left.heap.TotalAllocatedBytes(), left.heap.MemoryStats()
+	leftClock.pass()
+	leftClock.alone(t) // where it is in steps
+	if s := left.heap.MemoryStats(); s.MajorGCs == before.MajorGCs || s.CommittedHeapBytes >= before.CommittedHeapBytes {
+		t.Errorf("%d major collections, %d KB committed after them, of %d; want one that gives back what is dead",
+			s.MajorGCs-before.MajorGCs, s.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
+	}
+	if n := left.heap.TotalAllocatedBytes() - made; n != 0 {
+		t.Errorf("the collection allocated %d bytes: it would bring the next turn nearer", n)
+	}
+	for range 3 {
+		usedClock.run(t, used, `last = {}`)
+		goTurn(t)
+	}
+	for name, c := range map[string]*idleTestClock{"used in each turn": usedClock, "somebody has": hadClock, "was collected": leftClock} {
+		for _, d := range c.asked() {
+			if d == 0 {
+				t.Errorf("the runtime that %s is to be collected", name)
+			}
+		}
+	}
+	had.EndUse()
+	for range 3 {
+		goTurn(t)
+	}
+	if got := hadClock.asked(); !slices.Contains(got, 0) {
+		t.Errorf("asked for looks after %v once nobody had the runtime for a turn, want one at once", got)
+	}
+	runtime.KeepAlive(used)
+	runtime.KeepAlive(had)
+
+	w := func() weak.Pointer[Runtime] {
+		r, _ := settles()
+		return weak.Make(r)
+	}()
+	for n := 0; w.Value() != nil; n++ {
+		if n == 20 {
+			t.Fatal("a runtime that settles is kept alive")
+		}
+		goTurn(t)
 	}
 }
 
