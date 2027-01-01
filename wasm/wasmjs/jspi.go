@@ -310,7 +310,7 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 	s := &jspiStack{a: a, sig: sig, result: a.rt.NewHostPromise(), // gcroot: a channel of its has a message only while both goroutines are at it
 		toJS: make(chan stackMsg), toWasm: make(chan error), act: act}
 	life := &stackLife{canceled: make(chan struct{}), ended: make(chan struct{})}
-	ctx := &stackContext{r: a.rt, toJS: s.toJS, toWasm: s.toWasm, canceled: life.canceled,
+	ctx := &stackContext{r: a.rt, toJS: s.toJS, toWasm: s.toWasm, canceled: life.canceled, // gcroot: it has the stack's channels, as s
 		leave: func() { a.calls.Leave(&act.trace) }}
 	s.handle = &stackHandle{s: s}
 	// Once nothing can resume the stack, its goroutine is told so and ends.

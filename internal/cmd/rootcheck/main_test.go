@@ -132,7 +132,8 @@ func TestNoReferenceHeldOutside(t *testing.T) {
 // TestNoEntryHoldsOffAScript fails for a function outside package vm that holds
 // collections off, by its entry or itself, around what may run a script: the script may
 // be a program, and leave more behind than there is memory. A call of an interface's
-// method that never runs one says so on its line, with the reason (// noscript).
+// method, or of fmt with a value of the host's, that never runs one says so on its
+// line, with the reason (// noscript).
 func TestNoEntryHoldsOffAScript(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
@@ -181,11 +182,11 @@ func TestHeldOffSample(t *testing.T) {
 			got[strings.Join(strings.Split(at, ":")[:2], ":")] = true
 		}
 	}
-	if len(wants) != 7 || !maps.Equal(got, wants) {
+	if len(wants) != 8 || !maps.Equal(got, wants) {
 		t.Errorf("found %v, want %v", got, wants)
 	}
-	if len(p.noScript) != 2 || len(noted) != 1 {
-		t.Errorf("of the notes %v the lines %v need one, want one of two", p.noScript, noted)
+	if len(p.noScript) != 3 || len(noted) != 2 {
+		t.Errorf("of the notes %v the lines %v need one, want two of three", p.noScript, noted)
 	}
 }
 
@@ -269,7 +270,7 @@ func TestRulesName(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, framed, hostCode, hostErrors, vmBare()} {
+	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, framed, hostCode, vmBare()} {
 		for n := range m {
 			if strings.HasPrefix(n, "Heap.") || strings.HasPrefix(n, "heap.") || strings.HasPrefix(n, "Handle.") || strings.HasPrefix(n, "Value.") || n == "Grow" {
 				continue // the heap's, and the standard library's
@@ -279,6 +280,7 @@ func TestRulesName(t *testing.T) {
 			}
 		}
 	}
+	g.link(r.sinks, r.cut)
 	// Those of storage are the heap's for the most part, whose names are asked for too.
 	s := vmStorageRules()
 	for _, n := range slices.Concat(slices.Collect(maps.Keys(s.sources)), slices.Collect(maps.Keys(s.replaces)), slices.Collect(maps.Keys(s.sets)),
@@ -979,6 +981,12 @@ func TestStorageIsReadAfresh(t *testing.T) {
 			found, noted, sc := checkStorage(p, vmStorageRules())
 			for _, f := range found {
 				t.Error(f.String(sc))
+			}
+			// What a debugger was sent may be code to run, and so may what comes after a check.
+			for _, f := range sc.fns {
+				if n := f.name; (n == "Runtime.DebugDrain" || n == "Runtime.checkedSafepoint" || n == "Runtime.callSafepoint") && !sc.does[f].script {
+					t.Errorf("%s is taken for one that runs no script", n)
+				}
 			}
 			for at, why := range p.inStorage {
 				if !noted[at] || len(why) < 8 {

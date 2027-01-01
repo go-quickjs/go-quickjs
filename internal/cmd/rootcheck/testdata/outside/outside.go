@@ -115,6 +115,13 @@ func entryThatHoldsOff(r *sample.Runtime, h Host) {
 	_ = h.Name() // noscript: a sample's
 }
 
+func entryThatHoldsOffAText(r *sample.Runtime, x any) {
+	g := host{r}.enterHost(false)
+	defer g.Exit()
+	_ = fmt.Sprintf("%v", x) // off
+	_ = fmt.Sprintf("%T", x) // noscript: %T calls no method of it
+}
+
 func entryThatLetsThem(r *sample.Runtime, h Host) {
 	g := host{r}.enterHost(true)
 	defer g.Exit()

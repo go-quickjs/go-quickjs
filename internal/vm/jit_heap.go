@@ -1410,7 +1410,7 @@ func (r *Runtime) checkMapped(c *abi.Context, what string, n int, word uint64, i
 		st := (*abi.GoCallState)(nativePtr(&c.FrameMap))
 		at = fmt.Sprintf(", at the call %#x of Go of pc %d", st.Op, st.PC)
 	}
-	panic(fmt.Sprintf("vm: %s %d of %s code%s holds %#x, which its map says is a reference: %v", what, n, name, at, word, err))
+	panic(fmt.Sprintf("vm: %s %d of %s code%s holds %#x, which its map says is a reference: %v", what, n, name, at, word, err)) // noscript: err is the heap's
 }
 
 func visitRawRefWord(v *heap.Visitor, word uint64) {

@@ -1509,7 +1509,7 @@ func (r *Runtime) JITCompareCounts() (made, calls, plain uint64) {
 // jitIndexOfGo and jitHostCall call it, as the other keyed operations'.
 func (r *Runtime) jitGoIndexOf(ctx *abi.Context) bool {
 	form := int(ctx.GoOp >> abi.GoOpIndexShift)
-	argv := &r.jit.searchArgs
+	argv := &r.jit.searchArgs // gcroot: the collector reads them there
 	args := argv[:1]
 	argv[0] = jitGoArg(ctx, 1)
 	if form&ssa.IndexOfFrom != 0 {

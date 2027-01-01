@@ -44,7 +44,7 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 		if form.method {
 			this = jitGoArg(ctx, 1)
 		}
-		var args []Value
+		var args []Value // gcroot: a leaf's, which does not collect (watchLeaf)
 		// jitLeafArgs is a call, which most need not make.
 		if n := form.argc; uint(n) <= 1 {
 			args = jitGoArgsView(ctx, form.first)[:n]

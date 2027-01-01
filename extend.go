@@ -276,7 +276,7 @@ func (r *Runtime) NewHTMLDDA(call any) (_ Value, err error) {
 	fv := reflect.ValueOf(call)
 	if fv.Kind() != reflect.Func || fv.IsNil() {
 		g.Complete()
-		return Value{}, fmt.Errorf("quickjs: NewHTMLDDA needs a Go function, not %s", reflect.TypeOf(call))
+		return Value{}, fmt.Errorf("quickjs: NewHTMLDDA needs a Go function, not %T", call) // noscript: %T calls no method of it
 	}
 	v, err := wrapGoFunc(r.rt, fv)
 	if err != nil {
@@ -617,7 +617,7 @@ func (r *Runtime) ReportUncaught(err error) {
 	if stop := r.rt.Stopped(); stop != nil && (r.rt.Running() || r.rt.Draining()) && errors.Is(err, stop) {
 		return
 	}
-	r.uncaught(err)
+	r.uncaught(err) // gcroot: it is what the host gave
 }
 
 // OnImportMeta installs what fills in a module's import.meta.

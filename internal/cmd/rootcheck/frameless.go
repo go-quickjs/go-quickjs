@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,10 +21,11 @@ func framedCalls(p *pkgInfo) (map[string]bool, error) {
 
 // keptUnread are the variables that overUnread finds, each with what keeps what is in it.
 var keptUnread = map[string]string{
-	"Runtime.runJob: j":                "jobNow has the job while it runs",
-	"Runtime.jitUnlisted$8: x":         "it is given functions of the JIT's own, which collect nothing",
-	"quickjs.Runtime.evalModule: done": "the promise of a module's evaluation, which the module has (topLevel), and the runtime has every module",
-	"quickjs.Value.Await: pv":          "the public value or promise it is of is kept to the function's end (KeepAlive)",
+	"Runtime.runJob: j":                    "jobNow has the job while it runs",
+	"Runtime.runJobIn: j":                  "jobNow has the job while it runs",
+	"Runtime.deliverAsyncFetchResult: res": "a loader's answer: text, or its error, of no script's value",
+	"Runtime.jitUnlisted$8: x":             "it is given functions of the JIT's own, which collect nothing",
+	"quickjs.Runtime.evalModule: done":     "the promise of a module's evaluation, which the module has (topLevel), and the runtime has every module",
 }
 
 // overUnread lists what is in variables alone over a collection that does not read the
@@ -47,6 +49,12 @@ func overUnread(p *pkgInfo, r rules, framed map[string]bool) (out []unread) {
 				continue
 			}
 			ast.Inspect(d.Body, func(n ast.Node) bool {
+				if n, ok := n.(*ast.DeferStmt); ok {
+					// Between BeginUse and EndUse every collection reads the stack.
+					if e, ok := unparen(n.Call.Fun).(*ast.SelectorExpr); ok && e.Sel.Name == "EndUse" {
+						r.cut[p.name(p.info.Defs[d.Name], recvName(d)+d.Name.Name)] = true
+					}
+				}
 				if x, ok := n.(*ast.CallExpr); ok {
 					if e, ok := unparen(x.Fun).(*ast.SelectorExpr); ok && isEntry(e.Sel.Name) {
 						n := p.name(p.info.Defs[d.Name], recvName(d)+d.Name.Name)
@@ -103,6 +111,10 @@ func overUnread(p *pkgInfo, r rules, framed map[string]bool) (out []unread) {
 				out = append(out, unread{name: f.name + ": " + v.Name(), at: p.fset.Position(v.Pos()).String(),
 					over: p.at(s.expr.Pos()) + ": " + s.reach(), way: way})
 			}
+		}
+		for _, g := range c.givenOver(f, vars[f]) {
+			out = append(out, unread{name: f.name + ": result " + types.ExprString(g.e), at: p.fset.Position(g.e.Pos()).String(),
+				over: p.at(g.s.expr.Pos()) + ": " + g.s.reach(), way: f.name})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].at < out[j].at })

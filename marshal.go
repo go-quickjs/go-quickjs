@@ -495,7 +495,7 @@ func (v Value) Decode(dst any) (err error) {
 		return ErrClosed
 	}
 	if v.rt == nil {
-		return decodeInto(nil, v.v, rv.Elem())
+		return decodeInto(nil, v.v, rv.Elem()) // gcroot: with no runtime there is no exception
 	}
 	var g vm.EntryGuard
 	_, ok := v.enterHost(true, &g)

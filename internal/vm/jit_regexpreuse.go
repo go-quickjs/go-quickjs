@@ -167,7 +167,7 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			unfit = this.Object()
 			return native(r, this, args)
 		}
-		l := execReuseLeaf[struct{}](r)
+		l := execReuseLeaf[struct{}](r) // gcroot: exec's leaf, which does not collect (watchLeaf)
 		if tb := l.reuseTable; ok && tb != nil {
 			// The site's last array of as many elements, held where
 			// another frame made it, which may still read it from a

@@ -556,6 +556,33 @@ of every variable live over one whether it is rooted
 (docs/engine-heap-design.md, "What Go's memory holds"). Its test holds the list
 empty, plain and with the JIT.
 
+All its lists go by one graph of calls (callees.go). A call of a function's value goes to
+what is seen to come to the variable, the field or the parameter, by a named function type
+or not, and where something may come to it unseen, to every function of that signature that
+is made a value anywhere. What the host can give or set, an exported field or parameter of a
+public package, may be the host's own, and so may an interface's value whose type the host
+can name. One of an interface's method goes to that method of every type that
+has the interface, and what another package is given to call it calls there, the texts of
+errors and of what it prints among them, or in any later call of that package's where it
+keeps the function. An error may be the host's in package vm too, for its context's is what
+stopped the script: a call that asks one for its text or for what it wraps may run script,
+unless it is an error that a package has in a variable. A call of which none of this finds anything is
+*lost*: it is taken for the host's code, which may do whatever there is, so that it hides
+nothing. Each run prints how many there are and `-lost` which; `TestLostCalls` holds them to
+`testdata/lost.txt`, so that a new way to call something shows there. A function that
+nothing sets is lost too, unless a test or a file that this build leaves out sets it: then
+the call does nothing here, and each run prints how many those are. `placed` has the calls
+that are known to come to nothing of the engine's, each with its reason, which the test
+holds to be needed, and what is still found for such a call to come to no collection. What
+package heap is given to call it calls in a collection, or where there is none
+(`TestWhatTheHeapCalls`). `testdata/ways` has each way a call can come to what
+it calls, and `TestPlantedIsFound` puts references into functions of package vm that call a
+script and has the check find every one.
+
+An empty list is a proof of Go's code alone, and as good as its reasons: the notes on lines,
+`placed`, and the calls `vmRules` cuts (`cut`), each beside why. Of native code it says
+nothing: runs under forced collections show that.
+
 It runs go once for what it reads, in the module's root and with the flag spelled
 `-m=1`: the build cache has the answer for the next run, with files' names relative
 to where go first ran, so that a build of one's own with `-m`, made elsewhere, must
@@ -574,9 +601,11 @@ go run ./internal/cmd/rootcheck -tags quickjs_jit
 go run ./internal/cmd/rootcheck -words=false                 # words of the goroutine's stack too
 go run ./internal/cmd/rootcheck -why Runtime.toPrimitive     # by which calls it reaches a collection
 go run ./internal/cmd/rootcheck -held Runtime.callObject     # over which call it holds its parameters
+go run ./internal/cmd/rootcheck -lost                        # the calls of which it does not know what they call
 go run ./internal/cmd/rootcheck -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 go run ./internal/cmd/rootcheck -unread -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 go run ./internal/cmd/rootcheck -off -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+go run ./internal/cmd/rootcheck -given -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 ```
 
 With `-outside`, two more lists are to be read, not held empty: `-fields` has the
@@ -594,11 +623,24 @@ them run), by the calls that make no frame. The functions that make one are
 `internal/vm/testdata/framed.txt`, and the package's tests fail where a collection within
 one of these reads no stack. A test holds the list to what `keptUnread` has a reason for.
 
+With `-outside`, `-given` lists what an exported function of the public package gives the
+host, or puts where the host has given it a place, that has a reference and no root of its
+own: an exception as the engine throws it, above all, which has to be a `*quickjs.Error` by
+then. A test holds it empty but for lines that say what has it (`// gcroot: reason`).
+
+A heap that cannot read the goroutine's stack collects only where each function under way is
+known to hold nothing (`holdsNothing` in package vm). `TestHoldsNothingIsWhole` holds that
+list to the graph: none in it has a reference in a variable over such a collection, but for
+those `keptListed` has a reason for, and none is missing between one of the list and a
+safepoint, which would hold off every collection there without a sign.
+
 With `-outside`, `-off` lists where a function there holds collections off, by an entry
 that is not audited or itself, around what may run a script. A test holds it empty.
 A call of an interface's method goes to every method of that name that the type may
-have, so that one of which none runs a script says why on its line (`// noscript: reason`);
-a note that nothing needs fails.
+have, and one of package fmt's that is given a value of the host's to that value's own, so
+that one of which none runs a script, or a function of the host's that is to run none, says
+why on its line (`// noscript: reason`); a note
+that nothing needs fails.
 
 A finding is mended by holding what it names (`openHeld`, `hold`,
 `holdValues`, `heap.PinValue`) or by keeping it on the value stack. Where

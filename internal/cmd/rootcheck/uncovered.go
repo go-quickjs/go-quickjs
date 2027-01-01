@@ -40,9 +40,7 @@ func uncovered(p *pkgInfo, r rules) (out []string) {
 		}
 		ast.Inspect(f.body(), func(n ast.Node) bool {
 			if g, ok := n.(*ast.GoStmt); ok {
-				s := &valueSet{fns: map[*fn]bool{}}
-				c.addValue(s, g.Call.Fun)
-				for t := range s.fns {
+				for t := range c.valueOf(g.Call.Fun).fns {
 					add(t, "a goroutine of its own runs it")
 				}
 			}

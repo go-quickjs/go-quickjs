@@ -325,7 +325,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 			pv = hp.Value()
 		}
 		g.Complete()
-		return pv, nil
+		return pv, nil // gcroot: v or p has it, and each is kept to the end of this
 	}()
 	if err != nil {
 		return Value{}, err

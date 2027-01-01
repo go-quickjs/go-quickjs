@@ -387,7 +387,7 @@ func (r *Runtime) RegLowerCall(fnv Value, args []Value, budget uint64) RegLowerR
 	copy(window[2:], args[:m])
 	var res RegLowerResult
 	res.Value, res.Err = r.regLowerEnter(o, cl, c, base, m, args, func(f *frame) (Value, error) {
-		x := &regRunner{r: r, f: f, c: c, p: p, wb: base}
+		x := &regRunner{r: r, f: f, c: c, p: p, wb: base} // gcroot: what it names are the window's, and are taken from there again after each instruction
 		slots := make([]ir.Value, p.Locals)
 		x.load(slots)
 		exit, err := p.EvaluateHost(slots, nil, x, 0, budget)

@@ -71,7 +71,7 @@ func parseDecimal(s string) (decimal, bool) {
 		// writes the number; held to it, adding the digits cannot overflow
 		// an int, of either size. One too long for an int64 is as far out.
 		n, err := strconv.ParseInt(exponent, 10, 64)
-		if err != nil && !errors.Is(err, strconv.ErrRange) {
+		if err != nil && !errors.Is(err, strconv.ErrRange) { // noscript: ParseInt's own
 			return decimal{}, false
 		}
 		d.exp += int(min(max(n, -maxDecimalExponent), maxDecimalExponent))

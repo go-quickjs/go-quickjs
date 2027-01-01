@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/build/constraint"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -38,8 +40,14 @@ type pkgInfo struct {
 	// notes is each line's reason for an exception (// gcroot: reason).
 	notes map[string]string
 	// noScript is each line's reason why the method it calls of an interface is none
-	// that runs a script, though one of the type may (// noscript: reason).
+	// that runs a script, though one of the type may, or why it prints a value of the
+	// host's with none of its methods (// noscript: reason).
 	noScript map[string]string
+	// public are the packages that are taken for some that the host can import: a test's.
+	public map[string]bool
+	// testSets are the names of the variables and fields that a file sets which is not in
+	// the build that is read: a test's, or another build's.
+	testSets map[string]bool
 	// inStorage is each line's reason why what checkStorage finds there is in order
 	// (// elems: reason).
 	inStorage map[string]string
@@ -123,6 +131,12 @@ func load(dir, tags string) (*pkgInfo, error) { return loadAll(dir, tags) }
 // outside, which use it, and of all that lie between, as one: a type or a
 // function of dir's is the same in each.
 func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
+	return loadEdited(dir, tags, nil, outside...)
+}
+
+// loadEdited is loadAll with the text of some files, by their names, in place of what they
+// have. A line is to stay the line it was: what the compiler says is of the files.
+func loadEdited(dir, tags string, edited map[string][]byte, outside ...string) (*pkgInfo, error) {
 	run := func(dir string, args ...string) (string, string, error) {
 		cmd := exec.Command("go", args...)
 		var out, errs strings.Builder
@@ -142,7 +156,7 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 		dirs[i] = d
 	}
 	p := &pkgInfo{dir: dirs[0], fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
-		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, inStorage: map[string]string{}, pkgs: map[*types.Package]bool{}, said: map[string][]string{}}
+		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, testSets: map[string]bool{}, inStorage: map[string]string{}, pkgs: map[*types.Package]bool{}, said: map[string][]string{}}
 	p.info = &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -233,7 +247,11 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 		}
 		var files []*ast.File
 		for _, n := range bp.GoFiles {
-			f, err := parser.ParseFile(p.fset, filepath.Join(dir, n), nil, parser.ParseComments|parser.SkipObjectResolution)
+			var src any
+			if b := edited[filepath.Join(dir, n)]; b != nil {
+				src = b
+			}
+			f, err := parser.ParseFile(p.fset, filepath.Join(dir, n), src, parser.ParseComments|parser.SkipObjectResolution)
 			if err != nil {
 				return nil, err
 			}
@@ -250,6 +268,18 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 				}
 			}
 		}
+		for _, n := range slices.Concat(bp.TestGoFiles, bp.XTestGoFiles, bp.IgnoredGoFiles) {
+			if newer, err := needsNewerGo(filepath.Join(dir, n)); err != nil {
+				return nil, err
+			} else if newer {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, n), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			p.setIn(f)
+		}
 		pkg, err := (&types.Config{Importer: from}).Check(path, p.fset, files, p.info)
 		if err != nil {
 			return nil, err
@@ -260,6 +290,54 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 		p.files, p.pkgs[pkg], from.read[path] = append(p.files, files...), true, pkg
 	}
 	return p, nil
+}
+
+// needsNewerGo reports whether a file is built only with a Go newer than this
+// program's, whose language its parser refuses. The package clause, which any Go
+// parses, comes after the constraint that says so.
+func needsNewerGo(file string) (bool, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		return false, err
+	}
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			if c.Pos() < f.Package && constraint.IsGoBuild(c.Text) {
+				x, err := constraint.Parse(c.Text)
+				if err != nil {
+					return false, err
+				}
+				v := constraint.GoVersion(x)
+				return v != "" && !slices.Contains(build.Default.ReleaseTags, v), nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// setIn notes what a file sets by an assignment or in a literal.
+func (p *pkgInfo) setIn(f *ast.File) {
+	name := func(e ast.Expr) {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			p.testSets[x.Name] = true
+		case *ast.SelectorExpr:
+			p.testSets[x.Sel.Name] = true
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if x.Tok == token.ASSIGN {
+				for _, l := range x.Lhs {
+					name(l)
+				}
+			}
+		case *ast.KeyValueExpr:
+			name(x.Key)
+		}
+		return true
+	})
 }
 
 // sources imports the packages read from their source, and the others as they

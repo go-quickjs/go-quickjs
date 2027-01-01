@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -59,7 +58,14 @@ type callSite struct {
 	// quiet is set where collections are held off (Heap.EnterNoGC) while it
 	// runs, and deferred where it runs as its function ends.
 	quiet, deferred bool
+	// own is set where the sink is what another package asks of the operands themselves:
+	// an error's text, say. Nobody of the host's is given them.
+	own bool
 }
+
+// mayCollect reports whether a call f makes may collect, one that is said to be its
+// caller's among them: of a function that it was given.
+func (f *fn) mayCollect() bool { return slices.ContainsFunc(f.calls, (*callSite).collects) }
 
 func (c *callSite) collects() bool {
 	if c.quiet {
@@ -81,27 +87,54 @@ func (c *callSite) collects() bool {
 // that is not known, to every function of the type whose value is taken.
 type graph struct {
 	*pkgInfo
-	fns    []*fn
-	byObj  map[types.Object]*fn
-	byLit  map[*ast.FuncLit]*fn
-	byCall map[*ast.CallExpr]*callSite
-	taken  map[*fn]bool
-	flows  map[types.Object][]ast.Expr // what is assigned to a function variable
-	given  map[types.Object]bool       // the variables assigned one of a call's results
-	sets   map[types.Object]*valueSet
-	busy   map[*fn]bool
-	bySig  map[string][]*fn
+	fns      []*fn
+	byObj    map[types.Object]*fn
+	byLit    map[*ast.FuncLit]*fn
+	byCall   map[*ast.CallExpr]*callSite
+	taken    map[*fn]bool
+	flows    map[types.Object][]ast.Expr // what is assigned to a function variable
+	given    map[types.Object]bool       // the variables assigned one of a call's results
+	comes    map[types.Object]*valueSet  // what comes to each by itself, and from which others
+	sets     map[types.Object]*valueSet  // and with what those have
+	bySig    map[string][]*fn
+	takings  []taking                       // the functions made values, each with its type there
+	named    map[*types.TypeName][]ast.Expr // what is made a value of a named function type
+	loose    map[*types.TypeName]bool       // the named function types that values come to unseen
+	turns    map[types.Object][]*fn         // the functions that range over an iterator, by its parameter
+	declared []*types.Named                 // the types whose methods an interface may have
+	having   map[*types.Func]*methodSet     // those that do, by the interface's
+	paramOf  map[types.Object]*fn           // the function of which each is a parameter
+	anyNamed bool                           // a function comes to a type that is not known
+	lost     []lostCall                     // the calls of which it is not known what they call
+	asked    map[string][]*types.Interface  // by a method's name the interfaces of the module's packages that are not read
+	kept     map[*types.Package][]*fn       // the functions that other packages have in fields of theirs
+	hooks    map[types.Object]int           // the functions called that only a test or another build sets, which are nil here, and by how many
+	used     map[string]bool                // what of placed was needed
+	quietly  []quietCall                    // and the calls it was needed for
 	// quietBy are the lines whose noscript note says something: they call a method of
-	// an interface's.
+	// an interface's, or print a value of the host's (asksHost).
 	quietBy map[string]bool
-	open    bool // every entry of the host's is taken for one that lets collections run
-	loud    bool // where collections are held off makes no difference
+	// givenAway are the types whose values another package alone has (isGivenAway).
+	givenAway map[*types.TypeName]bool
+	loud      bool // where collections are held off makes no difference
+	open      bool // every entry of the host's is taken for one that lets collections run
 }
 
+// A valueSet is what a variable, field, parameter or operand may be.
 type valueSet struct {
-	fns  map[*fn]bool
-	open bool // assigned something unknown, too
+	fns   map[*fn]bool
+	open  bool           // something unknown, too
+	other bool           // and a function of another package, which calls none of these
+	host  bool           // and one of the host's: it can be given or set from outside of the module
+	far   bool           // and one of a package of the module's that is not read, which calls with it
+	from  []types.Object // and what these have
+	never []types.Object // the variables among them to which nothing comes: they are nil
 }
+
+func newValueSet() *valueSet { return &valueSet{fns: map[*fn]bool{}} }
+
+// empty reports whether it is nothing at all: nil, for all that is seen.
+func (s *valueSet) empty() bool { return len(s.fns) == 0 && !s.open && !s.other && !s.host }
 
 func recvName(d *ast.FuncDecl) string {
 	if d.Recv == nil || len(d.Recv.List) == 0 {
@@ -139,12 +172,16 @@ func (g *graph) object(e ast.Expr) types.Object {
 	switch x := unparen(e).(type) {
 	case *ast.Ident:
 		if o := g.info.Uses[x]; o != nil {
-			return o
+			return origin(o)
 		}
 		return g.info.Defs[x]
 	case *ast.SelectorExpr:
-		return g.info.Uses[x.Sel]
+		return origin(g.info.Uses[x.Sel])
 	case *ast.IndexExpr: // a generic function's instance
+		if o, ok := g.object(x.X).(*types.Func); ok {
+			return o
+		}
+	case *ast.IndexListExpr:
 		if o, ok := g.object(x.X).(*types.Func); ok {
 			return o
 		}
@@ -152,9 +189,18 @@ func (g *graph) object(e ast.Expr) types.Object {
 	return nil
 }
 
+// origin is the field as the generic type declares it, of which o is an instance's.
+func origin(o types.Object) types.Object {
+	if v, ok := o.(*types.Var); ok {
+		return v.Origin()
+	}
+	return o
+}
+
 func newGraph(p *pkgInfo) *graph {
 	g := &graph{pkgInfo: p, byObj: map[types.Object]*fn{}, byLit: map[*ast.FuncLit]*fn{}, byCall: map[*ast.CallExpr]*callSite{},
-		taken: map[*fn]bool{}, flows: map[types.Object][]ast.Expr{}, sets: map[types.Object]*valueSet{}, given: map[types.Object]bool{}, busy: map[*fn]bool{}, bySig: map[string][]*fn{}, quietBy: map[string]bool{}}
+		taken: map[*fn]bool{}, flows: map[types.Object][]ast.Expr{}, sets: map[types.Object]*valueSet{}, comes: map[types.Object]*valueSet{}, given: map[types.Object]bool{}, bySig: map[string][]*fn{}, named: map[*types.TypeName][]ast.Expr{},
+		hooks: map[types.Object]int{}, having: map[*types.Func]*methodSet{}, used: map[string]bool{}, paramOf: map[types.Object]*fn{}, loose: map[*types.TypeName]bool{}, turns: map[types.Object][]*fn{}, quietBy: map[string]bool{}}
 	for _, file := range p.files {
 		pkg := p.pkgOf(file)
 		for _, d := range file.Decls {
@@ -182,11 +228,29 @@ func newGraph(p *pkgInfo) *graph {
 		if f.sig != nil {
 			for i := 0; i < f.sig.Params().Len(); i++ {
 				f.params = append(f.params, f.sig.Params().At(i))
+				g.paramOf[f.sig.Params().At(i)] = f
+			}
+		}
+	}
+	for id, o := range p.info.Defs {
+		if n, ok := o.(*types.TypeName); ok && id != nil && !n.IsAlias() {
+			if t, ok := n.Type().(*types.Named); ok && !types.IsInterface(t) {
+				g.declared = append(g.declared, t)
+			}
+		}
+	}
+	for _, in := range p.info.Instances {
+		for a := range in.TypeArgs.Types() {
+			if n := namedFunc(a); n != nil {
+				g.loose[n] = true // what is made one inside of the generic code is not seen
 			}
 		}
 	}
 	for _, file := range p.files {
 		g.collectFlows(file)
+	}
+	for _, file := range p.files {
+		g.collectTurns(file)
 	}
 	return g
 }
@@ -212,227 +276,6 @@ func (g *graph) addLits(outer *fn, n ast.Node) {
 	walk(outer, n)
 }
 
-// collectFlows records what each function variable, field and parameter of
-// the file's code is given, and which functions' values are taken.
-func (g *graph) collectFlows(file *ast.File) {
-	give := func(o types.Object, e ast.Expr) {
-		if o != nil && e != nil && isFunc(o.Type()) {
-			g.flows[o] = append(g.flows[o], e)
-		}
-	}
-	called := map[ast.Expr]bool{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CallExpr:
-			called[unparen(x.Fun)] = true
-			sig, ok := g.info.Types[x.Fun].Type.(*types.Signature)
-			if !ok {
-				return true
-			}
-			var f *types.Func
-			f, _ = g.object(x.Fun).(*types.Func)
-			for i, a := range x.Args {
-				if !isFunc(g.info.Types[a].Type) || sig.Params().Len() == 0 {
-					continue
-				}
-				j := min(i, sig.Params().Len()-1)
-				if f != nil {
-					if t := g.byObj[f.Origin()]; t != nil && j < len(t.params) {
-						give(t.params[j], a)
-					}
-				} else if l, ok := unparen(x.Fun).(*ast.FuncLit); ok {
-					give(g.byLit[l].sig.Params().At(j), a)
-				}
-			}
-		case *ast.AssignStmt:
-			if len(x.Lhs) == len(x.Rhs) {
-				for i := range x.Lhs {
-					give(g.object(x.Lhs[i]), x.Rhs[i])
-				}
-			} else {
-				for _, l := range x.Lhs {
-					g.given[g.object(l)] = true
-				}
-			}
-		case *ast.ValueSpec:
-			if len(x.Names) == len(x.Values) {
-				for i := range x.Names {
-					give(g.info.Defs[x.Names[i]], x.Values[i])
-				}
-			} else if len(x.Values) > 0 {
-				for _, n := range x.Names {
-					g.given[g.info.Defs[n]] = true
-				}
-			}
-		case *ast.CompositeLit:
-			st, ok := g.info.Types[x].Type.Underlying().(*types.Struct)
-			if !ok {
-				return true
-			}
-			for i, e := range x.Elts {
-				if kv, ok := e.(*ast.KeyValueExpr); ok {
-					if id, ok := kv.Key.(*ast.Ident); ok {
-						give(g.info.Uses[id], kv.Value)
-					}
-				} else if i < st.NumFields() {
-					give(st.Field(i), e)
-				}
-			}
-		case *ast.FuncLit:
-			if !called[x] {
-				g.taken[g.byLit[x]] = true
-			}
-		}
-		return true
-	})
-	ast.Inspect(file, func(n ast.Node) bool {
-		if e, ok := n.(ast.Expr); ok && !called[e] {
-			switch x := e.(type) {
-			case *ast.SelectorExpr:
-				if f, ok := g.info.Uses[x.Sel].(*types.Func); ok {
-					if t := g.byObj[f.Origin()]; t != nil {
-						g.taken[t] = true
-					}
-				}
-				ast.Inspect(x.X, func(ast.Node) bool { return true })
-			case *ast.Ident:
-				if f, ok := g.info.Uses[x].(*types.Func); ok && f.Type().(*types.Signature).Recv() == nil {
-					if t := g.byObj[f.Origin()]; t != nil {
-						g.taken[t] = true
-					}
-				}
-			}
-		}
-		return true
-	})
-}
-
-// values are the functions o may hold.
-func (g *graph) values(o types.Object) *valueSet {
-	if s := g.sets[o]; s != nil {
-		return s
-	}
-	s := &valueSet{fns: map[*fn]bool{}}
-	g.sets[o] = s
-	if v, ok := o.(*types.Var); len(g.flows[o]) == 0 {
-		// A field or variable of the package's own that nothing in it
-		// assigns is a test's to set, and nil here.
-		own := ok && !v.Exported() && g.pkgs[v.Pkg()] && (v.IsField() || g.global(v))
-		s.open = !own
-	}
-	s.open = s.open || g.given[o]
-	for _, e := range g.flows[o] {
-		g.addValue(s, e)
-	}
-	return s
-}
-
-func (g *graph) addValue(s *valueSet, e ast.Expr) {
-	switch x := unparen(e).(type) {
-	case *ast.FuncLit:
-		s.fns[g.byLit[x]] = true
-		return
-	case *ast.Ident:
-		if x.Name == "nil" {
-			return
-		}
-	}
-	switch o := g.object(e).(type) {
-	case *types.Func:
-		if t := g.byObj[o.Origin()]; t != nil {
-			s.fns[t] = true
-		} else if g.pkgs[o.Pkg()] {
-			s.open = true
-		}
-	case *types.Var:
-		t := g.values(o)
-		for f := range t.fns {
-			s.fns[f] = true
-		}
-		s.open = s.open || t.open
-	default:
-		if x, ok := unparen(e).(*ast.CallExpr); ok && g.addResult(s, x) {
-			return
-		}
-		s.open = true
-	}
-}
-
-// addResult adds the functions the call's callee, one of the package's own,
-// returns.
-func (g *graph) addResult(s *valueSet, x *ast.CallExpr) bool {
-	o, ok := g.object(x.Fun).(*types.Func)
-	if !ok {
-		return false
-	}
-	t := g.byObj[o.Origin()]
-	if t == nil || t.body() == nil || t.sig.Results().Len() != 1 || g.busy[t] {
-		return false
-	}
-	g.busy[t] = true
-	defer delete(g.busy, t)
-	ast.Inspect(t.body(), func(n ast.Node) bool {
-		switch y := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			if len(y.Results) == 1 {
-				g.addValue(s, y.Results[0])
-			} else {
-				s.open = true
-			}
-		}
-		return true
-	})
-	return true
-}
-
-// calls reports whether f calls its parameter v itself.
-func (g *graph) calls(f *fn, v *types.Var) bool {
-	if f.body() == nil {
-		return false
-	}
-	found := false
-	ast.Inspect(f.body(), func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok {
-			return false
-		}
-		if x, ok := n.(*ast.CallExpr); ok && g.object(x.Fun) == types.Object(v) {
-			found = true
-		}
-		return !found
-	})
-	return found
-}
-
-// like is ofType, kept.
-func (g *graph) like(t types.Type) []*fn {
-	sig, ok := t.Underlying().(*types.Signature)
-	if !ok {
-		return nil
-	}
-	k := types.TypeString(sig, nil)
-	l, ok := g.bySig[k]
-	if !ok {
-		l = g.ofType(sig)
-		g.bySig[k] = l
-	}
-	return l
-}
-
-// ofType are the functions of sig's type whose value is taken.
-func (g *graph) ofType(sig *types.Signature) []*fn {
-	var l []*fn
-	plain := types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
-	for f := range g.taken {
-		if f != nil && f.sig != nil && types.Identical(plain, types.NewSignatureType(nil, nil, nil, f.sig.Params(), f.sig.Results(), f.sig.Variadic())) {
-			l = append(l, f)
-		}
-	}
-	sort.Slice(l, func(i, j int) bool { return l[i].name < l[j].name })
-	return l
-}
-
 // hostsCode is in the name of what a call reaches where it is code of the host's. Among
 // what link cuts it says that such a call reaches no collection that is asked about.
 const hostsCode = "the host's"
@@ -441,12 +284,6 @@ const hostsCode = "the host's"
 // reaches one of the sinks by a call that cut does not name.
 func (g *graph) link(sinks, cut map[string]bool) {
 	callers := map[*fn][]*callSite{}
-	methods := map[string][]*fn{}
-	for _, f := range g.fns {
-		if f.decl != nil && f.decl.Recv != nil {
-			methods[f.decl.Name.Name] = append(methods[f.decl.Name.Name], f)
-		}
-	}
 	for _, f := range g.fns {
 		b := f.body()
 		if b == nil {
@@ -464,103 +301,18 @@ func (g *graph) link(sinks, cut map[string]bool) {
 				deferred[d.Call] = true
 			}
 			x, ok := n.(*ast.CallExpr)
+			if l, _ := n.(*ast.RangeStmt); l != nil && isFunc(g.info.Types[l.X].Type) {
+				// The iterator is called, over the whole loop.
+				x, ok = &ast.CallExpr{Fun: l.X, Lparen: l.X.End(), Rparen: l.X.End()}, true
+			}
 			if !ok {
 				return true
 			}
 			c := &callSite{in: f, expr: x, quiet: !g.loud && quiet.has(x) && !deferred[x], deferred: deferred[x]}
 			g.byCall[x] = c
 			f.calls = append(f.calls, c)
-			sig, ok := g.info.Types[x.Fun].Type.(*types.Signature)
-			if !ok {
-				return true // a conversion, a built-in
-			}
-			switch o := g.object(x.Fun).(type) {
-			case *types.Func:
-				t := g.byObj[o.Origin()]
-				r := o.Type().(*types.Signature).Recv()
-				switch {
-				case t != nil:
-					c.to = append(c.to, t)
-					// What it calls of what it is given, it calls here.
-					for i, a := range x.Args {
-						if !isFunc(g.info.Types[a].Type) || len(t.params) == 0 {
-							continue
-						}
-						if v := t.params[min(i, len(t.params)-1)]; g.calls(t, v) {
-							s := &valueSet{fns: map[*fn]bool{}}
-							g.addValue(s, a)
-							for l := range s.fns {
-								c.to = append(c.to, l)
-							}
-							if s.open {
-								c.to = append(c.to, g.like(sig.Params().At(min(i, sig.Params().Len()-1)).Type())...)
-							}
-						}
-					}
-				case r != nil && types.IsInterface(r.Type()):
-					if _, ok := g.noScript[g.at(x.Pos())]; ok {
-						g.quietBy[g.at(x.Pos())] = true
-						break
-					}
-					for _, m := range methods[o.Name()] {
-						if types.Identical(r.Type(), errorType) && !g.outside(f) && g.outside(m) && !hostErrors[f.name] {
-							continue
-						}
-						if types.Implements(m.sig.Recv().Type(), r.Type().Underlying().(*types.Interface)) {
-							c.to = append(c.to, m)
-						}
-					}
-					if g.outside(f) && len(c.to) == 0 && !reflects(r.Type()) {
-						c.sink = "the host's " + typeName(r.Type()) + "." + o.Name()
-					}
-				default:
-					// Another package's: what it is given to call it calls.
-					n := o.Name()
-					if r != nil {
-						n = typeName(r.Type()) + "." + n
-					}
-					if o.Pkg() != nil {
-						n = o.Pkg().Name() + "." + n
-					}
-					if sinks[n] {
-						c.sink = n
-					}
-					if g.outside(f) && g.asksHost(n, x) {
-						c.sink = n + " of the host's"
-					}
-					for _, a := range x.Args {
-						if isFunc(g.info.Types[a].Type) {
-							s := &valueSet{fns: map[*fn]bool{}}
-							g.addValue(s, a)
-							for t := range s.fns {
-								c.to = append(c.to, t)
-							}
-						}
-					}
-				}
-			case *types.Var:
-				s := g.values(o)
-				for t := range s.fns {
-					c.to = append(c.to, t)
-				}
-				if s.open {
-					c.to = append(c.to, g.like(sig)...)
-					if g.outside(f) || hostCode[o.Name()] {
-						c.sink = "the host's " + o.Name()
-					}
-				}
-				if f.decl != nil && slices.Contains(f.params, o) {
-					return true // the caller's call (above)
-				}
-			default:
-				s := &valueSet{fns: map[*fn]bool{}}
-				g.addValue(s, x.Fun)
-				for t := range s.fns {
-					c.to = append(c.to, t)
-				}
-				if s.open {
-					c.to = append(c.to, g.like(sig)...)
-				}
+			if !g.callees(c, sinks) {
+				return true
 			}
 			for _, t := range c.to {
 				callers[t] = append(callers[t], c)
@@ -724,13 +476,51 @@ func (g *graph) asksHost(n string, x *ast.CallExpr) bool {
 		return false
 	}
 	for _, a := range x.Args {
-		if t := g.info.Types[a].Type; t != nil && types.IsInterface(t) && !types.Identical(t, errorType) && !reflects(t) {
+		if t := g.info.Types[a].Type; t != nil && types.IsInterface(t) && !types.Identical(t, errorType) && t.String() != "reflect.Type" {
 			return true
 		}
 	}
 	return false
 }
 
-// reflects reports whether t is package reflect's own interface, whose methods are
-// that package's.
-func reflects(t types.Type) bool { return t.String() == "reflect.Type" }
+// collectTurns notes of each iterator that a function ranges over that what it is given
+// to call is the function's own loop.
+func (g *graph) collectTurns(file *ast.File) {
+	var in []*fn
+	var visit func(n ast.Node) bool
+	inside := func(f *fn, b *ast.BlockStmt) {
+		in = append(in, f)
+		ast.Inspect(b, visit)
+		in = in[:len(in)-1]
+	}
+	visit = func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			if x.Body != nil {
+				inside(g.byObj[g.info.Defs[x.Name]], x.Body)
+			}
+			return false
+		case *ast.FuncLit:
+			inside(g.byLit[x], x.Body)
+			return false
+		case *ast.RangeStmt:
+			if !isFunc(g.info.Types[x.X].Type) {
+				break
+			}
+			s := g.valueOf(x.X)
+			l := byName(s.fns)
+			if s.open {
+				l = append(l, g.like(g.info.Types[x.X].Type)...)
+			}
+			for _, t := range l {
+				if len(t.params) == 1 {
+					g.turns[t.params[0]] = append(g.turns[t.params[0]], in[len(in)-1])
+				}
+			}
+			clear(g.comes) // which know nothing of the turns
+			clear(g.sets)
+		}
+		return true
+	}
+	ast.Inspect(file, visit)
+}

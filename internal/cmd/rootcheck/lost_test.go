@@ -1,0 +1,179 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/types"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// heapCalls are the functions that package heap is given to call and that by the graph may
+// come to a collection or to code of the host's, each with why it does not.
+var heapCalls = map[string]string{
+	"heap.OnTracedSweep":            "stays is the heap's own answer",
+	"heap.LookAhead":                "mark is the heap's, or a list's own",
+	"heap.OnBeforeMinor":            "the walks it gives are of the JIT's tables",
+	"heap.TraceLast":                "as LookAhead",
+	"heap.Stack":                    "the host's to call, of a root in a snapshot's list",
+	"heap.Heap.RegisterWeakSweeper": "an object's finalizer puts a sequence's end into a queue (keepSeq)",
+	"heap.Heap.SnapshotHostRoots":   "called of a runtime that is closed, where nothing is collected",
+}
+
+// TestWhatTheHeapCalls holds the functions that package heap is given to call to what the
+// check takes for granted of its methods: that none but the rules' sinks comes to a
+// collection, or to a script. The check has package heap by its names alone.
+func TestWhatTheHeapCalls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("type-checks the packages with the JIT")
+	}
+	t.Parallel()
+	p, err := loaded("quickjs_jit,quickjs_wasm", "internal/vm", around...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newGraph(p)
+	r := vmRules()
+	g.link(r.sinks, r.cut)
+	found := map[string]bool{}
+	one := func(what string, f *fn) {
+		if f.why == "" {
+			return
+		}
+		if found[what] = true; heapCalls[what] == "" {
+			t.Errorf("%s calls %s, which may collect or run a script: %s", what, f.name, path(f))
+		}
+	}
+	see := func(what string, e ast.Expr) {
+		for f := range g.valueOf(e).fns {
+			one(what, f)
+		}
+	}
+	methods := 0
+	for _, f := range g.fns {
+		if n := f.decl; n != nil && (strings.HasPrefix(n.Name.Name, "Trace") || n.Name.Name == "CountRecord") && g.farCalls(f) {
+			methods++
+			one(f.name, f)
+		}
+	}
+	if methods < 50 {
+		t.Errorf("%d methods that package heap calls by its interfaces, want 50 and more", methods)
+	}
+	for o, l := range g.flows {
+		if v, ok := o.(*types.Var); ok && v.IsField() && v.Pkg().Name() == "heap" && !g.pkgs[v.Pkg()] {
+			for _, e := range l {
+				see("heap."+v.Name(), e)
+			}
+		}
+	}
+	for _, f := range g.fns {
+		for _, c := range f.calls {
+			o, ok := g.object(c.expr.Fun).(*types.Func)
+			if !ok || o.Pkg() == nil || o.Pkg().Name() != "heap" || g.pkgs[o.Pkg()] {
+				continue
+			}
+			for _, a := range c.expr.Args {
+				if signature(p.info.Types[a].Type) != nil {
+					see("heap."+recvOf(o)+o.Name(), a)
+				}
+			}
+		}
+	}
+	for n := range heapCalls {
+		if !found[n] {
+			t.Errorf("heapCalls has %s, which is given nothing that may collect", n)
+		}
+	}
+}
+
+func recvOf(o *types.Func) string {
+	if r := o.Type().(*types.Signature).Recv(); r != nil {
+		return typeName(r.Type()) + "."
+	}
+	return ""
+}
+
+// TestLostCalls holds the calls of which the graph does not know what they call to
+// testdata/lost.txt, reading by reading: a way to call something that it does not see
+// shows as a line there. It fails also for a reason in placed that nothing needs, and for
+// a call that such a reason is given for and that is found to collect.
+func TestLostCalls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("type-checks the packages, plain and with the JIT")
+	}
+	t.Parallel()
+	src, err := os.ReadFile(filepath.Join("testdata", "lost.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	reading := ""
+	for _, l := range strings.Split(strings.ReplaceAll(string(src), "\r", ""), "\n") {
+		if name, ok := strings.CutPrefix(l, "== "); ok {
+			reading = name
+		} else if l != "" && !strings.HasPrefix(l, "#") {
+			want[reading] = append(want[reading], l)
+		}
+	}
+	var mu sync.Mutex
+	used := map[string]bool{}
+	var readings, unset []string
+	t.Run("readings", func(t *testing.T) {
+		// Serial: what follows waits for it, and its own subtests are parallel.
+		for _, c := range []struct {
+			tags    string
+			outside []string
+		}{{"", nil}, {"", around}, {"quickjs_jit", nil}, {"quickjs_jit,quickjs_wasm", around}} {
+			name := fmt.Sprintf("tags=%s outside=%v", c.tags, c.outside != nil)
+			readings = append(readings, name)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				p, err := loaded(c.tags, "internal/vm", c.outside...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g := newGraph(p)
+				r := vmRules()
+				g.link(r.sinks, r.cut)
+				if got := g.lostCalls(); !slices.Equal(got, want[name]) {
+					t.Errorf("the calls of which it is not known what they call are not those of testdata/lost.txt, but:\n== %s\n%s", name, strings.Join(got, "\n"))
+				}
+				for _, q := range g.quietly {
+					for _, f := range q.fns {
+						if f.mayCollect() {
+							t.Errorf("%s: what %s calls, for which placed has a reason, may be %s, which may collect: %s", p.fset.Position(q.c.expr.Pos()), q.c.in.name, f.name, path(f))
+						}
+					}
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for n := range g.used {
+					used[n] = true
+				}
+				l, _ := g.unset()
+				unset = append(unset, l...)
+			})
+		}
+	})
+	const nils = "in any of them"
+	readings = append(readings, nils)
+	sort.Strings(unset)
+	if unset = slices.Compact(unset); !slices.Equal(unset, want[nils]) {
+		t.Errorf("the functions called that nothing in the build sets are not those of testdata/lost.txt, but:\n== %s\n%s", nils, strings.Join(unset, "\n"))
+	}
+	for n := range want {
+		if !slices.Contains(readings, n) {
+			t.Errorf("testdata/lost.txt has %q, which is none of the readings", n)
+		}
+	}
+	for n, why := range placed {
+		if !used[n] || len(why) < 8 {
+			t.Errorf("placed has %q, which nothing needs, or without a reason", n)
+		}
+	}
+}

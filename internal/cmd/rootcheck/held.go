@@ -43,6 +43,9 @@ type rules struct {
 	// safe are the functions whose result needs no root of its own, each
 	// with the reason; through are those whose result is their argument.
 	safe, through map[string]bool
+	// rootOf are the types outside that name a value for the host, and the field that has
+	// its root: a literal with a value and without that names one that nothing keeps.
+	rootOf map[string]string
 	// words has the collector find what lies in a word of the goroutine's
 	// stack; without it, a reference in a local variable is reported too.
 	words bool
@@ -65,7 +68,11 @@ type checker struct {
 	args map[*types.TypeParam][]types.Type
 	// rawErrors are the functions outside that return an error of p's as it is.
 	rawErrors map[*fn]bool
-	memo      map[types.Type][2]bool
+	// raw reports whether an error, by itself or in one that has it, may be such a one.
+	raw func(e ast.Expr) bool
+	// passes are those outside that return an error they are given.
+	passes map[*fn]bool
+	memo   map[types.Type][2]bool
 	// asking are the types that kept has come to in this round, found what it has of each
 	// as yet, and more whether the round has found more than the one before.
 	asking map[types.Type]bool
@@ -247,6 +254,9 @@ func (c *checker) safeExpr(f *fn, vars map[*types.Var]*variable, e ast.Expr) boo
 		return true
 	}
 	if x, ok := e.(*ast.CallExpr); ok && c.publicError(x) {
+		return true
+	}
+	if c.outside(f) && tv.Type != nil && types.Identical(tv.Type, errorType) && c.raw != nil && !c.raw(e) {
 		return true
 	}
 	switch x := e.(type) {
@@ -945,7 +955,7 @@ func (c *checker) refills(s *ast.AssignStmt) *types.Var {
 func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 	fails := types.Identical(x.v.Type(), errorType)
 	for _, s := range f.calls {
-		if !s.collects() || s.deferred || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) || c.rootedIn(s, x.v) {
+		if !s.collects() || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) || c.rootedIn(s, x.v) {
 			continue
 		}
 		set := param
@@ -961,9 +971,21 @@ func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 		if !set {
 			continue
 		}
+		if s.deferred {
+			// It runs as f ends: what is held over it is what a call deferred before it uses.
+			for _, u := range x.uses {
+				if d := c.deferral(u); d != nil && d.End() < s.expr.Pos() {
+					return s
+				}
+			}
+			continue
+		}
 		for _, u := range x.uses {
 			if within(u, s.expr) && c.filledFor(x, s, u) {
 				continue
+			}
+			if d := c.deferral(u); d != nil && (d.End() < s.expr.Pos() || c.loops(s.expr, d.Pos())) {
+				return s // used as f ends
 			}
 			if within(u, s.expr) {
 				// An operand: held while the callee holds it, or for the
@@ -981,14 +1003,73 @@ func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 	return nil
 }
 
+// An endHeld is a result that a return statement gives before the deferred call s.
+type endHeld struct {
+	e ast.Expr
+	s *callSite
+}
+
+// entryEnds are what ends an entry, where the outermost collects what the host let go of:
+// under no function of the script's (Runtime.entrySafepoint, of the rules' cut), but
+// before the entry's own results are the caller's.
+var entryEnds = set("EntryGuard.Exit", "EntryGuard.ExitTo")
+
+// givenOver are f's results with a reference, which nothing but the function returning has
+// while a call it deferred collects.
+func (c *checker) givenOver(f *fn, vars map[*types.Var]*variable) []endHeld {
+	var l []endHeld
+	for _, s := range f.calls {
+		if !s.deferred || !s.collects() && !entryEnds[c.callee(s.expr)] {
+			continue
+		}
+		ast.Inspect(f.body(), func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				if x.Pos() < s.expr.Pos() && !c.loops(s.expr, f.body().Pos()) {
+					return false
+				}
+				for _, e := range x.Results {
+					t := c.info.Types[e].Type
+					if _, ok := c.notes[c.at(e.Pos())]; ok || t == nil || c.words && (!c.keepsFar(t) || c.payload(t)) || !c.keepsAny(t) || c.safeExpr(f, vars, e) {
+						continue
+					}
+					l = append(l, endHeld{e, s})
+				}
+			}
+			return true
+		})
+	}
+	return l
+}
+
+// deferral is the defer statement n stands in, of the function whose own statement that
+// is, or nil: what a deferred call is given, or the literal called uses, is kept to the end.
+func (c *checker) deferral(n ast.Node) *ast.DeferStmt {
+	for p := c.parents[n]; p != nil; p = c.parents[p] {
+		switch d := p.(type) {
+		case *ast.DeferStmt:
+			return d
+		case *ast.FuncDecl:
+			return nil
+		}
+	}
+	return nil
+}
+
 // rootedIn reports whether the call s is given v whole, and each of its callees
 // roots what it is given there first of all, before a call of its own that may
 // collect: a collection in s finds it.
 func (c *checker) rootedIn(s *callSite, v *types.Var) bool {
-	for i, a := range s.expr.Args {
-		if id, ok := unparen(a).(*ast.Ident); !ok || c.object(id) != types.Object(v) || len(s.to) == 0 {
+	for i, a := range c.operands(s.expr) {
+		if a == nil || len(s.to) == 0 {
 			continue
 		}
+		if id, ok := unparen(a).(*ast.Ident); !ok || c.object(id) != types.Object(v) {
+			continue
+		}
+		i--
 		return !slices.ContainsFunc(s.to, func(f *fn) bool {
 			for j, p := range f.all() {
 				if j == i {
@@ -1071,12 +1152,12 @@ func (c *checker) whereSet(n ast.Node, err *types.Var) bool {
 }
 
 // receiver is what the call's method is called on, or nil.
-func (c *checker) receiver(x *ast.CallExpr) ast.Expr {
+func (g *graph) receiver(x *ast.CallExpr) ast.Expr {
 	s, ok := unparen(x.Fun).(*ast.SelectorExpr)
 	if !ok {
 		return nil
 	}
-	if sel := c.info.Selections[s]; sel == nil || sel.Kind() != types.MethodVal {
+	if sel := g.info.Selections[s]; sel == nil || sel.Kind() != types.MethodVal {
 		return nil
 	}
 	return s.X
@@ -1085,7 +1166,7 @@ func (c *checker) receiver(x *ast.CallExpr) ast.Expr {
 // heldBy reports whether the call's callee, or a literal it is given, may
 // use the operand u stands in after a collection of its own.
 func (c *checker) heldBy(s *callSite, u ast.Node) bool {
-	for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+	for i, a := range c.operands(s.expr) {
 		i--
 		if a == nil || u.Pos() < a.Pos() || u.End() > a.End() {
 			continue
@@ -1185,7 +1266,7 @@ func check(p *pkgInfo, r rules) []held {
 	c, vars := newChecker(p, r)
 	var out []held
 	for _, f := range c.fns {
-		if f.why == "" || f.body() == nil || !c.asked(f) {
+		if !f.mayCollect() || f.body() == nil || !c.asked(f) {
 			continue
 		}
 		for v, x := range vars[f] {
@@ -1227,12 +1308,17 @@ func check(p *pkgInfo, r rules) []held {
 					typ: types.TypeString(v.Type(), func(*types.Package) string { return "" }), pos: v.Pos(), call: s, path: s.reach()})
 			}
 		}
+		for _, g := range c.givenOver(f, vars[f]) {
+			q := p.fset.Position(g.e.Pos())
+			out = append(out, held{file: base(q.Filename), fn: f.name, name: "result " + types.ExprString(g.e),
+				typ: types.TypeString(c.info.Types[g.e].Type, func(*types.Package) string { return "" }), pos: g.e.Pos(), call: g.s, path: g.s.reach()})
+		}
 	}
 	for _, f := range c.fns {
 		if !c.asked(f) {
 			continue
 		}
-		if f.why != "" && f.body() != nil {
+		if f.mayCollect() && f.body() != nil {
 			out = c.temporaries(f, vars[f], out)
 		}
 		if f.lit != nil {
@@ -1254,7 +1340,7 @@ func (c *checker) temporaries(f *fn, vars map[*types.Var]*variable, out []held) 
 		if !s.collects() {
 			continue
 		}
-		for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+		for i, a := range c.operands(s.expr) {
 			l := a
 			if l == nil {
 				continue
@@ -1507,7 +1593,7 @@ func (c *checker) fillers(vars map[*fn]map[*types.Var]*variable) {
 // filled reports whether f gives x to a function that puts a reference in its memory.
 func (c *checker) filled(f *fn, x *variable) bool {
 	for _, s := range f.calls {
-		for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+		for i, a := range c.operands(s.expr) {
 			if a == nil || c.root(a) != x.v || !c.keepsFar(c.info.Types[a].Type) {
 				continue
 			}
@@ -1532,7 +1618,7 @@ func (c *checker) passed(s *callSite, x *variable) (*fn, int) {
 		if !within(u, s.expr) || !c.heldBy(s, u) {
 			continue
 		}
-		for i, a := range append([]ast.Expr{c.receiver(s.expr)}, s.expr.Args...) {
+		for i, a := range c.operands(s.expr) {
 			if a == nil || !within(u, a) {
 				continue
 			}
@@ -1572,52 +1658,177 @@ func heldParams(p *pkgInfo, r rules, name string) (out []string) {
 	return
 }
 
-// setRawErrors finds the functions outside of whose errors some may be p's as
-// they are, by which a value thrown is named with no root: those that return
-// what a call of p's gave, or another such function's.
+// setRawErrors finds the functions whose errors may be what a script threw as p has it (a
+// Thrown), by which the value thrown is named with no root: those that make one, that
+// return what such a function gave, by itself or in an error of their own, or that return
+// an error which such a one was assigned to.
 func (c *checker) setRawErrors() {
-	c.rawErrors = map[*fn]bool{}
-	raw := func(e ast.Expr) bool {
+	c.rawErrors, c.passes = map[*fn]bool{}, map[*fn]bool{}
+	fields := map[types.Object]bool{} // and the variables of packages, that have one
+	all := map[types.Object]bool{}    // and those of functions
+	thrown := func(t types.Type) bool {
+		p, ok := t.(*types.Pointer)
+		return ok && typeName(p) == "Thrown"
+	}
+	// raw: e is such an error, or has one of from in it.
+	var raw func(e ast.Expr, from map[types.Object]bool) bool
+	raw = func(e ast.Expr, from map[types.Object]bool) bool {
+		if t := c.info.Types[e].Type; t != nil && thrown(t) {
+			return true
+		}
 		x, ok := unparen(e).(*ast.CallExpr)
 		if !ok {
+			o := c.object(e)
+			if v, ok := o.(*types.Var); ok && from[o] {
+				if was := c.lastSet(v, e.Pos()); was != nil {
+					return raw(was, from)
+				}
+			}
+			return from[o] || fields[o]
+		}
+		if errorsWrapped[c.callee(x)] || errorsWrapped[types.ExprString(x.Fun)] {
 			return false
 		}
-		o, _ := c.object(x.Fun).(*types.Func)
-		return o != nil && (o.Pkg() == c.pkg || c.rawErrors[c.byObj[o.Origin()]])
-	}
-	for changed := true; changed; {
-		changed = false
-		for _, f := range c.fns {
-			if !c.outside(f) || f.body() == nil || c.rawErrors[f] {
-				continue
+		s := c.byCall[x]
+		if s == nil {
+			return false
+		}
+		given := func() bool {
+			return slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return raw(a, from) })
+		}
+		if f, ok := c.object(x.Fun).(*types.Func); ok && len(c.methods(f)) == 0 {
+			return given() // another package's, which has it in its own
+		}
+		for _, f := range s.to {
+			if c.rawErrors[f] || c.passes[f] && given() {
+				return true
 			}
-			from := map[types.Object]bool{} // the error variables p gave
-			ast.Inspect(f.body(), func(n ast.Node) bool {
+		}
+		return false
+	}
+	errorOf := func(o types.Object) bool { return o != nil && types.Identical(o.Type(), errorType) }
+	// gives reports whether f returns one of from, or what is made of it.
+	gives := func(f *fn, from map[types.Object]bool) bool {
+		found := false
+		var in func(n ast.Node, lit bool)
+		in = func(n ast.Node, lit bool) {
+			ast.Inspect(n, func(n ast.Node) bool {
 				switch s := n.(type) {
 				case *ast.FuncLit:
+					in(s.Body, true) // what it assigns is f's
 					return false
 				case *ast.AssignStmt:
 					for i, l := range s.Lhs {
-						if r := s.Rhs[min(i, len(s.Rhs)-1)]; raw(r) {
-							if o := c.object(l); o != nil && types.Identical(o.Type(), errorType) {
-								from[o] = true
-							}
+						if o := c.object(l); errorOf(o) && raw(s.Rhs[min(i, len(s.Rhs)-1)], from) {
+							from[o] = true
 						}
 					}
 				case *ast.ReturnStmt:
+					if lit {
+						break
+					}
 					for _, r := range s.Results {
 						t := c.info.Types[r].Type
-						if raw(r) && t != nil && c.keepsAny(t) || from[c.object(r)] {
-							c.rawErrors[f], changed = true, true
-							return false
+						_, many := t.(*types.Tuple)
+						found = found || t != nil && (many || types.Identical(t, errorType) || thrown(t)) && raw(r, from)
+					}
+					if len(s.Results) == 0 {
+						for v := range f.sig.Results().Variables() {
+							found = found || from[v]
 						}
 					}
 				}
 				return true
 			})
 		}
+		in(f.body(), false)
+		return found
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, f := range c.fns {
+			if f.body() == nil {
+				continue
+			}
+			from := map[types.Object]bool{}
+			if gives(f, from) && !c.rawErrors[f] {
+				c.rawErrors[f], changed = true, true
+			}
+			for o := range from {
+				all[o] = true
+				if v, ok := o.(*types.Var); ok && (v.IsField() || c.global(v)) && !fields[o] {
+					fields[o], changed = true, true
+				}
+			}
+			given := map[types.Object]bool{}
+			for _, v := range f.params {
+				if errorOf(v) {
+					given[v] = true
+				}
+			}
+			if !c.passes[f] && !c.rawErrors[f] && len(given) != 0 && gives(f, given) {
+				c.passes[f], changed = true, true
+			}
+		}
+	}
+	c.raw = func(e ast.Expr) bool {
+		switch x := unparen(e).(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+			v, ok := c.object(x).(*types.Var)
+			return !ok || c.paramOf[v] != nil || raw(x, all)
+		case *ast.CallExpr:
+			return raw(x, all)
+		}
+		return true
 	}
 }
+
+// lastSet is what v was assigned last wherever control comes to at, where one assignment
+// tells: the last before at, which every way there has made. It is nil where none does.
+func (c *checker) lastSet(v *types.Var, at token.Pos) (from ast.Expr) {
+	i := slices.IndexFunc(c.fns, func(f *fn) bool {
+		return f.decl != nil && f.body() != nil && f.body().Pos() <= at && at < f.body().End()
+	})
+	if i < 0 {
+		return nil
+	}
+	f := c.fns[i]
+	var in []ast.Node
+	lits := false     // a function in f assigns v, whenever it is called
+	var end token.Pos // of what the assignment stands in
+	ast.Inspect(f.body(), func(n ast.Node) bool {
+		if n == nil {
+			in = in[:len(in)-1]
+			return true
+		}
+		if a, ok := n.(*ast.AssignStmt); ok {
+			for i, l := range a.Lhs {
+				if c.object(l) != v {
+					continue
+				}
+				lits = lits || slices.ContainsFunc(in, func(n ast.Node) bool { _, ok := n.(*ast.FuncLit); return ok })
+				if a.End() > at {
+					continue
+				}
+				outer := in[len(in)-1]
+				from, end = a.Rhs[min(i, len(a.Rhs)-1)], outer.End()
+				if l, ok := outer.(*ast.ForStmt); ok && l.Post == n {
+					end = token.NoPos
+				}
+			}
+		}
+		in = append(in, n)
+		return true
+	})
+	if lits || end < at {
+		return nil
+	}
+	return from
+}
+
+// errorsWrapped are the functions that give the engine's error a root, or none of it:
+// what wrapError has in an error of its own is a context's end, which is no exception.
+var errorsWrapped = set("quickjs.wrapThrown", "quickjs.Runtime.wrapError", "quickjs.heldThrown", "hostaccess.Held", "given.wrap")
 
 // setArgs finds what the type parameters of the functions and types read are
 // given.

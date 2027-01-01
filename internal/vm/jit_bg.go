@@ -444,7 +444,7 @@ func (j *jitRegJob) workRecovering() {
 			if ae, ok := v.(*mir.AllocationError); ok {
 				// A failed check of the allocation's, which the run's
 				// goroutine panics with again (jitRegInstall).
-				j.err, j.allocErr = fmt.Errorf("jit: the compiler panicked: %v", v), ae
+				j.err, j.allocErr = fmt.Errorf("jit: the compiler panicked: %v", v), ae // noscript: v is an AllocationError
 			} else {
 				j.err = crash.Of(v)
 			}
@@ -808,7 +808,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		panic(j.allocErr)
 	}
 	switch {
-	case j.panicked || errors.Is(j.err, mir.ErrLayout):
+	case j.panicked || errors.Is(j.err, mir.ErrLayout): // noscript: the compile's own
 		s.backendPanics++
 		e.refusal = r.jitRefusalOf(j.cl.fn, j.err)
 	case j.missed:

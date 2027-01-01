@@ -606,7 +606,7 @@ func (r *Runtime) regGenDelegate(f *frame, c *regCode, start int, has bool) (Val
 	k := regKept{pc: start + 1}
 	f.pc = uint32(start) + 1
 	regs := regWindow(r.stack, f.base-int(c.locals))
-	if err := r.regIterResume(f, c, &k, regAt(c.code, start), regs); err != nil {
+	if err := r.regIterResume(f, c, &k, regAt(c.code, start), regs); err != nil { // gcroot: what a pause for it runs, it is held over (debugThrow)
 		if k.pc = r.regCatch(f, c, &k, regs, err); k.pc < 0 {
 			return Undefined, err
 		}

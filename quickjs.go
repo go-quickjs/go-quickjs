@@ -1004,7 +1004,7 @@ func (r *Runtime) Try(fn func() error) (err error) {
 	// An exit of fn's own is none of the runtime's: only frames left tell.
 	ended := true
 	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth(), &ended)
-	return fn()
+	return fn() // gcroot: what is deferred collects after a panic alone, when fn has given nothing
 }
 
 // closeBroken closes the runtime once a panic has broken it, whoever
@@ -1361,7 +1361,7 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 		return Value{}, err
 	}
 	if got, ok := r.rt.ReadProp(vmObj(r.rt.Global()), name); ok {
-		return Value{v: got, rt: r.rt}, nil
+		return Value{v: got, rt: r.rt}, nil // gcroot: ReadProp gives nothing that needs one
 	}
 	var g vm.EntryGuard
 	ok := r.enterHost(true, &g)
@@ -1437,7 +1437,7 @@ func (r *Runtime) DetachArrayBuffer(v Value) (err error) {
 		g.Complete()
 		return err
 	}
-	err = r.wrapError(r.rt.DetachArrayBuffer(v.v))
+	err = wrapThrown(r.rt, r.rt.DetachArrayBuffer(v.v))
 	g.Complete()
 	return err
 }
@@ -1491,7 +1491,7 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 	rt.SetClock(func() time.Time {
 		depth := rt.FrameDepth()
 		rt.EnterNoGC() // what asked for the time expects no collection
-		now := fn()
+		now := fn()    // noscript: SetClock says that it must run none
 		rt.LeaveNoGC()
 		hostReturned(rt, depth)
 		return now
@@ -1525,8 +1525,8 @@ type hostSource struct {
 
 func (s *hostSource) Uint64() uint64 {
 	depth := s.rt.FrameDepth()
-	s.rt.EnterNoGC() // as in SetClock
-	n := s.src.Uint64()
+	s.rt.EnterNoGC()    // as in SetClock
+	n := s.src.Uint64() // noscript: SetRandomSource says that it must run none
 	s.rt.LeaveNoGC()
 	hostReturned(s.rt, depth)
 	return n
@@ -1663,7 +1663,7 @@ func (r *Runtime) SetAsyncModuleLoader(fn AsyncModuleLoader) {
 	if fn != nil {
 		loader = func(ctx context.Context, specifier, referrer string, done func(source, resolved string, err error)) {
 			fn(ctx, ModuleRequest{Specifier: specifier, Referrer: referrer}, func(m LoadedModule, err error) {
-				done(m.Source, m.Resolved, err)
+				done(m.Source, m.Resolved, err) // gcroot: it is what the host's loader gave
 			})
 		}
 	}

@@ -755,7 +755,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		l.busy++
 		defer func() { l.busy-- }()
 	}
-	if err != nil && jitcompile.HostOnly(err) {
+	if err != nil && jitcompile.HostOnly(err) { // noscript: the compile's own
 		// Host operations alone, no loop, no element's work: compiled for
 		// its native callers (LowerRegInline), or, hot, where a call it
 		// makes is native (LowerRegHot); refused for now otherwise. Its
@@ -870,8 +870,8 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	rf.fb.fillShapeIDs(f)
 	mc, err := mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
 	if err != nil {
-		if errors.Is(err, mir.ErrLayout) && r.jitTest.layoutStrict {
-			panic(fmt.Sprintf("vm: %v", err))
+		if errors.Is(err, mir.ErrLayout) && r.jitTest.layoutStrict { // noscript: the compile's own
+			panic(fmt.Sprintf("vm: %v", err)) // noscript: the compile's own
 		}
 		r.jitNoEntryRefused(err)
 		e.refusal = r.jitRefusalOf(cl.fn, err)
@@ -7398,7 +7398,7 @@ func (r *Runtime) RegNativeCall(fnv Value, args []Value, osr bool) RegNativeResu
 		// The evaluator, the VM making what it does not, up to a loop
 		// header the frame reaches a second time.
 		p := e.p
-		x := &regRunner{r: r, f: f, c: c, p: p, wb: base}
+		x := &regRunner{r: r, f: f, c: c, p: p, wb: base} // gcroot: what it names are the window's, and are taken from there again after each instruction
 		slots := make([]ir.Value, p.Locals)
 		x.load(slots)
 		seen := map[uint32]bool{}
@@ -7517,12 +7517,12 @@ func (r *Runtime) jitRecordBack(wb uint64) *uintptr {
 // (mir.ErrNoCallEntry), err its refusal or another's: no register code
 // makes such a call, and the package's tests panic at one (layoutStrict).
 func (r *Runtime) jitNoEntryRefused(err error) {
-	if !errors.Is(err, mir.ErrNoCallEntry) {
+	if !errors.Is(err, mir.ErrNoCallEntry) { // noscript: the compile's own
 		return
 	}
 	r.jit.noEntryRefusals++
 	if r.jitTest.layoutStrict {
-		panic(fmt.Sprintf("vm: %v", err))
+		panic(fmt.Sprintf("vm: %v", err)) // noscript: the compile's own
 	}
 }
 

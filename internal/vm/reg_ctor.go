@@ -59,7 +59,7 @@ func init() {
 		setElemOp(r, ctor, elemArrayNew)
 	}
 
-	constructNativeAt = func(r *Runtime, o Object, args []Value, newTarget Value, derived bool) (Value, error) {
+	constructNativeAt = func(r *Runtime, o Object, args []Value, newTarget Value, derived bool) (Value, error) { // gcroot: a frame has them, and a leaf's, which failed, has not collected (watchLeaf)
 		fd := r.objFn(o)
 		if derived && fd.elemOp == elemArrayNew && r.meter == nil && (fd.realm == nil || fd.realm == r.Realm) &&
 			leafChecks[elemArrayNew](r, Undefined, args) {

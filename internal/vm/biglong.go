@@ -34,7 +34,7 @@ func (r *Runtime) bigCheck() func() error {
 // other code has run before it in the process, in as many instructions.
 // Time it there, after another test, before changing this.
 func (r *Runtime) bigStoppable() bool {
-	return r.abort != nil || r.ctx != nil && r.ctx.Done() != nil || r.meter != nil
+	return r.abort != nil || r.ctx != nil && r.ctx.Done() != nil || r.meter != nil // noscript: a givenContext's
 }
 
 // bigInterrupt is checkInterruptNow without the debugger's turn, which may

@@ -1409,7 +1409,7 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 			buf, bz = &bt.out.b, &bt.out.z
 		}
 		if err != nil {
-			if errors.Is(err, crash.ErrCompilerCrash) {
+			if errors.Is(err, crash.ErrCompilerCrash) { // noscript: the compile's own
 				bt.crashed = append(bt.crashed, err)
 			}
 			continue

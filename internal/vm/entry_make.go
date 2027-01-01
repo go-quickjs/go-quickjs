@@ -35,7 +35,7 @@ func (r *Runtime) MakeObject() (v Value, root *heap.RootCell, made bool) {
 	}
 	done = true
 	r.leaveRead()
-	return v, root, made
+	return v, root, made // gcroot: as ReadProp's
 }
 
 // plainLayout is the layout of an object just made with Object.prototype for its

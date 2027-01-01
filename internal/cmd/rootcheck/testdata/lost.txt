@@ -1,0 +1,164 @@
+# The calls of which rootcheck's graph does not know what they call, reading by reading:
+# the build tags, and whether the packages outside of package vm are read with it. Each is
+# taken for code of the host's, which may run a script. Read alone, package vm has those
+# for which the packages outside give it the function; what is left with them is given by
+# a build that the reading has not (the WebAssembly engine's), or by a test (sorter's).
+# The last list has the functions which the engine calls and which nothing in the build
+# sets, but a test does or a file of another build: a call of one calls nothing.
+== tags= outside=false
+Runtime.NewArrayWith: one is a function of which none is known
+Runtime.SetBreakpointMatching: match is a function of which none is known
+Runtime.debugLoad: b.match is a function of which none is known
+Runtime.debugLoad: vm.DebugHandler.BreakpointResolved is an interface's, which no type has
+Runtime.debugLoad: vm.DebugHandler.ScriptParsed is an interface's, which no type has
+Runtime.debugPause: vm.DebugHandler.Paused is an interface's, which no type has
+Runtime.executeHostModule$1: m.hostEval is a function of which none is known
+Runtime.executeModuleBody$1: m.synthetic is a function of which none is known
+Runtime.hostIterProto$2: h.next is a function of which none is known
+Runtime.importMeta: r.onImportMeta is a function of which none is known
+Runtime.initArrayBufferBuiltins$7: b.host.resize is a function of which none is known
+Runtime.initSharedArrayBufferBuiltins$5: h.grow is a function of which none is known
+Runtime.loadDependency$1: r.moduleLoader is a function of which none is known
+Runtime.loadTypedModule$1: r.moduleLoader is a function of which none is known
+Runtime.loaderError: r.modfetch.errHook is a function of which none is known
+Runtime.now: r.clock is a function of which none is known
+Runtime.pumpFetches$2: loader is a function of which none is known
+Runtime.reportUncaught: r.onUncaughtException is a function of which none is known
+Runtime.reportUnhandledRejections: handler is a function of which none is known
+Runtime.resolvedNameOf$1: r.moduleLoader is a function of which none is known
+Runtime.temporalNowInstant: r.clock is a function of which none is known
+deserializer.value: vm.HostCloneToken.Revive is an interface's, which no type has
+heapGraph.build: progress is a function of which none is known
+heapGraph.build: progress is a function of which none is known
+init$2$3: compile is a function of which none is known
+init$2: r.compileModule is a function of which none is known
+init$8: vm.HostModuleSourceClass.ModuleSourceClassName is an interface's, which no type has
+serializer.value: vm.HostCloneable.CloneToken is an interface's, which no type has
+sorter.lessThan: s.less is a function of which none is known
+sourceMaps.mapOf: sm.load is a function of which none is known
+== tags= outside=true
+Runtime.initArrayBufferBuiltins$7: b.host.resize is a function of which none is known
+Runtime.initSharedArrayBufferBuiltins$5: h.grow is a function of which none is known
+deserializer.value: vm.HostCloneToken.Revive is an interface's, which no type has
+init$2$3: compile is a function of which none is known
+init$8: vm.HostModuleSourceClass.ModuleSourceClassName is an interface's, which no type has
+serializer.value: vm.HostCloneable.CloneToken is an interface's, which no type has
+sorter.lessThan: s.less is a function of which none is known
+== tags=quickjs_jit outside=false
+Runtime.NewArrayWith: one is a function of which none is known
+Runtime.SetBreakpointMatching: match is a function of which none is known
+Runtime.debugLoad: b.match is a function of which none is known
+Runtime.debugLoad: vm.DebugHandler.BreakpointResolved is an interface's, which no type has
+Runtime.debugLoad: vm.DebugHandler.ScriptParsed is an interface's, which no type has
+Runtime.debugPause: vm.DebugHandler.Paused is an interface's, which no type has
+Runtime.executeHostModule$1: m.hostEval is a function of which none is known
+Runtime.executeModuleBody$1: m.synthetic is a function of which none is known
+Runtime.hostIterProto$2: h.next is a function of which none is known
+Runtime.importMeta: r.onImportMeta is a function of which none is known
+Runtime.initArrayBufferBuiltins$7: b.host.resize is a function of which none is known
+Runtime.initSharedArrayBufferBuiltins$5: h.grow is a function of which none is known
+Runtime.loadDependency$1: r.moduleLoader is a function of which none is known
+Runtime.loadTypedModule$1: r.moduleLoader is a function of which none is known
+Runtime.loaderError: r.modfetch.errHook is a function of which none is known
+Runtime.now: r.clock is a function of which none is known
+Runtime.pumpFetches$2: loader is a function of which none is known
+Runtime.reportUncaught: r.onUncaughtException is a function of which none is known
+Runtime.reportUnhandledRejections: handler is a function of which none is known
+Runtime.resolvedNameOf$1: r.moduleLoader is a function of which none is known
+Runtime.temporalNowInstant: r.clock is a function of which none is known
+deserializer.value: vm.HostCloneToken.Revive is an interface's, which no type has
+init$2$3: compile is a function of which none is known
+init$2: r.compileModule is a function of which none is known
+init$8: vm.HostModuleSourceClass.ModuleSourceClassName is an interface's, which no type has
+serializer.value: vm.HostCloneable.CloneToken is an interface's, which no type has
+sorter.lessThan: s.less is a function of which none is known
+sourceMaps.mapOf: sm.load is a function of which none is known
+== tags=quickjs_jit,quickjs_wasm outside=true
+sorter.lessThan: s.less is a function of which none is known
+== in any of them
+Closing is set by a test or another build
+Evaluate is set by a test or another build
+Lost is set by a test or another build
+blHeldCheck is set by a test or another build
+blInputs is set by a test or another build
+builderMade is set by a test or another build
+callUnlearned is set by a test or another build
+chainCheck is set by a test or another build
+checkEntryExit is set by a test or another build
+clocks is set by a test or another build
+compileNote is set by a test or another build
+deps is set by a test or another build
+epochNow is set by a test or another build
+flushNow is set by a test or another build
+givenRunCheck is set by a test or another build
+goCallWork is set by a test or another build
+inlineLeftNote is set by a test or another build
+jitAnswerCheck is set by a test or another build
+jitBoundsCheck is set by a test or another build
+jitBridgeForgetCheck is set by a test or another build
+jitBridgeStackCheck is set by a test or another build
+jitBridgeUntakenCheck is set by a test or another build
+jitBridgeWordsCheck is set by a test or another build
+jitCellsCheck is set by a test or another build
+jitCmpUntakenTest is set by a test or another build
+jitExpandHook is set by a test or another build
+jitFrameArgsCheck is set by a test or another build
+jitGatheredCheck is set by a test or another build
+jitHeaderReadHook is set by a test or another build
+jitHeldSlots is set by a test or another build
+jitKeptCheck is set by a test or another build
+jitLazyCheck is set by a test or another build
+jitLazyMadeCheck is set by a test or another build
+jitLevelsMadeCheck is set by a test or another build
+jitNoFrameTest is set by a test or another build
+jitParkedCheck is set by a test or another build
+jitPollCheck is set by a test or another build
+jitReturnedToHost is set by a test or another build
+jitStackHighLowered is set by a test or another build
+jitTopCallTest is set by a test or another build
+jitUnframedTest is set by a test or another build
+jitVictimsCheck is set by a test or another build
+jitViewLeftTest is set by a test or another build
+lazyLevelCheck is set by a test or another build
+levelFound is set by a test or another build
+levelFrame is set by a test or another build
+levelReadCheck is set by a test or another build
+levelsCheck is set by a test or another build
+markCheck is set by a test or another build
+markTaken is set by a test or another build
+markerCheck is set by a test or another build
+nativeRecordCheck is set by a test or another build
+nativeStateCheck is set by a test or another build
+noContextFor is set by a test or another build
+noInline is set by a test or another build
+noResumeCompile is set by a test or another build
+noViewRead is set by a test or another build
+parkNow is set by a test or another build
+parkedHeld is set by a test or another build
+pinsCheck is set by a test or another build
+pollMade is set by a test or another build
+pollSwept is set by a test or another build
+regCallsCheck is set by a test or another build
+regLevelsCheck is set by a test or another build
+regRunCheck is set by a test or another build
+regRunWalkCheck is set by a test or another build
+released is set by a test or another build
+releasing is set by a test or another build
+resumeCheck is set by a test or another build
+resumed is set by a test or another build
+resumedAt is set by a test or another build
+scanCheck is set by a test or another build
+snapAsked is set by a test or another build
+snapBad is set by a test or another build
+snapWalked is set by a test or another build
+ssaOptimized is set by a test or another build
+stackPanic is set by a test or another build
+stackWalkCheck is set by a test or another build
+sweepNote is set by a test or another build
+takeOp is set by a test or another build
+topCheck is set by a test or another build
+typedViewMade is set by a test or another build
+unmadeCheck is set by a test or another build
+viewTopSet is set by a test or another build
+wholeBranches is set by a test or another build
+workspaceBack is set by a test or another build

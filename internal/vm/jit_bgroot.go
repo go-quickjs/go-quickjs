@@ -68,7 +68,7 @@ func (j *jitRegJob) lowerRoot() {
 		}
 	}
 	kind := jitLowerSSA
-	if err := rt.got.errs[jitLowerSSA]; err != nil && jitcompile.HostOnly(err) {
+	if err := rt.got.errs[jitLowerSSA]; err != nil && jitcompile.HostOnly(err) { // noscript: the compile's own
 		switch {
 		case rt.callee:
 			kind, rt.asCallee = jitLowerInline, true
@@ -106,7 +106,7 @@ func (r *Runtime) jitRegHandOver(cl *closure, c *regCode, key jitKey, e *jitRegE
 	// asks it, before its feedback is.
 	callsNatively := r.jitRegCallsNatively(cl, c)
 	if cached != nil && cached.done[jitLowerSSA] {
-		if err := cached.errs[jitLowerSSA]; err != nil && (!jitcompile.HostOnly(err) || !callee && !callsNatively) {
+		if err := cached.errs[jitLowerSSA]; err != nil && (!jitcompile.HostOnly(err) || !callee && !callsNatively) { // noscript: the compile's own
 			// Refused, as lowered before -- for host operations alone
 			// too, neither compiled for its native callers nor making a
 			// native call: refused on the spot, nothing gathered.

@@ -108,35 +108,35 @@ func (a *api) checkWalked(stays func(heap.TracedRef) bool) {
 // TracePayload walks the table a WebAssembly.Table stands for.
 func (d *tableData) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v, d).Table(d.t)
+		d.a.walker(v, d).Table(d.t) // noscript: a walk grows no memory
 	}
 }
 
 // TracePayload walks the global a WebAssembly.Global stands for.
 func (d *globalData) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v, d).Global(d.g)
+		d.a.walker(v, d).Global(d.g) // noscript: a walk grows no memory
 	}
 }
 
 // TracePayload walks the struct or array an opaque object stands for.
 func (d *gcSlot) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v, d).Ref(d.ref)
+		d.a.walker(v, d).Ref(d.ref) // noscript: a walk grows no memory
 	}
 }
 
 // TracePayload walks the exception a WebAssembly.Exception stands for.
 func (d *exceptionData) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		d.a.walker(v, d).Ref(engine.ExnRef(d.e))
+		d.a.walker(v, d).Ref(engine.ExnRef(d.e)) // noscript: a walk grows no memory
 	}
 }
 
 // TracePayload walks the function an exported function calls.
 func (s *funcSlot) TracePayload(v *heap.Visitor) {
 	if v.IsMajor() {
-		s.a.walker(v, s).Function(s.fn)
+		s.a.walker(v, s).Function(s.fn) // noscript: a walk grows no memory
 	}
 }
 
@@ -154,7 +154,7 @@ func (d *instanceData) TracePayload(v *heap.Visitor) {
 		v.VisitRef(heap.Ref(d.exports))
 	}
 	if v.IsMajor() {
-		d.a.walker(v, d).Instance(d.inst)
+		d.a.walker(v, d).Instance(d.inst) // noscript: a walk grows no memory
 	}
 }
 
@@ -210,9 +210,9 @@ func (inst *installation) TracePayload(v *heap.Visitor) {
 	}
 	if v.IsMajor() {
 		w := a.walker(v, inst)
-		w.Calls(a.calls)
+		w.Calls(a.calls) // noscript: a walk grows no memory
 		for _, r := range a.held {
-			w.Ref(r)
+			w.Ref(r) // noscript: as above
 		}
 	}
 }

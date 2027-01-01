@@ -518,3 +518,11 @@ func aFieldOfNoReferenceHeld(r *Runtime) {
 
 //go:noinline
 func listOf(r *Runtime) *list { return &list{r.all()} }
+
+// Thrown is the engine's own error, which names a value.
+type Thrown struct{ V Value }
+
+func (t *Thrown) Error() string { return "thrown" }
+
+// Fails gives one.
+func (r *Runtime) Fails() error { return &Thrown{} }

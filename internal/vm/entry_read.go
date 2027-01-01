@@ -20,7 +20,7 @@ func (r *Runtime) ReadProp(v Value, name string) (got Value, ok bool) {
 		got, ok = r.readPlain(v.Object(), key)
 	}
 	read = true
-	return got, ok
+	return got, ok // gcroot: nothing collects unless this panics, and then it gives nothing
 }
 
 // ReadIndex is ReadProp of an index.
@@ -32,7 +32,7 @@ func (r *Runtime) ReadIndex(v Value, i uint32) (got Value, ok bool) {
 	defer r.endRead(&read)
 	got, ok = r.readPlain(v.Object(), indexAtomOf(i))
 	read = true
-	return got, ok
+	return got, ok // gcroot: nothing collects unless this panics, and then it gives nothing
 }
 
 // ReadBytes is Bytes, as ReadProp is GetProp, and reports in read whether it was made.

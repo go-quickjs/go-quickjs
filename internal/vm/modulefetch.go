@@ -314,7 +314,7 @@ func (r *Runtime) postAsyncFetchResult(fetchID uint32, res fetchResult) {
 	w.Post(func() { r.deliverAsyncFetchResult(fetchID, res) }, nil) // gcroot: the loader's error, of no script's value
 }
 
-func (r *Runtime) deliverAsyncFetchResult(fetchID uint32, res fetchResult) {
+func (r *Runtime) deliverAsyncFetchResult(fetchID uint32, res fetchResult) { // gcroot: the loader's error, of no script's value
 	f := r.modfetch
 	if f == nil || fetchID == 0 || int(fetchID) >= len(f.fetches) {
 		return

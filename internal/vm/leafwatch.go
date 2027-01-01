@@ -6,7 +6,9 @@ import "fmt"
 // round it: it panics where a collection came while it ran without a frame. Whoever calls it
 // so has its arguments in variables alone, and where it fails calls the built-in again
 // with them (callDirect). The function is replaced where the leaf is made, so that every
-// way to call it asks, and a heap with no checks asks nothing.
+// way to call it asks, and a heap with no checks asks nothing. It sees a collection that ended,
+// not a safepoint with nothing due: a run that collects at every safepoint shows that none
+// is reached.
 func (r *Runtime) watchLeaf(op uint8, native NativeFunc) NativeFunc {
 	if !r.heap.Checked() {
 		return native

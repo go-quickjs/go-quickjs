@@ -531,7 +531,7 @@ func (v Value) Get(name string) (_ Value, err error) {
 		got, ok := v.rt.ReadProp(v.v, name)
 		v.keep()
 		if ok {
-			return Value{v: got, rt: v.rt}, nil
+			return Value{v: got, rt: v.rt}, nil // gcroot: nothing that needs one
 		}
 	}
 	var g vm.EntryGuard
@@ -596,7 +596,7 @@ func (v Value) Index(i int) (_ Value, err error) {
 		got, ok := v.rt.ReadIndex(v.v, uint32(i))
 		v.keep()
 		if ok {
-			return Value{v: got, rt: v.rt}, nil
+			return Value{v: got, rt: v.rt}, nil // gcroot: nothing that needs one
 		}
 	}
 	var g vm.EntryGuard
@@ -899,7 +899,7 @@ func (e *Error) Unwrap() error {
 	if e.thrown == nil {
 		return nil
 	}
-	return e.thrown.Cause()
+	return e.thrown.Cause() // gcroot: the host's own error, of which e keeps the object
 }
 
 // Stack renders the JavaScript stack trace at the point of the throw.

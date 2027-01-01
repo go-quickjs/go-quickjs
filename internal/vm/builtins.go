@@ -3413,7 +3413,7 @@ func (r *Runtime) SetRandomSource(src rand.Source) {
 	if src == nil {
 		m.source = nil
 	} else {
-		m.source = rand.New(src)
+		m.source = rand.New(src) // noscript: it keeps it
 	}
 	jitRandomSourced(m)
 }

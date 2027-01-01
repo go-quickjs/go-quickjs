@@ -1,0 +1,148 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// planted are functions that call a script, or code of the host's, by a value of a named
+// function type or by a number of a routine's.
+var planted = set("Runtime.hostCall", "Runtime.nativeRestart", "Runtime.nativeRestartDeep", "Runtime.callNative",
+	"Runtime.callClosure", "Runtime.jitRegEnter", "nativeCallMiss", "Runtime.nativeEndFrame")
+
+// TestPlantedIsFound holds the check to what it finds: with a reference in each function of
+// planted that is used after its last call, and one that is used by what it defers, it finds
+// both in every one.
+func TestPlantedIsFound(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles package vm with -gcflags=-m and type-checks it, twice")
+	}
+	t.Parallel()
+	p, err := loaded("quickjs_jit", "internal/vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := plant(p, planted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := loadEdited(filepath.Join("..", "..", "vm"), "quickjs_jit", edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(q.notes) // a function's line, where they are put, may say why its parameters are kept
+	r := vmRules()
+	r.words = false
+	found := map[string]bool{}
+	for _, h := range check(q, r) {
+		found[h.fn+": "+h.name] = true
+	}
+	for n := range planted {
+		for _, v := range []string{"zzAfter", "zzAtEnd"} {
+			if !found[n+": "+v] {
+				t.Errorf("%s: a reference in a variable of it, %s, is not found", n, v)
+			}
+		}
+	}
+}
+
+// plant gives the files of p that have a function of way, with two references more in each:
+// zzAfter, used before it returns, and zzAtEnd, by what it defers.
+func plant(p *pkgInfo, way map[string]bool) (map[string][]byte, error) {
+	type insert struct {
+		at, cut int // the bytes there that it takes the place of
+		text    string
+	}
+	in := map[string][]insert{}
+	src := map[string][]byte{}
+	text := func(pos, end token.Pos) string {
+		q := p.fset.Position(pos)
+		return string(src[q.Filename][q.Offset : q.Offset+int(end-pos)])
+	}
+	for _, f := range newGraph(p).fns {
+		b := f.body()
+		if !way[f.name] || b == nil {
+			continue
+		}
+		file := p.fset.Position(b.Pos()).Filename
+		if src[file] == nil {
+			t, err := os.ReadFile(file)
+			if err != nil {
+				return nil, err
+			}
+			src[file] = t
+		}
+		add := func(pos token.Pos, cut int, text string) {
+			in[file] = append(in[file], insert{p.fset.Position(pos).Offset, cut, text})
+		}
+		of := ""
+		if f.pkg != p.pkg {
+			of = "vm."
+		}
+		add(b.Lbrace+1, 0, fmt.Sprintf(" zzAfter, zzAtEnd := %[1]sZZMade(), %[1]sZZMade(); defer func() { %[1]sZZUse(zzAtEnd) }(); ", of))
+		var results []string
+		var typ *ast.FuncType
+		if f.lit != nil {
+			typ = f.lit.Type
+		} else {
+			typ = f.decl.Type
+		}
+		if typ.Results != nil {
+			for _, r := range typ.Results.List {
+				for range max(1, len(r.Names)) {
+					results = append(results, text(r.Type.Pos(), r.Type.End()))
+				}
+			}
+		} else {
+			add(b.Rbrace, 0, fmt.Sprintf("; %sZZUse(zzAfter) ", of))
+		}
+		ast.Inspect(b, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				if len(n.Results) == 0 {
+					add(n.Pos(), 0, fmt.Sprintf("{ %sZZUse(zzAfter); ", of))
+					add(n.End(), 0, " }")
+					break
+				}
+				decl, names := "{ ", make([]string, len(results))
+				for i, t := range results {
+					names[i] = "zzResult" + strconv.Itoa(i)
+					decl += "var " + names[i] + " " + t + "; "
+				}
+				all := strings.Join(names, ", ")
+				add(n.Pos(), len("return"), decl+all+" =")
+				add(n.End(), 0, fmt.Sprintf("; %sZZUse(zzAfter); return %s }", of, all))
+			}
+			return true
+		})
+	}
+	edited := map[string][]byte{}
+	for file, l := range in {
+		slices.SortStableFunc(l, func(a, b insert) int { return a.at - b.at })
+		var out []byte
+		at := 0
+		for _, i := range l {
+			out = append(append(out, src[file][at:i.at]...), i.text...)
+			at = i.at + i.cut
+		}
+		edited[file] = append(out, src[file][at:]...)
+	}
+	// Where they come from, in a file of the package's that has some already.
+	for _, file := range slices.Sorted(maps.Keys(edited)) {
+		if filepath.Dir(file) == p.dir {
+			edited[file] = append(edited[file], "\nfunc ZZMade() Value { return zzMade }\nfunc ZZUse(v Value) { zzMade = v }\nvar zzMade Value\n"...)
+			return edited, nil
+		}
+	}
+	return nil, fmt.Errorf("no function of the way is in %s", p.dir)
+}

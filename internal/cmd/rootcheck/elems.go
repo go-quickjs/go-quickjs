@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -90,12 +89,6 @@ type storageRules struct {
 }
 
 func vmStorageRules() storageRules {
-	// What the debugger was sent may be code to run. It runs in the interrupt's check, but
-	// where a built-in's own work asks for that (checkInterruptWithin).
-	cut := maps.Clone(vmRules().cut)
-	for _, n := range []string{"Runtime.checkInterrupt", "Runtime.checkInterruptNow", "Runtime.checkInterruptPoll", "Runtime.DebugDrain"} {
-		delete(cut, n)
-	}
 	return storageRules{
 		sources: map[string]uint64{
 			"heap.Refs.Elems": inElems, "heap.Refs.ElemsRoom": inElems,
@@ -119,7 +112,7 @@ func vmStorageRules() storageRules {
 		makes: set("heap.Heap.Alloc"),
 		script: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",
 			"Runtime.DrainJobs"),
-		cut: cut,
+		cut: vmRules().cut,
 	}
 }
 
@@ -499,7 +492,7 @@ func (c *storageChecker) reach() {
 // it, unless the slice is of that.
 func (c *storageChecker) act(s *callSite, from []ast.Expr) (script bool, e ending) {
 	script = s.sink != ""
-	if v, ok := c.object(s.expr.Fun).(*types.Var); ok && c.fromOutside(v) {
+	if v, ok := c.object(s.expr.Fun).(*types.Var); ok && placed[typeString(v.Type())] == "" && c.fromOutside(v) {
 		script = true
 	}
 	if o, n := c.function(s.expr); o != nil && !c.pkgs[o.Pkg()] && c.r.replaces[n] != 0 {

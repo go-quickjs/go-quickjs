@@ -122,7 +122,7 @@ func (r *Runtime) callObject(o Object, this Value, args []Value, newTarget Value
 // which the collector reads (nativeFrame), or it is a leaf that runs no script.
 // What a built-in has the collector keep (heldrefs.go) is let go as it
 // returns, so that one opens no scope of its own.
-func (r *Runtime) callNative(fd *funcData, this Value, args []Value) (Value, error) {
+func (r *Runtime) callNative(fd *funcData, this Value, args []Value) (Value, error) { // gcroot: args are its frame's (nativeFrame), or a leaf's, which does not collect (watchLeaf)
 	sc := r.openHeld()
 	v, err := fd.native(r, this, args)
 	r.closeHeld(sc)
@@ -203,7 +203,7 @@ func (r *Runtime) pushNativeFrame(o Object, this Value, args []Value, newTarget 
 // callRest, which the register interpreter's calls ask once they have made
 // the first test themselves, repeats every case after it: a change to one
 // is a change to both.
-func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
+func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) { // gcroot: a frame has them, and a leaf that failed has not collected (watchLeaf)
 	if callee.IsObject() {
 		o := callee.Object()
 		fd := r.objFn(o)

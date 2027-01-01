@@ -1806,9 +1806,11 @@ stack, never in a slice made for it.
 
 `internal/cmd/rootcheck` finds what holds a reference and does not say so
 ([tools.md](tools.md#rootcheck)), in package vm and in the packages around it,
-and its tests fail on any. What the tool
-takes for granted is in its rules: which types are reached from the roots,
-and which functions run no script though their code names one that does.
+and its tests fail on any. It is Go's code that it reads: of native code's it knows
+nothing. What the tool takes for granted is in its rules, each beside its reason: which
+types are reached from the roots, and which functions run no script though their code
+names one that does. A call of which it does not know what it calls is taken for one of
+the host's.
 `testdata/held.js` in package vm has a case for each kind of holder, run
 with a full collection at every safepoint
 (`TestGoCodeHoldsWhatItReads`).

@@ -240,7 +240,7 @@ func (r *Runtime) forValue(d *dateTimeFormat, v Value) (*intl.DateTimeFormat, ti
 			"Temporal error: Instant nanoseconds are not within a valid epoch range.")
 	}
 	f, err := d.forKind(kind)
-	if errors.Is(err, intl.ErrTemporalFormat) {
+	if errors.Is(err, intl.ErrTemporalFormat) { // noscript: the formatter's own
 		return nil, time.Time{}, r.throwTypeError("Invalid argument for Temporal %s", r.v8Describe(v))
 	}
 	if err != nil {

@@ -207,7 +207,7 @@ func (r *Runtime) CrashJITForTest() {
 // form), err noted if it is a crash (jitNoteCrash).
 func (r *Runtime) jitRefusalOf(fn *bytecode.Function, err error) string {
 	r.jitNoteCrash("optimizing", fn, err)
-	return fmt.Sprintf("%v: %v", jitRefused, err)
+	return fmt.Sprintf("%v: %v", jitRefused, err) // noscript: the compile's own
 }
 
 // jitNoteCrash notes err, the error a tier's compile of fn ended in -- fn
@@ -218,12 +218,12 @@ func (r *Runtime) jitRefusalOf(fn *bytecode.Function, err error) string {
 // it where a refusal would have passed it by.
 func (r *Runtime) jitNoteCrash(tier string, fn *bytecode.Function, err error) {
 	var ce *crash.Error
-	if !errors.As(err, &ce) {
+	if !errors.As(err, &ce) { // noscript: the compile's own
 		return
 	}
 	s := r.jitState()
 	s.crashes++
-	c := JITCrash{Tier: tier, Message: fmt.Sprint(ce.Value), Stack: ce.Stack}
+	c := JITCrash{Tier: tier, Message: fmt.Sprint(ce.Value), Stack: ce.Stack} // noscript: what the compiler panicked with is its own
 	if fn != nil {
 		f := jitFunctionOf(fn)
 		c.Name, c.Script, c.Line, c.Column = f.Name, f.Script, f.Line, f.Column
@@ -240,6 +240,6 @@ func (r *Runtime) jitNoteCrash(tier string, fn *bytecode.Function, err error) {
 		s.crashList = append(s.crashList, c)
 	}
 	if r.jitTest.crashPanics {
-		panic(fmt.Sprintf("vm: the JIT's %s compiler crashed compiling %s (%s:%d): %v\n%s", tier, c.Name, c.Script, c.Line, ce.Value, ce.Stack))
+		panic(fmt.Sprintf("vm: the JIT's %s compiler crashed compiling %s (%s:%d): %v\n%s", tier, c.Name, c.Script, c.Line, ce.Value, ce.Stack)) // noscript: as above
 	}
 }

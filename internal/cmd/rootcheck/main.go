@@ -31,6 +31,8 @@ func main() {
 	numbers := flag.Bool("made", false, "list the numbers made of references, which the stack's scan may not know, instead")
 	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
 	frameless := flag.Bool("unread", false, "list what is in a variable alone over a collection that does not read the goroutine's stack, instead")
+	toHost := flag.Bool("given", false, "list what the packages outside give the host that has no root of its own, instead")
+	unplaced := flag.Bool("lost", false, "list the calls of which it is not known what they call, instead")
 	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
 	names := flag.Bool("names", false, "list the writes of names into what the JIT keeps of which nobody is told, instead")
 	layouts := flag.Bool("layouts", false, "list where a layout is kept for other objects without asking whether objects share it, instead")
@@ -171,9 +173,28 @@ func main() {
 	}
 	r := vmRules()
 	r.words = *words
+	g := newGraph(p)
+	g.link(r.sinks, r.cut)
+	l, n := g.lostCalls(), 0
+	unset, hooks := g.unset()
+	for _, f := range g.fns {
+		n += len(f.calls)
+	}
+	// Each is taken for the host's code, so that it hides nothing.
+	fmt.Fprintln(os.Stderr, len(l), "of", n, "calls of which it is not known what they call (-lost);", hooks, "of what nothing sets but a file that is not in the build")
+	if *unplaced {
+		for _, l := range append(l, unset...) {
+			fmt.Println(l)
+		}
+		return
+	}
+	if *toHost {
+		for _, g := range givenHosts(p, r, "main") {
+			fmt.Println(g)
+		}
+		return
+	}
 	if *why != "" {
-		g := newGraph(p)
-		g.link(r.sinks, r.cut)
 		for _, f := range g.fns {
 			if f.name == *why {
 				fmt.Println(path(f))
@@ -207,11 +228,6 @@ func set(names ...string) map[string]bool {
 // runtime again: a collection may come as such a call ends (EntryGuard.exit). Those the
 // public package gives code of its own, which calls the host's, are found by that.
 var hostCode = set("Serialize", "Transfer", "Revive", "run")
-
-// hostErrors are the functions of package vm's that ask an error of the host's for its
-// text: the public package's Error asks the runtime for that of what was thrown. All
-// others ask one of the engine's.
-var hostErrors = set("Runtime.ThrowError", "HostPromise.RejectError", "Runtime.loaderError$1")
 
 func vmRules() rules {
 	return rules{
@@ -252,6 +268,7 @@ func vmRules() rules {
 			"Runtime.jitLeafArgs",
 			// A job, which the queue has, and then jobNow until it is over.
 			"Runtime.newJob"),
+		rootOf: map[string]string{"quickjs.Value": "root"},
 		// The three or four values of a built-in's calls of its callback; the
 		// last is the receiver.
 		lists:   set("elementArgs", "reduceArgs"),
@@ -261,38 +278,24 @@ func vmRules() rules {
 			"Runtime.hold", "Runtime.holdComplete", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
 			"Runtime.pinKey", "Runtime.HoldValue", "Runtime.HoldValues", "Runtime.HoldKeys", "Runtime.HoldUntil", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),
 		closes: set("Runtime.closeIterator", "Runtime.closeZip"),
-		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",
+		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop", "nativeEnter",
 			"Runtime.safepointGC", "Runtime.PollGoGC", "Runtime.DrainJobs", "heap.Heap.Safepoint", "heap.Heap.SafepointAfter", "heap.Heap.CollectMajor", "heap.Heap.CollectMinor"),
-		cut: set("Runtime.tick", "Runtime.checkInterrupt", "Runtime.checkInterruptPoll", "Runtime.checkInterruptNow", "Runtime.checkInterruptWithin",
+		cut: set(
 			// It keeps the call it is given on the argument stack; who calls has it
 			// lead to a call that may collect whatever the callee is.
-			"Runtime.checkInterruptCall", "Runtime.callSafepoint",
-			"Runtime.measureMemory", "Runtime.describe", "Runtime.checkMemory",
-			// Building code runs none.
-			"regBuild",
+			"Runtime.checkInterruptCall",
+			// A host's context or error is asked with collections held off, and what comes
+			// after that does nothing, or panics (hostAnswered).
+			"Runtime.ctxEnded", "Runtime.errText",
 			// What is made without a frame runs no script (leafChecks).
-			"Runtime.pureCompare", "Runtime.pureInvoke", "leafStrRepeat", "leafStrPad",
+			"leafStrRepeat", "leafStrPad",
 			// A pool is of generators whose parameters bind without running any.
 			"Runtime.jitFillGens",
-			// What the debugger was sent runs where the script stands, between two
-			// instructions; by type alone any func() might be it.
-			"Runtime.DebugDrain",
-			// A host's error is asked with collections held off, and what comes after
-			// that does nothing, or panics (hostAnswered).
-			"Runtime.errText",
 			// The caches' check of the tests' builds.
 			"Runtime.verifyPropCache",
-			// It waits for a collection that is under way, or closes the runtime.
-			"Runtime.awaitUse",
-			// It sets a timer, and what that calls collects only once it has taken
-			// the runtime, which the call that is ending has still (askIdle).
-			"lookAfter",
-			// It collects as the outermost entry ends, under which no function of
-			// the script's runs, and so none that is called by one: what holds a
-			// reference with no entry is another list's (uncovered).
-			"Runtime.entrySafepoint",
-			// It calls the cancel of the context it made, which is Go's own.
-			"quickjs.ctxLeave.leave",
+			// It does something only where a panic or the goroutine's exit left a call into the
+			// runtime, whose functions, and what they held or gave, are gone.
+			"Runtime.hostLeave",
 			// It closes the runtime after a panic, which goes on.
 			"quickjs.Runtime.closeBroken"),
 	}

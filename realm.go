@@ -41,7 +41,7 @@ func (r *Runtime) NewRealm(opts ...RealmOption) (_ *Realm, err error) {
 	defer g.ExitTo(&err)
 	var c realmConfig
 	for _, o := range opts {
-		o(&c)
+		o(&c) // noscript: an option of this package, which notes what it was given
 	}
 	if c.sandbox != nil {
 		if c.sandbox.closed() {

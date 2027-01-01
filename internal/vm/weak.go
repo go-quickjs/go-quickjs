@@ -317,7 +317,7 @@ func keepSince[T any](l []T, seen *int, keep func(T) bool) []T {
 	if *seen == len(l) {
 		return l
 	}
-	kept := l[:*seen]
+	kept := l[:*seen] // gcroot: this is a part of a collection, in which no other begins
 	for _, e := range l[*seen:] {
 		if keep(e) {
 			kept = append(kept, e)
