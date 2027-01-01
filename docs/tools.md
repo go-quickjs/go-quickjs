@@ -25,6 +25,7 @@ them apart.
 | `v8bench` | a run that throws, a name of `-suite` there is none of, `-want`'s answers, a crashed compile | every other count of `-jitreport`; `-mode score` |
 | `manyruns` | a process that failed, of v8bench with `-want` | |
 | `layoutpad -check` | an anchor off its place; 4 for an equality function, 5 for both, 3 where it has no targets for the machine or the toolchain and checked nothing | |
+| `faultcheck` | a fault recovered; 2 for a package that did not build, a run none of whose packages passed, a `go test` that ended without a package to blame, a tag in `-sets` that no file asks for | a test that failed, where another package passed |
 | `testslow` | as the command it runs, and where a test did not end or the time is over `-budget` | the slowest tests; tests that skip (`skipsall`); a `-run` of no test, without `-procs` or `-shard` |
 
 ## v8bench
@@ -1609,7 +1610,9 @@ report at the top of `sigpanic` (the patch is `main.go`'s `patchReport`): a
 line, the faulting goroutine's traceback and the room it had below its
 stack pointer. It lists the faults by package, test and faulting line, with
 the least room met and one traceback, and exits 2 where a package did not
-build or this Go's `sigpanic` no longer has the line the patch goes after.
-A failed test is listed and not counted; the other gates fail it. `-log
+build or this Go's `sigpanic` no longer has the line the patch goes after, and
+where it cannot know: no package of a run passed, `go test` was stopped, or
+`-sets` has a tag that no file of the module asks for, which `go test` would
+run without. A failed test is listed and not counted; the other gates fail it. `-log
 FILE` keeps the runs' `go test -json` output. The patched runtime is a build
 of its own, so the standard library is compiled again the first time.
