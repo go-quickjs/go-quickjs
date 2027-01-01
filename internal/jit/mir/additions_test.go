@@ -130,3 +130,28 @@ func TestOnlyAddition(t *testing.T) {
 		t.Fatal("lost the fixed slot")
 	}
 }
+
+func TestFollowsAddition(t *testing.T) {
+	t.Parallel()
+	o := &ssa.Value{Op: ssa.OpObjectOf}
+	write := func(from, next uintptr) *ssa.Value {
+		return &ssa.Value{Op: ssa.OpPropWrite, Args: []*ssa.Value{o, {Op: ssa.OpConst}},
+			IC: &ssa.InlineCache{Add: &ssa.PropertyAdd{From: from, Next: next}}}
+	}
+	a, b := write(1, 2), write(2, 3)
+	if !followsAddition(a, b) {
+		t.Fatal("lost the layout installed by the first write")
+	}
+	if followsAddition(&ssa.Value{Op: ssa.OpPoll}, b) || followsAddition(a, write(3, 4)) {
+		t.Fatal("a poll or a different layout needs the check")
+	}
+	a.Type = ssa.Bool
+	if followsAddition(a, b) {
+		t.Fatal("a write that can miss did not necessarily install the layout")
+	}
+	a.Type = ssa.None
+	b.Args[0] = &ssa.Value{Op: ssa.OpObjectOf}
+	if followsAddition(a, b) {
+		t.Fatal("two different receivers")
+	}
+}

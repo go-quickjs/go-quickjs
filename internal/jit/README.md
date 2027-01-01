@@ -3250,6 +3250,13 @@ their own, and a literal's field (`Define`) are made as before. A full table
 had missed as a wrong shape does: the code left, was compiled again, left
 again and took the site for a megamorphic one.
 
+When consecutive writes each make a single transition on the same
+receiver, the first establishes the starting layout of the second.
+Both backends then omit the second layout comparison. Even a poll
+or a lookup between them rules this out. It may give a prototype a
+layout of its own, preserving the existing slots but requiring the
+next addition to invalidate the prototype chain.
+
 Where a site has a single addition and no way to write an existing
 property, both backends branch directly to the miss on a failed
 check. Success falls through. There is no slot to look for after

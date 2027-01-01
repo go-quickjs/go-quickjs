@@ -834,14 +834,16 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 	if !loaded {
 		c.refToPtr(a64A, c.gpr(v.Args[0], a64D))
 	}
-	if id := c.constShapeID(add.From); id != 0 {
-		if !loaded {
-			c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
+	if c.useFlags[v.ID]&afterAddition == 0 {
+		if id := c.constShapeID(add.From); id != 0 {
+			if !loaded {
+				c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
+			}
+			c.a.CmpImm(a64B, int64(id), false)
+			c.a.BCond(arm64.NE, other)
+		} else {
+			c.heapShapeCmp(a64A, add.From, a64B, a64C, other)
 		}
-		c.a.CmpImm(a64B, int64(id), false)
-		c.a.BCond(arm64.NE, other)
-	} else {
-		c.heapShapeCmp(a64A, add.From, a64B, a64C, other)
 	}
 	c.a.LoadU8(a64B, a64A, c.enc.ObjectFlags)
 	c.a.TstImm(a64B, uint64(c.enc.FlagExtensible), false)

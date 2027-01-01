@@ -1075,14 +1075,16 @@ func (c *compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool,
 	if !loaded {
 		c.addrInto(v.Args[0], scratchA)
 	}
-	if id := c.constShapeID(add.From); id != 0 {
-		if !loaded {
-			c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+	if c.useFlags[v.ID]&afterAddition == 0 {
+		if id := c.constShapeID(add.From); id != 0 {
+			if !loaded {
+				c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+			}
+			c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+			c.a.Jcc(amd64.CondNE, other)
+		} else {
+			c.heapShapeCmp(scratchA, add.From, scratchB, other)
 		}
-		c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
-		c.a.Jcc(amd64.CondNE, other)
-	} else {
-		c.heapShapeCmp(scratchA, add.From, scratchB, other)
 	}
 	c.a.TestMem8(scratchA, c.enc.ObjectFlags, c.enc.FlagExtensible)
 	c.a.Jcc(amd64.CondE, miss)

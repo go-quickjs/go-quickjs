@@ -2080,6 +2080,11 @@ const knownTag = otherSlot
 const readIndex = methodWord
 const wholeIndex = indexedTable
 
+// afterAddition marks a write immediately following the transition
+// that installed its starting layout. Only property cells use
+// indexedTable.
+const afterAddition = indexedTable
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2217,6 +2222,10 @@ func (c *core) findLazy() error {
 				// either scratch values or flags on both architectures.
 				if x := v.Args[0]; x.Op == ssa.OpToInt32 {
 					uses[x.ID]--
+				}
+			case ssa.OpPropWrite:
+				if i > 0 && followsAddition(b.Values[i-1], v) {
+					flags[v.ID] |= afterAddition
 				}
 			case ssa.OpHolderCell:
 				// Escape analysis proved the receiver's prototype. Its
@@ -10349,6 +10358,17 @@ func (c *core) noteTold(v *ssa.Value) {
 // nothing, as x is no reference (heapNoRef). The code of a heap that checks
 // what is done to it looks at x where it is stored so (checkPlain).
 func (c *core) plainStore(x *ssa.Value) bool { return c.heapNoRef(x) || c.enc.PlainStores }
+
+// followsAddition is for adjacent writes only. Even a lookup or a
+// poll that preserves the slots can give a prototype a layout of its
+// own. Adding a property must then invalidate its chain through Go.
+func followsAddition(prev, v *ssa.Value) bool {
+	if prev.Op != ssa.OpPropWrite || prev.Type == ssa.Bool || prev.Args[0] != v.Args[0] {
+		return false
+	}
+	a, b := prev.Add(), v.Add()
+	return a != nil && b != nil && a.Next != 0 && a.Next == b.From && onlyAddition(prev) && onlyAddition(v)
+}
 
 // onlyAddition reports whether a write with an addition has neither
 // another transition nor a way to find an existing property.
