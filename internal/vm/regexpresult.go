@@ -28,6 +28,9 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 	ascii := flags&heap.StrFlagASCII != 0
 	empty := r.emptyStr()
 
+	ah := r.heap.ArrayHeader(heap.Ref(arr))
+	elemsRef := ah.Elems
+	elems := unsafe.Slice((*Value)(r.heap.Ptr(elemsRef)), n)
 	var anyStr bool
 	for i := 0; i < n; i++ {
 		lo, hi := caps[2*i], caps[2*i+1]
@@ -51,12 +54,10 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 			elem = Str(r.strSubstring(input, lo, hi))
 			anyStr = true
 		}
-		ah := r.heap.ArrayHeader(heap.Ref(arr))
-		*(*Value)(unsafe.Add(r.heap.Ptr(ah.Elems), uintptr(i)*heap.ValueSize)) = elem
+		elems[i] = elem
 	}
 	if reused && anyStr {
-		ah := r.heap.ArrayHeader(heap.Ref(arr))
-		store := r.heap.ElemStoreRef(ah.Elems)
+		store := r.heap.ElemStoreRef(elemsRef)
 		va := r.heap.ValueArrayHeader(store)
 		if va.IsCarded() {
 			for i := 0; i < n; i++ {
@@ -66,7 +67,6 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 			r.heap.RememberOwner(store)
 		}
 	}
-	elems := r.objElems(arr)
 	groups := r.groupsObject(r.groupsLayoutOf(re), elems)
 	oh := r.heap.ObjectHeader(heap.Ref(arr))
 	oh.Valn = 3

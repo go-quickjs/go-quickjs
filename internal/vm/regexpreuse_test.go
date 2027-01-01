@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // regexpReuseTestSrc calls exec where its array and its pieces may be made
@@ -388,5 +389,32 @@ func TestRegExpReuseCollide(t *testing.T) {
 			t.Errorf("run %d: a's array not made anew after b's took its entry (%#x, before it %#x)", run, a, kept)
 		}
 		r.Close()
+	}
+}
+
+// A match's array that is made again is an old one as soon as a collection has
+// come, and is given new pieces: it tells of them, each time.
+func TestRegExpReuseTells(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1, Poison: true}}})
+	collectToldForTest(t, r)
+	got := stressRun(t, r, `
+		function many(re, s) {
+			let r = 0
+			for (let k = 0; k < 40; k++) {
+				const m = re.exec(s.slice(k))
+				collect()
+				if (m != null) r += m[0].length + m.length + m.index
+				collect()
+			}
+			return r
+		}
+		var a = "xy12-ab-é34 zz9-".repeat(9);
+		[many(/(\w)(\d+)|(q)/, a), many(/(?:\w)(\W+)(?<name>.)/, a), many(/^.*$/, a)].join()`)
+	if want := "337,311,5020"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	if tb := execReuseLeaf[struct{}](r).reuseTable; tb == nil {
+		t.Error("no array made again")
 	}
 }

@@ -86,30 +86,35 @@ func (m *weakMap) rehash(r *Runtime, newCap uint32) bool {
 	if err != nil {
 		return false
 	}
-	va := h.ValueArrayHeader(newTbl)
-	va.InitLen = newCap * 2
-	for i := uint32(0); i < newCap*2; i++ {
-		*h.ValueArraySlotPtr(newTbl, i) = heap.Undefined
+	newVa := h.ValueArrayHeader(newTbl)
+	newVa.InitLen = newCap * 2
+	_, newSlots := r.refs.Slots(newTbl)
+	for i := range newSlots {
+		newSlots[i] = heap.Undefined
 	}
 
 	mask := newCap - 1
 	live := 0
 	if oldTbl != heap.RefNull {
-		oldCap := h.ValueArrayHeader(oldTbl).InitLen / 2
+		_, oldSlots := r.refs.Slots(oldTbl)
+		oldCap := uint32(len(oldSlots)) / 2
 		for i := uint32(0); i < oldCap; i++ {
-			k := *h.ValueArraySlotPtr(oldTbl, 2*i)
+			k := oldSlots[2*i]
 			if k == heap.Undefined || k == heap.DeletedKey {
 				continue
 			}
-			val := *h.ValueArraySlotPtr(oldTbl, 2*i+1)
+			val := oldSlots[2*i+1]
 			slot := weakMapHash(Value(k)) & mask
-			for *h.ValueArraySlotPtr(newTbl, 2*slot) != heap.Undefined {
+			for newSlots[2*slot] != heap.Undefined {
 				slot = (slot + 1) & mask
 			}
-			h.StoreElem(newTbl, 2*slot, k)
-			h.StoreElem(newTbl, 2*slot+1, val)
+			newSlots[2*slot] = k
+			newSlots[2*slot+1] = val
 			live++
 		}
+	}
+	if newVa.Flags&heap.ColorMask != heap.ColorYoung {
+		h.StoreElemRange(newTbl, 0, newCap*2)
 	}
 
 	m.tbl = newTbl
@@ -154,18 +159,18 @@ func (m *weakMap) room(s []weakPair, k Value) (at int, had bool) {
 	at = -1
 	i := int(weakMapHash(k)) & mask
 	for range len(s) {
-		switch s[i].key {
-		case k:
+		ek := s[i].key
+		if ek == k {
 			return i, true
-		case Value(heap.Undefined):
+		}
+		if ek == Value(heap.Undefined) {
 			if at < 0 {
 				at = i
 			}
 			return at, false
-		case Value(heap.DeletedKey):
-			if at < 0 {
-				at = i
-			}
+		}
+		if ek == Value(heap.DeletedKey) && at < 0 {
+			at = i
 		}
 		i = (i + 1) & mask
 	}
@@ -227,7 +232,9 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	e.val = v
 	// One barrier for both: they lie on one card, whose slots are a power of
 	// two, and one that is told of a store reads all of the store or the card.
-	h.ElementBarrier(m.tbl, va, uint32(2*i))
+	if !had || !v.isImm() {
+		h.ElementBarrier(m.tbl, va, uint32(2*i))
+	}
 }
 
 func (m *weakMap) delete(r *Runtime, k Value) bool {

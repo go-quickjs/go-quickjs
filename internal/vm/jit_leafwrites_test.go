@@ -30,7 +30,7 @@ func TestJITLeafWritesSaid(t *testing.T) {
 	if len(fns) < 60 {
 		t.Errorf("%d leaves in a realm, want 60 and more", len(fns))
 	}
-	want := map[uint8]ssa.Writes{elemWeakMapSet: ssa.WritesAny, elemPush: ssa.WritesElements, elemPop: ssa.WritesElements}
+	want := map[uint8]ssa.Writes{elemPush: ssa.WritesElements, elemPop: ssa.WritesElements}
 	for _, o := range fns {
 		w, ok := want[r.objFn(o).elemOp]
 		if !ok {

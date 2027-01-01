@@ -78,3 +78,72 @@ func TestWeakMapProbes(t *testing.T) {
 		t.Errorf("%d slots are in use of a map with every key deleted", m.used)
 	}
 }
+
+// TestWeakMapOldEntryDuringOpenMark stores old objects in an old WeakMap whose
+// table an open mark has been through and settled: as the value of a key there
+// is, and as a new key with its value. The mark has reached none of them, as
+// it has not what was taken out of an object that it had yet to come to, and
+// the store is all that tells it. A set that told only of what is young had
+// left the map with a value that the mark's end freed.
+func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"value", "key and value"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{test: &testConfig{
+				heapSteps:  &heap.StepMode{On: true, Small: true, Every: 1, Objects: 100000, Hold: 8},
+				heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true},
+			}})
+			defer r.heap.CloseHandleScope(r.heap.OpenHandleScope())
+			owner, m := newTestWeakMap(r)
+			r.heap.PinRef(heap.Ref(owner))
+			const n = 20
+			keys, late, vals := make([]Value, n), make([]Value, n), make([]Value, n)
+			for i := range keys {
+				keys[i] = Obj(r.newObj(0, ClassObject))
+				r.heap.PinValue(keys[i].HeapValue())
+				m.set(r, keys[i], Int(i))
+			}
+			// Old, and held by nothing: no minor collection frees them.
+			dropped := r.heap.OpenHandleScope()
+			for i := range vals {
+				late[i], vals[i] = Obj(r.newObj(0, ClassObject)), Obj(r.newObj(0, ClassObject))
+				r.heap.PinValue(late[i].HeapValue())
+				r.heap.PinValue(vals[i].HeapValue())
+				r.objSetOwnRaw(vals[i].Object(), r.atoms.intern("id"), Int(i), propDefault)
+			}
+			r.heap.CollectMajor()
+			r.heap.CloseHandleScope(dropped)
+			for range 4 {
+				r.heap.CollectMinor() // with a step after it, which reaches all there is
+			}
+			if !r.heap.MarkOpen() {
+				t.Fatal("no mark is open")
+			}
+			for i := range vals {
+				if what == "value" {
+					m.set(r, keys[i], vals[i])
+				} else if i < n/2 { // for which the table has room
+					r.heap.PinValue(late[i].HeapValue())
+					m.set(r, late[i], vals[i])
+				}
+			}
+			r.heap.CollectMajor()
+			for i := range vals {
+				k := keys[i]
+				if what != "value" {
+					if k = late[i]; i >= n/2 {
+						break
+					}
+				}
+				v, ok := m.get(r, k)
+				if !ok || v != vals[i] {
+					t.Fatalf("the value of key %d is %v (%v), want the object given", i, v, ok)
+				}
+				if id := r.objGetOwn(v.Object(), r.atoms.intern("id")).value(); id != Int(i) {
+					t.Fatalf("the object of key %d has the id %v", i, id)
+				}
+			}
+		})
+	}
+}

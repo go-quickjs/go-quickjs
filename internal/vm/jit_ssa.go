@@ -5593,22 +5593,17 @@ func jitLeafWrites(op uint8) ssa.Writes {
 		return ssa.WritesNothing
 	}
 	switch op {
-	case elemWeakMapSet:
-		// A key's first entry gives it a private property, which moves a
-		// table with no room for it (newWeakMapRefs).
-		return ssa.WritesAny
 	case elemPush, elemPop:
 		// A push moves the elements where it has no room or shares them
 		// with a literal (objOwnElems), and a pop writes the cell
 		// of the element it takes.
 		return ssa.WritesElements
 	case elemMapGet, elemMapHas, elemMapSet, elemMapDelete, elemSetHas, elemSetAdd, elemSetDelete,
-		elemWeakMapGet, elemWeakMapHas, elemWeakMapDelete, elemWeakSetHas, elemWeakSetAdd, elemWeakSetDelete:
+		elemWeakMapGet, elemWeakMapHas, elemWeakMapSet, elemWeakMapDelete, elemWeakSetHas, elemWeakSetAdd, elemWeakSetDelete:
 		// The collection's own entries, which no value native code holds is
 		// read from: a lookup's result is in the call's cell, an iterator's
-		// in its cursor's. A key gives a Map or a Set, a WeakSet's too, its
-		// address and is not written; a WeakMap's entries are in a record
-		// its key has already.
+		// in its cursor's. A key gives a Map, Set, WeakMap or WeakSet its
+		// address and is not written.
 		return ssa.WritesNothing
 	case elemRandom, elemDateNow, elemStringOf, elemNumberOf, elemBooleanOf:
 		return ssa.WritesNothing

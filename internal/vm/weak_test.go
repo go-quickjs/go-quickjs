@@ -569,3 +569,149 @@ func TestWeakMapKeySideFields(t *testing.T) {
 		t.Error("the function's metadata was lost")
 	}
 }
+
+// TestWeakMapDelete checks that a deletion leaves the other keys to be found,
+// past the table's end too, that a table whose keys are deleted and set again
+// does not grow, and that keys are deleted among those a collection found dead
+// and while a mark in steps is open.
+func TestWeakMapDelete(t *testing.T) {
+	t.Parallel()
+	t.Run("churn_and_wraparound", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+
+		mo, m := newTestWeakMap(r)
+		r.heap.PinRef(heap.Ref(mo))
+
+		// Insert enough live keys to fill a small table to its threshold and
+		// force wrap-around collisions, then repeatedly delete and reinsert.
+		const n = 20
+		keys := make([]Value, n)
+		for i := range n {
+			k := Obj(r.newObj(0, ClassObject))
+			r.heap.PinValue(k.HeapValue())
+			keys[i] = k
+			m.set(r, k, Int(i))
+		}
+		capBefore := m.capEntries(r.heap)
+		for round := range 10 {
+			for i := range n {
+				k := keys[(i+round)%n]
+				if !m.delete(r, k) {
+					t.Fatalf("round %d key %d: delete returned false", round, i)
+				}
+				if _, ok := m.get(r, k); ok {
+					t.Fatalf("round %d key %d: still present after delete", round, i)
+				}
+				for j := range n {
+					if j == (i+round)%n {
+						continue
+					}
+					v, ok := m.get(r, keys[j])
+					if !ok || int(v.Number()) != j {
+						t.Fatalf("round %d delete %d: key %d got (%v, %v), want (%d, true)", round, i, j, v, ok, j)
+					}
+				}
+				m.set(r, k, Int((i+round)%n))
+			}
+		}
+		if capAfter := m.capEntries(r.heap); capAfter != capBefore {
+			t.Errorf("capacity grew from %d to %d during equal-size set/delete churn", capBefore, capAfter)
+		}
+	})
+
+	t.Run("mixed_gc_tombstones", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+
+		mo, m := newTestWeakMap(r)
+		r.heap.PinRef(heap.Ref(mo))
+
+		const n = 64
+		live := make([]Value, 0, n/2)
+		liveWant := make([]int, 0, n/2)
+		for i := range n {
+			k := Obj(r.newObj(0, ClassObject))
+			m.set(r, k, Int(i))
+			if i%2 == 0 {
+				r.heap.PinValue(k.HeapValue())
+				live = append(live, k)
+				liveWant = append(liveWant, i)
+			}
+		}
+		r.heap.CollectMajor()
+		// Delete half the surviving keys across GC-swept DeletedKey tombstones.
+		for i := 0; i < len(live); i += 2 {
+			if !m.delete(r, live[i]) {
+				t.Fatalf("live[%d]: delete returned false", i)
+			}
+		}
+		for i, k := range live {
+			v, ok := m.get(r, k)
+			if i%2 == 0 {
+				if ok {
+					t.Fatalf("deleted live[%d] still present: %v", i, v)
+				}
+			} else if !ok || int(v.Number()) != liveWant[i] {
+				t.Fatalf("kept live[%d] got (%v, %v), want (%d, true)", i, v, ok, liveWant[i])
+			}
+		}
+		if got := liveEphemeronEntries(r, m); got != len(live)/2 {
+			t.Errorf("live entries = %d, want %d", got, len(live)/2)
+		}
+	})
+
+	t.Run("during_incremental_mark", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		sc := r.heap.OpenHandleScope()
+		defer r.heap.CloseHandleScope(sc)
+
+		mo, m := newTestWeakMap(r)
+		r.heap.PinRef(heap.Ref(mo))
+
+		const n = 64
+		keys := make([]Value, n)
+		vals := make([]Value, n)
+		for i := range n {
+			k := Obj(r.newObj(0, ClassObject))
+			vo := r.newObj(0, ClassObject)
+			r.objSetOwnRaw(vo, r.atoms.intern("id"), Int(i), propDefault)
+			v := Obj(vo)
+			r.heap.PinValue(k.HeapValue())
+			keys[i], vals[i] = k, v
+			m.set(r, k, v)
+		}
+		r.heap.RequestMark()
+		r.heap.Safepoint()
+		for i := 0; i < n; i += 2 {
+			if !m.delete(r, keys[i]) {
+				t.Fatalf("key %d: delete returned false during mark", i)
+			}
+		}
+		r.heap.CollectMajor()
+		for i := range n {
+			v, ok := m.get(r, keys[i])
+			if i%2 == 0 {
+				if ok {
+					t.Fatalf("deleted key %d survived mark", i)
+				}
+			} else {
+				if !ok || !v.IsObject() {
+					t.Fatalf("kept key %d lost during mark: (%v, %v)", i, v, ok)
+				}
+				id := r.objGetOwn(v.Object(), r.atoms.intern("id")).value()
+				if int(id.Number()) != i {
+					t.Fatalf("kept key %d value id = %v, want %d", i, id, i)
+				}
+			}
+		}
+	})
+}

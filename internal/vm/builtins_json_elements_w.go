@@ -36,12 +36,13 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) 
 	if e.indent != "" {
 		inner = e.margin(e.depth)
 	}
-	s := e.rt.objShape(o)
+	h := e.rt.head(o)
+	s := e.rt.headShape(h)
 	start := len(buf)
 	buf = append(buf, '{')
 	buf = append(buf, inner...)
 	written := false
-	if e.rt.objFlags(o)&objElemRecord != 0 {
+	if headFlags(h)&objElemRecord != 0 {
 		var err error
 		// A call of few arguments, out of line, so that the frame of
 		// the loop below stays as it is.
@@ -64,8 +65,8 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) 
 		}
 		var val Value
 		var err error
-		if k.data && e.rt.objShape(o) == s {
-			val = e.rt.objValAt(o, int(k.slot))
+		if k.data && e.rt.headShape(h) == s {
+			val = e.rt.headVal(h, int32(k.slot))
 		} else if val, err = e.rt.getProp(o, k.atom, v); err != nil {
 			return buf, err
 		}

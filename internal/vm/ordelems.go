@@ -790,7 +790,7 @@ func (p *jsonParser) putIndices(o Object, mark int) {
 		for _, x := range ix {
 			b |= 1 << x.index
 		}
-		p.fillWordRecord(o, b, mark)
+		p.fillWordRecord(o, b, mark, false)
 		return
 	}
 	room := recordFirstRoom
@@ -806,13 +806,36 @@ func (p *jsonParser) putIndices(o Object, mark int) {
 	p.indices = p.indices[:mark]
 }
 
-func (p *jsonParser) fillWordRecord(o Object, b uint64, mark int) {
+func (p *jsonParser) fillWordRecord(o Object, b uint64, mark int, ascending bool) {
 	ix := p.indices[mark:]
-	ref := p.rt.newWordRecord(o, bits.OnesCount64(b))
-	for _, x := range ix {
-		p.rt.heap.SetRecordWordSlot(ref, wordRank(b, x.index), x.v.HeapValue())
+	k := len(ix)
+	if !ascending {
+		k = bits.OnesCount64(b)
 	}
-	p.rt.heap.RecordWordHeader(ref).Mask = b
+	ref := p.rt.newWordRecord(o, k)
+	if ref == heap.RefNull {
+		// No memory for it, and nobody to say so (heap.Heap.OnExhausted): the
+		// script does not go on without what the text has.
+		p.rt.stop(ErrMemoryLimit)
+		clear(ix)
+		p.indices = p.indices[:mark]
+		return
+	}
+	hdr := p.rt.heap.RecordWordHeader(ref)
+	slots := hdr.Vals()
+	if ascending {
+		for i, x := range ix {
+			slots[i] = x.v.HeapValue()
+		}
+	} else {
+		for _, x := range ix {
+			slots[wordRank(b, x.index)] = x.v.HeapValue()
+		}
+	}
+	hdr.Mask = b
+	if hdr.Flags&heap.FlagLogged == 0 {
+		p.rt.heap.ObjectBarrier(ref)
+	}
 	clear(ix)
 	p.indices = p.indices[:mark]
 }

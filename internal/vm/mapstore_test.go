@@ -340,7 +340,7 @@ func TestMapSeedCollision(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	for _, replace := range []bool{false, true} {
-		sc := r.heap.OpenHandleScope()
+		held := r.heap.OpenHandleScope()
 		m := jsMap{rt: r, index: make([]mapSlot, 8)}
 		m.growEntries(4)
 		const text = "a long string for the second key"
@@ -348,17 +348,20 @@ func TestMapSeedCollision(t *testing.T) {
 		r.heap.PinValue(first.HeapValue())
 		again := Str(r.newString(text))
 		r.heap.PinValue(again.HeapValue())
-		seedEntry[struct{}](&m, Int(1), Int(1), 7, replace)
-		seedEntry[struct{}](&m, first, first, 7, replace)
+		sc := seedCache{m: &m}
+		sc.refresh()
+		sc.put(Int(1), Int(1), 7, replace)
+		sc.put(first, first, 7, replace)
 		v, want := again, first
 		if replace {
 			v, want = Int(3), Int(3)
 		}
-		seedEntry[struct{}](&m, again, v, 7, replace)
+		sc.put(again, v, 7, replace)
+		sc.flush()
 		if m.size != 2 || m.seq != 2 || m.index[7].at != 1 || m.index[0].at != 2 ||
 			!m.entryKey(1).sameBits(first) || !m.entryVal(1).sameBits(want) {
 			t.Fatalf("replace %v: %+v", replace, m)
 		}
-		r.heap.CloseHandleScope(sc)
+		r.heap.CloseHandleScope(held)
 	}
 }

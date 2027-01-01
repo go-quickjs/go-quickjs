@@ -648,6 +648,12 @@ func (e *jsonEncoder) appendString(buf []byte, s String) []byte {
 	if s == 0 {
 		return append(buf, `""`...)
 	}
+	hdr := (*heap.StringHeader)(e.rt.refs.Ptr(heap.Ref(s)))
+	if hdr.Kind == heap.KindFlatASCIIString {
+		text := unsafe.String((*byte)(unsafe.Add(unsafe.Pointer(hdr), heap.StringHdrSize)), hdr.Length)
+		buf, _ = appendJSONString(buf, text, true)
+		return buf
+	}
 	text := e.rt.refs.FlatText(heap.Ref(s))
 	if text == "" {
 		text = e.rt.strFlatView(s)
@@ -671,11 +677,12 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 		l = e.metLayout
 	}
 	e.met = 0
-	cls := e.rt.objClass(o)
+	h := e.rt.head(o)
+	cls := headClass(h)
 	switch cls {
 	case ClassObject:
 		// What JSON.rawJSON made is its text, and is written as it is.
-		if e.rt.objFlags(o)&objHasExt != 0 && e.rt.isRawJSON(v) {
+		if headFlags(h)&objHasExt != 0 && e.rt.isRawJSON(v) {
 			text, err := e.rt.getValueProp(v, e.rt.atoms.intern("rawJSON"))
 			if err != nil {
 				return buf, false, err
@@ -730,14 +737,14 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 	switch {
 	case isArr:
 		buf, err = e.encodeElements(buf, v, o)
-	case cls == ClassObject && e.rt.objFlags(o)&objHasExt == 0 && !e.hasAllowed:
+	case cls == ClassObject && headFlags(h)&objHasExt == 0 && !e.hasAllowed:
 		if l == nil {
 			l = e.rt.jsonLayoutOf(o)
 		}
 		if l != nil && l.ordinary {
 			// The layout's keys are read after what a value's getter or
 			// toJSON runs, which may give o another and drop this one.
-			e.layouts = append(e.layouts, e.rt.objShape(o))
+			e.layouts = append(e.layouts, e.rt.headShape(h))
 			buf, err = e.writeLayout(buf, v, o, l)
 			e.layouts = e.layouts[:len(e.layouts)-1]
 			break

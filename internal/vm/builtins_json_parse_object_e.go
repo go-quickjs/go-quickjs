@@ -1,9 +1,5 @@
 package vm
 
-import (
-	"github.com/go-quickjs/go-quickjs/internal/heap"
-)
-
 // JSON.parse's objects past their layouts and its arrays, parseEntries
 // first, then parseArray: the layout lock's position PE
 // (docs/optimizing.md), which holds them against parseObject (JO) and the
@@ -159,27 +155,29 @@ func (p *jsonParser) parseKey() (string, error) {
 // object is made as objectOf makes it, and its record by putIndices.
 func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) Object {
 	var b uint64
+	ascending, prev := true, -1
 	for _, x := range p.indices[imark:] {
 		if x.index >= recordWordLimit {
 			o := p.objectOf(s, mark, 1)
 			p.putIndices(o, imark)
 			return o
 		}
+		if int(x.index) <= prev {
+			ascending = false
+		}
+		prev = int(x.index)
 		b |= 1 << x.index
 	}
 	vals := p.scratch[mark:]
 	n := len(vals)
 	o := p.rt.newShapedLiteral(s, ClassObject, n+1)
-	p.rt.heap.ObjSetValn(heap.Ref(o), uint32(n))
-	for i, v := range vals {
-		p.rt.storeProp(o, int32(i), v)
-	}
+	p.rt.initJSONProps(o, vals)
 	if n > linearScanLimit && s.index == nil {
 		p.rt.objBuildIndex(o)
 	}
 	clear(vals)
 	p.scratch = p.scratch[:mark]
-	p.fillWordRecord(o, b, imark)
+	p.fillWordRecord(o, b, imark, ascending)
 	if verifyShapes {
 		p.rt.checkShape(o)
 	}

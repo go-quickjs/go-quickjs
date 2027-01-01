@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"unsafe"
+
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -215,16 +217,48 @@ func jsonKeyHash(key string) uint32 {
 // take.
 const jsonRoomLeft = 2
 
+// initJSONProps bulk-copies vals into a freshly allocated object from
+// newShapedLiteral (capacity >= len(vals), zero initialized properties)
+// and updates the write barrier once per owner (or per card if carded).
+func (r *Runtime) initJSONProps(o Object, vals []Value) {
+	if len(vals) == 0 {
+		return
+	}
+	h := r.heap
+	ref := heap.Ref(o)
+	oh := h.ObjectHeader(ref)
+	dst := unsafe.Slice((*Value)(h.Ptr(oh.Vals)), len(vals))
+	copy(dst, vals)
+	if oh.Valn != 255 {
+		oh.Valn = uint8(len(vals))
+		if oh.Flags&heap.FlagLogged == 0 {
+			h.RememberOwner(ref)
+		}
+		return
+	}
+	store := h.ElemStoreRef(oh.Vals)
+	va := h.ValueArrayHeader(store)
+	va.InitLen = uint32(len(vals))
+	if va.IsCarded() {
+		for i, v := range vals {
+			if v.IsHeapRef() {
+				h.ElementBarrier(store, va, uint32(i))
+			}
+		}
+		return
+	}
+	if oh.Flags&heap.FlagLogged == 0 {
+		h.RememberOwner(ref)
+	}
+}
+
 // objectOf makes the object of shape s whose values are those on scratch from
 // mark, and takes them off it, with room for more.
 func (p *jsonParser) objectOf(s *shape, mark, more int) Object {
 	vals := p.scratch[mark:]
 	n := len(vals)
 	o := p.rt.newShapedLiteral(s, ClassObject, n+more)
-	p.rt.heap.ObjSetValn(heap.Ref(o), uint32(n))
-	for i, v := range vals {
-		p.rt.storeProp(o, int32(i), v)
-	}
+	p.rt.initJSONProps(o, vals)
 	if n > linearScanLimit && s.index == nil {
 		p.rt.objBuildIndex(o)
 	}
