@@ -643,9 +643,8 @@ func (g *nativeGen) getGlobalInstanceOf() {
 	a.Op(Test, R9, R9, false)
 	a.Jcc(CondE, g.exit)
 	g.refToPtr(RSI, R9, R8)
-	a.LoadS32(R8, RCX, offPCIdx)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondS, g.exit)
+	// A slot below 0 is past any length, compared unsigned.
+	a.LoadU32(R8, RCX, offPCIdx)
 	a.LoadU32(R9, RSI, offObjVals)
 	a.Op(Test, R9, R9, false)
 	a.Jcc(CondE, g.exit)

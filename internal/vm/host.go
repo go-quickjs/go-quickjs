@@ -166,9 +166,7 @@ func (r *Runtime) NewTypedArrayOf(kind string, buffer Value) (Value, error) {
 	if len(b.bytes)%size != 0 {
 		return Undefined, fmt.Errorf("a %s over %d bytes would end part-way through an element", kind, len(b.bytes))
 	}
-	o := r.newObj(r.typedArrayProtoFor(elemType(k)), ClassTypedArray)
-	r.objSetData(o, r.cacheView(&typedArrayData{buffer: buffer.Object(), kind: elemType(k), fixedLength: len(b.bytes) / size}))
-	return Obj(o), nil
+	return Obj(r.newViewOf(r.typedArrayProtoFor(elemType(k)), &typedArrayData{buffer: buffer.Object(), kind: elemType(k), fixedLength: len(b.bytes) / size})), nil
 }
 
 // Bytes returns the bytes behind a typed array, a DataView or an ArrayBuffer,

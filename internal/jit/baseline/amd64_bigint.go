@@ -243,7 +243,7 @@ func (c *Compiler) typedView(kind uint8, write bool, miss Label) {
 	a.LoadU8(RDX, RSI, l.ObjClass)
 	a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 	a.Jcc(CondNE, miss)
-	c.externData(R8, RSI, l.ObjExtData, l.CtxTypedType, RDX, miss)
+	c.typedPayload(R8, RSI)
 	a.Load(RDX, RDI, l.CtxTypedEpoch)
 	a.Load(RDX, RDX, 0)
 	a.CmpMem(RDX, R8, l.TEpoch, true)

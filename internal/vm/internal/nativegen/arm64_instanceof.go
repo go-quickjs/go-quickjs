@@ -49,8 +49,11 @@ func (g *armGen) instanceOfBody(branch, known bool) {
 		g.objectFromVal(rS, r8, r9, onExit)
 	}
 	a.Store(rCtx, scr(sE), rS)
-	// The site, Aux[pc]: &ic[Aux[pc]].
-	a.Cbz(rIC, onExit, true)
+	// The site, Aux[pc]: &ic[Aux[pc]]. A global read has just read
+	// its own through the same pointer.
+	if !known {
+		a.Cbz(rIC, onExit, true)
+	}
 	a.Load(r8, rCtx, ncRC)
 	a.Load(r8, r8, offRCAux)
 	a.Cbz(r8, onExit, true)
@@ -209,8 +212,9 @@ func (g *armGen) instanceOfSite(miss, onExit Label) {
 	a.LoadU16(r8, rS, offHdrAux16)
 	a.TstImm(r8, uint64(objPolyProto), false)
 	a.BCond(NE, miss)
+	// The slot is noted for a layout, of a number that is not 0, and goes
+	// with it (cacheSweep.prop, refill).
 	a.LoadU32(r8, rC, offPCShapeID)
-	a.Cbz(r8, miss, false)
 	a.LoadU32(r9, rS, offHdrAux32)
 	a.Cmp(r8, r9, false)
 	a.BCond(NE, miss)

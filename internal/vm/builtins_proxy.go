@@ -856,12 +856,15 @@ func (r *Runtime) proxyConstruct(p *proxyData, args []Value, newTarget Value) (V
 	return res, nil
 }
 
-func makeProxyWithProto(rt *Runtime, proxyProto Object, args []Value) (Object, error) {
+// makeProxy is a proxy of args' target and handler. It has no prototype, as
+// far as its layout says: that is its handler's to answer, and native code that
+// walks a chain finds a proxy at its end (instanceOf of package mir).
+func makeProxy(rt *Runtime, args []Value) (Object, error) {
 	target, handler := arg(args, 0), arg(args, 1)
 	if !target.IsObject() || !handler.IsObject() {
 		return 0, rt.throwTypeError("Proxy requires an object target and handler")
 	}
-	o := rt.newObj(proxyProto, ClassProxy)
+	o := rt.newObj(0, ClassProxy)
 	rt.objSetData(o, &proxyData{target: target.Object(), handler: handler.Object(),
 		callable: rt.objIsCallable(target.Object()), constructor: rt.isConstructor(target)})
 	return o, nil
@@ -871,7 +874,7 @@ func proxyCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 	if err := rt.requireNew("Proxy"); err != nil {
 		return Undefined, err
 	}
-	o, err := makeProxyWithProto(rt, rt.objFn(rt.currentCallee()).capture(0).Object(), args)
+	o, err := makeProxy(rt, args)
 	if err != nil {
 		return Undefined, err
 	}
@@ -892,7 +895,7 @@ func proxyRevokeFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
 }
 
 func proxyRevocableFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	o, err := makeProxyWithProto(rt, rt.objFn(rt.currentCallee()).capture(0).Object(), args)
+	o, err := makeProxy(rt, args)
 	if err != nil {
 		return Undefined, err
 	}
@@ -905,9 +908,7 @@ func proxyRevocableFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 }
 
 func (r *Runtime) initProxyBuiltins() {
-	proxyProto := r.newObj(r.proto.object, ClassObject)
-
-	ctor := r.newCtorWith("Proxy", 2, proxyProto, proxyCtorFn, Obj(proxyProto))
+	ctor := r.newCtorWith("Proxy", 2, r.newObj(r.proto.object, ClassObject), proxyCtorFn)
 	// A proxy has no prototype of its own -- what `new Proxy(...)` returns is
 	// the proxy, never an instance of anything -- so the constructor has no
 	// prototype property to hand out.
@@ -916,7 +917,7 @@ func (r *Runtime) initProxyBuiltins() {
 	}
 	r.objDeleteOwn(ctor, atomPrototype)
 
-	r.defMethodWith(ctor, "revocable", 2, proxyRevocableFn, Obj(proxyProto))
+	r.defMethod(ctor, "revocable", 2, proxyRevocableFn)
 }
 
 func (r *Runtime) initReflectBuiltins() {

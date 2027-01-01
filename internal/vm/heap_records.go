@@ -1217,14 +1217,6 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 			v.VisitValue(val.HeapValue())
 		}
 	}
-	for _, entry := range r.ctorsKnown {
-		if entry.ctor != 0 {
-			v.VisitRef(heap.Ref(entry.ctor))
-		}
-		if entry.shape != nil && entry.shape.recordID != 0 {
-			v.VisitRecord(heap.RecordShape, entry.shape.recordID)
-		}
-	}
 	// Cached cursors, scopes, string memos, and literal samples.
 	if r.forInLast != nil {
 		visitObjRef(v, r.forInLast.obj)

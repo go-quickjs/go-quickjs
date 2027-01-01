@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // instanceOfEntry is a constructor instanceof has answered for by
 // OrdinaryHasInstance, with what proves it still would be: its layout as it
 // was then, and where its prototype property is in it.
@@ -17,9 +19,9 @@ package vm
 //
 // V8 answers the same with a map check; the entries are the runtime's, by
 // the constructor, rather than a site's: a program tests the same few
-// constructors at many sites (a Lisp's pairs, at 48). They are forgotten
-// once each time the collector has run (sweepStaleSlots), so that a realm
-// whose constructor one was can go.
+// constructors at many sites (a Lisp's pairs, at 48). They keep nothing: a
+// collection forgets those it finds dead, and a major one, in which layouts
+// die too, all of them (sweepCtorsKnown).
 type instanceOfEntry struct {
 	ctor  Object
 	shape *shape
@@ -61,6 +63,17 @@ func (r *Runtime) instanceOfKnown(c Object, v Value) (yes, ok bool) {
 		}
 	}
 	return false, false
+}
+
+// sweepCtorsKnown forgets, in a collection, the constructors remembered that it
+// has found dead. In a major one it forgets all, which are remembered again when
+// next met: their layouts die in it, or change their numbers' owners.
+func (r *Runtime) sweepCtorsKnown(isMajor bool, isLive func(heap.Ref) bool) {
+	for i := range r.ctorsKnown {
+		if e := &r.ctorsKnown[i]; e.ctor != 0 && (isMajor || !isLive(heap.Ref(e.ctor))) {
+			*e = instanceOfEntry{}
+		}
+	}
 }
 
 // noteInstanceOf remembers c, whose instanceof has just been answered by the

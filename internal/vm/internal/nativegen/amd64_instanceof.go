@@ -56,9 +56,12 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 		g.objectOr(RSI, R8, RDX, R9, onExit)
 	}
 	a.Store(RDI, scr(sE), RSI)
-	// The site, Aux[pc]: &ic[Aux[pc]].
-	a.Op(Test, R15, R15, true)
-	a.Jcc(CondE, onExit)
+	// The site, Aux[pc]: &ic[Aux[pc]]. A global read has just read
+	// its own through the same pointer.
+	if !known {
+		a.Op(Test, R15, R15, true)
+		a.Jcc(CondE, onExit)
+	}
 	a.Load(R8, RDI, ncRC)
 	a.Load(R8, R8, offRCAux)
 	a.Op(Test, R8, R8, true)
@@ -234,11 +237,10 @@ func (g *nativeGen) instanceOfSite(miss, onExit Label) {
 	a.LoadU16(R8, RSI, offHdrAux16)
 	a.OpImm(And, R8, int32(objPolyProto), false)
 	a.Jcc(CondNE, miss)
+	// The slot is noted for a layout, of a number that is not 0, and goes
+	// with it (cacheSweep.prop, refill).
 	a.LoadU32(R8, RCX, offPCShapeID)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, miss)
-	a.LoadU32(R9, RSI, offHdrAux32)
-	a.Op(Cmp, R8, R9, false)
+	a.CmpMem(R8, RSI, offHdrAux32, false)
 	a.Jcc(CondNE, miss)
 	// A shape can be shared with a bound function or a non-function.
 	g.checkUnboundFunc(RSI, miss)

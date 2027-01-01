@@ -2041,7 +2041,10 @@ func (c *compiler) runCold(i int) {
 			guard.jump(amd64.CondNE)
 		}
 		if c.enc.TypedEpoch == 0 {
-			guard.jump(amd64.CondE)
+			// An encoding with no typed arrays.
+			if to, ok := guard.label(); ok {
+				c.a.Jmp(to)
+			}
 			return
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()
@@ -12386,7 +12389,7 @@ func (c *compiler) arrayOf(v *ssa.Value, guard guardTo) {
 		c.setObjectOf(v, guard)
 		return
 	}
-	p, ok := c.objectOf(v, -1, guard)
+	p, ok := c.objectOf(v, -1, true, guard)
 	if !ok {
 		return
 	}
@@ -12413,7 +12416,10 @@ func (c *compiler) arrayOf(v *ssa.Value, guard guardTo) {
 // at a proxy. It uses every scratch register. Where a branch tests it (to,
 // test), it jumps to to's labels. The prototypes are compared by their
 // references, as the layouts and the object's value have them: a prototype's
-// address is made only to go on from it.
+// address is made only to go on from it. An object whose layout says no
+// prototype ends the chain, or keeps it as its first property, or is a proxy,
+// which has none (makeProxy): only there, out of line, are the three told
+// apart.
 func (c *compiler) instanceOf(v *ssa.Value, guard guardTo, to *target) {
 	a := v.Args[0]
 	if a.Shadow == nil && c.origin.At(a) < 0 {
@@ -12436,30 +12442,36 @@ func (c *compiler) instanceOf(v *ssa.Value, guard guardTo, to *target) {
 	c.objectAddr(scratchB, w)
 	p := c.gpr(v.Args[1], scratchA)
 	yes, have := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Bind(loop)
-	c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassProxy)
-	guard.jump(amd64.CondE)
-	if c.enc.FlagPoly != 0 {
-		poly := c.a.NewLabel()
-		c.a.TestMem8(scratchB, c.enc.ObjectFlags+1, c.enc.FlagPoly)
-		c.a.Jcc(amd64.CondNE, poly)
-		c.addColdFunc(func() {
+	ended := c.a.NewLabel()
+	c.addColdFunc(func() {
+		c.a.Bind(ended)
+		c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassProxy)
+		guard.jump(amd64.CondE)
+		if c.enc.FlagPoly != 0 {
+			c.a.TestMem8(scratchB, c.enc.ObjectFlags+1, c.enc.FlagPoly)
+			c.a.Jcc(amd64.CondE, no)
 			// Slot 0 holds the prototype, or null, whose low 32 bits are 0.
-			c.a.Bind(poly)
 			c.heapObjPropsPtr(scratchC, scratchB)
 			c.a.LoadU32(scratchC, scratchC, 0)
-			c.a.Jmp(have)
-		})
+			c.a.Op(amd64.Test, scratchC, scratchC, false)
+			c.a.Jcc(amd64.CondNE, have)
+		}
+		c.a.Jmp(no)
+	})
+	tmp := scratchA
+	if p == tmp {
+		tmp = scratchC
 	}
+	c.a.Bind(loop)
 	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
-	c.heapShapeOf(scratchC, scratchB)
-	c.a.Jcc(amd64.CondE, no)
+	c.heapShapeOf(scratchC, tmp)
+	c.a.Jcc(amd64.CondE, ended)
 	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeProto)
 	c.a.Bind(have)
 	c.a.Op(amd64.Cmp, scratchC, p, false)
 	c.a.Jcc(amd64.CondE, yes)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
-	c.a.Jcc(amd64.CondE, no)
+	c.a.Jcc(amd64.CondE, ended)
 	c.refToPtr(scratchB, refC)
 	c.a.Jmp(loop)
 	c.a.Bind(yes)
@@ -12639,11 +12651,11 @@ func (c *compiler) primitive(v *ssa.Value, guard guardTo) {
 // to v's state where the operand is no object, and returns false where it
 // never is one, having left the code there. A value known to be an object
 // (ssa.Value's Known) has its tag checked already. It uses scratchA and
-// scratchB.
+// scratchB. Where address is not set it checks alone.
 //
 // No Value has an object's tag and reference 0, so nothing looks for one: in
 // the code of a heap that checks what is done to it objectAddr traps there.
-func (c *compiler) objectOf(v *ssa.Value, into int, guard guardTo) (amd64.Reg, bool) {
+func (c *compiler) objectOf(v *ssa.Value, into int, address bool, guard guardTo) (amd64.Reg, bool) {
 	a := v.Args[0]
 	if a.Shadow == nil && c.origin.At(a) < 0 {
 		// A primitive is never an object.
@@ -12664,6 +12676,9 @@ func (c *compiler) objectOf(v *ssa.Value, into int, guard guardTo) (amd64.Reg, b
 	if into >= 0 {
 		dst = amd64.Reg(into)
 	}
+	if !address {
+		return dst, true
+	}
 	c.objectAddr(dst, w)
 	return dst, true
 }
@@ -12674,7 +12689,8 @@ func (c *compiler) setObjectOf(v *ssa.Value, guard guardTo) {
 	if l, ok := c.loc(v); ok {
 		into = l.reg
 	}
-	if p, ok := c.objectOf(v, into, guard); ok {
+	unread := c.unread(v)
+	if p, ok := c.objectOf(v, into, !unread, guard); ok && !unread {
 		c.setG(v, p)
 	}
 }
@@ -15694,7 +15710,7 @@ func (c *compiler) indexedOf(v *ssa.Value, guard guardTo) {
 		c.setObjectOf(v, guard)
 		return
 	}
-	p, ok := c.objectOf(v, -1, guard)
+	p, ok := c.objectOf(v, -1, true, guard)
 	if !ok {
 		return
 	}

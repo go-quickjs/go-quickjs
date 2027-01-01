@@ -330,15 +330,9 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	a.MovImm(RDX, uint64(elemOther))
 	a.Jmp(have)
 	// A typed array: its element type too, from its view's data
-	// (abi.ElemSeenKinded's form), where it has one.
+	// (abi.ElemSeenKinded's form).
 	a.Bind(typed)
-	a.MovImm(RDX, uint64(elemTyped))
 	a.Load(RSI, R9, offExoticExtern)
-	a.Op(Test, RSI, RSI, true)
-	a.Jcc(CondE, have)
-	a.Load(R8, RSI, offESData)
-	a.CmpMem(R8, RDI, ncTypedType, true)
-	a.Jcc(CondNE, have)
 	a.Load(R8, RSI, offESData+8)
 	a.LoadU8(R8, R8, offTKind)
 	a.OpImm(Add, R8, 1, false)
@@ -454,11 +448,6 @@ func elemWriteAMD64(a *Asm, op bytecode.ROp) {
 	a.OpImm(Cmp, RDX, int32(ClassTypedArray), false)
 	a.Jcc(CondNE, done)
 	a.Load(RSI, R9, offExoticExtern)
-	a.Op(Test, RSI, RSI, true)
-	a.Jcc(CondE, done)
-	a.Load(R8, RSI, offESData)
-	a.CmpMem(R8, RDI, ncTypedType, true)
-	a.Jcc(CondNE, done)
 	a.Load(R8, RSI, offESData+8)
 	a.LoadU8(RDX, R8, offTKind)
 	a.OpImm(Add, RDX, int32(abi.ElemWroteTyped)+1, false)

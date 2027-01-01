@@ -79,3 +79,83 @@ func TestJITInstanceOfCaptured(t *testing.T) {
 		t.Errorf("run(900) left native code %d times", left)
 	}
 }
+
+// TestJITInstanceOfChainEnds: compiled code walks a chain of prototypes to its
+// end, where a proxy, an object that keeps its prototype as its first property,
+// one of no layout and one that has no prototype are told apart. Node's answers,
+// and how often each asks a proxy's handler.
+func TestJITInstanceOfChainEnds(t *testing.T) {
+	t.Parallel()
+	const src = `class A {} class B extends A {}
+let traps = 0
+const toA = { getPrototypeOf() { traps++; return A.prototype } }, toNull = { getPrototypeOf() { traps++; return null } }
+const made = p => Object.create(p)
+const many = []
+for (let i = 0; i < 40; i++) many.push(made(i % 3 ? made(A.prototype) : { i }))
+const revoked = Proxy.revocable({}, {})
+revoked.revoke()
+const objects = {
+  a: new A, b: new B, none: made(null), onNone: made(made(null)), many: many[39], manyA: many[38], array: [],
+  proxy: new Proxy(new B, {}), proxyToA: new Proxy({}, toA), proxyToNull: new Proxy([], toNull),
+  onProxy: made(made(new Proxy({}, toA))), onProxyToNull: made(new Proxy(new A, toNull)), proxyOfProxy: new Proxy(new Proxy({}, toA), {}),
+  onRevoked: made(revoked.proxy), prototype: A.prototype, last: Object.prototype, bare: Object.setPrototypeOf(new B, null),
+}
+function count(o, K, n) { let c = 0; for (let i = 0; i < n; i++) if (o instanceof K) c++; return c }
+function told(n) {
+  const out = []
+  for (const k in objects) {
+    let line = k
+    for (const K of [A, Object, Array]) {
+      traps = 0
+      try { line += ' ' + count(objects[k], K, n) } catch (e) { line += ' ' + e.name }
+      if (traps) line += ':' + traps
+    }
+    out.push(line)
+  }
+  return out.join('\n')
+}
+`
+	const want = `a 1000 1000 0
+b 1000 1000 0
+none 0 0 0
+onNone 0 0 0
+many 0 1000 0
+manyA 1000 1000 0
+array 0 1000 1000
+proxy 1000 1000 0
+proxyToA 1000:1000 1000:1000 0:1000
+proxyToNull 0:1000 0:1000 0:1000
+onProxy 1000:1000 1000:1000 0:1000
+onProxyToNull 0:1000 0:1000 0:1000
+proxyOfProxy 1000:1000 1000:1000 0:1000
+onRevoked TypeError TypeError TypeError
+prototype 0 1000 0
+last 0 0 0
+bare 0 0 0`
+	for _, jit := range []bool{false, true} {
+		r := newTestRuntime(t, Config{})
+		if jit {
+			r = jitRuntimeForTest(t, Config{JIT: true})
+		}
+		for _, s := range []string{src, "for (let i = 0; i < 300; i++) { count(objects.a, A, 20); count(objects.b, A, 20); count([], Array, 20) }"} {
+			if _, err := r.Run(compileForTest(t, s)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if jit {
+			count := jitGlobalClosureForTest(r, "count")
+			if e, _ := jitStatsOfForTest(r, count); e == nil {
+				t.Fatal("count was not compiled")
+			}
+		}
+		for range 2 {
+			v, err := r.Run(compileForTest(t, "told(1000)"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.strGo(v.String()); got != want {
+				t.Errorf("JIT %v: got\n%s\nNode\n%s", jit, got, want)
+			}
+		}
+	}
+}

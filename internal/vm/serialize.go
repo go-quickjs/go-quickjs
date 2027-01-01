@@ -720,8 +720,7 @@ func (d *deserializer) value(i int) (Value, error) {
 			o = d.r.newObj(r.intrinsicNamed("DataView"), ClassDataView)
 			d.r.objSetData(o, &dataViewData{rt: d.r, buffer: buf, byteOffset: n.offset, byteLength: n.count, tracking: n.tracking})
 		} else {
-			o = d.r.newObj(r.typedArrayProtos[n.elem], ClassTypedArray)
-			d.r.objSetData(o, r.cacheView(&typedArrayData{buffer: buf, kind: n.elem, byteOffset: n.offset, fixedLength: n.count, tracking: n.tracking}))
+			o = d.r.newViewOf(r.typedArrayProtos[n.elem], &typedArrayData{buffer: buf, kind: n.elem, byteOffset: n.offset, fixedLength: n.count, tracking: n.tracking})
 		}
 	case snError:
 		o = d.r.newErrorObject(r.proto.nativeErrors[n.errKind])

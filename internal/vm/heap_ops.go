@@ -568,7 +568,8 @@ func (r *Runtime) newBufferOf(proto Object, d *arrayBufferData) Object {
 }
 
 // newViewOf is a typed array of the prototype proto and the data t, new, its
-// view of the buffer made (cacheView).
+// view of the buffer made (cacheView): the one way to make one (newObjExt), so
+// that native code asks no typed array whether it has its data.
 func (r *Runtime) newViewOf(proto Object, t *typedArrayData) Object {
 	return r.newObjWith(proto, ClassTypedArray, objExtensible, r.cacheView(t), unsafe.Sizeof(*t))
 }

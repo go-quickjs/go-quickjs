@@ -72,7 +72,6 @@ var vmRawPointerFields = map[string]string{
 	"nativeCtx.typeofs":       "none: immortal, typeof strings base",
 	"nativeCtx.funcType":      "none: immortal, typeof function",
 	"nativeCtx.proxyType":     "none: immortal, typeof object/function",
-	"nativeCtx.typedType":     "none: immortal, typeof object",
 	"nativeCtx.typedEpoch":    "none: typed-array buffer epoch pointer",
 	"nativeCtx.protoStr":      "root: running realm String.prototype",
 	"nativeCtx.protoNum":      "root: running realm Number.prototype",

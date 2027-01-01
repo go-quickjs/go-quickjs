@@ -88,16 +88,14 @@ type nativeCtx struct {
 	// value in the scratch's sV0 and sV1.
 	retDone int64
 	// strBits is a string's tag word; typeofs the runtime's strings typeof
-	// answers (typeofStrs), nil where it has not made one yet; funcType,
-	// proxyType and typedType the type words of a function's, a proxy's
-	// and a typed array's internal slots (*funcData, *proxyData,
-	// *typedArrayData); typedEpoch the address of the runtime's
+	// answers (typeofStrs), nil where it has not made one yet; funcType and
+	// proxyType the type words of a function's and a proxy's internal slots
+	// (*funcData, *proxyData); typedEpoch the address of the runtime's
 	// typedEpoch, which a typed array's view is good for.
 	strBits    uint64
 	typeofs    uintptr
 	funcType   uintptr
 	proxyType  uintptr
-	typedType  uintptr
 	typedEpoch uintptr
 	// has is where a Realm has its in cache (Realm.has): an offset from
 	// the realm running now, as primProps is, never a realm's address,

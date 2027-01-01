@@ -112,9 +112,9 @@ type Layout struct {
 	// the views' epoch, the object's data (its extension's, past it), the
 	// data's elements, length, epoch and kind, the flag of an object with
 	// data, the class, the element lattice's bit, and the kinds' values.
-	CtxTypedType, CtxTypedEpoch, ObjExtData, TData, TLength, TEpoch, TKind int32
-	FlagHasData                                                            uint16
-	ClassTyped, ElemTyped                                                  uint8
+	CtxTypedEpoch, ObjExtData, TData, TLength, TEpoch, TKind int32
+	FlagHasData                                              uint16
+	ClassTyped, ElemTyped                                    uint8
 	// FlagShared is the flag of elements an array shares with a literal's
 	// others until one is written.
 	FlagShared uint16

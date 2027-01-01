@@ -204,6 +204,9 @@ func (r *Runtime) newObjExt(proto Object, class Class, flags objFlags) Object {
 		r.heap.ObjectHeader(ref).Aux16 = uint16(flags | objHasExt | objHasData)
 		return Object(ref)
 	}
+	if class == ClassTypedArray {
+		panic("vm: a typed array made without its data (newViewOf)")
+	}
 	ref, err := r.heap.AllocExotic(heap.Kind(class), sid, 0, uint16(flags|objHasExt|objHasData))
 	if err != nil {
 		return 0

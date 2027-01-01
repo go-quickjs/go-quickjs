@@ -75,7 +75,6 @@ var (
 	ncCageBase    int32
 	ncStackComm   int32
 	ncFuncType    int32
-	ncTypedType   int32
 	ncRememberObj int32
 	ncElemBarrier int32
 	ncEmptyStrVal int32
@@ -373,7 +372,6 @@ func loadOffsets() {
 	ncCageBase = off("nativeCtx.cageBase")
 	ncStackComm = off("nativeCtx.stackComm")
 	ncFuncType = off("nativeCtx.funcType")
-	ncTypedType = off("nativeCtx.typedType")
 	ncRememberObj = off("nativeCtx.rememberObj")
 	ncElemBarrier = off("nativeCtx.elemBarrier")
 	ncEmptyStrVal = off("nativeCtx.emptyStrVal")

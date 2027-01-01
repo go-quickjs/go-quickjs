@@ -83,9 +83,6 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 	// The call caches and the realms' go once a cycle too
 	// (releaseRegCallsAtCycle).
 	r.releaseRegCallsAtCycle()
-	// The constructors instanceof remembers keep their realms; they are
-	// remembered again when next met.
-	clear(r.ctorsKnown[:])
 	if jitBuilt {
 		r.jitSweepNote(sp)
 	}

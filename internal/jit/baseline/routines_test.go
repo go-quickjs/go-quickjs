@@ -22,7 +22,7 @@ func fullTestLayout() *Layout {
 		CtxNF: 152, CtxCl: 160, CtxScratch: 168, CtxScrV0: 168,
 		CtxBLX: 304, CtxNaN: 400, CtxTrue: 408, CtxFalse: 416,
 		CtxUndef: 424, CtxNull: 432, CtxEpoch: 440, CtxSetterNext: 448,
-		CtxTypedType: 456, CtxTypedEpoch: 464, CtxRT: 472,
+		CtxTypedEpoch: 464, CtxRT: 472,
 		CtxProtoStr: 480, CtxProtoNum: 488, CtxPrimProps: 496,
 		CtxFuncType: 504, CtxProxyType: 512, CtxCallH: 520, CtxAfter: 528,
 		CtxBLRet: 536, CtxBLNext: 544, CtxV0: 552,

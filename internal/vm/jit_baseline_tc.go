@@ -134,7 +134,6 @@ var blLayout = func() *baseline.Layout {
 		LinearScanLimit:    linearScanLimit,
 		CtxNull:            int32(unsafe.Offsetof(ctx.null)),
 		FlagHTMLDDA:        uint16(objHTMLDDA),
-		CtxTypedType:       int32(unsafe.Offsetof(ctx.typedType)),
 		CtxTypedEpoch:      int32(unsafe.Offsetof(ctx.typedEpoch)),
 		ObjExtData:         int32(unsafe.Offsetof(heap.ExoticHeader{}.Extern)),
 		TData:              int32(unsafe.Offsetof(typedArrayData{}.data)),

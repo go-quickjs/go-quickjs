@@ -1277,9 +1277,7 @@ func (r *Runtime) makeTypedModule(specifier, typ, source, resolved string) (*Mod
 	case "bytes":
 		buf := r.newObj(r.arrayBufferProto, ClassArrayBuffer)
 		r.objSetData(buf, &arrayBufferData{bytes: []byte(source), immutable: true})
-		o := r.newObj(r.typedArrayProtoFor(elemUint8), ClassTypedArray)
-		r.objSetData(o, r.cacheView(&typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(source)}))
-		v = Obj(o)
+		v = Obj(r.newViewOf(r.typedArrayProtoFor(elemUint8), &typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(source)}))
 	}
 	m := r.newModule(key, nil)
 	m.state = ModuleEvaluated

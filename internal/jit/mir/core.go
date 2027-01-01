@@ -1401,6 +1401,13 @@ func (c *core) entryPointer(v *ssa.Value) bool {
 	return known && o == x.Aux && c.entrySlot(o)
 }
 
+// unread reports whether no code and no state reads v: a guard made for its
+// check alone.
+func (c *core) unread(v *ssa.Value) bool {
+	it := &c.ivs[v.ID]
+	return it.v == v && it.end == it.start
+}
+
 func pointerGuard(op ssa.Op) bool {
 	return op == ssa.OpObjectOf || op == ssa.OpArrayOf || op == ssa.OpIndexedOf
 }

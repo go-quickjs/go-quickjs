@@ -33,7 +33,6 @@ var processAddresses = map[string]string{
 	"nativeCtx.dictShape":  "compared: the shape of every dictionary object",
 	"nativeCtx.funcType":   "compared: a type's word",
 	"nativeCtx.proxyType":  "compared: a type's word",
-	"nativeCtx.typedType":  "compared: a type's word",
 	"nativeCtx.closureFn":  "read: a Go function's value",
 	"nativeCtx.litFn":      "read: a Go function's value",
 	"nativeCtx.builtinFn":  "read: a Go function's value",

@@ -18,11 +18,7 @@ func (g *armGen) typedView(obj, idx Reg) {
 	a.CmpImm(rD, int64(ClassTypedArray), false)
 	a.BCond(NE, g.exit)
 	a.Load(r8, obj, offExoticExtern)
-	a.Cbz(r8, g.exit, true)
-	a.Load(rD, r8, offESData)
-	g.cmpMem(rD, rCtx, ncTypedType)
-	a.BCond(NE, g.exit)
-	a.Load(r8, r8, offESData+8)
+	a.Load(r8, r8, offESData+8) // as amd64's
 	a.Load(rD, rCtx, off("nativeCtx.typedEpoch"))
 	a.Load(rD, rD, 0)
 	g.cmpMem(rD, r8, off("typedArrayData.epoch"))

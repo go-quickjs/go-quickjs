@@ -2018,7 +2018,10 @@ func (c *a64Compiler) runCold(i int) {
 			guard.jump(arm64.NE)
 		}
 		if c.enc.TypedEpoch == 0 {
-			guard.jump(arm64.EQ)
+			// An encoding with no typed arrays.
+			if to, ok := guard.label(); ok {
+				c.a.B(to)
+			}
 			return
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()
@@ -3923,32 +3926,33 @@ func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.refToPtr(a64B, a64C)
 	p := c.gpr(v.Args[1], a64A)
 	c.a.Load(arm64.X27, a64Ctx, abi.OffShapeTable)
-	c.a.Bind(loop)
-	c.a.LoadU8(a64C, a64B, c.enc.ObjectClass)
-	c.a.CmpImm(a64C, int64(c.enc.ClassProxy), false)
-	guard.jump(arm64.EQ)
-	if c.enc.FlagPoly != 0 {
-		poly := c.a.NewLabel()
-		c.a.LoadU8(a64C, a64B, c.enc.ObjectFlags+1)
-		c.a.TstImm(a64C, uint64(c.enc.FlagPoly), false)
-		c.a.BCond(arm64.NE, poly)
-		c.addColdFunc(func() {
+	ended := c.a.NewLabel()
+	c.addColdFunc(func() {
+		c.a.Bind(ended)
+		c.a.LoadU8(a64C, a64B, c.enc.ObjectClass)
+		c.a.CmpImm(a64C, int64(c.enc.ClassProxy), false)
+		guard.jump(arm64.EQ)
+		if c.enc.FlagPoly != 0 {
+			c.a.LoadU8(a64C, a64B, c.enc.ObjectFlags+1)
+			c.a.TstImm(a64C, uint64(c.enc.FlagPoly), false)
+			c.a.BCond(arm64.EQ, no)
 			// Slot 0 holds Obj(proto) or Null (whose low 32 bits are 0 == RefNull).
-			c.a.Bind(poly)
 			c.heapObjPropsPtr(a64C, a64B)
 			c.a.LoadU32(a64C, a64C, 0)
-			c.a.B(have)
-		})
-	}
+			c.a.Cbnz(a64C, have, false)
+		}
+		c.a.B(no)
+	})
+	c.a.Bind(loop)
 	c.a.LoadU32(a64C, a64B, c.enc.HeaderAux32)
 	c.a.AddLsl(a64D, arm64.X27, a64C, 3)
 	c.a.Load(a64C, a64D, 0)
-	c.a.Cbz(a64C, no, true)
+	c.a.Cbz(a64C, ended, true)
 	c.a.LoadU32(a64C, a64C, c.enc.ShapeProto)
 	c.a.Bind(have)
 	c.a.Cmp(a64C, p, false) // the references, the value's low 32 bits
 	c.a.BCond(arm64.EQ, yes)
-	c.a.Cbz(a64C, no, false)
+	c.a.Cbz(a64C, ended, false)
 	c.refToPtr(a64B, a64C)
 	c.a.B(loop)
 	c.a.Bind(yes)
@@ -14467,6 +14471,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.movImm(a64C, 0)
 			c.a.Bind(done)
 			c.setG(v, a64C)
+			break
+		}
+		if c.unread(v) {
+			if !v.Known {
+				c.heapCmpTag(c.gpr(v.Args[0], a64A), a64B, c.enc.TagObject)
+				c.guardFor(v).jump(arm64.NE)
+			}
 			break
 		}
 		d := c.gdst(v)

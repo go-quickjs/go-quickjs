@@ -556,9 +556,8 @@ func (g *armGen) getGlobalInstanceOf() {
 	a.LoadU32(r9, rC, offPCP1)
 	a.Cbz(r9, g.exit, false)
 	g.refToPtrFast(rS, r9)
-	a.LoadS32(r8, rC, offPCIdx)
-	a.CmpImm(r8, 0, true)
-	a.BCond(LT, g.exit)
+	// A slot below 0 is past any length, compared unsigned.
+	a.LoadU32(r8, rC, offPCIdx)
 	a.LoadU32(r9, rS, offObjVals)
 	a.Cbz(r9, g.exit, false)
 	a.LoadU8(rD, rS, offObjValn)
