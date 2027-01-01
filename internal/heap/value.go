@@ -1,5 +1,7 @@
 package heap
 
+import "unsafe"
+
 // Ref is a 32-bit compressed engine-heap reference.
 // On 64-bit targets it is (addr - heapBase) >> 3 (32 GiB span).
 // On 32-bit targets it is the raw 32-bit address (heapBase == 0).
@@ -90,6 +92,23 @@ func AccessorValue(ref Ref) Value    { return RefValue(TagAccessor, ref) }
 func ElemsRecordValue(ref Ref) Value { return RefValue(TagElemsRecordSlot, ref) }
 
 func (v Value) IsNumber() bool { return uint64(v) < TagBase }
+
+// numbersLeast is how many values are to be left for numbersFrom to be worth asking:
+// an object's few would cost more so.
+const numbersLeast = 16
+
+// numbersFrom is how many of the n values at p a collection passes over, being
+// numbers: fours of them from p on. It is asked where one was found, since numbers
+// come in runs, a long array's most of all.
+func numbersFrom(p unsafe.Pointer, n int) int {
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		if q := (*[4]uint64)(unsafe.Add(p, i*ValueSize)); q[0] >= TagBase || q[1] >= TagBase || q[2] >= TagBase || q[3] >= TagBase {
+			break
+		}
+	}
+	return i
+}
 
 // A tag is compared as the 32 bits it is: a switch over uint64(v)>>32 goes
 // wrong on s390x, where Go's compiler, before Go 1.28, folds an ordered

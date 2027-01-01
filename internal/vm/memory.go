@@ -166,7 +166,7 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 		}
 		asked = true
 		runtime.GC()
-		r.heap.SweepDroppedHostRoots()
+		r.heap.SweepDroppedSinceCycle()
 		return true
 	}
 	for spare := 0; ; {

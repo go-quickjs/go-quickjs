@@ -266,7 +266,10 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   dead large objects as was allocated of them from one major collection to the
   next (`Heap.warmLOS`), so that a script that makes a string of 16 MB again and
   again has it in one place, and the steps by which an array grows, most of
-  which die old, lie ready for the next array. Each is 128 MB at most, and
+  which die old, lie ready for the next array. With marks in steps it is twice as
+  much, by the larger of the last two such spans: collections come sooner there and
+  not evenly, and the pieces too small for the next object lie unused
+  (`TestGrowingArrayTakesWhatDied`, `TestWarmGoesByTwoSpans`). Each is 128 MB at most, and
   what stays was committed before. Under a memory limit, near
   the host's `GOMEMLIMIT` and where the heap collects to be left alone
   (`Heap.CollectAll`), it keeps the first nursery's 4 MB at most, and in the
@@ -324,8 +327,10 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   beside the reserve opens it and is served from it, and a safepoint is due
   (`TestReserveOpensOnce`). There the VM releases [values the host has
   dropped](#values-a-host-has-dropped) and runs a major collection, which gives
-  back every empty chunk. The reserve closes if twice its size is free then,
-  and the script goes on; if not, or if `noGC` is above 0 and nothing can be
+  back every empty chunk. Where that does not do and the host has been given
+  values, Go collects, and what the host dropped goes with a second one
+  (`TestDroppedGoAtTheReserve`). The reserve closes if twice its size is free
+  then, and the script goes on; if not, or if `noGC` is above 0 and nothing can be
   collected, the script is stopped with `ErrMemoryLimit`, and the runtime
   serves the next one (`TestHeapSpentEndsTheScript`), before which it collects:
   once that one runs, its frames on Go's stack, which is scanned word by word,
@@ -2353,10 +2358,12 @@ on Windows.
 - What came to be old while the mark was open is taken for what died behind it,
   as far as an eighth of the heap, and does not put the next one off. More is
   where the mark found much dead: as large a part as of what had come before it
-  (`diedBehind`, `TestDiedBehind`). A mark that the program outruns, as on a slow
-  machine, leaves up to a third of what is in use so. Taken for alive, that had
-  put off each mark until as much again had come, and use grew by twice what
-  lived with every one.
+  (`diedBehind`, `TestDiedBehind`), but for a quarter of the heap, which may count as
+  alive, since each mark costs all that lives. A mark that the program outruns, as
+  on a slow machine, leaves up to a third of what is in use so. All taken for alive,
+  that had put off each mark until as much again had come, and use grew by twice what
+  lived with every one. With the quarter a collection counts twice what is alive at
+  the most, and the heap comes to nine times (`TestOutrunMarksSettle`).
 - Between two turns, where nothing need be allocated, a step is made once four
   times as long has passed as the last took. A mark that Go's cycles ask for
   (`AfterGoCycle`) has a step as long as may be after each of them, whatever the
@@ -2560,9 +2567,14 @@ drops each result would keep them all. So the engine looks after it:
    (`TestBuiltinFunctionsShareALayout`).
 3. **The weak pointers are read; cleanups are not waited for.** `runtime.GC()`
    returns with the weak pointers cleared and only some cleanups run. They are
-   not read while Go marks, which would keep what they name for another cycle.
-4. **Before a script is stopped** for its [memory limit](#the-memory-limit), Go
-   collects once more, since the host may have dropped values since.
+   not read while Go marks, which would keep what they name for another cycle,
+   but by who has just waited for a cycle of Go's: the next one may be marking
+   by then, and has what the last one found dead for dead too
+   (`SweepDroppedSinceCycle`).
+4. **Before a script is stopped** for its [memory limit](#the-memory-limit), or
+   for [want of room](#when-memory-runs-out), Go collects once more, since the
+   host may have dropped values since
+   (`TestDroppedGoAtTheLimitThoughGoMarks`).
 
 ### What goes by Go's collector
 

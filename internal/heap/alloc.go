@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"math"
 	"math/bits"
 	"runtime"
 	"sync/atomic"
@@ -183,6 +184,7 @@ type Heap struct {
 	givingBack         bool          // the major collection under way keeps nothing for what is allocated next (CollectAll)
 	losTaken           uint64        // the memory of the large objects allocated since losWarm was set
 	losWarm            uint64        // what a major collection found worth keeping committed (warmLOS)
+	losBefore          uint64        // what was allocated of them before the last major collection
 	losWarmAt          uint64        // totalAllocated then
 	lastMajorLiveBytes uint64
 	occupiedLineBytes  uint64
@@ -2134,17 +2136,65 @@ func (h *Heap) AllocExternString(s string, utf16Len uint32) (Ref, error) {
 	return ref, nil
 }
 
+// BuilderBuf is what a string builder has on Go's heap: the bytes its text
+// lies in, with room for more, by one pointer as its payload (AttachExtern).
+// It is 16 bytes, less than a slice.
+type BuilderBuf struct {
+	_   [0]func()
+	p   *byte
+	n   uint32 // the text's bytes as the buffer was made
+	cap uint32
+}
+
+// builderRoom is the least room of a buffer. That of a text of half as much or
+// less lies behind its BuilderBuf (shortBuilder), in one allocation of 80 bytes,
+// which is one of Go's sizes.
+const builderRoom = 64
+
+type shortBuilder struct {
+	BuilderBuf
+	room [builderRoom]byte
+}
+
+// NewBuilderBuf makes the buffer of a text of n bytes, for the caller to write
+// (Bytes), with room for as many more at least.
+func NewBuilderBuf(n int) *BuilderBuf {
+	if 2*n <= builderRoom {
+		x := &shortBuilder{}
+		x.p, x.n, x.cap = &x.room[0], uint32(n), builderRoom
+		return &x.BuilderBuf
+	}
+	return builderBufOf(make([]byte, n, 2*n))
+}
+
+// builderBufOf is the BuilderBuf of a buffer that has room.
+func builderBufOf(b []byte) *BuilderBuf {
+	return &BuilderBuf{p: unsafe.SliceData(b), n: uint32(len(b)), cap: uint32(min(uint64(cap(b)), math.MaxUint32))}
+}
+
+// short reports whether b's text lies behind it.
+func (b *BuilderBuf) short() bool {
+	return b.cap == builderRoom && b.p == (*byte)(unsafe.Add(unsafe.Pointer(b), unsafe.Offsetof(shortBuilder{}.room)))
+}
+
+// Bytes is the text of a buffer just made.
+func (b *BuilderBuf) Bytes() []byte { return b.text(b.n) }
+
+// text is the first n bytes, with the room after them.
+func (b *BuilderBuf) text(n uint32) []byte { return unsafe.Slice(b.p, b.cap)[:n] }
+
 // AllocExternBuilder allocates a 32-byte KindExternString backed by a mutable
-// Go []byte slice for a JIT loop string builder. While StrFlagBuilding is set,
+// Go buffer for a JIT loop string builder. While StrFlagBuilding is set,
 // Header.Aux32 holds uint32(cap(buf)), Length holds the UTF-16 length, and
 // ByteLen holds the live byte length (which native code may advance in place up
-// to Aux32). The backing slice is pinned in externTable for the lifetime of ref.
-func (h *Heap) AllocExternBuilder(buf []byte, utf16Len uint32, flags uint16) (Ref, error) {
+// to Aux32). The buffer is pinned in externTable for the lifetime of ref.
+func (h *Heap) AllocExternBuilder(b *BuilderBuf, utf16Len uint32, flags uint16) (Ref, error) {
 	ref, err := h.AllocImmix(ExternStringSize, KindExternString)
 	if err != nil {
 		return RefNull, err
 	}
 	es := (*ExternStringObj)(h.cage.ptrAt(ref))
+	buf := b.Bytes()
 	es.Aux16 = flags | StrFlagBuilding | StrFlagTailed
 	es.Aux32 = uint32(cap(buf))
 	es.Length = utf16Len
@@ -2155,7 +2205,7 @@ func (h *Heap) AllocExternBuilder(buf []byte, utf16Len uint32, flags uint16) (Re
 	} else {
 		es.DataPtr = 0
 	}
-	h.AttachExtern(ref, buf, uint64(cap(buf)))
+	h.AttachExtern(ref, b, uint64(cap(buf)))
 	return ref, nil
 }
 
@@ -2167,11 +2217,11 @@ func (h *Heap) ExternBuilderBuf(ref Ref) ([]byte, bool) {
 		return nil, false
 	}
 	es := (*ExternStringObj)(ptr)
-	b, ok := h.externs.get(es.Extern).([]byte)
+	b, ok := h.externs.get(es.Extern).(*BuilderBuf)
 	if !ok {
 		return nil, false
 	}
-	return b[:es.ByteLen], true
+	return b.text(es.ByteLen), true
 }
 
 // StringHdr returns a pointer to ref's StringHeader inside the cage.
@@ -2182,14 +2232,14 @@ func (h *Heap) StringHdr(ref Ref) *StringHeader {
 // AllocConsBuilder allocates a KindConsString loop builder whose Left is left
 // and whose Right is a fresh KindExternString tail backed by buf, rooting left
 // across both allocations.
-func (h *Heap) AllocConsBuilder(left Ref, buf []byte, xLen uint32, xFlags uint16, sLen, sBytes uint32, sFlags uint16) (Ref, error) {
+func (h *Heap) AllocConsBuilder(left Ref, buf *BuilderBuf, xLen uint32, xFlags uint16, sLen, sBytes uint32, sFlags uint16) (Ref, error) {
 	tRef, err := h.AllocExternBuilder(buf, xLen, xFlags)
 	if err != nil {
 		return RefNull, err
 	}
 	flags := (sFlags & StrFlagStartsLow) | (xFlags & StrFlagEndsHigh) |
 		(sFlags & xFlags & StrFlagASCII) | StrFlagBuilding | StrFlagTailed
-	bRef, err := h.AllocConsStringFlags(left, tRef, sLen+xLen, sBytes+uint32(len(buf)), flags)
+	bRef, err := h.AllocConsStringFlags(left, tRef, sLen+xLen, sBytes+buf.n, flags)
 	return bRef, err
 }
 
@@ -2199,7 +2249,15 @@ func (h *Heap) AllocConsBuilder(left Ref, buf []byte, xLen uint32, xFlags uint16
 func (h *Heap) ReplaceExternBuilderBuf(ref Ref, newBuf []byte) {
 	es := (*ExternStringObj)(h.cage.ptrAt(ref))
 	if s := h.externs.slot(es.Extern); s != nil {
-		s.Data = newBuf
+		if b := s.Data.(*BuilderBuf); !b.short() {
+			*b = *builderBufOf(newBuf)
+		} else {
+			// The room of a short text goes with its BuilderBuf. One that
+			// pointed to newBuf would keep the room for as long as the
+			// string lives, and a Go string that reads the room would keep
+			// newBuf.
+			s.Data = builderBufOf(newBuf)
+		}
 		if delta := h.externs.updateBytes(s, uint64(cap(newBuf))); delta > 0 {
 			h.payloadGrew(ref, uint64(delta))
 		}

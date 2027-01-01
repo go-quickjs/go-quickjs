@@ -353,6 +353,9 @@ func (h *Heap) drainAhead(v *Visitor) {
 			} else if isMajor && val.IsRecordNumber() {
 				table, id := val.Record()
 				h.visitRecord(table, id, v)
+			} else if cnt > numbersLeast && val.IsNumber() {
+				k := numbersFrom(p, cnt-1)
+				p, cnt = unsafe.Add(p, k*ValueSize), cnt-k
 			}
 		}
 	}

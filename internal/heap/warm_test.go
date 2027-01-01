@@ -197,3 +197,74 @@ func TestWarmMemoryGivenBackInUse(t *testing.T) {
 		t.Error("nothing was given back")
 	}
 }
+
+// TestGrowingArrayTakesWhatDied has arrays grow by half to a million values, one
+// after another, as a script's pushes do, with marks in steps. What dies lies in pieces, some of them
+// too small for the next: with no more kept than was taken since the collection
+// before, half of all that was allocated went back to the system.
+func TestGrowingArrayTakesWhatDied(t *testing.T) {
+	t.Parallel()
+	if is64Bit != 1 {
+		t.Skip("on 32 bits each large object is a mapping of its own")
+	}
+	given, asked := 0, 0
+	h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{Decommit: func(mem []byte) error { given += len(mem); return osDecommit(mem) }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	root := stepsArray(t, h, KindValueArray, 1)
+	h.PinValue(ObjectValue(root))
+	for k := range 60 {
+		if k == 20 {
+			given, asked = 0, 0 // the heap has come to its size
+		}
+		for n := uint32(16); n < 1_500_000; n += n / 2 {
+			a, err := h.AllocValueArray(KindValueArray, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.StoreElem(root, 0, ObjectValue(a))
+			if n >= 4096 {
+				asked += int(n) * ValueSize
+			}
+			h.Safepoint()
+		}
+	}
+	t.Logf("%d MB allocated, %d given back", asked>>20, given>>20)
+	if given > asked/10 {
+		t.Errorf("%d MB went back to the system while %d were allocated: a tenth at the most", given>>20, asked>>20)
+	}
+}
+
+// TestWarmGoesByTwoSpans: what a heap keeps of dead large objects' memory by what it
+// allocated of them between its major collections, in MB. With marks in steps one short
+// span takes nothing away, and two with none take all.
+func TestWarmGoesByTwoSpans(t *testing.T) {
+	t.Parallel()
+	for _, steps := range []bool{false, true} {
+		h, err := New(Config{Steps: StepMode{On: steps}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		for i, tc := range []struct{ taken, stroke, steps uint64 }{
+			{32, 32, 64}, {8, 8, 64}, {32, 32, 64}, {8, 8, 64}, {8, 8, 16}, {100, 100, 128}, {0, 0, 128}, {0, 0, 0}, {5, 5, 10},
+		} {
+			h.losTaken = tc.taken << 20
+			h.totalAllocated += h.cfg.MinorTrigger
+			want := tc.stroke
+			if steps {
+				want = tc.steps
+			}
+			if got := h.warmLOS(true); got != want<<20 {
+				t.Errorf("in steps %v, collection %d, after %d MB: %d MB, want %d", steps, i, tc.taken, got>>20, want)
+			}
+		}
+		h.nearLimit = true
+		if got := h.warmLOS(true); got != 0 {
+			t.Errorf("near the limit %d MB, want none", got>>20)
+		}
+	}
+}

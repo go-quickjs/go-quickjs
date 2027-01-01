@@ -903,6 +903,8 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 							}
 						}
 					}
+				} else if cnt-i > numbersLeast && val.IsNumber() {
+					i += uint32(numbersFrom(unsafe.Add(base, uintptr(i+1)*ValueSize), int(cnt-i-1)))
 				}
 			}
 
@@ -1861,9 +1863,12 @@ func trimList[T any](l *[]T, least int) (dead uint64) {
 }
 
 // warmLOS is how much of the memory of the large objects a collection finds
-// dead stays committed, for those allocated next: as much as was allocated
-// from one major collection to the next, and never more than 128 MB, as with the
-// blocks. An array that grows, or a script that makes one large string after
+// dead stays committed, for those allocated next: as much as was allocated from one
+// major collection to the next, and never more than 128 MB, as with the blocks.
+// A heap that marks in steps keeps twice as much, and goes by the larger of the last
+// two such spans: it collects sooner, so that less was allocated since, and not evenly,
+// one collection coming late for a mark that was open and the next soon after it. Of
+// what is kept the pieces too small for the next object stay unused. An array that grows, or a script that makes one large string after
 // another, takes again what died, where it would have the system clear fresh
 // pages for every step. Most of it dies old and all at once, at a major
 // collection, whatever the minor ones between free: by what was allocated since
@@ -1875,11 +1880,15 @@ func (h *Heap) warmLOS(major bool) uint64 {
 	taken := min(h.losTaken, 128<<20)
 	warm := max(taken, h.losWarm)
 	if major && (taken > h.losWarm || h.totalAllocated-h.losWarmAt >= h.cfg.MinorTrigger/2) {
-		warm, h.losWarm = taken, taken
+		warm = taken
+		if h.cfg.Steps.On {
+			warm = min(2*max(taken, h.losBefore), 128<<20)
+		}
+		h.losWarm, h.losBefore = warm, taken
 		h.losTaken, h.losWarmAt = 0, h.totalAllocated
 	}
 	if h.poisons() || h.nearLimit || h.givingBack || h.cage.spent {
-		h.losWarm = 0
+		h.losWarm, h.losBefore = 0, 0
 		return 0
 	}
 	return warm

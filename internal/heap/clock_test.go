@@ -196,8 +196,8 @@ func TestRoundsGoByWhatTheyFind(t *testing.T) {
 }
 
 // TestDiedBehind: of what came to be old while a mark in steps was open as large a
-// part is thought to have died as of what had come before it, and an eighth of the
-// heap at the least, if as much came.
+// part is thought to have died as of what had come before it, but for a quarter of the
+// heap, and an eighth of the heap at the least, if as much came.
 func TestDiedBehind(t *testing.T) {
 	t.Parallel()
 	const mb = 1 << 20
@@ -207,16 +207,48 @@ func TestDiedBehind(t *testing.T) {
 	}{
 		{"nothing came", 100 * mb, 100 * mb, 50 * mb, 60 * mb, 0},
 		{"little came, all of it dead", 100 * mb, 104 * mb, 50 * mb, 54 * mb, 4 * mb},
-		{"much came, all of it dead", 100 * mb, 150 * mb, 50 * mb, 100 * mb, 50 * mb},
-		{"half of it", 100 * mb, 150 * mb, 50 * mb, 125 * mb, 25 * mb},
+		{"much came, all of it dead", 100 * mb, 150 * mb, 50 * mb, 100 * mb, 25 * mb},
+		{"most of it", 100 * mb, 200 * mb, 50 * mb, 120 * mb, 70 * mb},
+		{"half of it", 100 * mb, 150 * mb, 50 * mb, 125 * mb, 125 * mb / 8},
 		{"a program that loads", 100 * mb, 150 * mb, 50 * mb, 150 * mb, 150 * mb / 8},
-		{"more died than came before", 100 * mb, 150 * mb, 50 * mb, 60 * mb, 50 * mb},
+		{"more died than came before", 100 * mb, 150 * mb, 50 * mb, 60 * mb, 35 * mb},
 		{"the heap had not grown", 50 * mb, 90 * mb, 60 * mb, 80 * mb, 10 * mb},
 		{"more came than is left", 4 * mb, 5 * mb, mb / 8, mb / 4, mb / 4},
 		{"nothing is left", 4 * mb, 5 * mb, 0, 0, 0},
 	} {
 		if got := (&stepMark{from: tc.from}).diedBehind(tc.was, tc.last, tc.now); got != tc.want {
 			t.Errorf("%s: %d KB, want %d", tc.name, got>>10, tc.want>>10)
+		}
+	}
+}
+
+// TestOutrunMarksSettle has every mark in steps be outrun by a program with 40 MB
+// alive that drops all else it makes, by the heap's own rules for when a collection is
+// due: what one counts of what it leaves settles at twice what is alive or less, and
+// the heap at nine times (diedBehind).
+func TestOutrunMarksSettle(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	const live = 40 << 20
+	for _, first := range []uint64{live, 10 * live} {
+		h.lastMajorInUse, h.keptOf = first, 1
+		var was uint64
+		for range 60 {
+			last := h.lastInUse()
+			from := h.nextMajor()
+			was = from + from/2
+			now := live + was - from // what came during the mark is dead, and kept
+			behind := (&stepMark{from: from}).diedBehind(was, last, now)
+			h.noteDied(was, last, now-behind)
+			h.lastMajorInUse = now - behind
+		}
+		t.Logf("from %d MB: %d counted, %d in use at the most", first>>20, h.lastMajorInUse>>20, was>>20)
+		if h.lastMajorInUse > 2*live || was > 9*live {
+			t.Errorf("from %d MB: %d are counted and %d in use, want %d and %d at the most", first>>20, h.lastMajorInUse>>20, was>>20, 2*live>>20, 9*live>>20)
 		}
 	}
 }

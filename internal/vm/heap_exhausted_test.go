@@ -2,6 +2,7 @@ package vm
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -81,6 +82,53 @@ func entryRun(t *testing.T, r *Runtime, src string) (v Value, err error) {
 	v, err = r.Run(fn)
 	g.Complete()
 	return v, err
+}
+
+// TestDroppedGoAtTheReserve: a host that drops each value it was given comes to the
+// end of the heap's space, and the script is not stopped for it: Go's collector is
+// run for what the host dropped. No limit was set, so that the reserve alone asks. A
+// value that is held still counts.
+func TestDroppedGoAtTheReserve(t *testing.T) {
+	// Serial: forces collections.
+	const values = 300
+	for _, c := range []struct{ name, src string }{
+		{"strings", `"x".repeat(1 << 20)`},
+		{"small objects", `Array.from({length: 1e4}, (_, i) => ({i}))`},
+	} {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/held=%t", c.name, held), func(t *testing.T) {
+				// Serial: forces collections.
+				r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{MaxCageBytes: 64 << 20}})
+				fn := compileForTest(t, c.src)
+				run := func() (cell *heap.RootCell, err error) {
+					g := r.EnterEntry(true, nil)
+					defer g.ExitTo(&err)
+					v, err := r.Run(fn)
+					if err == nil {
+						cell = r.NewHostRoot(v)
+					}
+					g.Complete()
+					return cell, err
+				}
+				var cells []*heap.RootCell
+				for i := range values {
+					cell, err := run()
+					if held && errors.Is(err, ErrMemoryLimit) {
+						return
+					}
+					if err != nil {
+						t.Fatalf("value %d: %v (%d host roots)", i, err, r.heap.HostRootsLiveCount())
+					}
+					if held {
+						cells = append(cells, cell)
+					}
+				}
+				if held {
+					t.Errorf("%d values held in 64 MiB", len(cells))
+				}
+			})
+		}
+	}
 }
 
 // TestHeapCommitRefused has the system give no more memory at some point of

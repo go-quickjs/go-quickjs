@@ -320,6 +320,11 @@ func (h *Heap) stringFlatViewSlow(ref Ref) (string, bool) {
 			switch d := h.externs.get(es.Extern).(type) {
 			case string:
 				return d, true
+			case *BuilderBuf:
+				if es.ByteLen == 0 {
+					return "", true
+				}
+				return unsafe.String(d.p, es.ByteLen), true
 			case []byte:
 				if es.ByteLen == 0 {
 					return "", true
@@ -548,6 +553,8 @@ func (h *Heap) CopyGo(ref Ref) string {
 		switch d := h.externs.get(es.Extern).(type) {
 		case string:
 			return d
+		case *BuilderBuf:
+			return string(d.text(es.ByteLen))
 		case []byte:
 			start := 0
 			if es.Aux16&StrFlagPrefix != 0 {

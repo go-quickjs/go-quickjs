@@ -507,7 +507,12 @@ func (h *Heap) stepSome(v *Visitor, n int) int {
 		}
 		base := unsafe.Add(h.cage.ptrAt(ref), ValueArrayHdrSize)
 		for i := from; i < to; i++ {
-			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(i)*ValueSize)))
+			val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
+			if val.IsNumber() {
+				i += uint32(numbersFrom(unsafe.Add(base, uintptr(i+1)*ValueSize), int(to-i-1)))
+				continue
+			}
+			v.VisitValue(val)
 		}
 	case len(m.tables) != 0:
 		at := len(m.tables) - 1
@@ -632,14 +637,24 @@ func (m *stepMark) grewBy(was uint64) uint64 { return was - min(was, m.from) }
 // About as much has died as came to be old meanwhile, where the program's own data
 // stay as large as they are, but not where it loads: up to an eighth of the heap is
 // taken for that whatever the program does. More is where as much of what had come
-// before, since the collection that left last, was found dead. A mark that the
-// program outran keeps half of what is in use that way: taken for alive, that put
-// the next one off until as much again had come, and the heap grew without end.
+// before, since the collection that left last, was found dead, but for a quarter of
+// the heap, which may count as alive: a collection for each bit of it would mark all
+// that lives again, and one in steps costs more than one at a stroke. A mark that the
+// program outran keeps half of what is in use that way: all taken for alive, that put
+// the next one off until as much again had come, and the heap came to twenty times
+// what lived.
+//
+// With the quarter it settles. Let a collection count R of what it leaves, with L
+// alive. The next is due at 3R at the most (nextMajor), its mark ends at half as much
+// again, and what came meanwhile, 1.5R, may all be dead and kept: L+1.5R are left, of
+// which L and a quarter count, so that R comes to 2L, and the heap to 4.5R = 9L
+// (TestOutrunMarksSettle).
 func (m *stepMark) diedBehind(was, last, now uint64) uint64 {
 	grew := m.grewBy(was)
 	behind := min(grew, now/8)
 	if came, died := m.from-min(m.from, last), was-min(was, now); came != 0 {
-		behind = max(behind, uint64(float64(grew)*min(1, float64(died)/float64(came))))
+		dead := uint64(float64(grew) * min(1, float64(died)/float64(came)))
+		behind = max(behind, dead-min(dead, now/4))
 	}
 	return min(behind, now) // what came meanwhile and nothing reached, the sweep has freed
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -500,11 +501,18 @@ func (r *Runtime) safepointGC() {
 
 // spaceSpent is a safepoint of a runtime whose engine heap has come to its
 // reserve (heap.Heap.Spent): it collects, where it can, and stops the script
-// where that leaves the heap as full.
+// where that leaves the heap as full. What the host has dropped, which only Go's
+// collector finds, goes first, as at the memory limit (measure).
 func (r *Runtime) spaceSpent() {
 	if r.mayCollect() {
 		r.heap.SweepDroppedHostRoots()
 		r.heap.CollectMajor()
+		if r.heap.Spent() && r.heap.HostRootsLiveCount() != 0 {
+			runtime.GC()
+			if r.heap.SweepDroppedSinceCycle() != 0 {
+				r.heap.CollectMajor()
+			}
+		}
 	}
 	if r.heap.Spent() && r.stopped == nil {
 		r.stop(ErrMemoryLimit)

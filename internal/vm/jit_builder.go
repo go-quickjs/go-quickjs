@@ -119,8 +119,8 @@ func (r *Runtime) jitAppend(s, x String) (String, bool) {
 		}
 	}
 	n := len(head) + len(xs)
-	buf := make([]byte, n, max(64, 2*n))
-	copy(buf[copy(buf, head):], xs)
+	buf := heap.NewBuilderBuf(n)
+	copy(buf.Bytes()[copy(buf.Bytes(), head):], xs)
 
 	var bRef heap.Ref
 	var err error

@@ -390,10 +390,21 @@ func (h *Heap) DrainHostRootCleanups() int {
 // was ever found dead. What the cycle finds is told by the cleanups, or by a
 // sweep after it.
 func (h *Heap) SweepDroppedHostRoots() int {
-	freed := h.DrainHostRootCleanups()
 	if h.GoMarks != nil && h.GoMarks() {
-		return freed
+		return h.DrainHostRootCleanups()
 	}
+	return h.SweepDroppedSinceCycle()
+}
+
+// SweepDroppedSinceCycle is SweepDroppedHostRoots for a caller that has just had
+// Go's collector run a whole cycle (runtime.GC), and is to be told all that it
+// found. So it looks though Go marks again: the next cycle, another goroutine's or
+// Go's own, may have begun by now, and the cleanups may not have run. A cell that
+// was found dead is told dead in that mark too. What the look keeps is what the
+// host has dropped since that cycle's mark, for one cycle more, and the next cycle
+// a caller has run begins after that one's end.
+func (h *Heap) SweepDroppedSinceCycle() int {
+	freed := h.DrainHostRootCleanups()
 	for i := 1; i < len(h.hostRoots.slots); i++ {
 		s := &h.hostRoots.slots[i]
 		if !s.inUse {

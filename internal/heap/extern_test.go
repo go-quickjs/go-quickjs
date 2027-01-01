@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"unsafe"
@@ -229,7 +230,9 @@ func TestExternStringGrowthCounts(t *testing.T) {
 		grow  func(h *Heap, ref Ref, buf []byte)
 	}{
 		"appended to": {
-			func(h *Heap) (Ref, error) { return h.AllocExternBuilder(make([]byte, 100, 4096), 100, StrFlagASCII) },
+			func(h *Heap) (Ref, error) {
+				return h.AllocExternBuilder(builderBufOf(make([]byte, 100, 4096)), 100, StrFlagASCII)
+			},
 			func(h *Heap, ref Ref, buf []byte) { h.ReplaceExternBuilderBuf(ref, buf[:100]) },
 		},
 		"prepended to": {
@@ -262,5 +265,85 @@ func TestExternStringGrowthCounts(t *testing.T) {
 		if c.grow(h, ref, make([]byte, 1<<20)); asked == 0 {
 			t.Errorf("%s: no collection is due after 1 MB", name)
 		}
+	}
+}
+
+// A loop's string builder has one allocation of Go's while its text is short, its
+// buffer's room with it, and two for a longer text. A buffer that grows is one
+// more, and one again where the text was in the room, which it leaves.
+func TestBuilderBufAllocations(t *testing.T) {
+	// Serial: allocations are counted.
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	for _, c := range []struct{ n, grown, want int }{{0, 0, 1}, {1, 0, 1}, {builderRoom / 2, 0, 1}, {builderRoom/2 + 1, 0, 2}, {10, 80, 3}, {4000, 0, 2}, {4000, 9000, 3}} {
+		var ref Ref
+		// Go's alone: the builder's object is the engine's, and is one.
+		if got := testing.AllocsPerRun(20, func() {
+			b := NewBuilderBuf(c.n)
+			for i := range b.Bytes() {
+				b.Bytes()[i] = 'a'
+			}
+			if ref, err = h.AllocExternBuilder(b, uint32(c.n), StrFlagASCII); err != nil {
+				t.Fatal(err)
+			}
+			if c.grown != 0 {
+				h.ReplaceExternBuilderBuf(ref, bytes.Repeat([]byte{'a'}, c.grown))
+			}
+		}); int(got) != c.want {
+			t.Errorf("a builder of %d bytes, grown to %d: %v allocations, want %d", c.n, c.grown, got, c.want)
+		}
+		if s, ok := h.StringFlatView(ref); !ok || s != strings.Repeat("a", max(c.n, c.grown)) || h.CopyGo(ref) != s {
+			t.Errorf("a builder of %d bytes, grown to %d, reads as %q", c.n, c.grown, s)
+		}
+		if buf, ok := h.ExternBuilderBuf(ref); !ok || len(buf) != max(c.n, c.grown) || cap(buf) < 2*c.n {
+			t.Errorf("a builder of %d bytes, grown to %d, has %d of %d", c.n, c.grown, len(buf), cap(buf))
+		}
+	}
+}
+
+// A short text's room and the buffer it grows into do not keep each other: the
+// builder leaves the room for the buffer, and what still reads the room, a Go
+// string of the text as it was, does not lead to the buffer.
+func TestBuilderBufLeavesItsRoom(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	first := NewBuilderBuf(5)
+	copy(first.Bytes(), "short")
+	ref, err := h.AllocExternBuilder(first, 5, StrFlagASCII)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := h.StringFlatView(ref)
+	room := first.p
+	payload := func() *BuilderBuf {
+		b, _ := h.externs.get((*ExternStringObj)(h.cage.ptrAt(ref)).Extern).(*BuilderBuf)
+		return b
+	}
+	h.ReplaceExternBuilderBuf(ref, bytes.Repeat([]byte("x"), 1<<20))
+	second := payload()
+	if second == nil || second == first {
+		t.Fatal("the builder kept the room of its short text")
+	}
+	if first.p != room || first.cap != builderRoom {
+		t.Errorf("the room leads to a buffer of %d bytes", first.cap)
+	}
+	if size := unsafe.Sizeof(shortBuilder{}); size > 80 || unsafe.Sizeof(BuilderBuf{}) > 16 {
+		t.Errorf("a short text has %d bytes, a long one's BuilderBuf %d", size, unsafe.Sizeof(BuilderBuf{}))
+	}
+	if before != "short" {
+		t.Errorf("the text read before is %q", before)
+	}
+	h.ReplaceExternBuilderBuf(ref, bytes.Repeat([]byte("y"), 2<<20))
+	if payload() != second || second.n != 2<<20 {
+		t.Error("a long text that grew was given another BuilderBuf")
 	}
 }
