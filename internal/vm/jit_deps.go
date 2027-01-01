@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
@@ -248,6 +249,13 @@ type elemsWatch struct {
 	deps   jitDeps
 }
 
+// trace visits the two prototypes: a layout whose side has the protector
+// names both, and elemsBroken comes from either to the other.
+func (w *elemsWatch) trace(v *heap.Visitor) {
+	v.VisitRef(heap.Ref(w.ap))
+	v.VisitRef(heap.Ref(w.op))
+}
+
 // armElemsWatch watches the current realm's Array.prototype and
 // Object.prototype, just built, if they hold no element and their chain is
 // as the protector says: each on a layout of its own, whose side, which
@@ -265,6 +273,8 @@ func (r *Runtime) armElemsWatch() {
 		return
 	}
 	w := &elemsWatch{r: r, ap: ap, op: op, deps: jitDeps{r: r}}
+	r.keyTold(aps)
+	r.keyTold(ops)
 	sideOf[struct{}](aps).elems = w
 	sideOf[struct{}](ops).elems = w
 	r.objAddFlags(ap, objElemsWatched)
@@ -273,15 +283,17 @@ func (r *Runtime) armElemsWatch() {
 
 // elemsBroken breaks the no-elements protector of o, a watched prototype
 // (objElemsWatched) about to be given an element, an index or a new
-// prototype: neither prototype is watched after it, and the code that
-// depends on it is invalidated, its activations under way sent to Go
-// where they go on (jitDepsBreak).
+// prototype: neither prototype is watched after it nor names the
+// protector, and the code that depends on it is invalidated, its
+// activations under way sent to Go where they go on (jitDepsBreak).
 //
 //go:noinline
 func (r *Runtime) elemsBroken(o Object) {
 	w := r.objShape(o).side.elems
-	r.objClearFlags(w.ap, objElemsWatched)
-	r.objClearFlags(w.op, objElemsWatched)
+	for _, p := range [...]Object{w.ap, w.op} {
+		r.objClearFlags(p, objElemsWatched)
+		r.objShape(p).side.elems = nil
+	}
 	w.r.jitDepsBreak(&w.deps, "no elements")
 }
 

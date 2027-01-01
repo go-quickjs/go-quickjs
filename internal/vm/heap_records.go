@@ -110,6 +110,9 @@ func (s *shape) traceRecord(v *heap.Visitor) {
 				v.VisitRecord(heap.RecordShape, pr.recordID)
 			}
 		}
+		if s.side.elems != nil {
+			s.side.elems.trace(v)
+		}
 		if s.side.forIn != nil {
 			for _, k := range s.side.forIn.keys {
 				v.VisitValue(k.HeapValue())

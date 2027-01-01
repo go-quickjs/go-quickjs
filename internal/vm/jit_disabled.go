@@ -50,6 +50,8 @@ type jitRealmFields struct{}
 // depends on: without it nothing is watched (objElemsWatched).
 type elemsWatch struct{}
 
+func (*elemsWatch) trace(*heap.Visitor) {}
+
 // armElemsWatch watches nothing without the JIT.
 func (*Runtime) armElemsWatch() {}
 

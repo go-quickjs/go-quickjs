@@ -1135,7 +1135,9 @@ flag and a mark for the major collection
 3. A major collection visits a record when something reaches its number: an
    object its shape; a function its template and its realm; a record the
    records it names, as a shape its parent and a template its code and the
-   templates among its constants; and the roots listed below. After marking it
+   templates among its constants; and the roots listed below. What the Go
+   structures of a record name, it visits: a shape the objects its side names,
+   or they would be freed under it. After marking it
    sweeps the weak entries of the records it reached. One it did not reach
    leaves its table (`KillRecord`): its references are zeroed, `recordDead` is
    set, and only then may its number be given again. The Go structure may live

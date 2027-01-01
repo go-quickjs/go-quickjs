@@ -403,8 +403,8 @@ func (r *Runtime) objSetShape(o Object, s *shape) {
 }
 
 // keyTold tells the collector of s, a layout about to be given a key in place,
-// or another layout that it keeps: a mark that has been at s would not see the
-// key's name, or that layout, again.
+// or another layout or an object that it keeps: a mark that has been at s would
+// not see the key's name, that layout or that object again.
 func (r *Runtime) keyTold(s *shape) {
 	if s.recordID != 0 {
 		r.heap.TouchRecord(heap.RecordShape, s.recordID)
