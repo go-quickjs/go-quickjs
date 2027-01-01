@@ -2926,6 +2926,160 @@ long6000 warm arm64-jscvt saves bytes 0
 long6000 warm arm64-jscvt records bytes 0
 long6000 warm arm64-jscvt emit bytes 1357496
 long6000 warm arm64-jscvt encode bytes 197136
+again6000 lowering hint steps 96012
+again6000 recording hint steps 28512
+again6000 ssa build bytes 42661080
+again6000 ssa optimize bytes 60927296
+again6000 ssa values 82072
+again6000 ssa blocks 6012
+again6000 ssa discarded builds 0
+again6000 ssa discarded values 0
+again6000 ssa holder steps 0
+again6000 ssa feedback steps 92048
+again6000 ssa builder steps 0
+again6000 ssa escape rounds 0
+again6000 amd64-sse2 prepare steps 16070
+again6000 amd64-sse2 prepare bytes 1686016
+again6000 amd64-sse2 uses steps 8020
+again6000 amd64-sse2 uses bytes 9851280
+again6000 amd64-sse2 liveness steps 56129
+again6000 amd64-sse2 liveness bytes 4401664
+again6000 amd64-sse2 intervals steps 0
+again6000 amd64-sse2 intervals bytes 663552
+again6000 amd64-sse2 hints steps 0
+again6000 amd64-sse2 hints bytes 1439744
+again6000 amd64-sse2 scan steps 136275
+again6000 amd64-sse2 scan bytes 3168800
+again6000 amd64-sse2 saves steps 16020
+again6000 amd64-sse2 saves bytes 4339928
+again6000 amd64-sse2 records steps 0
+again6000 amd64-sse2 records bytes 0
+again6000 amd64-sse2 emit steps 66106
+again6000 amd64-sse2 emit bytes 130893848
+again6000 amd64-sse2 encode steps 148164
+again6000 amd64-sse2 encode bytes 6820224
+again6000 amd64-sse41 prepare steps 16070
+again6000 amd64-sse41 prepare bytes 1686016
+again6000 amd64-sse41 uses steps 8020
+again6000 amd64-sse41 uses bytes 9851280
+again6000 amd64-sse41 liveness steps 56129
+again6000 amd64-sse41 liveness bytes 4401664
+again6000 amd64-sse41 intervals steps 0
+again6000 amd64-sse41 intervals bytes 663552
+again6000 amd64-sse41 hints steps 0
+again6000 amd64-sse41 hints bytes 1439744
+again6000 amd64-sse41 scan steps 136275
+again6000 amd64-sse41 scan bytes 3168800
+again6000 amd64-sse41 saves steps 16020
+again6000 amd64-sse41 saves bytes 4339928
+again6000 amd64-sse41 records steps 0
+again6000 amd64-sse41 records bytes 0
+again6000 amd64-sse41 emit steps 66106
+again6000 amd64-sse41 emit bytes 130893848
+again6000 amd64-sse41 encode steps 148164
+again6000 amd64-sse41 encode bytes 6820224
+again6000 amd64-avx prepare steps 16070
+again6000 amd64-avx prepare bytes 1686016
+again6000 amd64-avx uses steps 8020
+again6000 amd64-avx uses bytes 9851280
+again6000 amd64-avx liveness steps 56129
+again6000 amd64-avx liveness bytes 4401664
+again6000 amd64-avx intervals steps 0
+again6000 amd64-avx intervals bytes 663552
+again6000 amd64-avx hints steps 0
+again6000 amd64-avx hints bytes 1439744
+again6000 amd64-avx scan steps 136275
+again6000 amd64-avx scan bytes 3168800
+again6000 amd64-avx saves steps 16020
+again6000 amd64-avx saves bytes 4339928
+again6000 amd64-avx records steps 0
+again6000 amd64-avx records bytes 0
+again6000 amd64-avx emit steps 66106
+again6000 amd64-avx emit bytes 130893848
+again6000 amd64-avx encode steps 150163
+again6000 amd64-avx encode bytes 6820224
+again6000 amd64-avx-padjcc prepare steps 16070
+again6000 amd64-avx-padjcc prepare bytes 1686016
+again6000 amd64-avx-padjcc uses steps 8020
+again6000 amd64-avx-padjcc uses bytes 9851280
+again6000 amd64-avx-padjcc liveness steps 56129
+again6000 amd64-avx-padjcc liveness bytes 4401664
+again6000 amd64-avx-padjcc intervals steps 0
+again6000 amd64-avx-padjcc intervals bytes 663552
+again6000 amd64-avx-padjcc hints steps 0
+again6000 amd64-avx-padjcc hints bytes 1439744
+again6000 amd64-avx-padjcc scan steps 136275
+again6000 amd64-avx-padjcc scan bytes 3168800
+again6000 amd64-avx-padjcc saves steps 16020
+again6000 amd64-avx-padjcc saves bytes 4339928
+again6000 amd64-avx-padjcc records steps 0
+again6000 amd64-avx-padjcc records bytes 0
+again6000 amd64-avx-padjcc emit steps 66106
+again6000 amd64-avx-padjcc emit bytes 130893848
+again6000 amd64-avx-padjcc encode steps 1020798
+again6000 amd64-avx-padjcc encode bytes 18968960
+again6000 arm64 prepare steps 16070
+again6000 arm64 prepare bytes 1686016
+again6000 arm64 uses steps 8020
+again6000 arm64 uses bytes 9851280
+again6000 arm64 liveness steps 56129
+again6000 arm64 liveness bytes 4401664
+again6000 arm64 intervals steps 0
+again6000 arm64 intervals bytes 663552
+again6000 arm64 hints steps 0
+again6000 arm64 hints bytes 1439744
+again6000 arm64 scan steps 134273
+again6000 arm64 scan bytes 3169008
+again6000 arm64 saves steps 16020
+again6000 arm64 saves bytes 4339928
+again6000 arm64 records steps 0
+again6000 arm64 records bytes 0
+again6000 arm64 emit steps 66106
+again6000 arm64 emit bytes 130766456
+again6000 arm64 encode steps 0
+again6000 arm64 encode bytes 7774864
+again6000 arm64-jscvt prepare steps 16070
+again6000 arm64-jscvt prepare bytes 1686016
+again6000 arm64-jscvt uses steps 8020
+again6000 arm64-jscvt uses bytes 9851280
+again6000 arm64-jscvt liveness steps 56129
+again6000 arm64-jscvt liveness bytes 4401664
+again6000 arm64-jscvt intervals steps 0
+again6000 arm64-jscvt intervals bytes 663552
+again6000 arm64-jscvt hints steps 0
+again6000 arm64-jscvt hints bytes 1439744
+again6000 arm64-jscvt scan steps 134273
+again6000 arm64-jscvt scan bytes 3169008
+again6000 arm64-jscvt saves steps 16020
+again6000 arm64-jscvt saves bytes 4339928
+again6000 arm64-jscvt records steps 0
+again6000 arm64-jscvt records bytes 0
+again6000 arm64-jscvt emit steps 66106
+again6000 arm64-jscvt emit bytes 119182968
+again6000 arm64-jscvt encode steps 0
+again6000 arm64-jscvt encode bytes 7103120
+again6000 warm ssa build bytes 326672
+again6000 warm ssa optimize bytes 1425008
+again6000 warm amd64-avx-padjcc prepare bytes 2120
+again6000 warm amd64-avx-padjcc uses bytes 48000
+again6000 warm amd64-avx-padjcc liveness bytes 0
+again6000 warm amd64-avx-padjcc intervals bytes 0
+again6000 warm amd64-avx-padjcc hints bytes 0
+again6000 warm amd64-avx-padjcc scan bytes 0
+again6000 warm amd64-avx-padjcc saves bytes 0
+again6000 warm amd64-avx-padjcc records bytes 0
+again6000 warm amd64-avx-padjcc emit bytes 4359168
+again6000 warm amd64-avx-padjcc encode bytes 377488
+again6000 warm arm64-jscvt prepare bytes 2120
+again6000 warm arm64-jscvt uses bytes 48000
+again6000 warm arm64-jscvt liveness bytes 0
+again6000 warm arm64-jscvt intervals bytes 0
+again6000 warm arm64-jscvt hints bytes 0
+again6000 warm arm64-jscvt scan bytes 0
+again6000 warm arm64-jscvt saves bytes 0
+again6000 warm arm64-jscvt records bytes 0
+again6000 warm arm64-jscvt emit bytes 4583168
+again6000 warm arm64-jscvt encode bytes 377488
 slots1000 lowering hint steps 0
 slots1000 recording hint steps 3
 slots1000 ssa build bytes 1133480

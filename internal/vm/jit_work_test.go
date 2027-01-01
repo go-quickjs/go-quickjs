@@ -26,9 +26,10 @@ const jitWorkRecord = "testdata/jit_work.txt"
 const jitWorkUpdate = "QUICKJS_JIT_WORK"
 
 // A compile's work, by measure, for a fixed corpus -- a function of each
-// of TestJITCompileLinear's shapes at a few hundred values, the heavy
-// compile tests' functions (TestJITLongCode's, TestJITManySlots'), and
-// the micro-benchmarks' asm.js kernels -- holds to the figures recorded
+// of TestJITCompileLinear's shapes at a few hundred values, the long
+// functions of TestJITLongCode and TestJITManySlots, the first compiled
+// again after deoptimizations too, and the micro-benchmarks' asm.js
+// kernels -- holds to the figures recorded
 // (testdata/jit_work.txt), so that a change that makes the compiler do
 // much more work fails here without anyone timing it: the spill classes
 // had made the allocator's hints four to six times as long on Octane's
@@ -268,9 +269,14 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"objects", linearObjectsSource, plain, false},
 		{"builders", linearBuildersSource, linearElemListsArgs, true},
 		{"subclasses", jitWorkSubclassesSource, plain, false},
-		// The heavy compile tests' functions: TestJITLongCode's, of more
-		// statements, some 2 MB of code, and TestJITManySlots' of 1,000 locals.
+		// TestJITLongCode's function, of more statements, some 2 MB of code,
+		// and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
+			return []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}
+		}, false},
+		// The same after its code has deoptimized at the loop's top and at its
+		// bottom, compiled again from what those taught it.
+		{"again", longCodeSource, func(r *Runtime) []Value {
 			return []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}
 		}, false},
 		{"slots", func(name string, n int) string { return manySlotsHelpers + manySlotsSource(name, n) }, func(r *Runtime) []Value {
@@ -284,7 +290,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	// below the slots past which every object is made without escape
 	// analysis' walk (abi.MaxRecords); and the subclasses' base constructor
 	// at twelve, past the layouts a site of it is compiled for.
-	sizes := map[string]int{"diamonds": 2000, "long": longCodeWorkStatements, "slots": 1000, "objects": 200, "subclasses": 12}
+	sizes := map[string]int{"diamonds": 2000, "long": longCodeWorkStatements, "again": longCodeWorkStatements, "slots": 1000, "objects": 200, "subclasses": 12}
 	var items []jitWorkItem
 	for _, sh := range shapes {
 		n := 400
@@ -296,6 +302,9 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		r.jitMemoryLimit = 1 << 36
 		spillMoreCollect(r)
 		linearFirstCall(r, name, sh.args(r), sh.feed)
+		if sh.name == "again" {
+			jitWorkAgain(t, r, name)
+		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 		cl := r.objFn(fn.Object()).closure
 		key := r.jitRegKeyOf(cl)
@@ -393,6 +402,26 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		items = append(items, it)
 	}
 	return items
+}
+
+// jitWorkAgain has the native code of name, a function of longCodeSource's,
+// deoptimize at its loop's top, where o.v is a string, and compiled again, at
+// its bottom, where o.w is one; and compiled again.
+func jitWorkAgain(t *testing.T, r *Runtime, name string) {
+	t.Helper()
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+	str := func() Value { return Str(r.newString("x")) }
+	for _, o := range [][2]Value{{str(), Float(1)}, {Float(5), str()}} {
+		before := r.RegNativeStats()
+		res := r.RegNativeCall(fn, []Value{Float(1), longCodeObject(r, o[0], o[1]), Float(2)}, false)
+		after := r.RegNativeStats()
+		if res.Skipped != "" || after.Guards != before.Guards+1 {
+			t.Fatalf("%s: %d deoptimizations, want 1 (%s)", name, after.Guards-before.Guards, res.Skipped)
+		}
+	}
+	if res := r.RegNativeCall(fn, []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}, false); !res.Compiled {
+		t.Fatalf("%s: not compiled again", name)
+	}
 }
 
 // jitWorkBuild is a build of p, cl's register code c lowered, as the JIT

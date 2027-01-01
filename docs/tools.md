@@ -359,9 +359,9 @@ go run ./internal/cmd/v8bench/schedules -dir /tmp/octane base=/tmp/base change=/
 `TestJITCompileWork` (internal/vm/jit_work_test.go) holds the compiler's
 work to a record, internal/vm/testdata/jit_work.txt. Its corpus is a
 function of each of `TestJITCompileLinear`'s shapes at 400 values (2,000
-diamonds), the heavy compile tests' functions (`TestJITLongCode`'s, of
-6,000 statements, and `TestJITManySlots`' of 1,000 locals) and
-the micro-benchmarks' asm.js kernels. Each is compiled on any host from
+diamonds), `TestJITLongCode`'s function at 6,000 statements, compiled first
+and again after two deoptimizations, `TestJITManySlots`' of 1,000 locals
+and the micro-benchmarks' asm.js kernels. Each is compiled on any host from
 the same SSA for every CPU of `jitCPUVariants` -- amd64 with SSE2 alone,
 with SSE4.1, with AVX, and with AVX and the JCC erratum's padding; arm64
 without and with FJCVTZS -- whatever the host has. Its measures are work,
