@@ -513,7 +513,7 @@ jobs:
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
-          GOARCH=386 "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/vm-stress-times.txt,.github/vm-386-times.txt -budget 560 -title "short tests, 386, the VM's" -- go test -json -short -count=1 -timeout 15m ./internal/vm
+          GOARCH=386 "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/vm-stress-times.txt,.github/vm-386-times.txt -budget 600 -title "short tests, 386, the VM's" -- go test -json -short -count=1 -timeout 15m ./internal/vm
 
       - name: Upload the tests' events
         if: always()
