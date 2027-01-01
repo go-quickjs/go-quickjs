@@ -51,21 +51,21 @@ func TestPacer(t *testing.T) {
 		whole, due bool
 	}{
 		{name: "nothing allocated", p: pacer{objects: 50 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
-		{name: "the engine has allocated less than is live on both", p: pacer{alloc: 139 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
-		{name: "the engine has allocated what is live on both", p: pacer{alloc: 140 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100), whole: true},
-		{name: "both together have", p: pacer{alloc: 100 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 90*mb, 100), whole: true},
-		{name: "half of it at GOGC=50", p: pacer{alloc: 70 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 50), whole: true},
-		{name: "Go has run a cycle since", p: pacer{alloc: 500 * mb, objects: 50 * mb, dropped: 40 * mb}, g: figuresOf(1, 50*mb, 50*mb, 100)},
-		{name: "however much the engine allocates, nothing being dropped", p: pacer{alloc: 9000 * mb, objects: 50 * mb}, g: figuresOf(0, 50*mb, 99*mb, 100), whole: true},
+		{name: "the engine has allocated less than is live on both", p: pacer{made: 139 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
+		{name: "the engine has allocated what is live on both", p: pacer{made: 140 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100), whole: true},
+		{name: "both together have", p: pacer{made: 100 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 90*mb, 100), whole: true},
+		{name: "half of it at GOGC=50", p: pacer{made: 70 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 50), whole: true},
+		{name: "Go has run a cycle since", p: pacer{made: 500 * mb, objects: 50 * mb, dropped: 40 * mb}, g: figuresOf(1, 50*mb, 50*mb, 100)},
+		{name: "however much the engine allocates, nothing being dropped", p: pacer{made: 9000 * mb, objects: 50 * mb}, g: figuresOf(0, 50*mb, 99*mb, 100), whole: true},
 		{name: "a little of what was live dropped", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100)},
 		{name: "past the goal without it", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 190*mb, 100), whole: false, due: true},
 		{name: "half of what was live dropped, nothing allocated since", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100)},
 		{name: "as much allocated as is left", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 150*mb, 100), due: true},
 		{name: "not as much as is left on both heaps", p: pacer{objects: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 169*mb, 100)},
 		{name: "as much as is left on both", p: pacer{objects: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100), due: true},
-		{name: "a little dropped, less than lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, engine: 109 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
-		{name: "a little dropped, what lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, engine: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100), due: true},
-		{name: "nothing dropped, the same allocated", p: pacer{objects: 100 * mb, inUse: 20 * mb, engine: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
+		{name: "a little dropped, less than lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, made: 109 * mb, atWhole: 109 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
+		{name: "a little dropped, what lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, made: 110 * mb, atWhole: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100), due: true},
+		{name: "nothing dropped, the same allocated", p: pacer{objects: 100 * mb, inUse: 20 * mb, made: 110 * mb, atWhole: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
 		{name: "half dropped by one to be left unused", p: pacer{objects: 100 * mb, dropped: 50 * mb, back: true}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
 		{name: "more dropped than was live, nothing allocated since", p: pacer{objects: 100 * mb, dropped: 500 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
 		{name: "half of what is live told dead, the first look after a cycle", p: pacer{objects: 100 * mb, told: 50 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
@@ -78,7 +78,7 @@ func TestPacer(t *testing.T) {
 		{name: "heaps grown in a small process", p: pacer{objects: mb, grown: 2 * mb}, g: figuresOf(0, mb, mb, 100)},
 		{name: "in a small process, past Go's least", p: pacer{objects: mb, grown: 4 * mb}, g: figuresOf(0, mb, mb, 100), due: true},
 		{name: "GOGC=off, heaps grown", p: pacer{objects: 100 * mb, grown: 9000 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
-		{name: "GOGC=off", p: pacer{alloc: 9000 * mb, objects: 100 * mb, dropped: 100 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
+		{name: "GOGC=off", p: pacer{made: 9000 * mb, objects: 100 * mb, dropped: 100 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
 		{name: "near the limit, little allocated", p: pacer{objects: 20 * mb, grown: 5 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb)},
 		{name: "near the limit, heaps grown", p: pacer{objects: 20 * mb, grown: 6 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb), due: true},
 		{name: "near the limit, allocated on Go's heap", p: pacer{objects: 20 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb), due: true},
@@ -121,15 +121,15 @@ func TestDroppedIsCollected(t *testing.T) {
 		return is
 	}
 
-	told := 0
-	OnCycle(func() { told++ })
+	var all atomic.Int64 // other tests' heaps, on goroutines of theirs, tell it too
+	OnCycle(func() { all.Add(1) })
 	h := NewHeap()
 	defer h.Close()
 	before := figure("/gc/cycles/total:gc-cycles")
 	for i := range uint64(100) {
 		h.Look((i+1)*8*mb, 10*mb, false)
 	}
-	if told < 5 || told > 12 {
+	if told := all.Load(); told < 5 || told > 12 {
 		t.Errorf("800 MB allocated, some 74 live: %d cycles of the whole, want 5 to 12", told)
 	}
 	if n := figure("/gc/cycles/total:gc-cycles") - before; n != 0 {

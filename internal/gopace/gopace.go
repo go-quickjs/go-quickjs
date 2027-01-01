@@ -17,7 +17,8 @@
 //     had stayed until Go's heap had doubled over them, which a script that
 //     allocates on the engine heap may never bring about. So the goal is
 //     reckoned anew without what has died, and a cycle asked for if Go's
-//     heap is past it.
+//     heap is past it, or once both kinds have allocated since Go's last
+//     cycle what lives on both (count).
 //   - When a runtime is found that its host has dropped without closing it.
 //     It takes a few hundred KB of Go's heap, whatever its own heap holds, so
 //     that hundreds of dropped ones had waited for Go's next cycle, gigabytes
@@ -102,9 +103,12 @@ var moved atomic.Uint64
 // pacer is what the pace goes by.
 type pacer struct {
 	cycles  uint64 // Go's cycles when last looked at
-	alloc   uint64 // what the engine heaps have allocated since the last cycle of the whole
+	made    uint64 // what the engine heaps have allocated, ever, those that are gone too (count)
+	atCycle uint64 // what that was at Go's last cycle
+	atWhole uint64 // and at the last cycle of the whole
 	objects uint64 // Go's objects' bytes then
-	engine  uint64 // what the engine heaps have allocated since Go's last cycle
+	over    uint64 // the cycle whose end has been noted (noteOver), by Go's count
+	overAt  uint64 // what made was then
 	inUse   uint64 // what the engine heaps have in use
 	dropped uint64 // what has died of what Go's last cycle found live (Dropped)
 	held    uint64 // what the engine heaps there are had taken at Go's last cycle
@@ -118,7 +122,6 @@ type pacer struct {
 	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
 	ask     bool   // a cycle is over since the heaps were last asked who was dropped (dead)
 	stands  bool   // whether the process is still is looked at soon, for what has died (standsStill)
-	made    uint64 // what the engine heaps have allocated, ever
 	turns   uint64 // Turns
 	turned  uint64 // what they and Go had allocated at the last
 }
@@ -140,21 +143,23 @@ type figures struct {
 type Heap struct {
 	_ [0]func() // nothing compares two: no equality function
 
-	allocated, inUse uint64
-	entered          bool // a host's call is in the heap's runtime
-	told             bool // busy is set
-	near             bool // what Look reported last
-	asked            bool // it had a cycle begin, which Asked has not told of
+	allocated, inUse uint64 // as it last looked
+	entered          bool   // a host's call is in the heap's runtime
+	told             bool   // busy is set
+	near             bool   // what Look reported last
+	asked            bool   // it had a cycle begin, which Asked has not told of
 
 	dropped atomic.Uint64 // MayBeDropped's last
 
 	// What the looks of others read.
+	made  atomic.Uint64 // what it has allocated, ever (Made)
 	holds atomic.Uint64 // the memory it has (Holds)
 	takes atomic.Uint64 // what it has taken of what the process runs out of
 	busy  atomic.Bool   // it has grown in a host's call that is not over
 
 	// With pace's lock held.
 	at   int    // where it is in pace.heaps
+	seen uint64 // what of made is in the pace's sum
 	then uint64 // what it had taken at Go's last cycle
 	// What its last major collection found alive, the least one has since Go's last
 	// cycle, and how many values its host had been given then, and by that cycle (Found).
@@ -298,6 +303,40 @@ func (h *Heap) Holds(n, taken uint64) {
 	}
 }
 
+// Made tells what h has allocated since it was made. It is called where h counts that, as a
+// piece of its memory is used up and for what has memory of its own, and costs a store.
+// Nothing is looked at for it: who looks next, of whichever heap, has it in the sum.
+func (h *Heap) Made(allocated uint64) { h.made.Store(allocated) }
+
+// AllMade is what h told of last (Made). Any goroutine may ask.
+func (h *Heap) AllMade() uint64 { return h.made.Load() }
+
+// count brings the sum of what the heaps have allocated up to date, with pace's lock held.
+// The sum only grows, and what has been allocated since a cycle is its difference to what it
+// was then: so nothing made before a cycle counts as made since, whichever heap has made it
+// and whoever is the first to see that the cycle is over.
+func (p *pacer) count(heaps []*Heap) {
+	for _, o := range heaps {
+		p.add(o)
+	}
+}
+
+// add brings what o has allocated into the sum.
+func (p *pacer) add(o *Heap) {
+	made := o.made.Load()
+	p.made += made - o.seen
+	o.seen = made
+}
+
+// noteOver notes the sum as a cycle of Go's is over, the cycles-th by Go's count, for who
+// first looks after: with many heaps that each allocate little, or none that looks for a
+// while, that may be long after.
+func (p *pacer) noteOver(cycles uint64) {
+	if cycles != p.cycles && cycles != p.over {
+		p.over, p.overAt = cycles, p.made
+	}
+}
+
 // Held is what h told of last (Holds). Any goroutine may ask.
 func (h *Heap) Held() uint64 { return h.holds.Load() }
 
@@ -347,17 +386,14 @@ func (h *Heap) Left() {
 // allocated since it was made, inUse what it has in use. It reports whether
 // the process's memory was near its limit when a heap last looked. It looks
 // once h has allocated enough since it last did, or where it asks to, for what
-// Soon says.
+// Soon says. What it has allocated counts from now on, looked or not (Made).
 func (h *Heap) Look(allocated, inUse uint64, ask bool) bool {
-	n := allocated - h.allocated
-	if n < look && !ask {
+	h.Made(allocated)
+	if allocated-h.allocated < look && !ask {
 		return h.near
 	}
 	h.allocated = allocated
 	pace.mu.Lock()
-	pace.alloc += n
-	pace.engine += n
-	pace.made += n
 	pace.inUse += inUse - h.inUse
 	h.inUse = inUse
 	h.near = h.settle()
@@ -415,6 +451,7 @@ func (h *Heap) leave() {
 		return
 	}
 	h.gone = true
+	pace.add(h)
 	pace.inUse -= h.inUse
 	h.MayBeDropped(0)
 	last := len(pace.heaps) - 1
@@ -563,6 +600,7 @@ func withBeside(memory, limit uint64, beside func() uint64) uint64 {
 func Turns() uint64 {
 	pace.mu.Lock()
 	defer pace.mu.Unlock()
+	pace.count(pace.heaps)
 	pace.turn(read())
 	return pace.turns
 }
@@ -608,6 +646,7 @@ func (h *Heap) settle() bool {
 			pace.ending = append(pace.ending, o.end)
 			continue
 		}
+		pace.add(o)
 		n := o.takes.Load()
 		if g.cycles != pace.cycles {
 			o.then, o.least, o.givenYet = n, o.alive, o.given
@@ -703,7 +742,11 @@ func mulPercent64(a, pct uint64) uint64 {
 // been dropped, or may have been.
 func (p *pacer) look(g figures) (whole, due bool) {
 	if g.cycles != p.cycles {
-		p.cycles, p.alloc, p.objects, p.engine, p.dropped, p.late = g.cycles, 0, g.live, 0, p.late, 0
+		p.atCycle = p.made
+		if p.over == g.cycles {
+			p.atCycle = p.overAt
+		}
+		p.cycles, p.atWhole, p.objects, p.dropped, p.late = g.cycles, p.atCycle, g.live, p.late, 0
 		p.back = p.back && p.dropped+p.told != 0
 	}
 	p.dropped += p.told
@@ -720,8 +763,8 @@ func (p *pacer) look(g figures) (whole, due bool) {
 		return false, due
 	}
 	least := mulPercent64(goMinHeap, g.percent)
-	if addSat64(p.alloc, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
-		p.alloc, p.objects = 0, g.objects
+	if addSat64(p.made-p.atWhole, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
+		p.atWhole, p.objects = p.made, g.objects
 		whole = true
 	}
 	if p.grown != 0 {
@@ -739,7 +782,7 @@ func (p *pacer) look(g figures) (whole, due bool) {
 			// grow, which a script may not have it do: it is due as well once both heaps
 			// have allocated what lives on both. Where neither allocates Idle asks.
 			due = due || since >= mulPercent64(addSat64(left, p.inUse), g.percent) && g.objects >= least ||
-				addSat64(since, p.engine) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least)
+				addSat64(since, p.made-p.atCycle) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least)
 		}
 	}
 	return whole, due
@@ -985,6 +1028,7 @@ func begins() {
 func ended() {
 	collecting.Add(-1)
 	pace.mu.Lock()
+	noteCycle()
 	if pace.late == 0 && !pace.waits {
 		pace.mu.Unlock()
 	} else {
@@ -995,10 +1039,19 @@ func ended() {
 	}
 }
 
+// noteCycle is noteOver as a cycle has just ended, with pace's lock held.
+func noteCycle() {
+	r := samples()[:1]
+	metrics.Read(r)
+	pace.count(pace.heaps)
+	pace.noteOver(r[0].Value.Uint64())
+}
+
 // cycleEnded has the cycle asked for that was due as another marked, now that this has
 // ended, whoever's it was, and reports whether the next is to be told of: there is a heap.
 func cycleEnded() bool {
 	pace.mu.Lock()
+	noteCycle()
 	heaps := len(pace.heaps) != 0
 	if (pace.waits || pace.late != 0) && !Collecting() { // else ended is to come
 		(*Heap)(nil).settle()
@@ -1085,6 +1138,7 @@ func standsStill(made uint64) {
 		metrics.Read(scan)
 		pace.mu.Lock()
 		g := read()
+		pace.count(pace.heaps)
 		dead, now := pace.dropped+pace.told, g.made+pace.made
 		if g.cycles != pace.cycles {
 			dead = pace.late + pace.told // the rest has gone

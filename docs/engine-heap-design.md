@@ -2132,7 +2132,7 @@ a `vm.Value` out of a public value nor frees a slot. These are the entries:
 | `DebugPost`, `RequestPause`, a debugger target's `Detach` | queue a function, set a flag |
 | `Serialized` and its `Copy` ([clone.go](../clone.go)) | hold bytes and tokens, no reference of a heap |
 | `Atomics.notify` in another runtime, the timeout of a `waitAsync` | queue the number of the waiter's slot |
-| the cleanup that counts Go's cycles ([passed.go](../internal/gopace/passed.go)) | adds to a count, asks for the cycle that came to be due while that one marked (`cycleEnded`), and has the runtimes that rest [looked through](#values-a-host-has-dropped) on a goroutine, which takes each as a collection of an idle runtime does |
+| the cleanup that counts Go's cycles ([passed.go](../internal/gopace/passed.go)) | adds to a count, notes [what the heaps have allocated](#what-has-been-allocated-since-a-cycle) by then, by an atomic of each, asks for the cycle that came to be due while that one marked (`cycleEnded`), and has the runtimes that rest [looked through](#values-a-host-has-dropped) on a goroutine, which takes each as a collection of an idle runtime does |
 | a compile's worker | reads and writes [its job](#background-compiles) alone |
 
 A `Post` to a closed runtime calls the host's function with `ErrClosed` on the
@@ -3449,7 +3449,8 @@ longer drives. Some things go by its cycles all the same, and package
   as much has been allocated there since the last as that goal is above what is left and
   the engine heaps have in use; or, for a script that allocates nothing on Go's heap, once
   both kinds of heap have allocated what lives on both. The dead do not count as allocated
-  (`TestPacer`). It runs on a goroutine of its own, one at a time in the
+  (`TestPacer`), nor does what a heap had allocated before the last cycle
+  ([below](#what-has-been-allocated-since-a-cycle)). It runs on a goroutine of its own, one at a time in the
   process. The bytes are reckoned low, so that the goal is never under Go's
   own rule for what really lives. In a process that stands still, which is looked at a
   second after it was told of 4 MB or more, and again each second in which it allocated a
@@ -3628,6 +3629,30 @@ whose CPUs were taken, where a cycle is long because it waits. What is alive may
 pass the limit, as it may Go's.
 
 ---
+
+#### What has been allocated since a cycle
+
+Two of the rules above ask how much the engine heaps have allocated since a cycle: since
+Go's last, for a little that has died, and since the last of the memory as a whole. Each
+heap tells what it has allocated, ever, where it counts that, as a piece of its memory is
+used up and for a large object (`gopace.Heap.Made`): a store to an atomic, none of it in an
+allocation's fast path or in native code. Who looks at the figures, of whichever heap, adds
+what each heap has come by to one sum of the process, which only grows, and a closed heap's
+last is added as it leaves. What has been allocated since a cycle is the sum less what it
+was as that cycle was over. So it does not matter which heap is the first to see that a cycle
+is over, nor by what (`TestMadeBeforeACycle`, `TestCyclesAskedOfManyHeaps`). A heap that
+added what it had allocated only as it looked itself, each 4 MB, had that count as allocated
+since a cycle that another look, or its own collection, had seen before, and where little
+lives 4 MB are what the next cycle is asked for.
+
+The sum is noted for a cycle that is over by the cleanup that counts Go's cycles, and by the
+goroutine that ran it if the engine asked for it (`noteCycle`); a look that comes before
+either takes what the sum is then. What the heaps allocate between the cycle's end and that
+moment counts as allocated before it, and puts the next cycle off by as much at the most: by
+what the process allocates until the first look, or until the cleanup has run, which with all
+CPUs taken is ten milliseconds or so, whichever is first, and not by what each heap may
+allocate until it looks itself, 4 MB for each (`TestMadeAmidACycle`). Not in the sum is what
+a heap has allocated of the piece it allocates from, 32 KB at the most for each heap.
 
 ## Shapes, atoms, caches and compiled code
 

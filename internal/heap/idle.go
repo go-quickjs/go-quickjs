@@ -39,9 +39,11 @@ func (h *Heap) IdleWorth() bool {
 	return !h.closed && !h.ended && (h.SinceGivenBack() >= max(idleLeast, h.inUse()/8) || h.passedBy || h.lateRecords.held >= idleLeast || h.DroppedWaits() && h.inUse() >= idleLeast)
 }
 
-// noteMade is where what has been allocated is counted: past idleAt the heap wants
-// to be collected once its runtime is left alone.
+// noteMade is where what has been allocated is counted: the pace of Go's collector is
+// told (gopace's Made), and past idleAt the heap wants to be collected once its runtime is
+// left alone.
 func (h *Heap) noteMade() {
+	h.goPace.Made(h.totalAllocated)
 	if h.totalAllocated >= h.idleAt {
 		h.idleAt = math.MaxUint64
 		h.idleWanted = true

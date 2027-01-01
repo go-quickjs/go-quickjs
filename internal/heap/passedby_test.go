@@ -2,6 +2,7 @@ package heap
 
 import (
 	"math"
+	"math/rand"
 	"runtime"
 	"testing"
 	"time"
@@ -79,5 +80,51 @@ func TestGoCyclePaysForItself(t *testing.T) {
 	majors = h.stats.MajorGCs
 	if !h.AfterGoCycle() || h.stats.MajorGCs != majors+1 || h.passedBy {
 		t.Error("a small heap was not collected after a cycle the host had Go run")
+	}
+}
+
+// TestPaceIsToldWhatIsMade: whatever is allocated, and however, the pace of Go's collector
+// has been told of it at once, but for what is used of the piece the heap allocates from.
+func TestPaceIsToldWhatIsMade(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	rng := rand.New(rand.NewSource(1))
+	var overflowed, large int
+	most := uint64(0)
+	for range 50_000 {
+		size := 8 + rng.Intn(100)
+		switch rng.Intn(200) {
+		case 0:
+			size = 2*MaxImmixObjSize + rng.Intn(64<<10)
+			large++
+		case 1, 2, 3, 4, 5, 6, 7, 8:
+			size = 1000 + rng.Intn(3000) // seldom fits in a hole
+		}
+		was := h.ovCursor
+		ref, err := h.AllocRawArray(uint32(size))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rng.Intn(8) == 0 {
+			h.PinValue(ObjectValue(ref))
+		}
+		if h.ovCursor != was {
+			overflowed++
+		}
+		if told := h.goPace.AllMade(); told != h.totalAllocated {
+			t.Fatalf("after one of %d bytes the pace has been told of %d, %d are counted", size, told, h.totalAllocated)
+		}
+		most = max(most, uint64(h.cursor-h.cursorAtReconcile))
+		h.Safepoint()
+	}
+	if most > BlockSize || most == 0 {
+		t.Errorf("up to %d bytes were not told of, want no more than a piece's %d", most, BlockSize)
+	}
+	if overflowed == 0 || large == 0 || h.stats.MinorGCs == 0 {
+		t.Errorf("%d in an overflow block, %d large, %d collections: want some of each", overflowed, large, h.stats.MinorGCs)
 	}
 }
