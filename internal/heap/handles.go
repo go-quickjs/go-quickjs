@@ -215,10 +215,19 @@ type hostRootSlot struct {
 	no       uint32 // how many had been made before it (hostRootTable.made)
 	nextFree uint32
 	inUse    bool
-	grouped  bool // the cell is in a group,
-	first    bool // whose weak pointer names it
-	judged   bool // of one in none: the first answer of its own weak pointer is counted (groupFit)
+	grouped  bool         // the cell is in a group,
+	first    placeInGroup // whether it is the one that the weak pointer of that names
+	judged   bool         // of one in none: the first answer of its own weak pointer is counted (groupFit)
 }
+
+// placeInGroup is whether a cell in a group is its first.
+type placeInGroup uint8
+
+const (
+	notFirst placeInGroup = iota
+	firstOfSome
+	onlyOne // and there is no other
+)
 
 const (
 	rootShift = 10
@@ -373,7 +382,7 @@ func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
 	s := &c.slots[at]
 	c.free = s.nextFree
 	c.used++
-	s.val, s.no, s.nextFree, s.inUse, s.grouped, s.first = val, uint32(t.made), 0, true, true, false
+	s.val, s.no, s.nextFree, s.inUse, s.grouped, s.first = val, uint32(t.made), 0, true, true, notFirst
 	t.liveCount++
 	t.made++
 	c.given = t.made
@@ -650,7 +659,14 @@ func (h *Heap) noteLook() {
 
 // isYoung reports whether Go's collector has yet to tell of the slot's value whether the
 // host has dropped it. A value kept while 2 billion more are given counts as such again.
-func (t *hostRootTable) isYoung(s *hostRootSlot) bool { return int32(s.no-t.known) >= 0 }
+//
+// Of a group that was found alive one value is kept, and nothing is known of the others, nor
+// which it is: all of them are young until each has been told of by itself. Taken for kept,
+// what they have would put off the cycle that is to tell (Values.Own), so that more would lie
+// in the next groups, and so on up: by the gigabyte for a host that kept one array in five.
+func (t *hostRootTable) isYoung(s *hostRootSlot) bool {
+	return s.grouped && s.first != onlyOne || int32(s.no-t.known) >= 0
+}
 
 // markYoung marks what the host's youngest values reach, once all else that is alive is
 // marked: v's lists are empty. That is what a script does not keep, nor the host for all
@@ -909,7 +925,7 @@ func (h *Heap) ReleaseHostRoot(cell *RootCell) {
 	if !cell.released.CompareAndSwap(false, true) || h.closed {
 		return
 	}
-	if s := h.hostRoots.at(cell.slot); s != nil && s.inUse && s.gen == cell.gen && s.grouped && !s.first {
+	if s := h.hostRoots.at(cell.slot); s != nil && s.inUse && s.gen == cell.gen && s.grouped && s.first == notFirst {
 		cell.leave()
 	}
 	h.freeSlot(cell.slot, cell.gen)

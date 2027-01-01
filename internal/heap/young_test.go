@@ -192,6 +192,7 @@ func TestYoungPayloadsAreNotKept(t *testing.T) {
 				for _, v := range vals {
 					cells = append(cells, g.h.NewHostRoot(v))
 				}
+				g.h.BreakGroups() // the next cycle tells of each by itself
 				return cells
 			}
 			olds := g.boxes(3)

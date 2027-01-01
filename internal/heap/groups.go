@@ -94,7 +94,7 @@ func (h *Heap) join(idx uint32, cell *RootCell) {
 		}
 		first = cell
 		cell.next = cell
-		t.at(idx).first = true
+		t.at(idx).first = onlyOne
 		g.list = append(g.list, groupEntry{group: h.weakCell(cell), first: uint32(t.made - 1), slots: make([]uint32, g.size)})
 		g.size = min(2*g.size, g.most)
 		g.filling, g.from, g.inMark = true, made, marks
@@ -103,6 +103,11 @@ func (h *Heap) join(idx uint32, cell *RootCell) {
 		}
 	} else {
 		cell.next, first.next = first.next, cell
+		if e := &g.list[len(g.list)-1]; e.n == 1 {
+			if s := t.slotOf(e, 0); s != nil {
+				s.first = firstOfSome
+			}
+		}
 	}
 	e := &g.list[len(g.list)-1]
 	e.slots[e.n], e.last = idx, uint32(t.made-1)

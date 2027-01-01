@@ -3329,8 +3329,11 @@ drops each result would keep them all. So the engine looks after it:
    Go's heap and the engine's, by `GOGC`, as Go's goal has it, but for what the values cost
    that are not known to be kept; twice what those cost that are; and 16 MB. With
    `GOGC=off` it is 16 MB. A value is known to be kept once a whole mark of Go's has found
-   it alive by a weak pointer of its own. Where the kept are replaced within a few cycles,
-   most are never known to be (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
+   it alive by a weak pointer of its own: of a [group](#values-a-host-has-dropped) found
+   alive one is kept, and which is not known, so that none of it counts, neither for what it
+   costs nor for what it has on the engine's heap (`TestKnownIsKept`). Where the kept are
+   replaced within a few cycles, most are never known to be
+   (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
    `TestValuesOfAMarkCountForTheNext`, `TestDistanceGoesByTheHeap`). The cycle runs on a
    goroutine of its own, one at a time in the process, and what it found is freed at the
    next safepoint. Where the cycles before have found half of the values dropped that there

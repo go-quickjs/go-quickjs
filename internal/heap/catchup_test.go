@@ -499,6 +499,7 @@ func TestFewDroppedInAMarkAreFew(t *testing.T) {
 						big = append(big, h.NewHostRoot(h.hostRoots.at(cell.slot).val))
 					}
 				}
+				h.BreakGroups() // the cycle tells of each by itself
 				h.CollectMajor()
 				d.cycle(func() {})
 				if h.collectDropped(); !h.steps.on {
@@ -843,6 +844,7 @@ func TestDroppedGraphWhereMemoryIsShort(t *testing.T) {
 				few = append(few, h.NewHostRoot(small(int32(i))))
 			}
 			big := d.give(large)
+			h.BreakGroups() // the cycle tells of each by itself
 			h.CollectMajor()
 			d.cycle(func() {})
 			if h.collectDropped(); !h.steps.on {
