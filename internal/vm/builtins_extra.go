@@ -1409,12 +1409,8 @@ func (r *Runtime) initURIFunctions() {
 		if !rt.isCallable(fn) {
 			return Undefined, rt.throwTypeError("queueMicrotask requires a function")
 		}
-		rt.microtasks = append(rt.microtasks, job{
-			kind:  jobMicrotask,
-			realm: rt.Realm,
-			ctx:   rt.asyncCtx,
-			value: fn,
-		})
+		j := rt.newJob()
+		j.kind, j.realm, j.ctx, j.value = jobMicrotask, rt.Realm, rt.asyncCtx, fn
 		return Undefined, nil
 	})
 }

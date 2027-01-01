@@ -1170,7 +1170,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		}
 	}
 	for i := r.jobHead; i < len(r.microtasks); i++ {
-		traceJob(&r.microtasks[i])
+		traceJob(r.microtasks[i])
 	}
 	for _, j := range r.activeJobs {
 		if j != nil {

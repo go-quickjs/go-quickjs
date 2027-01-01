@@ -2413,7 +2413,11 @@ as it may Go's.
 - **An atom** is a number for a property key. Its text is a Go string, and the
   names the built-ins have are shared by all runtimes and never die. The
   symbols of a runtime's atoms are roots of a minor collection; a major one
-  sweeps the dead atoms (`TestHeapWeakAtomReuse`).
+  sweeps the dead atoms (`TestHeapWeakAtomReuse`). A
+  name's atom is found by an open-addressed index of 8 bytes a slot, the
+  name's hash and its place in the table (`nameIndex`): a name is hashed once
+  where it is looked up in the shared names, in the runtime's own, and made, and
+  not again as the index grows or a sweep takes the dead ones out.
 - **What keeps a dynamic atom,** for a major collection:
   1. live shapes' keys, live constant tables, live caches, live symbols;
   2. `VisitAtom`, for key lists that a suspended iterator, a `for-in` cursor or

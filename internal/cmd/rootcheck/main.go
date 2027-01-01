@@ -121,8 +121,8 @@ func vmRules() rules {
 			"Runtime.setPair", "Runtime.openKeys", "Runtime.newTypedSource", "Runtime.newHeldList", "snapshot",
 			// A leaf's arguments, which runs no script.
 			"Runtime.jitLeafArgs",
-			// The job under way, which activeJobs has until it is over.
-			"Runtime.beginJob"),
+			// A job, which the queue has, and then activeJobs until it is over.
+			"Runtime.newJob"),
 		// The three or four values of a built-in's calls of its callback; the
 		// last is the receiver.
 		lists:   set("elementArgs", "reduceArgs"),

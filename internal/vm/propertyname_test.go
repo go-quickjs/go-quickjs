@@ -168,9 +168,9 @@ func TestPropertyKeyAtoms(t *testing.T) {
 	next := r.atoms.next()
 	base, byName := r.atoms.base, r.atoms.byName
 	if base != nil {
-		r.atoms.base = &atomBase{entries: base.entries, byName: map[string]Atom{}}
+		r.atoms.base = &atomBase{entries: base.entries}
 	}
-	r.atoms.byName = map[string]Atom{}
+	r.atoms.byName = nameIndex{}
 	out, err := r.Call(runFn, Undefined, []Value{Int32(400)})
 	r.atoms.base, r.atoms.byName = base, byName
 	if err != nil {

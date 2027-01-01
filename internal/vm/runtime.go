@@ -224,7 +224,7 @@ type Runtime struct {
 	// microtasks is the promise job queue, drained between turns. Reactions are
 	// never run synchronously: that ordering guarantee is what makes a then
 	// callback observe a consistent world.
-	microtasks []job
+	microtasks []*job
 	// hostJobs is what other goroutines have finished for the runtime.
 	hostJobs hostQueue
 	// typeofStrs are the strings typeof answers, made once each: a program
@@ -541,6 +541,8 @@ type runtimeTail struct {
 	// while they are off the microtask queue or suspended on the Go stack.
 	activeGens []*generator
 	activeJobs []*job
+	// freeJobs are jobs that have run, zero, for newJob.
+	freeJobs []*job
 
 	// young are the functions' caches the next minor collection looks
 	// through (youngCaches).
@@ -1822,8 +1824,7 @@ func (r *Runtime) forgetStop() {
 	}
 	spent := r.stopped == ErrMemoryLimit
 	r.stopped = nil
-	clear(r.microtasks)
-	r.microtasks, r.jobHead = r.microtasks[:0], 0
+	r.dropJobs()
 	// Its turn is over too: what its frames left past the stack's top
 	// and in the frames they returned from goes (endTurn). Left, its
 	// registers outlived it, held for the collector and counted by the

@@ -368,7 +368,7 @@ func keyOrderListOf[_ any](r *Runtime, n int, keys string) []keyOrderKey {
 		}
 		a := r.atoms.intern(k)
 		if shared {
-			_, shared = b.byName[k]
+			_, shared = b.byName.find(b.entries, strKeyHash(k), k)
 		}
 		list = append(list, keyOrderKey{a: a})
 	}

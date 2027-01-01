@@ -121,16 +121,22 @@ func (r *Runtime) enqueueAwait(ctx Value, g *generator, k awaitKind, v Value, re
 
 // newJob is a job at the end of the queue, zero, to be written where it is: one
 // made on the stack and copied there is written in words and read at once in
-// pairs of them, which waits for the writes.
+// pairs of them, which waits for the writes. It stays where it is until it has
+// run, and serves again then (jobOver).
 func (r *Runtime) newJob() *job {
-	n := len(r.microtasks)
-	if n < cap(r.microtasks) {
-		r.microtasks = r.microtasks[:n+1] // zero past its end (runMicrotasks)
+	var j *job
+	if n := len(r.freeJobs); n != 0 {
+		j = r.freeJobs[n-1]
+		r.freeJobs = r.freeJobs[:n-1]
 	} else {
-		r.microtasks = append(r.microtasks, job{})
+		j = new(job)
 	}
-	return &r.microtasks[n]
+	r.microtasks = append(r.microtasks, j)
+	return j
 }
+
+// maxFreeJobs is how many jobs that have run are kept for those queued next.
+const maxFreeJobs = 1024
 
 // resumeAwait resumes g, which an await's reaction names, with the value
 // the awaited promise settled to; k says how.
@@ -245,25 +251,21 @@ func (r *Runtime) resolvePromise(o Object, v Value) {
 		// A job's promise and value are out of the queue, and in nothing
 		// else while the getter runs.
 		sc := r.heap.OpenHandleScope()
-		defer r.heap.CloseHandleScope(sc)
 		r.heap.PinRef(heap.Ref(o))
 		r.heap.PinValue(v.HeapValue())
 		then, err := r.getProp(v.Object(), atomThen, v)
 		if err != nil {
 			r.rejectPromise(o, r.thrownValue(err))
+			r.heap.CloseHandleScope(sc)
 			return
 		}
+		r.heap.CloseHandleScope(sc) // nothing is made from here on
 		if r.isCallable(then) {
 			// Adopting a thenable happens in a job, not synchronously, so that
 			// the ordering guarantee holds for it too.
-			r.microtasks = append(r.microtasks, job{
-				kind:  jobThenable,
-				realm: r.Realm,
-				ctx:   r.asyncCtx,
-				obj:   o,
-				value: v,
-				val1:  then,
-			})
+			j := r.newJob()
+			j.kind, j.realm, j.ctx = jobThenable, r.Realm, r.asyncCtx
+			j.obj, j.value, j.val1 = o, v, then
 			return
 		}
 	}
@@ -426,7 +428,16 @@ func (r *Runtime) enqueueJob(fn func()) {
 
 // enqueueJobIn adds a microtask that runs in the async context ctx.
 func (r *Runtime) enqueueJobIn(ctx Value, fn func()) {
-	r.microtasks = append(r.microtasks, job{run: fn, realm: r.Realm, ctx: ctx})
+	j := r.newJob()
+	j.run, j.realm, j.ctx = fn, r.Realm, ctx
+}
+
+// enqueueImport adds a job that settles result, an import()'s promise: of
+// request, which referrer names.
+func (r *Runtime) enqueueImport(kind jobKind, request, referrer string, result Object) {
+	j := r.newJob()
+	j.kind, j.realm, j.ctx = kind, r.Realm, r.asyncCtx
+	j.obj, j.str0, j.str1 = result, request, referrer
 }
 
 // jobKind identifies what a queued microtask runs without capturing VM
@@ -532,34 +543,33 @@ func (j *job) call(r *Runtime) {
 	}
 }
 
-// beginJob is q as a job under way, which runJob runs: taken word by word, as it
-// was written, maybe just now (newJob).
-func (r *Runtime) beginJob(q *job) *job {
-	n := len(r.activeJobs)
-	if n < cap(r.activeJobs) {
-		r.activeJobs = r.activeJobs[:n+1]
-	} else {
-		r.activeJobs = append(r.activeJobs, nil)
-	}
-	j := r.activeJobs[n]
-	if j == nil {
-		j = new(job)
-		r.activeJobs[n] = j
-	}
-	j.run, j.realm, j.ctx, j.prevCtx = q.run, q.realm, q.ctx, q.prevCtx
-	j.gen, j.obj, j.cap, j.value, j.val1 = q.gen, q.obj, q.cap, q.value, q.val1
-	j.str0, j.str1, j.kind, j.await, j.rejected = q.str0, q.str1, q.kind, q.await, q.rejected
-	return j
-}
-
-// jobOver ends the last job begun, whose memory the next begun has again.
+// jobOver ends the last job begun, whose memory a next one has again.
 func (r *Runtime) jobOver() {
 	n := len(r.activeJobs) - 1
-	*r.activeJobs[n] = job{}
+	j := r.activeJobs[n]
+	r.activeJobs[n] = nil
 	r.activeJobs = r.activeJobs[:n]
+	r.freeJob(j)
 }
 
-// runJob runs a job begun (beginJob) in its realm and its async context, puts
+// freeJob lets go of what j holds, and keeps j for newJob.
+func (r *Runtime) freeJob(j *job) {
+	*j = job{}
+	if len(r.freeJobs) < maxFreeJobs {
+		r.freeJobs = append(r.freeJobs, j)
+	}
+}
+
+// dropJobs empties the queue.
+func (r *Runtime) dropJobs() {
+	for i := r.jobHead; i < len(r.microtasks); i++ {
+		r.freeJob(r.microtasks[i])
+		r.microtasks[i] = nil
+	}
+	r.microtasks, r.jobHead = r.microtasks[:0], 0
+}
+
+// runJob runs a job begun, which is in activeJobs, in its realm and its async context, puts
 // back the context there was before and ends the job (jobOver). It has no
 // defers for the ordinary job: a panic that passes here closes the runtime.
 func (r *Runtime) runJob(j *job) {
@@ -650,9 +660,9 @@ func (r *Runtime) DrainJobs() error {
 // stops them.
 func (r *Runtime) runMicrotasks() error {
 	for r.jobHead < len(r.microtasks) {
-		q := &r.microtasks[r.jobHead]
-		j := r.beginJob(q)
-		*q = job{}
+		j := r.microtasks[r.jobHead]
+		r.activeJobs = append(r.activeJobs, j)
+		r.microtasks[r.jobHead] = nil
 		r.jobHead++
 		if r.jobHead == len(r.microtasks) {
 			// The queue is empty, and is filled again from its start.

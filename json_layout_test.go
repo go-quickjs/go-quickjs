@@ -446,6 +446,19 @@ func TestJSONCycles(t *testing.T) {
 		  x.n = o; try { JSON.stringify(o); "no"; } catch (e) { e.name; }`, "TypeError"},
 		{`var o = [], x = o; for (var i = 0; i < 200; i++) { var n = []; x.push(n); x = n; }
 		  x.push(o); try { JSON.stringify(o); "no"; } catch (e) { e.name; }`, "TypeError"},
+		// From every depth to levels above it, each walk after a failed one.
+		{`var found = 0, whole = 0;
+		  for (var d = 1; d < 90; d++) {
+			var at = [{}];
+			while (at.length < d) { var n = {}; at[at.length - 1].n = n; at.push(n); }
+			for (var up = d - 1; up >= 0; up -= 5) {
+				at[d - 1].n = at[up];
+				try { JSON.stringify(at[0]); } catch (e) { found += e.name === "TypeError"; }
+				delete at[d - 1].n;
+				whole += JSON.stringify(at[0]).length === 6 * d - 4;
+			}
+		  }
+		  found + "," + whole`, "837,837"},
 		// The same object twice, side by side, is no cycle.
 		{`var s = {a: 1}, t = [s, s, {s: s, t: [s]}]; JSON.stringify(t)`, `[{"a":1},{"a":1},{"s":{"a":1},"t":[{"a":1}]}]`},
 		// Nor at any depth.

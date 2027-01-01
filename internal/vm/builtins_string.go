@@ -1316,14 +1316,11 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	if s != 0 && v.IsNumber() && !v.IsNaN() {
 		n = math.Trunc(v.Number())
 	} else {
-		sc := rt.heap.OpenHandleScope()
-		defer rt.heap.CloseHandleScope(sc)
 		var err error
 		s, n, err = repeatOperands[struct{}](rt, this, args)
 		if err != nil {
 			return Undefined, err
 		}
-		rt.heap.PinValue(Str(s).HeapValue())
 	}
 	if n < 0 || math.IsInf(n, 0) {
 		return Undefined, rt.throwRangeError("invalid repeat count")
@@ -1338,7 +1335,7 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	}
 	count := int(n)
 	if rt.meter != nil {
-		if err := rt.reserveInHeap(rt.stringBytes(s) * count); err != nil {
+		if err := reserveRepeat[struct{}](rt, s, count); err != nil {
 			return Undefined, err
 		}
 	}
@@ -1346,6 +1343,16 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 		return Str(s), nil
 	}
 	return Str(repeatMemoized[struct{}](rt, s, count)), nil
+}
+
+// reserveRepeat makes room under the memory limit for s count times over,
+// which a collection may be made for.
+func reserveRepeat[_ any](r *Runtime, s String, count int) error {
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	err := r.reserveInHeap(r.stringBytes(s) * count)
+	r.heap.CloseHandleScope(sc)
+	return err
 }
 
 // repeatOperands is repeat's receiver as a string and its count as an

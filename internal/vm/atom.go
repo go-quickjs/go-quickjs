@@ -148,7 +148,7 @@ type atomTable struct {
 	publishEnd Atom
 	// entries are the table's own atoms, from the base's end up.
 	entries []atomEntry
-	byName  map[string]Atom
+	byName  nameIndex
 	// bySymbol maps a symbol to its atom. Symbols are compared by identity.
 	// A symbol is a runtime's own, so no base holds one.
 	bySymbol map[Symbol]Atom
@@ -176,7 +176,7 @@ type atomTable struct {
 // at their own numbers, shared by the runtimes made after it.
 type atomBase struct {
 	entries []atomEntry
-	byName  map[string]Atom
+	byName  nameIndex
 }
 
 // sharedAtoms is the published base, nil until a realm has been built.
@@ -186,19 +186,19 @@ func newAtomTable() *atomTable {
 	if b := sharedAtoms.Load(); b != nil {
 		return &atomTable{
 			base:     b,
-			byName:   make(map[string]Atom, 64),
+			byName:   makeNameIndex(64),
 			bySymbol: make(map[Symbol]Atom),
 		}
 	}
 	t := &atomTable{
 		entries:  make([]atomEntry, 0, len(staticAtomNames)+64),
-		byName:   make(map[string]Atom, len(staticAtomNames)+64),
+		byName:   makeNameIndex(len(staticAtomNames) + 64),
 		bySymbol: make(map[Symbol]Atom),
 	}
 	for i, name := range staticAtomNames {
 		t.entries = append(t.entries, atomEntry{name: name})
 		if !hiddenAtom(Atom(i)) {
-			t.byName[name] = Atom(i)
+			t.byName.add(strKeyHash(name), i)
 		}
 	}
 	return t
@@ -217,11 +217,11 @@ func (t *atomTable) publish() {
 	if sharedAtoms.Load() != nil {
 		return
 	}
-	b := &atomBase{byName: make(map[string]Atom, len(t.entries))}
+	b := &atomBase{byName: makeNameIndex(len(t.entries))}
 	for _, e := range t.entries {
 		if e.sym == 0 {
-			if a := Atom(len(b.entries)); !hiddenAtom(a) {
-				b.byName[e.name] = a
+			if a := len(b.entries); !hiddenAtom(Atom(a)) {
+				b.byName.add(strKeyHash(e.name), a)
 			}
 			b.entries = append(b.entries, e)
 		}
@@ -382,7 +382,7 @@ func (t *atomTable) sweepDead(isLive func(heap.Ref) bool) int {
 	if dynStart < 0 {
 		dynStart = 0
 	}
-	swept := 0
+	swept, names := 0, false
 	for idx := 0; idx < len(t.entries); idx++ {
 		e := &t.entries[idx]
 		if e.dead {
@@ -406,12 +406,18 @@ func (t *atomTable) sweepDead(isLive func(heap.Ref) bool) int {
 		if idx < len(t.marks) && t.marks[idx] == t.markGen {
 			continue
 		}
-		delete(t.byName, e.name)
+		names = true
 		*e = atomEntry{dead: true}
 		if !t.keepDead {
 			t.free = append(t.free, uint32(idx))
 		}
 		swept++
+	}
+	if names {
+		// By the marks, as above: the entries are six times as large to go
+		// through in the names' order.
+		marks, gen := t.marks, t.markGen
+		t.byName.drop(func(at int) bool { return at >= dynStart && (at >= len(marks) || marks[at] != gen) })
 	}
 	return swept
 }
@@ -461,15 +467,25 @@ func (t *atomTable) next() Atom {
 	return Atom(len(t.entries))
 }
 
-// find is the atom a name already has, in the base or the table's own.
-func (t *atomTable) find(name string) (Atom, bool) {
+// find is the atom that a name of the hash h (strKeyHash) already has, in the
+// base or the table's own.
+func (t *atomTable) find(h uint32, name string) (Atom, bool) {
+	base := Atom(0)
 	if b := t.base; b != nil {
-		if a, ok := b.byName[name]; ok {
-			return a, true
+		if at, ok := b.byName.find(b.entries, h, name); ok {
+			return Atom(at), true
 		}
+		base = Atom(len(b.entries))
 	}
-	a, ok := t.byName[name]
-	return a, ok
+	at, ok := t.byName.find(t.entries, h, name)
+	return base + Atom(at), ok
+}
+
+// add makes the atom of a name that has none, whose hash is h.
+func (t *atomTable) add(h uint32, name string) Atom {
+	a := t.allocSlot(atomEntry{name: name})
+	t.byName.add(h, int(a-t.baseLen()))
+	return a
 }
 
 // intern returns the atom for a property name.
@@ -479,12 +495,11 @@ func (t *atomTable) intern(name string) Atom {
 	if idx, ok := arrayIndexOf(name); ok && idx < atomIndexTag {
 		return Atom(atomIndexTag | idx)
 	}
-	if a, ok := t.find(name); ok {
+	h := strKeyHash(name)
+	if a, ok := t.find(h, name); ok {
 		return a
 	}
-	a := t.allocSlot(atomEntry{name: name})
-	t.byName[name] = a
-	return a
+	return t.add(h, name)
 }
 
 // lookup returns the atom a name already has, without making one: a name
@@ -493,7 +508,7 @@ func (t *atomTable) lookup(name string) (Atom, bool) {
 	if idx, ok := arrayIndexOf(name); ok && idx < atomIndexTag {
 		return Atom(atomIndexTag | idx), true
 	}
-	return t.find(name)
+	return t.find(strKeyHash(name), name)
 }
 
 // internCopy interns a name that may be a slice of something much larger -- a
@@ -509,14 +524,11 @@ func (t *atomTable) internCopy(name string) Atom {
 	if idx, ok := arrayIndexOf(name); ok && idx < atomIndexTag {
 		return Atom(atomIndexTag | idx)
 	}
-	if a, ok := t.find(name); ok {
+	h := strKeyHash(name)
+	if a, ok := t.find(h, name); ok {
 		return a
 	}
-	// What the two lines above found out, intern would ask both tables again.
-	name = strings.Clone(name)
-	a := t.allocSlot(atomEntry{name: name})
-	t.byName[name] = a
-	return a
+	return t.add(h, strings.Clone(name))
 }
 
 // ofSymbol is the atom of a symbol key, or false where it has none yet. The

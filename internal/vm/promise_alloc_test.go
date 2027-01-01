@@ -29,10 +29,10 @@ func TestPromiseReactionAllocations(t *testing.T) {
 		{"then", reaction{onFulfilled: handler, onRejected: handler, result: result, ctx: Undefined}, 0, 0},
 		{"capability", reaction{onFulfilled: handler, onRejected: handler, cap: cap, ctx: Undefined}, 0, 0},
 	} {
-		r.microtasks = make([]job, 0, 4)
+		r.enqueueReaction(settled, tt.rc) // the queue's memory and the job's
 		at := r.heap.TotalAllocatedBytes()
 		if n := testing.AllocsPerRun(100, func() {
-			r.microtasks = r.microtasks[:0]
+			r.dropJobs()
 			r.enqueueReaction(settled, tt.rc)
 		}); n != tt.want {
 			t.Errorf("%s: %v allocations, want %v", tt.name, n, tt.want)
@@ -41,5 +41,5 @@ func TestPromiseReactionAllocations(t *testing.T) {
 			t.Errorf("%s: %d bytes of the engine's heap, want %d", tt.name, n, tt.engine)
 		}
 	}
-	r.microtasks = nil
+	r.dropJobs()
 }

@@ -304,7 +304,6 @@ func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc *execReuseCal
 		sHeld = &rc.locals[site.s]
 	}
 	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
 	r.heap.PinValue(Str(input).HeapValue())
 	if e.site != site || e.n != n || e.cell != cell || r.objProto(e.arr) != r.proto.array || e.held != held && heldBy[struct{}](r, e.held, e.arr) {
 		arr := matchBlockOf[struct{}](r, r.proto.array, n)
@@ -313,5 +312,7 @@ func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc *execReuseCal
 	e.held, e.sHeld = held, sHeld
 	arr := e.arr
 	r.heap.PinValue(Obj(arr).HeapValue())
-	return matchFillResult[struct{}](r, arr, t, re, caps, input, true)
+	arr = matchFillResult[struct{}](r, arr, t, re, caps, input, true)
+	r.heap.CloseHandleScope(sc)
+	return arr
 }

@@ -1047,14 +1047,7 @@ func (r *Runtime) importEvaluated(request, referrer string, result Object) {
 	// is observable: the code that asked for the module runs to the end of its
 	// turn before the module is evaluated, so a dynamic import cannot preempt
 	// the evaluation it was written inside.
-	r.microtasks = append(r.microtasks, job{
-		kind:  jobImportEvaluated,
-		realm: r.Realm,
-		ctx:   r.asyncCtx,
-		obj:   result,
-		str0:  request,
-		str1:  referrer,
-	})
+	r.enqueueImport(jobImportEvaluated, request, referrer, result)
 }
 
 type importEvalState struct {

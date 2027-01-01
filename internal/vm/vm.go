@@ -930,9 +930,10 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 // construction with args, which no frame has yet: the read may run a getter.
 func (r *Runtime) prototypeRead(target Object, args []Value) (Value, error) {
 	sc := r.openHeld()
-	defer r.closeHeld(sc)
 	r.holdValues(args)
-	return r.getProp(target, atomPrototype, Obj(target))
+	v, err := r.getProp(target, atomPrototype, Obj(target))
+	r.closeHeld(sc)
+	return v, err
 }
 
 // errDerivedReturn is the TypeError a derived constructor's construction

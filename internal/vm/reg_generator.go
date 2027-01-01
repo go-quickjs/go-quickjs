@@ -151,7 +151,6 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 		g.rareOf().withScopes = append(w[:len(w):len(w)], ev)
 	}
 	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
 	r.heap.PinRef(heap.Ref(gobj))
 	if callee != 0 {
 		r.heap.PinRef(heap.Ref(callee))
@@ -162,6 +161,7 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 			// gen_entry: the body starts past it.
 			g.pc = 2
 		} else if _, _, err := r.regGenRun(g, c, 0); err != nil {
+			r.heap.CloseHandleScope(sc)
 			return 0, err
 		}
 	}
@@ -185,6 +185,7 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 	// prototype, which objSetProto would change so.
 	r.objSetShape(gobj, r.rootFor(ClassGenerator, proto))
 	r.heap.ObjectBarrier(heap.Ref(gobj))
+	r.heap.CloseHandleScope(sc)
 	return gobj, nil
 }
 
@@ -885,11 +886,11 @@ func (r *Runtime) regAsyncRun(o Object, cl *closure, c *regCode, this Value, bas
 	p := r.newPromise()
 	sc := r.heap.OpenHandleScope()
 	r.heap.PinValue(Obj(p).HeapValue())
-	defer r.heap.CloseHandleScope(sc)
 	n := int(c.numRegs)
 	top := base + n
 	if r.frameDepth >= r.maxFrames || top > len(r.stack) {
 		r.rejectPromise(p, r.thrownValue(r.throwRangeError("maximum call stack size exceeded")))
+		r.heap.CloseHandleScope(sc)
 		return Obj(p)
 	}
 	skip := jitResumeSkipped(cl)
@@ -974,6 +975,7 @@ func (r *Runtime) regAsyncRun(o Object, cl *closure, c *regCode, this Value, bas
 		r.heap.PinValue(Obj(gobj).HeapValue())
 		r.heap.PinValue(sent.HeapValue())
 		r.awaitValue(sent, g, awaitAsync)
+		r.heap.CloseHandleScope(sc)
 		return Obj(p)
 	}
 	if len(f.openUpvalues) != 0 {
@@ -987,5 +989,6 @@ func (r *Runtime) regAsyncRun(o Object, cl *closure, c *regCode, this Value, bas
 	} else {
 		r.resolvePromise(p, v)
 	}
+	r.heap.CloseHandleScope(sc)
 	return Obj(p)
 }

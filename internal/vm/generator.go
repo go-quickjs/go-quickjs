@@ -739,7 +739,13 @@ func (r *Runtime) finishAsyncRequest(g *generator, reject bool, v Value) {
 		return
 	}
 	req := x.queue[0]
-	x.queue = x.queue[1:]
+	if len(x.queue) == 1 {
+		// The usual one: the queue is filled again from its start.
+		x.queue[0] = asyncRequest{}
+		x.queue = x.queue[:0]
+	} else {
+		x.queue = x.queue[1:]
+	}
 	x.draining = false
 	if reject {
 		r.rejectPromise(req.result, v)

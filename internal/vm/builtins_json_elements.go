@@ -82,18 +82,28 @@ func (e *jsonEncoder) encodeElements(buf []byte, v Value, o Object) ([]byte, err
 func (e *jsonEncoder) encodeProps(buf []byte, v Value, o Object) ([]byte, error) {
 	if e.hasAllowed {
 		// The encoder holds both o and the list (traceHeld).
-		return e.writePinnedKeys(buf, v, o, e.allowed)
+		return e.writePinnedKeys(buf, v, o, e.allowed, nil)
 	}
-	// An ordinary object's keys are a snapshot of its table, on the stack where
-	// they are few. Keep the snapshot even for getters: one may change the keys
-	// still to come.
+	// An ordinary object's keys are a snapshot of its table: the table itself
+	// where only another layout can have others, and else a copy, on the stack
+	// where they are few. It is kept even for getters, one of which may change the
+	// keys still to come.
 	var localKeys [8]Atom
 	var keys []Atom // gcroot: pinned; of a plain object, its shape has them
 	h := e.rt.head(o)
 	plain := headClass(h) == ClassObject && headFlags(h)&(objHasExt|objElemRecord) == 0
 	if plain {
+		s := e.rt.headShape(h)
+		props := e.rt.headKeys(h, s)
+		if s != nil && !s.unique && !s.loose && !e.anyIndex(props) {
+			// It holds the keys while a getter or a toJSON gives o another, and
+			// the encoder holds o.
+			e.layouts = append(e.layouts, s)
+			buf, err := e.writePinnedKeys(buf, v, o, nil, s)
+			e.layouts = e.layouts[:len(e.layouts)-1]
+			return buf, err
+		}
 		keys = localKeys[:0]
-		props := e.rt.headKeys(h, e.rt.headShape(h))
 		if len(props) > len(localKeys) {
 			keys = make([]Atom, 0, len(props))
 		}
@@ -155,13 +165,29 @@ func (e *jsonEncoder) writeKeys(buf []byte, v Value, o Object, keys []Atom) ([]b
 	sc := e.rt.heap.OpenHandleScope()
 	e.rt.heap.PinValue(v.HeapValue())
 	e.rt.pinKeys(keys)
-	buf, err := e.writePinnedKeys(buf, v, o, keys)
+	buf, err := e.writePinnedKeys(buf, v, o, keys, nil)
 	e.rt.heap.CloseHandleScope(sc)
 	return buf, err
 }
 
-// writePinnedKeys is writeKeys, whose caller holds o and keys.
-func (e *jsonEncoder) writePinnedKeys(buf []byte, v Value, o Object, keys []Atom) ([]byte, error) {
+// anyIndex reports whether an enumerable property has an index for its key,
+// which comes before the names.
+func (e *jsonEncoder) anyIndex(props []propKey) bool {
+	for i := range props {
+		if p := &props[i]; p.flags&(propDeleted|propPrivate|propEnumerable) == propEnumerable {
+			if index, _ := e.rt.atoms.namesIndex(p.key); index {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// writePinnedKeys is writeKeys, whose caller holds o and keys. Where s is given
+// it is o's layout, which the caller holds as well, and the keys are the
+// names of its enumerable properties: a value is read from its slot while o
+// has the layout still, as in writeLayout.
+func (e *jsonEncoder) writePinnedKeys(buf []byte, v Value, o Object, keys []Atom, s *shape) ([]byte, error) {
 	var inner []byte
 	colon := ":"
 	if e.indent != "" {
@@ -172,7 +198,25 @@ func (e *jsonEncoder) writePinnedKeys(buf []byte, v Value, o Object, keys []Atom
 	buf = append(buf, '{')
 	buf = append(buf, inner...)
 	written := 0
-	for _, k := range keys {
+	h := e.rt.head(o)
+	var props []propKey // gcroot: the keys of s, which the caller holds
+	n := len(keys)
+	if s != nil {
+		props = e.rt.headKeys(h, s)
+		n = len(props)
+	}
+	for i := range n {
+		var k Atom
+		inSlot := false
+		if s == nil {
+			k = keys[i]
+		} else {
+			p := props[i]
+			if p.flags&(propDeleted|propPrivate|propEnumerable) != propEnumerable || e.rt.atoms.symbol(p.key) != 0 {
+				continue
+			}
+			k, inSlot = p.key, p.flags&propAccessor == 0 && e.rt.headShape(h) == s
+		}
 		if err := e.rt.tick(); err != nil {
 			return buf, err
 		}
@@ -181,8 +225,11 @@ func (e *jsonEncoder) writePinnedKeys(buf []byte, v Value, o Object, keys []Atom
 				return buf, err
 			}
 		}
-		val, err := e.rt.getProp(o, k, v)
-		if err != nil {
+		var val Value
+		var err error
+		if inSlot {
+			val = e.rt.headVal(h, int32(i))
+		} else if val, err = e.rt.getProp(o, k, v); err != nil {
 			return buf, err
 		}
 		if e.needsApply(val) {

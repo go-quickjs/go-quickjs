@@ -2,6 +2,7 @@ package vm
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -198,6 +199,11 @@ type jsonEncoder struct {
 	// otherwise recurse forever.
 	stack []Object
 	deep  map[Object]bool
+	// seen has a bit for each object of stack, by its reference, and was, for
+	// each, the word its bit is in as it was before: where an object's bit is
+	// not set the stack need not be looked through for it (enter).
+	seen [jsonSeenWords]uint64
+	was  [jsonStackScan]uint64
 	// limit is the length of the text at which charged is to be called.
 	limit int
 	// buf is the buffer kept for the next call, empty.
@@ -337,6 +343,7 @@ func (e *jsonEncoder) finish() {
 		e.buf = nil
 	}
 	clear(e.stack)
+	clear(e.seen[:])
 	e.stack, e.deep, e.depth = e.stack[:0], nil, 0
 	e.pad, e.indent = e.pad[:0], ""
 	e.replacer, e.hasFn, e.allowed, e.hasAllowed = Undefined, false, nil, false
@@ -717,16 +724,15 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 	if cls == ClassFunction || cls == ClassProxy && (e.rt.objIsCallable(o) || hostNoJSON(e.rt, o)) {
 		return buf, false, nil
 	}
-	if e.entered(o) {
+	if e.enter(o) {
 		return buf, false, e.rt.throwTypeError("converting a circular structure to JSON")
 	}
 	// The walk's levels are bounded as the parser's are (jsonLevelsPerNest).
-	if e.depth%jsonLevelsPerNest == 0 {
+	if (e.depth-1)%jsonLevelsPerNest == 0 {
 		if err := e.rt.nest(); err != nil {
 			return buf, false, err
 		}
 	}
-	e.enter(o)
 	var err error
 	isArr := cls == ClassArray
 	if cls == ClassProxy {
@@ -769,34 +775,45 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 // rest are in a map.
 const jsonStackScan = 64
 
-// entered reports whether o is being written, so that a cycle would write it
-// for ever.
-func (e *jsonEncoder) entered(o Object) bool {
-	for _, x := range e.stack {
-		if x == o {
-			return true
-		}
-	}
-	return e.deep[o]
+// jsonSeenWords is the words of jsonEncoder's seen, whose 512 bits are eight for
+// each object of a full stack.
+const jsonSeenWords = 8
+
+// jsonSeen is where o's bit is in seen.
+func jsonSeen(o Object) (word int, bit uint64) {
+	h := uint32(o) * 0x9E3779B1
+	return int(h >> 29), 1 << (h >> 23 & 63)
 }
 
-// enter notes that o is being written.
-func (e *jsonEncoder) enter(o Object) {
-	e.depth++
-	if len(e.stack) < jsonStackScan {
+// enter has o be written, a level further down, or reports that it is under way
+// already: a cycle. Most objects are told apart from all those under way by one
+// bit; a look through these for each had made the walk of a deep document
+// quadratic in its depth.
+func (e *jsonEncoder) enter(o Object) (cycle bool) {
+	w, bit := jsonSeen(o)
+	was := e.seen[w&(jsonSeenWords-1)]
+	if was&bit != 0 && slices.Contains(e.stack, o) || e.deep != nil && e.deep[o] {
+		return true
+	}
+	if n := len(e.stack); n < jsonStackScan {
 		e.stack = append(e.stack, o)
-		return
+		e.was[n], e.seen[w&(jsonSeenWords-1)] = was, was|bit
+	} else {
+		if e.deep == nil {
+			e.deep = map[Object]bool{}
+		}
+		e.deep[o] = true
 	}
-	if e.deep == nil {
-		e.deep = map[Object]bool{}
-	}
-	e.deep[o] = true
+	e.depth++
+	return false
 }
 
-// leave notes that o, entered last, is written.
+// leave ends what enter began.
 func (e *jsonEncoder) leave(o Object) {
 	e.depth--
 	if e.depth < jsonStackScan {
+		w, _ := jsonSeen(o)
+		e.seen[w&(jsonSeenWords-1)] = e.was[e.depth]
 		e.stack[e.depth] = 0
 		e.stack = e.stack[:e.depth]
 		return

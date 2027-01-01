@@ -256,14 +256,7 @@ func (r *Runtime) evaluationList(m *Module) []*Module {
 // module, runs what of its graph awaits at the top level, and hands back its
 // deferred namespace.
 func (r *Runtime) importDeferred(request, referrer string, result Object) {
-	r.microtasks = append(r.microtasks, job{
-		kind:  jobImportDeferred,
-		realm: r.Realm,
-		ctx:   r.asyncCtx,
-		obj:   result,
-		str0:  request,
-		str1:  referrer,
-	})
+	r.enqueueImport(jobImportDeferred, request, referrer, result)
 }
 
 type deferredAsyncDepsState struct {
@@ -342,14 +335,7 @@ func (r *Runtime) runImportDeferredFetched(request, referrer string, result Obje
 // once the module is found, or rejects as linking a static source import of
 // it fails.
 func (r *Runtime) importSource(request, referrer string, result Object) {
-	r.microtasks = append(r.microtasks, job{
-		kind:  jobImportSource,
-		realm: r.Realm,
-		ctx:   r.asyncCtx,
-		obj:   result,
-		str0:  request,
-		str1:  referrer,
-	})
+	r.enqueueImport(jobImportSource, request, referrer, result)
 }
 
 func (r *Runtime) runImportSource(request, referrer string, result Object) {
