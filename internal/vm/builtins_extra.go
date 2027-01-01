@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -353,9 +354,35 @@ func (r *Runtime) initArrayExtras2() {
 		// The copy is sorted as it is, not by calling its sort method: a
 		// script that replaces Array.prototype.sort has not changed toSorted.
 		// Holes were read as undefined, so there are none to keep.
-		if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil { // elems: no script has out yet
+		//
+		// Values none of which is a reference are sorted where they are, in the array's
+		// own storage: a sort writes only the list's own values, whatever the comparator
+		// does and however it ends, and the collector asks nothing of a value that is no
+		// reference. Where one is, what is sorted is a list of Go's, put back at once: in
+		// the storage the values would change their places with nothing telling the
+		// collector of it (StoreElemRange), which may have been through it by then.
+		refs := false
+		for _, v := range rt.objElems(out) {
+			if v.IsHeapRef() {
+				refs = true
+				break
+			}
+		}
+		if !refs {
+			if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil { // elems: no script has out yet
+				return Undefined, err
+			}
+			return Obj(out), nil
+		}
+		if err := rt.reserveElems(a.n); err != nil {
 			return Undefined, err
 		}
+		vals := slices.Clone(rt.objElems(out))
+		if err := rt.sortValues(vals, arg(args, 0)); err != nil {
+			return Undefined, err
+		}
+		copy(rt.objElems(out), vals)
+		rt.heap.StoreElemRange(rt.heap.ObjElemsStore(heap.Ref(out)), 0, uint32(len(vals)))
 		return Obj(out), nil
 	})
 
