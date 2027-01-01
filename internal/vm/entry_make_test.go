@@ -57,6 +57,7 @@ func TestMakeObjectLeavesToAnEntry(t *testing.T) {
 		enter(nil)
 		enter(func() { r.NewPlainObject() }) // which finds room again
 		r.heap.WantIdle()
+		r.atEnd |= dueHeld
 		if !made() {
 			t.Error("no object is made within a call though the collection has been made")
 		}
@@ -80,6 +81,13 @@ func TestMakeObjectLeavesToAnEntry(t *testing.T) {
 	}
 	r.atEnd = 0
 	r.EndUse()
+	r.atEnd = dueHeld
+	if made() {
+		t.Error("an object is made by no entry though very much is to be let go of")
+	}
+	if enter(nil); r.atEnd != 0 || !made() {
+		t.Error("the end of the entry has let go of nothing")
+	}
 }
 
 // TestMadeObjectsAreObjects: an object made without an entry is what a script makes with

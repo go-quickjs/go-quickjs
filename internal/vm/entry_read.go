@@ -87,13 +87,15 @@ func (r *Runtime) writePlain(o Object, key Atom, val Value, define bool) bool {
 // having given it up again, where a call is to enter instead: what waits for the end of
 // an entry would else wait for as long as the host only reads. It asks once it has the
 // runtime, since until then a collection may be changing what it asks about
-// (CollectIdle, on another goroutine).
+// (CollectIdle, on another goroutine). Within another call it waits for less: a look at
+// the runtime at rest comes at the end of that one alone (heap.Heap.Makes), and so does
+// letting go of what is held (awaitsEnd).
 func (r *Runtime) beginRead() bool {
 	if r.entryDepth == 0 {
 		r.take()
 	}
 	r.entryDepth++
-	if r.unwound != nil || r.atEnd != 0 || r.heap == nil || r.heapClosed || !r.heap.Quiet() {
+	if r.unwound != nil || r.awaitsEnd() || r.heap == nil || r.heapClosed || !r.heap.Quiet() && (r.entryDepth == 1 || !r.heap.Makes(false)) {
 		r.leaveRead()
 		return false
 	}

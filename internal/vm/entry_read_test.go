@@ -246,6 +246,78 @@ func TestReadsOfAHostThatOnlyReads(t *testing.T) {
 	}
 }
 
+// TestReadsWithinACall: a host function that a script calls reads, and makes objects, without
+// an entry though a look at the runtime at rest is wanted, as in the first call after the
+// runtime was collected at rest, or very much is to be let go of (cutHeld), for only the end of
+// an outermost call does either; but not while a collection waits, which the end of the next
+// entry makes, nor in a runtime that is being closed.
+func TestReadsWithinACall(t *testing.T) {
+	t.Parallel()
+	r := readRuntime(t)
+	o, err := entryRun(t, r, `globalThis.o = {a: 1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := func(times int) (n int) {
+		for range times {
+			if _, ok := r.ReadProp(o, "a"); ok {
+				continue
+			}
+			n++
+			g := r.EnterEntry(true, nil)
+			g.Complete()
+			g.Exit()
+		}
+		return n
+	}
+	called := false
+	idleTestFunc(r, "read", func(r *Runtime, this Value, args []Value) (Value, error) {
+		called = true
+		for _, c := range []struct {
+			name string
+			ask  func()
+			want bool
+		}{
+			{"a look at the runtime at rest", r.heap.WantIdle, false},
+			{"letting go of what is held", func() { r.atEnd |= dueHeld }, false},
+			{"a collection", r.heap.RequestMajorGC, true},
+		} {
+			entered(1) // another test's cycle of Go's may be told of
+			c.ask()
+			if _, ok := r.ReadProp(o, "a"); ok == c.want {
+				t.Errorf("with %s wanted a read within a call is made without an entry: %t", c.name, ok)
+			}
+			if n := entered(100); n > 2 || c.want && n == 0 {
+				t.Errorf("%d of 100 reads enter for %s", n, c.name)
+			}
+		}
+		r.atEnd |= dueRelease
+		if _, ok := r.ReadProp(o, "a"); ok {
+			t.Error("a read within a call is made in a runtime that is being closed")
+		}
+		r.atEnd &^= dueRelease
+		return Undefined, nil
+	})
+	if _, err := entryRun(t, r, `read()`); err != nil || !called {
+		t.Fatal(called, err)
+	}
+	r.heap.WantIdle()
+	if _, ok := r.ReadProp(o, "a"); ok {
+		t.Error("an outermost read is made though a look at the runtime at rest is wanted")
+	}
+	entered(1) // whose end makes it
+	if _, ok := r.ReadProp(o, "a"); !ok {
+		t.Error("an outermost read enters though nothing waits")
+	}
+	r.atEnd |= dueHeld
+	if _, ok := r.ReadProp(o, "a"); ok {
+		t.Error("an outermost read is made though very much is to be let go of")
+	}
+	if entered(1); r.atEnd != 0 {
+		t.Error("the end of the entry has let go of nothing")
+	}
+}
+
 // TestReadThatPanics: a fault of the engine's within a read leaves the runtime as one
 // within an entry does: unwound, told to its host, nobody's, and the panic goes on.
 func TestReadThatPanics(t *testing.T) {

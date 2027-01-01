@@ -18,7 +18,8 @@ const heldLong = 1 << 16
 // What Runtime.atEnd says waits for the outermost entry's end.
 //
 // Either has a read or a new object of the host's made by an entry (beginRead, MakeObject),
-// whose end does what waits; no answer is another for it. dueRelease alone has an entry
+// whose end does what waits; no answer is another for it. Within another call dueHeld has
+// not, as only that call's end does it (awaitsEnd). dueRelease alone has an entry
 // within another collect nothing as it ends (nestedSafepoint), and is what a use's end asks
 // about (EndUse): a use has no marks to go back to, and leaves dueHeld to the next entry,
 // which lets go of nothing that was held before it.
@@ -26,6 +27,12 @@ const (
 	dueRelease uint8 = 1 << iota // ReleaseClosed
 	dueHeld                      // cutHeld
 )
+
+// awaitsEnd reports whether a read or a new object of the host's, under way, is to be made
+// by an entry for what atEnd says.
+func (r *Runtime) awaitsEnd() bool {
+	return r.atEnd != 0 && (r.entryDepth == 1 || r.atEnd&dueRelease != 0)
+}
 
 // longHeld is how many were held where a check found heldLong or more, and the function
 // that ran there: the one that holds them, or one that is called beside it.
