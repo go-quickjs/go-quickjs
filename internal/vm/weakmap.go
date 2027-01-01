@@ -201,38 +201,70 @@ func (m *weakMap) get(r *Runtime, k Value) (Value, bool) {
 }
 
 // set gives k the value v, and reports whether m has it: it has none more than fit, and the
-// script is stopped.
+// script is stopped. Most keys go where their probe begins; what it calls for the others, and
+// for a table that is full, it calls to return, so that nothing is kept in memory for it.
 func (m *weakMap) set(r *Runtime, k, v Value) bool {
+	if m.tbl == heap.RefNull {
+		return m.setGrown(r, k, v)
+	}
+	va, s := m.slots(r)
+	if 2*(m.used+1) > len(s) {
+		return m.setGrown(r, k, v)
+	}
+	i := weakMapSlot(k, len(s)-1)
+	e := &s[i]
+	if e.key != k {
+		if e.key != Value(heap.Undefined) {
+			return m.setProbed(r, k, v)
+		}
+		m.used++
+		m.size++
+		e.key = k
+	} else if v.isImm() {
+		e.val = v
+		return true
+	}
+	e.val = v
+	// One barrier for both: they lie on one card, whose slots are a power of
+	// two, and one that is told of a store reads all of the store or the card.
+	r.heap.ElementBarrier(m.tbl, va, uint32(2*i))
+	return true
+}
+
+// setGrown is set where m has no table, or has one with no room for a key more.
+func (m *weakMap) setGrown(r *Runtime, k, v Value) bool {
 	h := r.heap
-	var va *heap.ValueArrayHeader
 	var s []weakPair
 	if m.tbl != heap.RefNull {
-		va, s = m.slots(r)
+		_, s = m.slots(r)
 	}
-	if 2*(m.used+1) > len(s) {
-		// Count live entries before deciding whether to grow or compact in place.
-		live := 0
-		for i := range s {
-			if ek := s[i].key; ek != Value(heap.Undefined) && ek != Value(heap.DeletedKey) {
-				live++
-			}
+	// Count live entries before deciding whether to grow or compact in place.
+	live := 0
+	for i := range s {
+		if ek := s[i].key; ek != Value(heap.Undefined) && ek != Value(heap.DeletedKey) {
+			live++
 		}
-		newCap := uint32(8)
-		for int(newCap) < 3*(live+1) {
-			newCap <<= 1
-		}
-		for 2*newCap > h.MaxElems() {
-			newCap >>= 1 // it need be half free no more than now
-		}
-		if 2*(live+1) > int(newCap) || !m.rehash(r, newCap) {
-			// No table is as large as this, or the heap has no room for one
-			// and nobody to say so (heap.Heap.OnExhausted). The script does
-			// not go on as if it had the entry.
-			r.stop(ErrMemoryLimit)
-			return false
-		}
-		va, s = m.slots(r)
 	}
+	newCap := uint32(8)
+	for int(newCap) < 3*(live+1) {
+		newCap <<= 1
+	}
+	for 2*newCap > h.MaxElems() {
+		newCap >>= 1 // it need be half free no more than now
+	}
+	if 2*(live+1) > int(newCap) || !m.rehash(r, newCap) {
+		// No table is as large as this, or the heap has no room for one
+		// and nobody to say so (heap.Heap.OnExhausted). The script does
+		// not go on as if it had the entry.
+		r.stop(ErrMemoryLimit)
+		return false
+	}
+	return m.setProbed(r, k, v)
+}
+
+// setProbed is set of a key wherever its probe ends, in a table with room for it.
+func (m *weakMap) setProbed(r *Runtime, k, v Value) bool {
+	va, s := m.slots(r)
 	i, had := m.room(s, k)
 	e := &s[i]
 	if !had {
@@ -243,22 +275,20 @@ func (m *weakMap) set(r *Runtime, k, v Value) bool {
 		m.size++
 	}
 	e.val = v
-	// One barrier for both: they lie on one card, whose slots are a power of
-	// two, and one that is told of a store reads all of the store or the card.
 	if !had || !v.isImm() {
-		h.ElementBarrier(m.tbl, va, uint32(2*i))
+		r.heap.ElementBarrier(m.tbl, va, uint32(2*i)) // one for both, as set's
 	}
 	return true
 }
 
+// delete takes the key k out of m, and reports whether it was there. Whether the
+// slot after it is free depends on where keys happened to fall, which no processor
+// foresees: nothing branches on it but to clear marks.
 func (m *weakMap) delete(r *Runtime, k Value) bool {
 	if (!k.IsObject() && !k.IsSymbol()) || m.tbl == heap.RefNull {
 		return false
 	}
 	_, s := m.slots(r)
-	if len(s) == 0 {
-		return false
-	}
 	i := m.find(s, k)
 	if uint(i) >= uint(len(s)) {
 		return false
@@ -267,17 +297,32 @@ func (m *weakMap) delete(r *Runtime, k Value) bool {
 		m.size--
 	}
 	mask := len(s) - 1
-	if s[(i+1)&mask].key != Value(heap.Undefined) {
-		s[i] = weakPair{Value(heap.DeletedKey), Value(heap.DeletedKey)}
-		return true
+	mark, free := Value(heap.DeletedKey), 0
+	if s[(i+1)&mask].key == Value(heap.Undefined) {
+		// A probe that comes here ends at the next slot: it may end here.
+		mark, free = Value(heap.Undefined), 1
 	}
-	// A probe that comes here ends at the next slot: it may end here, and at the
-	// marks right before, which would have made each later probe longer.
+	s[i] = weakPair{mark, mark}
+	m.used -= free
+	marked := 0
+	if s[(i-1)&mask].key == Value(heap.DeletedKey) {
+		marked = 1
+	}
+	if free&marked != 0 {
+		m.unmark(s, i)
+	}
+	return true
+}
+
+// unmark frees the slots right before i, a free one, whose keys have gone: a probe may end
+// at them, which would have made each later probe longer.
+func (m *weakMap) unmark(s []weakPair, i int) {
+	mask := len(s) - 1
 	for {
+		if i = (i - 1) & mask; s[i].key != Value(heap.DeletedKey) {
+			return
+		}
 		s[i] = weakPair{Value(heap.Undefined), Value(heap.Undefined)}
 		m.used--
-		if i = (i - 1) & mask; s[i].key != Value(heap.DeletedKey) {
-			return true
-		}
 	}
 }

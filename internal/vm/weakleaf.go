@@ -111,7 +111,7 @@ func leafWeakMapSet(r *Runtime, this Value, args []Value, mayStore bool) (Value,
 		return Undefined, false
 	}
 	k := arg(args, 0)
-	if !r.canBeWeak(k) {
+	if !k.IsObject() && !r.canBeWeak(k) {
 		return Undefined, false
 	}
 	return this, m.set(r, k, arg(args, 1))

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -84,10 +85,11 @@ func TestWeakMapProbes(t *testing.T) {
 // is, and as a new key with its value. The mark has reached none of them, as
 // it has not what was taken out of an object that it had yet to come to, and
 // the store is all that tells it. A set that told only of what is young had
-// left the map with a value that the mark's end freed.
+// left the map with a value that the mark's end freed. One store alone, of a key
+// where its probe begins and of one further on, has no other tell for it.
 func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 	t.Parallel()
-	for _, what := range []string{"value", "key and value"} {
+	for _, what := range []string{"value", "key and value", "one value at home", "one value further on"} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{test: &testConfig{
@@ -98,7 +100,7 @@ func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 			owner, m := newTestWeakMap(r)
 			r.heap.PinRef(heap.Ref(owner))
 			const n = 20
-			keys, late, vals := make([]Value, n), make([]Value, n), make([]Value, n)
+			keys, late, vals, ids := make([]Value, n), make([]Value, n), make([]Value, n), make([]Value, n)
 			for i := range keys {
 				keys[i] = Obj(r.newObj(0, ClassObject))
 				r.heap.PinValue(keys[i].HeapValue())
@@ -110,7 +112,8 @@ func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 				late[i], vals[i] = Obj(r.newObj(0, ClassObject)), Obj(r.newObj(0, ClassObject))
 				r.heap.PinValue(late[i].HeapValue())
 				r.heap.PinValue(vals[i].HeapValue())
-				r.objSetOwnRaw(vals[i].Object(), r.atoms.intern("id"), Int(i), propDefault)
+				ids[i] = Int(i)
+				r.objSetOwnRaw(vals[i].Object(), r.atoms.intern("id"), ids[i], propDefault)
 			}
 			r.heap.CollectMajor()
 			r.heap.CloseHandleScope(dropped)
@@ -120,8 +123,18 @@ func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 			if !r.heap.MarkOpen() {
 				t.Fatal("no mark is open")
 			}
+			if what == "one value at home" || what == "one value further on" {
+				_, s := m.slots(r)
+				only := slices.IndexFunc(keys, func(k Value) bool {
+					return (s[weakMapSlot(k, len(s)-1)].key == k) == (what == "one value at home")
+				})
+				if only < 0 {
+					t.Fatal("no key lies so")
+				}
+				keys, vals, ids = keys[only:only+1], vals[only:only+1], ids[only:only+1]
+			}
 			for i := range vals {
-				if what == "value" {
+				if what != "key and value" {
 					m.set(r, keys[i], vals[i])
 				} else if i < n/2 { // for which the table has room
 					r.heap.PinValue(late[i].HeapValue())
@@ -131,7 +144,7 @@ func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 			r.heap.CollectMajor()
 			for i := range vals {
 				k := keys[i]
-				if what != "value" {
+				if what == "key and value" {
 					if k = late[i]; i >= n/2 {
 						break
 					}
@@ -140,7 +153,7 @@ func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 				if !ok || v != vals[i] {
 					t.Fatalf("the value of key %d is %v (%v), want the object given", i, v, ok)
 				}
-				if id := r.objGetOwn(v.Object(), r.atoms.intern("id")).value(); id != Int(i) {
+				if id := r.objGetOwn(v.Object(), r.atoms.intern("id")).value(); id != ids[i] {
 					t.Fatalf("the object of key %d has the id %v", i, id)
 				}
 			}
