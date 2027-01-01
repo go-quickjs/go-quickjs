@@ -85,11 +85,14 @@ makes a runtime for each request and drops it holds, for a while, about as much
 again as it has live. `Close` gives the memory back at once, and the next
 runtime may take it over, which is faster than a cycle. The addresses that the
 memory had stay the process's until Go's collector has marked once more, which
-only a limit of the address space (`ulimit -v`) counts, and are used again before
-that. The `OnClose` hooks of a dropped runtime do not run. Three things to know:
+only a limit of the address space (`ulimit -v`) counts, or a system of 32 bits, and
+are used again before that. There a `Close` that has more than 128 MB of them wait
+runs the collector, and waits for it, a tenth of a second at the most; on a system of
+64 bits it never waits. The `OnClose` hooks of a dropped runtime do not run. Three things to know:
 
 - With `GOGC=off` (`debug.SetGCPercent(-1)`) and no `GOMEMLIMIT` no cycle is
-  asked for: the host's own `runtime.GC()` finds the dropped runtimes.
+  asked for: the host's own `runtime.GC()` finds the dropped runtimes. Where the
+  system refuses a new runtime its memory, one is run all the same.
 - With a `GOMEMLIMIT` (`debug.SetMemoryLimit`) the runtimes' heaps count
   towards it beside Go's memory: near it the dropped runtimes are looked for and
   the scripts' garbage is collected sooner. It is a goal, as it is for Go: what

@@ -286,7 +286,7 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	}
 	for n := range uint64(16) {
 		for _, h := range heaps {
-			h.Holds((n + 1) * enough / 16)
+			h.Holds((n+1)*enough/16, (n+1)*enough/16)
 		}
 	}
 	if n := cycles() - start; n != 0 {
@@ -301,7 +301,7 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	last := NewHeap()
 	defer last.Close()
 	for n := range uint64(8) {
-		last.Holds((n + 1) * step)
+		last.Holds((n+1)*step, (n+1)*step)
 		if n == 0 {
 			if n := cycles() - start; n != 1 {
 				t.Fatalf("four heaps that nobody works in, of %d MB each, asked for %d cycles, want 1", enough>>20, n)
@@ -312,13 +312,26 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 		t.Errorf("heaps that are kept asked for %d cycles more", n-1)
 	}
 
+	// What counts is what a heap has taken, however little of it is memory: it is of
+	// what the process runs out of first. It is kept, and nothing asks for more.
+	taker := NewHeap()
+	defer taker.Close()
+	start = cycles()
+	taker.Holds(step, 32*enough)
+	for n := range uint64(8) {
+		last.Holds((n+9)*step, (n+9)*step)
+	}
+	if n := cycles() - start; n != 1 {
+		t.Errorf("one that has taken %d MB asked for %d cycles, want 1", 32*enough>>20, n)
+	}
+
 	// A closed one is gone.
 	h := NewHeap()
-	h.Holds(16 * enough)
+	h.Holds(16*enough, 16*enough)
 	h.Close()
 	h.Close()
 	before := cycles()
-	last.Holds(16 * step)
+	last.Holds(16*step, 16*step)
 	if n := cycles() - before; n != 0 {
 		t.Errorf("a closed heap asked for %d cycles", n)
 	}
@@ -347,7 +360,7 @@ func TestFoundAsksForACycle(t *testing.T) {
 	h := NewHeap()
 	defer h.Close()
 	h.Entered()
-	h.Holds(enough)
+	h.Holds(enough, enough)
 	h.Found(0, 0, 0)
 	for _, c := range []struct {
 		what         string
@@ -360,7 +373,7 @@ func TestFoundAsksForACycle(t *testing.T) {
 		{"a little more alive", enough + step, 60, 1},
 		{"grown by as much again", 3 * enough, 70, 2},
 	} {
-		h.Holds(c.alive)
+		h.Holds(c.alive, c.alive)
 		h.Found(c.alive, c.alive, c.given)
 		if n := cycles() - start; n != c.want {
 			t.Errorf("%s: %d cycles by now, want %d", c.what, n, c.want)
@@ -453,7 +466,7 @@ func TestCyclesRestNearTheLimit(t *testing.T) {
 	h := NewHeap()
 	defer h.Close()
 	kept, grown := uint64(limit/16*14), uint64(limit/16*2)
-	h.Holds(limit)
+	h.Holds(limit, limit)
 	h.Found(kept, kept, 1)
 	for Collecting() { // the first look near the limit may have asked for one
 		time.Sleep(time.Millisecond)

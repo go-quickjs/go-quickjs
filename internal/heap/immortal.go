@@ -228,7 +228,7 @@ func (c *cage) installImmortal64() error {
 		return ErrMemoryLimit
 	}
 	dst := c.mem[ImmortalOffset : ImmortalOffset+immortalState.commitSize]
-	if err := c.hooks.commit(dst); err != nil {
+	if err := c.commit(dst); err != nil {
 		return err
 	}
 	copy(dst, immortalState.image)

@@ -6,7 +6,9 @@ import (
 	"math/bits"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -23,7 +25,7 @@ func WithNoHeapForTest(err error) Option {
 var readsSource = map[string]bool{"CheckSyntax": true, "CheckModuleSyntax": true, "Compile": true}
 
 // TestNoMemoryForARuntime has the system refuse a runtime its address space,
-// and then its memory at each commit until it is made. New returns a Runtime
+// and then its memory each time it is asked for some until it is made. New returns a Runtime
 // all the same: each of its methods is called, none faults, and those that
 // return an error return the one New met. Close returns nil, and from then on
 // that error is ErrClosed.
@@ -39,31 +41,63 @@ func TestNoMemoryForARuntime(t *testing.T) {
 			t.Parallel()
 			rt := New(append(opts, WithNoHeapForTest(refused))...)
 			noHeapMethods(t, rt, refused, "out of memory: no room for the runtime's heap: the system refuses")
-			if bits.UintSize == 32 || runtime.GOARCH == "wasm" {
-				return // a 32-bit heap commits nothing: it maps each chunk
+			// A heap that is full before the globals are made was refused nothing: there
+			// is no more to say.
+			full := false
+			for size := uint64(256 << 10); !full; size += 256 << 10 {
+				rt := New(append(opts, func(c *config) { c.heapHooks = &heap.ReserveHooks{MaxCageBytes: size} })...)
+				_, err := rt.Eval("1")
+				if err == nil {
+					rt.Close()
+					t.Fatalf("a runtime was made in %d KB, and none refused for its globals", size>>10)
+				}
+				if want := "out of memory: no room for the runtime's globals"; !strings.Contains(err.Error(), "runtime's heap") {
+					full = true
+					noHeapMethods(t, rt, nil, want)
+				}
 			}
+			// A heap whose addresses have 32 bits, or are Go's, maps each chunk and
+			// commits none.
+			chunked := bits.UintSize == 32 || runtime.GOARCH == "wasm"
 			globals := false
 			for allowed := 0; ; allowed++ {
 				if allowed > 1000 {
-					t.Fatal("no runtime was made with 1,000 commits")
+					t.Fatal("no runtime was made with 1,000 pieces of memory")
 				}
-				commits := 0
-				rt := New(append(opts, func(c *config) {
-					c.heapHooks = &heap.ReserveHooks{MaxCageBytes: 64 << 20, Commit: func([]byte) error {
-						if commits++; commits > allowed {
-							return refused
+				asked := 0
+				ask := func() error {
+					if asked++; asked > allowed {
+						return refused
+					}
+					return nil
+				}
+				hooks := &heap.ReserveHooks{MaxCageBytes: 64 << 20, Commit: func([]byte) error { return ask() }}
+				if chunked {
+					given := map[uintptr][]byte{}
+					hooks.MapChunk = func(size uint64) ([]byte, error) {
+						if err := ask(); err != nil {
+							return nil, err
+						}
+						mem := make([]byte, size)
+						given[uintptr(unsafe.Pointer(&mem[0]))] = mem
+						return mem, nil
+					}
+					hooks.Release = func(base uintptr, _ uint64) error {
+						if given[base] == nil {
+							return errors.New("the system's")
 						}
 						return nil
-					}}
-				})...)
+					}
+				}
+				rt := New(append(opts, func(c *config) { c.heapHooks = hooks })...)
 				_, err := rt.Eval("1")
 				if err == nil {
 					rt.Close()
 					break
 				}
-				if err.Error() == "out of memory: no room for the runtime's globals" {
+				if want := "out of memory: no room for the runtime's globals: the system refuses"; err.Error() == want {
 					globals = true
-					noHeapMethods(t, rt, nil, err.Error())
+					noHeapMethods(t, rt, refused, want)
 				} else {
 					noHeapMethods(t, rt, refused, "out of memory: no room for the runtime's heap: the system refuses")
 				}

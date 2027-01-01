@@ -376,8 +376,16 @@ func (h *Heap) Close() {
 		h.cage = &cage{} // another heap's from here on
 		return
 	}
+	set := h.cage.owner.set
 	h.cage.close() // forgets once no other goroutine gives warm memory back
+	if is64Bit == 0 {
+		set.sys.Await(closeMost, liveRuntimes.Load() == 0)
+	}
 }
+
+// closeMost is how long a Close may wait, where addresses have 32 bits, for the cycle of Go's
+// that gives back those of the many runtimes closed before it.
+const closeMost = 100 * time.Millisecond
 
 // KeepAlive keeps the heap's mappingOwner alive through the caller's last mapped access.
 func (h *Heap) KeepAlive() { runtime.KeepAlive(h.cage.owner) }
@@ -2587,7 +2595,10 @@ func (h *Heap) AttachExtern(owner Ref, data any, extBytes uint64) {
 
 // tellHeld tells the pace of Go's collector what the heap has of the system's
 // memory: its blocks that have been used and its large objects. A heap that is
-// dropped gives it back once Go's collector has found it dead.
+// dropped gives it back once Go's collector has found it dead. And what it has taken
+// that the process may run out of before: its addresses where these have 32 bits, but
+// for what aligns a chunk; what is committed where the system sets as much aside,
+// touched or not (commitCounts).
 func (h *Heap) tellHeld() {
 	h.cage.settleWarm()
 	c := h.cage
@@ -2595,7 +2606,15 @@ func (h *Heap) tellHeld() {
 	if !goMemory {
 		n = c.committedBytes - c.stackBytes - uint64(h.unmadeBlocks()+c.givenBlocks)*BlockSize
 	}
-	h.goPace.Holds(n)
+	taken := n
+	switch {
+	case goMemory:
+	case is64Bit == 0:
+		taken = c.committedBytes - c.stackBytes + c.stackSpace
+	case commitCounts:
+		taken = c.committedBytes
+	}
+	h.goPace.Holds(n, taken)
 }
 
 // Entered tells that a host's call into the heap's runtime begins: what the

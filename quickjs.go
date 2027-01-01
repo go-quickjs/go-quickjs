@@ -700,6 +700,11 @@ func New(opts ...Option) *Runtime {
 // catch that, and the call that ran it returns ErrClosed. Like every other
 // method, Close is for the runtime's own goroutine; a host that must end a
 // runtime from another cancels the context it runs under.
+//
+// Where addresses have 32 bits a host may close so many runtimes, one after
+// another, that the addresses they had are short until Go's collector has run
+// once more: a Close waits for that then, a tenth of a second at the most. Where
+// they have 64 it never waits.
 func (r *Runtime) Close() error {
 	rt := r.rt
 	if rt != nil {

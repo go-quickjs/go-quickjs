@@ -181,9 +181,7 @@ func New(cfg Config) *Runtime {
 	if stackSize <= 0 {
 		stackSize = defaultStackSize
 		if heap.StackInGo || bits.UintSize == 32 {
-			// Taken whole, or of an address space of 2 or 3 GB; and only ever by
-			// the interpreter, whose frames have room in half of it.
-			stackSize /= 2
+			stackSize = shortStackSize
 		}
 	}
 	maxFrames := cfg.MaxCallDepth
@@ -272,7 +270,7 @@ func (r *Runtime) makeMainRealm() {
 		}
 		r.closeHeap()
 		if p := recover(); p == any(ErrMemoryLimit) {
-			r.initErr = &noHeapError{what: "globals"}
+			r.initErr = &noHeapError{what: "globals", err: r.heap.Refusal()}
 		} else if p != nil {
 			panic(p)
 		}

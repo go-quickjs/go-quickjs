@@ -1473,7 +1473,8 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Where:** the JIT's native frames (`internal/jit/mir`, `internal/vm`'s
   `StackEnd`). Recursion is bounded by the number of frames
   (`WithMaxCallDepth`, 8,192 by default) and by the value stack all frames
-  share (`WithStackSize`, 1,048,576 slots by default: 128 for each frame). A
+  share (`WithStackSize`, 1,048,576 slots by default where there is a JIT:
+  128 for each frame). A
   native frame holds the slots of its registers, of the values it keeps in
   memory and of the deepest chain of callees its code inlined.
 - **Effect:** with the JIT, a recursion whose native frames took more than 128

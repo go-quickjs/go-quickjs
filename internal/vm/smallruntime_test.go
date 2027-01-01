@@ -214,6 +214,57 @@ func TestDroppedRuntimesOfALargeHost(t *testing.T) {
 	}
 }
 
+// TestDroppedSmallRuntimes: a host with 100 MB of its own that makes one runtime
+// after another for a small script, and closes none, has room for each, and the
+// system sets no more aside for it than when a script's objects lay on Go's heap,
+// 240 MB. Each takes 0.3 MB for what it uses, by which Go's collector was asked
+// for so late that New was refused addresses on windows/386 after 236, and 0.9 GB
+// were set aside on windows/amd64.
+func TestDroppedSmallRuntimes(t *testing.T) {
+	// Serial: a process of its own, whose peak it measures.
+	if !countsJudged() || raceDetector || runtime.GOARCH == "wasm" {
+		t.Skip("judges how much is held, as the race detector's own memory has no part in")
+	}
+	if os.Getenv(droppedChild) == "" {
+		runAlone(t, "TestDroppedSmallRuntimes", "tiny", "GOGC=100", "GOMEMLIMIT=off")
+		return
+	}
+	dropRuntimes(t, 100<<20, 100, 700, 320, true)
+	if peak := memstat.PeakCommit() >> 20; peak > 320 {
+		t.Errorf("the system has set %d MB aside, want at most 320", peak)
+	}
+}
+
+// TestRefusedRuntimeHasTheDroppedFound: where addresses have 32 bits and no cycle of
+// Go's comes by itself, one is run for the mapping that the system refuses, and a host
+// that drops its runtimes goes on.
+func TestRefusedRuntimeHasTheDroppedFound(t *testing.T) {
+	// Serial: a process of its own.
+	if !chunkedHeap || runtime.GOARCH == "wasm" {
+		t.Skip("takes all the addresses there are")
+	}
+	if os.Getenv(droppedChild) == "" {
+		runAlone(t, "TestRefusedRuntimeHasTheDroppedFound", "refused", "GOGC=off", "GOMEMLIMIT=off")
+		return
+	}
+	var before, after runtime.MemStats
+	// Go's alone: its collector's cycles are counted.
+	runtime.ReadMemStats(&before)
+	fn := compileForTest(t, smallScript)
+	const made = 3000 // of which 4 GB have room for half
+	for range made {
+		if _, err := newTestRuntime(t, Config{}).Run(fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	// Some for each time that there was no room, as what the first finds goes with the next.
+	n := after.NumGC - before.NumGC
+	if t.Logf("%d cycles for %d runtimes", n, made); n == 0 || n > made/20 {
+		t.Errorf("want one at the least, and %d at the most", made/20)
+	}
+}
+
 // dropRuntimes makes runtimes of so many objects each and drops them, in a
 // host with ballast bytes of its own, and holds the process's peak. With wait
 // the host waits for a cycle that is asked for before it makes the next: the

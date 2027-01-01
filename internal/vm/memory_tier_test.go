@@ -236,8 +236,16 @@ func TestDeadRegistersOfARecord(t *testing.T) {
 // done with 8 MB it had in a variable, an argument or a temporary, end under a
 // limit of 64 MB, one at a time being all that is needed, in every tier; and
 // stops them where each reads its own again, if only where the call throws.
+//
+// Each makes 168 MB of Go's memory. Where an address has 32 bits they run one after
+// another, and beside no other heavy test: eight at once took 1.1 to 1.3 GB of the 2 GB
+// that a process may have.
 func TestMemoryLimitDeadRegisters(t *testing.T) {
 	t.Parallel()
+	inTurn := strconv.IntSize == 32
+	if inTurn {
+		heavy(t)
+	}
 	const sum = 21 * 8 << 20
 	for _, c := range []struct {
 		name, src string
@@ -257,7 +265,9 @@ func TestMemoryLimitDeadRegisters(t *testing.T) {
 		{"captured", `function f(n) { const b = new Uint8Array(8 << 20); const g = () => b.length; const k = n ? f(n - 1) : 0; return k + g() } f(20)`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
+			if !inTurn {
+				t.Parallel()
+			}
 			for _, tier := range []string{"the interpreter", "the JIT", "the JIT, warm"} {
 				if tier != "the interpreter" && !jitBuilt {
 					break

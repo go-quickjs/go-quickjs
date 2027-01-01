@@ -270,6 +270,139 @@ func TestMakeAwaits(t *testing.T) {
 	}
 }
 
+// TestMakeOfWhatWasDropped: a mapping is refused while nothing waits, but there are
+// runtimes that a cycle of Go's may find dropped. One is run, what it finds is given, and
+// the mapping is made of that, or of what the system has by then.
+func TestMakeOfWhatWasDropped(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		dropped bool
+		may     bool
+		found   func(s *system)
+		want    []string
+		base    uintptr
+		cycles  int
+	}{
+		{"none is there", false, true, nil, []string{"get"}, 0, 0},
+		{"no cycle may be run", true, false, nil, []string{"get"}, 0, 0},
+		{"nothing is found", true, true, func(*system) {}, []string{"get", "get"}, 0, 1},
+		{"what is found waits", true, true, func(s *system) { s.GiveLate(1000, 400) },
+			[]string{"get", "empty 1000+400"}, 1000, 1},
+		{"what is found has gone", true, true, func(s *system) { s.Give(1000, 100) },
+			[]string{"get", "release 1000+100", "get"}, 1, 1},
+	} {
+		s := newSystem(math.MaxUint64)
+		s.Dropped = func() (bool, func()) { return c.dropped, func() { c.found(s) } }
+		base, _, taken, err := s.Make(200, func() (uintptr, error) {
+			if s.said = append(s.said, "get"); slices.Contains(s.said, "release 1000+100") {
+				return 1, nil
+			}
+			return 0, errors.New("refused")
+		}, func() bool { return c.may })
+		s.says(t, c.name, c.want...)
+		if base != c.base || taken != (base == 1000) || (err == nil) != (base != 0) || s.cycles != c.cycles {
+			t.Errorf("%s: made at %d (taken %v, %v) with %d cycles, want %d with %d", c.name, base, taken, err, s.cycles, c.base, c.cycles)
+		}
+	}
+}
+
+// TestAskIfOver: where addresses are scarce a cycle is asked for as more wait for one than
+// may; as one that was asked for has ended, another for what was given meanwhile, if that is
+// an eighth of as much; and none otherwise, nor for what the system refuses to take.
+func TestAskIfOver(t *testing.T) {
+	t.Parallel()
+	s := newSystem(800)
+	asked := 0
+	s.in.ask = func() bool { asked++; return true }
+	check := func(when string, want int) {
+		t.Helper()
+		if asked != want {
+			t.Errorf("%s: %d cycles asked for, want %d", when, asked, want)
+		}
+		asked = 0
+	}
+	s.GiveLate(1000, 900)
+	check("addresses are not scarce", 0)
+	s.in.scarce = true
+	s.GiveLate(2000, 1)
+	check("901 bytes wait, of 800 that may", 1)
+	s.next(true)
+	s.GiveLate(3000, 200) // for the one after
+	check("a cycle marks", 1)
+	s.next(false)
+	s.in.look()
+	s.in.askIfOver(true)
+	check("it has ended, and 200 wait", 1)
+	s.next(true)
+	s.next(false)
+	s.in.look()
+	s.in.askIfOver(true)
+	check("the next has ended", 0)
+	if n := s.Waiting(); n != 0 {
+		t.Errorf("%d bytes wait still", n)
+	}
+	s.GiveLate(4000, 700)
+	s.next(true)
+	s.GiveLate(5000, 100)
+	s.next(false)
+	s.in.look()
+	s.in.askIfOver(true)
+	check("one that nobody asked for has ended", 0)
+	s.refused = "release"
+	s.next(true)
+	s.next(false)
+	for i := range 20 {
+		s.GiveLate(uintptr(6000+i), 100)
+		s.next(true)
+		s.next(false)
+		s.in.look()
+		s.in.askIfOver(true)
+	}
+	check("the system takes nothing back", 0)
+}
+
+// TestAwait: who has given more than may wait goes on once it has gone, and the last who has
+// any once all has, if as much was given in all. It does not wait where no cycle may be run,
+// or addresses are not scarce.
+func TestAwait(t *testing.T) {
+	// Serial: whether a cycle runs is the process's (gopace.Collecting).
+	for _, c := range []struct {
+		name        string
+		scarce      bool
+		last, hold  bool
+		gone        uint64 // what was given before, and has gone
+		bytes, left uint64
+	}{
+		{"more than may", true, false, false, 0, 900, 0},
+		{"as many as may", true, false, false, 900, 800, 800},
+		{"the last of many, an eighth and one", true, true, false, 700, 101, 0},
+		{"the last of many, an eighth", true, true, false, 701, 100, 100},
+		{"the last of few", true, true, false, 0, 800, 800},
+		{"none may be run", true, true, true, 0, 900, 900},
+		{"not scarce", false, true, false, 0, 900, 900},
+	} {
+		s := newSystem(800)
+		s.in.ended, s.in.marks = process.ended, func() bool { return false }
+		s.in.scarce, s.in.ask = c.scarce, process.ask
+		if c.hold {
+			defer gopace.Hold()()
+		}
+		for gopace.Collecting() { // for the case before, and this one's bytes would go with it
+			time.Sleep(100 * time.Microsecond)
+		}
+		s.in.put(waiting{sys: &s.System, base: 1000, size: c.bytes, due: s.in.ended() + 1})
+		s.in.given = c.gone + c.bytes
+		s.Await(time.Minute, c.last)
+		if n := s.Waiting(); n != c.left {
+			t.Errorf("%s: %d of %d bytes wait as it returns, want %d", c.name, n, c.bytes, c.left)
+		}
+		if n := s.in.givenSinceLast(); c.last && c.scarce && n != 0 {
+			t.Errorf("%s: %d bytes count as given since", c.name, n)
+		}
+	}
+}
+
 // TestMakeWhileAnotherReleases: a mapping is refused, and what waited is off the list by then,
 // another having looked, but the system does not have it back yet. That is waited for.
 func TestMakeWhileAnotherReleases(t *testing.T) {

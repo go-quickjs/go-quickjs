@@ -21,6 +21,8 @@ const osReserveAlign = 64 << 10
 // paced by it as by the rest, so that package gopace is told nothing of it.
 const goMemory = true
 
+const commitCounts = false
+
 // memHold keeps memory of Go's, of which else there is the address alone.
 type memHold []byte
 

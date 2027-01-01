@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/addrwait"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
@@ -27,10 +28,11 @@ const (
 
 	BlockSize = 32 << 10 // 32 KiB Immix block
 	BlockMask = BlockSize - 1
-	// ChunkSize is what a heap takes at a time: 2 MiB, 64 blocks. On
-	// WebAssembly, where what is taken is used though nothing touches it, it is
-	// 512 KiB, about what the globals need.
-	ChunkSize = 2 << 20 >> (2 * narrow)
+	// ChunkSize is what a heap takes at a time: 2 MiB, 64 blocks. Where an address
+	// has 32 bits it is 512 KiB, about what the globals need: all runtimes of a
+	// process share 2 to 4 GiB of addresses, and on WebAssembly what is taken is
+	// used though nothing touches it.
+	ChunkSize = 2 << 20 >> (2 * (1 - is64Bit))
 
 	MaxCageBytes    = uint64(32) << 30 // 32 GiB max addressed by uint32 Ref << 3
 	MinCageBytes    = uint64(64) << 20 // 64 MiB minimum fallback cage on 64-bit
@@ -150,13 +152,59 @@ func (h *ReserveHooks) system() *addrwait.System {
 			}
 			return err
 		},
+		Dropped: dropped,
 	}
 }
 
 var osSystem = &addrwait.System{
 	Empty:   func(base uintptr, size uint64) error { return osFence(memAt(base, size)) },
 	Release: osRelease,
+	Dropped: dropped,
 }
+
+// dropped is addrwait's System.Dropped: whether Go's next cycle may find runtimes that a host
+// has dropped, and what gives their memory back.
+func dropped() (may bool, end func()) {
+	made, begun := heapsMade.Load(), spanclock.Now()
+	return liveRuntimes.Load() > 1 && sought.due(made, begun), func() {
+		sought.is(made, begun, spanclock.Now())
+		gopace.EndDropped()
+		releases.Lock() // waits for those that a cleanup is at
+		defer releases.Unlock()
+	}
+}
+
+// refusedCycle is what is known of the last cycle of Go's that was run for a mapping that
+// the system had refused.
+type refusedCycle struct {
+	sync.Mutex
+	made        uint64        // the heaps that had been made as it began
+	ended, took time.Duration // when it ended, and how long it ran
+}
+
+// due reports whether another may find what that one did not. It may once a heap has been
+// made since, and the one that New is making is one. For a heap that grows it may at any
+// time, but one is not run again before nine times as long as the last ran has gone by: a
+// script that is refused memory again and again, in a process that keeps all its runtimes,
+// has them cost a tenth of the time at the most.
+func (f *refusedCycle) due(made uint64, now time.Duration) bool {
+	f.Lock()
+	defer f.Unlock()
+	return made != f.made || now-f.ended >= 9*f.took
+}
+
+func (f *refusedCycle) is(made uint64, begun, ended time.Duration) {
+	f.Lock()
+	defer f.Unlock()
+	f.made, f.ended, f.took = made, ended, ended-begun
+}
+
+var (
+	heapsMade atomic.Uint64 // the heaps ever made
+	sought    refusedCycle
+	// releases is read-locked while a cleanup or a Close gives mappings back.
+	releases sync.RWMutex
+)
 
 // memAt is the size bytes at base, which are no memory of Go's. The address is one the
 // system gave, so the value read through &base is a pointer no Go memory is at.
@@ -290,12 +338,53 @@ func (c *cage) newMapping(size uint64, get func(size uint64) ([]byte, error)) (m
 	}
 	e.base, e.size, taken, err = c.owner.set.sys.Make(size, func() (uintptr, error) {
 		mem, err := get(size)
+		if err == nil && is64Bit == 0 {
+			if err = c.leavesRoom(); err != nil {
+				_ = osRelease(sliceBase(mem), size)
+				return 0, err
+			}
+		}
 		return sliceBase(mem), err
 	}, c.mayRunCycle)
 	if err == nil {
 		mem = memAt(e.base, size)
 	}
+	c.refusal = err
 	return mem, e, taken, err
+}
+
+// commit asks the system for the memory behind mem.
+func (c *cage) commit(mem []byte) error {
+	c.refusal = c.hooks.commit(mem)
+	return c.refusal
+}
+
+// Refusal is why the system refused the heap the memory or the addresses it last asked
+// for, nil where it gave them: an allocation that finds none says no more than
+// ErrMemoryLimit.
+func (h *Heap) Refusal() error { return h.cage.refusal }
+
+// roomForGo is how much of the addresses a mapping is to leave in one piece where they have
+// 32 bits, or a sixteenth of what the heap may have where that is less. Without any, Go can
+// neither grow its heap nor begin a thread, as for a cycle of its collector, and ends the
+// process. So it is the engine that is refused, while the cycle that may find room can
+// still be run (addrwait's Make).
+const roomForGo = 64 << 20
+
+// leavesRoom returns the system's error where there is no such piece.
+func (c *cage) leavesRoom() error {
+	if h := c.hooks; h != nil && (h.MapChunk != nil || h.Reserve != nil) {
+		return nil // a test's memory
+	}
+	room := min(roomForGo, alignDown64(c.maxBytes32/16, osReserveAlign))
+	if room == 0 {
+		return nil
+	}
+	mem, err := osReserve(room)
+	if err != nil {
+		return err
+	}
+	return osRelease(sliceBase(mem), room)
 }
 
 // mayRunCycle reports whether a whole cycle of Go's may be run where memory for c is asked
@@ -336,6 +425,8 @@ func (s *mappingSet) count(alive bool) {
 
 // releaseAll releases every mapping in s that has not been (idempotent).
 func (s *mappingSet) releaseAll() {
+	releases.RLock()
+	defer releases.RUnlock()
 	for s.release(math.MaxInt) {
 	}
 }
@@ -411,6 +502,7 @@ func newMappingOwner(hooks *ReserveHooks, countLive bool) *mappingOwner {
 	}
 	if countLive {
 		liveRuntimes.Add(1)
+		heapsMade.Add(1)
 	}
 	set := &mappingSet{
 		hooks:   hooks,
@@ -495,7 +587,7 @@ type cageSpan struct {
 	size uint64
 }
 
-// cageChunk tracks one 2 MiB chunk of 64 Immix blocks.
+// cageChunk tracks one chunk of ChunkSize.
 type cageChunk struct {
 	off       uint64 // offset in 64-bit cage (0 on 32-bit)
 	slot      int    // which of the cage's slots it has, on 32-bit
@@ -518,6 +610,7 @@ type cage struct {
 	collects *bool // its heap's busy, once it has one
 
 	alsoUnlocked func() // Heap.AlsoUnlocked
+	refusal      error  // Heap.Refusal
 
 	// 64-bit cage state.
 	mem          []byte // aligned [0 : reservedSize]
@@ -550,6 +643,7 @@ type cage struct {
 	committedBytes uint64
 	givenBlocks    int    // the free blocks of committed chunks whose pages have gone back (Heap.GiveFree)
 	stackBytes     uint64 // the part that is the value stacks', most of it touched by nothing
+	stackSpace     uint64 // the addresses the value stacks have on 32-bit
 	maxBytes32     uint64 // the most a 32-bit runtime maps
 }
 
@@ -617,7 +711,7 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 		}
 		c.reserve = min(alignDown64(c.maxBytes32/8, ChunkSize), maxReserve)
 		// Map a 1-page anchor kept until close() so firstChunkPtr stays valid
-		// even when every 2 MiB chunk and LOS span is released back to the OS.
+		// even when every chunk and LOS span is released back to the OS.
 		anchorSz := osPageSize
 		if anchorSz < 4096 {
 			anchorSz = 4096
@@ -822,7 +916,7 @@ func (c *cage) mapChunk(size uint64) ([]byte, mappingEntry, error) {
 	set := c.owner.set
 	mem, e, taken, err := c.newMapping(size, c.hooks.mapChunk)
 	if taken {
-		if err = c.hooks.commit(mem); err != nil {
+		if err = c.commit(mem); err != nil {
 			mem = nil
 			set.giveBack(e)
 		}
@@ -884,7 +978,7 @@ func (c *cage) leaves(n uint64) bool {
 	return n <= free && (c.spent || free-n >= c.reserve)
 }
 
-// acquireChunk obtains a committed 2 MiB chunk of 64 32-KiB blocks.
+// acquireChunk obtains a committed chunk of ChunkSize.
 func (c *cage) acquireChunk() (*cageChunk, error) {
 	if is64Bit == 1 {
 		if !c.hasRoom(ChunkSize) {
@@ -894,7 +988,7 @@ func (c *cage) acquireChunk() (*cageChunk, error) {
 			ch := c.decommChunks[n-1]
 			c.decommChunks[n-1] = nil
 			c.decommChunks = c.decommChunks[:n-1]
-			if err := c.hooks.commit(ch.mem()); err != nil {
+			if err := c.commit(ch.mem()); err != nil {
 				c.decommChunks = append(c.decommChunks, ch)
 				return nil, err
 			}
@@ -909,7 +1003,7 @@ func (c *cage) acquireChunk() (*cageChunk, error) {
 		mem := c.mem[off : off+ChunkSize]
 		if c.chunkReady {
 			c.chunkReady = false
-		} else if err := c.hooks.commit(mem); err != nil {
+		} else if err := c.commit(mem); err != nil {
 			return nil, err
 		}
 		c.chunkNext += ChunkSize
@@ -925,7 +1019,7 @@ func (c *cage) acquireChunk() (*cageChunk, error) {
 	}
 
 	// 32-bit: map a new chunk aligned to BlockSize (32 KiB) by mapping
-	// ChunkSize + BlockSize and slicing the aligned 2 MiB window.
+	// ChunkSize + BlockSize and slicing the aligned window.
 	if !c.hasRoom(ChunkSize) {
 		return nil, ErrMemoryLimit
 	}
@@ -1134,6 +1228,7 @@ func (c *cage) reserveStackRegion(maxBytes uint64) (Ref, []byte, error) {
 	e.late = true
 	c.owner.set.add(e)
 	c.dir.insert(mem)
+	c.stackSpace += e.size
 	return Ref(e.base), mem, nil
 }
 
@@ -1142,7 +1237,7 @@ func (c *cage) commitStackPages(mem []byte, oldBytes, newBytes uint64) error {
 	if newBytes <= oldBytes {
 		return nil
 	}
-	if err := c.hooks.commit(mem[oldBytes:newBytes]); err != nil {
+	if err := c.commit(mem[oldBytes:newBytes]); err != nil {
 		return err
 	}
 	c.committedBytes += newBytes - oldBytes
@@ -1182,7 +1277,7 @@ func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, error) {
 			if sp.size >= spanSize {
 				off := sp.off
 				mem := c.mem[off : off+spanSize]
-				if err := c.hooks.commit(mem); err != nil {
+				if err := c.commit(mem); err != nil {
 					return 0, nil, err
 				}
 				if sp.size == spanSize {
@@ -1202,7 +1297,7 @@ func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, error) {
 		}
 		off := c.losFloor - spanSize
 		mem := c.mem[off : off+spanSize]
-		if err := c.hooks.commit(mem); err != nil {
+		if err := c.commit(mem); err != nil {
 			return 0, nil, err
 		}
 		c.losFloor = off

@@ -32,6 +32,12 @@ import (
 // which the system backs only as deep as a script's calls have reached.
 const defaultStackSize = 128 * defaultCallDepthLimit
 
+// shortStackSize is defaultStackSize where a stack is taken whole from the first, or
+// reserved in an address space of 2 to 4 GB that all runtimes of the process share:
+// 36 slots for each frame. Only the interpreter runs there, whose frames hold no other
+// function's slots: functions of up to some 28 variables reach the depth limit.
+const shortStackSize = 36 * defaultCallDepthLimit
+
 // stackFirst is how many slots the system is asked for as a runtime is made, 512 KB
 // where a slot has 8 bytes: room for some 8,000 calls of small functions.
 // Windows charges a process for all it has asked for, used or not.

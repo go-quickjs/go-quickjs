@@ -79,8 +79,8 @@ const (
 	look = 4 << 20
 	// goMinHeap is the smallest goal Go gives its heap at GOGC=100.
 	goMinHeap = 4 << 20
-	// step is how much more the engine heaps come to hold, together, between
-	// two looks at whether a cycle of Go's is due for it.
+	// step is how much more the engine heaps take, together, between two
+	// looks at whether a cycle of Go's is due for it.
 	step = 1 << 20
 )
 
@@ -95,7 +95,7 @@ var pace struct {
 	ending   []func() (more bool) // what is left to give back of dropped ones (EndsWith)
 }
 
-// moved is what the engine heaps have come to hold since the last look for it.
+// moved is what the engine heaps have taken since the last look for it.
 var moved atomic.Uint64
 
 // pacer is what the pace goes by.
@@ -106,8 +106,8 @@ type pacer struct {
 	engine  uint64 // what the engine heaps have allocated since Go's last cycle
 	inUse   uint64 // what the engine heaps have in use
 	dropped uint64 // what has died of what Go's last cycle found live (Dropped)
-	held    uint64 // what the engine heaps there are held at Go's last cycle
-	grown   uint64 // what those that may have been dropped have come to hold since
+	held    uint64 // what the engine heaps there are had taken at Go's last cycle
+	grown   uint64 // what those that may have been dropped have taken since
 	all     uint64 // what all of them hold now
 	near    bool   // Go's memory and theirs are near the limit
 	told    uint64 // more of what has died, told since the last look
@@ -149,11 +149,12 @@ type Heap struct {
 
 	// What the looks of others read.
 	holds atomic.Uint64 // the memory it has (Holds)
+	takes atomic.Uint64 // what it has taken of what the process runs out of
 	busy  atomic.Bool   // it has grown in a host's call that is not over
 
 	// With pace's lock held.
 	at   int    // where it is in pace.heaps
-	then uint64 // what it held at Go's last cycle
+	then uint64 // what it had taken at Go's last cycle
 	// What its last major collection found alive, the least one has since Go's last
 	// cycle, and how many values its host had been given then, and by that cycle (Found).
 	alive, least    uint64
@@ -213,7 +214,29 @@ func endDropped() {
 	endFor(endMost)
 }
 
+// ends is read-locked while memory of dropped runtimes is given back.
+var ends sync.RWMutex
+
+// EndDropped gives back at once, on the caller's goroutine, all that the runtimes have
+// which the last of Go's cycles found dropped, where that cycle is over, and waits for
+// who is at that already. It is for one that was refused memory.
+func EndDropped() {
+	pace.mu.Lock()
+	for i := len(pace.heaps) - 1; i >= 0; i-- {
+		if o := pace.heaps[i]; o.dead != nil && o.dead() {
+			o.leave()
+			pace.ending = append(pace.ending, o.end)
+		}
+	}
+	pace.mu.Unlock()
+	endFor(math.MaxInt64)
+	ends.Lock()
+	ends.Unlock() //nolint:staticcheck // waited for
+}
+
 func endFor(most time.Duration) {
+	ends.RLock()
+	defer ends.RUnlock()
 	for start := spanclock.Now(); ; {
 		pace.mu.Lock()
 		last := len(pace.ending) - 1
@@ -242,15 +265,19 @@ func endFor(most time.Duration) {
 // before anything else here is called, or not at all.
 var Marks func() bool
 
-// Holds tells what h has now of the system's memory, for its objects. What they
-// keep on Go's heap its collector counts itself, and what they keep elsewhere --
-// a WebAssembly memory's pages -- is in neither.
-func (h *Heap) Holds(n uint64) {
-	old := h.holds.Load()
+// Holds tells what h has now of the system's memory, for its objects, which counts
+// beside Go's own for its limit; and what it has taken of what the process runs out of
+// first, used or not, which counts for when a cycle is due: the same, or all that the
+// system has set aside for it, or its addresses. What the objects keep on Go's heap
+// its collector counts itself, and what they keep elsewhere -- a WebAssembly memory's
+// pages -- is in none of them.
+func (h *Heap) Holds(n, taken uint64) {
+	h.holds.Store(n)
+	n, old := taken, h.takes.Load()
 	if n == old {
 		return
 	}
-	h.holds.Store(n)
+	h.takes.Store(n)
 	if h.entered && !h.told {
 		h.told = true
 		h.busy.Store(true)
@@ -279,11 +306,17 @@ func (h *Heap) Found(alive, kept, given uint64) {
 }
 
 // HoldsLess tells that n bytes of what h has went back to the system while its
-// runtime was not in use. Any goroutine may call it.
+// runtime was not in use. Any goroutine may call it. Where more than that had been taken
+// for them a cycle may be due too early, until Holds says what is.
 func (h *Heap) HoldsLess(n uint64) {
+	less(&h.holds, n)
+	less(&h.takes, n)
+}
+
+func less(v *atomic.Uint64, n uint64) {
 	for {
-		old := h.holds.Load()
-		if h.holds.CompareAndSwap(old, old-min(n, old)) {
+		old := v.Load()
+		if v.CompareAndSwap(old, old-min(n, old)) {
 			return
 		}
 	}
@@ -555,7 +588,7 @@ func (h *Heap) settle() bool {
 			pace.ending = append(pace.ending, o.end)
 			continue
 		}
-		n := o.holds.Load()
+		n := o.takes.Load()
 		if g.cycles != pace.cycles {
 			o.then, o.least, o.givenYet = n, o.alive, o.given
 			if known {
@@ -572,7 +605,7 @@ func (h *Heap) settle() bool {
 			// before their goal: more is dropped until it is over.
 			held, grown = min(held, o.least), (o.alive-o.least)/3*4
 		}
-		pace.all += n
+		pace.all += o.holds.Load()
 		pace.held += held
 		pace.grown += grown
 	}

@@ -14,6 +14,10 @@ const osReserveAlign = 64 << 10 // Windows VirtualAlloc reservation granularity
 // goMemory is whether a heap's memory is of Go's heap.
 const goMemory = false
 
+// commitCounts is whether the system sets memory aside as it is committed, touched or
+// not: all processes' together may be no more than there is, with the page file.
+const commitCounts = true
+
 // memHold is nothing where memory is the system's: an address says where it is.
 type memHold struct{}
 

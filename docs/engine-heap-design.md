@@ -235,8 +235,10 @@ Each runtime on a 64-bit system reserves one range of addresses, which costs no
 memory until it is used: 32 GiB, all a `Ref` can reach. A runtime made while
 more than 512 are alive reserves 16 TiB divided by their number, so that
 thousands fit 47 bits (`TestHeapDefaultReservation`). On 32-bit there is no
-reservation: chunks of 2 MB are mapped as they are needed, aligned so that
-their blocks of 32 KB waste nothing.
+reservation: chunks of 512 KB are mapped as they are needed, each with one block of
+32 KB more to align it. A heap of 1 GiB takes 1.06 GiB of addresses so, and 1.13 on
+Windows, which gives them out by 64 KB. All runtimes of a process share 2 to 4 GB of
+them, of which a small one takes 2.8 MB: its stack and one chunk.
 
 32 GiB are the most one runtime's engine heap can have; buffers lie outside. A
 wider `Ref` would not fit the 4-byte fields of the [layouts](#layouts).
@@ -251,8 +253,8 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   No object lies past reference 0xFFF0_0000 (`objectsEnd`), which are the high
   halves of all values that are no numbers: a scan of [the goroutine's
   stack](#the-goroutines-stack) would take these for references.
-- Memory is committed and given back in chunks of 2 MB, never by the
-  block: on Linux that would use up `vm.max_map_count` at about 1 GiB, and
+- Memory is committed and given back in chunks of 2 MB (512 KB on 32-bit), never by
+  the block: on Linux that would use up `vm.max_map_count` at about 1 GiB, and
   Windows reserves by 64 KB. An idle chunk, like a large object's span, is
   given back with `MADV_DONTNEED` on Linux, which leaves it accessible, since
   memory of other rights would be a mapping of its own; by mapping it anew on
@@ -449,7 +451,14 @@ a runtime that is dropped and not closed too, and for one whose making failed.
   is counted, as more is given back and as a mapping is made. No goroutine stays
   for it, and no cycle is begun, but where the system refuses a mapping while
   something waits: then a whole one is run, and the system asked again
-  (`TestHeapsInTurnsWhileGoIsQuiet`). None is run within a collection of the
+  (`TestHeapsInTurnsWhileGoIsQuiet`). So it is where nothing waits but the
+  process has other runtimes, which a host may have dropped: what they had is given
+  back, or the mapping is made of it (`TestRefusedRuntimeHasTheDroppedFound`). For a
+  heap that grows such cycles have a tenth of the time at the most, where no
+  runtime is made between them (`refusedCycle`). On 64-bit a mapping is a runtime's
+  cage: where the system refuses the memory for a part of it, as Windows does
+  once all processes have as much set aside as there is, no cycle is run, and the
+  heap has the refusal. None is run within a collection of the
   heap, nor on Go's goroutine for cleanups or finalizers: the refusal stands
   there. That who asks for memory has no lock, for which others would wait as
   long, is looked at in the tests' builds alone (`gopace.CheckLocks`).
@@ -460,10 +469,24 @@ a runtime that is dropped and not closed too, and for one whose making failed.
   it stands still for as long as that takes (`TestGoHeapBesideWhatWaits`): no
   limit of the engine's ends it, and it lasts what is left of the mark. The longest
   in 20 runs of that test was 179 ms, beside a chain of four million pointers, which
-  Go's collector follows one by one, on a Ryzen 9 9950X3D2. Many
-  runtimes closed one after another may have more wait, no more than they had
-  themselves, until Go's next mark is over: a value stack each on 32-bit, and a
-  cage's addresses on 64-bit.
+  Go's collector follows one by one, on a Ryzen 9 9950X3D2.
+- *Many runtimes closed one after another* have more wait: a value stack each on
+  32-bit, a cage's addresses on 64-bit. On 32-bit Go's heap may want them next, and
+  runs no cycle for them. So one is asked for as more than those 128 MB wait; once it
+  has ended, another, if an eighth of that was given while it ran (`askIfOver`). The
+  `Close` that passes the bound waits for it, for a tenth of a second at the most, and
+  so does the one after which no runtime is left, if more than the bound was given
+  since there was none before and an eighth of it waits still (`Await`). A host that
+  makes, uses and closes one at a time has each made of what the last had, and neither
+  asks nor waits. On 64-bit what waits goes with Go's next cycle, whenever that is, and
+  no `Close` waits (`TestCloseWaitsWhereAddressesAreFew`).
+- *Go is left room.* On 32-bit a mapping is refused, as if the system had, unless
+  64 MB of addresses are left in one piece beside it (`roomForGo`,
+  `TestGoIsLeftRoom`), or a sixteenth of what the heap may have in a smaller space:
+  without any Go can neither begin the thread that its
+  collector asks for nor grow its heap, and the process ends where the engine would
+  have had an error. They are reserved and released again at each mapping, two calls
+  of the system, and nothing holds them in between.
 - *What the system refuses to take back* waits with the rest and is given back
   again after each cycle (`TestReleaseRefused`).
 
@@ -1318,7 +1341,9 @@ reads them whole.
 
 The value stack is a region of the cage, reserved at its largest size when the
 runtime is made and never swept, so an open cell can name a slot by `Ref`. On
-32-bit it is a mapping of its own. Its first 65,536 slots are committed then too, and
+32-bit it is a mapping of its own, of 294,912 slots by default where a cage has
+1,048,576: each runtime of a process takes those 2.25 MB of its 2 to 4 GB of
+addresses, used or not. Its first 65,536 slots are committed then too, and
 more as calls come past them: twice as many each time, up to `Config.StackSize`
 (`Runtime.growStack`, [calls.md](calls.md#the-stacks-room)). Windows charges a process
 for what it has committed, used or not. Nothing is written to it, so that it takes the
@@ -3235,7 +3260,11 @@ longer drives. Some things go by its cycles all the same, and package
   have been used, large objects, and WebAssembly memories that a script
   holds -- counts as allocated since, and what they held then as live, beside
   Go's own figures; once that is a growth of `GOGC` percent, a cycle is asked
-  for. A heap counts only where a cycle might free it: not the one that is
+  for. A small runtime uses 0.3 MB of its first chunk, and takes more of what the
+  process may run out of before: all of the chunk on Windows, which sets memory
+  aside as it is committed, and its addresses on 32-bit. That is what counts there
+  (`Heap.tellHeld`, `TestDroppedSmallRuntimes`); for a memory limit what is used
+  does everywhere. A heap counts only where a cycle might free it: not the one that is
   growing, nor another that has grown in a host's call that is not over. One
   that is kept counts for its growth once
   (`TestDroppedRuntimesOfALargeHost`). What a heap finds alive once a cycle has

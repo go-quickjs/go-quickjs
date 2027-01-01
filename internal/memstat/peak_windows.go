@@ -25,15 +25,22 @@ type processMemoryCounters struct {
 
 // PeakRSS is the most memory the process has had resident, in bytes: its
 // peak working set. It is 0 where the system does not say.
-func PeakRSS() uint64 {
+func PeakRSS() uint64 { return uint64(counters().peakWorkingSetSize) }
+
+// PeakCommit is the most memory the system has set aside for the process, in
+// bytes, touched or not: its peak commit charge. It is 0 where the system does
+// not say.
+func PeakCommit() uint64 { return uint64(counters().peakPagefileUsage) }
+
+// counters are all 0 where the system does not say.
+func counters() (c processMemoryCounters) {
 	h, err := syscall.GetCurrentProcess()
 	if err != nil {
-		return 0
+		return c
 	}
-	var c processMemoryCounters
 	c.cb = uint32(unsafe.Sizeof(c))
 	if r, _, _ := getProcessMemoryInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&c)), uintptr(c.cb)); r == 0 {
-		return 0
+		return processMemoryCounters{}
 	}
-	return uint64(c.peakWorkingSetSize)
+	return c
 }

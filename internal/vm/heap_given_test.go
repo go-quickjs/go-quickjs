@@ -162,8 +162,8 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 		return true
 	}
 	t.Run("half made, with no room for the globals", func(t *testing.T) {
-		if !refused(t, &heap.ReserveHooks{MaxCageBytes: 1 << 20}) && chunkedHeap {
-			t.Error("a runtime was made in 1 MB: the test shows nothing")
+		if !refused(t, &heap.ReserveHooks{MaxCageBytes: heap.ChunkSize}) && chunkedHeap {
+			t.Error("a runtime was made in one chunk: the test shows nothing")
 		}
 	})
 	// The system refuses memory at one commit after the other, until a runtime is made.

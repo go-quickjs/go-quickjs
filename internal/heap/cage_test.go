@@ -4,6 +4,7 @@ import (
 	"errors"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // TestHeapBuildsEverywhere verifies that internal/heap compiles and allocates
@@ -221,7 +222,7 @@ func TestHeapCageExhaustion(t *testing.T) {
 			},
 			MapChunk: func(size uint64) ([]byte, error) {
 				chunkCalls++
-				// Allow 1-page 32-bit anchor + first 2 MiB chunk, refuse second chunk.
+				// Allow 1-page 32-bit anchor + first chunk, refuse second chunk.
 				if chunkCalls >= 3 {
 					return nil, errors.New("simulated mapChunk failure")
 				}
@@ -244,7 +245,7 @@ func TestHeapCageExhaustion(t *testing.T) {
 			}
 		}
 
-		// Allocate past one 2 MiB chunk so the second chunk is refused.
+		// Allocate past one chunk so the second chunk is refused.
 		var gotErr error
 		for i := 0; i < 1024; i++ {
 			r, err := h.AllocRawArray(4000)
@@ -375,4 +376,24 @@ func TestHeap32BitMappingDir(t *testing.T) {
 	}
 	runtime.KeepAlive(b1)
 	runtime.KeepAlive(b2)
+}
+
+// TestCycleSoughtAgain: after a cycle of Go's that was run for a refused mapping the next
+// refusal has another once a heap has been made since that began, or nine times as long as it
+// ran has gone by.
+func TestCycleSoughtAgain(t *testing.T) {
+	t.Parallel()
+	var f refusedCycle
+	due := func(when string, made uint64, now time.Duration, want bool) {
+		t.Helper()
+		if got := f.due(made, now); got != want {
+			t.Errorf("%s: due %v, want %v", when, got, want)
+		}
+	}
+	due("none has run", 1, time.Hour, true)
+	f.is(5, 100, 110)
+	due("as it ended", 5, 110, false)
+	due("just before", 5, 199, false)
+	due("nine times as long after", 5, 200, true)
+	due("a heap was made as it ran", 6, 110, true)
 }

@@ -3,6 +3,7 @@
 package heap
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -75,7 +76,8 @@ func addressOrder(t *testing.T) string {
 		used = append(used, make([]byte, 8*mb))
 	}
 	defer runtime.KeepAlive(used)
-	h, err := New(Config{})
+	// A MapChunk of the test's, or the object is refused, which leaves Go no room (leavesRoom).
+	h, err := New(Config{Hooks: &ReserveHooks{MapChunk: osMapChunk}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +151,92 @@ func addressOrder(t *testing.T) string {
 	<-over
 	runtime.GC()
 	return said
+}
+
+// TestGoIsLeftRoom: a mapping that the system has the addresses for, but that would leave
+// Go no 64 MB of them in one piece, is refused as one it has none for: a heap is not made,
+// one that is there says its limit is reached and stands, and Go, which would end the
+// process, has room for its own heap and for threads. As the addresses are free again both
+// go on.
+func TestGoIsLeftRoom(t *testing.T) {
+	// Serial: runs cycles of Go's collector, if in a process of its own.
+	const child = "HEAP_TEST_ROOM_FOR_GO"
+	if os.Getenv(child) == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.v", "-test.run=^TestGoIsLeftRoom$")
+		cmd.Env = append(os.Environ(), child+"=1", "GOGC=100", "GOMAXPROCS=4", "GOMEMLIMIT=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%.4000s", err, out)
+		}
+		return
+	}
+	const mb = 1 << 20
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	liveRoots(h)
+	// All pieces of 64 MB are taken, and of the last one all but 16 MB amid it, which have room for a heap.
+	var taken []uintptr
+	for {
+		mem, err := osReserve(roomForGo)
+		if err != nil {
+			break
+		}
+		taken = append(taken, sliceBase(mem))
+	}
+	last := taken[len(taken)-1]
+	releaseAt(t, last, roomForGo)
+	reserveAt(t, last, 40*mb)
+	reserveAt(t, last+56*mb, 8*mb)
+	has := func(n uint64) bool {
+		mem, err := osReserve(n)
+		if err != nil {
+			return false
+		}
+		if err := osRelease(sliceBase(mem), n); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	if !has(16*mb) || has(roomForGo) {
+		t.Fatalf("the system has room for 16 MB: %v, for 64: %v; want the first alone", has(16*mb), has(roomForGo))
+	}
+
+	if other, err := New(Config{}); err == nil {
+		other.Close()
+		t.Error("a heap is made")
+	}
+	if _, err := h.AllocRawArray(1 << 17); !errors.Is(err, ErrMemoryLimit) || h.Refusal() == nil {
+		t.Errorf("a large object: %v, as the system said %v; want %v and why", err, h.Refusal(), ErrMemoryLimit)
+	}
+	h.VerifyHeap()
+	started := make(chan bool)
+	for range 8 {
+		go func() { runtime.LockOSThread(); started <- true }() // a thread each
+	}
+	for range 8 {
+		<-started
+	}
+	kept := make([]byte, 4*mb)
+	runtime.GC()
+	runtime.KeepAlive(kept)
+
+	for _, base := range taken[:2] {
+		releaseAt(t, base, roomForGo)
+	}
+	other, err := New(Config{})
+	if err != nil {
+		t.Fatalf("with 128 MB more: %v", err)
+	}
+	other.Close()
+	if _, err := h.AllocRawArray(1 << 17); err != nil {
+		t.Errorf("a large object, with 128 MB more: %v", err)
+	}
 }
 
 // newBlock is a block of Go's heap that has pointers.

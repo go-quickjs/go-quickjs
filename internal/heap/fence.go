@@ -168,7 +168,7 @@ func (c *cage) unfence(most uint64) bool {
 		switch {
 		case p.blk != nil:
 			at := p.blk.baseAddr - p.blk.chunk.base
-			if err := c.hooks.commit(p.blk.chunk.mem()[at : at+BlockSize]); err != nil {
+			if err := c.commit(p.blk.chunk.mem()[at : at+BlockSize]); err != nil {
 				panic(fmt.Sprintf("heap: a fenced block is not given again: %v", err))
 			}
 			p.blk.fenced = false

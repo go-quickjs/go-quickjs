@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -172,5 +173,42 @@ func TestLongArgumentsOnAFirstStack(t *testing.T) {
 				t.Errorf("%s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// TestDefaultStackAddresses: the stack a runtime reserves where its host gives no size
+// is as long as each frame of the depth limit may need with the JIT, and much shorter
+// where an address has 32 bits: all runtimes of a process share 2 to 4 GB there.
+func TestDefaultStackAddresses(t *testing.T) {
+	t.Parallel()
+	want := 128 * defaultCallDepthLimit
+	if chunkedHeap {
+		want = 36 * defaultCallDepthLimit
+	}
+	r := newTestRuntime(t, Config{})
+	if n := r.heapStack.Cap(); r.stackMax != want || int(n) < want || int(n) > want+want/64 {
+		t.Errorf("a stack of %d slots in %d, want %d", r.stackMax, n, want)
+	}
+}
+
+// TestSmallRuntimeAddresses: a runtime with the globals and a small script takes less
+// than 3 MB of addresses where they have 32 bits, so that a process has room for some
+// hundreds of them. It took 6 MB with chunks of 2 MB and a stack of 4.
+func TestSmallRuntimeAddresses(t *testing.T) {
+	t.Parallel()
+	if !chunkedHeap || runtime.GOARCH == "wasm" {
+		t.Skip("a cage reserves its addresses at once, and Go's memory has none of its own")
+	}
+	taken := uint64(0)
+	r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{OnRelease: func(_ uintptr, size uint64) { taken += size }}})
+	if _, err := entryRun(t, r, `var a = []; for (let i = 0; i < 100; i++) a.push({ i, s: "x" + i }); a.length`); err != nil {
+		t.Fatal(err)
+	}
+	r.BeginClose()
+	r.Close()
+	r.ReleaseClosed()
+	r.EndUse()
+	if taken < 2<<20 || taken > 3<<20 {
+		t.Errorf("the runtime had %d KB of addresses, want 2 to 3 MB", taken>>10)
 	}
 }

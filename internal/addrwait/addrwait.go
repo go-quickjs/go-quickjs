@@ -33,14 +33,17 @@
 // is refused. So who wants a mapping that nothing which waits is fit for, while more does
 // than may (most), waits for the end of the mark that runs. Where the system refuses the
 // mapping while anything waits, a cycle of Go's is run for it, one for a refusal: there may
-// be none for long, Go having little to collect. That is the one case in which the package
-// has one begun.
+// be none for long, Go having little to collect; and so where nothing waits, but a cycle may
+// find what nobody has given (System.Dropped). And where addresses have 32 bits one is
+// asked for as more wait than may, which Go's heap may want though no mapping is made.
 //
 // What the system refuses to take back waits too, and is given again at each such look.
 package addrwait
 
 import (
+	"math"
 	"math/bits"
+	"runtime"
 	"runtime/metrics"
 	"slices"
 	"sync"
@@ -61,6 +64,10 @@ type System struct {
 	// Release gives a range back, as it was given. It asks for no mapping (Make), which might
 	// wait for it.
 	Release func(base uintptr, size uint64) error
+	// Dropped is asked, where it is set, before a cycle of Go's is run for a mapping that the
+	// system has refused (Make): may says whether that may find mappings of this kind that
+	// nobody has given yet, and end has those given that it found, once it has ended.
+	Dropped func() (may bool, end func())
 
 	in *waits // a test's own
 }
@@ -83,6 +90,10 @@ type waits struct {
 	marks   func() bool   // whether Go marks
 	ended   func() uint64 // how many of its cycles have
 	collect func() bool   // runs a whole one (gopace.Run)
+	ask     func() bool   // has one run on a goroutine of its own, but where one so asked for is under way
+	asked   bool          // the cycle that runs, or ran last, was asked for here
+	scarce  bool          // addresses have 32 bits: no more than most are to wait
+	given   uint64        // the bytes that had to wait, since the last who had any was seen (Await)
 }
 
 // waiting is a range that has been given.
@@ -100,13 +111,18 @@ type waiting struct {
 // (39 bits).
 const most = 1 << (27 + 10*(bits.UintSize/64))
 
-var process = waits{most: most, collect: gopace.Run, marks: func() bool { return writeBarrier.enabled }, ended: func() uint64 {
+var process = waits{most: most, scarce: bits.UintSize == 32, collect: gopace.Run, ask: func() bool { return gopace.Collect(runtime.GC, nil) }, marks: func() bool { return writeBarrier.enabled }, ended: func() uint64 {
 	s := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
 	metrics.Read(s)
 	return s[0].Value.Uint64()
 }}
 
-func init() { gopace.EachCycle(process.look) }
+func init() {
+	gopace.EachCycle(func() (more bool) {
+		more = process.look()
+		return process.askIfOver(true) || more
+	})
+}
 
 // writeBarrier is the flag that compiled Go tests before it stores a pointer, set while
 // the collector marks. It is changed only with the world stopped: a goroutine that has
@@ -166,7 +182,93 @@ func (s *System) GiveLate(base uintptr, size uint64) {
 func (l *waits) wait(w waiting) {
 	w.full = w.sys.Empty(w.base, w.size) != nil
 	l.put(w)
+	l.mu.Lock()
+	l.given += w.size
+	l.mu.Unlock()
 	gopace.Passed() // has the next cycle counted, for look
+	l.askIfOver(false)
+}
+
+// askIfOver asks for a cycle of Go's where addresses have 32 bits and more of them wait for one
+// than may: Go's heap, which would end the process, may be the next to want them, and need
+// not run a cycle of its own for long. ended says that one has just ended: where that was
+// asked for here, another is for what was given while it ran, if that is an eighth of as much.
+func (l *waits) askIfOver(ended bool) (asked bool) {
+	most := l.limit()
+	if most == math.MaxUint64 {
+		return false
+	}
+	n := l.pending(most / 8)
+	l.mu.Lock()
+	over := n > most || ended && l.asked && n > most/8
+	if over || ended {
+		l.asked = over
+	}
+	l.mu.Unlock()
+	if over {
+		l.ask()
+	}
+	return over
+}
+
+// pending is how many bytes wait for a mark to end, or 0 where no more than least wait at
+// all. What the system has refused to take back waits for none.
+func (l *waits) pending(least uint64) (n uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.bytes <= least {
+		return 0
+	}
+	ended := l.ended()
+	for _, w := range l.list {
+		if w.due > ended {
+			n += w.size
+		}
+	}
+	return n
+}
+
+// Await waits, for as long as most at the most, until no more of s's ranges wait than may,
+// where addresses have 32 bits, and not at all where they have 64. It is for who has given
+// some: Go's heap may want them next. last says that nobody else has any to give: then no
+// more than an eighth of what may is to wait, if more than may has been given since nobody
+// had any before.
+func (s *System) Await(most time.Duration, last bool) {
+	l := s.waits()
+	n := l.limit()
+	if n == math.MaxUint64 {
+		return
+	}
+	if last && l.givenSinceLast() > n && l.pending(n/8) > n/8 {
+		n = 0
+	}
+	for end := time.Now().Add(most); l.pending(n) > n && time.Now().Before(end); {
+		// The one under way may have marked before the last was given.
+		if !gopace.Collecting() && !l.ask() && !gopace.Collecting() {
+			return // none may run (gopace.Hold)
+		}
+		time.Sleep(100 * time.Microsecond)
+		l.lookAll() // which waits for what another look is giving back
+	}
+}
+
+// givenSinceLast is how many bytes had to wait since it was last asked.
+func (l *waits) givenSinceLast() (n uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n, l.given = l.given, 0
+	return n
+}
+
+// limit is how many bytes may wait before a cycle is asked for: any number where addresses
+// have 64 bits.
+func (l *waits) limit() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.scarce {
+		return math.MaxUint64
+	}
+	return l.most
 }
 
 // put has w wait.
@@ -251,11 +353,27 @@ func (s *System) Make(size uint64, get func() (base uintptr, err error), may fun
 			return base, size, false, nil
 		}
 	}
-	if more {
-		ran := may() && l.collect()
-		if l.lookAll(); ran || l.gone.Load() != before {
-			base, err = get()
+	end := func() {}
+	if s.Dropped != nil {
+		var dropped bool
+		dropped, end = s.Dropped()
+		more = more || dropped
+	}
+	if !more {
+		return base, size, false, err
+	}
+	ran := may() && l.collect()
+	if ran {
+		end()
+	}
+	l.lookAll()
+	if ran {
+		if base, got = l.take(s, size, true); base != 0 {
+			return base, got, true, nil
 		}
+	}
+	if ran || l.gone.Load() != before {
+		base, err = get()
 	}
 	return base, size, false, err
 }

@@ -268,9 +268,12 @@ func heapsInTurns(t *testing.T) {
 	for range 48 {
 		heaps = append(heaps, made(stack))
 	}
+	// More wait than may: no cycle is to run for that, but for a refusal alone.
+	release := gopace.Hold()
 	for _, h := range heaps {
 		h.Close()
 	}
+	release()
 	if n := osSystem.Waiting(); n < 48*stack*8 {
 		t.Errorf("%d MB wait of 192 that were given back: the test shows nothing", n>>20)
 	}
@@ -278,9 +281,68 @@ func heapsInTurns(t *testing.T) {
 	slots := uint32(stack)
 	for cycles() == 0 && !t.Failed() {
 		slots *= 2
-		made(slots).Close()
+		h := made(slots)
+		release := gopace.Hold()
+		h.Close()
+		release()
 	}
 	fmt.Printf("a cycle ran for a value stack of %d MB\n", slots>>17)
+}
+
+// TestCloseWaitsWhereAddressesAreFew closes 200 heaps one after another, in a process whose
+// collector runs for nothing that Go allocates. Where addresses have 32 bits cycles are run
+// for those that wait, and few wait once the last has closed. Where they have 64 a Close
+// asks for no cycle and waits for none, though more wait than would be waited for by one
+// who makes a mapping.
+func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
+	// Serial: counts the cycles of a process of its own.
+	const child = "HEAP_TEST_CLOSE_WAITS"
+	if goMemory {
+		t.Skip("no address is given back")
+	}
+	if os.Getenv(child) == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.v", "-test.run=^TestCloseWaitsWhereAddressesAreFew$")
+		cmd.Env = append(os.Environ(), child+"=1", "GOGC=off", "GOMEMLIMIT=off")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Errorf("%v\n%.3000s", err, out)
+		}
+		t.Logf("%s", out)
+		return
+	}
+	var heaps []*Heap
+	for range 200 {
+		h, err := New(Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.NewValueStack(1 << 18); err != nil { // 2 MB
+			t.Fatal(err)
+		}
+		heaps = append(heaps, h)
+	}
+	longest := time.Duration(0)
+	for _, h := range heaps {
+		begun := time.Now()
+		h.Close()
+		longest = max(longest, time.Since(begun))
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	waiting := osSystem.Waiting()
+	t.Logf("%d cycles, %d MB wait still; the longest Close took %v", m.NumGC, waiting>>20, longest)
+	switch {
+	case is64Bit == 1 && m.NumGC != 0:
+		t.Error("a Close asked for a cycle")
+	case is64Bit == 1 && waiting < 1<<37:
+		t.Errorf("%d GB wait, want 128: the test shows nothing", waiting>>30)
+	case is64Bit == 0 && (m.NumGC == 0 || waiting > 16<<20):
+		t.Error("want a cycle at the least, and no more than 16 MB that wait")
+	}
 }
 
 // TestCycleForARefusal: where the system refuses a mapping while addresses wait, a cycle is
