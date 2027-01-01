@@ -410,14 +410,22 @@ func (m *messaging) cloneError(err any) error {
 
 // --- Ends ----------------------------------------------------------------------
 
-// enqueue queues a message on a port, and has its owner told if it is
-// listening -- or, for a close, whether it is listening or not.
+// enqueue queues a message on a port (put), and drops one for a port that has
+// closed.
 func (c *portCore) enqueue(msg portMsg) {
+	if !c.put(msg) {
+		dropMessages(msg)
+	}
+}
+
+// put queues a message on a port, and has its owner told if it is listening
+// -- or, for a close, whether it is listening or not. It reports false, with
+// nothing done, for a port that has closed.
+func (c *portCore) put(msg portMsg) bool {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		dropMessages(msg)
-		return
+		return false
 	}
 	c.queue = append(c.queue, msg)
 	owner := c.owner
@@ -429,6 +437,7 @@ func (c *portCore) enqueue(msg portMsg) {
 	if post {
 		owner.schedule()
 	}
+	return true
 }
 
 // schedule has the end's runtime dispatch the next message, from any
@@ -587,17 +596,55 @@ func (e *portEnd) close() {
 // disentangle closes a port's core, and tells the other end, after what this
 // one sent before: with the exit code, when this is a worker's end.
 func (c *portCore) disentangle(code int) {
-	c.mu.Lock()
-	peer, dropped := c.peer, c.queue
-	c.peer, c.closed, c.queue = nil, true, nil
-	c.mu.Unlock()
-	dropMessages(dropped...)
-	if peer != nil {
-		peer.mu.Lock()
-		peer.peer = nil
-		peer.mu.Unlock()
-		peer.enqueue(portMsg{kind: msgClose, code: code})
+	closePorts([]closingPort{{core: c, code: code}})
+}
+
+// closingPort is a port that closePorts is to close, or has closed, whose
+// other end, peer, is to be told once the ports in its messages are closed.
+type closingPort struct {
+	core, peer *portCore
+	code       int
+	closed     bool
+}
+
+// closePorts closes ports, the last of list first. A port that closes drops
+// the messages that it has not dispatched, and the ports inside them close
+// in their order, each with what its own messages hold, before its other end
+// is told: list is a work list, which they are put on the end of.
+func closePorts(list []closingPort) {
+	for len(list) != 0 {
+		last := &list[len(list)-1]
+		if last.closed {
+			peer, code := last.peer, last.code
+			*last = closingPort{}
+			list = list[:len(list)-1]
+			if peer != nil {
+				peer.mu.Lock()
+				peer.peer = nil
+				peer.mu.Unlock()
+				// A close has no ports in it, so one that has closed too drops nothing.
+				peer.put(portMsg{kind: msgClose, code: code})
+			}
+			continue
+		}
+		c := last.core
+		c.mu.Lock()
+		peer, dropped := c.peer, c.queue
+		c.peer, c.closed, c.queue = nil, true, nil
+		c.mu.Unlock()
+		last.peer, last.closed = peer, true
+		list = appendPorts(list, dropped)
 	}
+}
+
+// appendPorts puts the ports inside msgs on list, the first of them last.
+func appendPorts(list []closingPort, msgs []portMsg) []closingPort {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		for j := len(msgs[i].ports) - 1; j >= 0; j-- {
+			list = append(list, closingPort{core: msgs[i].ports[j]})
+		}
+	}
+	return list
 }
 
 // send queues word on the other end of a port, if it has one.
@@ -735,11 +782,7 @@ func unregisterBroadcast(name string, core *portCore) {
 // delivered, as node does: their other ends hear that they have closed,
 // rather than holding their loops open waiting on ports no runtime has.
 func dropMessages(msgs ...portMsg) {
-	for _, msg := range msgs {
-		for _, c := range msg.ports {
-			c.disentangle(0)
-		}
-	}
+	closePorts(appendPorts(nil, msgs))
 }
 
 // detach lets go of a port being posted: its messages wait in its queue for

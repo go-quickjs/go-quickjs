@@ -381,6 +381,35 @@ func TestDroppedMessagesClosePorts(t *testing.T) {
 	}
 }
 
+// TestPortsInMessagesCloseInOrder: the ports inside the messages that a port drops as it
+// closes close in the order in which they were posted, each after those that its own
+// messages hold, and the closed port's other end hears of it last.
+func TestPortsInMessagesCloseInOrder(t *testing.T) {
+	t.Parallel()
+	const src = `
+		const order = [];
+		// channel has a port to post, with messages in it that hold the ports given, and
+		// tells by its other end when it has closed.
+		function channel(name, ...messages) {
+			const c = new MessageChannel();
+			c.port1.onmessage = () => {};
+			c.port1.addEventListener("close", () => {
+				order.push(name);
+				if (name == "all") console.log(order.join(" "));
+			});
+			for (const ports of messages) c.port1.postMessage(null, ports);
+			return c.port2;
+		}
+		const port = channel("all",
+			[channel("a", [channel("a1")], [channel("a2"), channel("a3", [channel("a3x")])]), channel("b")],
+			[],
+			[channel("c", [], [channel("c1", [channel("c1x"), channel("c1y")])])]);
+		port.close();`
+	if out, _ := run(t, stdlib.Config{}, src); out != "a1 a2 a3x a3 a b c1x c1y c1 c all" {
+		t.Errorf("got %q", out)
+	}
+}
+
 // TestCloneLikeNode pins how the standard library's own objects clone, which
 // is what they do in Node: a URL, Headers, Request, Response, FormData and
 // MessageEvent cannot be; an AbortController, an Event, a TextDecoder,
