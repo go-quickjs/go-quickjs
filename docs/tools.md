@@ -23,6 +23,7 @@ them apart.
 | `jitdiff` | a crashed compile, a run that failed or answered wrong, at either build; no benchmark compared; an error | every flag of its table |
 | `placements compare` | a build off its layout, a run that failed, nothing compared; an error | whatever is slower; what `-force` lets go on |
 | `v8bench` | a run that throws, a name of `-suite` there is none of, `-want`'s answers, a crashed compile | every other count of `-jitreport`; `-mode score` |
+| `matrix` | a run that failed or did not come to its suite's total, an engine whose runner did not build, a suite there is none of, earlier runs in `-out`; an error | an engine the machine does not have; the micro-benchmarks that one side alone ran |
 | `manyruns` | a process that failed, of v8bench with `-want` | |
 | `layoutpad -check` | an anchor off its place; 4 for an equality function, 5 for both, 3 where it has no targets for the machine or the toolchain and checked nothing | |
 | `faultcheck` | a fault recovered; 2 for a package that did not build, a run none of whose packages passed, a `go test` that ended without a package to blame, a tag in `-sets` that no file asks for | a test that failed, where another package passed |
@@ -529,7 +530,8 @@ Where the OS gives a process CPUs of its own it runs two at once, on
 groups as `placements -parallel` finds them (`-parallel=false` one at a
 time). It keeps every run's output, what the machine and the engines
 were, and the tables, which `-report DIR` prints again without running
-anything. benchmarks.md ("How these were measured") gives the full
+anything. A run that failed is in no table: its output is kept as
+`*.failed.txt` and named after the tables. benchmarks.md ("How these were measured") gives the full
 command.
 
 ```sh
@@ -1562,7 +1564,7 @@ the spec scripts to run.
 `QJS_REGFORMS_RECORD`, the file to write.
 
 **Set by a test for its own children.** `CPUSET_PINNED_CHILD`,
-`GO_QUICKJS_HEARTBEAT`, `QJS_TEST_CACHE_NUM_CHILD`,
+`GO_QUICKJS_HEARTBEAT`, `MATRIX_FAKE_RUNNER`, `QJS_TEST_CACHE_NUM_CHILD`,
 `QJS_TEST_CACHE_NUM_NATIVE`, `QJS_TEST_DROPPED_CHILD`,
 `QJS_TEST_GENLEVEL_CHILD`, `QJS_TEST_KEPT_ARGS_CHILD`,
 `QJS_TEST_NATIVE_CLOBBER_CHILD`, `QJS_TEST_REHOME_CLOBBER_CHILD`,

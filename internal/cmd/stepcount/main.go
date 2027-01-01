@@ -6,7 +6,7 @@
 //
 //	go build -o /tmp/a ./internal/cmd/v8bench   # at the base; /tmp/b at the change
 //	go run ./internal/cmd/stepcount -at newRegGenerator -bin /tmp/a,/tmp/b -- \
-//		-bench micro -suite generator_create -mode micro -n 1
+//		-mode micro -suite generator_create -n 1
 //
 // The arguments after -- go to each program. -at names the function whose
 // arrivals begin and end a turn, by its symbol or the end of it after a dot

@@ -18,9 +18,13 @@
 // ran, and the micro-benchmarks' largest gaps either way.
 //
 // Engines it cannot find are left out: QuickJS where -qjs gives none and
-// none is on the PATH, Node where none is. goja runs the V8 suite and its
-// scores (-goja-suites says otherwise): it takes several times go-quickjs's
-// time, too long for Octane's.
+// none is on the PATH, Node where none is. An engine whose runner does not
+// build is left out too, and a run that fails, or that does not come to its
+// suite's total, is not in the tables: its output is kept as *.failed.txt.
+// Both are said again after the tables, and matrix then ends with 1, as
+// -report does for a directory that has such a run. goja runs the V8 suite
+// and its scores (-goja-suites says otherwise): it takes several times
+// go-quickjs's time, too long for Octane's.
 //
 // With -parallel, which is the default where the OS gives a process CPUs
 // of its own (Windows, Linux), two runs go at once, each on a group of
@@ -39,9 +43,10 @@
 // a speed of its own for its file, so each run is made, there, from a fresh
 // copy of its runner (-freshcopy). env.txt says which.
 //
-// Every run's output is kept in -out, with what the machine and the
-// engines are (env.txt), and the tables (tables.md); -report DIR prints
-// the tables of a directory again, without running anything.
+// Every run's output is kept in -out, which must have no earlier runs', with
+// what the machine and the engines are (env.txt), and the tables (tables.md);
+// -report DIR prints the tables of a directory again, without running
+// anything.
 package main
 
 import (
@@ -115,10 +120,18 @@ func run() error {
 	if *report != "" {
 		tables, err := render(*report, *microRows)
 		if err != nil {
-			return err
+			return errors.Join(err, leftOut(*report, nil))
 		}
 		fmt.Print(tables)
-		return nil
+		return leftOut(*report, nil)
+	}
+	wanted, err := suiteList("-suites", *suites)
+	if err != nil {
+		return err
+	}
+	gojaRuns, err := suiteList("-goja-suites", *gojaSuites)
+	if err != nil {
+		return err
 	}
 	root, err := repoRoot()
 	if err != nil {
@@ -126,6 +139,11 @@ func run() error {
 	}
 	if *out == "" {
 		*out = filepath.Join(os.TempDir(), "v8bench-matrix-"+time.Now().Format("20060102-150405"))
+	}
+	if old, err := keptRuns(*out); err != nil {
+		return err
+	} else if len(old) != 0 {
+		return fmt.Errorf("-out %s has the outputs of earlier runs, %s the first, which the tables would count in: give another", *out, old[0])
 	}
 	bin := filepath.Join(*out, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -153,7 +171,7 @@ func run() error {
 		"qjs":          {name: "qjs", title: "QuickJS", runner: exe("external"), args: []string{"-engine", "qjs", "-cmd", *qjs}, suites: allSuites},
 		"node-jitless": {name: "node-jitless", title: "Node --jitless", runner: exe("external"), args: []string{"-engine", "node", "-cmd", *node, "-arg", "--jitless"}, suites: allSuites},
 		"node":         {name: "node", title: "Node", runner: exe("external"), args: []string{"-engine", "node", "-cmd", *node}, suites: allSuites},
-		"goja":         {name: "goja", title: "goja", runner: exe("goja"), suites: strings.Split(*gojaSuites, ",")},
+		"goja":         {name: "goja", title: "goja", runner: exe("goja"), suites: gojaRuns},
 	}
 	var chosen []engine
 	for _, name := range strings.Split(*engines, ",") {
@@ -170,12 +188,6 @@ func run() error {
 		}
 		chosen = append(chosen, e)
 	}
-	wanted := strings.Split(*suites, ",")
-	for _, s := range wanted {
-		if !slices.Contains(allSuites, s) {
-			return fmt.Errorf("-suites: no suite %q", s)
-		}
-	}
 
 	// The runners, built from the checkout.
 	builds := map[string][]string{
@@ -190,6 +202,7 @@ func run() error {
 		loads = "at the runners' link addresses"
 	}
 	var usable []engine
+	var unbuilt []string
 	for _, e := range chosen {
 		if !built[e.runner] {
 			b := builds[e.runner]
@@ -206,6 +219,7 @@ func run() error {
 			fmt.Println("building", e.runner)
 			if err := cmd.Run(); err != nil {
 				fmt.Printf("left out: %s, whose runner did not build: %v\n", e.title, err)
+				unbuilt = append(unbuilt, e.title)
 				continue
 			}
 			if e.runner == exe("gq") || e.runner == exe("gqjit") {
@@ -302,7 +316,7 @@ func run() error {
 					args := runArgs(e, s, dirs[s], *nV8, n)
 					file := filepath.Join(*out, fmt.Sprintf("%s-%s-%d.txt", e.name, s, rep))
 					go func() {
-						errs[j] = runOne(filepath.Join(bin, e.runner), args, file, g)
+						errs[j] = runOne(filepath.Join(bin, e.runner), args, s, file, g)
 						done <- struct{}{}
 					}()
 				}
@@ -323,14 +337,69 @@ func run() error {
 	fmt.Printf("all runs: %.0f s\n\n", time.Since(start).Seconds())
 	tables, err := render(*out, *microRows)
 	if err != nil {
-		return err
+		return errors.Join(err, leftOut(*out, unbuilt))
 	}
 	if err := os.WriteFile(filepath.Join(*out, "tables.md"), []byte(tables), 0o644); err != nil {
 		return err
 	}
 	fmt.Print(tables)
 	fmt.Println("\nthe runs' outputs and the tables are in", *out)
-	return nil
+	return leftOut(*out, unbuilt)
+}
+
+// suiteList is the suites a flag's list names, or an error for one that there
+// is none of.
+func suiteList(flag, list string) ([]string, error) {
+	suites := strings.Split(list, ",")
+	for i, s := range suites {
+		suites[i] = strings.TrimSpace(s)
+		if !slices.Contains(allSuites, suites[i]) {
+			return nil, fmt.Errorf("%s: no suite %q", flag, suites[i])
+		}
+	}
+	return suites, nil
+}
+
+// A run's output is ENGINE-SUITE-RUN.txt, or with failedSuffix in place of .txt
+// where the run failed, which render does not read.
+const failedSuffix = ".failed.txt"
+
+var runFile = regexp.MustCompile(`^(.+)-(v8|octane|awfy|ssr|webtooling|micro|score)-(\d+)(\.failed)?\.txt$`)
+
+// keptRuns are the names of the runs' outputs in dir, if there is one.
+func keptRuns(dir string) ([]string, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var runs []string
+	for _, f := range files {
+		if runFile.MatchString(f.Name()) {
+			runs = append(runs, f.Name())
+		}
+	}
+	return runs, nil
+}
+
+// leftOut is an error that says what the tables of dir are without though it was
+// asked for: the runs that failed, and the engines unbuilt, whose runners did
+// not build.
+func leftOut(dir string, unbuilt []string) error {
+	runs, err := keptRuns(dir)
+	if err != nil {
+		return err
+	}
+	var says []string
+	if len(unbuilt) != 0 {
+		says = append(says, "the runner did not build of "+strings.Join(unbuilt, ", "))
+	}
+	if runs = slices.DeleteFunc(runs, func(f string) bool { return !strings.HasSuffix(f, failedSuffix) }); len(runs) != 0 {
+		says = append(says, "these runs failed: "+strings.Join(runs, ", "))
+	}
+	if len(says) == 0 {
+		return nil
+	}
+	return errors.New("the tables are not whole: " + strings.Join(says, "; "))
 }
 
 // runArgs is what a run of suite s on e is given.
@@ -351,9 +420,12 @@ func runArgs(e engine, s, dir string, nV8, nLong int) []string {
 // its runner.
 var freshCopy bool
 
-// runOne runs a runner once, on g if any, its output to file, what it
-// wrote to its standard error, if anything, beside it.
-func runOne(path string, args []string, file string, g cpuset.Set) error {
+// runOne runs a runner of suite once, on g if any, its output to file, what it
+// wrote to its standard error, if anything, beside it. A run that fails, or that
+// does not come to its suite's total, has its output in file with failedSuffix:
+// the V8 suite's own runner prints a benchmark's error among the scores, no
+// composite after them, and ends with 0.
+func runOne(path string, args []string, suite, file string, g cpuset.Set) error {
 	if freshCopy {
 		c, remove, err := fixedbase.FreshCopy(path)
 		if err != nil {
@@ -374,6 +446,17 @@ func runOne(path string, args []string, file string, g cpuset.Set) error {
 	}
 	if err == nil {
 		err = cmd.Wait()
+	}
+	if err == nil {
+		_, vals := figures(stdout.String(), suite)
+		if _, ok := vals["TOTAL"]; len(vals) == 0 {
+			err = errors.New("it printed no figure")
+		} else if !ok && suite != "micro" {
+			err = errors.New("it printed no total")
+		}
+	}
+	if err != nil {
+		file = strings.TrimSuffix(file, ".txt") + failedSuffix
 	}
 	werr := os.WriteFile(file, stdout.Bytes(), 0o644)
 	if stderr.Len() > 0 {
@@ -523,22 +606,21 @@ func figures(text, suite string) (names []string, vals map[string]float64) {
 
 // render is the tables of the runs kept in dir.
 func render(dir string, microRows int) (string, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*-*-*.txt"))
+	files, err := keptRuns(dir)
 	if err != nil {
 		return "", err
 	}
-	run := regexp.MustCompile(`^(.+)-(v8|octane|awfy|ssr|webtooling|micro|score)-(\d+)\.txt$`)
 	// res[suite][engine] is each run's figures; order the engines' and the
 	// benchmarks' order.
 	res := map[string]map[string][]map[string]float64{}
 	order := map[string][]string{}
 	var enginesSeen []string
 	for _, f := range files {
-		m := run.FindStringSubmatch(filepath.Base(f))
-		if m == nil {
+		m := runFile.FindStringSubmatch(f)
+		if m[4] != "" {
 			continue
 		}
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(filepath.Join(dir, f))
 		if err != nil {
 			return "", err
 		}
@@ -670,7 +752,9 @@ func render(dir string, microRows int) (string, error) {
 			b.WriteString("\n")
 		}
 	}
-	if mi := res["micro"]; mi != nil && mi["gq"] != nil && mi["qjs"] != nil {
+	if mi := res["micro"]; mi != nil && (mi["gq"] == nil || mi["qjs"] == nil) {
+		b.WriteString("\n### Micro-benchmarks\n\nNo table: it compares go-quickjs without the JIT with QuickJS, and there is no run of both. The runs' outputs have the times.\n")
+	} else if mi != nil {
 		best := func(runs []map[string]float64, n string) (float64, bool) {
 			v, ok := math.Inf(1), false
 			for _, r := range runs {
@@ -685,6 +769,7 @@ func render(dir string, microRows int) (string, error) {
 			g, q, by float64
 		}
 		var gaps []gap
+		var alone []string
 		for _, n := range order["micro"] {
 			g, gok := best(mi["gq"], n)
 			q, qok := best(mi["qjs"], n)
@@ -692,9 +777,15 @@ func render(dir string, microRows int) (string, error) {
 			// an operation's.
 			if gok && qok && q > 0 && n != "sort_bench" {
 				gaps = append(gaps, gap{n, g, q, g / q})
+			} else if gok != qok {
+				alone = append(alone, "`"+n+"`")
 			}
 		}
 		sort.SliceStable(gaps, func(i, j int) bool { return gaps[i].by > gaps[j].by })
+		if len(gaps) == 0 {
+			b.WriteString("\n### Micro-benchmarks\n\nNo table: go-quickjs and QuickJS ran no test in common.\n")
+			return b.String(), nil
+		}
 		logSum, slower, faster := 0.0, 0, 0
 		for _, x := range gaps {
 			logSum += math.Log(x.by)
@@ -719,6 +810,9 @@ func render(dir string, microRows int) (string, error) {
 				continue
 			}
 			fmt.Fprintf(&b, "| `%s` | %s ns | %s ns | %.2fx |\n", x.name, ns(x.g), ns(x.q), x.by)
+		}
+		if len(alone) != 0 {
+			fmt.Fprintf(&b, "\nNot compared, since only one of the two ran them: %s.\n", strings.Join(alone, ", "))
 		}
 	}
 	return b.String(), nil
