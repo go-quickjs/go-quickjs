@@ -193,6 +193,96 @@ func TestKeptValuesPutOffTheNext(t *testing.T) {
 	}
 }
 
+// TestDroppedGoBeforeTheNextCycle: where most of the values there were have been found
+// dropped, the heap is collected as the next cycle is asked for, and is not where they are
+// kept. One that marks in steps has a mark opened, and one that is open goes on.
+func TestDroppedGoBeforeTheNextCycle(t *testing.T) {
+	// Serial: forces collections (runtime.GC), and counts cycles asked for.
+	for _, keeps := range []bool{false, true} {
+		a := newAsking(t)
+		h := a.h
+		kept := cellList(1 << 20)
+		keep := func(c *RootCell) {
+			if keeps {
+				kept = append(kept, c)
+			}
+		}
+		h.CollectMajor()
+		majors := h.stats.MajorGCs
+		a.until(1<<20, keep)
+		a.cycle() // which finds these dropped, or not
+		if h.Safepoint(); h.stats.MajorGCs != majors {
+			t.Fatal("the heap is collected before the next cycle is due")
+		}
+		if n := a.until(1<<20, keep); n == 1<<20 {
+			t.Fatal("no cycle was asked for")
+		}
+		h.Safepoint()
+		if got := h.stats.MajorGCs != majors; got == keeps {
+			t.Errorf("kept=%t: the heap was collected as the next cycle was asked for: %t", keeps, got)
+		}
+		runtime.KeepAlive(kept)
+	}
+
+	// A heap that marks in steps. What one step is enough for may have ended by then.
+	a := newAsking(t)
+	h := a.h
+	h.cfg.Steps = StepMode{On: true, Small: true}
+	s, err := h.AllocFlatASCIIString(string(make([]byte, 2*stepsLeast)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.PinValue(StringValue(s))
+	h.CollectMajor()
+	drop := func(*RootCell) {}
+	a.until(1<<20, drop)
+	a.cycle()
+	for _, open := range []bool{false, true} {
+		if open && !h.steps.on {
+			h.CollectMinor()
+			h.openMark()
+		}
+		if h.steps.on != open {
+			t.Fatalf("a mark is open %t, want %t", h.steps.on, open)
+		}
+		majors, steps := h.stats.MajorGCs, h.steps.stats
+		if n := a.until(1<<20, drop); n == 1<<20 {
+			t.Fatal("no cycle was asked for")
+		}
+		h.Safepoint()
+		now := h.steps.stats
+		ended := now.Finished - steps.Finished
+		if strokes := h.stats.MajorGCs - majors - ended; strokes != 0 || now.Hurried != steps.Hurried {
+			t.Errorf("with a mark open %t: %d collections were made at a stroke, and %d marks ended so", open, strokes, now.Hurried-steps.Hurried)
+		}
+		if opened := now.Opened - steps.Opened; !open && opened != 1 || open && (opened != 0 || now.Steps == steps.Steps && ended == 0) {
+			t.Errorf("with a mark open %t: %d were opened, and %d steps made", open, opened, now.Steps-steps.Steps)
+		}
+		a.cycle()
+	}
+}
+
+// TestDistanceGoesByTheHeap: what the script keeps puts off the cycles for the host's values,
+// by as much as it is.
+func TestDistanceGoesByTheHeap(t *testing.T) {
+	// Serial: forces collections (runtime.GC), and reads Go's goal.
+	a := newAsking(t)
+	h := a.h
+	h.CollectMajor() // knows of the values there are
+	const own = 40 << 20
+	s, err := h.AllocFlatASCIIString(string(make([]byte, own)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.PinValue(StringValue(s))
+	h.CollectMajor()
+	runtime.GC()
+	percent := gopace.Goal(1<<30, 0) >> 20 // of 1024 MB
+	if dist, want := h.valuesDistance(), uint64(own)/1024*percent; dist < want || dist > want+want/4 {
+		t.Errorf("the distance is %d with %d bytes of the script's own, want %d or little more", dist, own, want)
+	}
+}
+
 // TestEndedCyclesAreReadOnce: how many cycles have ended is not read at each safepoint, for
 // which it takes a lock of the process's and allocates: not while Go marks and there is to be
 // no look, and once where the last look came before its cycle was told of.

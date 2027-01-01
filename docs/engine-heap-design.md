@@ -3296,8 +3296,14 @@ drops each result would keep them all. So the engine looks after it:
    and 16 MB. A value is known to be kept once a whole mark of Go's has found it alive
    by a weak pointer of its own. Where the kept are replaced within a few cycles, most
    are never known to be (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
-   `TestValuesOfAMarkCountForTheNext`). The cycle runs on a goroutine of its own, one at a
-   time in the process, and what it found is freed at the next safepoint.
+   `TestValuesOfAMarkCountForTheNext`, `TestDistanceGoesByTheHeap`). The cycle runs on a
+   goroutine of its own, one at a time in the process, and what it found is freed at the
+   next safepoint. Where the cycles before have found half of the values dropped that there
+   are, the heap is collected as the next is asked for, so that this one frees what those
+   had on Go's heap, and not the one after it. A heap large enough to mark in steps has a
+   mark opened there, or the one that is open goes on: the cycle does not wait for its end,
+   and what those had on Go's heap goes with the one after it there
+   (`TestDroppedGoBeforeTheNextCycle`).
 
    What counts is the value: its cell, its slot and its share of the weak pointers
    (`TestValuesWeighTheirWeakPointers`), 58 bytes where none is kept and up to 156. It

@@ -1175,6 +1175,11 @@ func (h *Heap) AskOften() {
 
 // askForValues asks for a cycle of Go's once the values given since the last began to mark
 // have come to the distance.
+//
+// Where the cycles before have found half of the values dead that there are, or more, the
+// heap is collected as well, so that this one frees what they had on Go's heap, and not the
+// next. The distance is no less than what lives here: a large heap is marked for that once
+// in so much. One that marks in steps has a mark opened, which the cycle does not wait for.
 func (h *Heap) askForValues() {
 	t := &h.hostRoots
 	a := &t.asks
@@ -1183,9 +1188,14 @@ func (h *Heap) askForValues() {
 	if made < askValues || n < askLeast || n-a.last < askAgain && a.last != 0 {
 		return
 	}
-	if a.last = n; n >= h.valuesDistance() {
-		h.triggerBackgroundGoGC()
+	if a.last = n; n < h.valuesDistance() {
+		return
 	}
+	if 2*(t.found-t.foundThen) >= uint64(t.liveCount) && !gopace.Collecting() && h.noGC == 0 {
+		t.told = true // as Giving does for what a cycle has found
+		h.setDue()
+	}
+	h.triggerBackgroundGoGC()
 }
 
 // markHostRoots visits the host's values for a major collection, but for the youngest
