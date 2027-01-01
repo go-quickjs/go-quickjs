@@ -180,6 +180,11 @@ func (r *Runtime) BeginUse() {
 	r.uses++
 }
 
+// InUse reports whether a call of the host's has the runtime (EnterEntry,
+// BeginUse), as every function has that a script calls. It is asked on the
+// goroutine that would have it.
+func (r *Runtime) InUse() bool { return r.entryDepth != 0 }
+
 // BeginClose is BeginUse for the call that closes the runtime.
 func (r *Runtime) BeginClose() {
 	if r.entryDepth == 0 {

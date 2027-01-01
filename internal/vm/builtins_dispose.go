@@ -26,9 +26,6 @@ type disposableResource struct {
 // disposeCapability is a stack of resources waiting to be disposed of.
 type disposeCapability struct {
 	stack []disposableResource
-	// at is what disposeResources is at work with, of the stack it has taken:
-	// one at a time, as a stack is disposed of once.
-	at syncDisposal
 }
 
 // disposableStackData is a DisposableStack's or an AsyncDisposableStack's
@@ -157,16 +154,39 @@ func (r *Runtime) suppress(completion, err error) error {
 // disposeResources disposes of a stack whose resources are all sync, and
 // returns the completion as it stands at the end: the one it was given, or
 // what the disposers threw.
+//
+// The resources stay in the capability until the last disposer has run: its
+// owner, a using scope in its frame's register or the DisposableStack that is
+// a built-in's this, has the collector read them there. No script sees them,
+// the stack having been said to be disposed of.
 func (r *Runtime) disposeResources(c *disposeCapability, completion error) error {
-	d := &c.at
-	d.stack, d.completion = c.stack, completion
+	if completion != nil {
+		return r.disposeThrowing(c, len(c.stack), completion)
+	}
+	for i := len(c.stack) - 1; i >= 0; i-- {
+		res := &c.stack[i]
+		if _, err := r.callScriptMethod(res.method, res.value, nil); err != nil {
+			if _, ok := err.(*Thrown); !ok {
+				c.stack = nil
+				return err
+			}
+			return r.disposeThrowing(c, i, err)
+		}
+	}
 	c.stack = nil
+	return nil
+}
+
+// disposeThrowing is disposeResources of the first n resources, with a
+// completion, which nothing but Go's memory has.
+func (r *Runtime) disposeThrowing(c *disposeCapability, n int, completion error) error {
+	d := &heldCompletion{completion}
 	sc := r.openHeld()
 	r.hold(d)
-	for i := len(d.stack) - 1; i >= 0; i-- {
-		res := &d.stack[i]
+	for i := n - 1; i >= 0; i-- {
+		res := &c.stack[i]
 		if _, err := r.callScriptMethod(res.method, res.value, nil); err != nil {
-			d.completion = r.suppress(d.completion, err)
+			d.err = r.suppress(d.err, err)
 			if _, ok := err.(*Thrown); !ok {
 				break
 			}
@@ -175,20 +195,14 @@ func (r *Runtime) disposeResources(c *disposeCapability, completion error) error
 	// As callNative's, with no defer: a panic drops what is held with the
 	// entry it ends.
 	r.closeHeld(sc)
-	completion = d.completion
-	d.stack, d.completion = nil, nil
-	return completion
+	c.stack = nil
+	return d.err
 }
 
-// syncDisposal is what disposeResources is at work with.
-type syncDisposal struct {
-	stack      []disposableResource
-	completion error
-}
+// heldCompletion is a completion that disposers still to run may add to.
+type heldCompletion struct{ err error }
 
-func (d *syncDisposal) traceHeld(v *heap.Visitor) {
-	(&disposeAsyncState{stack: d.stack, completion: d.completion}).TracePayload(v)
-}
+func (d *heldCompletion) traceHeld(v *heap.Visitor) { visitThrown(v, d.err) }
 
 // disposeResourcesAsync disposes of a stack that may hold async resources,
 // awaiting each as the specification does, and calls finish with the

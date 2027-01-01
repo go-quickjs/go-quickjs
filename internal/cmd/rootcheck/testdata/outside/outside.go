@@ -97,3 +97,10 @@ func withinOften(r *sample.Runtime) {
 	r.Collect()
 	sample.Use(vs...)
 }
+
+func bare(x any) {
+	sample.Bare = func(any) sample.Value { return 0 }
+	sample.Use(sample.Bare(x)) // bare
+	f := sample.Bare           // bare
+	sample.Use(f(x))
+}

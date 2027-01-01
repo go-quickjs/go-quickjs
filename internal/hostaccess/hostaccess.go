@@ -25,11 +25,20 @@ var (
 	// it first.
 	Usable func(rt any) error
 	// Wrap is a VM value as the quickjs.Value of a *quickjs.Runtime, and
-	// Unwrap the VM value of a quickjs.Value. ValueVM is the VM runtime
-	// owning a quickjs.Value, or nil for a primitive made without one.
+	// Pinned the VM value of a quickjs.Value, undefined for one that was
+	// released or whose runtime is closed. What it names is kept until the
+	// scope that is open is closed, whatever becomes of the quickjs.Value: a
+	// function a script calls has one, and what else asks opens it
+	// (vm.Runtime's OpenHeld). It panics where nobody has the runtime
+	// (EnterEntry, BeginUse), when a collection may come on another goroutine
+	// at any time. ValueVM is the VM runtime owning a quickjs.Value, or nil
+	// for a primitive made without one.
 	Wrap    func(rt any, v vm.Value) any
-	Unwrap  func(v any) vm.Value
+	Pinned  func(v any) vm.Value
 	ValueVM func(v any) *vm.Runtime
+	// Unwrap is Pinned with nothing kept and nothing asked, for tests alone
+	// (internal/cmd/rootcheck).
+	Unwrap func(v any) vm.Value
 	// EvalInternal evaluates a script of the module's own in a
 	// *quickjs.Runtime, as EvalFile does but compiled as though the runtime
 	// had no debugger: one made WithDebugger neither lists it nor stops in

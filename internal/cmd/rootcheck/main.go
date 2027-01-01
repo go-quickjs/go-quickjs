@@ -114,6 +114,9 @@ func main() {
 	for _, h := range check(p, r) {
 		fmt.Println(h.String(p))
 	}
+	for _, l := range bareUses(p, vmBare()) {
+		fmt.Println(l)
+	}
 }
 
 func set(names ...string) map[string]bool {
@@ -155,7 +158,7 @@ func vmRules() rules {
 			"DebugPause", "DebugFrame"),
 		safe: set("Float", "Int", "Bool",
 			// These hold what they give until the built-in returns.
-			"inspector.session.properties",
+			"inspector.session.properties", "hostaccess.Pinned",
 			"Runtime.setPair", "Runtime.openKeys", "Runtime.newTypedSource", "Runtime.newHeldList", "Runtime.IterateValues", "snapshot",
 			// A view of the array's storage, in the engine's own heap, whose address
 			// in a variable keeps it.

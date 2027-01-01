@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -27,17 +26,7 @@ var valueReadsHeld = map[string]string{
 	"encodeValue":   "for a caller that has the runtime: the Value it converts is in memory the caller has",
 	"vmValue":       "for a caller that has the runtime",
 	"thrownGoError": "for a caller that has the runtime: what a Go function returned to a script",
-	"init":          "hostaccess.Unwrap, whose callers are unwrapsHeld",
-}
-
-// unwrapsHeld are the callers of hostaccess.Unwrap, which gives what a Value names,
-// and what keeps that.
-var unwrapsHeld = map[string]string{
-	"stdlib/webapis.go":        "a function a script calls, which has the runtime",
-	"stdlib/crypto.go":         "functions a script calls",
-	"stdlib/buffers.go":        "functions a script calls, and valueIsBuffer, which keeps the Value",
-	"wasm/wasmjs/streaming.go": "under a script's call",
-	"inspector/console.go":     "a function a script calls",
+	"init":          "hostaccess.Unwrap, which only tests may call (internal/cmd/rootcheck)",
 }
 
 // valueWords are the methods of a vm.Value that read its own bits and no heap.
@@ -146,32 +135,46 @@ func TestReadsOfValuesKeepThem(t *testing.T) {
 			t.Errorf("valueReadsHeld lists %s, which needs it no longer", name)
 		}
 	}
-	unwraps := map[string]bool{}
-	for _, dir := range []string{"stdlib", "wasm", "inspector", "cmd", "internal"} {
-		err := filepath.WalkDir(dir, func(path string, _ os.DirEntry, err error) error {
-			if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return err
-			}
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			if path = filepath.ToSlash(path); strings.Contains(string(b), "hostaccess.Unwrap(") {
-				if unwraps[path] = true; unwrapsHeld[path] == "" {
-					t.Errorf("%s calls hostaccess.Unwrap: say in unwrapsHeld what keeps the Value until the runtime is held", path)
-				}
-			}
-			return nil
-		})
+}
+
+// hostaccess.Pinned keeps what it gives though the Value is gone, until the scope is
+// closed, and gives nothing while nobody has the runtime.
+func TestPinnedValue(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	r := hostaccess.VM(rt)
+	made := func(src string) quickjs.Value {
+		v, err := rt.Eval(src)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return v
 	}
-	for path := range unwrapsHeld {
-		if !unwraps[path] {
-			t.Errorf("unwrapsHeld lists %s, which calls hostaccess.Unwrap no longer", path)
-		}
+	v := made(`({ s: "text " + 1 })`)
+	func() {
+		defer func() {
+			if p := recover(); p != "hostaccess.Pinned: nobody has the value's runtime" {
+				t.Errorf("with nobody in the runtime: panic %v", p)
+			}
+		}()
+		hostaccess.Pinned(v)
+	}()
+	r.BeginUse()
+	r.Heap().SetChecks(heap.Checks{Poison: true})
+	sc := r.OpenHeld()
+	held := hostaccess.Pinned(v)
+	v.Release()
+	if got := hostaccess.Pinned(v); !got.IsUndefined() {
+		t.Error("a released Value is not undefined")
 	}
+	r.Heap().CollectMajor()
+	s, err := r.GetProp(held, r.Intern("s"))
+	if err != nil || !s.IsString() || r.StrCopyGo(s.String()) != "text 1" {
+		t.Errorf("after a collection: %v, %v", s, err)
+	}
+	r.CloseHeld(sc)
+	r.EndUse()
 }
 
 // Values are dropped right after the one call each is made for, while Go's collector

@@ -241,7 +241,8 @@ func (c *cryptoHost) randomBytes(n int) (quickjs.Value, error) {
 // elements of a typed array from offset, or bytes of a buffer or a DataView,
 // and all from offset where size, undefined or a number, is undefined.
 func (c *cryptoHost) randomFill(v quickjs.Value, offset float64, size quickjs.Value) error {
-	b, err := c.buffers.writable(hostaccess.Unwrap(v))
+	view := hostaccess.Pinned(v)
+	b, err := c.buffers.writable(view)
 	if err != nil {
 		return err
 	}
@@ -258,7 +259,7 @@ func (c *cryptoHost) randomFill(v quickjs.Value, offset float64, size quickjs.Va
 	if !(from >= 0 && n >= 0 && from+n <= float64(len(b))) {
 		return c.rt.Throw(c.rt.NewError("RangeError", "the offset or the size is past the end of the view"))
 	}
-	return c.buffers.fill(hostaccess.Unwrap(v), int(from), int(n), c.random)
+	return c.buffers.fill(view, int(from), int(n), c.random)
 }
 
 // randomInt is uniform over [min, max), which is what makes it worth asking a

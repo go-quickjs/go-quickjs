@@ -50,8 +50,9 @@ goroutine](engine-heap-design.md#a-collection-while-the-host-is-away). So what a
 host can call, or a package that `hostaccess` gives the VM to, has the runtime
 first: by `EnterEntry` where it may run script, by `BeginUse` and `EndUse` where it
 only reads the runtime, or writes something a collection reads. And what reads a
-public value (its field `v`, `hostaccess.Unwrap`) keeps it until then
-(`Value.keep`).
+public value (its field `v`) keeps it until then (`Value.keep`). A package outside
+asks for it by `hostaccess.Pinned`, which panics where nobody has the runtime and
+keeps what it gives until the scope that is open is closed (section 2).
 
 What a collection finds of Go's side
 ([Go code and the collector](engine-heap-design.md#go-code-and-the-collector)):
@@ -521,7 +522,7 @@ finds a breach of it for certain.
 | a barrier for a store into an object, a cell or an element, native code's too (3, 10) | `QJS_GC_VERIFY_MINOR`; marks held open; `TestUnrememberedIsFound`, `TestLayoutsAreTold` and `TestJITLayoutsAreTold` hold the look to finding each kind |
 | a flag that has a tracer visit more is told of (3) | only a run that sets it, with `QJS_GC_VERIFY_MINOR` or marks held open |
 | a call of the host's has the runtime (1) | `TestEveryMethodBesideACollection` and `TestLibraryBesideACollection` with the race detector; every exported method is asked for |
-| a public value is kept until its reader has the runtime (1) | `TestReadsOfValuesKeepThem`, over the package's source |
+| a public value is kept until its reader has the runtime (1) | `TestReadsOfValuesKeepThem`, over the package's source; outside it `hostaccess.Pinned` asks, and `rootcheck -outside` finds the use of `hostaccess.Unwrap`, which does not |
 | a weak name is told of while a mark is open (3) | marks held open with poison (the clean records are asked again) |
 | a field that hides an address in a `uintptr` (4) | `TestHeapInventory` |
 | a weak list or table keeps no dead name (5) | `TestNoDeadNames`, `checkCachesListed`, `checkJITListed`, `QJS_HEAP_VERIFY` |

@@ -111,7 +111,7 @@ func (a *api) streamingHelpers() (stream, then vm.Value, err error) {
 		if err != nil {
 			return vm.Undefined, vm.Undefined, err
 		}
-		arr := hostaccess.Unwrap(v)
+		arr := hostaccess.Pinned(v)
 		s, err := a.rt.GetProp(arr, a.rt.Intern("0"))
 		if err != nil {
 			return vm.Undefined, vm.Undefined, err

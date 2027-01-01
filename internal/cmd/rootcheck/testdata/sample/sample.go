@@ -417,3 +417,6 @@ func (r *Runtime) EnterNoGC() {}
 func (r *Runtime) LeaveNoGC() {}
 
 func Use(vs ...Value) {}
+
+// Bare gives a reference that nothing keeps.
+var Bare func(x any) Value

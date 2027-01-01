@@ -1078,6 +1078,20 @@ func init() {
 		}
 		return val.v
 	}
+	hostaccess.Pinned = func(v any) vm.Value {
+		val := v.(Value)
+		if val.closed() {
+			return vm.Undefined
+		}
+		if val.rt != nil {
+			if !val.rt.InUse() {
+				panic("hostaccess.Pinned: nobody has the value's runtime")
+			}
+			val.rt.HoldValue(val.v)
+			val.keep()
+		}
+		return val.v
+	}
 	hostaccess.ValueVM = func(v any) *vm.Runtime { return v.(Value).rt }
 	hostaccess.SetUncalled = func(rt any, u regcomp.Uncalled) { rt.(*Runtime).uncalled = u }
 	hostaccess.EvalInternal = func(rt any, name, src string) (any, error) {

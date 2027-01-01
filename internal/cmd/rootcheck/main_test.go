@@ -60,7 +60,8 @@ func around() (dirs []string) {
 // around package vm: the public one, the standard library, WebAssembly's
 // bridge, the inspector and the command. They hold what they must by the
 // functions vm exports for it (OpenHeld, HoldValue, HoldValues, HoldUntil), or
-// hold collections off. Code of the host's that they call may collect.
+// hold collections off. Code of the host's that they call may collect. None of
+// them asks for a reference that nothing keeps (vmBare).
 func TestNoReferenceHeldOutside(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
@@ -77,6 +78,9 @@ func TestNoReferenceHeldOutside(t *testing.T) {
 			r.words = true
 			for _, h := range check(p, r) {
 				t.Error(h.String(p))
+			}
+			for _, l := range bareUses(p, vmBare()) {
+				t.Error(l)
 			}
 			for at, why := range p.notes {
 				if len(why) < 8 {
@@ -107,7 +111,7 @@ func TestRulesName(t *testing.T) {
 	}
 	for id, o := range p.info.Defs {
 		if v, ok := o.(*types.Var); ok && isFunc(v.Type()) {
-			have[id.Name] = true
+			have[id.Name], have[p.name(v, id.Name)] = true, true
 		}
 	}
 	names := map[string]bool{}
@@ -123,7 +127,7 @@ func TestRulesName(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks} {
+	for _, m := range []map[string]bool{r.pins, r.closes, r.lists, r.cut, r.safe, r.through, r.sinks, vmBare()} {
 		for n := range m {
 			if strings.HasPrefix(n, "Heap.") || strings.HasPrefix(n, "heap.") || strings.HasPrefix(n, "Handle.") || strings.HasPrefix(n, "Value.") || n == "Grow" {
 				continue // the heap's, and the standard library's
@@ -177,6 +181,32 @@ func TestSample(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestBareSample holds bareUses to the sample's lines that call Bare or take it,
+// and to none where it is set.
+func TestBareSample(t *testing.T) {
+	t.Parallel()
+	p, err := loadAll(filepath.Join("testdata", "sample"), "", filepath.Join("testdata", "outside"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join("testdata", "outside", "outside.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wants, got []string
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// bare") {
+			wants = append(wants, "outside/outside.go:"+strconv.Itoa(i+1))
+		}
+	}
+	for _, l := range bareUses(p, set("Bare")) {
+		got = append(got, strings.Join(strings.Split(l, ":")[:2], ":"))
+	}
+	if len(wants) != 2 || !slices.Equal(got, wants) {
+		t.Errorf("found %q, want %q", got, wants)
 	}
 }
 

@@ -73,7 +73,7 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 			if !strings.Contains(strings.ToLower(kind), "int") {
 				return rt.Throw(rt.NewError("TypeError", "an integer typed array is required"))
 			}
-			v := hostaccess.Unwrap(view)
+			v := hostaccess.Pinned(view)
 			b, err := buffers.writable(v)
 			if err != nil {
 				return err

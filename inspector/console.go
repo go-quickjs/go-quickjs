@@ -60,7 +60,7 @@ func (t *Target) consoleCalled(kind string, args quickjs.Value) {
 	if s, ok := consoleTypes[kind]; ok {
 		typ = s
 	}
-	arr := hostaccess.Unwrap(args)
+	arr := hostaccess.Pinned(args)
 	n := 0
 	if l, err := args.Get("length"); err == nil {
 		n = int(l.Float())

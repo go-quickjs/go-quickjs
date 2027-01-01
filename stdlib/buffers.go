@@ -3,7 +3,6 @@ package stdlib
 import (
 	"bytes"
 	"io"
-	"runtime"
 	"strings"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -106,7 +105,7 @@ func (b *buffers) kind(v vm.Value) (vm.Value, error) {
 		case vm.ClassDataView:
 			return vm.Str(b.r.NewString("DataView")), nil
 		case vm.ClassTypedArray:
-			return b.r.Call(hostaccess.Unwrap(b.typedTag), v, nil)
+			return b.r.Call(hostaccess.Pinned(b.typedTag), v, nil)
 		}
 	}
 	return vm.Undefined, nil
@@ -114,7 +113,7 @@ func (b *buffers) kind(v vm.Value) (vm.Value, error) {
 
 // name is kind for Go: the name of v's class, and "" for anything else.
 func (b *buffers) name(v quickjs.Value) (string, error) {
-	kind, err := b.kind(hostaccess.Unwrap(v))
+	kind, err := b.kind(hostaccess.Pinned(v))
 	if err != nil || !kind.IsString() {
 		return "", err
 	}
@@ -141,9 +140,9 @@ func (b *buffers) shared(v vm.Value) (vm.Value, error) {
 		var err error
 		switch b.r.ObjClass(v.Object()) {
 		case vm.ClassDataView:
-			v, err = b.r.Call(hostaccess.Unwrap(b.viewBuffer), v, nil)
+			v, err = b.r.Call(hostaccess.Pinned(b.viewBuffer), v, nil)
 		case vm.ClassTypedArray:
-			v, err = b.r.Call(hostaccess.Unwrap(b.typedBuffer), v, nil)
+			v, err = b.r.Call(hostaccess.Pinned(b.typedBuffer), v, nil)
 		}
 		if err != nil {
 			return vm.Undefined, err
@@ -250,11 +249,16 @@ func isBuffer(r *vm.Runtime, v vm.Value) bool {
 	return false
 }
 
-// valueIsBuffer is isBuffer of what a host has, which is kept until isBuffer is done.
+// valueIsBuffer is isBuffer of what a host has.
 func valueIsBuffer(v quickjs.Value) bool {
-	is := isBuffer(hostaccess.ValueVM(v), hostaccess.Unwrap(v))
-	runtime.KeepAlive(v)
-	return is
+	r := hostaccess.ValueVM(v)
+	if r == nil || !v.IsObject() {
+		return false
+	}
+	r.BeginUse()
+	defer r.EndUse()
+	defer r.CloseHeld(r.OpenHeld())
+	return isBuffer(r, hostaccess.Pinned(v))
 }
 
 // bytesOf is the bytes of the buffer or view v, those it is looking at and not

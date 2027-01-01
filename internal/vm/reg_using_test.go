@@ -48,14 +48,14 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 				t.Fatalf("dispose: %v", err)
 			}
 		}
-		if at := &scope.cap.at; scope.cap.stack != nil || at.stack != nil || at.completion != nil || scope.step != nil || scope.first[0].value.IsHeapRef() || scope.first[0].method.IsHeapRef() {
+		if scope.cap.stack != nil || scope.step != nil || scope.first[0].value.IsHeapRef() || scope.first[0].method.IsHeapRef() {
 			t.Fatalf("async %v: scope kept a resource", async)
 		}
 	}
 }
 
-// What a disposal is at work with lies in its stack's capability, one for each
-// (disposeCapability's at): a disposer that disposes of the same stack again
+// What a disposal is at work with lies in its stack's capability, one for each: a
+// disposer that disposes of the same stack again
 // finds it disposed of, one that disposes of another stack or runs a using scope,
 // of the same function too, has that one's, and what each throws is folded into
 // its own disposal's completion.
@@ -63,20 +63,22 @@ func TestDisposalInsideADisposal(t *testing.T) {
 	t.Parallel()
 	const src = `(() => {
 		const log = [];
-		function f(n) { using r = { [Symbol.dispose]() { if (n) f(n - 1); log.push("f" + n) } } }
-		function D(s) { return { [Symbol.dispose]() { throw new Error(s) } } }
+		function f(n) { using r = { [Symbol.dispose]() { collect(); if (n) f(n - 1); log.push("f" + n) } } }
+		function D(s) { return { [Symbol.dispose]() { collect(); throw new Error(s) } } }
 		function h() { using a = D("ha"), b = D("hb"); throw new Error("body") }
 		const stack = new DisposableStack();
-		stack.defer(() => { log.push("first") });
+		stack.defer(() => { collect(); log.push("first") });
 		stack.defer(() => {
+			collect();
 			stack.dispose();
 			log.push("again " + stack.disposed);
 			try { stack.defer(() => {}) } catch (e) { log.push(e.name) }
 		});
 		stack.defer(() => {
 			const other = new DisposableStack();
-			other.defer(() => { log.push("other"); throw new Error("o") });
+			other.defer(() => { collect(); log.push("other"); throw new Error("o") });
 			try { other.dispose() } catch (e) { log.push(e.message) }
+			collect();
 			throw new Error("a");
 		});
 		stack.defer(() => {
@@ -89,12 +91,35 @@ func TestDisposalInsideADisposal(t *testing.T) {
 		return log.join(" ");
 	})()`
 	const want = "f0 f1 f2 f3 ha hb body other o again true ReferenceError first SuppressedError a b"
-	for _, stress := range []heap.Stress{0, heap.StressMinor, heap.StressMajor} {
+	// What a disposal has for later nothing but its own list holds while a method
+	// runs: each of them begins with a collection, of every kind.
+	for _, c := range []struct {
+		name   string
+		stress heap.Stress
+		steps  heap.StepMode
+		times  int
+		one    func(*heap.Heap)
+	}{
+		{name: "none"},
+		{name: "stress minor", stress: heap.StressMinor},
+		{name: "stress major", stress: heap.StressMajor},
+		{name: "minor", times: 1, one: (*heap.Heap).CollectMinor},
+		{name: "major", times: 1, one: (*heap.Heap).CollectMajor},
+		{name: "major in steps", steps: heap.StepMode{On: true, Every: 1, Objects: 1 << 20, Hold: 1}, times: 3, one: (*heap.Heap).CollectMinor},
+	} {
 		for _, jit := range []bool{false, jitBuilt} {
-			t.Run(fmt.Sprintf("stress=%v/jit=%v", stress, jit), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/jit=%v", c.name, jit), func(t *testing.T) {
 				t.Parallel()
-				r := newTestRuntime(t, Config{JIT: jit, test: &testConfig{heapChecks: &heap.Checks{Stress: stress, Poison: true}}})
+				r := newTestRuntime(t, Config{JIT: jit, test: &testConfig{heapChecks: &heap.Checks{Stress: c.stress, Poison: true}, heapSteps: &c.steps}})
 				defer r.Close()
+				if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), r.NewFunction("collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+					for range c.times {
+						c.one(r.heap)
+					}
+					return Undefined, nil
+				})); err != nil {
+					t.Fatal(err)
+				}
 				fn := compileForTest(t, src)
 				for i := range 20 {
 					v, err := r.Run(fn)

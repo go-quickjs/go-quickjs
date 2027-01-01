@@ -524,7 +524,9 @@ empty, plain and with the JIT.
 it: the public package, `stdlib`, `wasm/wasmjs`, `inspector` and `cmd/qjs`. A call
 of the host's code there -- a function or an interface it gave, a value printed
 by its own method -- may collect, since that code may run script. A test holds
-this list empty too, plain and with the JIT and WebAssembly.
+this list empty too, plain and with the JIT and WebAssembly. It has each use of
+`hostaccess.Unwrap` as well, which gives a public value's reference and keeps
+nothing: only a test may, and the packages have `hostaccess.Pinned`.
 
 ```sh
 go run ./internal/cmd/rootcheck -tags quickjs_jit

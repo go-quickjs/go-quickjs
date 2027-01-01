@@ -1675,7 +1675,9 @@ falls into a call.** What relies on that:
   A method of a public value's reads what the value names before it has the runtime, and
   may need the value no more: it keeps the root until it has the runtime, or is done
   (`Value.keep`), so that a root Go's collector finds dead is dead for good
-  (`TestReadsOfValuesKeepThem`, `TestDroppedValuesBesideACollection`).
+  (`TestReadsOfValuesKeepThem`, `TestDroppedValuesBesideACollection`). The standard
+  library, the inspector and WebAssembly's bridge read it by `hostaccess.Pinned`, only
+  with the runtime in hand, and what they get is a handle's until its scope is closed.
 - Compiled code calls Go functions that make no collection and need no map of what the
   code holds. None may come from elsewhere while such a call lasts
   (`TestIdleNotWithinACall`).
