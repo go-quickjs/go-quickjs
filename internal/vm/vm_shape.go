@@ -2860,6 +2860,9 @@ func (r *Runtime) verifyPropCache(o, h Object, c *propCache, key Atom) {
 }
 
 func (r *Runtime) checkShape(o Object) {
+	if r.objFlags(o)&objInlineProps != 0 && r.head(o).Valn == 255 {
+		panic("an object whose values lie apart says that they lie in it")
+	}
 	s := r.objShape(o)
 	vn := int(r.objValn(o))
 	if s == nil {

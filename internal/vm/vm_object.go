@@ -141,6 +141,9 @@ const (
 	objElemRecord
 )
 
+// The heap clears it as it moves the values (heap.SetObjectPropStore).
+var _ [0]struct{} = [uint16(objInlineProps) ^ heap.ObjFlagInlineProps]struct{}{}
+
 // linearScanLimit is the property count below which lookup scans keys linearly.
 const linearScanLimit = 8
 
@@ -902,7 +905,6 @@ func (r *Runtime) reserveTable(o Object, n int) {
 		if s := r.objShape(o); s != nil {
 			s.noteGrowth(n)
 		}
-		r.objClearFlags(o, objInlineProps)
 	}
 	_ = r.heap.ObjReserveProps(heap.Ref(o), uint32(n))
 }
@@ -946,7 +948,6 @@ func (r *Runtime) leaveInlineProps(o Object, more int) {
 		s.noteGrowth(n + more)
 	}
 	_ = r.heap.ObjReserveProps(heap.Ref(o), uint32(max(2*c+more, n+more)))
-	r.objClearFlags(o, objInlineProps)
 }
 
 func (r *Runtime) objInsertProp(o Object, at int, p Property) {

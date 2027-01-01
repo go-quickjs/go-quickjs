@@ -472,6 +472,14 @@ func (h *Heap) checkNew() {
 	h.notCounted(start)
 }
 
+// checkInlineFlag panics where the object ref says that its values lie in it, and they lie
+// apart (ObjFlagInlineProps).
+func (h *Heap) checkInlineFlag(ref Ref) {
+	if o := h.ObjectHeader(ref); o.Valn == 255 && o.Aux16&ObjFlagInlineProps != 0 {
+		panic(fmt.Sprintf("heap: the values of object %#x lie apart, and it says that they lie in it", uint32(ref)))
+	}
+}
+
 // checkSlots is checkNew of the object ref.
 func (h *Heap) checkSlots(ref Ref) {
 	hdr, p := h.Header(ref), h.cage.ptrAt(ref)
@@ -479,6 +487,7 @@ func (h *Heap) checkSlots(ref Ref) {
 	var refs []Ref
 	switch {
 	case hasLayout(hdr.Kind):
+		h.checkInlineFlag(ref)
 		if oh := h.ObjectHeader(ref); oh.Vals != RefNull && oh.Valn != 255 {
 			vals = unsafe.Slice((*Value)(h.cage.ptrAt(oh.Vals)), int(oh.Valn))
 		}

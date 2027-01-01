@@ -385,6 +385,9 @@ func (h *Heap) counting(major bool, n *int) *Visitor {
 // object looks at the object ref, unless it is young.
 func (c *remembered) object(ref Ref) {
 	h, hdr := c.h, c.h.Header(ref)
+	if hasLayout(hdr.Kind) {
+		h.checkInlineFlag(ref)
+	}
 	if hdr.Color() == ColorYoung {
 		return
 	}

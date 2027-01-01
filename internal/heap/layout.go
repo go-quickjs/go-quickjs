@@ -60,6 +60,10 @@ const (
 const (
 	ObjFlagHasExt      uint16 = 1 << 4
 	ObjFlagSharedElems uint16 = 1 << 7
+	// ObjFlagInlineProps says that the object's values lie in it. Compiled code asks it
+	// together with FlagLogged, in one load, so that it never stands where they do not
+	// (SetObjectPropStore).
+	ObjFlagInlineProps uint16 = 1 << 12
 )
 
 // Function flags stored in FunctionHeader.FuncFlags.

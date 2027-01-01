@@ -551,14 +551,16 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.next()
 		g.noteMegaEntry(mega)
 		g.late = append(g.late, func() {
-			// The owner's flags by its reference too: its address is made where
-			// one of them says that the store is to be told of.
+			// The owner's flags by its reference too, and both at once: that its
+			// values lie in it, and that it is told of already or young. Its
+			// address is made where the store may have to be told of.
 			a.Bind(ptr)
 			told := a.NewLabel()
-			a.CmpIdx8Imm(base, R8, 8, offObjValn, 255)
-			a.Jcc(CondE, told)
-			a.TestIdx8Imm(base, R8, 8, offHdrFlags, heapFlagLogged)
-			a.Jcc(CondE, told)
+			want := int32(heapFlagLogged)<<hdrWordBit(offHdrFlags) | int32(objInlineProps)<<hdrWordBit(offHdrAux16)
+			a.LoadU32IdxScaled(RAX, base, R8, 3, offHdrKind)
+			a.OpImm(And, RAX, want, false)
+			a.OpImm(Cmp, RAX, want, false)
+			a.Jcc(CondNE, told)
 			g.next()
 			a.Bind(told)
 			a.LeaIdx(RSI, base, R8, 8, 0)

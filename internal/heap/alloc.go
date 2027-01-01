@@ -2550,8 +2550,11 @@ func (h *Heap) SetInlineProp(obj Ref, idx uint8, val Value) {
 
 // SetObjectPropStore switches an Object/Array/Exotic to an out-of-line PropStore,
 // storing slot 0's Ref in Vals, setting Valn = 255, and firing the object barrier.
+// Nothing else moves an object's values out of it, and the flag that they lie in it goes
+// first.
 func (h *Heap) SetObjectPropStore(obj Ref, propStore Ref) {
 	oh := h.ObjectHeader(obj)
+	oh.Aux16 &^= ObjFlagInlineProps
 	oh.Vals = h.cage.refOf(h.cage.addrOf(propStore) + ValueArrayHdrSize)
 	oh.Valn = 255
 	h.ObjectBarrier(obj)

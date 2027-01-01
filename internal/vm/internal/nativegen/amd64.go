@@ -629,6 +629,16 @@ func (g *nativeGen) propBarrierPtr(objPtr, idx, val, tmp Reg, done Label, on fun
 	})
 }
 
+// hdrWordBit is the first bit of the header's field at off in the word that
+// starts at the header's kind, for the code that asks of several fields at
+// once.
+func hdrWordBit(off int32) int32 {
+	if off < offHdrKind || off >= offHdrKind+4 {
+		panic("nativegen: a field is not in its header's first word")
+	}
+	return 8 * (off - offHdrKind)
+}
+
 // elemStoredPtr is elemBarrier for val, no number, stored at idx of the
 // elements whose reference is elems, and the next instruction after it. The
 // handler is no owned variant's.
@@ -637,10 +647,10 @@ func (g *nativeGen) elemStoredPtr(elems, idx, val, tmp Reg) {
 	told, carded, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// Both flags at once, and before the value's kind: nothing is told of a
 	// store in an array without cards that is told of already or young.
-	flags := int32(heapFlagCarded|heapFlagLogged) << (8 * (offHdrFlags - offHdrKind))
+	flags := int32(heapFlagCarded|heapFlagLogged) << hdrWordBit(offHdrFlags)
 	a.LoadU32IdxScaled(tmp, cageReg, elems, 3, -heapValueArrayHdrSize+offHdrKind)
 	a.OpImm(And, tmp, flags, false)
-	a.OpImm(Cmp, tmp, int32(heapFlagLogged)<<(8*(offHdrFlags-offHdrKind)), false)
+	a.OpImm(Cmp, tmp, int32(heapFlagLogged)<<hdrWordBit(offHdrFlags), false)
 	a.Jcc(CondNE, told)
 	a.Bind(done)
 	g.next()
