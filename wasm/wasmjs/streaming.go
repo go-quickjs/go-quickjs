@@ -268,7 +268,7 @@ func (a *api) instantiateStreaming(rt *vm.Runtime, this vm.Value, args []vm.Valu
 	}
 	// The imports are read once the module is compiled, in a job.
 	root := rt.NewHostRoot(ffi)
-	err := a.streamCompile(t, arg(args, 0), arg(args, 2), p, func(md *moduleData) {
+	err := a.streamCompile(t, arg(args, 0), arg(args, 2), p, func(md *moduleData) { // gcroot: root has ffi until instantiateLater does
 		a.instantiateLater(p, md, ffi)
 		rt.ReleaseHostRoot(root)
 	})

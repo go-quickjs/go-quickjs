@@ -1612,13 +1612,15 @@ held in is closed. A built-in's scope is that of its call: every call of one,
 from any tier, goes through `Runtime.callNative`
 (`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
 every way out (`openHeld`, `closeHeld`); a host package does so by
-`OpenHeld` and `CloseHeld`.
+`OpenHeld` and `CloseHeld`. The public package holds collections off instead
+while it converts a value of the host's to script (`startMaking`).
 
 Arguments are kept by who makes the call, on the value stack or the argument
 stack, never in a slice made for it.
 
 `internal/cmd/rootcheck` finds what holds a reference and does not say so
-([tools.md](tools.md#rootcheck)), and its test fails on any. What the tool
+([tools.md](tools.md#rootcheck)), in package vm and in the packages around it,
+and its tests fail on any. What the tool
 takes for granted is in its rules: which types are reached from the roots,
 and which functions run no script though their code names one that does.
 `testdata/held.js` in package vm has a case for each kind of holder, run

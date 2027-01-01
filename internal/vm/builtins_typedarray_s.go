@@ -960,7 +960,7 @@ func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64,
 		}
 	}
 	if alias {
-		items := make([]Value, n)
+		items := make([]Value, n) // gcroot: numbers or BigInts, which setElem converts with no call
 		for i := range items {
 			items[i] = from.getElem(i)
 		}

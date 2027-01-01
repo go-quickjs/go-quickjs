@@ -374,7 +374,7 @@ func (e *jsonEncoder) setReplacer(v Value) error {
 		return err
 	}
 	e.hasAllowed = true
-	seen := map[Atom]bool{}
+	seen := map[Atom]bool{} // gcroot: the encoder has each name too, and is held
 	for i := int64(0); i < a.n; i++ {
 		item, err := a.get(e.rt, i)
 		if err != nil {

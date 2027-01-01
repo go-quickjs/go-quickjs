@@ -2212,3 +2212,18 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Expected:** what a callback let go of is freed while the built-in goes on.
 - **Cause:** the built-in may hold references in Go variables, which only the
   stack's scan finds.
+
+### KI-119 A debugger that shows a deferred module's namespace evaluates the module
+
+- **Where:** `Runtime.DebugDescribe` and `Runtime.DebugProperties`
+  (internal/vm), which the inspector describes a value with.
+- **Repro:** a module `late.js` of `globalThis.ran = true; export const a = 1`,
+  and `import.defer("./late.js").then(ns => { globalThis.ns = ns })` in a
+  runtime made with `WithDebugger`; then, by the inspector's console, `ns`.
+  `typeof ran` is `"undefined"` before and `"boolean"` after.
+- **Effect:** to look at the value runs the module, with all it does. The
+  program under the debugger goes on otherwise than without it.
+- **Expected:** the namespace is described with its module as it was, as the
+  other values that a look could change are. `DebugProperties` promises to run
+  none of a script's code.
+- **Status:** open; the same at d0a94013f.

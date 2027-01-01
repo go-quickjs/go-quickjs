@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -38,12 +39,37 @@ func (r *Runtime) Encode(v any) (_ Value, err error) {
 
 func (r *Runtime) encode(v any) (vm.Value, error) { return encodeValue(r.rt, v) }
 
+// What a conversion to script has made is in Go's memory until it is whole: the
+// elements of a list in a slice, which no collection reads. And it may run script
+// meanwhile, by a method of the host's: a map key's String. So each conversion
+// holds collections off (startMaking) for as long as it takes: encodeValue, encodeReflect
+// and encodeResults, one of which every other goes through.
+//
+// The other way, decoding, holds nothing in Go's memory but a list of keys, which
+// it says it holds (vm.Runtime's HoldKeys): an array's elements it reads where
+// they are, in the engine's heap.
+
+// making is the time a conversion takes, in which no collection comes: from
+// startMaking to its end, which is to be deferred.
+type making struct{ h *heap.Heap }
+
+func startMaking(rt *vm.Runtime) making {
+	h := rt.Heap()
+	if h != nil {
+		h.EnterNoGC()
+	}
+	return making{h}
+}
+
+func (m making) end() {
+	if m.h != nil {
+		m.h.LeaveNoGC()
+	}
+}
+
 // encodeValue converts a Go value into the engine's representation.
 func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
-	if h := rt.Heap(); h != nil {
-		h.EnterNoGC()
-		defer h.LeaveNoGC()
-	}
+	defer startMaking(rt).end()
 	switch x := v.(type) {
 	case nil:
 		return vm.Null, nil
@@ -113,7 +139,33 @@ const maxConvertDepth = 10000
 var errConvertDepth = fmt.Errorf("quickjs: a value nests more than %d levels deep, or refers to itself", maxConvertDepth)
 
 func encodeReflect(rt *vm.Runtime, rv reflect.Value) (vm.Value, error) {
+	if k := rv.Kind(); k < reflect.Array || k == reflect.String {
+		return encodeAt(rt, rv, 0) // whole at once
+	}
+	defer startMaking(rt).end()
 	return encodeAt(rt, rv, 0)
+}
+
+// encodeResults converts what a Go function returned, an error at its end
+// apart: nothing is undefined, and several results are an array of them, which
+// is the only sensible mapping.
+func encodeResults(rt *vm.Runtime, out []reflect.Value) (vm.Value, error) {
+	switch len(out) {
+	case 0:
+		return vm.Undefined, nil
+	case 1:
+		return encodeReflect(rt, out[0])
+	}
+	defer startMaking(rt).end()
+	vals := make([]vm.Value, len(out))
+	for i, o := range out {
+		v, err := encodeAt(rt, o, 0)
+		if err != nil {
+			return vm.Undefined, err
+		}
+		vals[i] = v
+	}
+	return vm.Obj(rt.NewArray(vals)), nil
 }
 
 // encodeAt is encodeReflect of a value depth levels down.
@@ -158,7 +210,7 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return vm.Null, nil
 		}
-		vals := make([]vm.Value, rv.Len())
+		vals := make([]vm.Value, rv.Len()) // gcroot: encodeReflect's short way, which holds nothing, has no list
 		for i := 0; i < rv.Len(); i++ {
 			el, err := encodeAt(rt, rv.Index(i), depth+1)
 			if err != nil {
@@ -407,22 +459,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 			}
 			out = out[:len(out)-1]
 		}
-		switch len(out) {
-		case 0:
-			return vm.Undefined, nil
-		case 1:
-			return encodeReflect(callRT, out[0])
-		}
-		// Multiple results become an array, which is the only sensible mapping.
-		vals := make([]vm.Value, len(out))
-		for i, o := range out {
-			v, err := encodeReflect(callRT, o)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			vals[i] = v
-		}
-		return vm.Obj(callRT.NewArray(vals)), nil
+		return encodeResults(callRT, out)
 	}
 
 	return rt.NewFunction(name, arity, native), nil

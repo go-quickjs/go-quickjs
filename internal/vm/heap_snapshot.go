@@ -182,7 +182,7 @@ const (
 func (r *Runtime) newHeapGraph() *heapGraph {
 	g := &heapGraph{r: r, h: r.heap, ids: &r.heapProfiled().ids, text: make(map[string]uint32),
 		objects: make(map[uint32]*[heapIDPageSize]uint32), waiting: make(map[heap.Ref][]hsPair), names: make(map[Object]string), globals: make(map[Object]bool)}
-	g.walk = g.h.NewWalk(g.meet, g.meetRecord)
+	g.walk = g.h.NewWalk(g.meet, g.meetRecord) // gcroot: nothing collects while the graph is made
 	for i, name := range [hsOwn]string{"", "(GC roots)", "(Global handles)", "(Stack roots)", "(Handle scope)", "(Strong roots)"} {
 		g.nodes.add(hsNode{name: g.str(name), id: 1 + 2*uint32(i), self: hsSynthetic << 60})
 		g.sources.add(hsSource{})

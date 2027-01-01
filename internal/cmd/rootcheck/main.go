@@ -3,7 +3,9 @@
 // where no root names them. The test of this package holds the list empty; a
 // line's "// gcroot: reason" is the only exception.
 //
-//	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name]
+// With -outside it lists those of the packages that use package vm.
+//
+//	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...]
 package main
 
 import (
@@ -11,11 +13,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func main() {
 	dir := flag.String("dir", filepath.Join("internal", "vm"), "the package's directory")
 	tags := flag.String("tags", "", "build tags")
+	outside := flag.String("outside", "", "check the packages in these `directories`, with commas between, which use the package, and not the package itself")
 	words := flag.Bool("words", true, "a word of the goroutine's stack is a root")
 	why := flag.String("why", "", "print by which calls the function `name` reaches a collection")
 	bars := flag.Bool("barriers", false, "list the writes into payloads and records of which no barrier is told, instead")
@@ -23,11 +27,33 @@ func main() {
 	of := flag.String("held", "", "print the calls over which the function `name` holds its parameters")
 	views := flag.Bool("views", false, "list where a view of a string's text is kept, instead")
 	numbers := flag.Bool("made", false, "list the numbers made of references, which the stack's scan may not know, instead")
+	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
+	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
 	flag.Parse()
-	p, err := load(*dir, *tags)
+	var out []string
+	if *outside != "" {
+		out = strings.Split(*outside, ",")
+	}
+	p, err := loadAll(*dir, *tags, out...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if *idle {
+		for _, f := range uncovered(p, vmRules()) {
+			fmt.Println(f)
+		}
+		fmt.Println("held over a turn's end:")
+		for _, f := range overTurns(p, vmRules()) {
+			fmt.Println(f)
+		}
+		return
+	}
+	if *inFields {
+		for _, f := range fields(p, vmRules()) {
+			fmt.Println(f)
+		}
+		return
 	}
 	if *numbers {
 		refs := set("Value", "Object", "String", "Symbol", "BigInt", "upvalue", "accessor", "Atom")
@@ -115,10 +141,27 @@ func vmRules() rules {
 			// the memory stays the cache's.
 			"propCache", "regCallCache", "sharedEntry", "primEntry", "keyAtom", "shapeTree", "groupsLayout",
 			// A layout's, which the encoder holds.
-			"jsonLayout"),
+			"jsonLayout",
+			// What the packages outside have: a Value has a root of its own
+			// (wrapValue, which alone makes one that names something), and so has
+			// each reference of a HostPromise and a HostWork, what a ctxLeave
+			// restores, and an Error's value, which is that of what was thrown.
+			"quickjs.Value", "HostPromise", "HostWork", "quickjs.ctxLeave", "quickjs.Error",
+			// The WebAssembly namespace, and the values an inspector's client was
+			// given, are payloads the collector traces (TracePayload).
+			"wasmjs.installation", "wasmjs.api", "inspector.session",
+			// Code the debugger stopped, whose frames wait: what was thrown there is
+			// held over the pause (debugThrow).
+			"DebugPause", "DebugFrame"),
 		safe: set("Float", "Int", "Bool",
 			// These hold what they give until the built-in returns.
-			"Runtime.setPair", "Runtime.openKeys", "Runtime.newTypedSource", "Runtime.newHeldList", "snapshot",
+			"inspector.session.properties",
+			"Runtime.setPair", "Runtime.openKeys", "Runtime.newTypedSource", "Runtime.newHeldList", "Runtime.IterateValues", "snapshot",
+			// A view of the array's storage, in the engine's own heap, whose address
+			// in a variable keeps it.
+			"Runtime.ArrayElements",
+			// A module has the promise of its evaluation, whose payload this is.
+			"Runtime.HoldModuleResult",
 			// A leaf's arguments, which runs no script.
 			"Runtime.jitLeafArgs",
 			// A job, which the queue has, and then activeJobs until it is over.
@@ -130,7 +173,7 @@ func vmRules() rules {
 		through: set("Obj", "Str", "Sym", "Value.Object", "Value.String", "Value.HeapValue", "arg", "Grow", "Runtime.viewArrayLike"),
 		pins: set("Heap.PinValue", "Heap.PinRef", "Heap.PinRecord", "Heap.PinAtom", "Heap.PinAtoms", "Runtime.pinKeys",
 			"Runtime.hold", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
-			"Runtime.pinKey", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),
+			"Runtime.pinKey", "Runtime.HoldValue", "Runtime.HoldValues", "Runtime.HoldKeys", "Runtime.HoldUntil", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),
 		closes: set("Runtime.closeIterator", "Runtime.closeZip"),
 		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",
 			"Runtime.safepointGC", "Runtime.PollGoGC", "Runtime.DrainJobs", "heap.Heap.Safepoint", "heap.Heap.SafepointAfter", "heap.Heap.CollectMajor", "heap.Heap.CollectMinor"),
@@ -149,6 +192,14 @@ func vmRules() rules {
 			// instructions; by type alone any func() might be it.
 			"Runtime.DebugDrain",
 			// The caches' check of the tests' builds.
-			"Runtime.verifyPropCache"),
+			"Runtime.verifyPropCache",
+			// It waits for a collection that is under way, or closes the runtime.
+			"Runtime.awaitUse",
+			// It collects as the outermost entry ends, under which no function of
+			// the script's runs, and so none that is called by one: what holds a
+			// reference with no entry is another list's (uncovered).
+			"Runtime.entrySafepoint",
+			// It closes the runtime after a panic, which goes on.
+			"quickjs.Runtime.closeBroken"),
 	}
 }

@@ -4,6 +4,7 @@ package wasmjs
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 	"unsafe"
@@ -147,15 +148,31 @@ func (a *api) results(res []engine.Val, types []module.ValueType) (vm.Value, err
 	for _, v := range res {
 		a.hold(v.R)
 	}
+	out, err := a.listToJS(res, types)
+	if err != nil {
+		return vm.Undefined, err
+	}
+	return vm.Obj(a.rt.NewArrayOf(out)), nil
+}
+
+// listToJS converts vals, of types, to JavaScript. The list is the caller's to
+// hand on at once: it is held only while it is made, and only where one is a
+// reference, whose conversion alone may call.
+func (a *api) listToJS(vals []engine.Val, types []module.ValueType) ([]vm.Value, error) {
 	out := make([]vm.Value, len(types))
+	if len(types) > 1 && slices.ContainsFunc(types, module.ValueType.IsRef) {
+		held := a.rt.OpenHeld()
+		defer a.rt.CloseHeld(held)
+		a.rt.HoldValues(out)
+	}
 	for i, t := range types {
-		v, err := a.toJS(res[i], t)
+		v, err := a.toJS(vals[i], t)
 		if err != nil {
-			return vm.Undefined, err
+			return nil, err
 		}
 		out[i] = v
 	}
-	return vm.Obj(a.rt.NewArrayOf(out)), nil
+	return out, nil
 }
 
 // invoke runs f, turning what stopped it into what script sees.
@@ -345,13 +362,9 @@ func (a *api) callImport(callable vm.Value, sig *module.FuncType, args, results 
 	if !jsCompatible(sig) {
 		return a.wasmError(a.rt.ThrowTypeError("%s", msgJSType))
 	}
-	jsArgs := make([]vm.Value, len(args))
-	for i, t := range sig.Params {
-		v, err := a.toJS(args[i], t)
-		if err != nil {
-			return a.wasmError(err)
-		}
-		jsArgs[i] = v
+	jsArgs, err := a.listToJS(args, sig.Params)
+	if err != nil {
+		return a.wasmError(err)
 	}
 	ret, err := a.rt.Call(callable, vm.Undefined, jsArgs)
 	if err != nil {

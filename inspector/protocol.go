@@ -338,7 +338,7 @@ func (c *session) exceptionDetails(err error, group string) map[string]any {
 
 func (c *session) callFunctionOn(p params) (any, error) {
 	v := c.t.vm
-	fn, err := v.DebugEvaluate("(" + p.FunctionDecl + ")")
+	fn, err := v.DebugEvaluate("(" + p.FunctionDecl + ")") // gcroot: the use DebugDrain makes has the stack read, or a pause its frames
 	if err != nil {
 		return c.evaluated(vm.Undefined, err, p.ObjectGroup, false)
 	}
@@ -409,18 +409,7 @@ func (c *session) getProperties(p params) (any, error) {
 	seen := map[string]bool{}
 	var internal []any
 	for o, own := r.value.Object(), true; o != 0; o, own = v.ObjProto(o), false {
-		props, slots := v.DebugProperties(o)
-		for _, s := range slots {
-			v.HoldValue(s.Value)
-		}
-		for _, dp := range props {
-			v.HoldValue(dp.Value)
-			for _, f := range []vm.Object{dp.Getter, dp.Setter} {
-				if f != 0 {
-					v.HoldValue(vm.Obj(f))
-				}
-			}
-		}
+		props, slots := c.properties(o)
 		if own {
 			for _, s := range slots {
 				internal = append(internal, map[string]any{"name": s.Name, "value": c.remote(s.Value, group)})
@@ -555,6 +544,31 @@ func (c *session) byValue(v vm.Value) map[string]any {
 	return o
 }
 
+// properties lists an object's own properties and its slots, and holds all
+// the list refers to until the scope that is open is closed. The list is
+// memory of Go's, which no collection reads, and the object need not keep
+// what it names: listing the next one may run script, which a deferred
+// module's namespace does when its keys are first read.
+func (c *session) properties(o vm.Object) ([]vm.DebugProperty, []vm.DebugInternal) {
+	v := c.t.vm
+	props, slots := v.DebugProperties(o)
+	for _, s := range slots {
+		v.HoldValue(s.Value)
+	}
+	for _, dp := range props {
+		v.HoldValue(dp.Value)
+		if dp.Symbol != 0 {
+			v.HoldValue(vm.Sym(dp.Symbol))
+		}
+		for _, f := range []vm.Object{dp.Getter, dp.Setter} {
+			if f != 0 {
+				v.HoldValue(vm.Obj(f))
+			}
+		}
+	}
+	return props, slots
+}
+
 func (c *session) plain(v vm.Value, depth int, seen map[vm.Object]bool) any {
 	switch {
 	case v.IsUndefined(), v.IsNull(), v.IsSymbol():
@@ -577,7 +591,9 @@ func (c *session) plain(v vm.Value, depth int, seen map[vm.Object]bool) any {
 	}
 	seen[o] = true
 	defer delete(seen, o)
-	props, _ := c.t.vm.DebugProperties(o)
+	held := c.t.vm.OpenHeld()
+	defer c.t.vm.CloseHeld(held)
+	props, _ := c.properties(o)
 	if c.t.vm.IsArray(v) {
 		out := []any{}
 		for _, dp := range props {

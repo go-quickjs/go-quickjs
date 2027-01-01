@@ -96,13 +96,16 @@ type importValue struct {
 }
 
 // lookupImports reads each import from the imports object, in order: its
-// module, then the import in it.
+// module, then the import in it. Reading one may run a getter: what is read, or
+// made, before is held meanwhile, in the scope of instantiateModule.
 func (a *api) lookupImports(t thrower, md *moduleData, ffi vm.Value) ([]importValue, error) {
 	m := md.m
 	vals := make([]importValue, len(m.Imports))
 	for i, imp := range m.Imports {
 		if imp.Kind == module.ExternGlobal && md.ci.hasConstants && imp.Module == md.ci.constants {
-			vals[i] = importValue{v: vm.Str(a.rt.NewString(imp.Name)), constant: true}
+			text := vm.Str(a.rt.NewString(imp.Name))
+			a.rt.HoldValue(text)
+			vals[i] = importValue{v: text, constant: true}
 			continue
 		}
 		if md.builtins != nil && md.builtins[i] != noBuiltin {
@@ -112,8 +115,6 @@ func (a *api) lookupImports(t thrower, md *moduleData, ffi vm.Value) ([]importVa
 		if !ffi.IsObject() {
 			return nil, t.typeError("Imports argument must be present and must be an object")
 		}
-		// Reading an import may run a getter: what has been read is held
-		// meanwhile, in the scope of instantiateModule.
 		mod, err := a.rt.GetProp(ffi, a.rt.Intern(imp.Module))
 		if err != nil {
 			return nil, err
@@ -245,7 +246,7 @@ func (a *api) instantiateModule(t thrower, md *moduleData, ffi vm.Value) (*engin
 	held := a.rt.OpenHeld()
 	defer a.rt.CloseHeld(held)
 	a.rt.HoldValue(ffi)
-	vals, err := a.lookupImports(t, md, ffi)
+	vals, err := a.lookupImports(t, md, ffi) // gcroot: held where they are read, in this scope
 	if err != nil {
 		return nil, err
 	}

@@ -62,7 +62,7 @@ func Install(rt *quickjs.Runtime, opts ...Option) error {
 	}
 	inst := &installation{proxy: proxy, objectProto: objectProto, objectAssign: objectAssign}
 	r.HoldUntil(inst)
-	namespace := func() *api {
+	namespace := func() *api { // gcroot: inst has them, which is traced
 		if inst.built == nil {
 			a := newAPI(r, rt, c, proxy, objectProto.Object())
 			a.objectAssign = objectAssign

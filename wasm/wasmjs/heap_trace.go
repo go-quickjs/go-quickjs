@@ -23,8 +23,13 @@ import (
 // A minor collection does not walk. The slots made since the last collection
 // are its roots, and what an older slot names is old.
 //
-// What the bridge has in Go alone while script may run -- arguments
-// converted before the next one's conversion runs script -- it holds (hold).
+// What the bridge has in Go alone while script may run it holds. Of wasm's --
+// arguments converted before the next one's conversion runs script -- hold does.
+// Of JavaScript's -- what is converted for it, or read of it, before the next is
+// -- the runtime does, until the scope that is open is closed (vm.Runtime's
+// OpenHeld): a list whole (HoldValues, as listToJS's), a value by itself
+// (HoldValue). Script need not run for that: the object that stands for a struct
+// is made by a call (gcObject), and a collection comes at any.
 
 // trace is what wasm is given for v, for hostValue: a slot of the heap's for
 // what a collection frees, else v itself.

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/wsproto"
 	"github.com/go-quickjs/go-quickjs/stdlib"
 )
@@ -460,4 +462,49 @@ func TestInspectorNoProfiling(t *testing.T) {
 	if msg := <-done; !strings.Contains(msg, "pprof") {
 		t.Errorf("Profiler.start: %q", msg)
 	}
+}
+
+// TestInspectorValueWhileScriptRuns has an array written by value whose first
+// element is the namespace of a deferred module: reading its keys evaluates
+// the module, which empties the array and collects. What was read of the
+// array is by then in a list of Go's, which no collection reads. There are
+// many elements, since a word left on the goroutine's stack keeps one or two.
+func TestInspectorValueWhileScriptRuns(t *testing.T) {
+	t.Parallel()
+	rt, _, tg := newTarget(t)
+	rt.SetModuleLoader(func(s, _ string) (string, string, error) {
+		return `
+			made.length = 0;
+			for (let i = 0; i < 3; i++) globalThis.pad = {i, s: "s" + i};
+			export const ran = true;`, s, nil
+	})
+	if _, err := rt.Eval(`
+		var made = [];
+		import.defer("./late.js").then(ns => {
+			made.push(ns);
+			for (let i = 0; i < 30; i++) made.push({value: "value " + i});
+		});`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	hostaccess.VM(rt).Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
+	serve(t, tg, func() {
+		c := dial(t, tg.WebSocketURL())
+		got := c.call("Runtime.evaluate", map[string]any{"expression": "made", "returnByValue": true})
+		list, _ := get(got, "result", "value").([]any)
+		if len(list) != 31 {
+			t.Errorf("%d elements: %v", len(list), got)
+			return
+		}
+		if ran := get(c.call("Runtime.evaluate", map[string]any{"expression": "made.length"}), "result", "value"); ran != 0.0 {
+			t.Errorf("the module did not run: %v elements are left", ran)
+		}
+		for i, e := range list[1:] {
+			if v := get(e.(map[string]any), "value"); v != fmt.Sprint("value ", i) {
+				t.Errorf("element %d is %v", i+1, e)
+			}
+		}
+	})
 }

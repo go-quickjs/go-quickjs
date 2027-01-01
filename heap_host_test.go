@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -774,5 +775,71 @@ func TestHeapFinalizationUnregisterQueuedToken(t *testing.T) {
 	}
 	if got := mustEval(t, r, "JSON.stringify([cancelled, log3])").String(); got != "[true,[1]]" {
 		t.Fatalf("nested unregister = %s, want [true,[1]]", got)
+	}
+}
+
+// scriptKey is a map's key whose text a script makes, as a host's method may.
+type scriptKey struct {
+	rt   *quickjs.Runtime
+	name string
+}
+
+func (k scriptKey) String() string {
+	v, err := k.rt.Eval(`churn(); "` + k.name + `"`)
+	if err != nil {
+		return err.Error()
+	}
+	return v.String()
+}
+
+// TestHeapResultsOfAFunctionAreKept has a Go function's results converted while the
+// host's own code runs script between two of them: what is converted already is in
+// a list of Go's, which no collection reads. There are many, since a word left on
+// the goroutine's stack keeps one or two.
+func TestHeapResultsOfAFunctionAreKept(t *testing.T) {
+	t.Parallel()
+	const n = 30
+	type names = map[scriptKey]string
+	one := func(rt *quickjs.Runtime, i int) names { return names{{rt, "k"}: fmt.Sprint("value ", i)} }
+	var want []string
+	for i := range n {
+		want = append(want, fmt.Sprintf(`{"k":"value %d"}`, i))
+	}
+	for name, f := range map[string]func(rt *quickjs.Runtime) any{
+		"a list": func(rt *quickjs.Runtime) any {
+			return func() (l []names) {
+				for i := range n {
+					l = append(l, one(rt, i))
+				}
+				return l
+			}
+		},
+		"several results": func(rt *quickjs.Runtime) any {
+			in := make([]reflect.Type, n)
+			for i := range in {
+				in[i] = reflect.TypeFor[names]()
+			}
+			return reflect.MakeFunc(reflect.FuncOf(nil, in, false), func([]reflect.Value) (l []reflect.Value) {
+				for i := range n {
+					l = append(l, reflect.ValueOf(one(rt, i)))
+				}
+				return l
+			}).Interface()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := newStressed(t)
+			if err := rt.Set("f", f(rt)); err != nil {
+				t.Fatal(err)
+			}
+			v, err := rt.Eval(`JSON.stringify(f())`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := "[" + strings.Join(want, ",") + "]"; v.String() != w {
+				t.Fatalf("got %s, want %s", v, w)
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 // A fn is a function declared in the package or a function literal in it.
 type fn struct {
 	name   string
+	pkg    *types.Package
 	decl   *ast.FuncDecl
 	lit    *ast.FuncLit
 	outer  *fn
@@ -54,9 +55,15 @@ type callSite struct {
 	expr *ast.CallExpr
 	to   []*fn
 	sink string
+	// quiet is set where collections are held off (Heap.EnterNoGC) while it
+	// runs, and deferred where it runs as its function ends.
+	quiet, deferred bool
 }
 
 func (c *callSite) collects() bool {
+	if c.quiet {
+		return false
+	}
 	if c.sink != "" {
 		return true
 	}
@@ -143,17 +150,19 @@ func newGraph(p *pkgInfo) *graph {
 	g := &graph{pkgInfo: p, byObj: map[types.Object]*fn{}, byLit: map[*ast.FuncLit]*fn{}, byCall: map[*ast.CallExpr]*callSite{},
 		taken: map[*fn]bool{}, flows: map[types.Object][]ast.Expr{}, sets: map[types.Object]*valueSet{}, given: map[types.Object]bool{}, busy: map[*fn]bool{}, bySig: map[string][]*fn{}}
 	for _, file := range p.files {
+		pkg := p.pkgOf(file)
 		for _, d := range file.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok {
 				if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.VAR {
 					// A package variable's literal functions.
-					g.addLits(&fn{name: "var"}, gd)
+					g.addLits(&fn{name: "var", pkg: pkg}, gd)
 				}
 				continue
 			}
 			f := &fn{name: recvName(fd) + fd.Name.Name, decl: fd}
 			if o := p.info.Defs[fd.Name]; o != nil {
+				f.name, f.pkg = p.name(o, f.name), o.Pkg()
 				f.sig = o.Type().(*types.Signature)
 				g.byObj[o] = f
 			}
@@ -186,7 +195,7 @@ func (g *graph) addLits(outer *fn, n ast.Node) {
 				return true
 			}
 			k++
-			f := &fn{name: outer.name + "$" + strconv.Itoa(k), lit: l, outer: outer}
+			f := &fn{name: outer.name + "$" + strconv.Itoa(k), lit: l, outer: outer, pkg: outer.pkg}
 			f.sig, _ = g.info.Types[l].Type.Underlying().(*types.Signature)
 			g.fns = append(g.fns, f)
 			g.byLit[l] = f
@@ -302,7 +311,7 @@ func (g *graph) values(o types.Object) *valueSet {
 	if v, ok := o.(*types.Var); len(g.flows[o]) == 0 {
 		// A field or variable of the package's own that nothing in it
 		// assigns is a test's to set, and nil here.
-		own := ok && !v.Exported() && v.Pkg() == g.pkg && (v.IsField() || v.Parent() == g.pkg.Scope())
+		own := ok && !v.Exported() && g.pkgs[v.Pkg()] && (v.IsField() || g.global(v))
 		s.open = !own
 	}
 	s.open = s.open || g.given[o]
@@ -326,7 +335,7 @@ func (g *graph) addValue(s *valueSet, e ast.Expr) {
 	case *types.Func:
 		if t := g.byObj[o.Origin()]; t != nil {
 			s.fns[t] = true
-		} else if o.Pkg() == g.pkg {
+		} else if g.pkgs[o.Pkg()] {
 			s.open = true
 		}
 	case *types.Var:
@@ -433,15 +442,20 @@ func (g *graph) link(sinks, cut map[string]bool) {
 		if b == nil {
 			continue
 		}
+		quiet := g.stretches(b, isNoGC, "LeaveNoGC", "Exit", "ExitTo")
+		deferred := map[*ast.CallExpr]bool{}
 		ast.Inspect(b, func(n ast.Node) bool {
 			if _, ok := n.(*ast.FuncLit); ok {
 				return false
+			}
+			if d, ok := n.(*ast.DeferStmt); ok {
+				deferred[d.Call] = true
 			}
 			x, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
-			c := &callSite{in: f, expr: x}
+			c := &callSite{in: f, expr: x, quiet: quiet.has(x) && !deferred[x], deferred: deferred[x]}
 			g.byCall[x] = c
 			f.calls = append(f.calls, c)
 			sig, ok := g.info.Types[x.Fun].Type.(*types.Signature)
@@ -477,6 +491,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 							c.to = append(c.to, m)
 						}
 					}
+					if g.outside(f) && len(c.to) == 0 {
+						c.sink = "the host's " + typeName(r.Type()) + "." + o.Name()
+					}
 				default:
 					// Another package's: what it is given to call it calls.
 					n := o.Name()
@@ -488,6 +505,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 					}
 					if sinks[n] {
 						c.sink = n
+					}
+					if g.outside(f) && g.asksHost(n, x) {
+						c.sink = n + " of the host's"
 					}
 					for _, a := range x.Args {
 						if isFunc(g.info.Types[a].Type) {
@@ -506,6 +526,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 				}
 				if s.open {
 					c.to = append(c.to, g.like(sig)...)
+					if g.outside(f) {
+						c.sink = "the host's " + o.Name()
+					}
 				}
 				if f.decl != nil && slices.Contains(f.params, o) {
 					return true // the caller's call (above)
@@ -526,6 +549,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 			return true
 		})
 	}
+	g.setQuiet(callers)
 	var q []*fn
 	mark := func(f *fn, why string, via *callSite, to *fn) {
 		if f.why == "" && !cut[f.name] {
@@ -538,7 +562,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 			mark(f, f.name, nil, nil)
 		}
 		for _, c := range f.calls {
-			if c.sink != "" {
+			if c.sink != "" && !c.quiet {
 				mark(f, c.sink, c, nil)
 			}
 		}
@@ -547,7 +571,35 @@ func (g *graph) link(sinks, cut map[string]bool) {
 		f := q[0]
 		q = q[1:]
 		for _, c := range callers[f] {
-			mark(c.in, f.why, c, f)
+			if !c.quiet {
+				mark(c.in, f.why, c, f)
+			}
+		}
+	}
+}
+
+// setQuiet makes quiet each call in a function that is only ever called where
+// collections are held off: by its name, in quiet calls or by functions that are
+// so themselves. Another package may call an exported one, and what is taken as a
+// value may be called anywhere.
+func (g *graph) setQuiet(callers map[*fn][]*callSite) {
+	quiet := map[*fn]bool{}
+	for _, f := range g.fns {
+		quiet[f] = f.decl != nil && !f.decl.Name.IsExported() && !g.taken[f] && len(callers[f]) != 0
+	}
+	for again := true; again; {
+		again = false
+		for f, ok := range quiet {
+			if ok && slices.ContainsFunc(callers[f], func(c *callSite) bool { return !c.quiet && !quiet[c.in] }) {
+				quiet[f], again = false, true
+			}
+		}
+	}
+	for f, ok := range quiet {
+		if ok {
+			for _, c := range f.calls {
+				c.quiet = true
+			}
 		}
 	}
 }
@@ -572,4 +624,93 @@ func path(f *fn) string {
 		}
 	}
 	return strings.Join(l, " > ")
+}
+
+// A stretch is a part of a function's text, and stretches are some.
+type stretch struct{ from, to token.Pos }
+type stretches []stretch
+
+func (l stretches) has(n ast.Node) bool {
+	for _, s := range l {
+		if s.from <= n.Pos() && n.End() <= s.to {
+			return true
+		}
+	}
+	return false
+}
+
+// stretches are those of body from the end of each call that begins one to the
+// next that ends one, or to the body's end where only a deferred call does. A
+// statement of the body's own that defers the end of what it begins,
+// defer startMaking(rt).end(), begins one that lasts to the body's end.
+func (g *graph) stretches(body *ast.BlockStmt, begins func(name string, x *ast.CallExpr) bool, ends ...string) (l stretches) {
+	from := token.NoPos
+	for _, s := range body.List {
+		if d, ok := s.(*ast.DeferStmt); ok {
+			if end, ok := unparen(d.Call.Fun).(*ast.SelectorExpr); ok {
+				if x, ok := unparen(end.X).(*ast.CallExpr); ok {
+					if o := g.object(x.Fun); o != nil && begins(o.Name(), x) {
+						l = append(l, stretch{d.End(), body.End()})
+					}
+				}
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit, *ast.DeferStmt:
+			return false
+		case *ast.CallExpr:
+			o := g.object(x.Fun)
+			if o == nil {
+				return true
+			}
+			if begins(o.Name(), x) {
+				if from == token.NoPos {
+					from = x.End()
+				}
+			} else if from != token.NoPos && slices.Contains(ends, o.Name()) {
+				l, from = append(l, stretch{from, x.Pos()}), token.NoPos
+			}
+		}
+		return true
+	})
+	if from != token.NoPos {
+		l = append(l, stretch{from, body.End()})
+	}
+	return l
+}
+
+// isNoGC reports whether x, a call of the function name, holds collections off:
+// so does the entry of a method that is not made to be collected in.
+func isNoGC(name string, x *ast.CallExpr) bool {
+	switch name {
+	case "EnterNoGC", "startMaking":
+		return true
+	case "enterHost", "EnterEntry":
+		id, ok := unparen(x.Args[0]).(*ast.Ident)
+		return ok && id.Name == "false"
+	}
+	return false
+}
+
+// outside reports whether f is of a package that uses p.
+func (g *graph) outside(f *fn) bool { return f.pkg != g.pkg }
+
+// asksHost reports whether x, a call of another package's function n, runs code
+// of the host's: a function it gave, or the methods by which a value of its is
+// printed.
+func (g *graph) asksHost(n string, x *ast.CallExpr) bool {
+	if n == "reflect.Value.Call" || n == "reflect.Value.CallSlice" {
+		return true
+	}
+	if !strings.HasPrefix(n, "fmt.") {
+		return false
+	}
+	for _, a := range x.Args {
+		if t := g.info.Types[a].Type; t != nil && types.IsInterface(t) && !types.Identical(t, errorType) {
+			return true
+		}
+	}
+	return false
 }

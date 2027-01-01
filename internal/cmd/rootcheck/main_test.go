@@ -48,14 +48,54 @@ func TestNoReferenceHeldInGoMemory(t *testing.T) {
 	}
 }
 
-// TestRulesName fails for a name in the rules that package vm no longer
-// has: a rule that says nothing hides that what it was for has changed.
-func TestRulesName(t *testing.T) {
+// around are the packages that use vm, which the check reads with it.
+func around() (dirs []string) {
+	for _, d := range []string{".", "stdlib", "wasm/wasmjs", "inspector", "cmd/qjs"} {
+		dirs = append(dirs, filepath.Join("..", "..", "..", filepath.FromSlash(d)))
+	}
+	return dirs
+}
+
+// TestNoReferenceHeldOutside is TestNoReferenceHeldInGoMemory of the packages
+// around package vm: the public one, the standard library, WebAssembly's
+// bridge, the inspector and the command. They hold what they must by the
+// functions vm exports for it (OpenHeld, HoldValue, HoldValues, HoldUntil), or
+// hold collections off. Code of the host's that they call may collect.
+func TestNoReferenceHeldOutside(t *testing.T) {
 	if testing.Short() {
-		t.Skip("type-checks package vm")
+		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
-	p, err := load(filepath.Join("..", "..", "vm"), "quickjs_jit")
+	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
+		t.Run("tags="+tags, func(t *testing.T) {
+			t.Parallel()
+			p, err := loadAll(filepath.Join("..", "..", "vm"), tags, around()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := vmRules()
+			r.words = true
+			for _, h := range check(p, r) {
+				t.Error(h.String(p))
+			}
+			for at, why := range p.notes {
+				if len(why) < 8 {
+					t.Errorf("%s: a gcroot note without a reason", at)
+				}
+			}
+		})
+	}
+}
+
+// TestRulesName fails for a name in the rules that package vm, or one of those
+// around it, no longer has: a rule that says nothing hides that what it was for
+// has changed.
+func TestRulesName(t *testing.T) {
+	if testing.Short() {
+		t.Skip("type-checks package vm and those that use it")
+	}
+	t.Parallel()
+	p, err := loadAll(filepath.Join("..", "..", "vm"), "quickjs_jit,quickjs_wasm", around()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,9 +110,15 @@ func TestRulesName(t *testing.T) {
 			have[id.Name] = true
 		}
 	}
+	names := map[string]bool{}
+	for pkg := range p.pkgs {
+		for _, n := range pkg.Scope().Names() {
+			names[p.name(pkg.Scope().Lookup(n), n)] = true
+		}
+	}
 	for _, m := range []map[string]bool{r.refs, r.rooted, r.parts} {
 		for n := range m {
-			if p.pkg.Scope().Lookup(n) == nil {
+			if !names[n] {
 				t.Errorf("no type %s", n)
 			}
 		}
@@ -89,40 +135,63 @@ func TestRulesName(t *testing.T) {
 	}
 }
 
-// TestSample holds the check to a package that has each kind of finding,
-// and beside each what is like it and in order.
+// TestSample holds the check to a package that has each kind of finding, and to
+// one that uses it as those around package vm do, and beside each what is like it
+// and in order.
 func TestSample(t *testing.T) {
 	t.Parallel()
-	dir := filepath.Join("testdata", "sample")
-	p, err := load(dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src, err := os.ReadFile(filepath.Join(dir, "sample.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := regexp.MustCompile(`// want( strict)?\r?$`)
-	for _, words := range []bool{true, false} {
-		r := rules{
-			refs: set("Value", "Object"), rooted: set("Runtime"),
-			pins: set("Runtime.hold"), sinks: set("Runtime.collect"), words: words,
-		}
-		var wants, got []string
-		for i, l := range strings.Split(string(src), "\n") {
-			if m := want.FindStringSubmatch(l); m != nil && (m[1] == "" || !words) && i > 4 {
-				wants = append(wants, strconv.Itoa(i+1))
+	for _, c := range []struct {
+		dir     string
+		outside []string
+	}{{"sample", nil}, {"outside", []string{filepath.Join("testdata", "outside")}}} {
+		t.Run(c.dir, func(t *testing.T) {
+			t.Parallel()
+			p, err := loadAll(filepath.Join("testdata", "sample"), "", c.outside...)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		for _, h := range check(p, r) {
-			got = append(got, strconv.Itoa(p.fset.Position(h.pos).Line))
-		}
-		if !slices.Equal(got, wants) {
-			t.Errorf("words %v: findings at lines %v, want %v", words, got, wants)
-			for _, h := range check(p, r) {
-				t.Log(h.String(p))
+			src, err := os.ReadFile(filepath.Join("testdata", c.dir, c.dir+".go"))
+			if err != nil {
+				t.Fatal(err)
 			}
+			want := regexp.MustCompile(`// want( strict)?\r?$`)
+			for _, words := range []bool{true, false} {
+				r := rules{
+					refs: set("Value", "Object"), rooted: set("Runtime"),
+					pins: set("Runtime.hold"), sinks: set("Runtime.collect"), words: words,
+				}
+				var wants, got []string
+				for i, l := range strings.Split(string(src), "\n") {
+					if m := want.FindStringSubmatch(l); m != nil && (m[1] == "" || !words) && i > 4 {
+						wants = append(wants, strconv.Itoa(i+1))
+					}
+				}
+				for _, h := range check(p, r) {
+					got = append(got, strconv.Itoa(p.fset.Position(h.pos).Line))
+				}
+				if !slices.Equal(got, wants) {
+					t.Errorf("words %v: findings at lines %v, want %v", words, got, wants)
+					for _, h := range check(p, r) {
+						t.Log(h.String(p))
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSilentCompiler: a compiler that says nothing of what goes to Go's heap is
+// an error, not a package that has nothing there.
+func TestSilentCompiler(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, text := range map[string]string{"go.mod": "module silent\n", "silent.go": "package silent\n\ntype T struct{}\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o666); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if _, err := load(dir, ""); err == nil || !strings.Contains(err.Error(), "says nothing") {
+		t.Errorf("load gave %v", err)
 	}
 }
 

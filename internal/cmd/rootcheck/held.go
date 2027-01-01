@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -58,7 +59,11 @@ type checker struct {
 	*graph
 	rules
 	parents map[ast.Node]ast.Node
-	memo    map[types.Type][2]bool
+	// args are the types each type parameter stands for, of the calls read.
+	args map[*types.TypeParam][]types.Type
+	// rawErrors are the functions outside that return an error of p's as it is.
+	rawErrors map[*fn]bool
+	memo      map[types.Type][2]bool
 }
 
 // kept says where a value of type t has references: in its own words, and
@@ -81,14 +86,22 @@ func (c *checker) kept1(t types.Type) (own, far bool) {
 	if a, ok := t.(*types.Pointer); ok && c.isRooted(a) {
 		return
 	}
+	if p, ok := t.(*types.TypeParam); ok {
+		// What a function is made for.
+		for _, a := range c.args[p] {
+			o, f := c.kept(a)
+			own, far = own || o, far || f
+		}
+		return
+	}
 	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
-		name := n.Obj().Name()
+		name := c.name(n.Obj(), n.Obj().Name())
 		switch {
 		case n.Obj().Pkg() == c.pkg && c.refs[name]:
 			return true, false
 		case strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/heap"):
 			return name == "Ref" || name == "Value" || strings.HasPrefix(name, "Traced"), false
-		case n.Obj().Pkg() != c.pkg, c.rooted[name]:
+		case !c.pkgs[n.Obj().Pkg()], c.rooted[name]:
 			return
 		}
 	}
@@ -107,10 +120,17 @@ func (c *checker) kept1(t types.Type) (own, far bool) {
 		return c.kept(u.Elem())
 	case *types.Pointer:
 		return false, through(u.Elem())
+	case *types.Chan:
+		return false, through(u.Elem())
 	case *types.Map:
 		return false, through(u.Elem()) || through(u.Key())
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
+			// An error that a struct of a package outside keeps is the public
+			// API's, whose value has a root (quickjs.Error).
+			if f := u.Field(i); f.Pkg() != c.pkg && types.Identical(f.Type(), errorType) {
+				continue
+			}
 			a, b := c.kept(u.Field(i).Type())
 			own, far = own || a, far || b
 		}
@@ -121,7 +141,7 @@ func (c *checker) kept1(t types.Type) (own, far bool) {
 // payload reports whether t is a pointer to what the collector traces for
 // the object it belongs to.
 func (c *checker) payload(t types.Type) bool {
-	if c.parts[typeName(t)] {
+	if c.parts[c.typeName(t)] {
 		return true
 	}
 	if _, ok := types.Unalias(t).Underlying().(*types.Pointer); !ok {
@@ -157,9 +177,12 @@ type variable struct {
 	uses   []ast.Node
 	stores []ast.Expr // the references put in it
 	pinned bool
-	mades  []token.Pos // where the memory it points to is made, here
-	froms  []ast.Expr  // what it is given whole
-	busy   bool        // safeVar is at it
+	mades  []ast.Expr // what makes the memory it points to, here
+	froms  []ast.Expr // what it is given whole
+	fills  []ast.Node // where something is put into a part of it
+	grown  bool       // append may have moved it to Go's heap
+	boxed  bool       // of a type with interfaces, one of which has a reference
+	busy   bool       // safeVar is at it
 }
 
 // callee names what the call calls: Type.method, or function.
@@ -172,9 +195,9 @@ func (c *checker) callee(x *ast.CallExpr) string {
 		return ""
 	}
 	if r := o.Type().(*types.Signature).Recv(); r != nil {
-		return typeName(r.Type()) + "." + o.Name()
+		return c.name(o, typeName(r.Type())+"."+o.Name())
 	}
-	return o.Name()
+	return c.name(o, o.Name())
 }
 
 // isRooted reports whether t is one of the rooted types, or a pointer to one.
@@ -184,7 +207,7 @@ func (c *checker) isRooted(t types.Type) bool {
 			return true // the value stack, from a frame's window on
 		}
 	}
-	return c.rooted[typeName(t)]
+	return c.rooted[c.typeName(t)]
 }
 
 // safeExpr reports whether what e gives needs no root: it holds no
@@ -194,6 +217,9 @@ func (c *checker) safeExpr(f *fn, vars map[*types.Var]*variable, e ast.Expr) boo
 	e = unparen(e)
 	tv := c.info.Types[e]
 	if tv.Value != nil || tv.IsNil() || tv.Type != nil && !c.keepsAny(tv.Type) {
+		return true
+	}
+	if x, ok := e.(*ast.CallExpr); ok && c.publicError(x) {
 		return true
 	}
 	switch x := e.(type) {
@@ -260,6 +286,24 @@ func (c *checker) safeExpr(f *fn, vars map[*types.Var]*variable, e ast.Expr) boo
 	}
 }
 
+// publicError reports whether x is a call that gives an error, or a function's
+// results with one, of a package other than p: the public API's have a root
+// (quickjs.Error), and those of Go's library name nothing of the engine's.
+func (c *checker) publicError(x *ast.CallExpr) bool {
+	o, ok := c.object(x.Fun).(*types.Func)
+	if !ok || o.Pkg() == nil || o.Pkg() == c.pkg {
+		return false
+	}
+	sig := o.Type().(*types.Signature)
+	for i := range sig.Results().Len() {
+		t := sig.Results().At(i).Type()
+		if own, far := c.kept(t); (own || far) && !types.Identical(t, errorType) {
+			return false
+		}
+	}
+	return !c.rawErrors[c.byObj[o.Origin()]]
+}
+
 // rootedMemory reports whether x only ever is a part of the value stack, or
 // of other memory the collector reads: what is put in it is seen there.
 func (c *checker) rootedMemory(x *variable) bool {
@@ -288,7 +332,7 @@ func (c *checker) rootedMemory(x *variable) bool {
 }
 
 func (c *checker) safeVar(f *fn, vars map[*types.Var]*variable, v *types.Var) bool {
-	if v.Parent() == c.pkg.Scope() {
+	if c.global(v) {
 		return true
 	}
 	x := vars[v]
@@ -394,7 +438,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 	vars := map[*types.Var]*variable{}
 	body := f.body()
 	get := func(v *types.Var) *variable {
-		if v == nil || v.IsField() || v.Pkg() != c.pkg || v.Parent() == c.pkg.Scope() {
+		if v == nil || v.IsField() || !c.pkgs[v.Pkg()] || c.global(v) {
 			return nil
 		}
 		x := vars[v]
@@ -405,6 +449,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 		return x
 	}
 	derived := map[*types.Var][]*types.Var{} // an element's variable: of whose it is
+	refilled := map[ast.Expr]bool{}          // the arrays named by an assignment to all their elements
 	assign := func(l, r ast.Expr, at ast.Node) {
 		v := c.root(l)
 		x := get(v)
@@ -427,10 +472,11 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 			switch y := unparen(r).(type) {
 			case *ast.CallExpr:
 				if c.madeByCall(v, r) {
-					x.mades = append(x.mades, r.Pos())
+					x.mades = append(x.mades, r)
 				}
 				if id, ok := unparen(y.Fun).(*ast.Ident); ok && id.Name == "append" && len(y.Args) > 0 {
 					if c.root(y.Args[0]) == v {
+						x.grown = true
 						x.stores = append(x.stores, y.Args[1:]...)
 					} else {
 						x.stores = append(x.stores, y.Args...)
@@ -438,17 +484,17 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 					return
 				}
 				if id, ok := unparen(y.Fun).(*ast.Ident); ok && (id.Name == "make" || id.Name == "new") {
-					x.mades = append(x.mades, r.Pos())
+					x.mades = append(x.mades, r)
 					return
 				}
 			case *ast.CompositeLit:
-				x.mades = append(x.mades, r.Pos())
+				x.mades = append(x.mades, r)
 				x.stores = append(x.stores, y.Elts...)
 				return
 			case *ast.UnaryExpr:
 				if y.Op == token.AND {
 					if cl, ok := unparen(y.X).(*ast.CompositeLit); ok {
-						x.mades = append(x.mades, r.Pos())
+						x.mades = append(x.mades, r)
 						x.stores = append(x.stores, cl.Elts...)
 						return
 					}
@@ -457,7 +503,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 			x.stores = append(x.stores, r)
 			return
 		}
-		x.uses = append(x.uses, at)
+		x.uses, x.fills = append(x.uses, at), append(x.fills, at)
 		if i, ok := unparen(l).(*ast.IndexExpr); ok {
 			if _, ok := c.info.Types[i.X].Type.Underlying().(*types.Map); ok {
 				x.stores = append(x.stores, i.Index)
@@ -470,7 +516,20 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch s := n.(type) {
+		case *ast.SendStmt:
+			if x := get(c.root(s.Chan)); x != nil {
+				x.fills, x.stores = append(x.fills, s), append(x.stores, s.Value)
+			}
 		case *ast.AssignStmt:
+			if v := c.refills(s); v != nil {
+				if x := get(v); x != nil {
+					x.defs, x.froms, x.stores = append(x.defs, s), append(x.froms, s.Rhs...), append(x.stores, s.Rhs...)
+					for _, l := range s.Lhs {
+						refilled[unparen(unparen(l).(*ast.IndexExpr).X)] = true
+					}
+					return true
+				}
+			}
 			for i, l := range s.Lhs {
 				if len(s.Lhs) == len(s.Rhs) {
 					assign(l, s.Rhs[i], s)
@@ -478,7 +537,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 					assign(l, nil, s)
 					if id, ok := unparen(l).(*ast.Ident); ok {
 						if v := c.root(id); get(v) != nil && c.madeByCall(v, s.Rhs[0]) {
-							get(v).mades = append(get(v).mades, s.Rhs[0].Pos())
+							get(v).mades = append(get(v).mades, s.Rhs[0])
 						}
 					}
 					if x := get(c.root(l)); x != nil {
@@ -517,7 +576,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 				}
 			}
 		case *ast.Ident:
-			if v, ok := c.info.Uses[s].(*types.Var); ok {
+			if v, ok := c.info.Uses[s].(*types.Var); ok && !refilled[s] {
 				if x := get(v); x != nil {
 					if a, ok := c.parents[s].(*ast.AssignStmt); ok {
 						for _, l := range a.Lhs {
@@ -532,6 +591,16 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 		}
 		return true
 	})
+	for v, x := range vars {
+		if c.keepsAny(v.Type()) || !c.hasInterface(v.Type(), 0) {
+			continue
+		}
+		for _, e := range x.stores {
+			if t := c.info.Types[e].Type; t != nil && !types.IsInterface(t) && c.keepsAny(t) && c.info.Types[e].Value == nil {
+				x.boxed = true
+			}
+		}
+	}
 	// What a pin names, and what that is an element of, is rooted.
 	var pin func(v *types.Var, d int)
 	pin = func(v *types.Var, d int) {
@@ -701,14 +770,123 @@ func (c *checker) leaves(n, to ast.Node) bool {
 	return false
 }
 
+// replaced reports whether x is given a new value on every way from the call to
+// the use: by a statement before the use that the call does not come after without
+// going round to it.
+func (c *checker) replaced(x *variable, call, use ast.Node) bool {
+	return slices.ContainsFunc(x.defs, func(d ast.Node) bool {
+		if call.Pos() >= d.Pos() && call.Pos() < use.Pos() || !c.renews(x, d, use) {
+			return false
+		}
+		if call.Pos() < use.Pos() {
+			return true
+		}
+		// By a loop round both, the innermost: is d in it?
+		l := c.loop(use)
+		for l != nil && !within(call, l) {
+			l = c.loop(l)
+		}
+		return l != nil && within(d, l)
+	})
+}
+
+// filledFor reports whether the use, in a literal that is an operand of the call
+// s, has what the literal itself put in x, with no call between that may collect.
+func (c *checker) filledFor(x *variable, s *callSite, use ast.Node) bool {
+	lit := c.literal(use)
+	if lit == nil || !within(lit, s.expr) {
+		return false
+	}
+	return slices.ContainsFunc(x.defs, func(d ast.Node) bool {
+		if c.literal(d) != lit || !c.renews(x, d, use) {
+			return false
+		}
+		if l := c.loop(use); l != nil && !within(d, l) {
+			return false
+		}
+		return !slices.ContainsFunc(c.byLit[lit].calls, func(t *callSite) bool {
+			return t.collects() && t.expr.Pos() >= d.End() && t.expr.End() <= use.Pos()
+		})
+	})
+}
+
+// literal is the innermost function literal n is in, or nil.
+func (c *checker) literal(n ast.Node) *ast.FuncLit {
+	for n = c.parents[n]; n != nil; n = c.parents[n] {
+		if l, ok := n.(*ast.FuncLit); ok {
+			return l
+		}
+	}
+	return nil
+}
+
+// renews reports whether d gives x a value that has nothing of the one before, and
+// is a statement before the use in a block round it, of the same function.
+func (c *checker) renews(x *variable, d, use ast.Node) bool {
+	s, ok := d.(*ast.AssignStmt)
+	if !ok || s.Tok != token.ASSIGN && s.Tok != token.DEFINE || d.End() > use.Pos() || c.literal(d) != c.literal(use) {
+		return false
+	}
+	switch b := c.parents[d].(type) {
+	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+		if !within(use, b) {
+			return false
+		}
+	default:
+		return false
+	}
+	kept := false
+	for _, r := range s.Rhs {
+		ast.Inspect(r, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			kept = kept || ok && c.object(id) == types.Object(x.v)
+			return true
+		})
+	}
+	return !kept
+}
+
+// refills is the array all of whose elements s assigns, by constant indexes, or nil.
+func (c *checker) refills(s *ast.AssignStmt) *types.Var {
+	var v *types.Var
+	seen := map[string]bool{}
+	for _, l := range s.Lhs {
+		i, ok := unparen(l).(*ast.IndexExpr)
+		if !ok {
+			return nil
+		}
+		id, ok := unparen(i.X).(*ast.Ident)
+		n := c.info.Types[i.Index].Value
+		if !ok || n == nil {
+			return nil
+		}
+		u, _ := c.object(id).(*types.Var)
+		if u == nil || v != nil && u != v {
+			return nil
+		}
+		v = u
+		seen[n.ExactString()] = true
+	}
+	if v == nil || len(s.Lhs) != len(s.Rhs) {
+		return nil
+	}
+	if a, ok := v.Type().Underlying().(*types.Array); !ok || a.Len() != int64(len(seen)) {
+		return nil
+	}
+	return v
+}
+
 // over is the first call that may collect while x is still to be used, or nil.
 func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 	fails := types.Identical(x.v.Type(), errorType)
 	for _, s := range f.calls {
-		if !s.collects() || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) {
+		if !s.collects() || s.deferred || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) {
 			continue
 		}
 		set := param
+		for _, d := range x.fills {
+			set = set || !within(s.expr, d) && c.reaches(d, s.expr, x.decl)
+		}
 		for _, d := range x.defs {
 			if within(s.expr, d) && c.loops(d, x.decl) || !within(s.expr, d) && c.reaches(d, s.expr, x.decl) || c.inLiteral(d, s.expr) {
 				set = true
@@ -719,6 +897,9 @@ func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 			continue
 		}
 		for _, u := range x.uses {
+			if within(u, s.expr) && c.filledFor(x, s, u) {
+				continue
+			}
 			if within(u, s.expr) {
 				// An operand: held while the callee holds it, or for the
 				// next turn's call.
@@ -727,7 +908,7 @@ func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 				}
 				continue
 			}
-			if c.reaches(s.expr, u, x.decl) {
+			if c.reaches(s.expr, u, x.decl) && !c.replaced(x, s.expr, u) {
 				return s
 			}
 		}
@@ -882,13 +1063,17 @@ func (f *fn) native() bool {
 	return ok && typeName(p.At(0).Type()) == "Runtime" && typeName(p.At(1).Type()) == "Value" && typeName(s.Elem()) == "Value"
 }
 
+// asked reports whether f is of the code that is checked: of the packages
+// outside, if there are some, whose calls lead into the other.
+func (c *checker) asked(f *fn) bool { return len(c.pkgs) == 1 || f.pkg != c.pkg }
+
 // check lists what is in Go's heap, and with words off in a local variable
 // too, over a call that may collect.
 func check(p *pkgInfo, r rules) []held {
 	c, vars := newChecker(p, r)
 	var out []held
 	for _, f := range c.fns {
-		if f.why == "" || f.body() == nil {
+		if f.why == "" || f.body() == nil || !c.asked(f) {
 			continue
 		}
 		for v, x := range vars[f] {
@@ -902,15 +1087,16 @@ func check(p *pkgInfo, r rules) []held {
 				continue
 			}
 			own, far := c.kept(v.Type())
+			far = far || x.boxed
 			switch {
 			case c.payload(v.Type()):
 				// Its owner's: the owner is what must be kept, but where
 				// it is made here, before it is an object's.
-				if r.words && (len(x.mades) == 0 || c.parts[typeName(v.Type())] || !c.anyOnHeap(x.mades)) {
+				if r.words && (len(x.mades) == 0 || c.parts[c.typeName(v.Type())] || !c.anyOnHeap(x.mades)) {
 					continue
 				}
 			case far:
-				if r.words && len(x.mades) > 0 && len(x.mades) == len(x.defs) && !c.anyOnHeap(x.mades) {
+				if r.words && c.onStack(vars[f], x) {
 					continue // made here, and on the stack
 				}
 			case own:
@@ -931,11 +1117,17 @@ func check(p *pkgInfo, r rules) []held {
 		}
 	}
 	for _, f := range c.fns {
+		if !c.asked(f) {
+			continue
+		}
 		if f.why != "" && f.body() != nil {
 			out = c.temporaries(f, vars[f], out)
 		}
 		if f.lit != nil {
 			out = c.captures(f, vars, out)
+		}
+		if f.body() != nil {
+			out = c.methodValues(f, vars[f], out)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].pos < out[j].pos })
@@ -977,6 +1169,55 @@ func (c *checker) temporaries(f *fn, vars map[*types.Var]*variable, out []held) 
 	return out
 }
 
+// hasInterface reports whether a value of type t has interfaces that are not
+// errors, in itself or in memory it points to.
+func (c *checker) hasInterface(t types.Type, depth int) bool {
+	if depth > 6 || types.Identical(t, errorType) {
+		return false
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		_, param := types.Unalias(t).(*types.TypeParam)
+		return !param
+	case *types.Slice:
+		return c.hasInterface(u.Elem(), depth+1)
+	case *types.Array:
+		return c.hasInterface(u.Elem(), depth+1)
+	case *types.Map:
+		return c.hasInterface(u.Elem(), depth+1) || c.hasInterface(u.Key(), depth+1)
+	case *types.Chan:
+		return c.hasInterface(u.Elem(), depth+1)
+	}
+	return false
+}
+
+// methodValues adds the references that a method's value in Go's heap has: v's,
+// of a v.f that is not called.
+func (c *checker) methodValues(f *fn, vars map[*types.Var]*variable, out []held) []held {
+	called := map[ast.Expr]bool{}
+	ast.Inspect(f.body(), func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			called[unparen(x.Fun)] = true
+		case *ast.SelectorExpr:
+			sel := c.info.Selections[x]
+			if sel == nil || sel.Kind() != types.MethodVal || called[x] || !c.heapAt[c.at(x.Pos())] {
+				return true
+			}
+			t := c.info.Types[x.X].Type
+			if _, ok := c.notes[c.at(x.Pos())]; ok || !c.keepsAny(t) || c.payload(t) || c.safeExpr(f, vars, x.X) {
+				return true
+			}
+			out = append(out, held{file: base(c.fset.Position(x.Pos()).Filename), fn: f.name, name: types.ExprString(x.X), pos: x.Pos(),
+				typ: types.TypeString(t, func(*types.Package) string { return "" }), path: "a method's value in Go's heap has it"})
+		}
+		return true
+	})
+	return out
+}
+
 // captures adds the references a function literal in Go's heap has captured.
 // It runs, or is dropped, when whoever has it says: nothing the check sees
 // holds them until then but a pin.
@@ -1012,13 +1253,67 @@ func isParam(f *fn, v *types.Var) bool {
 	return false
 }
 
-func (c *checker) anyOnHeap(ps []token.Pos) bool {
-	for _, p := range ps {
-		if c.heapAt[c.at(p)] {
+func (c *checker) anyOnHeap(es []ast.Expr) bool {
+	for _, e := range es {
+		if c.heapAt[c.at(e.Pos())] || c.sizedLate(e) {
 			return true
 		}
 	}
 	return false
+}
+
+// sizedLate reports whether e makes a slice of a size known only as it runs, a
+// map, or a channel. A channel has its values in Go's heap always. Of the others
+// the compiler says that they do not escape where none but the function has them,
+// and yet the slice lies in Go's heap but for a size of 32 bytes at most, and so
+// does what a map has past its first few entries.
+func (c *checker) sizedLate(e ast.Expr) bool {
+	e = unparen(e)
+	t := c.info.Types[e].Type
+	if t == nil {
+		return false
+	}
+	switch t.Underlying().(type) {
+	case *types.Map, *types.Chan:
+		return true
+	}
+	x, ok := e.(*ast.CallExpr)
+	if !ok || c.callee(x) != "make" {
+		return false
+	}
+	for _, a := range x.Args[1:] {
+		if c.info.Types[a].Value == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// onStack reports whether all that x points to is made here, on the
+// goroutine's stack, what is put in it included. Of an error put in it
+// its own variable is asked.
+func (c *checker) onStack(vars map[*types.Var]*variable, x *variable) bool {
+	if x.grown || x.boxed || len(x.mades) == 0 || len(x.mades) != len(x.defs) || c.anyOnHeap(x.mades) {
+		return false
+	}
+	if x.busy {
+		return true
+	}
+	x.busy = true
+	defer func() { x.busy = false }()
+	for _, e := range x.stores {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			e = kv.Value
+		}
+		t := c.info.Types[e].Type
+		if c.zero(e) || !c.keepsFar(t) || types.Identical(t, errorType) || slices.Contains(x.mades, e) {
+			continue
+		}
+		if y := vars[c.root(e)]; y == nil || y != x && !c.onStack(vars, y) {
+			return false
+		}
+	}
+	return true
 }
 
 // litAt is the innermost function of f's literals round pos, or f.
@@ -1058,6 +1353,8 @@ func newChecker(p *pkgInfo, r rules) (*checker, map[*fn]map[*types.Var]*variable
 	c := &checker{graph: newGraph(p), rules: r, memo: map[types.Type][2]bool{}}
 	c.link(r.sinks, r.cut)
 	c.setParents()
+	c.setArgs()
+	c.setRawErrors()
 	vars := map[*fn]map[*types.Var]*variable{}
 	for _, f := range c.fns {
 		if f.body() != nil {
@@ -1113,4 +1410,72 @@ func heldParams(p *pkgInfo, r rules, name string) (out []string) {
 		}
 	}
 	return
+}
+
+// setRawErrors finds the functions outside of whose errors some may be p's as
+// they are, by which a value thrown is named with no root: those that return
+// what a call of p's gave, or another such function's.
+func (c *checker) setRawErrors() {
+	c.rawErrors = map[*fn]bool{}
+	raw := func(e ast.Expr) bool {
+		x, ok := unparen(e).(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		o, _ := c.object(x.Fun).(*types.Func)
+		return o != nil && (o.Pkg() == c.pkg || c.rawErrors[c.byObj[o.Origin()]])
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, f := range c.fns {
+			if !c.outside(f) || f.body() == nil || c.rawErrors[f] {
+				continue
+			}
+			from := map[types.Object]bool{} // the error variables p gave
+			ast.Inspect(f.body(), func(n ast.Node) bool {
+				switch s := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.AssignStmt:
+					for i, l := range s.Lhs {
+						if r := s.Rhs[min(i, len(s.Rhs)-1)]; raw(r) {
+							if o := c.object(l); o != nil && types.Identical(o.Type(), errorType) {
+								from[o] = true
+							}
+						}
+					}
+				case *ast.ReturnStmt:
+					for _, r := range s.Results {
+						t := c.info.Types[r].Type
+						if raw(r) && t != nil && c.keepsAny(t) || from[c.object(r)] {
+							c.rawErrors[f], changed = true, true
+							return false
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+// setArgs finds what the type parameters of the functions and types read are
+// given.
+func (c *checker) setArgs() {
+	c.args = map[*types.TypeParam][]types.Type{}
+	give := func(l *types.TypeParamList, a *types.TypeList) {
+		for i := range min(l.Len(), a.Len()) {
+			c.args[l.At(i)] = append(c.args[l.At(i)], a.At(i))
+		}
+	}
+	for id, in := range c.info.Instances {
+		switch o := c.info.Uses[id].(type) {
+		case *types.Func:
+			give(o.Origin().Type().(*types.Signature).TypeParams(), in.TypeArgs)
+		case *types.TypeName:
+			if n, ok := o.Type().(*types.Named); ok {
+				give(n.Origin().TypeParams(), in.TypeArgs)
+			}
+		}
+	}
 }

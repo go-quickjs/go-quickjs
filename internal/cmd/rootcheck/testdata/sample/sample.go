@@ -220,3 +220,200 @@ func Run(r *Runtime) {
 	_ = anErrorOnly(r)
 	byAFunction(r)
 }
+
+// A slice of a size known only as it runs lies in Go's heap though the compiler
+// says that it does not escape, and so does what a map has past its first
+// entries.
+func aSizedSlice(r *Runtime, n int) {
+	vs := make([]Value, n) // want
+	for i := range vs {
+		vs[i] = r.make()
+	}
+	r.collect()
+	use(vs[0])
+}
+
+func aSmallSlice(r *Runtime) {
+	vs := make([]Value, 2) // want strict
+	vs[0], vs[1] = r.make(), r.make()
+	r.collect()
+	use(vs[0], vs[1])
+}
+
+func aLocalMap(r *Runtime, n int) {
+	m := map[int]Value{} // want
+	for i := range n {
+		m[i] = r.make()
+	}
+	r.collect()
+	use(m[0])
+}
+
+func aSliceOfSlices(r *Runtime) {
+	vs := make([][]Value, 2) // want
+	vs[0] = r.all()
+	r.collect()
+	use(vs[0]...)
+}
+
+func anArrayOfSlices(r *Runtime) {
+	var vs [2][]Value // want
+	vs[0] = r.all()
+	r.collect()
+	use(vs[0]...)
+}
+
+func anAppended(r *Runtime) {
+	vs := []Value{} // want
+	vs = append(vs, r.make())
+	r.collect()
+	use(vs...)
+}
+
+func aNilAppended(r *Runtime, n int) {
+	var vs []Value // want
+	for range n {
+		vs = append(vs, r.make())
+	}
+	r.collect()
+	use(vs...)
+}
+
+func aStructWithASlice(r *Runtime) {
+	var l list // want
+	l.vals = append(l.vals, r.make())
+	r.collect()
+	use(l.vals...)
+}
+
+func anInterface(r *Runtime) {
+	var x any = r.make() // want
+	sink = &x
+	r.collect()
+	use(x.(Value))
+}
+
+func aListOfInterfaces(r *Runtime) {
+	xs := []any{1, r.make()} // want
+	sink = xs
+	r.collect()
+	use(xs[1].(Value))
+}
+
+func interfacesOfNothing(r *Runtime) {
+	xs := []any{1, "text"}
+	sink = xs
+	r.collect()
+	sink = xs[0]
+}
+
+func aChannel(r *Runtime) {
+	c := make(chan Value, 1) // want
+	c <- r.make()
+	r.collect()
+	use(<-c)
+}
+
+func (v Value) print() {}
+
+func aMethodValue(r *Runtime) {
+	v := r.make()
+	f := v.print // want
+	sink = f
+	r.collect()
+	f()
+}
+
+func ofAType[T any](r *Runtime, get func() T) T {
+	xs := []T{get()} // want
+	sink = xs
+	r.collect()
+	return xs[0]
+}
+
+func ofANumber[T any](r *Runtime, get func() T) T {
+	xs := []T{get()}
+	sink = xs
+	r.collect()
+	return xs[0]
+}
+
+var _ = []any{ofAType[Value], ofANumber[int]}
+
+// Both elements are assigned anew before each use.
+func anArrayRefilled(r *Runtime) {
+	var vs [2]Value
+	sink = &vs
+	for range 3 {
+		r.collect()
+		vs[0], vs[1] = r.make(), 1
+		use(vs[:]...)
+	}
+}
+
+func anArrayHalfRefilled(r *Runtime) {
+	var vs [2]Value // want
+	sink = &vs
+	vs[1] = r.make()
+	for range 3 {
+		r.collect()
+		vs[0] = r.make()
+		use(vs[:]...)
+	}
+}
+
+func anArrayRefilledInALiteral(r *Runtime) {
+	var vs [2]Value
+	sink = &vs
+	r.each(func(v Value) {
+		vs[0], vs[1] = v, 1
+		use(vs[:]...)
+	})
+}
+
+func anArrayRefilledTooSoon(r *Runtime) {
+	var vs [2]Value // want
+	sink = &vs
+	r.each(func(v Value) {
+		vs[0], vs[1] = v, 1
+		r.collect()
+		use(vs[:]...)
+	})
+}
+
+func aSliceReplaced(r *Runtime) {
+	vs := r.all()
+	use(vs...)
+	r.collect()
+	vs = r.all()
+	use(vs...)
+}
+
+func aSliceReplacedByMore(r *Runtime) {
+	vs := r.all() // want
+	r.collect()
+	vs = append(vs, 1)
+	use(vs...)
+}
+
+func aSliceReplacedInABranch(r *Runtime, x bool) {
+	vs := r.all() // want
+	r.collect()
+	if x {
+		vs = r.all()
+	}
+	use(vs...)
+}
+
+// What the package in testdata/outside calls.
+
+func (r *Runtime) Collect()    { r.collect() }
+func (r *Runtime) Make() Value { return r.make() }
+func (r *Runtime) All() []Value {
+	return r.all()
+}
+
+func (r *Runtime) EnterNoGC() {}
+func (r *Runtime) LeaveNoGC() {}
+
+func Use(vs ...Value) {}

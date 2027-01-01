@@ -514,24 +514,38 @@ memory of Go's own over a call that may collect the engine's heap, where
 nothing tells the collector of them: a slice, a map, a structure, a captured
 variable, a literal made for a call, an exception on its way out. It
 type-checks the package with the standard library alone, asks the compiler
-what of it goes to Go's heap (`-gcflags=-m`), follows the calls, function
-values included, to a safepoint, and asks of every variable live over one
-whether it is rooted (docs/engine-heap-design.md, "What Go's memory
-holds"). Its test holds the list empty, plain and with the JIT.
+what of it goes to Go's heap (`-gcflags=-m`; a compiler that says nothing is
+an error), follows the calls, function values included, to a safepoint, and asks
+of every variable live over one whether it is rooted
+(docs/engine-heap-design.md, "What Go's memory holds"). Its test holds the list
+empty, plain and with the JIT.
+
+`-outside` checks the packages that use package vm instead, read together with
+it: the public package, `stdlib`, `wasm/wasmjs`, `inspector` and `cmd/qjs`. A call
+of the host's code there -- a function or an interface it gave, a value printed
+by its own method -- may collect, since that code may run script. A test holds
+this list empty too, plain and with the JIT and WebAssembly.
 
 ```sh
 go run ./internal/cmd/rootcheck -tags quickjs_jit
 go run ./internal/cmd/rootcheck -words=false                 # words of the goroutine's stack too
 go run ./internal/cmd/rootcheck -why Runtime.toPrimitive     # by which calls it reaches a collection
 go run ./internal/cmd/rootcheck -held Runtime.callObject     # over which call it holds its parameters
+go run ./internal/cmd/rootcheck -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 ```
+
+With `-outside`, two more lists are to be read, not held empty: `-fields` has the
+fields and variables there that hold a reference, each right only if its owner is
+rooted, and `-uncovered` the functions that may have a reference while nobody has
+taken the runtime, when an idle collection may come at any time, or in a variable
+over the end of a turn. The checker cannot see there that a caller has taken it.
 
 A finding is mended by holding what it names (`openHeld`, `hold`,
 `holdValues`, `heap.PinValue`) or by keeping it on the value stack. Where
 something the check cannot see keeps it, `// gcroot: reason` at the end of
 its line says what does. `vmRules` in its main.go has what it knows of the
 engine's names; its `testdata/sample` has each kind of finding beside what
-is like it and in order.
+is like it and in order, and `testdata/outside` those of a package that uses it.
 
 ```sh
 go run ./internal/cmd/rootcheck -barriers -tags quickjs_jit

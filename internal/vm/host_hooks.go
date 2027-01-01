@@ -489,7 +489,7 @@ func init() {
 	HostMemoryExceeded = func(r *Runtime) error { return r.stop(ErrMemoryLimit) }
 	meterData = func(m *memoryMeter, d any) {
 		if s, ok := d.(HostSized); ok {
-			m.total += s.MemoryFootprint(m.has)
+			m.total += s.MemoryFootprint(m.has) // gcroot: measuring runs no script
 			return
 		}
 		m.values = append(m.values, reflect.ValueOf(d))

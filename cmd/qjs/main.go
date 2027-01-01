@@ -277,7 +277,7 @@ func newRuntime(opts *options) (*quickjs.Runtime, error) {
 	// WebAssembly, in a build with the quickjs_wasm tag; without it there is
 	// none. A module's link errors name it by its URL, as import.meta.url
 	// does.
-	if err := wasmjs.Install(rt, wasmjs.WithModuleURL(moduleURL)); err != nil && !errors.Is(err, wasmjs.ErrNotBuilt) {
+	if err := wasmjs.Install(rt, wasmjs.WithModuleURL(moduleURL)); err != nil && !errors.Is(err, wasmjs.ErrNotBuilt) { // gcroot: only its message is read
 		rt.Close()
 		return nil, err
 	}
@@ -785,7 +785,7 @@ func evaluate(rt *quickjs.Runtime, loop *stdlib.Loop, ctx context.Context, opts 
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt)
 	defer stop()
 	interrupted := func() bool { return ctx.Err() != nil && parent.Err() == nil }
-	var err error
+	var err error // gcroot: it is set last, and asking the context after runs no script
 	m, _ := modulesOf.Load(rt)
 	modules, _ := m.(*nodeModules)
 	switch {
