@@ -43,9 +43,12 @@ import (
 // captures -- no capture open on its window's registers, which the
 // generator would keep (regMoveUps) -- and no arguments kept, whose mapped
 // object aliases the parameters' registers by captures too.
-func jitRegGenCallable(cl *closure) bool {
-	c := cl.reg
-	return c != nil && c.wide && c.suspends && !c.args && c.rc == cl.fn.RegCode() && jitcompile.GeneratorResumable(cl.fn)
+func jitRegGenCallable(cl *closure) bool { return jitRegGenCallableIn(cl.fn, cl.reg) }
+
+// jitRegGenCallableIn is jitRegGenCallable of a function fn whose register
+// code is c.
+func jitRegGenCallableIn(fn *bytecode.Function, c *regCode) bool {
+	return c != nil && c.wide && c.suspends && !c.args && c.rc == fn.RegCode() && jitcompile.GeneratorResumable(fn)
 }
 
 // regGenNative reports whether a generator of fn, of register code c, is
@@ -62,7 +65,7 @@ func regGenNative(fn *bytecode.Function, c *regCode) bool {
 // its registers the generator's values, which keep them all (genFrom 0,
 // a synchronous generator's).
 func jitRegGenShape(f *ssa.Func, p *ir.Program, cl *closure, c *regCode) {
-	if cl == nil || c == nil || !jitRegGenCallable(cl) || p.Cells || c.genFrom != 0 {
+	if cl == nil || !jitRegGenCallableIn(cl.fn, c) || p.Cells || c.genFrom != 0 {
 		return
 	}
 	f.GenResumes = jitRegGenResumes(c.rc, p, f)

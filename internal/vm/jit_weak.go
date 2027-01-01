@@ -18,6 +18,12 @@ func jitLearn(pc int32, cl *closure, o Object) jitInline {
 	return jitInline{pc: pc, cl: jitWeakClosureOf(cl), obj: jitWeakObjOf(o), tmpl: jitTemplateOf(cl)}
 }
 
+// jitLearnIn is jitLearn where cl's register code is known to be rc: of a
+// compile's derivation, whose snapshot took it (jitCallSrc's reg).
+func jitLearnIn(pc int32, cl *closure, rc *regCode, o Object) jitInline {
+	return jitInline{pc: pc, cl: jitWeakClosureOf(cl), obj: jitWeakObjOf(o), tmpl: jitTemplateIn(cl, rc)}
+}
+
 // jitTemplateOf is jitTemplateClosure of cl, nil of nil, and nil of a
 // typed function's twin (asmTwin): its function is one linked module's,
 // so that no closure of it is met again once the one the learning holds
@@ -31,7 +37,12 @@ func jitTemplateOf(cl *closure) *jitTemplate {
 	if cl == nil {
 		return nil
 	}
-	if t := cl.reg; t != nil && t.typed && t.typedExt().twin == cl {
+	return jitTemplateIn(cl, cl.reg)
+}
+
+// jitTemplateIn is jitTemplateOf where cl's register code is t.
+func jitTemplateIn(cl *closure, t *regCode) *jitTemplate {
+	if t != nil && t.typed && t.typedExt().twin == cl {
 		return nil
 	}
 	return (*jitTemplate)(jitTemplateClosure(cl))

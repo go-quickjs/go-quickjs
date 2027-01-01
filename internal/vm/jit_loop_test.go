@@ -592,7 +592,7 @@ func TestJITLearnedByCodeAtEverySite(t *testing.T) {
 	}
 	// Site 2 meets b, a closure of a's code: learned by its code there,
 	// and at every other site that learned a.
-	got := jitLearnedByCodeAll(jitLearnedByCode(list, 1, b, bo), b, bo)
+	got := jitLearnedByCodeAll(jitLearnedByCode(list, 1, b, b.reg, bo), b, bo)
 	for i, x := range got {
 		want := i < 3
 		if x.byCode != want {

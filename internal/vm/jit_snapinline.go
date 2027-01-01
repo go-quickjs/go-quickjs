@@ -564,7 +564,7 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 				// its code in place (jitLearnedByCode) stays as it was in
 				// the function's learning, learned by its code again at
 				// the next call of Go there or derived again.
-				x := jitLearn(rpc, cl, o)
+				x := jitLearnIn(rpc, cl, reg, o)
 				x.byCode = true
 				l.took()
 				l.inlines = append(l.inlines, x)
@@ -585,7 +585,7 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		if !have {
 			// Where its exits are counted (jitInlineLeft).
 			l.took()
-			l.inlines = append(l.inlines, jitLearn(rpc, cl, o))
+			l.inlines = append(l.inlines, jitLearnIn(rpc, cl, reg, o))
 		}
 	}
 	return in, true

@@ -185,10 +185,15 @@ type jitTargetConstruct struct {
 	c    jitCallConstruct
 }
 
-// jitTargetRoom is a pool's room as the gather found it.
+// jitTargetRoom is a pool's room as the gather found it, and whether it is of
+// a construction that makes no object (jitPoolUnmade).
 type jitTargetRoom struct {
-	pool *abi.ObjectPool
-	room uint64
+	// Nothing compares it: comparable, the type had an equality function
+	// the compiler lays out among package vm's code.
+	_      [0]func()
+	pool   *abi.ObjectPool
+	room   uint64
+	unmade bool
 }
 
 // jitTargetsMethods are the methods NativeCalls' family derives, and of
@@ -290,6 +295,10 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			}
 			method := op.MethodCall()
 			if site := int(w.C()); site < len(cc.calls) {
+				if e := &cc.calls[site]; e.kind&regCallCross != 0 && e.cl != nil {
+					// Asked whether it crosses (jitCallCtx's callKind).
+					t.regAtOf(s, r, e.cl)
+				}
 				if e := &cc.calls[site]; jitRegCallKind(e) || e.kind&regCallThrough != 0 && method && argc >= 1 && e.cl != nil && e.rc != nil {
 					// Only what callTargets takes of the cache: a callee
 					// the call enters, or G of G.call(...).
@@ -417,7 +426,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// A construction's, from its pool: what its site reads
 			// (jitCallCtx's callSite, allocSite), and its pool's root
 			// (jitSnapshot's pools).
-			t.rooms = append(t.rooms, jitTargetRoom{x.pool, x.pool.Room})
+			t.rooms = append(t.rooms, jitTargetRoom{pool: x.pool, room: x.pool.Room, unmade: jitPoolUnmade(x.pool)})
 			if !byCode {
 				s.root.pools = append(s.root.pools, x.pool)
 			}
@@ -772,10 +781,16 @@ func (c jitCallCopy) construct(o Object, cl *closure, pool *abi.ObjectPool, argc
 	panic("jit: a snapshot's derivation of a construction met a function its gather did not take")
 }
 
-func (c jitCallCopy) poolRoom(pool *abi.ObjectPool) uint64 {
-	for _, x := range c.data().rooms {
-		if x.pool == pool {
-			return x.room
+func (c jitCallCopy) poolRoom(pool *abi.ObjectPool) uint64 { return c.pool(pool).room }
+
+func (c jitCallCopy) poolUnmade(pool *abi.ObjectPool) bool { return c.pool(pool).unmade }
+
+// pool is what the gather took of pool.
+func (c jitCallCopy) pool(pool *abi.ObjectPool) *jitTargetRoom {
+	rooms := c.data().rooms
+	for i := range rooms {
+		if rooms[i].pool == pool {
+			return &rooms[i]
 		}
 	}
 	panic("jit: a snapshot's derivation of a construction met a pool its gather did not take")

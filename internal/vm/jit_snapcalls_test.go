@@ -11,20 +11,32 @@ import (
 )
 
 // The calls' methods' scribbler (jitSnapScribblers): the closure's call
-// caches emptied in place, as the interpreter writes them, its names and
-// constants taken away, which the runtime makes as the function first runs,
-// and the realm's built-ins the methods compare with taken away.
+// caches emptied in place, as the interpreter writes them, the register code
+// of the callees of another kind they name taken away, its names and
+// constants too, which the runtime makes as the function first runs, and the
+// realm's built-ins the methods compare with taken away.
 func init() {
 	jitSnapScribblers = append(jitSnapScribblers, func(r *Runtime, s *jitSnapshot) func() {
 		var restores []func()
 		if cl := s.rf.fb.cl; cl != nil {
 			calls := cl.regCalls
 			was := slices.Clone(calls)
+			regs := make([]*regCode, len(was))
+			for i := range was {
+				if e := &was[i]; e.kind&regCallCross != 0 && e.cl != nil && e.cl != cl {
+					regs[i], e.cl.reg = e.cl.reg, nil
+				}
+			}
 			clear(calls)
 			names, consts := cl.names, cl.consts
 			cl.names, cl.consts = nil, nil
 			restores = append(restores, func() {
 				copy(calls, was)
+				for i, reg := range regs {
+					if reg != nil {
+						was[i].cl.reg = reg
+					}
+				}
 				cl.names, cl.consts = names, consts
 			})
 		}
@@ -156,4 +168,68 @@ func TestJITSnapshotTablesAreGathered(t *testing.T) {
 	if fields[0] == 0 || fields[1] == 0 || callbacks[0] == 0 || callbacks[1] == 0 || called[0] == 0 || stores[0] == 0 {
 		t.Errorf("fields %v, callbacks %v, closures called %v, stores by a key %v answered: want some of each", fields, callbacks, called, stores)
 	}
+}
+
+// TestJITSnapshotCrossingIsGathered holds the snapshot of ordinary code that
+// calls a module's function to have taken that function's register code,
+// which says whether the call enters it: the worker derives the call as the
+// feedback answers it, with the register code taken away in the runtime
+// meanwhile (the scribbler), where the function had it as the snapshot was
+// taken and where it had none.
+func TestJITSnapshotCrossingIsGathered(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitTestSwitch(t, func(c *jitTestConfig) { c.snapKeepsFeedback = true })
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	_, err := r.Run(compileForTest(t, `
+		function Calls(stdlib, foreign, heap) {
+			"use asm";
+			var H32 = new stdlib.Int32Array(heap);
+			function twice(k) { k = k | 0; H32[0] = k; return ((H32[0] | 0) + k) | 0; }
+			return { twice: twice };
+		}
+		const mod = Calls(globalThis, {}, new ArrayBuffer(65536));
+		function drive(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + mod.twice(i)) | 0; return s }
+		for (let k = 0; k < 20; k++) drive(64)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive := jitGlobalClosureForTest(r, "drive")
+	var twice *closure
+	calls := r.regCallsRestored(drive, -1) // Let go of as the script returned.
+	for i := range calls {
+		if e := &calls[i]; e.kind&regCallCross != 0 {
+			twice = e.cl
+		}
+	}
+	if twice == nil {
+		t.Fatal("no call of another kind of code")
+	}
+	var entered int
+	c := jitSnapComparison{r: r, ran: func(s *jitSnapshot) {
+		for _, e := range s.a.NativeCalls.entries() {
+			if slices.ContainsFunc(e.v.r0, func(x ssa.CallSite) bool { return x.Callee != 0 }) {
+				entered++
+			}
+		}
+	}}
+	compare := func() {
+		// The learning forgotten: what is called is the cache's to say.
+		r.jitState().regLearnedOf(r.jitRegKeyOf(drive)).nativeCalls = nil
+		entered = 0
+		for _, d := range c.function(drive) {
+			t.Error(d.what)
+		}
+	}
+	compare()
+	t.Logf("%d snapshots, %d questions compared; %d calls entered", c.snapshots, c.compared, entered)
+	if entered == 0 {
+		t.Error("the call is not entered")
+	}
+	reg := twice.reg
+	twice.reg = nil
+	compare()
+	twice.reg = reg
 }

@@ -77,7 +77,7 @@ func vmShareRules() shareRules {
 			"jitTypedCallee":              "typed code: a closure of one function's own",
 			"jitTypedCross":               "typed code: a closure of one function's own",
 			"jitTypedTwinOf":              "typed code: a closure of one function's own",
-			"jitTemplateOf":               "typed code: a closure of one function's own",
+			"jitTemplateIn":               "typed code: a closure of one function's own",
 			"jitWeakClosure.is":           "of the template's; a call's target is compared by its function (jitWeakObj)",
 		},
 	}

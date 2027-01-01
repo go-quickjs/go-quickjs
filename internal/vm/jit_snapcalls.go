@@ -584,6 +584,10 @@ type jitCallSrc interface {
 	// poolRoom is the room of the arrays pool's are made with, which
 	// a refill changes (abi.ObjectPool's Room).
 	poolRoom(pool *abi.ObjectPool) uint64
+	// poolUnmade reports whether pool is a construction's that makes no
+	// object (jitPoolUnmade), which its source says, taken away where what
+	// it is filled from has died.
+	poolUnmade(pool *abi.ObjectPool) bool
 	// allocHidden reports whether the learned construction x, the i-th
 	// of the learning's native calls, is one the asking's NativeCalls
 	// had not met where it looked for an array's pool (regAllocSite): one
@@ -823,6 +827,8 @@ func (l jitCallLive) construct(o Object, cl *closure, pool *abi.ObjectPool, argc
 }
 
 func (l jitCallLive) poolRoom(pool *abi.ObjectPool) uint64 { return pool.Room }
+
+func (l jitCallLive) poolUnmade(pool *abi.ObjectPool) bool { return jitPoolUnmade(pool) }
 
 func (l jitCallLive) allocHidden(int, *jitInline) bool { return false }
 

@@ -361,8 +361,8 @@ func jitTypedCallee(cl *closure) (*closure, *regCode) {
 // Go, each call of a module's function from ordinary native code had
 // been a call of Go and a code entry: asm_fib's fib(10), 177 calls, paid
 // 185 ns for it.
-func jitTypedCross(e *regCallCache) bool {
-	if e.rc == nil || !e.rc.typed || e.cl == nil || e.cl.reg != e.rc || e.callee == 0 {
+func jitTypedCross(e *regCallCache, c *regCode) bool {
+	if e.rc == nil || !e.rc.typed || e.cl == nil || c != e.rc || e.callee == 0 {
 		return false
 	}
 	return e.rc.typedExt().twin == e.cl
