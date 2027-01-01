@@ -1677,10 +1677,13 @@ whatever a function nobody has read runs is held.
 - They stay open through a script's calls of a script, a base constructor's
   construction, a getter a site reads by its name, a generator's and an async function's
   steps and a job, whose callee and arguments are in registers of a frame, and through a
-  bound function and `f.call`, whose arguments are on the argument stack. A caller that
-  may hold closes them round the call: a built-in's callback, an operator's conversion, a
-  proxy's trap, a derived class's construction, `eval` (`runRegHolding`, `callClosure` and
-  the like).
+  bound function and `f.call`, whose arguments are on the argument stack. A getter that
+  the site's cache cannot name is called by `getProp`, which holds: one more than two
+  prototypes up, a primitive's, a typed array's, a global's read by its name alone, one
+  of an object that has no prototype or keeps it itself (`newPolyObject`), and any at a
+  site that has given its cache up (`maxCacheFills`). A caller that may hold closes them
+  round the call: a built-in's callback, an operator's conversion, a proxy's trap, a
+  derived class's construction, `eval` (`runRegHolding`, `callClosure` and the like).
 - A built-in that calls script and has all it goes on with in its frame or in handles may
   ask whether the levels below it are open (`saysOpen`, `calledOpen`), and leaves them so:
   `forEach`, a generator's `next` and the constructor `Promise`. It is told as a host's

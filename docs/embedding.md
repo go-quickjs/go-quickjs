@@ -810,10 +810,17 @@ was called by the script itself, was posted, or was given to `EnqueueJob`. It st
 memory until that function has returned where the engine's own code may have a value at
 hand meanwhile: where the function was called from a callback of a built-in, `map` or
 `sort` for one, other than `forEach` and `new Promise(fn)`; from `toString`, `valueOf` or
-a setter, or from a getter that is not read by its name, as `o.name`; from a derived
-class's constructor; from a generator that something other than `next` or a `for` loop
-runs; from `eval`; or through `apply`; and, with the JIT, where optimized code called it.
+a setter; from a getter that is not read by its name, as `o.name`, or where that place in
+the script cannot remember where it found it (below); from a derived class's constructor;
+from a generator that something other than `next` or a `for` loop runs; from `eval`; or
+through `apply`; and, with the JIT, where optimized code called it.
 A function that waits for long is best called by none of these.
+
+What a place that reads `o.name` cannot remember is a getter more than two prototypes
+up; one of a string, a number, a typed array, an object with no prototype, or the first
+object of a prototype that is made anew each time, as by a class in a function that is
+called again and again; one of the global object read as `name` alone; and any, once it has
+read objects of more than sixteen kinds.
 
 A test of the host's may make and use runtimes in a `testing/synctest` bubble if
 they are without the JIT. One with the JIT (`WithJIT`) is not supported there for

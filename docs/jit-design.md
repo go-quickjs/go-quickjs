@@ -7785,8 +7785,8 @@ routines.
   15% faster on allocation-heavy code; compiles 2 to 6% cheaper. It was made
   for a heap that came after stages 8 and 9, and counts int32 fields (W9,
   +0.6 to 3.0%), which were not built.
-- **Measured as it landed**, `58f1564a0` against `d0a94013f`, the last before
-  it (the commits from there to `997f88f9b` change tests, documents and CI's
+- **Measured as it landed**, `997f88f9b` against `d0a94013f`, the last before
+  it (built from a commit that differs from it in tests, documents and CI's
   times alone), on a Ryzen 5 3600, windows/amd64, Go 1.27.3: v8bench's
   `-mode fixed`, each suite in a process of its own, six rounds in turn, the
   median's change of wall time at each of two placements; with the JIT
