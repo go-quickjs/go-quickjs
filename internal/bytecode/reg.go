@@ -1058,6 +1058,9 @@ type RegCode struct {
 	// ForwardsArguments says a frame keeps its arguments as passed for
 	// RApplyArgs, with no arguments object made.
 	ForwardsArguments bool
+	// kept is Function.Kept, once it is known, in the padding before
+	// Handlers, read and written atomically.
+	kept uint32
 	// Handlers are the code's exception handlers, innermost first.
 	Handlers []RHandler
 	// BackLive is, for each backward jump, by pc in order, its pc and the
@@ -1276,6 +1279,10 @@ type Lazy interface {
 // Block is frozen bodies (RegLater.Freeze). Thaw makes f's, which is at at.
 type Block struct {
 	Thaw func(f *Function, at uint32) *Body
+	// Bytes is about how many the block takes, and Kept the functions it holds
+	// as they are, made by a frozen one and not frozen with it.
+	Bytes int
+	Kept  []*Function
 }
 
 // lazyFunc is a Lazy that makes nothing again.

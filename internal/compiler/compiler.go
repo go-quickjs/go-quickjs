@@ -107,6 +107,9 @@ type Options struct {
 	// other than regcomp.UncalledAge in a tool's or a test's compiles alone,
 	// whose first calls are then made as those that come late in a program.
 	Uncalled regcomp.Uncalled
+	// Own says that one runtime alone is to run the code, and HostText that the
+	// text is the host's (bytecode.Script's).
+	Own, HostText bool
 	// TypedProto, if not nil, names the functions the typed call path's
 	// prototype gives a typed twin, in place of QJS_TYPEDPROTO's
 	// (typedProto): a test's.
@@ -623,6 +626,7 @@ func newCompiler(parent *compiler, opts Options) *compiler {
 	} else {
 		c.hiddenCount = new(int)
 		c.script = bytecode.NewScript(opts.Source, opts.Text)
+		c.script.Own, c.script.HostText = opts.Own, opts.HostText
 		c.script.SetOffset(int32(opts.LineOffset), int32(opts.ColumnOffset))
 	}
 	c.fn.Script = c.script

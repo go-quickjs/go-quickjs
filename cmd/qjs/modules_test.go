@@ -274,3 +274,27 @@ new Worker('require("worker_threads").parentPort.postMessage(typeof require + " 
 		t.Errorf("--script: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+// TestRequiredCodeUnderAMemoryLimit requires a file of 64 KB again and again, each
+// time anew: what the script keeps of it counts against its limit, text and code.
+func TestRequiredCodeUnderAMemoryLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lib := "exports.f = function () {}; /*" + strings.Repeat("x", 64<<10) + "*/"
+	if err := os.WriteFile(filepath.Join(dir, "lib.js"), []byte(lib), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		keep string
+		code int
+	}{{"keep.push(f)", 1}, {"f(); module.children.pop()", 0}} {
+		main := filepath.Join(dir, "main.js")
+		src := `const keep = []; for (let i = 0; i < 128; i++) { delete require.cache[require.resolve("./lib")]; const { f } = require("./lib"); ` + c.keep + ` } console.log("done")`
+		if err := os.WriteFile(main, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errOut := exec(t, "", "--memory-limit", "4m", main); code != c.code || (code == 0) != strings.Contains(out, "done") {
+			t.Errorf("%s: code %d, %q, %q, want code %d", c.keep, code, out, errOut, c.code)
+		}
+	}
+}

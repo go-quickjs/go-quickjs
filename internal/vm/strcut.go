@@ -84,6 +84,7 @@ func ownEvaluator[_ any](fn Evaluator) Evaluator {
 		f, err := fn(source, req)
 		if err == nil {
 			ownCode[struct{}](f)
+			f.Script.Own = true
 		}
 		return f, err
 	}

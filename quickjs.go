@@ -414,6 +414,11 @@ var gcYieldModes = [3]vm.GCYieldMode{vm.GCYieldOff, vm.GCYieldAuto, vm.GCYieldOn
 // garbage is collected sooner, the runtimes' included, but what is alive may
 // pass it.
 //
+// The functions a script has count with their code, that of scripts the host has
+// this runtime evaluate as well as that of texts the script evaluates or makes
+// functions of, whose texts count too. A Program's code does not, which runtimes
+// share, but for what this one makes to run it.
+//
 // What the host holds counts too: a Value it keeps counts against the limit,
 // with all that it reaches, until Go finds the host has dropped it, which the
 // engine has Go look for before it stops a script.
@@ -1100,6 +1105,9 @@ func init() {
 	hostaccess.FunctionBody = func(paramsEnd int) any {
 		return CompileOption(func(c *compileConfig) { c.functionBody, c.paramsEnd = true, paramsEnd })
 	}
+	hostaccess.ScriptsText = func() any {
+		return CompileOption(func(c *compileConfig) { c.own, c.scriptsText = true, true })
+	}
 }
 
 // evalIn runs a script in a realm, or in the runtime's own when re is nil, and
@@ -1291,7 +1299,7 @@ func (r *Runtime) compile(src, name string) (*bytecodeFunc, error) {
 // compileAt is compile for source placed within a larger file, whose first
 // line is lineOffset lines down and columnOffset columns in.
 func (r *Runtime) compileAt(src, name string, lineOffset, columnOffset int) (*bytecodeFunc, error) {
-	return compileScript(src, name, compileConfig{line: lineOffset, column: columnOffset, uncalled: r.uncalled}, r.nodeQuirks, r.debug)
+	return compileScript(src, name, compileConfig{line: lineOffset, column: columnOffset, own: true, uncalled: r.uncalled}, r.nodeQuirks, r.debug)
 }
 
 // compileScript parses and compiles a script as c has it, and as V8 has it
@@ -1308,7 +1316,7 @@ func compileScript(src, name string, c compileConfig, nodeQuirks, debug bool) (*
 	}
 	fn, err := compiler.Compile(prog, compiler.Options{
 		Source: name, Text: src, NodeQuirks: nodeQuirks, Debug: debug,
-		LineOffset: c.line, ColumnOffset: c.column, Uncalled: c.uncalled,
+		LineOffset: c.line, ColumnOffset: c.column, Own: c.own, HostText: c.own && !c.scriptsText, Uncalled: c.uncalled,
 	})
 	if err != nil {
 		return nil, newSyntaxError(err, name, c.line, c.column)
@@ -1661,7 +1669,7 @@ func (r *Runtime) compileAndRegisterModule(specifier, source string) (*vm.Module
 	}
 	fn, info, err := compiler.CompileModule(prog, compiler.Options{
 		Source: specifier, Text: source, NodeQuirks: r.nodeQuirks, Debug: r.debug,
-		Uncalled: r.uncalled,
+		Own: true, Uncalled: r.uncalled,
 	})
 	if err != nil {
 		return nil, newSyntaxError(err, specifier, 0, 0)

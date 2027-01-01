@@ -35,6 +35,8 @@ func TestRecordedFactsInPadding(t *testing.T) {
 		{"Function's size", unsafe.Sizeof(f), unsafe.Offsetof(f.Reg) + ptr},
 		{"Assigned", unsafe.Offsetof(u.Assigned), unsafe.Offsetof(u.ByValue) + 1},
 		{"UpvalueDesc's size", unsafe.Sizeof(u), align(unsafe.Offsetof(u.ByValue)+1, unsafe.Alignof(u))},
+		{"kept", unsafe.Offsetof(r.kept), align(unsafe.Offsetof(r.ForwardsArguments)+1, 4)},
+		{"Handlers", unsafe.Offsetof(r.Handlers), unsafe.Offsetof(r.kept) + 4},
 		{"SkipInit", unsafe.Offsetof(r.SkipInit), unsafe.Offsetof(r.Typed) + 1},
 		{"Kinds", unsafe.Offsetof(r.Kinds), align(unsafe.Offsetof(r.Typed)+1, ptr)},
 		{"Reach", unsafe.Offsetof(r.Reach), unsafe.Offsetof(r.PureTail) + 4},

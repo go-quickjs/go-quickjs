@@ -57,6 +57,12 @@ var (
 	// position of the parenthesis that closes the parameters, which then came
 	// as a text of their own too and must be over there.
 	FunctionBody func(paramsEnd int) any
+	// ScriptsText is the quickjs.CompileOption for a text that a script gave, or
+	// can have compiled as often as it likes, and that the runtime it is compiled
+	// for alone runs: under a memory limit it counts as what eval is given does,
+	// text and code. A program so made that a host ran in more runtimes would count
+	// whole in each.
+	ScriptsText func() any
 	// Closing, where a test package of the module sets it in an init, is
 	// called with each *quickjs.Runtime its Close closes, before the VM
 	// runtime under it is closed: JITCrashesFail, for the packages whose

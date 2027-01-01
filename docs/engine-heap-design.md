@@ -3309,14 +3309,32 @@ the next safepoint makes.
   what it holds until it is swept, and lets go of then, is not the script's, and
   the count is the same before a sweep and after
   (`TestMemoryMeterCountsLayoutsByTheirObjects`).
+- **Code is counted by its functions,** as long as something can run it: its
+  descriptions, tables and register code, frozen or not, the syntax tree of what
+  the script evaluated until it is let go of, what the runtime makes to run it,
+  and the caches of its sites. A function that was never called counts with the
+  code it is in, since that keeps it. Only code compiled for the one runtime
+  counts so (`bytecode.Script.Own`); a Program's is the host's, which runtimes
+  share, and of that only what the runtime makes for itself does. A text counts
+  where the script gave it, and not where the host had it evaluated
+  (`HostText`): the host has it anyhow, may give one text to many runtimes, and no
+  script can make it grow. A module's counts, though a host's loader gives it,
+  since a script can import one file under ever new names; so does what node:vm
+  is given and what `qjs`'s `require` reads (`hostaccess.ScriptsText`). The syntax trees of
+  functions not called yet do not count in code the host had evaluated: they go
+  after some of Go's cycles (`regcomp.ASTAge`), and no script can make them grow.
+  `Function.Kept` says what a function takes, and
+  `TestFunctionKept` holds it to the function's fields, so that a new table
+  fails there until it is counted.
 - **An allocation of a size the script chose** is checked before it is made
   (`reserveMemory`, `reserveElems`, `reserveBigInt`), and what a built-in
   gathers is charged as it grows (`heldMeter`), so that one fails before the
   system runs out of memory or a 32-bit process of addresses.
 - **Before it finds a script over its limit,** the measure lets go of what the
   engine can do without: what it keeps only to find it again, which is counted
-  as long as it is kept -- compiled patterns, a literal's among them, and the
-  keys the last `for...in` listed (`cachesLetGo`;
+  as long as it is kept -- compiled patterns, a literal's among them, the syntax
+  trees of evaluated code that no call has run, and the keys the last `for...in`
+  listed (`cachesLetGo`;
   `TestMemoryMeterCountsWhatIsKeptToFindAgain`) --, the registers of the functions
   under way that none of them reads again (`letGoOfDeadRegisters`, by
   `bytecode.RegCode.LiveRegs`; `TestMemoryLimitDeadRegisters`), and what the

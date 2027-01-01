@@ -640,7 +640,7 @@ func (m *nodeModules) compile(filename string) (quickjs.Value, error) {
 	}
 	p, err := m.rt.Compile(filename,
 		"(function (exports, require, module, __filename, __dirname) {\n"+src+"\n})",
-		quickjs.WithOffset(-1, 0), hostaccess.FunctionBody(0).(quickjs.CompileOption))
+		quickjs.WithOffset(-1, 0), hostaccess.FunctionBody(0).(quickjs.CompileOption), hostaccess.ScriptsText().(quickjs.CompileOption))
 	if err != nil {
 		return quickjs.Value{}, err
 	}

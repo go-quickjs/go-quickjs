@@ -122,8 +122,11 @@ func meterPlansFor(all bool) *meterPlans {
 // meterRootsSkipped are the fields of the runtime, and of its tail, that no
 // walk starts from: what it visits by itself first (the stack and the frames),
 // the tables of the engine's heap, so that layouts, templates and what is held
-// weakly are counted by what keeps them, and what is of no script. idle other
-// goroutines write (droppedAtRest, lookIdle).
+// weakly are counted by what keeps them, and what is of no script. someFns and
+// evalTrees are lists of templates that a collection has something to do for,
+// which hold none of them: walked, they had a script that makes functions and
+// drops them counted as holding all it made since the last. idle other goroutines
+// write (droppedAtRest, lookIdle).
 var meterRootsSkipped = map[string]bool{
 	"stack": true, "frames": true, "cur": true, "meter": true, "hostJobs": true, "weakMaps": true,
 	"regFree": true, "regFreeTyped": true, "cbFree": true, "nativeCtxs": true,
@@ -132,6 +135,7 @@ var meterRootsSkipped = map[string]bool{
 	"mainRealm": true, "realmStack": true, "strConsts": true, "weakRefs": true, "finalizers": true,
 	"pendingCleanups": true, "objFinalizers": true, "young": true,
 	"hostHeld": true, "runtimeTail": true, "filled": true, "cachedShapes": true, "unboundThis": true, "idle": true,
+	"someFns": true, "evalTrees": true,
 }
 
 func newMeterPlans(all bool) *meterPlans {

@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -27,6 +28,12 @@ type Script struct {
 	// //# sourceMappingURL= comments say, and nil when it has neither.
 	Comments *SourceComments
 
+	// Own says the text was compiled for one runtime, which alone runs its code:
+	// what that takes is the runtime's script's, where a Program's, which
+	// runtimes share, is the host's. HostText says that the text itself is the
+	// host's all the same, which it gave to be run (Eval) and may give others.
+	Own, HostText bool
+
 	text string
 	// lineStarts holds the byte offset at which each line begins, made by
 	// lineOnce when a position is first asked for: a compile needs none,
@@ -34,6 +41,8 @@ type Script struct {
 	// Program may run in several runtimes at once.
 	lineOnce   sync.Once
 	lineStarts []int32
+	// lineCount is how many lineStarts has, for who does not make them (Kept).
+	lineCount atomic.Int32
 	// lineOffset and columnOffset place the text within a larger file, as
 	// node:vm's options of those names do: every line is lineOffset further
 	// down, and the first is columnOffset further right.
@@ -84,7 +93,10 @@ func NewScript(name, text string) *Script {
 
 // lines is the offset at which each line begins.
 func (s *Script) lines() []int32 {
-	s.lineOnce.Do(func() { s.lineStarts = lineStartsOf(s.text) })
+	s.lineOnce.Do(func() {
+		s.lineStarts = lineStartsOf(s.text)
+		s.lineCount.Store(int32(len(s.lineStarts)))
+	})
 	return s.lineStarts
 }
 

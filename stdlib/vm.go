@@ -38,7 +38,7 @@ func VM(rt *quickjs.Runtime) error {
 		if !r.CodeGenerationAllowed() {
 			return nil, r.ThrowEvalError("code generation from strings is disabled")
 		}
-		return r.Compile(filename, src, append(opts, quickjs.WithOffset(lineOffset, columnOffset))...)
+		return r.Compile(filename, src, append(opts, quickjs.WithOffset(lineOffset, columnOffset), hostaccess.ScriptsText().(quickjs.CompileOption))...)
 	}
 	// ofTexts says that a source is functionSource's: parameters that close
 	// their list, or a body that closes the function, are SyntaxErrors.

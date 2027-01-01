@@ -1,6 +1,7 @@
 package stdlib_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -226,5 +227,36 @@ func TestVMRespectsNoCodeGeneration(t *testing.T) {
 	v, err := rt.Eval("result")
 	if err != nil || v.String() != "EvalError" {
 		t.Errorf("result = %v, %v", v, err)
+	}
+}
+
+// TestVMUnderAMemoryLimit keeps functions of 64 texts of 64 KB, all comment, and
+// of 64 of some length, that a script gives node:vm: they count against a limit
+// that a few of them fill, as those of eval do, and not where none is kept.
+func TestVMUnderAMemoryLimit(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, src string
+		stops     bool
+	}{
+		{"texts", "keep.push(vm.runInThisContext('(function () {}) /*' + 'x'.repeat(65536) + '*/'))", true},
+		{"code", "const f = vm.runInThisContext('(function (a) {' + 'a = a * 2 + 1;'.repeat(2000) + '})'); f(1); keep.push(f)", true},
+		{"compileFunction", "const f = vm.compileFunction('a = a * 2 + 1;'.repeat(2000), ['a']); f(1); keep.push(f)", true},
+		{"a context's", "const f = vm.runInNewContext('(function (a) {' + 'a = a * 2 + 1;'.repeat(2000) + '})', context); f(1); keep.push(f)", true},
+		{"dropped", "const f = vm.runInThisContext('(function (a) {' + 'a = a * 2 + 1;'.repeat(2000) + '})'); f(1)", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New(quickjs.WithMemoryLimit(2 << 20))
+			defer rt.Close()
+			if err := stdlib.VM(rt); err != nil {
+				t.Fatal(err)
+			}
+			_, err := rt.EvalModule("main.js", `import vm from "node:vm"; const keep = [], context = vm.createContext({});
+				for (let i = 0; i < 64; i++) { `+c.src+`; "x".repeat(1 << 18) /* has the limit looked at */ }`)
+			if stopped := errors.Is(err, quickjs.ErrMemoryLimit); stopped != c.stops || err != nil && !stopped {
+				t.Errorf("%v; stopped by the limit %v, want %v", err, stopped, c.stops)
+			}
+		})
 	}
 }

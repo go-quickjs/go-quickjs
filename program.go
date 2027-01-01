@@ -62,6 +62,9 @@ type compileConfig struct {
 	// its parameters end that came as another (hostaccess.FunctionBody).
 	functionBody bool
 	paramsEnd    int
+	// own says that one runtime alone is to run the code, whose text the host
+	// gave but where scriptsText is set (hostaccess.ScriptsText).
+	own, scriptsText bool
 	// uncalled is the Runtime's.
 	uncalled regcomp.Uncalled
 }
@@ -148,12 +151,14 @@ func (p *Program) code(r *Runtime) (*bytecodeFunc, error) {
 	if p.debugged(r) {
 		// Code compiled for a debugger is the runtime's own, so the
 		// program is compiled for it each time it runs.
-		return compileScript(p.src, p.name, p.compileConfig, r.nodeQuirks, true)
+		c := p.compileConfig
+		c.own = true
+		return compileScript(p.src, p.name, c, r.nodeQuirks, true)
 	}
 	if r.uncalled != regcomp.UncalledAge {
 		// Nor is code whose functions keep less than other runtimes'.
 		c := p.compileConfig
-		c.uncalled = r.uncalled
+		c.own, c.uncalled = true, r.uncalled
 		return compileScript(p.src, p.name, c, r.nodeQuirks, false)
 	}
 	c := &p.forms[programForm(r.nodeQuirks)]

@@ -6,11 +6,13 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/go-quickjs/go-intl/date"
 
 	"github.com/go-quickjs/go-quickjs/internal/allocsize"
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
@@ -166,8 +168,8 @@ func (r *Runtime) measureMemory(need int64) error {
 // find it again, as the compiled patterns of regular expressions (cachesLetGo),
 // what the functions under way are done with, and what the host has dropped its
 // Values of, which is alive until Go's collector has found that and for which it
-// is run. What the sites' caches and the JIT hold needs no letting go of: they
-// hold it weakly, and it is not counted (keptForSpeed). met says that the limit was met, and not that the script has
+// is run. What the sites' caches and the JIT refer to needs no letting go of: they
+// hold it weakly. met says that the limit was met, and not that the script has
 // allocated some since the last measurement (checkMemory): a script that meets
 // it again and again with next to none of it free is stopped though need fits
 // (worn). What the host has dropped goes before such a measurement counts,
@@ -230,10 +232,12 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 // cachesLetGo lets go of what the runtime keeps only to find it again, of which
 // a script can have it keep as much as it likes: the patterns it has compiled,
 // with the RegExps its literals may evaluate to next, the keys of the last
-// object a for...in listed them of, and the strings of property names. It
+// object a for...in listed them of, the strings of property names, and the syntax
+// trees of evaluated code that no call has run since a collection (evalTrees). It
 // reports whether there was any.
 func (r *Runtime) cachesLetGo() bool {
-	had := len(r.regexpCache) != 0 || r.dictKeys.keys != nil || len(r.keyStrings) != 0
+	had := len(r.regexpCache) != 0 || r.dictKeys.keys != nil || len(r.keyStrings) != 0 || len(r.evalTrees) != 0
+	r.dropEvalTrees()
 	r.regexpCache = nil
 	for i := range r.regexpLits {
 		had = had || r.regexpLits[i].re != nil
@@ -565,14 +569,17 @@ var (
 
 // What the measure leaves out.
 //
-// The limit is on what the script holds.  What the engine keeps to run it
-// faster is left out, in every tier: native code and what it is made from,
-// the interpreter's caches and counts, register code made for the runtime,
-// samples and pools of objects to come.  Else a script's memory depended on
-// the tier that ran it: 600 small functions measured 422 KB more with the
-// JIT on.  Native code has a budget of its own (jitBudget); the rest is
-// bounded by the functions the script has, whose code is not counted
-// either, or is of a fixed size.
+// The limit is on what the script holds, its functions among it: the code
+// compiled for the runtime alone and the caches its sites have (code, sites).
+// Of a program that runtimes share, the code is the host's, who compiled it, and
+// only what the runtime makes to run it is the script's. The text of code is
+// counted with it, but for one the host gave to be run.
+//
+// What else the engine keeps to run a script faster is left out, in every tier:
+// native code and what it is made from, what it learns for that, samples and
+// pools of objects to come.  Else a script's memory depended on the tier that ran
+// it: 600 small functions measured 422 KB more with the JIT on.  Native code has a
+// budget of its own (jitBudget); the rest is of a fixed size.
 //
 // The patterns the runtime has compiled (regexpCache, regexpLits) and the keys
 // it has listed (dictKeys) are of no such size: a script makes them as long as
@@ -616,11 +623,11 @@ var keptForSpeed = map[string]bool{
 var collectorsOwn = map[string]bool{"atomTable.free": true, "atomTable.marks": true}
 
 // typesForSpeed are the types of the package it leaves out wherever they are:
-// register code, what a layout has beside its keys, which all is caches, what
-// says whether a prototype chain is as a cache or a compile found it, the
-// code that relies on something, and the regular expressions' results to use
-// again. Layouts are among them, and their tree, since a layout is counted by
-// its objects (layouts).
+// register code, which is counted with its function (code), what a layout has
+// beside its keys, which all is caches, what says whether a prototype chain is as
+// a cache or a compile found it, the code that relies on something, and the
+// regular expressions' results to use again. Layouts are among them, and their
+// tree, since a layout is counted by its objects (layouts).
 var typesForSpeed = map[string]bool{
 	"shape":          true,
 	"shapeTree":      true,
@@ -635,8 +642,9 @@ var typesForSpeed = map[string]bool{
 	"jitRegExpRealm": true,
 }
 
-// closureCode counts what a function's template in the runtime holds for the
-// script: its names and constants. The rest of it is caches, and code.
+// closureCode counts what a function's template in the runtime holds: its names
+// and constants, the caches its sites have, and, of code compiled for the
+// runtime alone, the code.
 func (m *memoryMeter) closureCode(cc *closureCode) {
 	if m.has(unsafe.Pointer(cc)) {
 		return
@@ -648,6 +656,100 @@ func (m *memoryMeter) closureCode(cc *closureCode) {
 	if s := cc.sharedFn; s != nil {
 		m.total += int64(unsafe.Sizeof(*s)) + int64(unsafe.Sizeof(heap.ExternSlot{}))
 	}
+	if m.plans.all {
+		return // of the runtime's objects alone
+	}
+	if cc.recordID == 0 {
+		return
+	}
+	m.total += int64(templateBytes) - int64(unsafe.Sizeof(*cc))
+	cl := m.rt.templateTable[cc.recordID]
+	if cl == nil {
+		return
+	}
+	m.sites(cc, cl.fn)
+	if s := cl.fn.Script; s != nil && s.Own {
+		m.code(cl.fn, false)
+	}
+}
+
+// sites counts the caches of the sites of cc's function, fn, once it has run.
+// Those of its calls and its globals' epochs, which a turn's end lets go and some
+// tiers do not make, count as if they were there: a script is held to have the
+// same in every tier.
+func (m *memoryMeter) sites(cc *closureCode, fn *bytecode.Function) {
+	n := cap(cc.ic) * (int(unsafe.Sizeof(propCache{})) + 8)
+	for i := range cc.ic {
+		p := cc.ic[i].poly
+		if p == nil || p.n == 0 && p.mega == nil {
+			continue // none, or what the JIT alone has seen there (jitNoteSeen)
+		}
+		n += int(unsafe.Sizeof(*p) - unsafe.Sizeof(p.seen))
+		if p.mega != nil {
+			n += int(unsafe.Sizeof(*p.mega))
+			if p.mega.own != nil {
+				n += int(unsafe.Sizeof(*p.mega.own))
+			}
+		}
+	}
+	if c := fn.RegCompiled(); c != nil && (cc.names != nil || cc.consts != nil || cc.ic != nil || cc.reg != nil || cc.regTaken) {
+		n += c.CallSites * int(unsafe.Sizeof(regCallCache{}))
+	}
+	if cc.fwd != nil {
+		n += int(unsafe.Sizeof(*cc.fwd))
+	}
+	if cc.ctorInit != nil {
+		n += int(unsafe.Sizeof(*cc.ctorInit))
+	}
+	if a := cc.arrays; a != nil {
+		n += cap(*a) * int(unsafe.Sizeof((*arrayRoom)(nil))+unsafe.Sizeof(arrayRoom{}))
+	}
+	m.total += int64(n)
+}
+
+// code counts fn, a function of code compiled for the runtime alone, with its
+// text and the functions in it, which it keeps whether or not they were ever
+// made. tree says that the syntax tree fn has is counted with that of a
+// function it is in.
+func (m *memoryMeter) code(fn *bytecode.Function, tree bool) {
+	if m.has(unsafe.Pointer(fn)) {
+		return
+	}
+	m.total += int64(fn.Kept())
+	if s := fn.Script; s != nil && !m.has(unsafe.Pointer(s)) {
+		m.total += int64(s.Kept())
+	}
+	if c := (*regCode)(atomic.LoadPointer(&fn.VMCode)); c != nil {
+		m.total += c.size()
+	} else if !tree {
+		if n := fn.Reg.EvalAST(); n != 0 {
+			m.total += int64(n)
+			tree = true
+		} else if b := fn.Block(); b != nil && !m.has(unsafe.Pointer(b)) {
+			m.total += int64(b.Bytes)
+			for _, in := range b.Kept {
+				m.code(in, false)
+			}
+		}
+	}
+	fn.EachKept(func(in *bytecode.Function) { m.code(in, tree) })
+}
+
+// size is what c takes, without the register code it was made of.
+func (c *regCode) size() int64 {
+	const word = unsafe.Sizeof(uintptr(0))
+	n := unsafe.Sizeof(*c) + uintptr(cap(c.leafOps))*unsafe.Sizeof(regLeafOp{}) + uintptr(cap(c.reuse)+cap(c.switches))*word +
+		uintptr(cap(c.initPlan))*4 + uintptr(cap(c.fwdArgs))*unsafe.Sizeof(fwdArg{})
+	for _, s := range c.reuse {
+		for ; s != nil; s = s.native {
+			n += unsafe.Sizeof(*s)
+		}
+	}
+	for _, t := range c.switches {
+		n += unsafe.Sizeof(*t) + uintptr(cap(t.dense))*4 + uintptr(cap(t.few))*8 + uintptr(cap(t.fewTo))*4 + uintptr(len(t.nums))*32 +
+			uintptr(cap(t.byLen))*4 + uintptr(cap(t.flat))*unsafe.Sizeof(bytecode.SwitchCase{})
+	}
+	return int64(n)
 }
 
 // function counts a script's function of data fd, a function object's own, as

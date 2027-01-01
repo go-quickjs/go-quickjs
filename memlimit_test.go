@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -311,5 +312,61 @@ func TestReserveMemory(t *testing.T) {
 		if err := free.ReserveMemory(n); !errors.Is(err, quickjs.ErrClosed) {
 			t.Errorf("a reserve of %d in a closed runtime gave %v", n, err)
 		}
+	}
+}
+
+// TestMemoryLimitCountsCode keeps functions of texts of 64 KB, all comment, and
+// functions of some length, called once, 64 of each, under limits that a few of
+// them fill: a text counts where the script makes the function of it, and not
+// where the host has the runtime evaluate it; and code counts where it is compiled
+// for the runtime, as a program is by one with a debugger, and not where runtimes
+// share it.
+func TestMemoryLimitCountsCode(t *testing.T) {
+	t.Parallel()
+	comment := "/*" + strings.Repeat("x", 64<<10) + "*/"
+	long := "keep.push(function (a) {" + strings.Repeat("a = a * 2 + 1; if (a > 1e6) a = a - 1;", 300) + "}); keep.at(-1)(1)"
+	eval := func(src string) func(rt *quickjs.Runtime, i int) error {
+		return func(rt *quickjs.Runtime, i int) error { _, err := rt.Eval(src); return err }
+	}
+	program, err := quickjs.Compile("long.js", long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(rt *quickjs.Runtime, i int) error { _, err := rt.RunProgram(program); return err }
+	for _, c := range []struct {
+		name  string
+		limit int64
+		opts  []quickjs.Option
+		turn  func(rt *quickjs.Runtime, i int) error
+		stops bool
+	}{
+		{"a script's text", 1 << 20, nil, eval(`keep.push(new Function("/*" + "x".repeat(65536) + "*/"))`), true},
+		{"the host's text", 1 << 20, nil, eval("keep.push(function () {}) " + comment), false},
+		{"evaluated code", 512 << 10, nil, eval(long), true},
+		{"a module", 512 << 10, nil, func(rt *quickjs.Runtime, i int) error {
+			_, err := rt.EvalModule(fmt.Sprintf("m%d.js", i), "const keep = globalThis.keep; "+long)
+			return err
+		}, true},
+		{"a program", 512 << 10, nil, run, false},
+		{"a program, with a debugger", 512 << 10, []quickjs.Option{quickjs.WithDebugger()}, run, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New(append(c.opts, quickjs.WithMemoryLimit(c.limit))...)
+			defer rt.Close()
+			if _, err := rt.Eval("var keep = []"); err != nil {
+				t.Fatal(err)
+			}
+			turns, err := 0, error(nil)
+			for ; turns < 64 && err == nil; turns++ {
+				err = c.turn(rt, turns)
+				if err == nil {
+					_, err = rt.Eval(`"x".repeat(1 << 18).length`) // has the limit looked at
+				}
+			}
+			if stopped := errors.Is(err, quickjs.ErrMemoryLimit); stopped != c.stops || err != nil && !stopped {
+				t.Errorf("%d functions kept: %v; stopped by the limit %v, want %v", turns, err, stopped, c.stops)
+			}
+		})
 	}
 }

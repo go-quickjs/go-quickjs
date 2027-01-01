@@ -138,6 +138,11 @@ func newFreezer(text string) *freezer {
 func (z *freezer) seal() *bytecode.Block {
 	z.b = bytes.Clone(z.b)
 	z.block.Thaw = z.frozenBlock.thaw
+	z.block.Bytes = int(unsafe.Sizeof(*z.frozenBlock)) + len(z.b) + cap(z.names)*int(unsafe.Sizeof("")) + cap(z.fns)*int(unsafe.Sizeof(z))
+	for _, s := range z.names {
+		z.block.Bytes += len(s)
+	}
+	z.block.Kept = z.fns
 	return &z.block
 }
 
