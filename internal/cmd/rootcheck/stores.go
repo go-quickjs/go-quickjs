@@ -52,7 +52,7 @@ func vmStoreRules() storeRules {
 		tells:    set("StoreElemRange", "ElementBarrier", "ElementBarrierRef", "RememberOwner", "ObjectBarrier"),
 		writers: set("slices.Sort", "slices.SortFunc", "slices.SortStableFunc", "slices.Reverse", "slices.Insert", "slices.Delete",
 			"slices.DeleteFunc", "slices.Replace", "slices.Compact", "slices.CompactFunc", "sort.Slice", "sort.SliceStable"),
-		readers: set("slices.ContainsFunc", "slices.Clone", "heap.Heap.ObjAppendElems"),
+		readers: set("slices.ContainsFunc", "slices.Clone", "heap.Heap.AppendElems"),
 		blanks:  set("deletedKey", "regNum"), unboxed: set("HeapValue"), heapRef: "IsHeapRef", imm: "isImm",
 		sure: []string{"FlagLogged == 0", "IsCarded()", "ColorMask != heap.ColorYoung", ".IsHeapRef()", ".isImm()"},
 	}

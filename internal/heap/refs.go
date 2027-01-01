@@ -260,6 +260,25 @@ func AppendElem(oh *ObjectHeader, va *ValueArrayHeader, val Value) uint32 {
 	return n
 }
 
+// CutElems leaves oh's object the first n of its elements, of which it has
+// more, and reports whether it did: not where it shares their store. What the
+// slots held is overwritten: past a store's InitLen there is no reference. No
+// barrier is told, which nothing that takes a reference away needs (Marking in
+// steps in docs/engine-heap-design.md): what the caller keeps of the values it
+// has on the stack, a root, and the others are dead or held elsewhere.
+func (b *Refs) CutElems(oh *ObjectHeader, n uint32) bool {
+	ah := (*ArrayHeader)(unsafe.Pointer(oh))
+	va := (*ValueArrayHeader)(unsafe.Add(b.Ptr(ah.Elems), -ValueArrayHdrSize))
+	if va.IsShared() {
+		return false
+	}
+	for i := n; i < va.InitLen; i++ {
+		*(*Value)(unsafe.Add(unsafe.Pointer(va), ValueArrayHdrSize+uintptr(i)*ValueSize)) = Undefined
+	}
+	va.InitLen, ah.Length = n, n
+	return true
+}
+
 // ElemsRoom is Elems of the capacity of the elements' store
 // (Heap.ObjElemsSlice).
 func (b *Refs) ElemsRoom(oh *ObjectHeader) []Value {

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// ObjAppendElems tells the barrier of an old array's store once, however many young
+// AppendElems tells the barrier of an old array's store once, however many young
 // values it appends, and those live through the next minor collection, which reads the
 // store once, and with a mark open that has been through it, through the mark. A store
 // the barrier knows already is told which of its cards are written to nonetheless: the
@@ -50,7 +50,7 @@ func TestAppendedTogetherAreTold(t *testing.T) {
 						}
 						before, at := len(h.remSet), h.ObjElemsLen(arr)
 						scans = 0
-						if !h.ObjAppendElems(arr, vals) {
+						if !h.AppendElems(h.ObjectHeader(arr), vals) {
 							t.Fatal("not appended")
 						}
 						if told := h.remSet[before:]; known && len(told) != 0 || !known && (len(told) != 1 || told[0] != store) {
@@ -117,7 +117,7 @@ func TestAppendedTogetherOrNotAtAll(t *testing.T) {
 					t.Fatal(err)
 				}
 				vals := slices.Repeat([]Value{ObjectValue(v)}, 12)
-				if got := h.ObjAppendElems(arr, vals); got != c.want {
+				if got := h.AppendElems(h.ObjectHeader(arr), vals); got != c.want {
 					t.Fatalf("appended: %v, want %v", got, c.want)
 				}
 				if c.want {

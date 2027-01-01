@@ -78,3 +78,13 @@ func TestJITArrayElements(t *testing.T) {
 		}
 	}
 }
+
+// TestJITArraysShortenedWhileMarking is TestArraysShortened in code compiled as while Go
+// collects.
+func TestJITArraysShortenedWhileMarking(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	for _, m := range arrayWalkModes[2:] {
+		arraysShortened(t, m.cfg, m.set, "poison")
+	}
+}

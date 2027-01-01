@@ -1382,7 +1382,7 @@ func (r *Runtime) appendResult(o Object, v Value) error {
 
 // objAppendElems is objAppendElem of each of vs, its storage made once.
 func (r *Runtime) objAppendElems(o Object, vs []Value) bool {
-	return r.heap.ObjAppendElems(heap.Ref(o), heapValues(vs)) || r.objAppendElemsGrow(o, vs)
+	return r.heap.AppendElems(r.head(o), heapValues(vs)) || r.objAppendElemsGrow(o, vs)
 }
 
 // objAppendElemsGrow is objAppendElems into storage it makes, all of vs or, where they
@@ -1484,6 +1484,10 @@ func (r *Runtime) objNoteArrayIndex(o Object, i uint32) {
 }
 
 func (r *Runtime) objSetArrayLen(o Object, n uint32) {
+	h := r.head(o)
+	if headFlags(h)&(objSharedElems|objHasSparseElements) == 0 && n < r.refs.ElemsLen(h) && r.refs.CutElems(h, n) {
+		return
+	}
 	cur := r.heap.ObjElemsLen(heap.Ref(o))
 	if r.objFlags(o)&objSharedElems != 0 {
 		cur = min(cur, n)

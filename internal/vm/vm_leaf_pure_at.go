@@ -613,7 +613,7 @@ func (r *Runtime) pushDense(this Value, args []Value) (Value, bool) {
 		} else if end := heap.AppendElem(h, va, v); v.IsHeapRef() {
 			r.heap.ElementBarrier(r.refs.ElemsStore(h), va, end)
 		}
-	} else if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(args)) && !r.objAppendElemsGrow(o, args) {
+	} else if !r.heap.AppendElems(h, heapValues(args)) && !r.objAppendElemsGrow(o, args) {
 		return Undefined, false
 	}
 	return Float(float64(n)), true
@@ -621,15 +621,22 @@ func (r *Runtime) pushDense(this Value, args []Value) (Value, bool) {
 
 // popDense removes an own last element from an array with writable length.
 func (r *Runtime) popDense(o Object) (Value, bool) {
-	els := r.objElems(o)
-	n := len(els) - 1
-	if n < 0 || r.objFlags(o)&objArrayLengthWritable == 0 || isHole(els[n]) {
+	h := r.head(o)
+	n := r.refs.ElemsLen(h)
+	if n == 0 || headFlags(h)&objArrayLengthWritable == 0 {
 		return Undefined, false
 	}
-	v := els[n]
-	r.objOwnElems(o)
-	r.storeElem(o, uint32(n), Undefined)
-	r.objSetElemsLen(o, n)
+	n--
+	v := Value(r.refs.Elem(h, n))
+	if isHole(v) {
+		return Undefined, false
+	}
+	if headFlags(h)&objSharedElems != 0 {
+		r.objUnshareElems(o)
+	}
+	if !r.refs.CutElems(h, n) {
+		r.objSetElemsLen(o, int(n))
+	}
 	return v, true
 }
 
