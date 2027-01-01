@@ -834,7 +834,8 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 	if !loaded {
 		c.refToPtr(a64A, c.gpr(v.Args[0], a64D))
 	}
-	if c.useFlags[v.ID]&afterAddition == 0 {
+	after := c.useFlags[v.ID]&afterAddition != 0
+	if !after {
 		if id := c.constShapeID(add.From); id != 0 {
 			if !loaded {
 				c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
@@ -844,10 +845,10 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 		} else {
 			c.heapShapeCmp(a64A, add.From, a64B, a64C, other)
 		}
+		c.a.LoadU8(a64B, a64A, c.enc.ObjectFlags)
+		c.a.TstImm(a64B, uint64(c.enc.FlagExtensible), false)
+		c.a.BCond(arm64.EQ, miss)
 	}
-	c.a.LoadU8(a64B, a64A, c.enc.ObjectFlags)
-	c.a.TstImm(a64B, uint64(c.enc.FlagExtensible), false)
-	c.a.BCond(arm64.EQ, miss)
 	if !add.Define {
 		var chainBuf [8]ssa.Holder
 		if chain := add.ChainInto(chainBuf[:0]); len(chain) == 0 || !c.chainDep(chain[0]) {
@@ -875,7 +876,7 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 	} else {
 		full = miss
 	}
-	noRef, told := c.plainStore(x), c.isTold(v.Args[0])
+	noRef, told := c.plainStore(x), after || c.isTold(v.Args[0])
 	inside := c.insideAdd(add) && add.Slot < 255
 	if inside {
 		// Every object of add.From holds its properties inline (never out-of-line

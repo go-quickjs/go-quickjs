@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // chainAddSetup makes, for sup superclasses, a class whose topmost
@@ -298,5 +300,115 @@ func TestJITMegamorphicAdditionFirst(t *testing.T) {
 				t.Errorf("JIT %v: %s: %s, want %s", i == 1, s.src, got, s.want)
 			}
 		}
+	}
+}
+
+// The first addition must check extensibility and log the receiver.
+// The next still has to grow the property store if the first filled it,
+// and keep the reference stored there alive.
+func TestJITAdjacentAdditions(t *testing.T) {
+	t.Parallel()
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprint(marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, `
+				'use strict'
+				function fill(a) {
+					for (let i = 0; i < a.length; i++) {
+						let o = a[i], v = {i}
+						o.x = i
+						o.y = v
+					}
+				}
+				function objects() { return Array.from({length: 1000}, () => ({})) }
+				let a = objects()`)
+			for range 6 {
+				both.script(t, "fill(objects())")
+			}
+			jitNativeForTest(t, both.jit, "fill")
+			both.jit.heap.CollectMinor()
+			both.script(t, "fill(a)")
+			both.jit.heap.CollectMinor()
+			both.jit.heap.VerifyMinor()
+			both.agree(t, "a.reduce((s, o) => s + o.x + o.y.i, 0)")
+			both.script(t, "a = objects(); Object.preventExtensions(a[501])")
+			both.agree(t, "fill(a)", "a[500].y.i", "Object.keys(a[501])", "Object.keys(a[502])")
+		})
+	}
+}
+
+// The first of two additions may find no room, which Go makes: it logs
+// the old object as it stores the layout, so that the second, made by the
+// code, stores a young reference in an object the collector knows of.
+func TestJITAdjacentAdditionsFirstByGo(t *testing.T) {
+	t.Parallel()
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprint(marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			// The old objects whose first addition the code had Go make.
+			byGo := 0
+			var r *Runtime
+			var x uint64
+			var old Object
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.goCallWork = func() {
+					if old == 0 {
+						return
+					}
+					for _, ctx := range r.jit.ssaCtxs {
+						if ctx != nil && ssa.GoOp(ctx.GoOp&0xff) == ssa.GoAddProp && ctx.GoOp>>abi.GoOpIndexShift == x && r.jitGoHeldObj(ctx, 0) == old {
+							byGo++
+							return
+						}
+					}
+				}
+			})
+			for n := range 9 {
+				both := jitBothForTest(t, fmt.Sprintf(`
+					'use strict'
+					function fill(a) {
+						for (let i = 0; i < a.length; i++) {
+							let o = a[i], v = {i}
+							o.x = i
+							o.y = v
+						}
+					}
+					function objects() {
+						return Array.from({length: 300}, () => {
+							const o = {}
+							for (let i = 0; i < %d; i++) o['p' + i] = i
+							return o
+						})
+					}
+					let a = objects()`, n))
+				r, old = both.jit, 0
+				for range 12 {
+					both.script(t, "fill(objects())")
+				}
+				jitNativeForTest(t, r, "fill")
+				x = uint64(r.Intern("x")) // held by fill's code, and by nobody before it is compiled
+				r.heap.CollectMinor()
+				r.heap.CollectMinor()
+				v, err := r.Run(compileForTest(t, "a[150]"))
+				if err != nil || !v.IsObject() {
+					t.Fatalf("a[150]: %v, %v", v, err)
+				}
+				old = v.Object()
+				both.script(t, "fill(a)")
+				old = 0
+				r.heap.CollectMinor()
+				r.heap.VerifyMinor()
+				both.agree(t, "a.reduce((s, o) => s + o.x + o.y.i, 0)")
+			}
+			if byGo == 0 {
+				t.Fatal("Go made no first addition")
+			}
+		})
 	}
 }

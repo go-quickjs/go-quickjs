@@ -3254,8 +3254,12 @@ again and took the site for a megamorphic one.
 
 When consecutive writes each make a single transition on the same
 receiver, the first establishes the starting layout of the second.
-Both backends then omit the second layout comparison. Even a poll
-or a lookup between them rules this out. It may give a prototype a
+The first also checked extensibility and logged the receiver for
+the collector, even if Go had to make room. Both backends omit
+those checks and the receiver's layout barrier on the second write.
+It still checks the prototype chain and available room and runs
+the barrier for a separate property store. Even a poll or a lookup
+between the writes rules this out. It may give a prototype a
 layout of its own, preserving the existing slots but requiring the
 next addition to invalidate the prototype chain.
 

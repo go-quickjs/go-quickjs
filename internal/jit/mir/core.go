@@ -10419,6 +10419,11 @@ func (c *core) plainStore(x *ssa.Value) bool { return c.heapNoRef(x) || c.enc.Pl
 // followsAddition is for adjacent writes only. Even a lookup or a
 // poll that preserves the slots can give a prototype a layout of its
 // own. Adding a property must then invalidate its chain through Go.
+//
+// The second write checks neither the layout nor whether the object can
+// be extended, and does not log it: the first did. Where that one found
+// no room, Go made it, which checks the same and logs the object as it
+// stores the layout, with no safepoint before the second.
 func followsAddition(prev, v *ssa.Value) bool {
 	if prev.Op != ssa.OpPropWrite || prev.Type == ssa.Bool || prev.Args[0] != v.Args[0] {
 		return false
