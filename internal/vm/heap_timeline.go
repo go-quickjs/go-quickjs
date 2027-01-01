@@ -85,19 +85,26 @@ func (t *HeapTimeline) look(f func(n uint32, bytes uint64)) {
 		return &p[i/32], 1 << (i % 32)
 	}
 	waiting := map[heap.Ref][]heap.Ref{} // gcroot: as queue
-	var meet func(ref heap.Ref)
-	meet = func(ref heap.Ref) {
-		word, bit := reached(ref)
-		if *word&bit != 0 {
-			return
-		}
-		*word |= bit
-		queue = append(queue, ref)
-		if len(waiting) != 0 {
-			vals := waiting[ref]
-			delete(waiting, ref)
-			for _, v := range vals {
-				meet(v)
+	var met []heap.Ref                   // gcroot: as queue
+	// meet puts ref in the queue, and after it the values that waited for it. A value may
+	// be a key that others wait for, and those come before the next that waited for ref:
+	// met is a work list, the next of it last.
+	meet := func(ref heap.Ref) {
+		for met = append(met, ref); len(met) != 0; {
+			ref := met[len(met)-1]
+			met = met[:len(met)-1]
+			word, bit := reached(ref)
+			if *word&bit != 0 {
+				continue
+			}
+			*word |= bit
+			queue = append(queue, ref)
+			if len(waiting) != 0 {
+				vals := waiting[ref]
+				delete(waiting, ref)
+				for i := len(vals) - 1; i >= 0; i-- {
+					met = append(met, vals[i])
+				}
 			}
 		}
 	}

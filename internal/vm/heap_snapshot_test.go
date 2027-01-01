@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -449,4 +450,45 @@ func TestHeapTimeline(t *testing.T) {
 	if v.fields != 7 || traced < 1000 {
 		t.Errorf("%d nodes of %d fields have a stack", traced, v.fields)
 	}
+}
+
+// weakRowSource makes a WeakMap each of whose values is the key of the next entry. Both a
+// snapshot and a timeline come to the map before the keys.
+const weakRowSource = `
+	var held = {a: {b: {c: {d: [{}]}}}}, map = new WeakMap;
+	for (let i = 0, keys = held.a.b.c.d; i < 20000; i++) { keys.push({i}); map.set(keys[i], keys[i + 1]) }`
+
+// TestSnapshotOfWeakPairsInARow: a snapshot, and a look of a timeline, have every object
+// and every pair of a WeakMap each of whose values is the next entry's key.
+func TestSnapshotOfWeakPairsInARow(t *testing.T) {
+	t.Parallel()
+	inSmallStack(t, func(t *testing.T) {
+		debug.SetMaxStack(1 << 20)
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		defer r.HoldHeapIDs()()
+		tl := r.NewHeapTimeline()
+		tl.Tick()
+		runForTest(t, r, weakRowSource)
+		n := uint64(0)
+		spans, _ := tl.Tick()
+		for _, s := range spans {
+			n += s.Count
+		}
+		if n < 20000 {
+			t.Errorf("the timeline counts %d objects", n)
+		}
+		v := snapshotOf(t, r, HeapSnapshotConfig{})
+		pairs := 0
+		for i := range v.nodes {
+			for _, e := range v.nodes[i].edges {
+				if strings.HasPrefix(e.name, "1 / part of key (") {
+					pairs++
+				}
+			}
+		}
+		if pairs != 20000 {
+			t.Errorf("the snapshot has %d pairs", pairs)
+		}
+	})
 }

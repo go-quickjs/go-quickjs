@@ -263,8 +263,18 @@ func (g *heapGraph) nodeOf(ref heap.Ref) uint32 {
 	return 0
 }
 
-// node is ref's node, made and put in the queue if it has none.
+// node is ref's node, made and put in the queue if it has none, and after it those of the
+// values that waited for ref.
 func (g *heapGraph) node(ref heap.Ref) uint32 {
+	n, made := g.ownNode(ref)
+	if made && len(g.waiting) != 0 {
+		g.holdWaiting(ref)
+	}
+	return n
+}
+
+// ownNode is ref's node, and whether it was made now and put in the queue.
+func (g *heapGraph) ownNode(ref heap.Ref) (uint32, bool) {
 	i, _ := heap.RefIndex(ref)
 	p := g.objects[i/heapIDPageSize]
 	if p == nil {
@@ -272,18 +282,43 @@ func (g *heapGraph) node(ref heap.Ref) uint32 {
 		g.objects[i/heapIDPageSize] = p
 	}
 	at := &p[i%heapIDPageSize]
-	if *at == 0 {
-		*at = g.add(hsSource{kind: hsHeapObject, at: uint32(ref)}, uint32(heapIDOf(g.ids.of(g.h, ref)))) + 1
-		if len(g.waiting) != 0 {
-			if l, ok := g.waiting[ref]; ok {
-				delete(g.waiting, ref)
-				for _, pair := range l {
-					g.hold(pair)
-				}
-			}
+	if *at != 0 {
+		return *at - 1, false
+	}
+	*at = g.add(hsSource{kind: hsHeapObject, at: uint32(ref)}, uint32(heapIDOf(g.ids.of(g.h, ref)))) + 1
+	return *at - 1, true
+}
+
+// holdWaiting holds the values that waited for key, which has a node now. A value may be a
+// key that others wait for, and those are held before the next that waited for key: a work
+// list has the pairs still to be held, the next of them last.
+func (g *heapGraph) holdWaiting(key heap.Ref) {
+	type work struct {
+		pair hsPair
+		held bool // and only to be written down, after all that its value let be held
+	}
+	var list []work
+	wait := func(key heap.Ref) {
+		pairs := g.waiting[key]
+		delete(g.waiting, key)
+		for i := len(pairs) - 1; i >= 0; i-- {
+			list = append(list, work{pair: pairs[i]})
 		}
 	}
-	return *at - 1
+	wait(key)
+	for len(list) != 0 {
+		next := &list[len(list)-1]
+		pair := next.pair
+		if next.held {
+			list = list[:len(list)-1]
+			g.pairs = append(g.pairs, pair)
+			continue
+		}
+		next.held = true
+		if _, made := g.ownNode(pair.val); made {
+			wait(pair.val)
+		}
+	}
 }
 
 func (g *heapGraph) add(s hsSource, id uint32) uint32 {
