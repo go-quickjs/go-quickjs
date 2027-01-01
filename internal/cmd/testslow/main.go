@@ -233,6 +233,12 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if err := apart(given, *procs != 0, *which != ""); err != nil {
+		fmt.Fprintln(os.Stderr, "testslow:", err)
+		os.Exit(2)
+	}
 	// Caught, not ignored, which the command would inherit: the interrupt is
 	// the command's to end at, and its output's end testslow's. A termination
 	// ends testslow, as it would have uncaught.
@@ -270,6 +276,23 @@ func main() {
 		os.Exit(1)
 	}
 	os.Exit(code)
+}
+
+// apart is an error where a flag is given that does nothing without another: a -budget
+// that no -procs has seen, above all, holds a run to nothing.
+func apart(given map[string]bool, procs, shard bool) error {
+	for _, name := range []string{"budget", "without", "memory", "together"} {
+		if given[name] && !procs {
+			return fmt.Errorf("-%s is of -procs, and does nothing without it", name)
+		}
+	}
+	if given["budget"] && !given["times"] {
+		return errors.New("-budget needs -times, whose seconds it is in")
+	}
+	if given["plan"] && !procs && !shard {
+		return errors.New("-plan is of -shard or -procs, and runs nothing")
+	}
+	return nil
 }
 
 // report is what testslow says of a run: how the tests' output is relayed

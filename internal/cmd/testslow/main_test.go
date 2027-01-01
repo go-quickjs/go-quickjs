@@ -260,3 +260,32 @@ func TestTableInSpent(t *testing.T) {
 		t.Errorf("%+v, want TestBeside of 20 s and TestAlone of 12", got)
 	}
 }
+
+// A flag that another has to be there for is an error without it, and not left out in
+// silence.
+func TestFlagsThatNeedAnother(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		given        string
+		procs, shard bool
+		ok           bool
+	}{
+		{"", false, false, true},
+		{"budget times memory without together", true, false, true},
+		{"budget times", false, false, false},
+		{"budget", true, false, false},
+		{"without times", false, true, false},
+		{"memory", false, false, false},
+		{"together", false, false, false},
+		{"plan", false, true, true},
+		{"plan", false, false, false},
+	} {
+		given := map[string]bool{}
+		for _, f := range strings.Fields(c.given) {
+			given[f] = true
+		}
+		if err := apart(given, c.procs, c.shard); (err == nil) != c.ok {
+			t.Errorf("-%s, -procs %v, -shard %v: %v", c.given, c.procs, c.shard, err)
+		}
+	}
+}
