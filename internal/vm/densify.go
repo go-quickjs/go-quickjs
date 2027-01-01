@@ -41,13 +41,13 @@ func (r *Runtime) densifyTo(o Object, least uint64) bool {
 			kept = true
 		}
 	}
-	if kept || 2*n+5*moved < length || length >= atomIndexTag || length > math.MaxInt {
+	if kept || 2*n+5*moved < length || length >= atomIndexTag || length > uint64(r.heap.MaxElems()) {
 		r.objSetDensifyAt(o, uint32(min(2*measure, math.MaxUint32)))
 		return false
 	}
 	store, err := r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(length))
 	if err != nil {
-		return false
+		panic(err)
 	}
 	for i := uint32(n); i < uint32(length); i++ {
 		*r.heap.ValueArraySlotPtr(store, i) = elemHole.HeapValue()

@@ -200,7 +200,7 @@ func liveEntries(m *jsMap) []Value {
 }
 
 // newSetFrom builds a Set holding the given values, skipping duplicates.
-func (r *Runtime) newSetFrom(vals []Value) Object {
+func (r *Runtime) newSetFrom(vals []Value) (Value, error) {
 	sc := r.heap.OpenHandleScope()
 	defer r.heap.CloseHandleScope(sc)
 	for _, v := range vals {
@@ -213,9 +213,11 @@ func (r *Runtime) newSetFrom(vals []Value) Object {
 	m := newJSMap(r)
 	r.objSetData(o, m)
 	for _, v := range vals {
-		m.addValue(v)
+		if !m.addValue(v) {
+			return Undefined, r.stopped
+		}
 	}
-	return o
+	return Obj(o), nil
 }
 
 func (r *Runtime) initSetOps(p Object) {
@@ -237,7 +239,7 @@ func (r *Runtime) initSetOps(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Obj(rt.newSetFrom(append(mine, other...))), nil
+		return rt.newSetFrom(append(mine, other...))
 	})
 
 	r.defMethod(p, "intersection", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -284,7 +286,7 @@ func (r *Runtime) initSetOps(p Object) {
 				}
 			}
 		}
-		return Obj(rt.newSetFrom(out.values())), nil
+		return rt.newSetFrom(out.values())
 	})
 
 	r.defMethod(p, "difference", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -305,20 +307,23 @@ func (r *Runtime) initSetOps(p Object) {
 					out.add(v)
 				}
 			}
-			return Obj(rt.newSetFrom(out.values())), nil
+			return rt.newSetFrom(out.values())
 		}
 		// Removing the argument's members from a copy of the receiver is
 		// cheaper when the argument is the smaller of the two.
-		result := rt.newSetFrom(mine)
+		result, err := rt.newSetFrom(mine)
+		if err != nil {
+			return Undefined, err
+		}
 		keys, err := rt.keysOf(rec)
 		if err != nil {
 			return Undefined, err
 		}
-		rm := rt.objData(result).(*jsMap)
+		rm := rt.objData(result.Object()).(*jsMap)
 		for _, v := range keys {
 			rm.delete(v)
 		}
-		return Obj(result), nil
+		return result, nil
 	})
 
 	r.defMethod(p, "symmetricDifference", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -333,8 +338,11 @@ func (r *Runtime) initSetOps(p Object) {
 		// The result starts as the receiver was when the walk began; whether a
 		// key is in the receiver is asked of it as it is then, which the
 		// iterator may have changed.
-		result := rt.newSetFrom(liveEntries(m))
-		rm := rt.objData(result).(*jsMap)
+		result, err := rt.newSetFrom(liveEntries(m))
+		if err != nil {
+			return Undefined, err
+		}
+		rm := rt.objData(result.Object()).(*jsMap)
 		for {
 			v, done, err := cur.step(rt)
 			if err != nil {
@@ -345,11 +353,11 @@ func (r *Runtime) initSetOps(p Object) {
 			}
 			if _, ok := m.get(rt, v); ok {
 				rm.delete(v)
-			} else {
-				rm.addValue(v)
+			} else if !rm.addValue(v) {
+				return Undefined, rt.stopped
 			}
 		}
-		return Obj(result), nil
+		return result, nil
 	})
 
 	r.defMethod(p, "isSubsetOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {

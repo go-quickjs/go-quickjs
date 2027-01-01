@@ -1247,15 +1247,15 @@ func withPoint(s string, digits int) string {
 // splitArray makes split's array of the pieces collected in the runtime's
 // buffer, and gives the buffer back for the next split -- unless it grew
 // large, which would keep that much memory for as long as the runtime.
-func (r *Runtime) splitArray(out []Value) Object {
-	a := r.newArrayFrom(out)
+func (r *Runtime) splitArray(out []Value) (Value, error) {
+	a, err := r.arrayOf(out)
 	clear(out)
 	if cap(out) <= 1024 {
 		r.splitBuf = out[:0]
 	} else {
 		r.splitBuf = nil
 	}
-	return a
+	return a, err
 }
 
 // clampedPosition narrows a position argument into a string, which is what
@@ -1589,7 +1589,7 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 			rt.heap.PinValue(v.HeapValue())
 			out = append(out, v)
 		}
-		return Obj(rt.splitArray(out)), nil
+		return rt.splitArray(out)
 	}
 	// The search is over code units rather than bytes: a separator that is
 	// half of a surrogate pair matches inside the pair, which shares no
@@ -1610,5 +1610,5 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 		out = append(out, v)
 		pos = i + rt.strLen(sep)
 	}
-	return Obj(rt.splitArray(out)), nil
+	return rt.splitArray(out)
 }

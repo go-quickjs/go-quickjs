@@ -160,9 +160,7 @@ func (h *Heap) ObjReserveProps(obj Ref, needCap uint32) error {
 	if newCap < 4 {
 		newCap = 4
 	}
-	if newCap < needCap {
-		newCap = needCap
-	}
+	newCap = max(min(newCap, h.maxElems), needCap)
 	store, err := h.AllocValueArray(KindPropStore, newCap)
 	if err != nil {
 		return err
@@ -481,9 +479,8 @@ func (h *Heap) ObjEnsureElemsCap(obj Ref, needCap uint32) (Ref, error) {
 	if newCap < 4 {
 		newCap = 4
 	}
-	if newCap < needCap {
-		newCap = needCap
-	}
+	// Room to grow into is asked for only as far as a storage goes.
+	newCap = max(min(newCap, h.maxElems), needCap)
 	newStore, err := h.AllocValueArray(KindValueArray, newCap)
 	if err != nil {
 		return RefNull, err

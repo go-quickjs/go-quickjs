@@ -556,7 +556,8 @@ func cellOfLocal(fn *bytecode.Function, slot int) int {
 	return n
 }
 
-// newArrayFrom builds an array holding a copy of the given values.
+// newArrayFrom builds an array holding a copy of the given values, which are known to
+// fit; arrayOf asks.
 func (r *Runtime) newArrayFrom(vals []Value) Object {
 	o := r.newArrObj(r.proto.array, len(vals))
 	copy(r.objElems(o), vals)
@@ -718,8 +719,7 @@ func (r *Runtime) appendElem(o Object, n float64, v Value) bool {
 		!r.arrayUnindexed(h) {
 		return false
 	}
-	r.objAppendElem(o, v)
-	return true
+	return r.objAppendElem(o, v)
 }
 
 func (r *Runtime) fillHole(o Object, n float64, v Value) bool {

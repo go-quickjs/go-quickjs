@@ -561,14 +561,14 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				}
 				out := h.buf
 				h.buf, h.bufSeen = nil, 0
-				return Obj(r.newArrayFrom(out)), true, nil
+				return r.chunkOf(out)
 			}
 			h.buf = append(h.buf, v)
 			r.rememberHelper(h)
 			if int64(len(h.buf)) == h.size {
 				out := h.buf
 				h.buf, h.bufSeen = nil, 0
-				return Obj(r.newArrayFrom(out)), true, nil
+				return r.chunkOf(out)
 			}
 		}
 
@@ -586,7 +586,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				if !h.partial || len(out) == 0 || int64(len(out)) == h.size {
 					return Undefined, false, nil
 				}
-				return Obj(r.newArrayFrom(out)), true, nil
+				return r.chunkOf(out)
 			}
 			if int64(len(h.buf)) == h.size {
 				h.buf = h.buf[1:]
@@ -597,7 +597,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 			if int64(len(h.buf)) == h.size {
 				// The windows overlap, so each is a copy: the arrays handed
 				// out are the caller's to keep and change.
-				return Obj(r.newArrayFrom(append([]Value(nil), h.buf...))), true, nil
+				return r.chunkOf(h.buf)
 			}
 		}
 	}
@@ -631,6 +631,12 @@ func (r *Runtime) sizedHelper(this, size Value, name string, kind helperKind,
 		return Undefined, err
 	}
 	return Obj(r.newHelper(iterHelperData{kind: kind, iter: iter, next: next, size: int64(n), partial: partial})), nil
+}
+
+// chunkOf is what chunks and windows yield: an array of the values, a copy of them.
+func (r *Runtime) chunkOf(vals []Value) (Value, bool, error) {
+	a, err := r.arrayOf(vals)
+	return a, err == nil, err
 }
 
 // pull takes one value from the underlying iterator, marking the helper done
@@ -752,7 +758,7 @@ func (r *Runtime) initIteratorTerminals(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Obj(rt.newArrayFrom(out.values())), nil
+		return rt.arrayOf(out.values())
 	})
 
 	r.defMethod(p, "forEach", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {

@@ -105,6 +105,10 @@ func (m *jsMap) entryDeleted(j int) bool {
 	return m.entryKey(j).sameBits(deletedKey)
 }
 
+// mostEntries is how many entries the storage of a Map or a Set has room for. The index
+// goes further: its positions to 2^31 - 1.
+func (m *jsMap) mostEntries() int { return int(m.rt.heap.MaxElems() / 2) }
+
 // growEntries allocates a fresh KindValueArray holding newCap key/value pairs
 // (2*newCap slots), copying the existing entriesLen pairs and running the owner
 // object barrier when attaching the new store.
@@ -117,9 +121,9 @@ func (m *jsMap) growEntries(newCap int) {
 		m.rt.payloadResized(m.owner, m)
 		return
 	}
-	ref, err := m.rt.heap.AllocValueArray(heap.KindValueArray, uint32(newCap*2))
+	ref, err := m.rt.heap.AllocValueArray(heap.KindValueArray, roomFor(newCap*2))
 	if err != nil {
-		return
+		panic(err)
 	}
 	if m.entriesLen > 0 && m.entriesRef != heap.RefNull {
 		nSlots := 2 * m.entriesLen
@@ -307,22 +311,34 @@ func (m *jsMap) freeSlot(h uint32) uint32 {
 	return i
 }
 
-// add appends an entry for a key find did not find, with its hash.
-func (m *jsMap) add(k, v Value, h, slot uint32) {
+// add appends an entry for a key find did not find, with its hash. Where the storage has
+// as many as fit it adds none, and the script is stopped: it reports whether it added one.
+func (m *jsMap) add(k, v Value, h, slot uint32) bool {
 	if 2*(m.entriesLen+1) > len(m.index) {
 		m.rebuild()
 		slot = m.freeSlot(h)
 	}
 	if m.entriesLen >= m.entriesCap {
-		newCap := m.entriesCap * 2
-		if newCap < 4 {
-			newCap = 4
+		most := m.mostEntries()
+		if m.entriesLen >= most {
+			if m.size >= most {
+				m.rt.stop(ErrMemoryLimit)
+				return false
+			}
+			m.rebuild() // without the deleted ones
+			slot = m.freeSlot(h)
 		}
-		m.growEntries(newCap)
+		if m.entriesLen >= m.entriesCap {
+			m.growEntries(min(max(2*m.entriesCap, 4), most))
+		}
+		if m.entriesLen >= m.entriesCap {
+			panic("vm: an entry past a collection's storage")
+		}
 	}
 	j := m.entriesLen
 	m.entriesLen++
 	m.fillEntry(j, k, v, h, slot)
+	return true
 }
 
 // fillEntry gives the new last entry its sequence number and index slot.
@@ -376,8 +392,8 @@ func (m *jsMap) rebuild() {
 		// Reserve that many together to avoid copying the ordered list
 		// again while filling the new index.
 		m.index = make([]mapSlot, n)
-		if m.entriesCap < n/2 {
-			m.growEntries(n / 2)
+		if room := min(n/2, m.mostEntries()); m.entriesCap < room {
+			m.growEntries(room)
 		} else {
 			m.rt.payloadResized(m.owner, m)
 		}
@@ -456,26 +472,27 @@ func (m *jsMap) get(r *Runtime, k Value) (Value, bool) {
 	return Undefined, false
 }
 
-func (m *jsMap) set(r *Runtime, k, v Value) {
+// set is Map.prototype.set's, and reports whether m has the entry (add).
+func (m *jsMap) set(r *Runtime, k, v Value) bool {
 	k = canonicalKey(k)
 	h := keyHash(r, k)
 	j, slot := m.find(k, h)
 	if j >= 0 {
 		// Re-setting an existing key updates the value and keeps its position.
 		r.heap.StoreElem(m.entriesRef, uint32(2*j+1), v.HeapValue())
-		return
+		return true
 	}
-	m.add(k, v, h, slot)
+	return m.add(k, v, h, slot)
 }
 
 // addValue is Set.prototype.add's: v, canonical, as both key and value,
-// which is what a Set's entries iterator reports, unless it is there.
-func (m *jsMap) addValue(v Value) {
+// which is what a Set's entries iterator reports, unless it is there. It reports whether
+// m has it (add).
+func (m *jsMap) addValue(v Value) bool {
 	v = canonicalKey(v)
 	h := keyHash(m.rt, v)
-	if j, slot := m.find(v, h); j < 0 {
-		m.add(v, v, h, slot)
-	}
+	j, slot := m.find(v, h)
+	return j >= 0 || m.add(v, v, h, slot)
 }
 
 func (m *jsMap) delete(k Value) bool {
@@ -553,7 +570,7 @@ func (m *jsMap) next(c *mapCursor) int {
 // serves both of.
 type mapUpsertStore interface {
 	get(*Runtime, Value) (Value, bool)
-	set(*Runtime, Value, Value)
+	set(*Runtime, Value, Value) bool
 }
 
 // getOrInsertComputed is the shared body of Map's and WeakMap's method once
@@ -570,7 +587,7 @@ func (r *Runtime) getOrInsertComputed(m mapUpsertStore, key, cb Value) (Value, e
 		return Undefined, err
 	}
 	m.set(r, key, v)
-	return v, nil
+	return v, r.stopped
 }
 
 // mapOf recovers the storage from a receiver, checking the class so that a
@@ -669,11 +686,10 @@ func (r *Runtime) initMapBuiltins() {
 				arr := rt.newArrayFrom([]Value{v})
 				m.set(rt, key, Obj(arr))
 				rt.heap.CloseHandleScope(isc)
-				return nil
+				return rt.stopped
 			}
 			if group.IsObject() {
-				g := group.Object()
-				rt.objAppendElem(g, v)
+				return rt.appendResult(group.Object(), v)
 			}
 			return nil
 		})
@@ -699,7 +715,7 @@ func (r *Runtime) initMapBuiltins() {
 		}
 		m.set(rt, arg(args, 0), arg(args, 1))
 		// set returns the map, which is what makes chaining work.
-		return this, nil
+		return this, rt.stopped
 	})
 	r.defMethod(p, "getOrInsert", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassMap, "Map.prototype.getOrInsert")
@@ -712,7 +728,7 @@ func (r *Runtime) initMapBuiltins() {
 		}
 		v := arg(args, 1)
 		m.set(rt, key, v)
-		return v, nil
+		return v, rt.stopped
 	})
 	r.defMethod(p, "getOrInsertComputed", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassMap, "Map.prototype.getOrInsertComputed")
@@ -826,7 +842,7 @@ func (r *Runtime) initSetBuiltins() {
 			return Undefined, err
 		}
 		m.addValue(arg(args, 0))
-		return this, nil
+		return this, rt.stopped
 	})
 	r.defMethod(p, "has", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassSet, "Set.prototype.has")
@@ -953,7 +969,7 @@ func (r *Runtime) initWeakCollections() {
 				"a WeakMap key must be an object or an unregistered symbol")
 		}
 		m.set(rt, k, arg(args, 1))
-		return this, nil
+		return this, rt.stopped
 	})
 	r.defMethod(wmProto, "getOrInsert", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.weakMapOf(this, "WeakMap.prototype.getOrInsert")
@@ -970,7 +986,7 @@ func (r *Runtime) initWeakCollections() {
 		}
 		v := arg(args, 1)
 		m.set(rt, k, v)
-		return v, nil
+		return v, rt.stopped
 	})
 	r.defMethod(wmProto, "getOrInsertComputed", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.weakMapOf(this, "WeakMap.prototype.getOrInsertComputed")
@@ -1026,7 +1042,7 @@ func (r *Runtime) initWeakCollections() {
 		// The set keeps only a weak reference to v, so being a member keeps
 		// nothing alive.
 		s.add(rt, v)
-		return this, nil
+		return this, rt.stopped
 	})
 	r.defMethod(wsProto, "has", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.weakSetOf(this, "WeakSet.prototype.has")
@@ -1211,7 +1227,9 @@ func seedSet[_ any](r *Runtime, o Object, src Value, adder Object) error {
 		add := func(v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
-				m.addValue(v)
+				if !m.addValue(v) {
+					return r.stopped
+				}
 				return nil
 			}
 			_, err := r.call1(adder, Obj(o), v)
@@ -1255,13 +1273,14 @@ func (sc *seedCache) flush() {
 
 // put probes the index as find does, and fills the reserved space at the first
 // empty slot in the same pass. Only growth needs add. A duplicate updates a Map
-// but leaves a Set alone, including the first key's representation.
-func (sc *seedCache) put(k, v Value, h uint32, replace bool) {
+// but leaves a Set alone, including the first key's representation. It reports whether
+// there was room (add).
+func (sc *seedCache) put(k, v Value, h uint32, replace bool) bool {
 	m := sc.m
 	if sc.hdr == nil {
-		m.add(k, v, h, 0)
+		added := m.add(k, v, h, 0)
 		sc.refresh()
-		return
+		return added
 	}
 	mask := uint32(len(m.index) - 1)
 	slot := h & mask
@@ -1280,7 +1299,7 @@ func (sc *seedCache) put(k, v Value, h uint32, replace bool) {
 						m.rt.heap.ElementBarrier(m.entriesRef, sc.hdr, uint32(2*j+1))
 					}
 				}
-				return
+				return true
 			}
 		}
 		slot = (slot + 1) & mask
@@ -1288,9 +1307,9 @@ func (sc *seedCache) put(k, v Value, h uint32, replace bool) {
 	j := m.entriesLen
 	if j == m.entriesCap || j >= len(m.index)/2 {
 		sc.flush()
-		m.add(k, v, h, slot)
+		added := m.add(k, v, h, slot)
 		sc.refresh()
-		return
+		return added
 	}
 	m.seq++
 	sc.slots[2*j] = k
@@ -1302,10 +1321,12 @@ func (sc *seedCache) put(k, v Value, h uint32, replace bool) {
 	m.index[slot] = mapSlot{hash: h, at: int32(j + 1)}
 	m.entriesLen = j + 1
 	m.size++
+	return true
 }
 
 // seedSetPrefix adds elems, a dense array's elements, to m, a new Set's
-// storage, up to the first hole, and returns how many it read. The first
+// storage, up to the first hole or the first there is no room for, and returns how
+// many it added. The first
 // 128 are hashed first, counting the buckets of 256 their hashes occupy:
 // each occupied bucket is a distinct value, and collisions only lower the
 // count, so the table and the entries are made at once at the tier
@@ -1328,11 +1349,13 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 	sc.refresh()
 	for i, v := range elems[:n] {
 		v = canonicalKey(v)
-		sc.put(v, v, hashes[i], false)
+		sc.put(v, v, hashes[i], false) // these few fit
 	}
 	for n < len(elems) && !isHole(elems[n]) {
 		v := canonicalKey(elems[n])
-		sc.put(v, v, keyHash(m.rt, v), false)
+		if !sc.put(v, v, keyHash(m.rt, v), false) {
+			break
+		}
 		n++
 	}
 	sc.flush()
@@ -1398,7 +1421,7 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 	sc := seedCache{m: m}
 	sc.refresh()
 	for i := range n {
-		sc.put(pairs[i][0], pairs[i][1], hashes[i], true)
+		sc.put(pairs[i][0], pairs[i][1], hashes[i], true) // these few fit
 	}
 	for n < len(elems) {
 		e := m.rt.denseEntry(elems[n])
@@ -1406,7 +1429,9 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 			break
 		}
 		k := canonicalKey(e[0])
-		sc.put(k, e[1], keyHash(m.rt, k), true)
+		if !sc.put(k, e[1], keyHash(m.rt, k), true) {
+			break
+		}
 		n++
 	}
 	sc.flush()
@@ -1449,7 +1474,9 @@ func (r *Runtime) eachEntry(v Value, o Object, adder Value, m *jsMap) error {
 	visit := func(k, val Value) error {
 		if m != nil && r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 			r.interruptCounter--
-			m.set(r, k, val)
+			if !m.set(r, k, val) {
+				return r.stopped
+			}
 			return nil
 		}
 		_, err := r.call2(adder, Obj(o), k, val)

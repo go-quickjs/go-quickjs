@@ -85,7 +85,8 @@ func encodeSeq(rt *vm.Runtime, rv reflect.Value, two bool) (vm.Value, error) {
 		if err != nil {
 			return vm.Undefined, false, rt.ThrowTypeError("%s", err.Error())
 		}
-		return vm.Obj(rt.NewArray([]vm.Value{k, v})), true, nil
+		pair, err := rt.NewArray([]vm.Value{k, v})
+		return vm.Obj(pair), true, err
 	}
 	stop := func() {
 		depth := rt.FrameDepth()

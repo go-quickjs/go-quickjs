@@ -1,6 +1,10 @@
 package vm
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // TestNativeLeafChecksExact pins what every native leaf's check promises
 // (leafChecks): where it passes, the built-in's own function, called
@@ -12,6 +16,10 @@ import "testing"
 // symbols, objects and a String object, typed arrays, one detached,
 // arguments objects, a function and the global object -- with no memory
 // meter, as the leaves are called.
+//
+// Nor does one come to a collection, though each is due at the next poll:
+// where a leaf refuses after all, whoever called it has only its own
+// variables for the values it calls the built-in again with (callDirect).
 func TestNativeLeafChecksExact(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -43,6 +51,12 @@ func TestNativeLeafChecksExact(t *testing.T) {
 			fns[fd.elemOp] = fd.native
 		}
 	}
+	r.heap.SetChecks(heap.Checks{Stress: heap.StressMinor, Every: 1})
+	collections := 0
+	r.heap.OnBeforeMinor = func() { collections++ }
+	if _, err := r.Run(compileForTest(t, `for (let i = 0; i < 10; i++) { [i].map(String) }`)); err != nil || collections == 0 {
+		t.Fatalf("%d collections at a script's polls, %v", collections, err)
+	}
 	checked := 0
 	for op := uint8(elemNativeFirst); op < elemLeafEnd; op++ {
 		check, fn := leafChecks[op], fns[op]
@@ -67,8 +81,12 @@ func TestNativeLeafChecksExact(t *testing.T) {
 					continue
 				}
 				checked++
+				collections, r.interruptCounter = 0, 1
 				if _, err := fn(r, this, args); err != nil {
 					t.Fatalf("native leaf %d passed its check of %v and %v, and threw: %v", op, r.describe(this), args, err)
+				}
+				if collections != 0 {
+					t.Fatalf("native leaf %d of %v and %v made %d collections", op, r.describe(this), args, collections)
 				}
 			}
 		}

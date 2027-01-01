@@ -64,7 +64,13 @@ func (r *Runtime) jitStoreSparse(o Object, n float64, v Value, store bool) bool 
 	if flags&want != want || !r.noneIndexed(r.headProto(h, s)) {
 		return false
 	}
-	if store && !r.objSetElem(o, i, v) && !r.densifyAdd(o, i, v) {
+	if store && !r.objSetElem(o, i, v) {
+		if r.stopped != nil {
+			return false
+		}
+		if r.densifyAdd(o, i, v) {
+			return true
+		}
 		r.objNoteArrayIndex(o, i)
 		r.objSetOwnRaw(o, key, v, propDefault)
 	}

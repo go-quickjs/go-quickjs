@@ -483,13 +483,7 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 		return false, ErrForeignValue
 	}
 	if v.v.IsObject() == other.v.IsObject() {
-		// Nothing is converted, or no object is: no script runs.
-		rt.BeginUse()
-		defer rt.EndUse()
-		v.keep()
-		other.keep()
-		res, err := rt.LooseEquals(v.v, other.v)
-		return res.Truthy(), wrapThrown(rt, err)
+		return v.equalUnconverted(rt, other)
 	}
 	// Loose equality can call user code through valueOf, so it can fail.
 	host, _ := rt.Host.(*Runtime)
@@ -497,12 +491,6 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	defer g.ExitTo(&err)
 	v.keep()
 	other.keep()
-	if v.v.IsObject() == other.v.IsObject() {
-		// Nothing is converted, or no object is: no script runs.
-		res, err := rt.LooseEquals(v.v, other.v)
-		g.Complete()
-		return rt.Truthy(res), wrapThrown(rt, err)
-	}
 	res, err := rt.Call(rt.NewFunction("", 2, looseEqualsNative), vm.Undefined,
 		[]vm.Value{v.v, other.v})
 	if host != nil && host.closed {
@@ -516,6 +504,19 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	}
 	g.Complete()
 	return rt.Truthy(res), nil
+}
+
+// equalUnconverted is Equal in rt where nothing is converted, or no object is: no
+// script runs. It is a function of its own for its defer: with both, Equal has
+// more returns than Go lays a defer's call out at, and each would look for
+// those there are.
+func (v Value) equalUnconverted(rt *vm.Runtime, other Value) (bool, error) {
+	rt.BeginUse()
+	defer rt.EndUse()
+	v.keep()
+	other.keep()
+	res, err := rt.LooseEquals(v.v, other.v)
+	return res.Truthy(), wrapThrown(rt, err)
 }
 
 // looseEqualsNative exposes the interpreter's == so that Equal can reuse it

@@ -480,6 +480,21 @@ against `MaxValueArrayCap` and the address width before it is narrowed. 1,021
 slots take 8,192 bytes and lie in a block; 1,022 take 8,200 and are a large
 object (`TestHeapValueArrayBoundsAndCards`).
 
+A storage longer than the heap can hold stops the script with `ErrMemoryLimit`, before
+anything is changed: what was to grow is as it was, and the host's next call finds the
+runtime good (`TestStorageBound`). `Runtime.elemsFit` asks, before an array or a host's
+list grows, `jsMap.add` and `weakMap.set` before a table does. Room to grow into is asked
+for only as far as the bound. An array given a longer length, or an element far past its
+last, is sparse, as it is anywhere. The heap itself never refuses such a length in
+silence: where nothing has asked, `AllocValueArray` ends the host's call as where no memory
+is left (`OnExhausted`), and the runtime with it.
+
+From there on the script writes nothing and calls nothing of the host's, whichever code
+runs it (`TestNothingAfterTheBound`). What adds an element or an entry reports that it did
+not (`objAppendElem`, `jsMap.add`, `weakMap.set`), and a built-in then returns the stop as
+its error. A call made without a frame, and native code, leave the store to the
+interpreter, which makes it again and has that error.
+
 - **`allocCap` decides what it occupies.** All its lines are marked, also when
   one element is left, so no neighbor is put into its unused room. To give
   room back, a smaller store is made.
@@ -1704,10 +1719,12 @@ a collection reads them. None is:
     fills every register after a call in a test build, so that code which
     trusted one would be wrong at once;
   - those that no collection is reached from (`rootcheck -why`): `jitBigLeaf`,
-    `jitLeafGo`, the stubs of the math functions, `jitRegExpRefillGo`,
+    the stubs of the math functions, `jitRegExpRefillGo`,
     `jitStrRefillGo`, `jitCharCodeGo`, and the barrier's (`jitRememberObjGo`,
     `jitElemBarrierGo`, `nativeStoreRefGo`, `nativeRememberObjGo`,
-    `nativeElemBarrierGo`), which save what they take on the stack;
+    `nativeElemBarrierGo`), which save what they take on the stack; and
+    `jitLeafGo`, which calls a built-in that is a leaf: none of those comes to
+    a collection (`watchLeaf`);
   - none changes the goroutine's stack pointer or runs on another stack, so
     that the frames above it are where the scan looks.
   Go's own that calls back (`reflect.call`, `runtime.morestack`) keeps the
@@ -3739,7 +3756,9 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    (`QJS_GC_STEPS=0`), as every small heap's are, and large ones' too where memory
    is short.
 9. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
-   entry that ends with more held than it began with, in every test.
+   entry that ends with more held than it began with, in every test; a leaf that is
+   called without a frame and comes to a collection, where the heap checks itself
+   (`watchLeaf`).
 
 What no run finds, a check of the code may:
 

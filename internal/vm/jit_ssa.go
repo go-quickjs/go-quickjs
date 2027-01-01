@@ -3913,8 +3913,7 @@ func (r *Runtime) jitAppendFresh(o Object, n float64, v Value) bool {
 	if r.objClass(o) != ClassArray || r.objFlags(o)&objHasSparseElements != 0 || n != float64(len(r.objElems(o))) {
 		return false
 	}
-	r.objAppendElem(o, v)
-	return true
+	return r.objAppendElem(o, v)
 }
 
 // jitTypedRead reads element n of the typed array o where native code did

@@ -20,8 +20,8 @@ func (s *weakSet) TracePayload(v *heap.Visitor) {
 	}
 }
 
-func (s *weakSet) add(r *Runtime, v Value) {
-	s.m.set(r, v, True)
+func (s *weakSet) add(r *Runtime, v Value) bool {
+	return s.m.set(r, v, True)
 }
 
 func (s *weakSet) has(r *Runtime, v Value) bool {

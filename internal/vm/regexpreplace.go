@@ -336,6 +336,9 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv String, lit string, units
 		if count == 0 {
 			return Null, nil
 		}
+		if err := r.elemsFit(int64(count)); err != nil {
+			return Undefined, err
+		}
 		arr := r.newArrObj(r.proto.array, count)
 		var piece String
 		if len(lit) == 1 {
@@ -576,6 +579,9 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv String, class *[2]uint64, r
 	if tv == 0 {
 		if count == 0 {
 			return Null, nil
+		}
+		if err := r.elemsFit(int64(count)); err != nil {
+			return Undefined, err
 		}
 		arr := r.newArrObj(r.proto.array, count)
 		elems := r.objElems(arr)

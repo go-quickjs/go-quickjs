@@ -154,7 +154,9 @@ func (a *arrayOut) push(r *Runtime, v Value) error {
 		// becomes sparse and the element is defined as a property.
 		if a.holes <= maxHoleRun {
 			for ; a.holes > 0; a.holes-- {
-				r.objAppendElem(a.o, elemHole)
+				if err := r.appendResult(a.o, elemHole); err != nil {
+					return err
+				}
 			}
 		} else {
 			a.plain = false
@@ -162,7 +164,9 @@ func (a *arrayOut) push(r *Runtime, v Value) error {
 		a.holes = 0
 	}
 	if a.plain {
-		r.objAppendElem(a.o, v)
+		if err := r.appendResult(a.o, v); err != nil {
+			return err
+		}
 		a.n++
 		return nil
 	}

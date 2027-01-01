@@ -825,12 +825,15 @@ func (r *Runtime) spreadInto(arr Object, src Value) error {
 	// A plain dense array is copied directly, without the protocol's iterator
 	// and a result for each element: by far the common case.
 	if els, holes, ok := r.spreadElems(src); ok && !holes {
-		r.objAppendElems(arr, els) // elems: arr is a literal in the making, which no script has, and so not src
+		if !r.objAppendElems(arr, els) { // elems: arr is a literal in the making, which no script has, and so not src
+			return r.stopped
+		}
 	} else if ok {
-		r.objAppendHoley(arr, els) // elems: arr is a literal in the making, which no script has, and so not src
+		if !r.objAppendHoley(arr, els) { // elems: arr is a literal in the making, which no script has, and so not src
+			return r.stopped
+		}
 	} else if err := r.iterate(src, func(v Value) error {
-		r.objAppendElem(arr, v)
-		return nil
+		return r.appendResult(arr, v)
 	}); err != nil {
 		return err
 	}
@@ -893,14 +896,17 @@ func (r *Runtime) spreadElems(src Value) (elems []Value, holes, ok bool) {
 }
 
 // objAppendHoley is objAppendElems with undefined for each hole of elems.
-func (r *Runtime) objAppendHoley(o Object, elems []Value) {
+func (r *Runtime) objAppendHoley(o Object, elems []Value) bool {
 	n := r.heap.ObjElemsLen(heap.Ref(o))
-	r.objAppendElems(o, elems)
+	if !r.objAppendElems(o, elems) {
+		return false
+	}
 	for i, end := n, r.heap.ObjElemsLen(heap.Ref(o)); i < end; i++ {
 		if isHole(r.objElems(o)[i]) {
 			r.storeElem(o, i, Undefined)
 		}
 	}
+	return true
 }
 
 // usesIntrinsicArrayIterator reports whether an array still iterates the way
@@ -1813,7 +1819,9 @@ func (r *Runtime) iterRest(cursor Value) (Value, error) {
 		if !ok {
 			return Obj(out), nil
 		}
-		r.objAppendElem(out, v)
+		if err := r.appendResult(out, v); err != nil {
+			return Undefined, err
+		}
 	}
 }
 

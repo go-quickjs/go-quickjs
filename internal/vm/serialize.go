@@ -790,7 +790,9 @@ func (d *deserializer) value(i int) (Value, error) {
 					return Undefined, err
 				}
 			}
-			m.set(r, k, v)
+			if m.set(r, k, v); r.stopped != nil {
+				return Undefined, r.stopped
+			}
 		}
 	case snArray:
 		if _, err := r.setProp(o, atomLength, Float(float64(n.length)), Obj(o), true); err != nil {

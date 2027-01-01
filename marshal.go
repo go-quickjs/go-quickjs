@@ -115,7 +115,8 @@ func encodeMade(rt *vm.Runtime, v any) (vm.Value, error) {
 		for i, b := range x {
 			vals[i] = vm.Float(float64(b))
 		}
-		return vm.Obj(rt.NewArray(vals)), nil
+		a, err := rt.NewArray(vals)
+		return vm.Obj(a), err
 	case error:
 		return rt.NewError("Error", x.Error()), nil
 	}
@@ -137,6 +138,12 @@ const maxConvertDepth = 10000
 
 // errConvertDepth reports a value nested past maxConvertDepth.
 var errConvertDepth = fmt.Errorf("quickjs: a value nests more than %d levels deep, or refers to itself", maxConvertDepth)
+
+// wholeAtOnce reports whether encodeAt makes rv's value in one step.
+func wholeAtOnce(rv reflect.Value) bool {
+	k := rv.Kind()
+	return k < reflect.Array || k == reflect.String
+}
 
 // encodeReflect is encodeValue of what rv has.
 func encodeReflect(rt *vm.Runtime, rv reflect.Value) (vm.Value, error) {
@@ -452,6 +459,10 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 				return vm.Undefined, throwGoError(callRT, e.Interface().(error))
 			}
 			out = out[:len(out)-1]
+		}
+		if len(out) == 1 && wholeAtOnce(out[0]) {
+			// As encodeResults has it, without a call of it between.
+			return encodeAt(callRT, out[0], 0)
 		}
 		return encodeResults(callRT, out)
 	}

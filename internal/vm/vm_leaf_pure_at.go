@@ -604,9 +604,11 @@ func (r *Runtime) pushDense(this Value, args []Value) (Value, bool) {
 		r.objUnshareElems(o)
 	}
 	if len(args) == 1 {
-		r.objAppendElem(o, args[0])
-	} else if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(args)) {
-		r.objAppendElemsGrow(o, args)
+		if !r.objAppendElem(o, args[0]) {
+			return Undefined, false
+		}
+	} else if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(args)) && !r.objAppendElemsGrow(o, args) {
+		return Undefined, false
 	}
 	return Float(float64(n)), true
 }

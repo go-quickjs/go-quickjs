@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // regReportOf is r's report line for the register code of the function
@@ -195,6 +197,87 @@ function drive(n) { var o = { a: 1 }, s = 0; for (var i = 0; i < n; i++) s += ge
 	}
 	if f, ok := regReportOf(r, "get"); !ok || f.Native == 0 {
 		t.Errorf("get never entered natively: %+v", f)
+	}
+}
+
+// TestJITRegStartPollPace checks that polls that leave register code at its
+// first instruction keep the pace of a heap that collects at each so many
+// safepoints (heap.Checks' Every), of code that is due to be compiled again,
+// which leaves at each poll (ssa.GoPoll). A function entered at its start
+// passes the poll there again as it goes on, which is not counted: with a
+// collection at each safepoint it had polled there thousands of times a call,
+// the budget one again after each. A loop that begins at the first instruction
+// passes no poll again, and has each of its back edges counted: with one more
+// allowed it at each poll, it had half the collections.
+func TestJITRegStartPollPace(t *testing.T) {
+	t.Parallel()
+	const calls, turns = 200, 1000
+	for _, c := range []struct {
+		name, src string
+		// calls is how many calls Go makes, work how many checks and polls
+		// they come to, and ends how many ends of calls, each a safepoint
+		// that counts only where every one collects.
+		calls, work, ends int
+	}{
+		// The check of the call and the poll at the start.
+		{"start", `
+function other(x) { return x - 1 }
+function fn(o) { let x = o.a; if (x > 3) x = other(x); return { v: x + 1, u: [x, x] } }
+var o = { a: 1 };
+for (let i = 0; i < 60; i++) fn(o);`, calls, 2 * calls, calls},
+		{"loop", `
+function fn(o) { do { o.n-- } while (o.n > 0); return { o } }
+var o = { n: 0 };
+for (let i = 0; i < 60; i++) { o.n = 30; fn(o) }
+o.n = ` + fmt.Sprint(turns), 1, turns, 1},
+	} {
+		for _, every := range []int{1, 2, 3, 7} {
+			t.Run(fmt.Sprintf("%s/%d", c.name, every), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{JIT: true})
+				r.jitStress = jitStressConfig{}
+				r.SetJITBackground(false)
+				r.SetJITWarmUp(1, 1)
+				if _, err := r.Run(compileForTest(t, c.src)); err != nil {
+					t.Fatal(err)
+				}
+				o, _ := r.GetProp(Obj(r.Global()), r.Intern("o"))
+				fv, _ := r.GetProp(Obj(r.Global()), r.Intern("fn"))
+				cl := r.objFn(fv.Object()).closure
+				e := r.jitRegFor(cl, cl.reg)
+				if e == nil || e.code == nil {
+					t.Fatal("not compiled")
+				}
+				if e.startLoop != (c.name == "loop") {
+					t.Fatalf("a loop at the first instruction %v", e.startLoop)
+				}
+				cl.closureCode.setJITReg(e)
+				r.SetJITWarmUp(0xffff, 0xffff)
+				e.life.entrySlow, e.life.reopt, e.life.learning, e.life.reoptNow = false, true, false, false
+				r.jitBridgeWordsForTest()
+				r.heap.SetChecks(heap.Checks{Stress: heap.StressMinor, Every: every})
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				r.SetContext(ctx)
+				defer watchStopForTest(r, ctx)()
+				polls, before := e.life.ssaStats.polls, r.heap.GCCycles()
+				for range c.calls {
+					if _, err := r.Call(fv, Undefined, []Value{o}); err != nil {
+						t.Fatalf("%v after %d polls and %d collections", err, e.life.ssaStats.polls-polls, r.heap.GCCycles()-before)
+					}
+				}
+				if e.life.ssaStats.polls == polls {
+					t.Fatal("the code left at no poll")
+				}
+				want := c.work / every
+				if every == 1 {
+					want += c.ends
+				}
+				if got := int(r.heap.GCCycles() - before); got < want-2 || got > want+2 {
+					t.Errorf("%d collections, want %d", got, want)
+				}
+			})
+		}
 	}
 }
 

@@ -77,6 +77,9 @@ func init() {
 	setElemOp = func(r *Runtime, o Object, op uint8) {
 		fd := r.objFn(o)
 		fd.elemOp = op
+		if op >= elemNativeFirst {
+			fd.native = r.watchLeaf(op, fd.native)
+		}
 		switch op {
 		case elemStrAt, elemStrCharAt, elemStrCharCodeAt, elemStrCodePointAt:
 			fd.callOp = callOpStrUnit + op - elemStrAt

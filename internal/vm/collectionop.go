@@ -5,8 +5,9 @@ package vm
 // asks its receiver to be, a lookup or an addition calls nothing a script
 // wrote and cannot throw, so no frame could show in a stack trace, as for
 // Math's functions and push. It reports false for any other receiver, which
-// the built-in is left to refuse, and, from a pure body that may not store,
-// for an addition. It is in the package's last files, after the hot ones.
+// the built-in is left to refuse, for an addition there is no room for, whose
+// call then stops the script, and, from a pure body that may not store,
+// for any addition. It is in the package's last files, after the hot ones.
 //
 // Math.random (elemRandom) is applied so too, whatever its receiver: the
 // next number of the runtime's cache, which a call takes as a store, only
@@ -63,9 +64,7 @@ func (r *Runtime) collectionOp(op uint8, this Value, args []Value, mayStore bool
 		return Undefined, false
 	}
 	if op == elemMapSet {
-		m.set(r, arg(args, 0), arg(args, 1))
-	} else {
-		m.addValue(arg(args, 0))
+		return this, m.set(r, arg(args, 0), arg(args, 1))
 	}
-	return this, true
+	return this, m.addValue(arg(args, 0))
 }

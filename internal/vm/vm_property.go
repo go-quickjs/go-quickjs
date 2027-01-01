@@ -886,7 +886,13 @@ func (r *Runtime) createOwnProp(o Object, key Atom, val Value, strict bool) (boo
 				return false, r.assignFailed(atomLength, strict,
 					"cannot assign to read-only property %q")
 			}
-			if r.objSetElem(o, ix, val) || r.densifyAdd(o, ix, val) {
+			if r.objSetElem(o, ix, val) {
+				return true, nil
+			}
+			if r.stopped != nil {
+				return false, r.stopped
+			}
+			if r.densifyAdd(o, ix, val) {
 				return true, nil
 			}
 			r.objNoteArrayIndex(o, ix)
@@ -897,6 +903,9 @@ func (r *Runtime) createOwnProp(o Object, key Atom, val Value, strict bool) (boo
 		// may gain the element at all.
 		if r.objSetElem(o, key.Index(), val) {
 			return true, nil
+		}
+		if r.stopped != nil {
+			return false, r.stopped
 		}
 	}
 
@@ -1216,7 +1225,13 @@ func (r *Runtime) defineOwnProp(o Object, key Atom, val Value, flags propFlags) 
 	}
 	if r.objClass(o) == ClassArray && key.IsIndex() && flags == propDefault &&
 		(r.objFlags(o)&objHasSparseElements == 0 || !r.objGetOwn(o, key).ok()) {
-		if r.objSetElem(o, key.Index(), val) || r.densifyAdd(o, key.Index(), val) {
+		if r.objSetElem(o, key.Index(), val) {
+			return nil
+		}
+		if r.stopped != nil {
+			return r.stopped
+		}
+		if r.densifyAdd(o, key.Index(), val) {
 			return nil
 		}
 		r.objMarkSparse(o)

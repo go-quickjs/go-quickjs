@@ -939,6 +939,9 @@ func (r *Runtime) splitPieces(d *regexpData, s String, spans, last []int, err er
 	if len(last) > 0 {
 		r.recordLegacyMatch(d.legacy(), s, last)
 	}
+	if err == nil {
+		err = r.elemsFit(int64(len(spans) / 2))
+	}
 	if err != nil {
 		r.giveSpans(spans)
 		return Undefined, err

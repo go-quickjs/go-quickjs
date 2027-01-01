@@ -668,3 +668,7 @@ func (h *Heap) SetMajorMinBytes(n uint64) { h.cfg.MajorMinBytes = n }
 // that counts how often native code runs out of room and calls Go: once a
 // hole, which lie where the objects that died did.
 func (h *Heap) SetFreshBlocks(on bool) { h.cfg.FreshBlocks = on }
+
+// SetMaxElems has a storage of h hold n values at the most, CardThreshold or more, for
+// a test of what a longer one comes to.
+func (h *Heap) SetMaxElems(n uint32) { h.maxElems = n }

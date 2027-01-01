@@ -97,7 +97,9 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		if target.IsObject() {
 			t := target.Object()
 			for _, el := range els {
-				r.objAppendElem(t, el) // elems: t is a literal in the making, which no script has, and so not src
+				if !r.objAppendElem(t, el) { // elems: t is a literal in the making, which no script has, and so not src
+					return Undefined, false
+				}
 			}
 		}
 		return target, true
@@ -107,7 +109,9 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			if v.IsUninitialized() {
 				v = elemHole
 			}
-			r.objAppendElem(arr.Object(), v)
+			if !r.objAppendElem(arr.Object(), v) {
+				return Undefined, false
+			}
 		}
 		return args[0], true
 	case bytecode.OpSetProtoOf:

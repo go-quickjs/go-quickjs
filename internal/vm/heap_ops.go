@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -518,9 +519,9 @@ func (r *Runtime) objSetElemsSlice(o Object, vals []Value) {
 		r.objClearFlags(o, objSharedElems)
 		return
 	}
-	store, err := r.heap.AllocValueArray(heap.KindValueArray, uint32(len(vals)))
+	store, err := r.heap.AllocValueArray(heap.KindValueArray, roomFor(len(vals)))
 	if err != nil {
-		return
+		panic(err)
 	}
 	dst := unsafe.Slice((*Value)(unsafe.Add(r.heap.Ptr(store), heap.ValueArrayHdrSize)), len(vals))
 	copy(dst, vals)
@@ -790,9 +791,9 @@ func (r *Runtime) objSetElems(o Object, elems []Value) {
 		r.objClearFlags(o, objSharedElems)
 		return
 	}
-	store, err := r.heap.AllocValueArray(heap.KindValueArray, uint32(len(elems)))
+	store, err := r.heap.AllocValueArray(heap.KindValueArray, roomFor(len(elems)))
 	if err != nil {
-		return
+		panic(err)
 	}
 	r.heap.ObjSetElems(heap.Ref(o), store)
 	r.heap.ObjSetElemsLen(heap.Ref(o), uint32(len(elems)))
@@ -809,17 +810,23 @@ func (r *Runtime) objSetElemsLen(o Object, n int) {
 			r.objClearFlags(o, objSharedElems)
 			return
 		}
-		_, _ = r.heap.OwnArrayElems(heap.Ref(o), uint32(n), true)
-		r.objClearFlags(o, objSharedElems)
+		r.objOwnFirst(o, uint32(n))
 	}
 	r.heap.ObjSetElemsLen(heap.Ref(o), uint32(n))
 }
 
+// roomFor is n, the values a storage is asked for, as the heap is: one past what it
+// counts is as much more than a storage holds as the most it counts is.
+func roomFor(n int) uint32 { return uint32(min(uint64(n), math.MaxUint32)) }
+
+// objEnsureElemsCap gives o room for as many elements, which fit (elemsFit).
 func (r *Runtime) objEnsureElemsCap(o Object, capNeeded int) {
 	if store := r.heap.ObjElemsStore(heap.Ref(o)); store != heap.RefNull && r.heap.ValueArrayHeader(store).IsShared() {
 		r.objOwnElems(o)
 	}
-	_, _ = r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(capNeeded))
+	if _, err := r.heap.ObjEnsureElemsCap(heap.Ref(o), roomFor(capNeeded)); err != nil {
+		panic(err)
+	}
 }
 
 func (r *Runtime) objShapeIndex(o Object) *propIndex {

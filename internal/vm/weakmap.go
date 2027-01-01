@@ -200,7 +200,9 @@ func (m *weakMap) get(r *Runtime, k Value) (Value, bool) {
 	return s[i].val, true
 }
 
-func (m *weakMap) set(r *Runtime, k, v Value) {
+// set gives k the value v, and reports whether m has it: it has none more than fit, and the
+// script is stopped.
+func (m *weakMap) set(r *Runtime, k, v Value) bool {
 	h := r.heap
 	var va *heap.ValueArrayHeader
 	var s []weakPair
@@ -219,12 +221,15 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 		for int(newCap) < 3*(live+1) {
 			newCap <<= 1
 		}
-		if !m.rehash(r, newCap) {
+		for 2*newCap > h.MaxElems() {
+			newCap >>= 1 // it need be half free no more than now
+		}
+		if 2*(live+1) > int(newCap) || !m.rehash(r, newCap) {
 			// No table is as large as this, or the heap has no room for one
 			// and nobody to say so (heap.Heap.OnExhausted). The script does
 			// not go on as if it had the entry.
 			r.stop(ErrMemoryLimit)
-			return
+			return false
 		}
 		va, s = m.slots(r)
 	}
@@ -243,6 +248,7 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	if !had || !v.isImm() {
 		h.ElementBarrier(m.tbl, va, uint32(2*i))
 	}
+	return true
 }
 
 func (m *weakMap) delete(r *Runtime, k Value) bool {

@@ -327,7 +327,7 @@ func (r *Runtime) newArrayOfLength(n int64) Object {
 		return r.newArrRoom(r.proto.array, int(n))
 	}
 	o := r.newObj(r.proto.array, ClassArray)
-	if n > 0 && n <= 1<<16 {
+	if n > 0 && n <= min(1<<16, int64(r.heap.MaxElems())) {
 		r.objEnsureElemsCap(o, int(n))
 	}
 	return o

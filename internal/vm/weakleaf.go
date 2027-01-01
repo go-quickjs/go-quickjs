@@ -84,8 +84,7 @@ func leafWeakSetAdd(r *Runtime, this Value, args []Value, mayStore bool) (Value,
 	if !r.canBeWeak(v) {
 		return Undefined, false
 	}
-	s.add(r, v)
-	return this, true
+	return this, s.add(r, v)
 }
 
 // leafWeakSetDelete is WeakSet.prototype.delete's leaf.
@@ -115,6 +114,5 @@ func leafWeakMapSet(r *Runtime, this Value, args []Value, mayStore bool) (Value,
 	if !r.canBeWeak(k) {
 		return Undefined, false
 	}
-	m.set(r, k, arg(args, 1))
-	return this, true
+	return this, m.set(r, k, arg(args, 1))
 }

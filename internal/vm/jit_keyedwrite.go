@@ -212,6 +212,11 @@ func (r *Runtime) jitStoreProp(obj Object, key Atom, v Value, store, keyed bool,
 		if n := len(r.objElems(obj)); n > 0 && uint(key.Index()) <= uint(n) && r.objSetElem(obj, key.Index(), v) {
 			return true
 		}
+		if r.stopped != nil {
+			// As in setIndexed's way: no property is made after the stop. No
+			// script is known that brings an ordinary object's elements here.
+			return false
+		}
 	}
 	if t := r.shapes; t != nil && !index && keyed {
 		was := t.keyed

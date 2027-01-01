@@ -97,9 +97,12 @@ func (p *jsonParser) parseArray() (Value, error) {
 		case ']':
 			p.pos++
 			elems := p.scratch[mark:]
-			a := Obj(p.rt.newArrayFrom(elems))
+			a, err := p.rt.arrayOf(elems)
 			clear(elems)
 			p.scratch = p.scratch[:mark]
+			if err != nil {
+				return Undefined, err
+			}
 			if p.records {
 				recs := make([]*jsonRecord, len(p.recScratch)-recMark)
 				copy(recs, p.recScratch[recMark:])

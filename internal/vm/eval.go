@@ -263,21 +263,34 @@ func (r *Runtime) NewObject() Object {
 }
 
 // NewArray returns an array holding the given values.
-func (r *Runtime) NewArray(vals []Value) Object { return r.newArrayFrom(vals) }
+func (r *Runtime) NewArray(vals []Value) (Object, error) {
+	if err := r.elemsFit(int64(len(vals))); err != nil {
+		return 0, err
+	}
+	return r.newArrayFrom(vals), nil
+}
+
+// arrayOf is an array of the given values, as many as a script had made.
+func (r *Runtime) arrayOf(vals []Value) (Value, error) {
+	if err := r.elemsFit(int64(len(vals))); err != nil {
+		return Undefined, err
+	}
+	return Obj(r.newArrayFrom(vals)), nil
+}
 
 // NewArrayWith returns an array of n elements, each of which one gives. Each is in the
 // array, which a collection reads, before one is asked for the next: it may run a script.
 func (r *Runtime) NewArrayWith(n int, one func(i int) (Value, error)) (Object, error) {
+	if err := r.elemsFit(int64(n)); err != nil {
+		return 0, err
+	}
 	o := r.newArrObj(r.proto.array, n)
-	room := len(r.objElems(o)) != 0 // or the memory is spent, which ends the script
 	for i := range n {
 		v, err := one(i)
 		if err != nil {
 			return 0, err
 		}
-		if room {
-			r.storeElem(o, uint32(i), v)
-		}
+		r.storeElem(o, uint32(i), v)
 	}
 	return o, nil
 }

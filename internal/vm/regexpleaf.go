@@ -82,13 +82,13 @@ func regexpLeaves[_ any](r *Runtime, p Object, search NativeFunc) {
 	regexpLeafOnce.Do(regexpLeafChecks[struct{}])
 	if fd := r.objFn(r.regexpExecFn); fd != nil && fd.native != nil {
 		l := &regexpLeaf[struct{}]{slow: fd.native}
-		fd.native, fd.elemOp = l.match, elemRegExpExec
+		fd.native, fd.elemOp = r.watchLeaf(elemRegExpExec, l.match), elemRegExpExec
 		r.regexpExecDead = &l.dead
 		r.regexpExecFD = fd
 	}
 	if fd := r.objFn(r.regexpTestFn); fd != nil && fd.native != nil {
 		l := &regexpLeaf[struct{}]{test: true, slow: fd.native}
-		fd.native, fd.elemOp, fd.callOp = l.match, elemRegExpTest, callOpRegExpTest
+		fd.native, fd.elemOp, fd.callOp = r.watchLeaf(elemRegExpTest, l.match), elemRegExpTest, callOpRegExpTest
 	}
 	replaceDeadOf[struct{}](r)
 	objectLeaves[struct{}](r)

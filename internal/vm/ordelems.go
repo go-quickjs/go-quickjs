@@ -536,7 +536,11 @@ func (r *Runtime) recordValues(o Object, entries bool) Object {
 	if c == nil || !c.copyable {
 		return 0
 	}
-	a := r.newArrObj(r.proto.array, r.recCount(o)+len(c.atoms))
+	n := r.recCount(o) + len(c.atoms)
+	if r.elemsFit(int64(n)) != nil {
+		return 0
+	}
+	a := r.newArrObj(r.proto.array, n)
 	j := uint32(0)
 	var buf [64]uint32
 	for _, i := range r.recIndices(o, buf[:0]) {

@@ -75,9 +75,7 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
-		sc := rt.heap.OpenHandleScope()
-		defer rt.heap.CloseHandleScope(sc)
-		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(a.o)) // until callNative's return
 		rt.heap.PinRef(heap.Ref(out.o))
 		for k := int64(0); k < removeCount; k++ {
 			v, present, err := a.at(rt, start+k)
@@ -454,7 +452,9 @@ func (r *Runtime) initArrayExtras2() {
 		}
 		for k := int64(0); k < a.n; k++ {
 			if k == int64(i) {
-				rt.objAppendElem(out, arg(args, 1))
+				if err := rt.appendResult(out, arg(args, 1)); err != nil {
+					return Undefined, err
+				}
 				continue
 			}
 			v, err := a.get(rt, k)
@@ -517,7 +517,7 @@ func (r *Runtime) initObjectExtras() {
 				out = append(out, Sym(sym))
 			}
 		}
-		return Obj(rt.newArrayFrom(out)), nil
+		return rt.arrayOf(out)
 	})
 
 	r.defMethod(ctor, "getOwnPropertyDescriptors", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -611,7 +611,7 @@ func (r *Runtime) initObjectExtras() {
 			}
 			if gv.IsObject() {
 				g := gv.Object()
-				rt.objAppendElem(g, v)
+				return rt.appendResult(g, v)
 			}
 			return nil
 		})
@@ -1667,6 +1667,9 @@ func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 	}
 	var store heap.Ref
 	if newLen > cap(elems) {
+		if err := r.elemsFit(int64(newLen)); err != nil {
+			return Undefined, true, err
+		}
 		sc := r.heap.OpenHandleScope()
 		r.heap.PinRef(heap.Ref(out))
 		var gerr error
@@ -1762,6 +1765,9 @@ func (r *Runtime) unshiftDense(this Value, args []Value) (Value, bool, error) {
 	newLen := int(n)
 	var store heap.Ref
 	if newLen > cap(elems) {
+		if err := r.elemsFit(n); err != nil {
+			return Undefined, true, err
+		}
 		var gerr error
 		store, gerr = r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(newLen))
 		if gerr != nil {

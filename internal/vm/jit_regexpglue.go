@@ -826,9 +826,9 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		r.giveSpans(spans)
 		return Null, nil
 	}
-	v := globalMatches[struct{}](r, s, spans)
+	v, err := globalMatches[struct{}](r, s, spans)
 	r.giveSpans(spans)
-	return v, nil
+	return v, err
 }
 
 func (jitSplitLeaf[_]) check(r *Runtime, this Value, args []Value) bool {

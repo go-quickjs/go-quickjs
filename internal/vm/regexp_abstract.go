@@ -480,7 +480,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 		if len(spans) == 0 {
 			return Null, nil
 		}
-		return globalMatches[struct{}](r, s, spans), nil
+		return globalMatches[struct{}](r, s, spans)
 	}
 	sc := r.openHeld()
 	defer r.closeHeld(sc)
@@ -500,7 +500,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 			if len(out.values()) == 0 {
 				return Null, nil
 			}
-			return Obj(r.newArrayFrom(out.values())), nil
+			return r.arrayOf(out.values())
 		}
 		matched, err := r.resultMatchString(result)
 		if err != nil {
@@ -641,9 +641,7 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 		return Undefined, err
 	}
 
-	sc := r.openHeld()
-	defer r.closeHeld(sc)
-	r.heap.PinRef(heap.Ref(s))
+	r.heap.PinRef(heap.Ref(s)) // until callNative's return
 	r.heap.PinValue(splitter.HeapValue())
 
 	limit, err := r.splitLimit(arg(args, 1))
@@ -710,7 +708,7 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 		}
 		out.add(piece(p, q))
 		if int64(len(out.values())) == limit {
-			return Obj(r.newArrayFrom(out.values())), nil
+			return r.arrayOf(out.values())
 		}
 		p = e
 		// A capturing separator contributes its groups to the result.
@@ -725,13 +723,13 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 			}
 			out.add(cap)
 			if int64(len(out.values())) == limit {
-				return Obj(r.newArrayFrom(out.values())), nil
+				return r.arrayOf(out.values())
 			}
 		}
 		q = p
 	}
 	out.add(piece(p, size))
-	return Obj(r.newArrayFrom(out.values())), nil
+	return r.arrayOf(out.values())
 }
 
 // splitLimit is split's limit argument as the count of pieces it allows.
@@ -1678,7 +1676,10 @@ func clampFloatIndex(f float64, size int) int {
 // globalMatches cuts the whole hits of a built-in global match into the
 // result array. The offsets are ordered. On a wide string keep the byte
 // position between cuts, instead of walking from the start for each one.
-func globalMatches[_ any](r *Runtime, s String, spans []int) Value {
+func globalMatches[_ any](r *Runtime, s String, spans []int) (Value, error) {
+	if err := r.elemsFit(int64(len(spans) / 2)); err != nil {
+		return Undefined, err
+	}
 	arr := r.newArrObj(r.proto.array, len(spans)/2)
 	elems := r.objElems(arr)
 	// With two or more nonempty hits no hit can be the entire
@@ -1693,7 +1694,7 @@ func globalMatches[_ any](r *Runtime, s String, spans []int) Value {
 		for i := range elems {
 			elems[i] = Str(r.kept(s, r.strSubstring(s, spans[2*i], spans[2*i+1])))
 		}
-		return Obj(arr)
+		return Obj(arr), nil
 	}
 	var j subject
 	j.read(r, s)
@@ -1705,5 +1706,5 @@ func globalMatches[_ any](r *Runtime, s String, spans []int) Value {
 		}
 		elems[i] = Str(r.kept(s, j.cut(r, lo, hi)))
 	}
-	return Obj(arr)
+	return Obj(arr), nil
 }

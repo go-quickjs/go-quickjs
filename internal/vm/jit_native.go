@@ -159,6 +159,10 @@ type jitRegEntry struct {
 	loopMean    int
 	callsNative bool
 	loopCalls   bool
+	// startLoop says a loop begins at the first instruction: an exit at
+	// register pc 0 is at its header, the start having no poll of its own
+	// (ssa.OpPoll).
+	startLoop bool
 	// unentered are the register pcs of the loops' headers the code has
 	// no entry at (ssa.Func's Unentered): every header of a function's
 	// code, every other one of code for on-stack replacement -- top-level
@@ -1223,8 +1227,11 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	var returnsBuf [8]int32
 	returns := returnsBuf[:0]
 	for pc, in := range p.Code {
-		if in.Op == ir.Return {
+		switch in.Op {
+		case ir.Return:
 			returns = append(returns, int32(pc))
+		case ir.Jump, ir.Branch:
+			e.startLoop = e.startLoop || in.Target == 0
 		}
 	}
 	if len(returns) > 0 {
@@ -1308,7 +1315,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
-	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls
+	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls, e.startLoop = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls, x.startLoop
 	e.inlineWork = x.inlineWork
 	e.unresumed, e.unentered, e.kinds, e.peeled, e.mapsArgs, e.handsOn = x.unresumed, x.unentered, x.kinds, x.peeled, x.mapsArgs, x.handsOn
 	e.unfedGuards, e.owned = x.unfedGuards, x.owned
@@ -3736,14 +3743,6 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 		s.budgets++
 		e.life.ssaStats.polls++
 		r.fillEdges(s.backEdgeBudget())
-		if exitPC == 0 {
-			// The poll at the code's start (ssa.OpPoll), which the run
-			// going on there passes again: counted once. Under a stress
-			// budget of one back edge, a function entered at its start
-			// had polled and left there for ever. No credit: the clock
-			// counts it once too.
-			r.backEdges++
-		}
 		if err := r.checkInterruptPoll(); err != nil {
 			return 0, 0, Undefined, false, err, false
 		}
@@ -3758,6 +3757,19 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 		// closure only called inlined was its template, "not a function".
 		r.jitRegMaterialize(f, e, wb)
 		r.safepointGC()
+		if exitPC == 0 && !e.startLoop {
+			// The poll at the code's start (ssa.OpPoll), which the run
+			// going on there passes again: counted once. Under a stress
+			// budget of one back edge, a function entered at its start had
+			// polled and left there for ever. After the collection, as a
+			// heap that collects at each safepoint asks for its next while
+			// it makes one, which brings the budget down to one again
+			// (collectSoon): counted before, the run polled and left there
+			// again and again, nothing run between. Not where a loop begins
+			// at the first instruction: the code goes on past its poll. No
+			// credit: the clock counts it once too.
+			r.backEdges++
+		}
 		if r.jitStressDeopt(s) {
 			s.regEndWhy = "stress"
 			return 0, exitPC, Undefined, false, nil, false

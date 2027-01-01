@@ -241,6 +241,22 @@ func parseFiles(dir string) ([]*ast.File, error) {
 	return out, nil
 }
 
+// Builds reports whether the running Go can build the file at path for some
+// platform and some tags. One it cannot may be written in a newer Go's
+// language, which this one's parser refuses.
+func Builds(t *testing.T, path string) bool {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := builds(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
 // builds reports whether the running Go can build f for some platform and
 // some tags: it cannot where f's constraint asks for a newer one's go1.N.
 func builds(f *ast.File) (bool, error) {

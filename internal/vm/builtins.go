@@ -343,7 +343,10 @@ func (r *Runtime) initObjectBuiltins() {
 		res := rt.newArrayFrom(nil)
 		rt.heap.PinValue(Obj(res).HeapValue())
 		if len(keys) > 0 {
-			_, _ = rt.heap.ObjEnsureElemsCap(heap.Ref(res), uint32(len(keys)))
+			if err := rt.elemsFit(int64(len(keys))); err != nil {
+				return Undefined, err
+			}
+			rt.objEnsureElemsCap(res, len(keys))
 		}
 		for _, k := range keys {
 			if err := rt.tick(); err != nil {
@@ -576,11 +579,11 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 	}
 	if mode == keysOnly {
 		if c := r.shapeKeys(o); c != nil {
-			return Obj(r.newArrayFrom(c.keys)), nil
+			return r.arrayOf(c.keys)
 		}
 		if r.objHasRecord(o) {
 			if c, _ := r.recordForIn(o); c != nil {
-				return Obj(r.newArrayFrom(c.keys)), nil
+				return r.arrayOf(c.keys)
 			}
 		}
 	} else if a := r.recordValues(o, mode != valuesOnly); a != 0 {
@@ -599,7 +602,10 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 	res := r.newArrayFrom(nil)
 	r.heap.PinValue(Obj(res).HeapValue())
 	if len(keys) > 0 {
-		_, _ = r.heap.ObjEnsureElemsCap(heap.Ref(res), uint32(len(keys)))
+		if err := r.elemsFit(int64(len(keys))); err != nil {
+			return Undefined, err
+		}
+		r.objEnsureElemsCap(res, len(keys))
 	}
 	for _, k := range keys {
 		if proxied {
@@ -1025,7 +1031,7 @@ func (r *Runtime) arrayOfArgs(proto Object, args []Value) (Value, error) {
 		if err != nil {
 			return Undefined, err
 		}
-		if n <= 1<<16 {
+		if n <= min(1<<16, r.heap.MaxElems()) {
 			// Its holes in dense storage, up to the modest length
 			// newArrayOfLength preallocates, as V8 makes new Array(n)
 			// holey rather than a dictionary: past a run of holes,
@@ -1159,9 +1165,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			sc := rt.heap.OpenHandleScope()
-			defer rt.heap.CloseHandleScope(sc)
-			rt.heap.PinRef(heap.Ref(o))
+			rt.heap.PinRef(heap.Ref(o)) // until callNative's return
 			rt.heap.PinValue(method.HeapValue())
 			a := arrayLike{r: rt, o: o}
 			k := int64(0)
@@ -1202,9 +1206,7 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		sc := rt.heap.OpenHandleScope()
-		defer rt.heap.CloseHandleScope(sc)
-		rt.heap.PinRef(heap.Ref(from.o))
+		rt.heap.PinRef(heap.Ref(from.o)) // until callNative's return
 		rt.heap.PinRef(heap.Ref(o))
 		// Every index below the length is defined, a hole read as undefined.
 		if err := rt.reserveElems(from.n); err != nil {
@@ -1249,6 +1251,9 @@ func (r *Runtime) initArrayBuiltins() {
 			// writable, whose prototypes have no element a setter could be
 			// asked about: each value is an element added at the end, and the
 			// length is how many there are.
+			if err := rt.elemsFit(int64(len(rt.objElems(o))) + int64(len(args))); err != nil {
+				return Undefined, err
+			}
 			rt.objOwnElems(o)
 			for _, v := range args {
 				rt.objAppendElem(o, v)
@@ -1561,9 +1566,7 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		sc := rt.heap.OpenHandleScope()
-		defer rt.heap.CloseHandleScope(sc)
-		rt.heap.PinRef(heap.Ref(a.o))
+		rt.heap.PinRef(heap.Ref(a.o)) // until callNative's return
 		sep := rt.commaString()
 		if s := arg(args, 0); !s.IsUndefined() {
 			if sep, err = rt.toString(s); err != nil {
@@ -2892,7 +2895,11 @@ func (r *Runtime) initErrorBuiltins() {
 				}); err != nil {
 					return Undefined, err
 				}
-				rt.objSetOwnRaw(o, rt.atoms.intern("errors"), Obj(rt.newArrayFrom(errs.values())), propWritable|propConfigurable)
+				list, err := rt.arrayOf(errs.values())
+				if err != nil {
+					return Undefined, err
+				}
+				rt.objSetOwnRaw(o, rt.atoms.intern("errors"), list, propWritable|propConfigurable)
 			}
 			return Obj(o), nil
 		})
@@ -3858,6 +3865,11 @@ func (r *Runtime) fillArray(o Object, start, end int64, v Value) (int64, error) 
 		// An index past what an atom carries is a key noIndexKeys does
 		// not look for.
 		return start, nil
+	}
+	if n := int64(len(r.objElems(o))); sparse && start <= n && start < end {
+		if err := r.elemsFit(max(n, min(end, int64(arrLen)))); err != nil {
+			return start, err
+		}
 	}
 	start, err := r.fillElems(o, start, min(end, int64(len(r.objElems(o)))), v)
 	if err != nil || !sparse || start != int64(len(r.objElems(o))) {

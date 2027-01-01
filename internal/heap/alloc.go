@@ -156,7 +156,8 @@ type Heap struct {
 	goRestLow       uint64  // the least one has since the last major collection, 0 before the first
 	countedBefore   uint64  // onGo as major collections began since AfterGoCycle was last told of a cycle, the most, 0 where none has
 	youngWait       bool    // the mark is to come to the host's youngest values last (markYoung)
-	exhausted       bool    // an allocation found no memory (spaceSpent)
+	exhausted       bool    // an allocation found no memory (spaceSpent, tooLong)
+	maxElems        uint32  // the most values a storage holds (MaxElems)
 
 	// Record tables (shapes, templates, realms, modules, compiled code).
 	records           [numRecordTables]recordTableState
@@ -249,7 +250,7 @@ type Heap struct {
 	OnOverdue        func(since uint64)          // in a heap that poisons, told by an allocation that a collection has been due since an earlier one, and none made for since bytes
 	OnAfterMinor     func(MemoryStats)           // optional observer right after a minor GC
 	OnAfterMajor     func(MemoryStats)           // optional observer right after a major GC
-	OnExhausted      func()                      // an allocation found no memory at all (spaceSpent): need not return
+	OnExhausted      func()                      // an allocation found no memory at all (spaceSpent), or asked for what no storage holds (tooLong): need not return
 
 	// Cumulative statistics.
 	stats MemoryStats
@@ -308,6 +309,7 @@ func New(cfg Config) (*Heap, error) {
 	}
 	h := &Heap{
 		cfg:          cfg,
+		maxElems:     MaxValueArrayCap,
 		cage:         c,
 		externs:      newExternTable(cfg.Externs),
 		youngExterns: make([]youngExtern, 0, cfg.Externs),
@@ -704,7 +706,24 @@ func (h *Heap) spaceSpent() bool {
 // collection has freed as much again.
 func (h *Heap) Spent() bool { return h.cage.spent }
 
-// Exhausted reports whether an allocation found no memory at all.
+// tooLong refuses what no storage holds as spaceSpent does where there is no memory. A
+// caller whose script is to be stopped and its runtime to go on asks first (MaxElems).
+//
+//go:noinline
+func (h *Heap) tooLong() error {
+	h.exhausted = true
+	if h.OnExhausted != nil {
+		h.OnExhausted()
+	}
+	return ErrMemoryLimit
+}
+
+// MaxElems is the most values that a storage holds (AllocValueArray), which one that
+// grows to a length a script or a host says asks for before it changes anything.
+func (h *Heap) MaxElems() uint32 { return h.maxElems }
+
+// Exhausted reports whether an allocation found no memory at all, or was of what no
+// storage holds.
 func (h *Heap) Exhausted() bool { return h.exhausted }
 
 // Fits reports whether an allocation of n bytes finds room in the cage.
@@ -1035,8 +1054,8 @@ func (h *Heap) AllocValueArray(kind Kind, allocCap uint32) (Ref, error) {
 		return ref, nil
 	}
 	allocSize, carded, ok := ValueArraySize(allocCap)
-	if !ok {
-		return RefNull, ErrMemoryLimit
+	if !ok || allocCap > h.maxElems {
+		return RefNull, h.tooLong()
 	}
 	ref, err := h.allocDynamicNoZero(allocSize, kind)
 	if err != nil {
@@ -1059,7 +1078,7 @@ func (h *Heap) AllocValueArray(kind Kind, allocCap uint32) (Ref, error) {
 func (h *Heap) allocRawArray(byteCap uint32) (Ref, error) {
 	allocSize, ok := RawArraySize(byteCap)
 	if !ok {
-		return RefNull, ErrMemoryLimit
+		return RefNull, h.tooLong()
 	}
 	h.alignLong(allocSize, KindRawArray)
 	ref, err := h.AllocDynamic(allocSize, KindRawArray)

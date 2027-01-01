@@ -227,8 +227,8 @@ func (r *Runtime) regArrayPush(f *frame, rc *regCode, pc int, w bytecode.RInstr,
 	if b.IsUninitialized() {
 		b = elemHole
 	}
-	if a.IsObject() {
-		r.objAppendElem(a.Object(), b)
+	if a.IsObject() && !r.objAppendElem(a.Object(), b) {
+		return r.stopped
 	}
 	return nil
 }

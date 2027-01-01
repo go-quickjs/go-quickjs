@@ -211,7 +211,9 @@ func (r *Runtime) defineProperty(o Object, key Atom, d *propDesc) (bool, error) 
 		if !r.objIsExtensible(o) {
 			return false, nil
 		}
-		r.installProperty(o, key, d, nil)
+		if err := r.installProperty(o, key, d, nil); err != nil {
+			return false, err
+		}
 		if r.objClass(o) == ClassArray {
 			if ix, ok := r.atoms.arrayIndex(key); ok {
 				r.growArrayLength(o, ix)
@@ -223,7 +225,9 @@ func (r *Runtime) defineProperty(o Object, key Atom, d *propDesc) (bool, error) 
 	if !r.validateRedefine(existing, d) {
 		return false, nil
 	}
-	r.installProperty(o, key, d, existing)
+	if err := r.installProperty(o, key, d, existing); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -388,7 +392,7 @@ func (r *Runtime) currentDescriptor(o Object, key Atom) (*propDesc, error) {
 
 // installProperty writes the descriptor, filling in from the existing property
 // whatever the new one leaves unsaid.
-func (r *Runtime) installProperty(o Object, key Atom, d *propDesc, cur *propDesc) {
+func (r *Runtime) installProperty(o Object, key Atom, d *propDesc, cur *propDesc) error {
 	// A descriptor that says nothing about the value defines one holding
 	// undefined, so the starting point is undefined rather than the zero Value
 	// -- which is the number zero.
@@ -460,15 +464,12 @@ func (r *Runtime) installProperty(o Object, key Atom, d *propDesc, cur *propDesc
 			r.storeElem(o, key.Index(), elemHole)
 		}
 		r.objSetOwnRaw(o, key, r.newAccessor(merged.getter, merged.setter), flags|propAccessor)
-		return
+		return nil
 	}
 	if merged.writable {
 		flags |= propWritable
 	}
-	if err := r.defineOwnProp(o, key, merged.value, flags); err != nil {
-		// defineOwnProp only fails on paths this function does not take.
-		_ = err
-	}
+	return r.defineOwnProp(o, key, merged.value, flags)
 }
 
 // setProtoOfChecked assigns a prototype, refusing a cycle.

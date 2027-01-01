@@ -1016,7 +1016,7 @@ func (r *Runtime) initReflectBuiltins() {
 			}
 			out[i] = rt.keyToValue(k)
 		}
-		return Obj(rt.newArrayFrom(out)), nil
+		return rt.arrayOf(out)
 	})
 
 	r.defMethod(rf, "getPrototypeOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {

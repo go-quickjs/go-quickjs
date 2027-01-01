@@ -109,8 +109,8 @@ const (
 	CardSlots          = 64  // 1 << CardShift
 	CardThreshold      = 512 // allocCap > 512 => carded
 	MaxImmixObjSize    = 8192
-	MaxValueArrayCap32 = (1 << 28) - 4 // safe on 32-bit (< 2 GiB)
-	MaxValueArrayCap64 = (1 << 29) - 4 // < 4.3 GiB
+	MaxValueArrayCap32 = (MaxAllocSize32 - ValueArrayHdrSize) * 512 / (512*ValueSize + 1) // MaxAllocSize32 with its cards: 134,184,965
+	MaxValueArrayCap64 = (1 << 29) - 4                                                    // < 4.3 GiB
 	MaxValueArrayCap   = is64Bit*MaxValueArrayCap64 + (1-is64Bit)*MaxValueArrayCap32
 	RecordWordHdrSize  = 16 // 8 B Header + 8 B bitmask
 	AccessorSize       = 16 // 8 B Header + 2 x Ref (getter, setter)

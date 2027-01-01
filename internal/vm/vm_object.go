@@ -355,7 +355,17 @@ func (t *Thrown) TracePayload(v *heap.Visitor) {
 	}
 }
 
-// newArrObj returns an array about to be given n elements.
+// elemsFit stops the script where n elements are more than an array's storage, or a
+// table's, can hold. It is asked before anything is changed: all is then as it was, and
+// the runtime goes on with the host's next call.
+func (r *Runtime) elemsFit(n int64) error {
+	if n <= int64(r.heap.MaxElems()) {
+		return nil
+	}
+	return r.stop(ErrMemoryLimit)
+}
+
+// newArrObj returns an array about to be given n elements, no more than fit (elemsFit).
 func (r *Runtime) newArrObj(proto Object, n int) Object {
 	s := r.rootFor(ClassArray, proto)
 	sid := r.layoutNumber(s)
@@ -365,9 +375,9 @@ func (r *Runtime) newArrObj(proto Object, n int) Object {
 	}
 	o := Object(ref)
 	if n > 0 {
-		store, err := r.heap.AllocValueArray(heap.KindValueArray, uint32(n))
+		store, err := r.heap.AllocValueArray(heap.KindValueArray, roomFor(n))
 		if err != nil {
-			return o
+			panic(err)
 		}
 		dst := unsafe.Slice((*Value)(unsafe.Add(r.heap.Ptr(store), heap.ValueArrayHdrSize)), n)
 		clear(dst)
@@ -382,9 +392,11 @@ func (r *Runtime) newArrObj(proto Object, n int) Object {
 func (r *Runtime) newArrRoom(proto Object, room int) Object {
 	o := r.newArrObj(proto, 0)
 	if o != 0 && room > 0 {
-		if store, err := r.heap.AllocValueArray(heap.KindValueArray, uint32(room)); err == nil {
-			r.heap.ObjSetElems(heap.Ref(o), store)
+		store, err := r.heap.AllocValueArray(heap.KindValueArray, roomFor(room))
+		if err != nil {
+			panic(err)
 		}
+		r.heap.ObjSetElems(heap.Ref(o), store)
 	}
 	return o
 }
@@ -1301,29 +1313,41 @@ func (r *Runtime) objUnshareElems(o Object) {
 			hdr.Aux32++
 		}
 	}
-	n := r.heap.ObjElemsLen(heap.Ref(o))
-	_, _ = r.heap.OwnArrayElems(heap.Ref(o), n, false)
+	r.objOwnFirst(o, r.heap.ObjElemsLen(heap.Ref(o)))
+}
+
+// objOwnFirst gives o, which shares its elements, the first n of them as its own.
+func (r *Runtime) objOwnFirst(o Object, n uint32) {
+	if _, err := r.heap.OwnArrayElems(heap.Ref(o), n, true); err != nil {
+		panic(err) // o shares them still
+	}
 	r.objClearFlags(o, objSharedElems)
 }
 
-func (r *Runtime) objAppendElem(o Object, v Value) {
-	if !r.heap.ObjAppendElem(heap.Ref(o), v.HeapValue()) {
-		r.objAppendElemGrow(o, v)
-	}
+// objAppendElem adds v at the end of o's elements, and reports whether it did. Where o has
+// as many as fit it keeps those and the script is stopped (elemsFit): what called goes no
+// further, and native code and a call without a frame leave the rest to the interpreter,
+// which ends the script there.
+func (r *Runtime) objAppendElem(o Object, v Value) bool {
+	return r.heap.ObjAppendElem(heap.Ref(o), v.HeapValue()) || r.objAppendElemGrow(o, v)
 }
 
 // objAppendElemGrow is objAppendElem into storage it makes.
 //
 //go:noinline
-func (r *Runtime) objAppendElemGrow(o Object, v Value) {
+func (r *Runtime) objAppendElemGrow(o Object, v Value) bool {
 	n := r.heap.ObjElemsLen(heap.Ref(o))
+	if r.elemsFit(int64(n)+1) != nil {
+		return false
+	}
 	store, err := r.heap.ObjEnsureElemsCap(heap.Ref(o), n+1)
 	if err != nil {
-		return
+		panic(err)
 	}
 	r.heap.ValueArrayHeader(store).InitLen = n + 1
 	r.heap.ObjSetElemsLen(heap.Ref(o), n+1)
 	r.heap.StoreElem(store, n, v.HeapValue())
+	return true
 }
 
 // appendResult is objAppendElem to the result of a built-in that writes as many
@@ -1337,38 +1361,47 @@ func (r *Runtime) appendResult(o Object, v Value) error {
 	}
 	// Grown to half as much again at the most (ObjEnsureElemsCap), but where
 	// it is small.
-	if n := int64(r.heap.ObjElemsLen(heap.Ref(o))); n >= 1<<16 && !r.heap.Fits(uint64((n+n/2+16)*valueSize)) {
+	n := int64(r.heap.ObjElemsLen(heap.Ref(o)))
+	if n >= 1<<16 && !r.heap.Fits(uint64((n+n/2+16)*valueSize)) {
 		return r.stop(ErrMemoryLimit)
 	}
-	r.objAppendElemGrow(o, v)
+	if !r.objAppendElemGrow(o, v) {
+		return r.stopped
+	}
 	return nil
 }
 
 // objAppendElems is objAppendElem of each of vs, its storage made once.
-func (r *Runtime) objAppendElems(o Object, vs []Value) {
-	if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(vs)) {
-		r.objAppendElemsGrow(o, vs)
-	}
+func (r *Runtime) objAppendElems(o Object, vs []Value) bool {
+	return r.heap.ObjAppendElems(heap.Ref(o), heapValues(vs)) || r.objAppendElemsGrow(o, vs)
 }
 
-// objAppendElemsGrow is objAppendElems into storage it makes.
+// objAppendElemsGrow is objAppendElems into storage it makes, all of vs or, where they
+// do not fit, none (objAppendElemGrow).
 //
 //go:noinline
-func (r *Runtime) objAppendElemsGrow(o Object, vs []Value) {
+func (r *Runtime) objAppendElemsGrow(o Object, vs []Value) bool {
 	if len(vs) == 0 {
-		return
+		return true
 	}
 	n := r.heap.ObjElemsLen(heap.Ref(o))
+	if r.elemsFit(int64(n)+int64(len(vs))) != nil {
+		return false
+	}
 	to := n + uint32(len(vs))
 	store, err := r.heap.ObjEnsureElemsCap(heap.Ref(o), to)
 	if err != nil {
-		return
+		panic(err)
 	}
 	r.heap.ObjSetElemsLen(heap.Ref(o), to)
 	copy(r.objElems(o)[n:], vs)
 	r.heap.StoreElemRange(store, n, to)
+	return true
 }
 
+// objSetElem stores v at o's index i and reports whether it did: not where the element is
+// to be a property, and not where the script is stopped (objAppendElem), which one that
+// goes on to make the property asks first.
 func (r *Runtime) objSetElem(o Object, i uint32, v Value) bool {
 	flags := r.objFlags(o)
 	if flags&(objMappedArguments|objSharedElems) != 0 {
@@ -1390,11 +1423,10 @@ func (r *Runtime) objSetElem(o Object, i uint32, v Value) bool {
 		if flags&objElemsWatched != 0 {
 			r.elemsBroken(o)
 		}
-		r.objAppendElem(o, v)
-		return true
+		return r.objAppendElem(o, v)
 	}
 
-	if uint(i)-uint(n) > maxHoleRun {
+	if uint(i)-uint(n) > maxHoleRun || i >= r.heap.MaxElems() {
 		return false
 	}
 	if r.objFlags(o)&objElemsWatched != 0 {
@@ -1402,7 +1434,7 @@ func (r *Runtime) objSetElem(o Object, i uint32, v Value) bool {
 	}
 	store, err := r.heap.ObjEnsureElemsCap(heap.Ref(o), i+1)
 	if err != nil {
-		return false
+		panic(err)
 	}
 	for k := n; k < i; k++ {
 		*r.heap.ValueArraySlotPtr(store, k) = elemHole.HeapValue()
@@ -1445,10 +1477,8 @@ func (r *Runtime) objNoteArrayIndex(o Object, i uint32) {
 func (r *Runtime) objSetArrayLen(o Object, n uint32) {
 	cur := r.heap.ObjElemsLen(heap.Ref(o))
 	if r.objFlags(o)&objSharedElems != 0 {
-		truncate := n < cur
-		_, _ = r.heap.OwnArrayElems(heap.Ref(o), n, truncate)
-		r.objClearFlags(o, objSharedElems)
-		cur = r.heap.ObjElemsLen(heap.Ref(o))
+		cur = min(cur, n)
+		r.objOwnFirst(o, cur)
 	}
 	switch {
 	case n < cur:
@@ -1460,14 +1490,15 @@ func (r *Runtime) objSetArrayLen(o Object, n uint32) {
 		if r.objFlags(o)&objElemsWatched != 0 {
 			r.elemsBroken(o)
 		}
-		if holes := uint(n) - uint(cur); r.objFlags(o)&objHasSparseElements == 0 && holes <= max(maxHoleRun, uint(cur)) {
+		if holes := uint(n) - uint(cur); r.objFlags(o)&objHasSparseElements == 0 && holes <= max(maxHoleRun, uint(cur)) && n <= r.heap.MaxElems() {
 			store, err := r.heap.ObjEnsureElemsCap(heap.Ref(o), n)
-			if err == nil {
-				for i := cur; i < n; i++ {
-					*r.heap.ValueArraySlotPtr(store, i) = elemHole.HeapValue()
-				}
-				r.heap.ObjSetElemsLen(heap.Ref(o), n)
+			if err != nil {
+				panic(err)
 			}
+			for i := cur; i < n; i++ {
+				*r.heap.ValueArraySlotPtr(store, i) = elemHole.HeapValue()
+			}
+			r.heap.ObjSetElemsLen(heap.Ref(o), n)
 		} else {
 			r.objMarkSparse(o)
 			r.objSetArrayLenRaw(o, n)
