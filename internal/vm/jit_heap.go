@@ -76,6 +76,7 @@ func (re *Realm) traceJIT(r *Runtime, v *heap.Visitor) {
 	visitObjRef(v, re.jitTypedSpecies)
 	visitObjRef(v, re.jitParseInt)
 	visitObjRef(v, re.jitBigToString)
+	visitObjRef(v, re.objectValueOfFn)
 	for _, o := range re.jitSearches {
 		visitObjRef(v, o)
 	}
@@ -84,8 +85,12 @@ func (re *Realm) traceJIT(r *Runtime, v *heap.Visitor) {
 	}
 	if re.rx != nil {
 		visitObjRef(v, re.rx.dummy)
-		if re.rx.initShape != nil && re.rx.initShape.recordID != 0 {
-			v.VisitRecord(heap.RecordShape, re.rx.initShape.recordID)
+		for _, s := range [...]*shape{re.rx.initShape, re.rx.protoShape} {
+			// Compared by their numbers, which another layout is given once
+			// they have died.
+			if s != nil && s.recordID != 0 {
+				v.VisitRecord(heap.RecordShape, s.recordID)
+			}
 		}
 		for i := range re.rx.matchPools {
 			traceObjectPool(s, v, &re.rx.matchPools[i])

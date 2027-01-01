@@ -8865,18 +8865,27 @@ whatever their slots. The estimate counts the register code's
 instructions, each 20/17 of one of the stack bytecode the front end once
 made, the unit the shares were measured in, and its registers.
 
-**Hints.** A template's hint, a slot of the cache's hint table (not a
-pointer), names its function's link for generic calls, which native code
-finds a callee's code by (`regHint`, `abi.HintTable`); the slot holds the
-function's address too, so a stale hint misses however often its slot was
-reused. The hint lives in what a template's closures share
-(`closureCode`), so the closure holds nothing of the JIT's. Go finds a
-function's link by it too (`regLinkOf`), before the map of links, by
-the slot's link and its key: a link is in its slot only while the map
-has it. The table grows only in room made for its growth (`regHintGrowth`, `makeRoom`); where
-there is none, the link has no slot for now and a generic call of the
-function is Go's until a later link finds the room. When the OS denies
-executable memory, the runtime marks the JIT unavailable for good.
+**Hints.** A template's hint, a slot of the cache's hint table (not a pointer),
+names its function's link for generic calls, which native code finds a callee's
+code by (`regHint`, `abi.HintTable`); the slot holds the function's address
+too. Compiled code has no slot's number in it: a generic call loads the hint
+from the callee's template each time it is made (`ClosureHint`), so only
+templates name a slot. A slot that a template still names is given to no other
+link. One whose link was let go of (`regUnhint`) is set aside (`hintLeft`),
+empty, until one walk of the templates has each that names an empty slot name
+none (`regForgetHints`), and is then free for any link, its old function's too.
+The walk is made where the table is full and a quarter of it or more is set
+aside, before it would grow (0.1 to 0.4 ms with 24,500 templates that each have
+a slot). It goes by the templates' records, so a template with none is given no
+hint (`setHint`), and one that died has none when it is given a record again.
+The hint lives in what a template's closures share (`closureCode`), so the
+closure holds nothing of the JIT's. Go finds a function's link by it too
+(`regLinkOf`), before the map of links, by the slot's link and its key: a link
+is in its slot only while the map has it. The table grows only in room made for
+its growth (`regHintGrowth`, `makeRoom`); where there is none, the link has no
+slot for now and a generic call of the function is Go's until a later link
+finds the room. When the OS denies executable memory, the runtime marks the JIT
+unavailable for good.
 
 **Debugger.** Runtimes made `WithDebugger` never run native code.
 
@@ -9192,12 +9201,9 @@ in the cache, no code calls through it and no compile under way -- on the
 runtime's goroutine (`regBuilds`) or in the background -- asked for it
 (`regUnlink`); a call Go makes for a native caller gives a function a link,
 for a generic call to find it by its hint (`regHint`), only if the cache
-holds something of it (`regLinkIfCached`). A link let go of frees its slot
-of the hint table but leaves the slot its function (`regUnhint`): a template
-of the function, of the link's realm, may still name the slot, and a generic
-call compares the function and its own realm alone, so the slot is given to
-no link of the same function after (`regFreeHint`), whose realm's code that
-template's closures would call.
+holds something of it (`regLinkIfCached`). A link let go of empties its slot
+of the hint table (`regUnhint`), which is given to another link once no
+template names it ("Hints" above).
 
 A function's programs (`regLowered`, one lowering for the kinds that share
 its program, another for a forwarding callee's) are a cache its compiles are made from, which the budget can

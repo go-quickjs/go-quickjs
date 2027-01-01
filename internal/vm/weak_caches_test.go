@@ -221,6 +221,84 @@ func TestYoungCachesListedInGo(t *testing.T) {
 	}
 }
 
+// A template that has died is let go of with its initializer's cache by a heap that has
+// major collections alone, as by one that has minor ones.
+func TestDeadInitializersLeaveInMajor(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	fn := compileForTest(t, `(function () { class C { constructor(a, b) { this.a = a; this.b = b } } return new C(1, 2).a })()`)
+	most := 0
+	for range 20 {
+		if _, err := r.Run(fn); err != nil {
+			t.Fatal(err)
+		}
+		most = max(most, len(r.young.inits))
+		collectApart(r)
+	}
+	// The last run's stays for one collection, since the program has run.
+	collectApart(r)
+	if n := r.HeapStats().MinorGCs; n != 0 {
+		countFatalf(t, "%d minor collections, want none", n)
+	}
+	if most == 0 {
+		t.Fatal("no template has an initializer's cache")
+	}
+	if n := len(r.young.inits); n != 0 {
+		t.Errorf("%d dead templates are listed, of 20 runs", n)
+	}
+}
+
+// A template that died and is given a record again has its initializer's cache looked at by
+// minor collections as before, and is on their list once.
+func TestRevivedInitializerIsLookedAt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		since int
+	}{{"at once", 0}, {"after a collection", 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{})
+			r.atoms.keepDead = false // a template given a record again is what it tests
+			v, err := r.Run(compileForTest(t, `var C = class { constructor(a, b) { this.a = a; this.b = b } }; new C(1, 2); C`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmpl := r.templateTable[r.objFn(v.Object()).closure.recordID]
+			if _, err := r.Run(compileForTest(t, `C = null; 0`)); err != nil {
+				t.Fatal(err)
+			}
+			for n := 0; !tmpl.recordDead; n++ {
+				if n == 20 {
+					t.Fatal("the template does not die")
+				}
+				r.heap.CollectMajor()
+			}
+			for range c.since {
+				r.heap.CollectMajor()
+			}
+			if tmpl.ctorInit == nil {
+				t.Fatal("the template has no initializer's cache")
+			}
+			r.registerTemplateClosure(tmpl)
+			listed := 0
+			for _, cc := range r.young.inits {
+				if cc == tmpl.closureCode {
+					listed++
+				}
+			}
+			if listed != 1 {
+				t.Errorf("the template is listed %d times, want once", listed)
+			}
+			tmpl.ctorInit.p1 = r.NewObject()
+			r.heap.CollectMinor()
+			if tmpl.ctorInit.p1 != 0 {
+				t.Error("the initializer's cache holds the dead object")
+			}
+		})
+	}
+}
+
 // The template of a function holds nothing its caches name, in a major
 // collection as in a minor: what a global's site and the initializer's cache
 // name dies in both, with the function alive.

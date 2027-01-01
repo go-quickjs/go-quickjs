@@ -855,6 +855,17 @@ func (r *Runtime) objSetProto(o Object, p Object) {
 		r.layoutChanged(o)
 		ns := r.objShape(o)
 		ns.proto, ns.pristine = p, pristine
+		if info := infoOf[struct{}](ns); info != nil {
+			// Registered with none until chainCell is asked for its chain: the
+			// layout keeps the prototype it had no longer, and another object
+			// made in its place does not have o on its list.
+			info.up = 0
+		}
+		if pristine {
+			// Remembered, as every such layout: the next change of the
+			// object's then gives it another, which is not pristine.
+			remember(ns)
+		}
 		if ns.recordID != 0 {
 			r.heap.TouchRecord(heap.RecordShape, ns.recordID)
 		}

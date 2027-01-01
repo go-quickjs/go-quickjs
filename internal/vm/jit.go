@@ -1284,11 +1284,17 @@ func (cl *closure) hint() uint32 {
 	return binary.LittleEndian.Uint32(cl.closureCode.jitHint[:])
 }
 
+// setHint has cl's template name slot h of the hint table, 0 for none. One with no
+// record names none: the walk that takes back what the templates name goes by the
+// records (regForgetHints), and a template that has died names none once a function
+// is made of it or it is given a record anew (forgetCaches).
 func (cl *closure) setHint(h uint32) {
-	if cl.closureCode != nil {
-		binary.LittleEndian.PutUint32(cl.closureCode.jitHint[:], h)
+	if cc := cl.closureCode; cc != nil && (h == 0 || cc.recordID != 0) {
+		binary.LittleEndian.PutUint32(cc.jitHint[:], h)
 	}
 }
+
+func (cc *closureCode) forgetHint() { cc.jitHint = [4]byte{} }
 
 // jitHintSlot is a slot of the hint table (jitState.hints): its function's
 // address, which is not a reference -- the cache's keys are weak -- but
@@ -1996,7 +2002,8 @@ type jitState struct {
 	// program refused for want of budget may fit.
 	generation uint64
 	// hints holds each register link a closure remembers in a slot, from 1
-	// (jitCodeFields, hint; regHint); hintFree are the slots free.
+	// (jitCodeFields, hint; regHint); hintFree are the slots free, which no
+	// template names.
 	hints    []jitHintSlot
 	hintFree []uint32
 	// budget is what the JIT may hold (jitBudget), as of the last compile;
@@ -2859,6 +2866,11 @@ type jitState struct {
 	// compiled codes, and compiles under way, hold a name (holdNames). Past the
 	// fields the handlers read, so that no offset moves.
 	namesHeld []uint32
+	// hintLeft are the slots of the hint table (hints) whose link was let go
+	// of, which templates may name still (regForgetHints), and hintWalked
+	// counts the templates looked at to have them name none.
+	hintLeft   []uint32
+	hintWalked int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -3018,7 +3030,7 @@ func (s *jitState) ctxCounted() int { return min(len(s.ssaCtxs), jitContexts) }
 // kept, Box2D three times, and dropped dozens of functions' code.
 func (s *jitState) sharedBytes() int {
 	n := int(unsafe.Sizeof(*s)) + s.ctxCounted()*jitContextShare + jitCapBytes(s.hints) +
-		jitCapBytes(s.hintFree) + jitCapBytes(s.victims) +
+		jitCapBytes(s.hintFree) + jitCapBytes(s.hintLeft) + jitCapBytes(s.victims) +
 		jitCapBytes(s.goPinned) + jitCapBytes(s.arrayRooms)
 	if p := s.roomPools; p != nil {
 		n += int(unsafe.Sizeof(*p)) + len(p.marks)*jitPoolFixed

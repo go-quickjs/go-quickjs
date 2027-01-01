@@ -145,9 +145,9 @@ func (r *Runtime) jitRegLinkFlags(cl *closure, c *regCode) uint64 {
 // once a realm's run was done.
 func (s *jitState) regHint(cl *closure, l *jitLink) {
 	if l.hint == 0 {
-		k := s.regFreeHint(cl.fn)
-		if g := s.regHintGrowth(k); g != 0 {
-			// The room made may free a slot (regUnhint), taken below.
+		g := s.regHintGrowth()
+		if g != 0 {
+			// The room made may leave slots (regUnhint), taken below.
 			s.budget = s.rt.jitBudget()
 			if !s.makeRoom(g) {
 				if cl.hint() != 0 {
@@ -155,14 +155,14 @@ func (s *jitState) regHint(cl *closure, l *jitLink) {
 				}
 				return
 			}
-			k = s.regFreeHint(cl.fn)
+			g = s.regHintGrowth()
 		}
 		var i uint32
-		if k >= 0 {
-			i = s.hintFree[k]
-			s.hintFree = slices.Delete(s.hintFree, k, k+1)
+		if n := len(s.hintFree); n != 0 {
+			i = s.hintFree[n-1]
+			s.hintFree = s.hintFree[:n-1]
 		} else {
-			if g := s.regHintGrowth(k); g != 0 {
+			if g != 0 {
 				n := cap(s.hints) + g/int(unsafe.Sizeof(jitHintSlot{}))
 				s.hints = append(make([]jitHintSlot, 0, n), s.hints...)
 			}
@@ -182,51 +182,53 @@ func (s *jitState) regHint(cl *closure, l *jitLink) {
 	}
 }
 
-// regHintGrowth is what the hint table grows by for a link given no free
-// slot, k the slot regFreeHint found, -1 for none, minding that of its
-// free slots there may be none a link of the function may take.
-func (s *jitState) regHintGrowth(k int) int {
-	if k >= 0 {
-		return 0
-	}
+// regHintGrowth is what the hint table grows by for a link given no slot,
+// 0 where there is a free one or room for one more. A table that is full has
+// the slots left freed first, if they are a quarter of it or more
+// (regForgetHints): so it grows only while the links there are take more
+// than three quarters of it.
+func (s *jitState) regHintGrowth() int {
 	n := len(s.hints) + 1
 	if len(s.hints) == 0 {
 		n++
 	}
-	if n <= cap(s.hints) {
+	if len(s.hintFree) != 0 || n <= cap(s.hints) {
+		return 0
+	}
+	if len(s.hintLeft) != 0 && 4*len(s.hintLeft) >= len(s.hints) {
+		s.regForgetHints()
 		return 0
 	}
 	return (max(n, 2*cap(s.hints), 16) - cap(s.hints)) * int(unsafe.Sizeof(jitHintSlot{}))
 }
 
-// regUnhint frees l's slot of the hint table, its function gone, or its
-// link let go of (regPruneLinks). The slot keeps its function, with no
-// link, which a generic call finds no link in: the templates whose hint
-// it was may live on -- the link's realm's, its function's code let go
-// of -- and the slot is given to no link of the same function after
-// (regFreeHint), whose realm's code their closures' generic calls,
-// which compare the function and their realm alone, would call.
+// regUnhint empties l's slot of the hint table, its function gone, or its
+// link let go of (regPruneLinks): a generic call finds no link in it. The
+// templates whose hint it was may live on -- the link's realm's, its
+// function's code let go of -- and name it, so that it is no other link's,
+// of another realm or of another function, before they no longer do
+// (regForgetHints).
 func (s *jitState) regUnhint(l *jitLink) {
 	if l.hint != 0 {
-		s.hints[l.hint] = jitHintSlot{fn: s.hints[l.hint].fn}
-		s.hintFree = append(s.hintFree, l.hint)
+		s.hints[l.hint] = jitHintSlot{}
+		s.hintLeft = append(s.hintLeft, l.hint)
 		l.hint = 0
 	}
 }
 
-// regFreeHint is the index in hintFree of a free slot of the hint table
-// that may be given to a link of fn, the last freed first, -1 for none:
-// not one a link of fn held (regUnhint), which a template of fn of
-// another realm may still name. A few are looked at; past them a slot is
-// added.
-func (s *jitState) regFreeHint(fn *bytecode.Function) int {
-	addr := uintptr(unsafe.Pointer(fn))
-	for k := len(s.hintFree) - 1; k >= 0 && k >= len(s.hintFree)-4; k-- {
-		if s.hints[s.hintFree[k]].fn != addr {
-			return k
+// regForgetHints has every template that names a slot of the hint table with
+// no link name none, and frees the slots left (regUnhint), for a link of any
+// function. A template names a slot only while it has a record (setHint).
+func (s *jitState) regForgetHints() {
+	for _, cl := range s.rt.templateTable {
+		if cl != nil && cl.closureCode != nil {
+			if h := cl.hint(); h != 0 && (int(h) >= len(s.hints) || s.hints[h].link == nil) {
+				cl.setHint(0)
+			}
 		}
 	}
-	return -1
+	s.hintWalked += len(s.rt.templateTable)
+	s.hintFree, s.hintLeft = s.hintLeft, s.hintFree[:0] // none was free (regHintGrowth)
 }
 
 // regSet has native callers call e's code through l: its call entry, and

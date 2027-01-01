@@ -138,6 +138,9 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 	if s.recordDead {
 		return
 	}
+	if s.side != nil && s.side.info != nil {
+		s.askProtoNoted(r)
+	}
 	if r.heap.Looking() {
 		if s.side != nil {
 			pools := false
@@ -476,8 +479,10 @@ func (cc *closureCode) sweepCaches(isMajor bool, isLive func(heap.Ref) bool, isR
 }
 
 // forgetCaches empties cc's sites' caches, as sweepCaches does where all has
-// died, without a look at what they hold.
+// died, without a look at what they hold, and has cc name no slot of the JIT's
+// hint table, which may be another function's by now (regForgetHints).
 func (cc *closureCode) forgetCaches() {
+	cc.forgetHint()
 	if ci := cc.ctorInit; ci != nil {
 		ci.forget()
 	}
@@ -1603,6 +1608,12 @@ func (r *Runtime) registerTemplateClosure(cl *closure) uint32 {
 	if cc.recordDead {
 		// What they name died with it. What the JIT learned went with its code.
 		cc.forgetCaches()
+		// Native code fills the initializer's cache again, so minor collections
+		// are to look at it. The collection that found the template dead took it
+		// off the list (cachesForget).
+		if cc.ctorInit != nil {
+			r.young.inits = append(r.young.inits, cc)
+		}
 	}
 	rec := &templateRecord{rt: r, cl: cl, cc: cc}
 	id := r.heap.RegisterRecord(heap.RecordTemplate, rec)

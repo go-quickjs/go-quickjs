@@ -215,3 +215,49 @@ func TestRegExpPristineRealms(t *testing.T) {
 		t.Errorf("after a delete, RegExp.prototype pristine %v, the second realm's %v", r.objShape(p).pristine, r.objShape(other).pristine)
 	}
 }
+
+// TestRegExpPristineAfterSetProto gives RegExp.prototype another prototype,
+// which leaves the RegExp methods what they were, and then deletes its exec
+// or its Symbol.replace: the methods find the new prototype's from there on.
+// The first change had left a layout that the second changed in place, still
+// pristine, and the built-in methods answered.
+func TestRegExpPristineAfterSetProto(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, src, want string }{
+		{"exec", `
+			Object.setPrototypeOf(RegExp.prototype, { exec() { return null } })
+			var before = all()
+			delete RegExp.prototype.exec
+			before + ' ' + all()`, "true,a,b,0 false,null,a,-1"},
+		{"replace", `
+			Object.setPrototypeOf(RegExp.prototype, { [Symbol.replace]() { return 'mine' } })
+			var before = all()
+			delete RegExp.prototype[Symbol.replace]
+			before + ' ' + all()`, "true,a,b,0 true,a,mine,0"},
+	} {
+		for _, cfg := range []struct {
+			name string
+			c    Config
+		}{
+			{"go", Config{}.withNative(false)},
+			{"native", Config{}.withNative(true)},
+			{"jit", Config{JIT: true}.withNative(true)},
+		} {
+			t.Run(tc.name+"/"+cfg.name, func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, cfg.c)
+				defer r.Close()
+				v, err := r.Run(compileForTest(t, `
+					function once() { return [/a/.test('a'), String('a'.match(/a/)), 'a'.replace(/a/, 'b'), 'a'.search(/a/)] + '' }
+					function all() { var s; for (var i = 0; i < 300; i++) s = once(); return s }
+				`+tc.src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := r.strGo(v.String()); got != tc.want {
+					t.Errorf("got %q, want %q", got, tc.want)
+				}
+			})
+		}
+	}
+}

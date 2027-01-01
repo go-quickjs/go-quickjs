@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -35,7 +36,7 @@ type youngCaches struct {
 	consts []string
 	// inits are all templates that have an initializer's cache (ctorInit),
 	// which native code fills and so nothing lists: a minor looks at each,
-	// two references.
+	// two references. Every collection lets go of the dead (cachesForget).
 	inits []*closureCode
 }
 
@@ -155,8 +156,10 @@ func (r *Runtime) cacheGlobal(site *propCache, env Object) {
 }
 
 // cachesForget empties the lists, once a collection has looked through
-// what they name, or through every cache.
+// what they name, or through every cache, and lets go of the dead templates
+// in inits.
 func (y *youngCaches) cachesForget() {
+	y.inits = slices.DeleteFunc(y.inits, func(cc *closureCode) bool { return cc.recordDead || cc.ctorInit == nil })
 	for _, cc := range y.calls {
 		cc.regCallsYoung = false
 	}
@@ -179,15 +182,11 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 		}
 		cc.sweepJITWeak(false, w.isLive, w.isRecordLive)
 	}
-	inits := r.young.inits[:0]
 	for _, cc := range r.young.inits {
 		if !cc.recordDead && cc.ctorInit != nil {
 			w.init(cc)
-			inits = append(inits, cc)
 		}
 	}
-	clear(r.young.inits[len(inits):])
-	r.young.inits = inits
 	for _, k := range r.young.consts {
 		if s, ok := r.strConsts[k]; ok && !isLive(heap.Ref(s)) {
 			delete(r.strConsts, k)

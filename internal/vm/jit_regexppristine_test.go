@@ -3,9 +3,11 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -58,5 +60,122 @@ func TestJITRegExpChangedInACall(t *testing.T) {
 	for _, c := range regexpMidCallCases {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		regexpMidCall(t, r, c.call, c.change, c.want, func() { jitNativeForTest(t, r, c.call) })
+	}
+}
+
+// The layout native code knows RegExp.prototype by, taken at the realm's first
+// native RegExp call, is not another's while the realm lives: one that had taken
+// its number had been taken for it, and exec replaced was not called.
+func TestJITRegExpPrototypeLayoutHeld(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	installHeapGC(t, r)
+	run := func(src string) string {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, "''+("+src+")"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.strGo(v.String())
+	}
+	if _, err := r.Run(compileForTest(t, `
+		Object.setPrototypeOf(RegExp.prototype, { a: 1 })
+		var calls = 0
+		function test(re, s) { return re.test(s) }
+		function count(n) { let c = 0; for (let i = 0; i < n; i++) if (test(/b+c/, "abbc")) c++; return c }
+		function change() {
+			Object.setPrototypeOf(RegExp.prototype, { b: 1 })
+			count(100) // code compiled for the layout before is let go of
+			RegExp.prototype.exec = function () { calls++; return null }
+			majorGC()
+			let found = 0, protos = []
+			for (let i = 0; i < 100; i++) {
+				protos.push({})
+				Object.setPrototypeOf(RegExp.prototype, protos[i])
+				found += count(3)
+			}
+			return found + ' found, ' + calls + ' calls'
+		}`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 40 {
+		if got := run("count(500)"); got != "500" {
+			t.Fatalf("count(500) = %s", got)
+		}
+	}
+	rx := r.Realm.rx
+	if rx == nil || rx.protoShape == nil || rx.protoShape == r.regexpProtoShape || !rx.protoShape.pristine {
+		t.Fatalf("native code ran no RegExp with the prototype's layout after its first change: %+v", rx)
+	}
+	if got, want := run("change()"), "0 found, 300 calls"; got != want {
+		t.Errorf("exec replaced: %s; want %s", got, want)
+	}
+	if s := rx.protoShape; s.recordDead || s.recordID != rx.protoShapeID {
+		t.Errorf("the layout native code knows as number %d: dead %v, its number %d", rx.protoShapeID, s.recordDead, s.recordID)
+	}
+}
+
+// The same with a mark open in steps, which has been through the realm as native
+// code first takes RegExp.prototype's layout, and not yet through the prototype: it
+// then gets another layout, and the mark's end reads the realm again, whether it is
+// the current one still or was left.
+func TestJITRegExpPrototypeLayoutHeldDuringOpenMark(t *testing.T) {
+	t.Parallel()
+	for _, other := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another realm %v", other), func(t *testing.T) {
+			t.Parallel()
+			r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{
+				heapSteps:  &heap.StepMode{On: true, Small: true, Every: 1, Objects: 1, Hold: 1000},
+				heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true},
+			}})
+			noGoCycles(t, r)
+			re := r.Realm
+			if other {
+				re = r.NewRealm()
+				defer r.ReleaseHostRoot(r.NewRealmRoot(re))
+			}
+			run := func(src string) {
+				t.Helper()
+				if _, err := r.RunIn(re, compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(`Object.setPrototypeOf(RegExp.prototype, { a: 1 })`)
+			r.heap.CollectMajor()
+			for i := 0; !r.heap.MarkOpen(); i++ {
+				if i == 10 {
+					t.Fatal("no mark opens")
+				}
+				r.heap.CollectMinor()
+			}
+			prev := r.pushRealm(re)
+			if re.rx != nil {
+				t.Fatal("native code has the layout before the mark")
+			}
+			r.jitRegExpEnsure()
+			r.popRealm(prev)
+			rx := re.rx
+			// Another layout, as a site has seen the one there is.
+			run(`for (let i = 0; i < 3; i++) RegExp.prototype.exec; Object.setPrototypeOf(RegExp.prototype, { b: 1 })`)
+			if r.objShape(re.proto.regexp) == rx.protoShape {
+				t.Fatal("RegExp.prototype has its layout still")
+			}
+			if !r.heap.MarkOpen() || r.heap.IsRecordReached(heap.RecordShape, rx.protoShapeID) {
+				t.Fatalf("the mark is open: %v; it has reached the layout: %v", r.heap.MarkOpen(), r.heap.IsRecordReached(heap.RecordShape, rx.protoShapeID))
+			}
+			r.heap.CollectMajor()
+			for _, l := range []struct {
+				of string
+				s  *shape
+				id uint32
+			}{{"RegExp.prototype's", rx.protoShape, rx.protoShapeID}, {"a RegExp's", rx.initShape, rx.initShapeID}} {
+				if l.s == nil || l.s.recordDead || l.s.recordID != l.id {
+					t.Errorf("%s layout, known as number %d: %+v", l.of, l.id, l.s)
+				}
+			}
+		})
 	}
 }

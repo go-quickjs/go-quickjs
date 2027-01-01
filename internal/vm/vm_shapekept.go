@@ -22,6 +22,19 @@ func askShared(field string, s *shape) {
 	}
 }
 
+// askProtoNoted asks, in a heap that checks itself, of the prototype that the object
+// of layout s is noted as registered with (protoInfo's up), that it is the layout's own:
+// no other is kept, and its place may be another object's.
+//
+//go:noinline
+func (s *shape) askProtoNoted(r *Runtime) {
+	if up := s.side.info.up; up != 0 && up != s.proto {
+		if c := r.heap.Checks(); c.VerifyHeap || c.Poison || c.Stress != 0 {
+			panic(fmt.Sprintf("vm: the layout %d (%s) is noted as registered with %#x", s.recordID, s.describe(), up))
+		}
+	}
+}
+
 // askSharedCaches is askShared of what the caches of cc give objects.
 //
 //go:noinline

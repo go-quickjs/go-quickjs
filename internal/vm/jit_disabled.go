@@ -467,6 +467,8 @@ func (*Runtime) jitCountHeld(*propCache, *jitHeld) {}
 
 func (cc *closureCode) traceCallFeed(*heap.Visitor) {}
 
+func (cc *closureCode) forgetHint() {}
+
 // jitFillCache and jitFillKeyed are never called without the JIT
 // (fillCache, fillKeyed).
 func (*Runtime) jitFillCache(c *propCache, n propCache, jit bool) { c.refill(n, jit) }
