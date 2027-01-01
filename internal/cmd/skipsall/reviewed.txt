@@ -1,6 +1,15 @@
 # Tests that skip in every lane that runs them, by design: a line a test,
 # its name, a space and why (internal/cmd/skipsall). The list only shrinks.
+TestCollectorGateAfterASkip/skips the test is of what a test leaves that skips: this is the one that does
+TestFencesStopADeadReference asks a process with QJS_HEAP_FENCES whether its fences see a dead reference, before such a run of the VM's tests is believed: CI has one of internal/heap's alone, the VM's is run by hand (docs/tools.md)
+TestJITCryptoCorpus QUICKJS_JIT_V8_DIR names the V8 suite, which CI does not have: run by hand with it (docs/tools.md, "Programs from outside")
 TestJITFunctionNameSemantics/baseline/native=false the baseline tier's code runs beside the native handlers alone: with the Go table there is none to ask
+TestJITPeelsWhereAGuardLeavesInCorpora/octane QUICKJS_JIT_CORPUS names Octane's files, which CI does not have: run by hand after a change to register code (docs/tools.md, "The loops whose peeling is misjudged")
+TestJITPeelsWhereAGuardLeavesInCorpora/webtooling QUICKJS_JIT_CORPUS_WEBTOOLING names Web Tooling's cli.js, which CI does not have: run by hand after a change to register code (docs/tools.md, "The loops whose peeling is misjudged")
+TestJITRegCompileCorpus QUICKJS_JIT_CORPUS names Octane's files, which CI does not have: run by hand with it (docs/tools.md, "Programs from outside")
+TestJITWebToolingChecks QUICKJS_JIT_CORPUS_WEBTOOLING names Web Tooling's cli.js, which CI does not have: run by hand with it (docs/tools.md, "Programs from outside")
+TestLayoutLock its targets are one toolchain's, which no job's tests are built with: the vet job's step "Check the layout lock" makes the same check by layoutpad -check, for every platform with targets
+TestNoNewEqualityFunctions as TestLayoutLock: the same step fails for it, layoutpad -check's exit 4
 TestRegCallsRestoredByEachCodesSites/jit=false/twin=true a typed twin's own closure is made by the JIT alone: without it the case has no closure to restore
 TestRegNativeFileMix a tool: it counts the operation mix of the files QJS_NATIVE_FILES names, which no lane sets
 TestRegNativeOpMix a tool: it counts the operation mix of the tests QJS_NATIVE_MIX names, which no lane sets

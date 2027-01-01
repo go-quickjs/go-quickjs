@@ -52,10 +52,10 @@ func TestBaselineBigIntAsksAtNextEdge(t *testing.T) {
 	}
 }
 
-// TestBudgetSetWhileCodeHasIt: in the build with quickjs_verify, a function that
+// TestJITBudgetSetWhileCodeHasIt: in the build with quickjs_verify, a function that
 // baseline code calls and that sets the budget of back edges before it has taken it
 // from the code (budgetTaken), or after it has given it back, panics.
-func TestBudgetSetWhileCodeHasIt(t *testing.T) {
+func TestJITBudgetSetWhileCodeHasIt(t *testing.T) {
 	t.Parallel()
 	if !verifyWindows {
 		t.Skip("only the build with quickjs_verify notes who has the budget")

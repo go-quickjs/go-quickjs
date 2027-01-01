@@ -414,6 +414,13 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests): of 386, whose tests of addresses of 32 bits
+      # skip in every other job.
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -467,6 +474,14 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
           GOARCH=386 "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/vm-stress-times.txt,.github/vm-386-times.txt -budget 560 -title "short tests, 386, the VM's" -- go test -json -short -count=1 -timeout 15m ./internal/vm
+
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-386
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
 
   # Every target builds, plain, with the JIT's tag and with WebAssembly's
   # beside it, whatever builds it natively: an int is 32 bits on 386 and
@@ -1344,7 +1359,7 @@ jobs:
   # the main branch names none.
   skipped-tests:
     name: Tests that skip in every job
-    needs: [test, native-boundary, jit-conformance, vm-stress, gc-steps, dead-left, cpu-variants]
+    needs: [test, byte-order, native-boundary, jit-conformance, vm-stress, gc-steps, dead-left, cpu-variants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
