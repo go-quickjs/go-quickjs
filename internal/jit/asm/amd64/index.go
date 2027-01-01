@@ -114,6 +114,26 @@ func (a *Asm) CmpIdx32Imm(base, index Reg, scale uint8, disp int32, imm int32) {
 	a.noteFuse(n)
 }
 
+// CmpIdx8Imm compares the byte at [base + index*scale + disp] with imm.
+func (a *Asm) CmpIdx8Imm(base, index Reg, scale uint8, disp int32, imm uint8) {
+	n := len(a.buf)
+	a.rexX(false, 0, byte(index), byte(base))
+	a.emit(0x80)
+	a.modrmIdx(7, base, index, scale, disp)
+	a.emit(imm)
+	a.noteFuse(n)
+}
+
+// TestIdx8Imm sets the flags for the byte at [base + index*scale + disp] & imm.
+func (a *Asm) TestIdx8Imm(base, index Reg, scale uint8, disp int32, imm uint8) {
+	n := len(a.buf)
+	a.rexX(false, 0, byte(index), byte(base))
+	a.emit(0xF6)
+	a.modrmIdx(0, base, index, scale, disp)
+	a.emit(imm)
+	a.noteFuse(n)
+}
+
 // LeaIdx is dst = base + index*scale + disp.
 func (a *Asm) LeaIdx(dst, base, index Reg, scale uint8, disp int32) {
 	a.idx1(true, 0x8D, byte(dst), base, index, scale, disp)

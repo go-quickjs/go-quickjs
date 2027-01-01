@@ -551,7 +551,16 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.next()
 		g.noteMegaEntry(mega)
 		g.late = append(g.late, func() {
+			// The owner's flags by its reference too: its address is made where
+			// one of them says that the store is to be told of.
 			a.Bind(ptr)
+			told := a.NewLabel()
+			a.CmpIdx8Imm(base, R8, 8, offObjValn, 255)
+			a.Jcc(CondE, told)
+			a.TestIdx8Imm(base, R8, 8, offHdrFlags, heapFlagLogged)
+			a.Jcc(CondE, told)
+			g.next()
+			a.Bind(told)
 			a.LeaIdx(RSI, base, R8, 8, 0)
 			a.MovRR(R8, RDX)
 			g.propStoredPtr(RSI, R8, R9, RCX)

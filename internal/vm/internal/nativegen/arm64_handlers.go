@@ -794,7 +794,18 @@ func armEmitWith(g *armGen) (*block, error) {
 			a.Cmp(r9, rTag, true)
 			a.BCond(LO, done)
 
+			// Nothing is told of a store in an array without cards that is told
+			// of already or young, which is asked before the value's kind.
+			told := a.NewLabel()
 			a.Bind(bar)
+			a.LoadU8(rT, rC, -heapValueArrayHdrSize+offHdrFlags)
+			a.TstImm(rT, uint64(heapFlagCarded), false)
+			a.BCond(NE, told)
+			a.TstImm(rT, uint64(heapFlagLogged), false)
+			a.BCond(EQ, told)
+			g.next()
+
+			a.Bind(told)
 			a.AddImm(rC, rC, -int64(heapValueArrayHdrSize), true)
 			a.AddImm(rD, rD, -int64(heapValueArrayHdrSize>>3), false)
 			g.elemBarrier(rC, rD, r8, r9, done)

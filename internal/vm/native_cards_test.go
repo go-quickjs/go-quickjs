@@ -34,6 +34,11 @@ var cardStores = []cardStore{
 	{"global object", fmt.Sprintf(`for (let i = 0; i < %d; i++) globalThis["p" + i] = 0`, cardSlots), `p%d`, func(r *Runtime) []Value {
 		return r.objVals(r.global)
 	}},
+	// By the handler of a property's store, which the object above, a table of
+	// its own keys, is not stored into by.
+	{"global object's property", fmt.Sprintf(`for (let i = 0; i < %d; i++) globalThis["p" + i] = 0; var o = globalThis`, cardSlots), `o.p%d`, func(r *Runtime) []Value {
+		return r.objVals(r.global)
+	}},
 }
 
 // cardTier is what runs the stores. told is how many calls of Go they come to
@@ -66,10 +71,11 @@ func cardsOf(t *testing.T, vs []Value) (flags uint8, cards []byte, young bool) {
 // cardState is how a storage is as the stores begin: young, or old and told of
 // to the collector or not, and with a mark in steps open. grown is of an array
 // that was old and told of, and then outgrew its storage: the one it has now is
-// young, with cards of its own.
+// young, with cards of its own. holder is that the collector is told of the object
+// whose values these are, and not of them.
 type cardState struct {
-	name                      string
-	young, told, steps, grown bool
+	name                              string
+	young, told, steps, grown, holder bool
 }
 
 // cardMarks is what stores did: whether the collector is told of the storage,
@@ -111,6 +117,9 @@ func (st cardState) run(t *testing.T, tier cardTier, s cardStore, at []int) (m c
 	}
 	if st.grown {
 		stressRun(t, r, `while (o.length < 3000) o.push(0)`)
+	}
+	if st.holder {
+		r.heap.RememberOwner(heap.Ref(globalObject(r, "o")))
 	}
 	flags, _, young := cardsOf(t, s.values(r))
 	if young != st.young || !young && (flags&heap.FlagLogged != 0) != st.told || r.heap.MarkOpen() != st.steps {
@@ -160,12 +169,13 @@ func TestNativeStoresMarkCards(t *testing.T) {
 		{name: "old"},
 		{name: "old and told of", told: true},
 		{name: "old, told of and grown", young: true, grown: true},
+		{name: "old, its object told of", holder: true},
 		{name: "old, a mark open", steps: true},
 		{name: "old and told of, a mark open", told: true, steps: true},
 	}
 	for _, s := range cardStores {
 		for _, st := range states {
-			if st.grown && s.name != "array" {
+			if st.grown && s.name != "array" || st.holder && (s.name == "array" || s.name == "global object") {
 				continue
 			}
 			for where, at := range slots {

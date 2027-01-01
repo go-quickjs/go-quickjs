@@ -557,6 +557,57 @@ func TestLea32(t *testing.T) {
 	}
 }
 
+// TestByteAtAnIndex has the two operations of an immediate on a byte at an index encoded
+// with every base and index, each of which may need a prefix, and with each size of
+// displacement, which a base of RBP or R13 cannot do without.
+func TestByteAtAnIndex(t *testing.T) {
+	t.Parallel()
+	for _, op := range []struct {
+		name        string
+		opcode, reg byte
+		emit        func(a *Asm, base, index Reg, scale uint8, disp int32, imm uint8)
+	}{
+		{"cmp", 0x80, 7, (*Asm).CmpIdx8Imm},
+		{"test", 0xF6, 0, (*Asm).TestIdx8Imm},
+	} {
+		for base := RAX; base <= R15; base++ {
+			for index := RAX; index <= R15; index++ {
+				if index == RSP {
+					continue // no index: its number says that there is none
+				}
+				for s, scale := range []uint8{1, 2, 4, 8} {
+					for _, disp := range []int32{0, 1, -15, 1000} {
+						var want []byte
+						if base >= R8 || index >= R8 {
+							want = append(want, 0x40|byte(index>>3)<<1|byte(base>>3))
+						}
+						mod, at := byte(0x80), []byte{byte(disp), byte(disp >> 8), byte(disp >> 16), byte(disp >> 24)}
+						if disp == 0 && base != RBP && base != R13 {
+							mod, at = 0, nil
+						} else if disp == int32(int8(disp)) {
+							mod, at = 0x40, at[:1]
+						}
+						want = append(want, op.opcode, mod|op.reg<<3|4, byte(s)<<6|byte(index&7)<<3|byte(base&7))
+						want = append(append(want, at...), 0xFF)
+						var a Asm
+						op.emit(&a, base, index, scale, disp, 0xFF)
+						if code, err := a.Finish(); err != nil || !bytes.Equal(code, want) {
+							t.Fatalf("%s of %d + %d*%d + %d: %x, %v, want %x", op.name, base, index, scale, disp, code, err, want)
+						}
+					}
+				}
+			}
+		}
+	}
+	// test byte [r14 + r8*8 + 1], 4 -> 43 f6 44 c6 01 04; cmp byte [r14 + r8*8 + 13], 255 -> 43 80 7c c6 0d ff
+	var a Asm
+	a.TestIdx8Imm(R14, R8, 8, 1, 4)
+	a.CmpIdx8Imm(R14, R8, 8, 13, 255)
+	if code, err := a.Finish(); err != nil || !bytes.Equal(code, []byte{0x43, 0xF6, 0x44, 0xC6, 1, 4, 0x43, 0x80, 0x7C, 0xC6, 13, 0xFF}) {
+		t.Fatalf("%x, %v", code, err)
+	}
+}
+
 // TestFinishPadJCCRandom has Finish lay out random code with PadJCC on:
 // stretches of NOPs, labels bound, jumps and conditional jumps back and
 // forward, conditional jumps fused with the compare before them, small

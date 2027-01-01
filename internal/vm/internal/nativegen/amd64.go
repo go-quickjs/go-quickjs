@@ -634,20 +634,25 @@ func (g *nativeGen) propBarrierPtr(objPtr, idx, val, tmp Reg, done Label, on fun
 // handler is no owned variant's.
 func (g *nativeGen) elemStoredPtr(elems, idx, val, tmp Reg) {
 	a := g.a
-	carded, slow, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.MovRR(tmp, val)
-	a.ShiftImm(Shr, tmp, 48, true)
-	a.OpImm(Cmp, tmp, int32(heapRefPrefix), false)
-	a.Jcc(CondNE, done)
-	a.LeaIdx(tmp, cageReg, elems, 8, -heapValueArrayHdrSize)
-	a.TestMem8(tmp, offHdrFlags, heapFlagCarded)
-	a.Jcc(CondNE, carded)
-	a.TestMem8(tmp, offHdrFlags, heapFlagLogged)
-	a.Jcc(CondE, slow)
+	told, carded, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// Both flags at once, and before the value's kind: nothing is told of a
+	// store in an array without cards that is told of already or young.
+	flags := int32(heapFlagCarded|heapFlagLogged) << (8 * (offHdrFlags - offHdrKind))
+	a.LoadU32IdxScaled(tmp, cageReg, elems, 3, -heapValueArrayHdrSize+offHdrKind)
+	a.OpImm(And, tmp, flags, false)
+	a.OpImm(Cmp, tmp, int32(heapFlagLogged)<<(8*(offHdrFlags-offHdrKind)), false)
+	a.Jcc(CondNE, told)
 	a.Bind(done)
 	g.next()
 	g.late = append(g.late, func() {
-		a.Bind(slow)
+		a.Bind(told)
+		a.MovRR(tmp, val)
+		a.ShiftImm(Shr, tmp, 48, true)
+		a.OpImm(Cmp, tmp, int32(heapRefPrefix), false)
+		a.Jcc(CondNE, done)
+		a.LeaIdx(tmp, cageReg, elems, 8, -heapValueArrayHdrSize)
+		a.TestMem8(tmp, offHdrFlags, heapFlagCarded)
+		a.Jcc(CondNE, carded)
 		a.OpImm(Sub, elems, heapValueArrayHdrSize>>3, false)
 		g.callRememberObj(elems, done)
 		a.Bind(carded)
