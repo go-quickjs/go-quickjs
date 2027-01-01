@@ -14356,6 +14356,9 @@ func (c *a64Compiler) indexChecked(key *ssa.Value, guard a64Guard, checkHigh boo
 	}
 	k := c.fpr(key, a64F0)
 	c.a.Fcvtzs(a64A, k)
+	if !checkHigh && c.useFlags[key.ID]&wholeIndex != 0 {
+		return
+	}
 	c.a.Scvtf(a64F1, a64A, true)
 	c.a.FCmp(a64F1, k)
 	guard.jump(arm64.NE)

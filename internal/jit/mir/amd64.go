@@ -16371,6 +16371,9 @@ func (c *compiler) indexChecked(key *ssa.Value, fail guardTo, checkHigh bool) {
 	}
 	k := c.xmm(key, xScratch0)
 	c.a.Cvttsd2si(scratchA, k)
+	if !checkHigh && c.useFlags[key.ID]&wholeIndex != 0 {
+		return
+	}
 	c.a.Cvtsi2sd(xScratch1, scratchA, true)
 	c.a.SSEOp(amd64.UcomiSD, xScratch1, k)
 	fail.jump(amd64.CondNE)

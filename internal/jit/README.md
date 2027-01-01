@@ -2753,6 +2753,14 @@ of any value as a reference, a store of any value and a BigInt typed array's
 read or write: the access reads it sign-extended, an index where it is not
 negative, and a call of Go its double.
 
+An index that stays a double can still be integral throughout a
+loop. Where a numeric Array read in the peeled turn checked the
+incoming index in its defining block, and the loop steps that index
+by an integer constant, mir's `indexStep` marks both the phi and
+its step. Both backends convert each to a 64-bit index without
+converting back to check it. The unsigned comparison with the
+array's length still rejects a negative or oversized result.
+
 A loop's phi of doubles that only ever merges int32s -- their conversions,
 integer constants of the range, other such phis, numbers an entry
 unboxed, which a guard there checks are int32s and not -0 (`OpCheckI32`),

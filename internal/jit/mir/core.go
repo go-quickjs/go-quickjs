@@ -2074,6 +2074,12 @@ const selectedMethod = directReceiver
 const loopObject = otherSlot
 const knownTag = otherSlot
 
+// On doubles alone, readIndex says that leaving the defining block
+// required a successful array read at that index. wholeIndex says
+// the value is integral wherever it is used.
+const readIndex = methodWord
+const wholeIndex = indexedTable
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2336,6 +2342,11 @@ func (c *core) findLazy() error {
 						if uses[x.ID]--; uses[x.ID] == 0 {
 							c.lazy[x.ID] = true
 						}
+					}
+				} else if v.Op == ssa.OpElemRead && v.Known && x.Type == ssa.Float64 && x.Block == b {
+					flags[x.ID] |= readIndex
+					if b.LoopHeader && (x.Op == ssa.OpAddF64 || x.Op == ssa.OpSubF64) {
+						c.indexStep(x)
 					}
 				}
 			case ssa.OpConstI32:
@@ -8255,6 +8266,31 @@ type callRecord struct {
 	// big marks a BigInt's box, whose words the call makes of the BigInt
 	// (bigKept), the box made or not.
 	big bool
+}
+
+// indexStep recognizes a loop stepping a double by an integer. A
+// numeric Array read in the peeled turn checked the incoming index
+// before the loop could start. Adding or subtracting a small integer
+// preserves integrality, even where the sum rounds. Keep the full
+// unsigned bounds check on the converted index at each access.
+func (c *core) indexStep(step *ssa.Value) {
+	phi := step.Args[0]
+	if phi.Op != ssa.OpPhi || phi.Block != step.Block || len(phi.Args) != 2 {
+		return
+	}
+	if _, ok := constIndex(step.Args[1]); !ok {
+		return
+	}
+	for i, a := range phi.Args {
+		if a == step {
+			initial := phi.Args[1-i]
+			if initial.Block != phi.Block && c.useFlags[initial.ID]&readIndex != 0 {
+				c.useFlags[phi.ID] |= wholeIndex
+				c.useFlags[step.ID] |= wholeIndex
+			}
+			return
+		}
+	}
 }
 
 // constIndex is the index an element's key is where it is a constant

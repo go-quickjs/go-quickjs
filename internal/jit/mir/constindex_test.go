@@ -3,6 +3,7 @@ package mir
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"testing"
 
 	jscompile "github.com/go-quickjs/go-quickjs/internal/compiler"
@@ -96,4 +97,39 @@ func TestConstantElementKeysConvertNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The read before the loop proves the incoming index. A read of
+// the step in the loop alone cannot prove the first turn.
+func TestLoopIndexStep(t *testing.T) {
+	t.Parallel()
+	entry, loop := &ssa.Block{}, &ssa.Block{LoopHeader: true}
+	in := &ssa.Value{ID: 0, Op: ssa.OpMulF64, Block: entry}
+	phi := &ssa.Value{ID: 1, Op: ssa.OpPhi, Block: loop}
+	delta := &ssa.Value{ID: 2, Op: ssa.OpConstF64}
+	step := &ssa.Value{ID: 3, Op: ssa.OpAddF64, Args: []*ssa.Value{phi, delta}, Block: loop}
+	phi.Args = []*ssa.Value{in, step}
+	c := core{useFlags: make([]byte, 4)}
+	check := func(want bool) {
+		t.Helper()
+		c.useFlags[phi.ID], c.useFlags[step.ID] = 0, readIndex
+		c.indexStep(step)
+		for _, v := range []*ssa.Value{phi, step} {
+			if got := c.useFlags[v.ID]&wholeIndex != 0; got != want {
+				t.Fatalf("%v marked integral = %t, want %t", v, got, want)
+			}
+		}
+	}
+	delta.Const.Bits = math.Float64bits(1)
+	check(false)
+	c.useFlags[in.ID] = readIndex
+	check(true)
+	phi.Args[0], phi.Args[1] = step, in
+	step.Op = ssa.OpSubF64
+	check(true)
+	delta.Const.Bits = math.Float64bits(0.5)
+	check(false)
+	delta.Const.Bits = math.Float64bits(1)
+	phi.Args[0] = in
+	check(false)
 }

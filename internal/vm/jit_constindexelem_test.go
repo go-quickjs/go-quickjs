@@ -117,3 +117,48 @@ func TestJITConstantIndexAppends(t *testing.T) {
 		}
 	}
 }
+
+// A peeled numeric read checks the first index. A fractional step
+// still needs its own check, and an integral step can leave the array.
+func TestJITLoopIndexStep(t *testing.T) {
+	t.Parallel()
+	const setup = `
+		const a = [1, 2, 4, 8, 16, 32]
+		a[-1] = 64
+		a[0.5] = 128
+		a[1.5] = 256
+		a[2.5] = 512
+		a[4294967296] = 1024
+		function read(p, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += a[++p]
+			return s
+		}
+		function down(p, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += a[--p]
+			return s
+		}
+		function half(p, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += a[p += 0.5]
+			return s
+		}
+		function far(p) {
+			let s = 0
+			for (let i = 0; i < 2; i++) s += a[p += 4294967295]
+			return s
+		}
+		function warm() {
+			for (let i = 0; i < 1500; i++) {
+				read(0, 5)
+				down(5, 5)
+				half(0.5, 1)
+				far(-4294967294)
+			}
+			return true
+		}
+	`
+	jitAgreesForTest(t, setup, "warm()", "read(0, 5)", "down(5, 6)", "half(0.5, 4)",
+		"read(-0.5, 3)", "read(NaN, 2)", "read(Infinity, 2)", "far(-4294967294)")
+}
