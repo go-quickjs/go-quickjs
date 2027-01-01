@@ -419,3 +419,86 @@ func TestLoadTable(t *testing.T) {
 		}
 	}
 }
+
+// Branches at their reach and one instruction past it, no pool come between: a
+// conditional branch's of 1<<18 instructions and, narrowed to be as short, a
+// B's. Ahead, a label in reach is branched to and one past it is an error;
+// behind, where the label is known, the last in reach takes one instruction
+// and the next is reached by others made for it.
+func TestBranchesAtTheirReach(t *testing.T) {
+	t.Parallel()
+	const word = 0x54000000 | uint32(NE)
+	kinds := []struct {
+		name   string
+		narrow uint
+		reach  func(*Asm) int
+		branch func(*Asm, Label)
+		word   uint32
+	}{
+		{"b.ne", 0, (*Asm).nearReach, func(a *Asm, l Label) { a.BCond(NE, l) }, word},
+		{"cbz", 0, (*Asm).nearReach, func(a *Asm, l Label) { a.Cbz(3, l, true) }, 0x34000000 | sf(true) | 3},
+		{"b", 7, (*Asm).farReach, func(a *Asm, l Label) { a.B(l) }, 0x14000000},
+	}
+	code := func(t *testing.T, a *Asm) []uint32 {
+		t.Helper()
+		b, err := a.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := make([]uint32, len(b)/4)
+		for i := range c {
+			c[i] = binary.LittleEndian.Uint32(b[4*i:])
+		}
+		return c
+	}
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			t.Parallel()
+			for _, past := range []int{-1, 0} {
+				a := &Asm{narrow: k.narrow}
+				reach := k.reach(a)
+				l := a.NewLabel()
+				a.block()
+				k.branch(a, l)
+				for a.Len()/4 < reach+past {
+					a.MovRR(4, 5)
+				}
+				a.Bind(l)
+				a.MovRR(4, 5)
+				a.unblock()
+				if past == 0 {
+					if _, err := a.Finish(); !errors.Is(err, ErrOutOfRange) {
+						t.Fatalf("%d instructions ahead: %v, want ErrOutOfRange", reach, err)
+					}
+					continue
+				}
+				var x [32]int64
+				c := code(t, a)
+				if got, steps, why := follow(c, 0, poolBranch{word: k.word}, true, func(pc int) bool { return pc == reach-1 }, &x); got != reach-1 || steps != 1 {
+					t.Fatalf("%d instructions ahead: went to %d in %d: %s", reach-1, got, steps, why)
+				}
+			}
+			for _, past := range []int{0, 1} {
+				a := &Asm{narrow: k.narrow}
+				reach := k.reach(a)
+				l := a.NewLabel()
+				a.Bind(l)
+				for range reach + past {
+					a.MovRR(4, 5)
+				}
+				at := a.Len() / 4
+				k.branch(a, l)
+				next := a.Len() / 4
+				a.MovRR(4, 5)
+				var x [32]int64
+				c := code(t, a)
+				if one := next == at+1; one != (past == 0) {
+					t.Errorf("%d instructions behind: %d made for it", reach+past, next-at)
+				}
+				if got, _, why := follow(c, at, poolBranch{word: k.word}, true, func(pc int) bool { return pc == 0 }, &x); got != 0 {
+					t.Fatalf("%d instructions behind: went to %d: %s", reach+past, got, why)
+				}
+			}
+		})
+	}
+}
