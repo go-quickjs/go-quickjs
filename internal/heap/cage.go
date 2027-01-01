@@ -143,6 +143,7 @@ type mappingSet struct {
 	hooks    *ReserveHooks
 	entries  []mappingEntry
 	pace     *gopace.Heap // the entry of the heap that has the mappings
+	warm     atomic.Int64 // what of warmAll is in them
 }
 
 // setPace says which heap ends as the mappings are released.
@@ -226,6 +227,7 @@ func (s *mappingSet) releaseAll() {
 	if pace != nil {
 		pace.Close()
 	}
+	warmAll.Add(-s.warm.Swap(0))
 	if counted {
 		liveRuntimes.Add(-1)
 	}

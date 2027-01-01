@@ -254,8 +254,62 @@ func (h *Heap) Polled() {
 	h.setDue()
 }
 
-// AgeForTest has the last major collection be d longer ago.
-func (h *Heap) AgeForTest(d time.Duration) { h.majorEnd = h.majorEnd.Add(-d) }
+const (
+	// turnLarge is how much a heap has in use of large objects, and has allocated
+	// of them since its last major collection, where the end of a turn may make
+	// one.
+	turnLarge = 8 << 20
+	// turnMost is the longest a collection made there may be thought to take.
+	turnMost = 10 * time.Millisecond
+	// turnFirst is what a new heap has to spend on them.
+	turnFirst = 4 * time.Millisecond
+	// turnShare is the part of the time that goes by which it has besides.
+	turnShare = 256
+)
+
+// TurnEnded is called as a turn ends, and nothing of the runtime's runs until
+// the host calls again, which it may never do: a large object that the turn has
+// let go of, and the steps in which its arrays grew, would stay until then. A
+// heap with much of them is due a major collection here where they are others
+// than its last one found, or where that one was made while a script ran, and
+// found alive what the script held. But those made for this are to take no more
+// than turnShare of the time in the long run: a host that calls often is not to
+// pay for one that does not call again.
+//
+// Small objects do not count. What is left of them has come through minor
+// collections, and is as likely to be what the host has loaded as what the
+// turn has let go of.
+func (h *Heap) TurnEnded() {
+	h.Polled()
+	if h.largeObjectBytes >= turnLarge && (h.majorInTurn || h.losTaken >= turnLarge) && int32(h.turns-h.turnNext) >= 0 {
+		h.turnLarge()
+	}
+}
+
+// turnLarge is TurnEnded where a collection may be due.
+func (h *Heap) turnLarge() {
+	if h.closed || h.steps.on || h.cfg.Stress != 0 {
+		return
+	}
+	now := time.Now()
+	h.turnTime = min(h.turnTime+now.Sub(h.turnLook)/turnShare, turnMost)
+	h.turnLook = now
+	// It marks what the last one left, and what small objects have come through
+	// minor ones since.
+	takes := h.turnCost * float64(max(h.lastInUse(), h.occupiedLineBytes))
+	if time.Duration(takes) > h.turnTime {
+		h.turnNext = h.turns + quietTurns
+		return
+	}
+	h.turnMajor = true
+	h.RequestMajorGC()
+}
+
+// AgeForTest has the last major collection, and the last look for one as a turn
+// ended, be d longer ago.
+func (h *Heap) AgeForTest(d time.Duration) {
+	h.majorEnd, h.turnLook = h.majorEnd.Add(-d), h.turnLook.Add(-d)
+}
 
 // collectQuiet collects all for Polled. Marking a large heap that nothing has
 // let go of is the script's time lost, so that each collection that gives back
@@ -541,7 +595,7 @@ func (h *Heap) drainWorklist(v *Visitor) {
 
 func (h *Heap) drainMarks(v *Visitor) {
 	for len(h.worklist) > 0 || len(h.recordWorklist) > 0 {
-		h.drainWorklistFast(v)
+		h.drainSome(v)
 		if len(h.recordWorklist) > 0 {
 			h.drainRecordWorklist(v)
 		}
@@ -1701,7 +1755,7 @@ func (h *Heap) CollectAll() {
 	h.minorTrigger = h.cfg.MinorTrigger
 	h.givingBack = true
 	h.CollectMajor()
-	h.givingBack = false
+	h.givingBack, h.majorInTurn = false, false
 	if h.ended {
 		return
 	}
@@ -2084,6 +2138,18 @@ func (h *Heap) collectMajor() {
 	h.stats.MajorGCs++
 	h.majorEnd = time.Now()
 	h.majorTook = h.majorEnd.Sub(startTime)
+	if !inSteps {
+		// One that took unusually long, since the machine had other work, is not
+		// believed at once.
+		cost := float64(h.majorTook) / float64(max(h.lastMajorInUse, 1<<20))
+		if h.turnCost = min(cost, 2*h.turnCost); h.stats.MajorGCs == 1 {
+			h.turnCost = cost
+		}
+	}
+	if h.majorInTurn = !h.turnMajor; h.turnMajor {
+		h.turnMajor = false
+		h.turnTime -= h.majorTook
+	}
 	rest := h.stepNow().Sub(began) - marked
 	if h.steps.last = inSteps; inSteps {
 		rest += h.steps.spent

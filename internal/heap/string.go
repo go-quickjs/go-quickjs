@@ -15,6 +15,7 @@ func (h *Heap) AllocFlatASCIIBytes(n int) (Ref, []byte, error) {
 		return h.ImmortalRefs().EmptyString, nil, nil
 	}
 	sz := alignUp64(uint64(StringHdrSize)+uint64(n), 8)
+	h.alignLong(sz, KindFlatASCIIString)
 	ref, err := h.allocDynamicNoZero(sz, KindFlatASCIIString)
 	if err != nil {
 		return RefNull, nil, err
@@ -68,6 +69,7 @@ func (h *Heap) AllocFlatUTF8Bytes(byteLen int, utf16Len uint32, flags uint16) (R
 		return h.ImmortalRefs().EmptyString, nil, nil
 	}
 	sz := alignUp64(uint64(FlatUTF8DataOffset)+uint64(byteLen), 8)
+	h.alignLong(sz, KindFlatUTF8String)
 	ref, err := h.allocDynamicNoZero(sz, KindFlatUTF8String)
 	if err != nil {
 		return RefNull, nil, err
@@ -388,6 +390,7 @@ func (h *Heap) FlattenString(ref Ref) (Ref, error) {
 			var err error
 			if isASCII {
 				sz := alignUp64(uint64(StringHdrSize)+uint64(byteLen), 8)
+				h.alignLong(sz, KindFlatASCIIString)
 				flat, err = h.allocDynamicNoZero(sz, KindFlatASCIIString)
 				if err == nil {
 					ptr := h.cage.ptrAt(flat)
@@ -402,6 +405,7 @@ func (h *Heap) FlattenString(ref Ref) (Ref, error) {
 				}
 			} else {
 				sz := alignUp64(uint64(FlatUTF8DataOffset)+uint64(byteLen), 8)
+				h.alignLong(sz, KindFlatUTF8String)
 				flat, err = h.allocDynamicNoZero(sz, KindFlatUTF8String)
 				if err == nil {
 					ptr := h.cage.ptrAt(flat)

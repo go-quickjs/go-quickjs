@@ -741,6 +741,16 @@ func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
   (`TestHeapLOSRoutingAndMarking`).
 - `slowAlloc` finds the next hole, which need not adjoin, in the present block,
   a recyclable one or a free one, or takes the overflow block.
+- **Long bytes begin a line of the cache.** The bytes of a flat string or a
+  `RawArray` of 512 to 8,192 bytes start at a multiple of 64 (`padLong`)
+  where the hole has the room: what goes through them loads 32 bytes at a
+  time, and at any other word half of the loads lie across two lines, for as
+  long as the object lives. The gap before it, 28 bytes on average, holds
+  zeros only where the object is allocated at the cursor (`alignLong`),
+  since `eachObject` goes over it there from the object before. In a hole or
+  an overflow block that `slowAlloc` has taken it holds whatever was there:
+  the span noted begins at the object (`noteSpan`). A large object begins 16
+  bytes past a page, its header's size.
 - **An allocation never collects.** It notes that a collection is due
   (`setDue`), which makes the runtime's next poll come at once, and the
   collection runs at that safepoint. So Go code that allocates and calls no
@@ -1823,6 +1833,32 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
 
 (`TestHeapCollectionTriggers`)
 
+### What a heap keeps when nobody calls it
+
+A heap collects as it allocates. A host that runs one script in each of its
+runtimes and then leaves them alone gives them no occasion to: what the scripts
+let go of stays, and with it the memory kept for objects to come. 200 runtimes
+that had each grown an array to 2,500,000 elements held 12.3 GB so.
+
+**As a turn ends, large garbage goes** (`Heap.TurnEnded`): the large objects the
+turn let go of, and the steps by which its arrays grew, are up to as much as
+lived before. Where a heap has 8 MB of large objects then, and has allocated as
+much of them since its last major collection, or had that one made while a
+script ran, with all that the script held, it is collected at the turn's last
+safepoint. A host that calls often is not to pay for one that does not call
+again: a heap has 4 ms for these collections at first, and a 256th of the time
+that goes by, and none is made that is thought to take more than is left, or
+than 10 ms. Small objects do not count here: those left have come through minor
+collections, and are as likely what the host has loaded as what the turn has let
+go of (`TestCollectedAsTurnsEnd`, `TestTurnLeavesNoLargeGarbage`).
+
+**All heaps of a process together keep 128 MB for large objects to come**
+(`warmOver`). What each keeps goes back by itself only seconds later ([Reserving
+and committing](#reserving-and-committing)), and a host may make hundreds of
+runtimes in that time. One that adds to it past the bound has those looked at
+that have not touched theirs since the last look, which then lose it
+(`TestWarmMemoryOfManyHeaps`).
+
 ### Marking
 
 The heap has a **live color**, `oldA` or `oldB`. A minor collection gives the
@@ -1871,6 +1907,21 @@ are the one shortcut, for a carded store alone, since its cards cover all its
 slots. An array whose store has dirty cards, a store without cards, a cell, a
 function or a payload's owner is scanned whole
 (`TestHeapArrayMixedEdgesAndCards`, `TestHeapSmallAndCardedStores`).
+
+**A large heap's headers are asked for ahead** (`drainAhead`). What marking
+waits for there is the header of each object it finds, which is in no cache. So
+what is found is put aside, eight references at a time; the headers of a full
+batch are asked for together, by the processor's prefetch instruction, and the
+batch before it, whose headers have come meanwhile, is marked. The order in
+which objects are marked is another, what is marked the same (`TestMarkedAhead`).
+Where the headers are in the caches after all, as where many objects refer to a
+few, that only costs. So a heap with 8 MB in use or more is marked in stretches
+of 1,024 objects, each of which is timed, and goes the way on which an object
+took less; the other is tried after 8 stretches, and ever later, up to 128,
+while it is slower (`drainSome`, `TestAheadByTime`). Minor collections, whose
+objects are young and may be in the caches, and major ones, in steps or not,
+decide apart (`TestAheadChosen`). A smaller heap, and one whose checks are on, is
+marked one by one.
 
 ### A minor collection
 

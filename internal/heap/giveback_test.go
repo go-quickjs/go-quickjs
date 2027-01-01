@@ -120,6 +120,65 @@ func TestCollectAllGivesBack(t *testing.T) {
 	}
 }
 
+// TestCollectedAsTurnsEnd: a heap with turnLarge of large objects allocated
+// since its last major collection is collected as the turn ends, as long as that
+// takes no more than a small part of the time.
+func TestCollectedAsTurnsEnd(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{MinorTrigger: 1 << 30, MajorMinBytes: 1 << 30}) // what makes a collection else
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var held []Ref
+	h.TraceRoots = func(v *Visitor) {
+		for _, r := range held {
+			v.VisitRef(r)
+		}
+	}
+	turn := func(bytes uint32, hold bool) bool {
+		t.Helper()
+		for ; bytes != 0; bytes -= 1 << 20 {
+			ref, err := h.AllocRawArray(1 << 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held = append(held, ref)
+		}
+		if !hold {
+			held = nil
+		}
+		n := h.stats.MajorGCs
+		h.TurnEnded()
+		h.Safepoint()
+		return h.stats.MajorGCs != n
+	}
+	if turn(turnLarge/2, true) {
+		t.Error("collected with half as much")
+	}
+	if !turn(turnLarge/2, false) || h.largeObjectBytes != 0 {
+		t.Errorf("%d bytes of dead large objects are left after the turn", h.largeObjectBytes)
+	}
+	// With nothing left to spend, only time gives any, and it is not asked for at
+	// each turn.
+	h.turnTime, h.turnLook = -time.Millisecond, time.Now()
+	if turn(turnLarge, true) {
+		t.Error("collected with no time left for it")
+	}
+	h.turnLook = h.turnLook.Add(-turnShare * turnMost)
+	for i := range quietTurns {
+		if got, want := turn(0, true), i == quietTurns-1; got != want {
+			t.Fatalf("collected %d turns later: %v, want %v", i+1, got, want)
+		}
+	}
+	// What a collection is thought to take is above the most.
+	h.turnCost = 1e6
+	h.turnTime, h.turnLook = turnMost, time.Now().Add(-time.Hour)
+	if turn(turnLarge, true) || h.turnTime != turnMost {
+		t.Errorf("collected for more than %v, or %v are left", turnMost, h.turnTime)
+	}
+}
+
 // TestCollectedWhereQuiet: once two minutes have passed since the last major
 // collection, the end of a turn has the heap collected, whatever it has allocated,
 // and each that finds nothing doubles the wait, to half an hour.

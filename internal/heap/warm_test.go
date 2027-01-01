@@ -83,6 +83,42 @@ func TestIdleWarmMemoryGoesBack(t *testing.T) {
 	h.VerifyHeap()
 }
 
+// TestWarmMemoryOfManyHeaps: once the heaps of a process have warmMost of warm
+// memory together, those that have not touched theirs since the last look have it
+// taken, and one that has keeps it.
+func TestWarmMemoryOfManyHeaps(t *testing.T) {
+	// Serial: the bound is the process's, and other heaps' memory counts.
+	used := warmed(t, nil)
+	var idle []*Heap
+	for range 8 {
+		idle = append(idle, warmed(t, nil))
+		if _, err := used.AllocRawArray(4 << 20); err != nil {
+			t.Fatal(err)
+		}
+		used.CollectMajor()
+	}
+	if n := used.cage.warmBytes(); n == 0 {
+		t.Error("the heap that uses its warm memory has lost it")
+	}
+	all := uint64(0)
+	for _, h := range idle {
+		all += h.cage.warmBytes()
+	}
+	if all > warmMost {
+		t.Errorf("%d heaps that are idle keep %d MB warm, want %d at most", len(idle), all>>20, warmMost>>20)
+	}
+	if n := idle[0].cage.warmBytes(); n != 0 {
+		t.Errorf("the heap idle for longest keeps %d MB", n>>20)
+	}
+	was := warmAll.Load()
+	last := idle[len(idle)-1]
+	kept := int64(last.cage.warmBytes())
+	last.Close()
+	if n := was - warmAll.Load(); n != kept || kept == 0 {
+		t.Errorf("a heap that kept %d bytes warm took %d from the sum as it closed", kept, n)
+	}
+}
+
 // TestWarmMemoryIsLookedAt: a cycle of Go's has the heaps with warm memory
 // looked at, and the look after it comes with the next cycle.
 func TestWarmMemoryIsLookedAt(t *testing.T) {

@@ -113,6 +113,8 @@ const (
 	stepLargeArray = 4096
 	// stepObjects is how many objects a step scans between two looks at the clock.
 	stepObjects = 512
+	// stepRecord is how many objects a record is taken for there.
+	stepRecord = 8
 	// stepsUnknown is the least a heap has in use to be marked in steps that has
 	// had no major collection, which would tell how long one takes.
 	stepsUnknown = 6 << 20
@@ -420,14 +422,23 @@ func (h *Heap) step(most time.Duration) {
 	h.beginStep()
 	v := &Visitor{h: h, isMajor: true, stepping: true}
 	test := h.cfg.Steps.Objects
+	did := 0 // since the last look at the clock
 	for left := test; ; {
 		if test == 0 {
-			h.stepSome(v, stepObjects)
+			if len(h.worklist)+len(h.recordWorklist) == 0 {
+				did = stepObjects // a large array's part
+			}
+			did += h.stepSome(v, stepObjects-min(did, stepObjects-1)) + stepRecord
 		} else {
 			left -= h.stepSome(v, left)
 		}
-		if len(h.worklist)+len(h.recordWorklist)+len(m.large)+len(m.tables) == 0 || test != 0 && left <= 0 || test == 0 && h.stepNow().Sub(start) >= most {
+		if len(h.worklist)+len(h.recordWorklist)+len(m.large)+len(m.tables) == 0 || test != 0 && left <= 0 {
 			break
+		}
+		if test == 0 && did >= stepObjects {
+			if did = 0; h.stepNow().Sub(start) >= most {
+				break
+			}
 		}
 	}
 	h.stepLoose(v)
@@ -450,7 +461,7 @@ func (h *Heap) stepSome(v *Visitor, n int) int {
 	switch {
 	case len(h.worklist) != 0:
 		v.budget = n + 1
-		h.drainWorklistFast(v)
+		h.drainSome(v)
 		return max(n+1-v.budget, 1)
 	case len(h.recordWorklist) != 0:
 		at := len(h.recordWorklist) - 1

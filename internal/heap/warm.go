@@ -2,6 +2,7 @@ package heap
 
 import (
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,17 @@ const warmIdle = 10 * time.Second
 // warmLooks is how many spans are looked at for the smallest that does.
 const warmLooks = 16
 
+// warmMost is how much of such memory the heaps of a process have together before
+// those that have not touched theirs since the last look give it back, which are
+// looked at then, without a wait for Go's cycle (warmOver): a host that
+// makes one runtime after another, each of which has let go of a large array,
+// would keep what all of them let go of at once.
+const warmMost = 128 << 20
+
+// warmAll is what the warm spans of all heaps hold, and warmNext what they do as
+// they are next looked at.
+var warmAll, warmNext atomic.Int64
+
 // warmSpans is the committed memory of a cage's dead large objects.
 type warmSpans struct {
 	mu    sync.Mutex
@@ -40,6 +52,7 @@ type warmSpans struct {
 
 	listed bool      // it is in warmCages
 	seen   uint32    // uses at the last look
+	overs  uint32    // uses at warmOver's last
 	since  time.Time // of the first look that found them so
 }
 
@@ -79,6 +92,7 @@ func lookAtWarm(now time.Time) {
 	list := warmCages.list
 	warmCages.list, warmCages.asked = nil, false
 	warmCages.Unlock()
+	warmNext.Store(warmMost)
 	kept := list[:0]
 	for _, p := range list {
 		if c := p.Value(); c != nil && c.giveBackIdle(now) {
@@ -92,6 +106,37 @@ func lookAtWarm(now time.Time) {
 	defer warmCages.Unlock()
 	warmCages.list = append(warmCages.list, kept...)
 	askWarmLook()
+}
+
+// warmOver is called, without its lock, as a cage has come to have more warm
+// spans. Where all heaps' have come to warmMost, those that have not been
+// touched since the last look go back. What is left is in use, and the next look
+// comes with an eighth of warmMost more.
+func warmOver() {
+	if warmAll.Load() < max(warmNext.Load(), warmMost) {
+		return
+	}
+	warmCages.Lock()
+	list := slices.Clone(warmCages.list)
+	warmCages.Unlock()
+	for _, p := range list {
+		if c := p.Value(); c != nil {
+			c.giveBackUntouched()
+		}
+	}
+	warmNext.Store(warmAll.Load() + warmMost/8)
+}
+
+// giveBackUntouched gives c's warm spans back if they have not been touched since
+// the last call.
+func (c *cage) giveBackUntouched() {
+	w := &c.warm
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.bytes != 0 && w.overs == w.uses {
+		c.giveBackWarm()
+	}
+	w.overs = w.uses
 }
 
 // giveBackIdle gives c's warm spans back to the system if they have not been
@@ -110,9 +155,16 @@ func (c *cage) giveBackIdle(now time.Time) bool {
 	case now.Sub(w.since) < warmIdle:
 		return true
 	}
-	// What the system does not take stays, and is not asked for again until
-	// the heap has touched the spans.
 	w.listed = false
+	c.giveBackWarm()
+	return false
+}
+
+// giveBackWarm gives c's warm spans, whose lock is held, back to the system.
+// What it does not take stays, and is not asked for again until the heap has
+// touched the spans.
+func (c *cage) giveBackWarm() {
+	w := &c.warm
 	kept, gave := w.spans[:0], uint64(0)
 	for _, sp := range w.spans {
 		if c.hooks.decommit(c.mem[sp.off:sp.off+sp.size]) != nil {
@@ -122,13 +174,23 @@ func (c *cage) giveBackIdle(now time.Time) bool {
 		w.gone = append(w.gone, sp)
 		gave += sp.size
 	}
-	w.spans, w.bytes = kept, w.bytes-gave
+	w.spans = kept
+	c.addWarm(-int64(gave))
 	if gave != 0 {
 		w.left.Store(true)
 		c.owner.set.gaveBack(gave)
 	}
 	runtime.KeepAlive(c.owner)
-	return false
+}
+
+// addWarm has the warm spans, whose lock is held, hold n bytes more. The
+// mappings know of them too, for a heap that is let go of without a Close.
+func (c *cage) addWarm(n int64) {
+	c.warm.bytes += uint64(n)
+	if c.hooks == nil {
+		c.owner.set.warm.Add(n)
+		warmAll.Add(n)
+	}
 }
 
 // settleWarm has the cage count what giveBackIdle took of it as free.
@@ -154,7 +216,8 @@ func (c *cage) takeGone() {
 // closeWarm has no other goroutine touch the cage's memory from here on.
 func (c *cage) closeWarm() {
 	c.warm.mu.Lock()
-	c.warm.spans, c.warm.gone, c.warm.bytes = nil, nil, 0
+	c.warm.spans, c.warm.gone = nil, nil
+	c.addWarm(-int64(c.warm.bytes))
 	c.warm.mu.Unlock()
 }
 
@@ -188,7 +251,7 @@ func (c *cage) takeWarm(size uint64) (off uint64, ok bool) {
 		sp.off += size
 		sp.size -= size
 	}
-	w.bytes -= size
+	c.addWarm(-int64(size))
 	w.uses++
 	w.mu.Unlock()
 	return off, true
@@ -205,9 +268,10 @@ func (c *cage) keepWarm(sp cageSpan, most uint64) bool {
 		return false
 	}
 	w.spans = insertSpan(w.spans, sp)
-	w.bytes += sp.size
+	c.addWarm(int64(sp.size))
 	c.watchWarm()
 	w.mu.Unlock()
+	warmOver()
 	return true
 }
 
@@ -229,7 +293,7 @@ func (c *cage) trimWarm(most uint64) {
 			continue
 		}
 		c.committedBytes -= sp.size
-		w.bytes -= sp.size
+		c.addWarm(-int64(sp.size))
 		c.insertFreeLOSSpan(sp.off, sp.size)
 	}
 	w.spans = kept

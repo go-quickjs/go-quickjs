@@ -1936,7 +1936,7 @@ func (r *Runtime) endTurn() {
 		r.turnCachesAway()
 		r.idleLook()
 		if r.heap != nil {
-			r.heap.Polled()
+			r.heap.TurnEnded()
 		}
 		if jitReturnedToHost != nil {
 			jitReturnedToHost(r)
