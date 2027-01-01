@@ -388,6 +388,30 @@ err := v.Decode(&out)
 Decoding into `any` produces the natural Go form: `nil`, `bool`, `float64`,
 `string`, `[]any` or `map[string]any`.
 
+### What a read costs
+
+`Get`, `Index` and a call give a `Value`. A number or a boolean is in the `Value`
+itself and costs next to nothing. One that names a string or an object keeps it
+alive in the runtime for as long as the host has the `Value`, which costs some
+memory on Go's heap and, once the host has dropped it, some of the next
+collection's work: several times what the read does by itself. So a host that
+reads a lot keeps what it has read, and does not ask for it again.
+
+`Decode` is for convenience: it fills in a Go type with one call, and takes about
+as long as the reads it stands for.
+
+A host that only passes a large answer on, as JSON, has the script make the text
+and reads one string:
+
+```go
+v, err := rt.Eval(`JSON.stringify(answer)`)
+body := v.String()
+```
+
+For an object with some dozens of fields that is a third of what it takes to read
+them one by one. Where Go needs the fields themselves it is no gain: to parse the
+text again costs more than the reads do.
+
 ### The zero Value
 
 The zero `quickjs.Value` -- a field the host never set, or what a call that

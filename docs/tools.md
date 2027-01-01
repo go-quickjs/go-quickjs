@@ -1557,6 +1557,8 @@ without. A lane goes by the lines, and a program without one judges nothing.
 It is set by hand. `QUICKJS_TEST_IDLE_PROCESS` makes the children of
 internal/gopace's `TestIdleProcessGivesBack`, and `QUICKJS_TEST_GO_CYCLES` those of
 `TestGoCyclesForWhatDied`, and says how many runtimes each has and how long they work.
+`QUICKJS_TEST_HOST_VALUES` makes the children of the root package's
+`TestHostsValuesHaveALimit`, and says how each is given its values.
 `QUICKJS_TEST_GO_TOLD=1` makes the child of `TestGoIsToldWhatDied`, which has a
 collector of its own.
 `QUICKJS_TEST_EVALUATED_TREES=1` makes the child of
