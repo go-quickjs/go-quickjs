@@ -80,6 +80,7 @@ TestJITClosuresOfOneCode 21
 TestJITKeptArgumentsKinds 21
 TestJITPrivateAccessors 21
 TestNumberFormattingMatchesExactDigits 21
+TestFirstRuntimeInABubble 21
 TestJITCallStateLiveInSets 20
 TestJITCallsKeepOperands 20
 TestJITFrameRoomAtLoopStart 20
@@ -88,6 +89,8 @@ TestJITIdleBurstsCompile 19
 TestJITInlinedCalleesFunction 19
 TestJITLiteralsUpvalueAddsPushes 19
 TestJITRegExpGlueMatchSplitSearchSemantics 19
+TestBuiltinsTellOfWhatTheyStore 19
+TestStackGrows 19
 TestJITGlobalCells 18
 TestJITOperatorSweep 18
 TestHandlersHoldWhatTheyRead 17
@@ -108,6 +111,7 @@ TestJITOperandOrder 14
 TestJITBudgetInRegisterCounted 13
 TestJITEarlyResult 13
 TestRegNativeDeepConstructions 13
+TestNamesOfAProgramRunTwice 13
 TestAsmJITStackPositions 12
 TestCallbacksCollect 12
 TestJITFrameLimitDepth 12
@@ -156,6 +160,7 @@ TestJITTemplateWithoutCodeCountsForNothing 8
 TestJITViewlessCalls 8
 TestJITWeakMapSetKeepsKeyValues 8
 TestNoSiteLeft 8
+TestIndexReadsUpALongChain 8
 TestAsmJIT 7
 TestBridgeStackClosureHeldTail 7
 TestJITBigIntsRandom 7
@@ -216,6 +221,7 @@ TestJITRealmsHaveTheirOwnCode 5
 TestJITStoredAnswers 5
 TestJITTailGiveKeepsOperands 5
 TestJITTailGivesBridged 5
+TestCursorMix 5
 TestJITCompareKeepsOperands 4
 TestJITEndedLevelIsNoView 4
 TestJITProgramsLeaveNoLearning 4
@@ -328,3 +334,4 @@ TestStrAppend 1
 TestStringCutsUnderALimit 1
 TestStringRoutinesGenerated 1
 TestTypedArrayFromEndlessIterable 1
+TestArrayChangedMidway 1

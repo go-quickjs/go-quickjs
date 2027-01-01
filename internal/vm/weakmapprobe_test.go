@@ -3,6 +3,7 @@ package vm
 import (
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -99,7 +100,10 @@ func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
 			defer r.heap.CloseHandleScope(r.heap.OpenHandleScope())
 			owner, m := newTestWeakMap(r)
 			r.heap.PinRef(heap.Ref(owner))
-			const n = 20
+			n := 20
+			if strings.HasPrefix(what, "one value") {
+				n = 60 // of which one lies each way: a key's place is by its address, which differs
+			}
 			keys, late, vals, ids := make([]Value, n), make([]Value, n), make([]Value, n), make([]Value, n)
 			for i := range keys {
 				keys[i] = Obj(r.newObj(0, ClassObject))

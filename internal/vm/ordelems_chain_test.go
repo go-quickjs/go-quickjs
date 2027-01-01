@@ -139,7 +139,7 @@ func indexLongChains(t *testing.T, r *Runtime) {
 func TestIndexReadsUpALongChain(t *testing.T) {
 	t.Parallel()
 	inSmallStack(t, func(t *testing.T) {
-		for _, native := range []bool{true, false} {
+		for _, native := range nativeModes {
 			r := newTestRuntime(t, Config{}.withNative(native))
 			indexLongChains(t, r)
 			r.Close()

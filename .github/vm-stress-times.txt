@@ -56,6 +56,7 @@ TestJITRegCallRoom 25 own
 TestJITKeptArgumentsKinds 25
 TestJITMeterCountsNativeValues 25 own
 TestJITBindingCopies 24 own
+TestBuiltinsTellOfWhatTheyStore 24
 TestJITDepthLimitViews 23 own
 TestJITLoopCallbackOwnName 23 own
 TestJITAnswerUnderAView 21 own
@@ -83,6 +84,7 @@ TestJITFrameSlotsUnderALimit 15 own
 TestJITParkedPoolsOfInlinedCallees 15 own
 TestJITCompilesOnceForManySites 15
 TestCallbacksCollect 15
+TestFirstRuntimeInABubble 15
 TestArrayRoomRandom 14
 TestJITCellsBack 14 own
 TestJITCodeIsOfItsFunctionsRealm 14 own
@@ -104,6 +106,7 @@ TestJITLoopCallbackShown 12 own
 TestJITOperatorSweep 12
 TestNoReferenceInFuncValues 12
 TestJITHeapSamplerStacks 12
+TestStackGrows 12
 TestJITSpreadCallWaysOut 11 own
 TestBaselineTieredStress 10
 TestJITArrowGetterAgrees 10 own
@@ -131,6 +134,7 @@ TestJITTurnBindings 8 own
 TestDroppedRuntimesOfALargeHost 8
 TestJITEndedLevelIsNoView 8
 TestJITLoopFrameReceiver 8 own
+TestCursorMix 8
 TestJITComparePlain 7 own
 TestJITCompileWork 7 big own
 TestJITFrameFunctions 7 own
@@ -141,6 +145,7 @@ TestStringCutLoopStaysLinear 7
 TestBaselinePieceRoom 7
 TestLengthRaisedOverRoom 7
 TestJITGatherStopped 7 own
+TestIndexReadsUpALongChain 7
 TestJITAssignedParameterCopied 6 own
 TestJITCallStateLive 6 own
 TestJITClosuresOfOneCode 6 own
@@ -159,6 +164,7 @@ TestStringCutsUnderALimit 6
 TestJITCodeLetsClassesGo 6
 TestJITMegamorphicStoreFillsItsEntry 6
 TestJITSpreadCallIterated 6
+TestArrayChangedMidway 6
 TestBridgeStackClosureHeldTail 5
 TestJITBigLeaf 5
 TestJITContextFrameKinds 5

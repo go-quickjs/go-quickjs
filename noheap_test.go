@@ -104,77 +104,80 @@ func TestMapWithNoRoomToGrow(t *testing.T) {
 	refused := errors.New("no such piece")
 	const full = 1 << 18 // the entries that an index of 4 MB holds
 	const kinds = `
-		var m = new Map, s = new Set, at = i => i % 3 ? i : "k" + i;
+		var m = new %s, at = i => i %% 3 ? i : "k" + i;
 		function whole(from, to) {
-			if (m.size !== to - from || s.size !== to - from) return "sizes " + m.size + ", " + s.size;
+			const map = m instanceof Map;
+			if (m.size !== to - from) return "size " + m.size;
 			let i = from;
-			for (const [k, v] of m) { if (k !== at(i) || v !== i * 2) return "Map entry " + i + " is " + k + ", " + v; i++ }
-			i = from;
-			for (const k of s) { if (k !== at(i)) return "Set entry " + i + " is " + k; i++ }
+			for (const e of m) {
+				const k = map ? e[0] : e;
+				if (k !== at(i) || map && e[1] !== i * 2) return "entry " + i + " is " + e;
+				i++;
+			}
 			for (i = 0; i < to + 5; i++) {
 				const has = i >= from && i < to;
-				if (m.has(at(i)) !== has || m.get(at(i)) !== (has ? i * 2 : undefined) || s.has(at(i)) !== has) return i + " is " + (has ? "gone" : "there");
+				if (m.has(at(i)) !== has || map && m.get(at(i)) !== (has ? i * 2 : undefined)) return i + " is " + (has ? "gone" : "there");
 			}
 			return "whole";
 		}`
-	for _, kind := range []string{"m.set(at(n), n * 2)", "s.add(at(n))"} {
-		for nth := 1; nth <= 2; nth++ { // the index, or the entries' numbers beside it
-			t.Run(fmt.Sprintf("%s, refused at %d", kind, nth), func(t *testing.T) {
-				t.Parallel()
-				asked, from := 0, 1<<30
-				rt := New(func(c *config) {
-					c.heapHooks = &heap.ReserveHooks{RoomForGo: func(size uint64) error {
-						if size < 4<<20 {
-							return nil // out of the room that Go is left
-						}
-						if asked++; asked >= from {
-							return refused
-						}
-						return nil
-					}}
-				})
-				defer rt.Close()
-				eval := func(src, want string) {
-					t.Helper()
-					if v, err := rt.Eval(src); err != nil || v.String() != want {
-						t.Fatalf("%s: %v, %v, want %s", src, v, err, want)
+	for kind, put := range map[string]string{"Map": "m.set(at(n), n * 2)", "Set": "m.add(at(n))"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			asked, from := 0, 1<<30
+			rt := New(func(c *config) {
+				c.heapHooks = &heap.ReserveHooks{RoomForGo: func(size uint64) error {
+					if size < 4<<20 {
+						return nil // out of the room that Go is left
 					}
+					if asked++; asked >= from {
+						return refused
+					}
+					return nil
+				}}
+			})
+			defer rt.Close()
+			eval := func(src, want string) {
+				t.Helper()
+				if v, err := rt.Eval(src); err != nil || v.String() != want {
+					t.Fatalf("%s: %v, %v, want %s", src, v, err, want)
 				}
-				eval(kinds+fmt.Sprintf(`; for (var n = 0; n < %d; n++) { m.set(at(n), n * 2); s.add(at(n)) } whole(0, n)`, full), "whole")
+			}
+			eval(fmt.Sprintf(kinds+"; for (var n = 0; n < %d; n++) %s; whole(0, n)", kind, full, put), "whole")
+			for nth := 1; nth <= 2; nth++ { // the index, or the entries' numbers beside it
 				asked, from = 0, nth
-				_, err := rt.Eval(kind)
+				_, err := rt.Eval(put)
 				if !errors.Is(err, ErrMemoryLimit) || !errors.Is(err, refused) || asked < nth {
-					t.Fatalf("with no room to grow: %v after %d looks, want %v and %v", err, asked, ErrMemoryLimit, refused)
+					t.Fatalf("refused at %d: %v after %d looks, want %v and %v", nth, err, asked, ErrMemoryLimit, refused)
 				}
 				eval("whole(0, n)", "whole")
 				eval("new Map([[1, 2]]).set(3, 4).size + new Set([1]).add(2).size", "4")
-				from = 1 << 30
-				eval("m.set(at(n), n * 2); s.add(at(n)); n++; whole(0, n)", "whole")
-				from = 0
-				asked = 0
-				eval(fmt.Sprintf("for (var d = 0; d < %d; d++) { m.delete(at(d)); s.delete(at(d)) } whole(d, n)", full/2+100), "whole")
-				if asked == 0 || asked > 10 {
-					t.Errorf("the system was asked %d times for smaller indexes, want once or twice for each", asked)
-				}
-				if nth != 1 || kind[0] != 'm' {
-					return
-				}
-				// One of four times as many whose index stays as most are deleted, and whose
-				// entries do not fill it as they come again: it is for their numbers alone
-				// that there is no room.
-				from = 1 << 30
-				eval(fmt.Sprintf("s = 0; m = new Map; for (n = 0; n <= %d; n++) m.set(n, n); m.size - n", 2*full), "0")
-				from = 0
-				_, err = rt.Eval("for (d = 0; m.size >= " + fmt.Sprint(full/2) + "; d++) m.delete(d); for (;; n++) m.set(n, n)")
-				if !errors.Is(err, refused) {
-					t.Errorf("with no room for more numbers: %v, want %v", err, refused)
-				}
-				eval(fmt.Sprintf(`
-					let i = d;
-					for (const [k, v] of m) { if (k !== i || v !== i) break; i++ }
-					i === n && m.size === n - d && m.size > %d && m.size < %d && !m.has(n) && m.get(n - 1) === n - 1`, full, 4*full), "true")
-			})
-		}
+			}
+			from = 1 << 30
+			eval(put+"; n++; whole(0, n)", "whole")
+			from = 0
+			asked = 0
+			eval(fmt.Sprintf("for (var d = 0; d < %d; d++) m.delete(at(d)); whole(d, n)", full/2+100), "whole")
+			if asked == 0 || asked > 5 {
+				t.Errorf("the system was asked %d times for a smaller index, want once or twice", asked)
+			}
+			if kind != "Map" {
+				return
+			}
+			// One of four times as many whose index stays as most are deleted, and whose
+			// entries do not fill it as they come again: it is for their numbers alone
+			// that there is no room.
+			from = 1 << 30
+			eval(fmt.Sprintf("m = new Map; for (n = 0; n <= %d; n++) m.set(n, n); m.size - n", 2*full), "0")
+			from = 0
+			_, err := rt.Eval("for (d = 0; m.size >= " + fmt.Sprint(full/2) + "; d++) m.delete(d); for (;; n++) m.set(n, n)")
+			if !errors.Is(err, refused) {
+				t.Errorf("with no room for more numbers: %v, want %v", err, refused)
+			}
+			eval(fmt.Sprintf(`
+				let i = d;
+				for (const [k, v] of m) { if (k !== i || v !== i) break; i++ }
+				i === n && m.size === n - d && m.size > %d && m.size < %d && !m.has(n) && m.get(n - 1) === n - 1`, full, 4*full), "true")
+		})
 	}
 }
 

@@ -15,6 +15,8 @@ TestLongAsyncGeneratorQueue 18
 TestCallbackWithNoScriptBetween 16
 TestEveryEntry 14
 TestNumericFolds 14
+TestMapWithNoRoomToGrow 9
+TestEveryEntryOfTheHostsCode 9
 TestEveryWayOutReleasesTheHeap 8
 TestContextStacks 8
 TestTreeTierMatchesInterpreter 8
@@ -32,6 +34,8 @@ TestJITCapturedLocals 5
 TestJITMemoryLimitOption 5
 TestPureRecursionDepth 5
 TestNoTestSetsAProcessSwitch 5
+TestErrorsOfEveryMethodAreHeld 5
+TestHostCallAtTheLimits 5
 TestJSONNestingIsBounded 4
 TestJITTopLevel 4
 TestCallThroughTree 4

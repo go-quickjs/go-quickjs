@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -221,6 +222,14 @@ var waitShapes = []struct{ src, want string }{
 	{"(function () { let p = new Proxy(see, { apply(f) { f() } }); see(); p(); see() })()", "open held open"},
 }
 
+// compiledEntries is how often rt's compiled code has been entered, by Go and by the
+// handlers, baseline code's entries not among them, which holds no more than they do.
+func compiledEntries(rt *quickjs.Runtime) uint64 {
+	r := hostaccess.VM(rt)
+	byHandlers, _, _ := r.JITBridgeCounts()
+	return r.JITStats().Entries + byHandlers
+}
+
 func TestWhatWaitsBelow(t *testing.T) {
 	t.Parallel()
 	for name, opts := range map[string][]quickjs.Option{"interpreter": nil, "jit": jitOnTheSpot} {
@@ -252,15 +261,33 @@ func TestWhatWaitsBelow(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				judged := 0
 				for i := range runs {
 					w.found = nil
+					before := compiledEntries(rt)
 					if _, err := rt.RunProgram(p); err != nil {
 						t.Fatal(err)
 					}
-					// Compiled by the third run, and typed code at once, it is a holder.
-					if got := strings.Join(w.found, " "); got != c.want && (name != "jit" || i < 2 && !strings.Contains(c.src, "use asm")) {
+					// Compiled code is a holder, and typed code is from its first call.
+					if name == "jit" && (compiledEntries(rt) != before || strings.Contains(c.src, "use asm")) {
+						continue
+					}
+					judged++
+					// Each run's class has a prototype of its own. From the second such class
+					// that is made of one template on, an object keeps its prototype itself
+					// (ctorRoot, newPolyObject): in the third run, since a Program keeps its
+					// templates from the second on. A site has no cache of what is up such an
+					// object's chain, and a getter that getProp finds is held.
+					if i > 1 && strings.Contains(c.src, "class A { get a()") {
+						continue
+					}
+					if got := strings.Join(w.found, " "); got != c.want {
 						t.Fatalf("run %d: %s, want %s", i, got, c.want)
 					}
+				}
+				// Only QJS_JIT_STRESS's threshold compiles what runs the first time.
+				if judged < 2 && !strings.Contains(c.src, "use asm") && !strings.Contains(os.Getenv("QJS_JIT_STRESS"), "threshold") {
+					t.Errorf("%d of %d runs entered no compiled code, want 2 or more", judged, runs)
 				}
 			})
 		}
@@ -350,6 +377,9 @@ func TestWhatWaitsBelowRunJobs(t *testing.T) {
 // the handlers make themselves are none, though they were at first.
 func TestWhatWaitsBelowCompiled(t *testing.T) {
 	t.Parallel()
+	if interpreterAgain(jitOnTheSpot) {
+		t.Skip("the build has no JIT, and TestWhatWaitsBelow has the interpreter")
+	}
 	for _, c := range waitShapes {
 		t.Run(c.src, func(t *testing.T) {
 			t.Parallel()
@@ -377,8 +407,8 @@ func TestWhatWaitsBelowCompiled(t *testing.T) {
 				t.Fatal(err)
 			}
 			n := 3000
-			if strings.Contains(c.src, "deep") || interpreterAgain(jitOnTheSpot) {
-				n = 3 // the many are for the JIT to compile
+			if strings.Contains(c.src, "deep") {
+				n = 3
 			}
 			for range 2 {
 				if _, err := f.Call(n); err != nil {

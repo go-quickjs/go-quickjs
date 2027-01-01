@@ -6,16 +6,19 @@
 // built-in itself can have told of what it put there since. minor() is that collection; to
 // a runtime it does nothing for, the same case gives the answer wanted.
 "use strict";
-const N = 2000, FROM = 1600;
+// A short run has storages half as long, which is long enough for the heap to have cards
+// of their parts, and not each remembered whole.
+const N = short ? 1000 : 2000, FROM = N * 4 / 5;
 
 // mk is an element: an object of its own with a string of its own.
 const mk = (i) => ({ i, s: "s" + i });
-// at is f with a collection before some of its late calls.
+// at is f with a collection before some of its late calls: two near the end, for a storage
+// that grew since those before is young until it has been through two.
 const at = (f) => {
   let calls = 0;
   return function (...args) {
     calls++;
-    if (calls === 1100 || calls === FROM || calls === 1900) minor();
+    if (calls === N * 11 / 20 || calls === FROM || calls === N * 37 / 40 || calls === N * 19 / 20) minor();
     return f.apply(this, args);
   };
 };
@@ -48,7 +51,9 @@ const on = (v, f) => { f(v); return v; };
 // down is an order in which the young come first, each comparison's answer an object's.
 const down = (x, y) => y.i - x.i;
 
-// A case is a function, or a list of them, that gives what is looked at afterwards.
+// A case is a function, or a list of them, that gives what is looked at afterwards. The
+// first of a list is one in which a collection falls while the built-in fills what it gives,
+// where there is one: a short run asks that one alone.
 // A symbol's name follows its holder's with no dot.
 const join = (prefix, k) => (k[0] === "[" ? prefix.replace(/\.$/, "") : prefix) + k;
 const cases = {};
@@ -67,7 +72,7 @@ of("Array.", {
 of("Array.prototype.", {
   at: () => mixed().at(-1),
   concat: [() => named().concat(tail()), () => mixed().concat(tail(), mk(1), tail()), () => [].concat(...list(N, (i) => [mk(i)]), named())],
-  copyWithin: [() => mixed().copyWithin(0, 1500), () => mixed().copyWithin(1000, 1700, 1900), () => on(old(), (a) => { a[1] = mk(7); a.copyWithin(1200, 0, 10); })],
+  copyWithin: [() => mixed().copyWithin(0, N * 3 / 4), () => mixed().copyWithin(1000, 1700, 1900), () => on(old(), (a) => { a[1] = mk(7); a.copyWithin(1200, 0, 10); })],
   entries: () => [...mixed().entries()],
   every: () => on([], (out) => mixed().every(at((x) => out.push(mk(x.i))))),
   fill: [() => old().fill(mk(3)), () => old().fill(mk(4), 700, 900), () => on(old(), (a) => { a.length = 5000; a.fill(mk(5), 3000); })],
@@ -76,7 +81,7 @@ of("Array.prototype.", {
   findIndex: () => [mk(1), mixed().findIndex((x) => x.i === N - 1)],
   findLast: () => mixed().findLast((x) => x.i === N - 1),
   findLastIndex: () => [mk(1), mixed().findLastIndex((x) => x.i === 5)],
-  flat: [() => list(N, (i) => i % 3 ? mk(i) : [mk(i), [mk(i + 1)]]).flat(), () => named().flat(), () => [old(900), named(), tail()].flat(2)],
+  flat: [() => named().flat(), () => list(N, (i) => i % 3 ? mk(i) : [mk(i), [mk(i + 1)]]).flat(), () => [old(900), named(), tail()].flat(2)],
   flatMap: [() => list().flatMap(at((x) => [x, mk(x.i)])), () => list().flatMap(at((x) => mk(x.i))), () => named().flatMap((x) => x)],
   forEach: () => on([], (out) => mixed().forEach(at((x) => out.push(mk(x.i))))),
   includes: () => { const a = mixed(); return [a, a.includes(a[N - 1])]; },
@@ -91,18 +96,18 @@ of("Array.prototype.", {
   reduceRight: () => list().reduceRight(at((out, x) => { out.push(mk(x.i)); return out; }), []),
   reverse: [() => mixed().reverse(), () => on(mixed(), (a) => { delete a[1]; a.reverse(); })],
   shift: [() => on(mixed(), (a) => each(200, () => a.shift())), () => on(mixed(), (a) => each(N - 300, (i) => { a.shift(); if (i % 9 === 0) a.push(mk(i)); }))],
-  slice: [() => mixed().slice(), () => mixed().slice(5), () => named().slice(1), () => mixed().slice(-390)],
+  slice: [() => named().slice(1), () => mixed().slice(), () => mixed().slice(5), () => mixed().slice(-390)],
   some: () => on([], (out) => mixed().some(at((x) => { out.push(mk(x.i)); }))),
   sort: [() => mixed().sort(down), () => mixed().sort((x, y) => { const d = [y.i - x.i]; return d[0]; }), () => mixed().sort(at(down)), () => on(list(N, (i) => ({ i, toString: () => String(9000 - i) })), (a) => { aged(a); a[N - 1] = { i: -1, toString: () => "0" }; a.sort(); })],
   splice: [() => on(mixed(), (a) => a.splice(10, 5)), () => on(mixed(), (a) => a.splice(10, 5, ...tail())), () => on(old(), (a) => a.splice(700, 300, ...tail())), () => mixed().splice(3, N - 10), () => on(mixed(), (a) => a.splice(1, N - 300))],
   toLocaleString: () => list(N, (i) => ({ toLocaleString: at(() => "l" + i) })).toLocaleString(),
-  toReversed: [() => mixed().toReversed(), () => named().toReversed()],
-  toSorted: [() => mixed().toSorted(down), () => named().toSorted(), () => named().toSorted(down), () => named().toSorted(at(down)), () => named().toSorted((x, y) => { const d = [y.i - x.i]; return d[0]; })],
-  toSpliced: [() => mixed().toSpliced(10, 5, ...tail()), () => named().toSpliced(1, 2, mk(9)), () => named().toSpliced(1900, 2, ...tail())],
+  toReversed: [() => named().toReversed(), () => mixed().toReversed()],
+  toSorted: [() => named().toSorted(down), () => mixed().toSorted(down), () => named().toSorted(), () => named().toSorted(at(down)), () => named().toSorted((x, y) => { const d = [y.i - x.i]; return d[0]; })],
+  toSpliced: [() => named().toSpliced(1, 2, mk(9)), () => mixed().toSpliced(10, 5, ...tail()), () => named().toSpliced(1900, 2, ...tail())],
   toString: () => list(N, (i) => ({ toString: at(() => "t" + i) })).toString(),
   unshift: [() => on(mixed(), (a) => a.unshift(...tail())), () => on(mixed(), (a) => each(300, (i) => a.unshift(mk(i))))],
   values: () => [...mixed().values()],
-  with: [() => mixed().with(3, mk(-3)), () => named().with(3, mk(-3))],
+  with: [() => named().with(3, mk(-3)), () => mixed().with(3, mk(-3))],
 });
 no("gives a word of its receiver, and makes and writes nothing", "", "Array.isArray Array[Symbol.species]");
 
@@ -363,7 +368,8 @@ const unlisted = () => {
   return out.join("\n");
 };
 
-// shown is all there is to read of v.
+// shown is all there is to read of v. Of every case it takes longer than the built-in does,
+// so that it goes by loops and calls nothing back.
 const shown = (v) => {
   const seen = new Map();
   const show = (v) => {
@@ -376,9 +382,18 @@ const shown = (v) => {
     }
     if (seen.has(v)) return "#" + seen.get(v);
     seen.set(v, seen.size);
-    if (v instanceof Map) return "Map(" + [...v].map(([k, x]) => show(k) + "=>" + show(x)).join() + ")";
-    if (v instanceof Set) return "Set(" + [...v].map(show).join() + ")";
-    return (Array.isArray(v) ? "[" : "{") + Reflect.ownKeys(v).filter((k) => k !== "callee").map((k) => String(k) + ":" + show(v[k])).join() + "}";
+    let out;
+    if (v instanceof Map) {
+      out = "Map(";
+      for (const [k, x] of v) out += show(k) + "=>" + show(x) + ",";
+    } else if (v instanceof Set) {
+      out = "Set(";
+      for (const x of v) out += show(x) + ",";
+    } else {
+      out = Array.isArray(v) ? "[" : "{";
+      for (const k of Reflect.ownKeys(v)) if (k !== "callee") out += (typeof k === "symbol" ? String(k) : k) + ":" + show(v[k]) + ",";
+    }
+    return out + "}";
   };
   return show(v);
 };
@@ -386,7 +401,7 @@ const shown = (v) => {
 // names is every case's, a built-in's second one with its number.
 const table = new Map();
 for (const name in cases) [cases[name]].flat().forEach((f, i) => table.set(i ? name + " " + (i + 1) : name, f));
-const names = () => [...table.keys()].join("\n");
+const names = () => [...table.keys()].filter((name) => !short || !/ \d+$/.test(name)).join("\n");
 
 // start begins the case; once its jobs have run, finish collects, makes others in the place
 // of whatever was let go, collects, and gives all of what the case gave.

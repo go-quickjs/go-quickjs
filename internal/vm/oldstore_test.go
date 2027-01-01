@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
 //go:embed testdata/oldstores.js
@@ -21,9 +25,17 @@ var oldStores string
 // that it knows nothing of fails.
 //
 // Each case is asked of collections at a stroke, each of which begins with a look for a
-// young object that an old one has with nobody told, and of a mark held open; where the
-// process's own settings collect or mark, of those too. Its answer is compared with that of
-// a runtime in which the collections it asks for are not made.
+// young object that an old one has with nobody told, and of a mark held open. Its answer is
+// compared with that of a runtime in which the collections it asks for are not made.
+//
+// Where the process's own settings collect or mark, each is asked of those alone. Under
+// QJS_GC_STRESS, which CI's jobs of marks held open and of what died left as it was set,
+// a pass says nothing of stores that nobody told of, since a collection at every safepoint
+// leaves hardly an element young by the time it is stored: it says that no reference to the
+// dead is read. The jobs without it are those that find such a store.
+//
+// With -short a built-in's second case and those after it are left out, and the storages are
+// half as long: each built-in is asked still, by its first.
 func TestBuiltinsTellOfWhatTheyStore(t *testing.T) {
 	t.Parallel()
 	modes := map[string]testConfig{
@@ -31,11 +43,12 @@ func TestBuiltinsTellOfWhatTheyStore(t *testing.T) {
 		"a mark held open":        {heapSteps: &heap.StepMode{On: true, Small: true, Every: 1, Objects: 300, Hold: 3}, heapChecks: &heap.Checks{Poison: true}},
 	}
 	if !countsJudged() {
-		modes["the process's settings"] = testConfig{}
+		modes = map[string]testConfig{"the process's settings": {}}
 	}
 	// What makes no collection but a runtime's ordinary ones gives the answer wanted.
 	ordinary := testConfig{heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{}}
 	plain, run := oldStoresIn(t, ordinary, false)
+	defer plain.Close()
 	if left := plain.toGoString(t, run("unlisted()")); left != "" {
 		t.Errorf("testdata/oldstores.js is not in step with the realm:\n%s", left)
 	}
@@ -55,11 +68,23 @@ func TestBuiltinsTellOfWhatTheyStore(t *testing.T) {
 	}
 }
 
+// oldStoresProgram is testdata/oldstores.js compiled, which every case's runtimes run.
+var oldStoresProgram = sync.OnceValue(func() *bytecode.Function {
+	prog, err := parser.Parse(oldStores, parser.Options{})
+	if err != nil {
+		panic(err)
+	}
+	fn, err := compiler.Compile(prog, compiler.Options{Source: "oldstores.js", Text: oldStores})
+	if err != nil {
+		panic(err)
+	}
+	return fn
+})
+
 // oldStoresIn is a runtime that has testdata/oldstores.js, and what runs a script in it. Its
 // minor() collects the young if collects says so, and the calls under way let it.
 func oldStoresIn(t *testing.T, test testConfig, collects bool) (*Runtime, func(src string) Value) {
 	r := newTestRuntime(t, Config{test: &test})
-	t.Cleanup(r.Close)
 	r.SetEvaluator(captureEvaluator)
 	g := Obj(r.Global())
 	for name, fn := range map[string]func(r *Runtime, _ Value, args []Value) (Value, error){
@@ -89,7 +114,12 @@ func oldStoresIn(t *testing.T, test testConfig, collects bool) (*Runtime, func(s
 		}
 		return v
 	}
-	run(oldStores)
+	if err := r.SetProp(g, r.Intern("short"), Bool(testing.Short())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(oldStoresProgram()); err != nil {
+		t.Fatal(err)
+	}
 	return r, run
 }
 
@@ -102,6 +132,7 @@ func oldStoresCase(t *testing.T, test testConfig, collects bool, name string) st
 		}
 	}()
 	r, run := oldStoresIn(t, test, collects)
+	defer r.Close()
 	run("start(" + strconv.Quote(name) + ")")
 	if err := r.DrainJobs(); err != nil {
 		t.Fatal(err)

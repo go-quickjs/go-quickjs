@@ -10,11 +10,19 @@ import (
 
 // midwayConfigs are the runtimes of the tests below: each interpreter as it is, and with a
 // collection at every safepoint, a look for stores it was not told of before each, and
-// what is dead written over.
+// what is dead written over. Where the process's own settings collect, each is with those
+// alone.
 func midwayConfigs() map[string]Config {
 	cfgs := map[string]Config{}
-	for name, native := range map[string]bool{"native handlers": true, "Go's handlers": false} {
+	for _, native := range nativeModes {
+		name := "Go's handlers"
+		if native {
+			name = "native handlers"
+		}
 		cfgs[name] = Config{test: &testConfig{}}.withNative(native)
+		if !countsJudged() {
+			continue
+		}
 		cfgs[name+", collecting"] = Config{test: &testConfig{heapChecks: &heap.Checks{
 			Stress: heap.StressMinor, Remembered: 1, Poison: true, VerifyMinor: true}}}.withNative(native)
 	}

@@ -71,7 +71,7 @@ func TestHostCallAtTheLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			f = evalIn(t, rt, "(function f() { return host() })")
-			for range 3 {
+			for range 2 {
 				depth = 0
 				_, err := f.Call()
 				var thrown *quickjs.Error

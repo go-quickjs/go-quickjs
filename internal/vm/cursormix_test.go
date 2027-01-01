@@ -355,7 +355,8 @@ func cursorMixSeeds(t *testing.T, n uint64) []uint64 {
 // Loops and patterns that begin others of their kind wherever one may, each with
 // a cursor of its own or one another gave back (Runtime.ofLast, genLast), answer
 // the same by the native handlers and by Go's, in a plain heap and in those that
-// collect at every step and write over what is given back.
+// collect at every step and write over what is given back. With -short half of the
+// programs run.
 func TestCursorMix(t *testing.T) {
 	t.Parallel()
 	with := func(c testConfig, native bool) func(*testing.T) *Runtime {
@@ -365,6 +366,13 @@ func TestCursorMix(t *testing.T) {
 		}
 	}
 	plain := testConfig{heapChecks: &heap.Checks{}}
-	cursorMixAgrees(t, cursorMixSeeds(t, 40), 3, with(plain, true), with(plain, false), with(cursorHeaps["poison"], true),
-		with(cursorHeaps["minors"], true), with(cursorHeaps["steps"], false))
+	makes := []func(*testing.T) *Runtime{with(cursorHeaps["poison"], true), with(cursorHeaps["minors"], true), with(cursorHeaps["steps"], false)}
+	for _, native := range nativeModes {
+		makes = append([]func(*testing.T) *Runtime{with(plain, native)}, makes...)
+	}
+	programs := uint64(40)
+	if testing.Short() {
+		programs = 20
+	}
+	cursorMixAgrees(t, cursorMixSeeds(t, programs), 3, makes...)
 }

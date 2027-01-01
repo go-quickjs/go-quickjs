@@ -10,7 +10,9 @@
 # the whole run looks longer.
 TestGoCodeHoldsWhatItReads 29
 TestNumberFormattingMatchesExactDigits 21
+TestBuiltinsTellOfWhatTheyStore 19
 TestStoreCacheKeepsNoLooseLayout 14
+TestFirstRuntimeInABubble 12
 TestGoCycleIsSeenBesideCalls 11
 TestMarkInSteps 11
 TestRefusedGarbageIsBounded 11
@@ -26,6 +28,9 @@ TestStackGrows 7
 TestStringCutLoopStaysLinear 7
 TestViewsUnderCollection 6
 TestCallbacksCollect 5
+TestCursorMix 5
+TestArrayChangedMidway 5
+TestIndexReadsUpALongChain 5
 TestDeadTemplatesWithoutGosCycles 4
 TestEarlyResult 4
 TestOperandOrder 4
