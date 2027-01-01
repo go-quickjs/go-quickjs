@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/bits"
+	"strconv"
 	"time"
 
 	intl "github.com/go-quickjs/go-intl"
@@ -454,6 +455,14 @@ func (r *Runtime) Global() Object { return r.global }
 
 // Atoms exposes the intern table so that the public API can build keys.
 func (r *Runtime) Intern(name string) Atom { return r.atoms.hostAtom(name) }
+
+// IndexKey is Intern of the number i, as an index is spelled.
+func (r *Runtime) IndexKey(i int) Atom {
+	if uint(i) < atomIndexTag {
+		return indexAtomOf(uint32(i))
+	}
+	return r.Intern(strconv.Itoa(i))
+}
 
 // AtomName returns the string form of an atom.
 func (r *Runtime) AtomName(a Atom) string { return r.atoms.name(a) }

@@ -182,6 +182,20 @@ func TestReadsOfTypedElements(t *testing.T) {
 	}
 }
 
+// TestIndexKey: the key made of a number is the one its spelling has.
+func TestIndexKey(t *testing.T) {
+	t.Parallel()
+	r := readRuntime(t)
+	for _, i := range []int64{0, 1, 1<<31 - 1, 1 << 31, 1<<32 - 1, 1 << 32, 1<<63 - 1, -1, -1 << 31, -1 << 63} {
+		if int64(int(i)) != i {
+			continue
+		}
+		if got, want := r.IndexKey(int(i)), r.Intern(fmt.Sprint(i)); got != want {
+			t.Errorf("the key of %d is %x, want %x", i, got, want)
+		}
+	}
+}
+
 // TestWritesAreGuardedOnes: the same objects, in two runtimes, are the same after one
 // had its writes made by WriteProp, where it takes them, and the other by SetProp.
 func TestWritesAreGuardedOnes(t *testing.T) {

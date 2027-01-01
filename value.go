@@ -625,7 +625,7 @@ func (v Value) Index(i int) (_ Value, err error) {
 		return Value{}, ErrClosed
 	}
 	defer g.ExitTo(&err)
-	res, err := v.rt.GetProp(v.v, v.rt.Intern(fmt.Sprint(i)))
+	res, err := v.rt.GetProp(v.v, v.rt.IndexKey(i))
 	if host != nil && host.closed {
 		v.rt.ReleaseClosed()
 		g.Complete()
