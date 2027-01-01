@@ -1765,8 +1765,9 @@ value's halves are two words, which the compiler may lay anywhere, or keep one
 of, and the one with the reference tells by itself. The addresses of Go's code
 and data are small there, and lie, read as such distances, in the chunks behind
 the first: a word of the stack that is one of them keeps one object, with all it
-leads to, for as long as its frame is there. That is one object a word at the
-most, and on 32 bits alone.
+leads to, for as long as its frame is there. So does any other number of some MB. A
+number on the stack can thus keep a graph that is no longer used: too much stays, never
+too little. That is one object a word at the most, and on 32 bits alone.
 
 A value that is held only as something made of it -- an index, a length, a
 slice of bytes in Go's memory -- is none of these. The audit finds that and not
@@ -3356,7 +3357,16 @@ drops each result would keep them all. So the engine looks after it:
    neighbours (`TestLargeValuesHaveNoNeighbours`). The groups are broken up in parts, one
    as each value is given, four at a safepoint, those an earlier look has left first: more
    are broken up than are made (`TestGroupsAreBrokenUpAsTheHostGoesOn`,
-   `TestOlderGroupsAreBrokenUpToo`). All are before a limit's error is told
+   `TestOlderGroupsAreBrokenUpToo`). `Runtime.GC` breaks up all that have been found alive
+   (`HostCollects`), and so a host that does not go on comes to the values beside those it
+   keeps. It looks though Go marks again, if the host has had Go run a cycle since the last
+   time, and takes what was there at that time for marked as a whole
+   (`TestHostCollectsThoughGoMarks`). No value goes by that: one is let go of only where Go
+   has cleared the weak pointer to its cell or its group (`TestHostCollectsNothingItHas`).
+   The groups of values that are kept do not form again, so that a cycle of Go's takes
+   about 1 ms more for 100,000 of them with one CPU, and 0.3 ms with four; the call only
+   brings that forward, for every host that goes on comes to it. Where the collection has to wait for a safepoint it leaves the groups to that.
+   All there are go before a limit's error is told
    (`TestDroppedBesideKeptGoAtTheLimit`), and as the runtime is closed. What was broken out
    of a group counts as given just then: what it holds is
    not known to be kept (`TestBrokenUpIsNotKnownToBeKept`).
@@ -3412,7 +3422,11 @@ drops each result would keep them all. So the engine looks after it:
      is by what the host allocates, and a major collection for each would mark
      the whole heap on the script's thread
      (`TestGoCyclesMakeNoMajorCollection`). A host that wants what it dropped
-     gone from a large heap at once calls `Runtime.GC` after `runtime.GC`.
+     gone from a large heap at once calls `Runtime.GC` after `runtime.GC`, and both three
+     times in a row. Once is enough for a value whose group was broken up before. Of
+     others, which were given beside one that is kept, the first time has Go find the
+     group alive, the second finds that it was given before a whole mark and breaks it up,
+     and the third finds the value (`TestHostCollectsADroppedGraph`).
 
    A host need not come in for a turn: it may make buffers or realms and run no
    script, or a script may call it without end. So a cycle is looked for each time the
@@ -3474,7 +3488,8 @@ allocating. What a host may notice of it:
 - *A process that then does nothing gives it back a second or two later,* if it is
   4 MB and a quarter of what lives on Go's heap, not at the next call
   (`TestStillProcessLetsGoOfTheDead`).
-- *A host that wants it gone calls `Runtime.GC` and `runtime.GC`,* as before. After a cycle
+- *A host that wants it gone calls `runtime.GC` and then `Runtime.GC`,* three times in a row
+  ([above](#values-a-host-has-dropped)). After a cycle
   that the host has Go run a small heap is collected, as it was
   ([above](#values-a-host-has-dropped), with the one moment that is not so).
 - *Finalizers and cleanups of the host's own* on what a script held come with that cycle:

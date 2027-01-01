@@ -65,6 +65,8 @@ type rootGroups struct {
 	share    uint64 // what those took of each value's bytes, of some thousands (noteWeaks),
 	shareAt  uint64 // how many values had been made by then,
 	weaksAt  uint64 // and weak pointers
+	hosts    uint64 // how many cycles the host had had Go run as HostCollects was last called,
+	hostMade uint64 // and how many values had been given
 }
 
 // groupSample is what had been as now of Go's cycles had ended and none marked: a cycle that
@@ -231,6 +233,37 @@ func (h *Heap) breakSome(n int) {
 	for ; n > 0 && g.left > 0; n-- {
 		g.left--
 		h.breakUp(&g.list[g.left])
+	}
+}
+
+// HostCollects lets go of what the host has dropped, as it has the heap collected. It looks
+// though Go marks, if the host has had Go run a cycle since it last came here: that one is to
+// be told of now (SweepDroppedSinceCycle). Then it breaks up all the groups there are that a
+// whole mark of Go's has found alive, so that the next cycle tells of each value: that of a
+// cycle the host has had Go run is one for all that was there as the host last came here.
+//
+// That only says which groups are broken up, and no value goes by it. One is let go of where
+// Go has cleared the weak pointer to its cell, or to its group, whose cells lead to one
+// another: never while the host has the value or a copy of it, wherever, for each has the
+// cell, whenever it was made and whoever had the cycle run.
+func (h *Heap) HostCollects() {
+	if h.hostRoots.liveCount == 0 {
+		return
+	}
+	g := &h.hostRoots.groups
+	told := g.marked
+	if hosts := gopace.HostCycles(); hosts != g.hosts {
+		told = max(told, g.hostMade)
+		g.hosts = hosts
+		h.SweepDroppedSinceCycle()
+	} else {
+		h.SweepDroppedHostRoots()
+	}
+	g.hostMade = h.hostRoots.made
+	for i := len(g.list) - 1; i >= 0; i-- {
+		if e := &g.list[i]; int32(e.last-uint32(told)) < 0 {
+			h.breakUp(e)
+		}
 	}
 }
 

@@ -752,8 +752,9 @@ func (r *Runtime) Close() error {
 }
 
 // GC runs a major garbage collection on the runtime's JavaScript heap,
-// reclaiming unreachable JavaScript objects, strings, BigInts, shapes, and
-// released host handles, and gives the memory they lay in back to the system.
+// reclaiming unreachable JavaScript objects, strings, BigInts, shapes, and what
+// the Values held that the host has released, and gives the memory they lay in
+// back to the system.
 // It takes a few milliseconds for what is alive and for what is given back, and
 // does not wait for Go's collector, but has it run on a goroutine of its own if
 // what the runtime let go of was much of Go's heap.
@@ -763,6 +764,13 @@ func (r *Runtime) Close() error {
 // collected by itself within some seconds, and gives that memory back. A host
 // calls GC where it wants that sooner, or between two requests, so that fewer
 // collections fall into one.
+//
+// What a Value held that the host has dropped, and not released, goes once Go's
+// collector has found that one dropped. To have it all go now, call runtime.GC and
+// then GC, both, three times in a row; once, where the host does so now and then.
+// Values given one after another are told of together at first, so that one dropped
+// beside others that are kept is found by the third time. Without either call it
+// goes as the host goes on, or once the runtime is left alone.
 //
 // A Go function that a script called may call it too. The functions that wait for
 // that one may hold objects, which are found by reading the goroutine's stack, where a

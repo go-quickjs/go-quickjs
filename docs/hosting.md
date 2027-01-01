@@ -130,9 +130,11 @@ and stack, another method panics, and the runtime is closed from then on. `Close
 returns as ever, and other runtimes go on.
 
 Call `Runtime.GC` where that is too long to wait: as one of many runtimes goes back
-into a pool that is to stay small, or before the process is measured or frozen. The
-next call takes fresh memory from the system, so that it is not for between two
-requests that follow each other closely.
+into a pool that is to stay small, or before the process is measured or frozen; and
+`runtime.GC()` before it, both three times in a row, where the host has dropped values
+that held much ([The collector's pace](embedding.md#the-collectors-pace)). The next call
+takes fresh memory from the system, so that it is not for between two requests that
+follow each other closely.
 
 ## A runtime on a CPU of its own
 

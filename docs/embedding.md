@@ -488,8 +488,10 @@ what a module in Go reports.
 When a `FinalizationRegistry` callback runs, or a `WeakRef` stops answering,
 is not fixed. It is after the target was last reachable, in a later turn, and
 may be much later: a collection made while a built-in or a host function is
-under way keeps whatever a word on the goroutine's stack may refer to. Release
-what a program must release by a call of its own (`dispose`, `close`).
+under way keeps whatever a word on the goroutine's stack may refer to. On a
+32-bit system a number there can keep an object that is no longer used, with all
+it leads to, until the call that has the number returns: too much stays, never too
+little. Release what a program must release by a call of its own (`dispose`, `close`).
 
 ### Errors nobody can catch
 
@@ -780,12 +782,22 @@ leave a few objects that nothing has any more for a later collection:
 rt.GC()
 ```
 
+To have all go that the host has dropped, call `runtime.GC()` and then the runtime's
+`GC`, both, three times in a row; once, where the host does so now and then. Only Go's
+collector finds which `Value`s were dropped, and the runtime's frees what they held.
+Go tells of values given one after another together, up to 32 of them, until it has
+found one of them kept, so that one dropped beside others that are kept is found by
+the third time. Nothing is held for good either way: a host that makes neither call has
+it all go as it goes on, or once it leaves the runtime alone.
+
 Go's collector frees what is Go's: the host's own data, compiled programs and
 part of what the engine keeps beside its objects. It also finds which
-`Value`s a host has dropped. What such a one alone held goes with the
-runtime's next full collection after that, so a runtime that is given many
-values asks Go for a collection now and then, and one whose values keep much
-asks sooner: once what its own collections leave has doubled. After a collection
+`Value`s a host has dropped. What such a one alone held, a large graph of objects
+maybe, goes with the runtime's next full collection after that. A runtime that is
+given many values asks Go for a collection now and then, and one whose values keep
+much asks sooner: once what its own collections leave has doubled.
+
+After a collection
 of Go's, a runtime with 4 MB in use or less makes a full one of its own as the
 host next calls it; a larger one does where the process's memory has grown to
 twice what it was at its last, since part of it may be code of programs that are

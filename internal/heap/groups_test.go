@@ -275,6 +275,30 @@ func TestLookBegunAnew(t *testing.T) {
 	runtime.KeepAlive(more)
 }
 
+// TestHostCollectsThoughGoMarks: a host that has Go collect, and then the heap, has back what
+// it dropped beside values it keeps by the third time, also where Go marks again each time.
+func TestHostCollectsThoughGoMarks(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	const n, each = 40 * groupMost, 8
+	g := newGroupedHost(t)
+	g.h.GoMarks = func() bool { return true }
+	kept := cellList(n / each)
+	for i, c := range g.give(n) {
+		if i%each == 0 {
+			kept = append(kept, c)
+		}
+	}
+	for range 3 {
+		runtime.GC()
+		g.h.HostCollects()
+	}
+	// A word left in a register may hold a group for one cycle more.
+	if held := g.h.HostRootsLiveCount(); held > len(kept)+groupMost {
+		t.Errorf("%d values are held, want %d and hardly more", held, len(kept))
+	}
+	runtime.KeepAlive(kept)
+}
+
 // TestLargeValuesHaveNoNeighbours: a value of more than groupBytes is held by none that is
 // kept beside it.
 func TestLargeValuesHaveNoNeighbours(t *testing.T) {

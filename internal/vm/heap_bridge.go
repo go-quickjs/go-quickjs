@@ -345,7 +345,7 @@ func (r *Runtime) GC() {
 		r.heap.RequestMajorGC()
 		return
 	}
-	r.heap.SweepDroppedHostRoots()
+	r.heap.HostCollects()
 	r.heap.CollectAll()
 }
 

@@ -36,6 +36,7 @@ TestPureRecursionDepth 5
 TestNoTestSetsAProcessSwitch 5
 TestErrorsOfEveryMethodAreHeld 5
 TestHostCallAtTheLimits 5
+TestHostCollectsADroppedGraph 5
 TestJSONNestingIsBounded 4
 TestJITTopLevel 4
 TestCallThroughTree 4
