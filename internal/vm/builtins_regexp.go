@@ -127,12 +127,12 @@ type regexpSpare struct {
 // as it was made. It is nil where it does not.
 func (r *Runtime) regexpLitMethod(test bool) Object {
 	if test {
-		if r.regexpTestFn != 0 && r.propsIntact(r.proto.regexp, r.regexpTestProps) {
+		if r.regexpTestFn != 0 && (r.pristine(r.proto.regexp) || r.propsIntact(r.proto.regexp, r.regexpTestProps)) {
 			return r.regexpTestFn
 		}
 		return 0
 	}
-	if r.propsIntact(r.proto.regexp, r.regexpExecProps) {
+	if r.pristine(r.proto.regexp) || r.propsIntact(r.proto.regexp, r.regexpExecProps) {
 		return r.regexpExecFn
 	}
 	return 0
@@ -663,7 +663,7 @@ func (r *Runtime) execIsBuiltin(rx Value) bool {
 	h := r.head(o)
 	s := r.headShape(h)
 	return headClass(h) == ClassRegExp && s != nil && s.proto == r.proto.regexp && h.Valn == 1 &&
-		s.keys[0].key == atomLastIndex && r.propsIntact(s.proto, r.regexpExecProps)
+		s.keys[0].key == atomLastIndex && (r.pristine(s.proto) || r.propsIntact(s.proto, r.regexpExecProps))
 }
 
 // builtinExec reports whether exec, called on rx, would be the built-in:
@@ -1375,10 +1375,15 @@ func (r *Runtime) snapshotProps(o Object, names ...string) []builtinProp {
 // RegExp.prototype or RegExp, and want one of the lists its realm recorded
 // of it, every one of which a pristine object still has (armPristine).
 func (r *Runtime) propsIntact(o Object, want []builtinProp) bool {
-	if s := r.objShape(o); s != nil && s.pristine {
-		return true
-	}
-	return r.propsIntactSlow(o, want)
+	return r.pristine(o) || r.propsIntactSlow(o, want)
+}
+
+// pristine reports whether o's layout says that o is as its realm made it
+// (armPristine): in line, where a call of a RegExp's method asks it several
+// times over, before propsIntact.
+func (r *Runtime) pristine(o Object) bool {
+	s := r.objShape(o)
+	return s != nil && s.pristine
 }
 
 //go:noinline

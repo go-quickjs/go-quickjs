@@ -490,3 +490,36 @@ function h(n) {
 		t.Error("native code had Go make no owned operator")
 	}
 }
+
+// A result that is stored over a value nothing else holds is made in that
+// value's block where none of its room has been given back: of numbers of a size
+// new to the runtime, a loop's sums take one new block, not one more for the
+// turn after the first, when the first sum's is not back yet.
+func TestJITBigLeafOwnBlock(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	run := func(src string) string {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		return r.strGo(v.String())
+	}
+	run(`function sums(a, k, n) { var s, m = 0; for (var i = 0; i < n; i++) { s = a + k; m += Number(s % 1000003n) } return m }
+		for (var i = 0; i < 50; i++) sums(1n << 130n, 1n << 70n, 100); ''`)
+	jitNativeForTest(t, r, "sums")
+	for _, bits := range []string{"510", "830"} {
+		run("var a = 1n << " + bits + "n, k = 5n << 100n; ''")
+		made, fresh := r.jit.bigLeafs, r.jit.bigLeafNew
+		if got := run("var got = sums(a, k, 100); String(got === 100 * Number((a + k) % 1000003n))"); got != "true" {
+			t.Errorf("100 sums past 2^%s come to %s", bits, run("String(got)"))
+		}
+		if n, m := r.jit.bigLeafs-made, r.jit.bigLeafNew-fresh; n != 200 || m != 1 {
+			t.Errorf("of 200 operators past 2^%s the leaf made %d, in %d new blocks, want 200 and 1", bits, n, m)
+		}
+	}
+}

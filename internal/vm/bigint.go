@@ -70,13 +70,18 @@ func (r *Runtime) bigParts(v Value, buf *bigScratch) (bool, []uint) {
 	return shortParts(v, buf)
 }
 
-// heapParts is the sign and the magnitude of v, a BigInt of the heap's.
+// heapParts is the sign and the magnitude of v, a BigInt of the heap's. It is
+// inlined, on a 64-bit machine, where a BigInt's words are the machine's.
 func (r *Runtime) heapParts(v Value) (bool, []uint) {
-	if ref := heap.Ref(v.heapBigInt()); bits.UintSize == 64 && ref != heap.RefNull {
-		b := r.bigObj(ref)
-		return b.Aux16&heap.BigNeg != 0, bigWordsOf(b, int(b.Aux32))
+	if bits.UintSize != 64 {
+		return r.bigIntParts(v.heapBigInt())
 	}
-	return r.bigIntParts(v.heapBigInt())
+	ref := heap.Ref(v.heapBigInt())
+	if ref == heap.RefNull {
+		return false, nil
+	}
+	b := r.bigObj(ref)
+	return b.Aux16&heap.BigNeg != 0, bigWordsOf(b, int(b.Aux32))
 }
 
 // bigIsLong reports whether v, a BigInt, is of more than one word.

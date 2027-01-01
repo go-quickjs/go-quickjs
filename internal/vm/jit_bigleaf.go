@@ -110,22 +110,27 @@ func jitLeafOwn(r *Runtime, ctx *abi.Context, op uint64, a, b Value) heap.Ref {
 	return ref
 }
 
-// jitLeafAlloc returns a block of capacity n and its words: one given back
-// (bigFreeList), own, if its capacity is n, or a new one (jitLeafNew). An
-// operator takes some hundred instructions with it, so it reads the lists
-// and the headers itself.
-func jitLeafAlloc(r *Runtime, n uintptr, own heap.Ref) (heap.Ref, unsafe.Pointer) {
+// jitLeafAlloc returns a block of capacity n, for the result of the call ctx's
+// code is making: one given back (bigFreeList), as nearly all are, or what
+// jitLeafRoom finds. An operator takes some hundred instructions with it, so it
+// reads the lists itself, and is inlined.
+func jitLeafAlloc(r *Runtime, n uintptr) heap.Ref {
 	if f := r.bigFree; f != nil && n-1 < bigFreeClasses {
 		if c := f.count[n-1] - 1; c < bigFreeDepth {
-			ref := f.refs[n-1][c]
 			f.count[n-1] = c
-			return ref, r.bigObj(ref).Words()
+			return f.refs[n-1][c]
 		}
 	}
-	if own != heap.RefNull {
-		if b := r.bigObj(own); b.Pad == uint64(n) {
-			return own, b.Words()
-		}
+	return heap.RefNull
+}
+
+// jitLeafRoom is jitLeafAlloc's block where none was given back: that of the
+// value before's (jitLeafOwn), if its capacity is n, or a new one (jitLeafNew).
+//
+//go:noinline
+func jitLeafRoom(r *Runtime, ctx *abi.Context, op uint64, a, b Value, n uintptr) heap.Ref {
+	if own := jitLeafOwn(r, ctx, op, a, b); own != heap.RefNull && r.bigObj(own).Pad == uint64(n) {
+		return own
 	}
 	return jitLeafNew(r, n)
 }
@@ -264,7 +269,10 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 			// call, bigOp's.
 			return 0
 		}
-		blk, z = jitLeafAlloc(r, n, jitLeafOwn(r, ctx, op, a, b))
+		if blk = jitLeafAlloc(r, n); blk == heap.RefNull {
+			blk = jitLeafRoom(r, ctx, op, a, b, n)
+		}
+		z = r.bigObj(blk).Words()
 		length, neg = n, an != bn
 		if ly > 2 && lx > jitBigLeafMul {
 			length = jitLeafMulLong(z, x, lx, y, ly, a == b)
@@ -293,7 +301,10 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 		}
 		n = lx + 1
 		if an == bn {
-			blk, z = jitLeafAlloc(r, n, jitLeafOwn(r, ctx, op, a, b))
+			if blk = jitLeafAlloc(r, n); blk == heap.RefNull {
+				blk = jitLeafRoom(r, ctx, op, a, b, n)
+			}
+			z = r.bigObj(blk).Words()
 			c := jitLeafAdd(z, x, lx, y, ly)
 			*(*uint)(unsafe.Add(z, lx*bigWordSize)) = c
 			length, neg = lx+uintptr(c), an
@@ -309,9 +320,12 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 					x, an, y = y, bn, x
 				}
 			}
-			// Not the value before's: a difference may shrink, and give
-			// its block back.
-			blk, z = jitLeafAlloc(r, n, heap.RefNull)
+			if blk = jitLeafAlloc(r, n); blk == heap.RefNull {
+				// Not the value before's: a difference may shrink, and give
+				// its block back.
+				blk = jitLeafNew(r, n)
+			}
+			z = r.bigObj(blk).Words()
 			jitLeafSub(z, x, lx, y, ly)
 			length, neg = lx, an
 			for length > 0 && jitLeafWord(z, length-1) == 0 {
@@ -405,7 +419,8 @@ func jitLeafPair(ctx *abi.Context, st *abi.GoCallState, sub, mul bool) uintptr {
 		if hi != 0 {
 			n = 2
 		}
-		blk, z := jitLeafNew(r, n)
+		blk := jitLeafNew(r, n)
+		z := r.bigObj(blk).Words()
 		*(*uint64)(z) = lo
 		if n == 2 {
 			*(*uint64)(unsafe.Add(z, bigWordSize)) = hi
@@ -517,24 +532,24 @@ func jitLeafPlace(ctx *abi.Context, op uint64, a, b Value, r *Runtime, neg bool,
 		}
 	}
 	n := uintptr(len(mag))
-	blk, z := jitLeafAlloc(r, n, jitLeafOwn(r, ctx, op, a, b))
-	copy(unsafe.Slice((*uint)(z), n), mag)
+	blk := jitLeafAlloc(r, n)
+	if blk == heap.RefNull {
+		blk = jitLeafRoom(r, ctx, op, a, b, n)
+	}
+	copy(unsafe.Slice((*uint)(r.bigObj(blk).Words()), n), mag)
 	r.heap.FinishHeapBigIntUint(blk, neg, int(n))
 	return heapBig(BigInt(blk))
 }
 
 // jitLeafNew is a new block of room for n words, where none was given
 // back: what bigInPlace would allocate, counted (jitState's bigLeafNew).
-func jitLeafNew(r *Runtime, n uintptr) (heap.Ref, unsafe.Pointer) {
+func jitLeafNew(r *Runtime, n uintptr) heap.Ref {
 	r.jit.bigLeafNew++
-	ref, dst, err := r.heap.AllocHeapBigIntCap(int(n))
+	ref, _, err := r.heap.AllocHeapBigIntCap(int(n))
 	if err != nil {
 		panic(err)
 	}
-	if len(dst) == 0 {
-		return ref, nil
-	}
-	return ref, unsafe.Pointer(&dst[0])
+	return ref
 }
 
 // jitLeafAdd writes the low lx words of x+y and returns the carry.

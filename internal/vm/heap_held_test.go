@@ -5,8 +5,10 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -97,23 +99,28 @@ func TestViewsUnderCollection(t *testing.T) {
 }
 
 // TestRopeTextOverACollection: the text of a rope that a match has read, which wrote
-// it out, is the same text for the next look, after collections of both kinds, whether
-// the dead are overwritten or used again.
+// it out, is the same text for the next look, and past ASCII the same code units, after
+// collections of both kinds, whether the dead are overwritten or used again.
 func TestRopeTextOverACollection(t *testing.T) {
 	t.Parallel()
-	for _, poison := range []bool{false, true} {
+	for i := range 4 {
+		poison, left, right := i&1 != 0, strings.Repeat("left ", 20), strings.Repeat("right ", 20)
+		wide := i&2 != 0
+		if wide {
+			right = strings.Repeat("rechts, größer \U0001F600 ", 20)
+		}
 		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: poison}}})
 		if !r.heap.ScansStack() {
 			t.Skip("no collection is made there where the goroutine's stack is not read")
 		}
-		text := strings.Repeat("left ", 20) + strings.Repeat("right ", 20)
+		text := left + right
 		churn := compileForTest(t, `var a = []; for (var i = 0; i < 400; i++) a.push("j".repeat(200) + i); a.length`)
 		func() {
 			r.BeginUse()
 			defer r.EndUse()
 			// The rope is held here alone, and its text by the rope alone: each look is a
 			// call that leaves nothing of it.
-			s := r.strConcat(r.newString(text[:100]), r.newString(text[100:]))
+			s := r.strConcat(r.newString(left), r.newString(right))
 			if kind := r.heap.Header(heap.Ref(s)).Kind; kind != heap.KindConsString {
 				t.Fatalf("the string is of kind %d, not a rope", kind)
 			}
@@ -121,7 +128,7 @@ func TestRopeTextOverACollection(t *testing.T) {
 				if got := lookAtSubject(r, s); got != text {
 					t.Fatalf("poison %v: look %d reads %q", poison, i, got)
 				}
-				if got, ok := lookAtFlat(r, s); ok == poison || ok && got != text {
+				if got, ok := lookAtFlat(r, s); ok == (poison || wide) || ok && got != text {
 					t.Fatalf("poison %v: after look %d the view is %q, %v", poison, i, got, ok)
 				}
 				if i%2 == 0 {
@@ -137,13 +144,17 @@ func TestRopeTextOverACollection(t *testing.T) {
 	}
 }
 
-// lookAtSubject is a copy of s as a match reads it.
+// lookAtSubject is a copy of s as a match reads it: its text, or what its code
+// units spell where they are not the text's.
 //
 //go:noinline
 func lookAtSubject(r *Runtime, s String) string {
 	var j subject
 	j.enter(r, s)
 	defer r.LeaveNoGC()
+	if !j.ascii && !slices.Equal(j.units, utf16.Encode([]rune(j.bytes))) {
+		return string(utf16.Decode(j.units))
+	}
 	return strings.Clone(j.bytes)
 }
 

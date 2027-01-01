@@ -709,7 +709,8 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					writes = append(writes, write{l.Pos(), c.info.Uses[s.Sel].(*types.Var), nil, false})
 					continue
 				}
-				if _, ok := unparen(l).(*ast.Ident); ok || !c.holds(c.info.Types[l].Type) && !c.number(l) || c.local(l) {
+				key := c.newKey(l)
+				if _, ok := unparen(l).(*ast.Ident); ok || key == nil && !c.holds(c.info.Types[l].Type) && !c.number(l) || c.local(l) {
 					continue
 				}
 				v, root := c.field(l, aliases)
@@ -724,7 +725,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 						}
 					}
 				}
-				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) && (!c.number(l) || c.info.Types[x.Rhs[i]].Value != nil || c.info.Types[x.Rhs[i]].IsNil()) {
+				if v == nil || key == nil && len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) && (!c.number(l) || c.info.Types[x.Rhs[i]].Value != nil || c.info.Types[x.Rhs[i]].IsNil()) {
 					continue
 				}
 				in := c.shared(l, shares, true) || len(x.Lhs) == len(x.Rhs) && c.grows(x.Rhs[i], shares)
@@ -826,6 +827,18 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		}
 	}
 	return l
+}
+
+// newKey is the key by which l, of an assignment, puts a reference into a map, or nil.
+func (c *barrierChecker) newKey(l ast.Expr) ast.Expr {
+	x, ok := unparen(l).(*ast.IndexExpr)
+	if !ok {
+		return nil
+	}
+	if m, ok := c.info.Types[x.X].Type.Underlying().(*types.Map); !ok || !c.holds(m.Key()) || c.none(x.Index, "") {
+		return nil
+	}
+	return x.Index
 }
 
 // asked is a part of a function that runs only where cond holds.
@@ -966,6 +979,8 @@ func vmBarrierRules() barrierRules {
 		// has ended.
 		blanks:  set("AllocTracedRef", "Undefined", "Null", "elemHole", "noShape", "Int", "Float", "Bool", "undefinedList"),
 		current: "Realm",
+		// Of the current realm every collection visits what it holds.
+		certain: set("keepRegistry: re != r.Realm"),
 		except: map[string]string{
 			"Runtime.startForIn, iterObject.TracePayload: keys":                        "the state is no object's until its cursor is made, and its keys are pinned",
 			"Runtime.startForIn, iterObject.TracePayload: keys (2)":                    "the state is no object's until its cursor is made, and its keys are pinned",

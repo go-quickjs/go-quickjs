@@ -996,6 +996,9 @@ type realmLast struct {
 	// mapWalks is what a loop over a Map, or its iterator, and over a Set
 	// need not look up; see mapCursorOf.
 	mapWalks [2]mapWalk
+	// arrayWalk is where usesIntrinsicArrayIterator found the realm's array
+	// iteration last, kept while it holds.
+	arrayWalk arrayWalk
 	// strSearchFn is String.prototype.search as the realm made it, and
 	// regexpSymSearchProps RegExp.prototype[Symbol.search]; see
 	// regexpArgCall.

@@ -47,3 +47,16 @@ func TestJITRegExpPristineScan(t *testing.T) {
 		t.Errorf("pristineMinProps is %d, abi.MaxScan %d", pristineMinProps, abi.MaxScan)
 	}
 }
+
+// TestJITRegExpChangedInACall is TestRegExpChangedInACall of native code, which
+// each function runs as before the change.
+func TestJITRegExpChangedInACall(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, c := range regexpMidCallCases {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		regexpMidCall(t, r, c.call, c.change, c.want, func() { jitNativeForTest(t, r, c.call) })
+	}
+}

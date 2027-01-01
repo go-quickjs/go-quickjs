@@ -88,7 +88,7 @@ type subject struct {
 // caller's struct field by field: one returned by value is written in words
 // and copied in pairs of them, and each such load waits for the stores.
 func (j *subject) read(r *Runtime, s String) {
-	if j.unitsMade(r, s) {
+	if j.flat(r, s) {
 		return
 	}
 	j.s, j.at, j.atByte = s, 0, 0
@@ -101,41 +101,37 @@ func (j *subject) read(r *Runtime, s String) {
 }
 
 // enter enters a NoGC critical section and makes j a borrowed view of s,
-// without a copy, good until the section ends. For the common
-// KindFlatASCIIString case it avoids flattening, code-unit materialization,
-// and duplicate cage lookups.
+// without a copy, good until the section ends. It is flat, in line.
 func (j *subject) enter(r *Runtime, s String) {
 	if s != 0 && r.heap != nil {
-		if view, ok := r.heap.StringFlatASCII(heap.Ref(s)); ok {
+		if text, units, ok := r.heap.StringFlatText(heap.Ref(s)); ok {
 			r.EnterNoGC()
-			j.s, j.ascii, j.at, j.atByte = s, true, 0, 0
-			j.bytes, j.units = view, nil
+			j.s, j.ascii, j.at, j.atByte = s, units == nil, 0, 0
+			j.bytes, j.units = text, units
 			return
 		}
 	}
 	j.enterSlow(r, s)
 }
 
-// unitsMade makes j a view of s and reports so if s is flat, not ASCII, and
-// has its code units.
-func (j *subject) unitsMade(r *Runtime, s String) bool {
+// flat makes j a view of s and reports so if s is flat and, where it is not
+// ASCII, has its code units: with one look at its header.
+func (j *subject) flat(r *Runtime, s String) bool {
 	if s == 0 || r.heap == nil {
 		return false
 	}
-	text, units, ok := r.heap.StringFlatUnits(heap.Ref(s))
+	text, units, ok := r.heap.StringFlatText(heap.Ref(s))
 	if ok {
-		j.s, j.ascii, j.at, j.atByte = s, false, 0, 0
+		j.s, j.ascii, j.at, j.atByte = s, units == nil, 0, 0
 		j.bytes, j.units = text, units
 	}
 	return ok
 }
 
+// enterSlow is enter of a string that is not flat yet, or without its units.
+//
 //go:noinline
 func (j *subject) enterSlow(r *Runtime, s String) {
-	if j.unitsMade(r, s) {
-		r.EnterNoGC()
-		return
-	}
 	r.prepareBorrowSubject(s)
 	r.EnterNoGC()
 	j.borrow(r, s)

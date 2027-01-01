@@ -283,25 +283,32 @@ func (h *Heap) StringFlatASCII(ref Ref) (string, bool) {
 	return textAt(unsafe.Add(ptr, StringHdrSize), n), true
 }
 
-// StringFlatUnits returns views, without a copy, of a flat non-ASCII string's
-// bytes and of its UTF-16 code units, where those have been made
-// (EnsureUnits16); false of every other string.
-func (h *Heap) StringFlatUnits(ref Ref) (string, []uint16, bool) {
+// StringFlatText returns views, without a copy, of a flat string's bytes and,
+// where it is not ASCII, of its UTF-16 code units, nil of one that is: of a
+// string whose code units have been made (EnsureUnits16) and of a rope made
+// flat too. False of every other string, and where the checks poison.
+func (h *Heap) StringFlatText(ref Ref) (text string, units []uint16, ok bool) {
+	if h.poisons() {
+		return "", nil, false
+	}
 	ptr := h.cage.ptrAt(ref)
 	if (*Header)(ptr).Kind == KindThinString {
-		// A rope made flat.
 		ptr = h.cage.ptrAt((*ConsStringObj)(ptr).Left)
 	}
-	if (*Header)(ptr).Kind != KindFlatUTF8String || h.poisons() {
-		return "", nil, false
-	}
-	units := *(*Ref)(unsafe.Add(ptr, StringHdrSize))
 	n := (*StringHeader)(ptr).ByteLen
-	if units == RefNull || n == 0 {
-		return "", nil, false
+	switch (*Header)(ptr).Kind {
+	case KindFlatASCIIString:
+		if n != 0 {
+			text = textAt(unsafe.Add(ptr, StringHdrSize), n)
+		}
+		return text, nil, true
+	case KindFlatUTF8String:
+		if at := *(*Ref)(unsafe.Add(ptr, StringHdrSize)); at != RefNull && n != 0 {
+			return textAt(unsafe.Add(ptr, FlatUTF8DataOffset), n),
+				unsafe.Slice((*uint16)(unsafe.Add(h.cage.ptrAt(at), RawArrayHdrSize)), (*StringHeader)(ptr).Length), true
+		}
 	}
-	return textAt(unsafe.Add(ptr, FlatUTF8DataOffset), n),
-		unsafe.Slice((*uint16)(unsafe.Add(h.cage.ptrAt(units), RawArrayHdrSize)), (*StringHeader)(ptr).Length), true
+	return "", nil, false
 }
 
 // StringFlatView returns a zero-copy Go string view of ref's bytes if ref is

@@ -913,19 +913,19 @@ func (r *Runtime) objAppendHoley(o Object, elems []Value) {
 // the fast path would answer differently from the protocol. The last case is
 // the one that matters most: without an iterator, destructuring an array is a
 // TypeError, and a fast path that skipped the lookup would quietly succeed.
+//
+// It is of the realm of the running function: an array of another inherits from
+// another Array.prototype, and is walked up from.
 func (r *Runtime) usesIntrinsicArrayIterator(o Object) bool {
-	// Its atom, which the symbol keeps; 0, no key's, while it has none.
-	key := Atom((*heap.SymbolObj)(r.refs.Ptr(heap.Ref(r.wellKnown.iterator))).Atom)
 	if h := r.head(o); headClass(h) == ClassArray && r.refs.PropsLen(h) == 0 && r.headProto(h, r.headShape(h)) == r.proto.array {
-		method, ok := r.slotData(r.proto.array, r.arrayIteratorSlot, key)
-		next, nextOK := r.slotData(r.proto.arrayIter, r.arrayNextSlot, atomNext)
-		if ok && nextOK {
-			return method.sameBits(Obj(r.arrayValuesFn)) && next.sameBits(Obj(r.arrayIterNextFn))
+		if w := &r.arrayWalk; w.method != nil && w.method.valid && w.next.valid || r.arrayWalkFound() {
+			return r.headVal(r.head(r.proto.array), r.arrayIteratorSlot).isObjPtr(r.arrayValuesFn) &&
+				r.headVal(r.head(r.proto.arrayIter), r.arrayNextSlot).isObjPtr(r.arrayIterNextFn)
 		}
 	}
 	// The iterator's next is called for each element, so a replaced one is
 	// as much a different way of iterating as a replaced Symbol.iterator.
-	key = r.atoms.internSymbol(r.wellKnown.iterator)
+	key := r.atoms.internSymbol(r.wellKnown.iterator)
 	if p := r.objGetOwn(r.proto.arrayIter, atomNext); !p.ok() || p.isAccessor() ||
 		!p.value().IsObject() || p.value().Object() != r.arrayIterNextFn {
 		return false
@@ -940,6 +940,35 @@ func (r *Runtime) usesIntrinsicArrayIterator(o Object) bool {
 		}
 	}
 	return false
+}
+
+// arrayWalk says that Array.prototype[Symbol.iterator] and
+// %ArrayIteratorPrototype%.next are data properties at the places the realm
+// made them at (arrayIteratorSlot, arrayNextSlot): while both cells, of the
+// chains from the two prototypes, are valid. A deletion, an accessor in the
+// place of either and a table made anew change the layout, which ends a cell.
+// Another value does not, and is to be compared.
+type arrayWalk struct {
+	_            [0]func() // nothing compares two
+	method, next *protoCell
+}
+
+// arrayWalkFound reports whether both methods are data properties at their
+// places, and keeps that in arrayWalk where the chains have cells.
+func (r *Runtime) arrayWalkFound() bool {
+	r.arrayWalk = arrayWalk{}
+	// Its atom, which the symbol keeps; 0, no key's, while it has none.
+	key := Atom((*heap.SymbolObj)(r.refs.Ptr(heap.Ref(r.wellKnown.iterator))).Atom)
+	if _, ok := r.slotData(r.proto.array, r.arrayIteratorSlot, key); !ok {
+		return false
+	}
+	if _, ok := r.slotData(r.proto.arrayIter, r.arrayNextSlot, atomNext); !ok {
+		return false
+	}
+	if method, next := r.chainCell(r.proto.array), r.chainCell(r.proto.arrayIter); method != nil && next != nil {
+		r.arrayWalk.method, r.arrayWalk.next = method, next
+	}
+	return true
 }
 
 // intrinsicSlot checks the original slot directly. Deleting, replacing

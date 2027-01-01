@@ -1802,6 +1802,9 @@ func (r *Runtime) jitRegInstanceOp(f *frame, c *regCode, wb, rpc int) (jitPropOp
 	if fd := r.objFn(r.stack[ctor].Object()); fd == nil || fd.bound {
 		return jitPropOp{}, false
 	}
+	// What is learned is the layout the operator itself notes, that of a
+	// function that owes no prototype (instanceOfAt).
+	r.materializeFunctionProto(r.stack[ctor].Object())
 	return jitPropOp{operator: true, key: r.hasInstanceAtom, recv: r.stack[ctor], c: &f.cl.ic[site], caught: c.rc.HandlerAt(rpc) != nil}, true
 }
 

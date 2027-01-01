@@ -40,6 +40,7 @@ type payload struct {
 	list  []member
 	one   Value
 	more  map[string]Value
+	keys  map[Object]bool
 	count int
 	next  Value // which no tracer reads
 	owner Object
@@ -66,6 +67,9 @@ func visitRest(v *Visitor, p *payload) {
 	for _, x := range p.more {
 		v.VisitValue(x)
 	}
+	for o := range p.keys {
+		v.VisitValue(Value(o))
+	}
 }
 
 const None Value = 0
@@ -86,6 +90,7 @@ func (r *Runtime) plain(o Object, v Value) {
 	p.list = append(p.list, member{fn: v}) // want
 	p.one = v                              // want
 	p.more["x"] = v                        // want
+	p.keys[o] = true                       // want
 	p.list[0].fn = v                       // want
 	p.count, p.next = 1, v
 	p.list[0].name = "x"

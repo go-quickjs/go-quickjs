@@ -1350,7 +1350,8 @@ func TestRegNativeInIndex(t *testing.T) {
 		sub[1] = 1
 		var obj = { 0: "a", 3: "b" }, plain = { x: 1 }, chained = Object.create([1, , 3])
 		var big = []; big[2147483647] = 1
-		var targets = [holes, proto, sub, obj, plain, chained, big, new Int8Array(3), new String("abc"), [], (function () { return arguments })(1, 2)]
+		var targets = [holes, proto, sub, obj, plain, chained, big, new Int8Array(3), new String("abc"), [], (function () { return arguments })(1, 2),
+			Object.create(null), Object.create(Object.create(null))]
 		var out = []
 		function has(k, o) { return k in o }
 		for (var round = 0; round < 3; round++) {

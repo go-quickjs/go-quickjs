@@ -24,6 +24,9 @@ func keepRegistry[_ any](r *Runtime, reg Object) {
 		re.finalizing = map[Object]struct{}{}
 	}
 	re.finalizing[reg] = struct{}{}
+	if re != r.Realm {
+		r.touchRealm(re) // no collection visits it for being current
+	}
 }
 
 // setMathFns records the realm's Math.pow, atan2 and hypot.

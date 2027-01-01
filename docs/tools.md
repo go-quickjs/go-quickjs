@@ -602,7 +602,8 @@ the barriers, the functions whose callers tell of what they write, and the write
 that need none, each with its reason; `testdata/barriers` is its sample. An exception
 names one write, by the function and the field, with `, told` where a barrier is told
 but not on every way, or late, and a number from the second to one field on: another
-write in the same function is found.
+write in the same function is found. To put a reference into a map as a key is a write,
+whatever value goes with it.
 
 ```sh
 go run ./internal/cmd/rootcheck -names -tags quickjs_jit

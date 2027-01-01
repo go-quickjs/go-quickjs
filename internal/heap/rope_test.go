@@ -2,7 +2,9 @@ package heap
 
 import (
 	"math/rand"
+	"slices"
 	"testing"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -187,5 +189,58 @@ func TestFlatRopesAreViewed(t *testing.T) {
 		if s, ok := h.StringFlatASCII(rope); !ok || s != of || unsafe.StringData(s) != unsafe.StringData(of) {
 			t.Errorf("the rope's view is %q, %v; of the flat string's bytes: %v", s, ok, unsafe.StringData(s) == unsafe.StringData(of))
 		}
+	}
+}
+
+// TestFlatTextAndItsUnits: a flat string is looked at whatever its characters,
+// in one look: one of ASCII without code units, any other with those made of
+// it, and a rope written out as the flat string it stands for. An empty string
+// is ASCII. A string whose code units have not been made, a rope not written
+// out and a piece have no such view, nor has anything where what is freed is
+// overwritten.
+func TestFlatTextAndItsUnits(t *testing.T) {
+	t.Parallel()
+	for _, poison := range []bool{false, true} {
+		h, err := New(Config{Checks: Checks{Poison: poison}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		must := func(ref Ref, err error) Ref {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ref
+		}
+		look := func(what string, ref Ref, want string, units []uint16, has bool) {
+			t.Helper()
+			text, got, ok := h.StringFlatText(ref)
+			if has = has && !poison; !has {
+				want, units = "", nil
+			}
+			if ok != has || text != want || !slices.Equal(got, units) || (got == nil) != (units == nil) {
+				t.Errorf("poison %v: %s is seen as %q, %x, %v, want %q, %x, %v", poison, what, text, got, ok, want, units, has)
+			}
+		}
+		const left, right = "the left half of a rope, long enough that a piece of it is made as a piece: ", "é\U0001F600"
+		ascii, wide := must(h.AllocFlatASCIIString(left)), must(h.AllocFlatUTF8String([]byte(right), 3, 0))
+		units := []uint16{0xe9, 0xd83d, 0xde00}
+		look("ASCII", ascii, left, nil, true)
+		look("an empty string", must(h.AllocFlatASCIIString("")), "", nil, true)
+		look("a string without its units", wide, right, units, false)
+		must(h.EnsureUnits16(wide))
+		look("a string with its units", wide, right, units, true)
+		look("a piece", must(h.AllocSliceString(ascii, 4, 64, 4, 64, StrFlagASCII)), "", nil, false)
+
+		same, other := must(ropeOf(h, ascii, ascii)), must(ropeOf(h, ascii, wide))
+		look("a rope", same, "", nil, false)
+		must(h.FlattenString(same))
+		look("a rope written out", same, left+left, nil, true)
+		look("a rope of other characters", other, "", nil, false)
+		flat := must(h.FlattenString(other))
+		look("that rope written out, without its units", other, "", nil, false)
+		must(h.EnsureUnits16(flat))
+		look("that rope written out, with its units", other, left+right, append(utf16.Encode([]rune(left)), units...), true)
 	}
 }

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -492,5 +493,75 @@ func TestFunctionPartsAreRemembered(t *testing.T) {
 				r.Close()
 			}
 		})
+	}
+}
+
+// TestRegistryOfAnotherRealmsCallback has a script let go of a FinalizationRegistry
+// whose callback is another realm's, which keeps the registry for its target's sake
+// (keepRegistry): over minor collections, with a mark open or none, that realm not
+// being current. The callback is then called for each target that died.
+func TestRegistryOfAnotherRealmsCallback(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{false, true} {
+		for _, old := range []bool{false, true} { // whether the registry is as it is let go of
+			t.Run(fmt.Sprintf("mark open %v, registry old %v", open, old), func(t *testing.T) {
+				t.Parallel()
+				cfg := &testConfig{heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}}
+				if open {
+					cfg.heapSteps = &heap.StepMode{On: true, Small: true, Every: 1, Objects: 100000, Hold: 1000}
+				}
+				r := newTestRuntime(t, Config{test: cfg})
+				noGoCycles(t, r)
+				re := r.NewRealm()
+				defer r.ReleaseHostRoot(r.NewRealmRoot(re))
+				called, err := r.RunIn(re, compileForTest(t, `var told = []; (function (held) { told.push(held) })`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.objSetOwnRaw(r.global, r.atoms.intern("called"), called, propDefault)
+				r.defMethod(r.global, "minor", 0, func(*Runtime, Value, []Value) (Value, error) {
+					r.heap.CollectMinor()
+					return Undefined, nil
+				})
+				r.heap.CollectMajor()
+				for range 3 {
+					r.heap.CollectMinor()
+				}
+				if r.heap.MarkOpen() != open {
+					t.Fatalf("a mark is open: %v", !open)
+				}
+				const n = 20
+				stressRun(t, r, fmt.Sprintf(`var targets = []; function add(i) {
+					const target = {}, reg = new FinalizationRegistry(called);
+					targets.push(target);
+					if (%v) minor();
+					reg.register(target, i);
+				}
+				for (let i = 0; i < %d; i++) add(i)`, old, n))
+				for range 3 {
+					r.heap.CollectMinor()
+				}
+				r.heap.CollectMajor()
+				if got := len(re.finalizing); got != n {
+					t.Errorf("the realm keeps %d registries", got)
+				}
+				for reg := range re.finalizing {
+					if _, ok := r.objData(reg).(*finalizationData); !ok {
+						t.Fatal("a registry the realm keeps was freed")
+					}
+				}
+				stressRun(t, r, `targets = null`)
+				r.heap.CollectMajor()
+				r.heap.CollectMajor()
+				r.runCleanups()
+				v, err := r.RunIn(re, compileForTest(t, `told.sort((a, b) => a - b).join()`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := r.strGo(v.String()), "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19"; got != want {
+					t.Errorf("called for %s", got)
+				}
+			})
+		}
 	}
 }

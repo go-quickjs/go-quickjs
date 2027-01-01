@@ -1075,6 +1075,13 @@ func (r *Runtime) instanceOfAt(ic *propCache, obj, ctor Value) (bool, error) {
 		return yes, nil
 	}
 
+	// The prototype a function still owes is made before the site's cache
+	// notes the function's layout, not by the answer after it: the site had
+	// noted two layouts of one constructor, the first of which no function it
+	// meets again has, and which says nothing of where its prototype is, so
+	// that the JIT left the site to Go for good (instanceOfLayouts).
+	r.materializeFunctionProto(c)
+
 	// A Symbol.hasInstance method overrides the default behaviour. Where the
 	// constructor is one the operator has met, the cache says where it is.
 	hasInstance, found := Undefined, false

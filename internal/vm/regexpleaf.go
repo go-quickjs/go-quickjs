@@ -456,7 +456,7 @@ func (l *regexpLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		if !l.test {
 			return true
 		}
-		return r.propsIntact(r.proto.regexp, r.regexpExecProps)
+		return r.pristine(r.proto.regexp) || r.propsIntact(r.proto.regexp, r.regexpExecProps)
 	}
 	sh := r.shapeByID(oh.Aux32)
 	if sh == nil || len(sh.keys) == 0 || sh.keys[0].key != atomLastIndex {
@@ -466,7 +466,8 @@ func (l *regexpLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if !l.test {
 		return true
 	}
-	return sh.proto == r.proto.regexp && vn == 1 && r.propsIntact(sh.proto, r.regexpExecProps)
+	return sh.proto == r.proto.regexp && vn == 1 &&
+		(r.pristine(sh.proto) || r.propsIntact(sh.proto, r.regexpExecProps))
 }
 
 // statefulCheck is check where the call is made once (regexpNativeChecks):
@@ -493,7 +494,7 @@ func (l *regexpLeaf[_]) statefulCheck(r *Runtime, this Value, args []Value) bool
 		if !l.test {
 			return true
 		}
-		return r.propsIntact(r.proto.regexp, r.regexpExecProps)
+		return r.pristine(r.proto.regexp) || r.propsIntact(r.proto.regexp, r.regexpExecProps)
 	}
 	sh := r.shapeByID(oh.Aux32)
 	if sh == nil || len(sh.keys) == 0 || sh.keys[0].key != atomLastIndex || sh.keys[0].flags&propWritable == 0 {
@@ -502,7 +503,8 @@ func (l *regexpLeaf[_]) statefulCheck(r *Runtime, this Value, args []Value) bool
 	if !l.test {
 		return true
 	}
-	return sh.proto == r.proto.regexp && vn == 1 && r.propsIntact(sh.proto, r.regexpExecProps)
+	return sh.proto == r.proto.regexp && vn == 1 &&
+		(r.pristine(sh.proto) || r.propsIntact(sh.proto, r.regexpExecProps))
 }
 
 var (

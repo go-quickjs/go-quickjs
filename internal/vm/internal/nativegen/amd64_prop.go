@@ -199,7 +199,8 @@ func (g *nativeGen) getPropNext() {
 
 // noIndexKeys exits unless the object in obj has no key that is an array
 // index, as Runtime.noIndexKeys says: its shape's index says so, or it has
-// no keys (Valn == 0). Preserves obj and R9; uses RDX and RCX as scratch.
+// no keys (Valn == 0). Leaves the object's shape in RCX, or 0 where it has
+// none. Preserves obj and R9; uses RDX as scratch.
 func (g *nativeGen) noIndexKeys(obj Reg) {
 	a := g.a
 	noIdx, ok := a.NewLabel(), a.NewLabel()
@@ -208,10 +209,10 @@ func (g *nativeGen) noIndexKeys(obj Reg) {
 	a.CmpMem(RDX, RCX, offRtShapeTable+8, true)
 	a.Jcc(CondAE, g.exit)
 	a.Load(RCX, RCX, offRtShapeTable)
-	a.LoadIdx(RDX, RCX, RDX, 8, 0)
-	a.Op(Test, RDX, RDX, true)
+	a.LoadIdx(RCX, RCX, RDX, 8, 0)
+	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, noIdx)
-	a.Load(RDX, RDX, offShapeIndex)
+	a.Load(RDX, RCX, offShapeIndex)
 	a.Op(Test, RDX, RDX, true)
 	a.Jcc(CondE, noIdx)
 	a.LoadU8(RDX, RDX, offIdxIndexKeys)

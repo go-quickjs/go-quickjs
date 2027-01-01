@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 	"time"
+	"unsafe"
 
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/date"
@@ -68,10 +69,8 @@ func (r *Runtime) dateEnv() *date.Environment {
 
 // newDateObject is a Date object of prototype proto, and its date, to be set.
 func (r *Runtime) newDateObject(proto Object) (Object, *date.Date) {
-	o := r.newObj(proto, ClassDate)
 	d := &date.Date{}
-	r.objSetData(o, d)
-	return o, d
+	return r.newObjWith(proto, ClassDate, objExtensible, d, unsafe.Sizeof(*d)), d
 }
 
 // inlineDate returns the date state of an initialized Date, or nil if

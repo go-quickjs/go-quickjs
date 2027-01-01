@@ -431,15 +431,10 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 	if r.objFlags(o)&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
 		return false
 	}
-	// The interpreter's cursor (startForOf's arrCursor): the last one,
-	// where its loop or pattern closed it, natively too (mir's
-	// iterClosed). Of such an array, startForOf runs nothing and throws
-	// nothing.
-	c, err := r.startForOf(v)
-	if err != nil {
-		return false
-	}
-	*jitGoKept(ctx) = c
+	// The interpreter's cursor, made as startForOf makes it of such an array,
+	// which would ask how the array iterates again: the last one, where its
+	// loop or pattern closed it, natively too (mir's iterClosed).
+	*jitGoKept(ctx) = arrCursor[struct{}](r, o)
 	return true
 }
 

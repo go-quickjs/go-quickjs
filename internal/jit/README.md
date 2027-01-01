@@ -664,7 +664,11 @@ or a captured binding's in code that several functions of one template run,
 which each captured their own (`jitApart`). It gives the layouts the site
 has met, up to `jitPropertyCases` (`instanceOfLayouts`), each of a
 constructor with a plain `prototype` of its own and the realm's
-`Symbol.hasInstance` found on its prototypes. The code checks the
+`Symbol.hasInstance` found on its prototypes. An ordinary function owes its
+`prototype` until something asks for it: the operator makes it before the
+site notes the layout (`instanceOfAt`, and `jitRegInstanceOp` at an exit),
+so that no site holds the layout of a function that owes it still, which
+would leave the site to Go. The code checks the
 constructor has one of them and is a function not bound (`OpUnbound`, which
 no layout says: an object made on `Function.prototype` and a bound function
 may be laid out as a function is), that the function found is still the

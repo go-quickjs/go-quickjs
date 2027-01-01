@@ -183,8 +183,8 @@ func (g *armGen) getPropNext() {
 }
 
 // noIndexKeys is amd64's: exits unless the object in obj has no key that is
-// an array index (its shape's index says so, or Valn == 0). Preserves obj
-// and r9; uses rD, rC and rT as scratch.
+// an array index (its shape's index says so, or Valn == 0). Leaves the
+// object's shape in rC, or 0. Preserves obj and r9; uses rD and rT as scratch.
 func (g *armGen) noIndexKeys(obj Reg) {
 	a := g.a
 	noIdx, ok := a.NewLabel(), a.NewLabel()
@@ -194,9 +194,9 @@ func (g *armGen) noIndexKeys(obj Reg) {
 	a.Cmp(rD, rT, true)
 	a.BCond(HS, g.exit)
 	a.Load(rC, rC, offRtShapeTable)
-	a.LoadIdx(rD, rC, rD, true)
-	a.Cbz(rD, noIdx, true)
-	a.Load(rD, rD, offShapeIndex)
+	a.LoadIdx(rC, rC, rD, true)
+	a.Cbz(rC, noIdx, true)
+	a.Load(rD, rC, offShapeIndex)
 	a.Cbz(rD, noIdx, true)
 	a.LoadU8(rD, rD, offIdxIndexKeys)
 	a.Cbnz(rD, g.exit, false)

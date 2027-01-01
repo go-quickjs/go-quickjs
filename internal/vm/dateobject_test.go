@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 	"unicode/utf16"
+	"unsafe"
 
 	"github.com/go-quickjs/go-intl/date"
 )
@@ -59,6 +60,30 @@ func TestDateTextFromBytes(t *testing.T) {
 		got, want := r.parseDate(r.newString(text)), r.dateEnv().Parse(utf16.Encode([]rune(text)))
 		if math.Float64bits(got) != math.Float64bits(want) && !(math.IsNaN(got) && math.IsNaN(want)) {
 			t.Fatalf("Date.parse(%q): %v from bytes, %v from code units", text, got, want)
+		}
+	}
+}
+
+// TestDateMadeAtOnce: a Date and its state are made in one step, and are what
+// the object and then its state came to: the same header, of a prototype of
+// any realm or none, the same state, charged the same.
+func TestDateMadeAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	for name, proto := range map[string]Object{"Date's": r.proto.date, "another's": r.proto.object, "none": 0} {
+		at, d := r.newDateObject(proto)
+		two := r.newObj(proto, ClassDate)
+		charge := payloadSize(d)
+		r.objSetData(two, &date.Date{})
+		if got, _ := r.objData(at).(*date.Date); got != d || d == nil {
+			t.Fatalf("%s: the Date's state is %p, its maker says %p", name, got, d)
+		}
+		if a, b := r.head(at), r.head(two); a.Kind != b.Kind || a.Aux16 != b.Aux16 || a.Aux32 != b.Aux32 || a.Flags != b.Flags {
+			t.Errorf("%s: the header is %+v, made in two steps %+v", name, a.Header, b.Header)
+		}
+		if charge != uint64(unsafe.Sizeof(*d)) || r.objProto(at) != proto {
+			t.Errorf("%s: a state of %d bytes is charged %d; the prototype is %d, want %d", name, unsafe.Sizeof(*d), charge, r.objProto(at), proto)
 		}
 	}
 }
