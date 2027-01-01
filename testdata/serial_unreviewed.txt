@@ -606,7 +606,6 @@ internal/regexp/rareunit_test.go TestRareUnit
 internal/regexp/regexp_test.go TestAlternation
 internal/regexp/regexp_test.go TestAnchors
 internal/regexp/regexp_test.go TestBackreferences
-internal/regexp/regexp_test.go TestBackreferencesChargeTheirLength
 internal/regexp/regexp_test.go TestBudgetIsPerMatch
 internal/regexp/regexp_test.go TestCatastrophicBacktrackingIsBounded
 internal/regexp/regexp_test.go TestCharacterClasses

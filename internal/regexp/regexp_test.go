@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -359,53 +358,81 @@ func TestCatastrophicBacktrackingIsBounded(t *testing.T) {
 }
 
 // TestBackreferencesChargeTheirLength pins that a backreference's comparison
-// costs a step for each character it reads, in each matcher: charged as one
-// step, (a+)\1b against ten thousand a's ran 24 seconds before its budget
-// ran out, where the budget is meant to stop a match in well under one. A
-// check is asked as often as the work warrants, however many steps one
-// instruction charges.
+// costs a step for each character it reads, in each matcher that has them:
+// charged as one step, (a+)\1b against ten thousand a's ran 24 seconds before
+// its budget ran out, where the budget is meant to stop a match in well under
+// one. It goes by the characters that the pattern is known to read, and by no
+// clock: a match is given up that reads more than the budget in few
+// instructions, and a check is asked as often as what is read warrants, however
+// many steps one instruction charges. The UTF-8 matcher has no backreferences,
+// and is asked the same of a run that is given up character by character.
 func TestBackreferencesChargeTheirLength(t *testing.T) {
+	t.Parallel()
 	re, err := Compile(`(a+)\1b`, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	re8, err := CompileUTF8(`(a+)b`, "")
+	re8, err := CompileUTF8(`(a+)b`, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := strings.Repeat("a", 10000)
-	units := make([]uint16, len(s))
-	for i := range s {
-		units[i] = uint16(s[i])
+	// From each place the group takes what is left, n characters, and gives them
+	// up one by one; the backreference reads as many as the group has, where
+	// twice as many are there.
+	compared := func(n int) (read int) {
+		for ; n > 0; n-- {
+			half := n / 2
+			read += half * (half + 1) / 2
+		}
+		return read
 	}
-	for name, match := range map[string]func(check func() error) error{
-		"utf16": func(check func() error) error { _, err := re.MatchChecked(units, 0, check); return err },
-		"ascii": func(check func() error) error { _, err := re.MatchASCIIInto(nil, s, 0, check); return err },
-		"ascii lent": func(check func() error) error {
+	taken := func(n int) int { return n * (n + 1) / 2 }
+	type match func(s string, check func() error) error
+	for _, c := range []struct {
+		name      string
+		read      func(n int) int
+		over, all int // the lengths of a subject that is given up, and of one that is read through
+		match     match
+	}{
+		{"utf16", compared, 1500, 600, func(s string, check func() error) error {
+			units := make([]uint16, len(s))
+			for i := range s {
+				units[i] = uint16(s[i])
+			}
+			_, err := re.MatchChecked(units, 0, check)
+			return err
+		}},
+		{"ascii", compared, 1500, 600, func(s string, check func() error) error {
+			_, err := re.MatchASCIIInto(nil, s, 0, check)
+			return err
+		}},
+		{"ascii lent", compared, 1500, 600, func(s string, check func() error) error {
 			_, err := re.MatchASCIICheckedInto(nil, s, 0, check)
 			return err
-		},
-		"utf8": func(check func() error) error { _, err := re8.MatchUTF8Into(nil, s, 0, check); return err },
+		}},
+		{"utf8", taken, 15000, 3000, func(s string, check func() error) error {
+			_, err := re8.MatchUTF8Into(nil, s, 0, check)
+			return err
+		}},
 	} {
-		start := time.Now()
-		if err := match(nil); !errors.Is(err, ErrComplexity) {
-			t.Errorf("%s: %v, want ErrComplexity", name, err)
+		if read := c.read(c.over); read <= maxSteps {
+			t.Fatalf("%s: %d characters are read, want more than the budget", c.name, read)
 		}
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%s: the budget ran out after %v", name, d)
+		if err := c.match(strings.Repeat("a", c.over), nil); !errors.Is(err, ErrComplexity) {
+			t.Errorf("%s: %v, want ErrComplexity", c.name, err)
 		}
-		// With a check, the work it is asked after is the budget's.
-		stop, calls := errors.New("stop"), 0
-		if err := match(func() error {
-			if calls++; calls == maxSteps/checkInterval {
-				return stop
-			}
-			return nil
-		}); !errors.Is(err, stop) {
-			t.Errorf("%s with a check: %v, want the check's error", name, err)
+		// With a check there is no budget. The next question is due a whole
+		// interval after the last was asked, which one instruction may be late by.
+		calls := 0
+		if err := c.match(strings.Repeat("a", c.all), func() error { calls++; return nil }); err != nil {
+			t.Errorf("%s with a check: %v", c.name, err)
 		}
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%s: the check was asked too seldom: %v", name, d)
+		if want := c.read(c.all) / (checkInterval + c.all); calls < want {
+			t.Errorf("%s: the check was asked %d times while %d characters were read, want %d at least", c.name, calls, c.read(c.all), want)
+		}
+		stop := errors.New("stop")
+		if err := c.match(strings.Repeat("a", c.all), func() error { return stop }); !errors.Is(err, stop) {
+			t.Errorf("%s with a check that stops: %v, want the check's error", c.name, err)
 		}
 	}
 }
