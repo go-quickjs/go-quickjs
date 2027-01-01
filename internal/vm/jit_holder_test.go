@@ -633,3 +633,44 @@ func TestJITKeyedFillProtectsNothing(t *testing.T) {
 		}
 	}
 }
+
+// Both small prototypes protect their method, but the field the
+// methods read has a different offset on each receiver. Replacing
+// one method by the other makes the target ambiguous.
+func TestJITMethodDispatch(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, `
+		class A {
+			constructor() { this.x = 2 }
+			read() { return this.x }
+		}
+		class B {
+			constructor() { this.y = 77; this.x = 3 }
+			read() { return this.x + 1 }
+		}
+		const a = new A(), b = new B()
+		function work(n) {
+			let sum = 0
+			for (let i = 0; i < n; i++)
+				sum += (i & 1 ? a : b).read()
+			return sum
+		}
+	`)
+	both.agree(t, "work(2000)", "work(2000)")
+	r := both.jit
+	e := jitNativeForTest(t, r, "work")
+	jitCallForTest(t, r, "work(100)", 300)
+	for _, name := range []string{"A.prototype", "B.prototype"} {
+		p, err := r.Run(compileForTest(t, name))
+		if err != nil || !p.IsObject() || !r.objShape(p.Object()).pristine {
+			t.Fatalf("%s not protected: %v, %v", name, p, err)
+		}
+	}
+	jitCallForTest(t, r, "B.prototype.read = A.prototype.read; 1", 1)
+	if !e.invalid {
+		t.Fatal("replacing the method left the dispatch valid")
+	}
+	jitCallForTest(t, r, "work(100)", 250)
+	jitCallForTest(t, r, "work(2000)", 5000)
+}

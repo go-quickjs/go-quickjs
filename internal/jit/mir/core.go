@@ -2064,9 +2064,15 @@ const directReceiver byte = 1 << 6
 // indexedTable marks a paired load whose cases all select a slot by Ref.
 const indexedTable byte = 1 << 7
 
-// loopObject marks the two null tests that prove a loop receiver
-// is an object, and the guard they subsume. Neither uses otherSlot.
+// selectedMethod marks a property cell whose cases each supply a
+// tagged method instead of a table slot. Only ObjectOf uses directReceiver.
+const selectedMethod = directReceiver
+
+// loopObject marks the two null tests that prove a loop receiver is
+// an object. knownTag marks the object guard they or a method lookup
+// subsume. Neither uses otherSlot.
 const loopObject = otherSlot
+const knownTag = otherSlot
 
 // findLazy marks values that need no location of their own.
 //
@@ -2217,8 +2223,8 @@ func (c *core) findLazy() error {
 						len(tail) == 3 && tail[2].Op == ssa.OpCheckInit && tail[2].Args[0] == b.Control && uses[b.Control.ID] == 2
 				}
 				c.lazy[v.ID] = true
-				if !returning && len(v.Cases()) != 0 && !v.Known && c.enc.NumOffset == 0 && tableCases(v) {
-					flags[v.ID] |= indexedTable
+				if !returning && len(v.Cases()) != 0 && !v.Known && c.enc.NumOffset == 0 {
+					flags[v.ID] |= tableCases(v, c.enc.TagObject)
 				}
 				if !returning && len(v.Cases()) == 0 && c.enc.TagObject != 0 {
 					if h := v.Holders(); h != nil && h.Method != 0 && c.chainDep(h.Holders[0]) {
@@ -2232,6 +2238,17 @@ func (c *core) findLazy() error {
 					}
 				}
 			case ssa.OpObjectOf:
+				if v.Index == 0 && !v.Known {
+					x := v.Args[0]
+					if x.Op == ssa.OpKept {
+						x = x.Args[1]
+					}
+					if x.Op == ssa.OpLoadCell {
+						if cell := x.Args[0]; cell.Op == ssa.OpPropCell && flags[cell.ID]&(methodWord|selectedMethod) != 0 {
+							flags[v.ID] |= knownTag
+						}
+					}
+				}
 				// Which object it is asks its value's word alone.
 				if v.Index == 0 && uses[v.ID] == 1 && i+1 < len(b.Values) && c.enc.TagObject != 0 {
 					if is := b.Values[i+1]; is.Op == ssa.OpSameObject && is.Index == 0 && is.Args[0] == v && is.State == v.State && is.Aux == v.Aux {
@@ -2412,18 +2429,25 @@ func pairedPropertyLoad(values []*ssa.Value, uses []int32) bool {
 		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
 }
 
-// tableCases reports whether every case has a protected table. Each
-// arm still takes its own chain dependency when it emits the slot Ref.
-func tableCases(v *ssa.Value) bool {
-	if h := v.Holders(); h == nil || h.Table == 0 || h.Holders[0].Cell == 0 {
-		return false
+// tableCases selects a table slot by Ref or, if every chain protects
+// its method, the word itself. Each arm takes its own chain dependency.
+func tableCases(v *ssa.Value, tag uint64) byte {
+	h := v.Holders()
+	if h == nil || h.Table == 0 || h.Holders[0].Cell == 0 {
+		return 0
 	}
-	for _, k := range v.Cases() {
+	methods := tag != 0 && h.Method != 0
+	for i := range v.Cases() {
+		k := &v.Cases()[i]
 		if k.Table == 0 || k.Holders[0].Cell == 0 {
-			return false
+			return 0
 		}
+		methods = methods && k.Method != 0
 	}
-	return true
+	if methods {
+		return indexedTable | selectedMethod
+	}
+	return indexedTable
 }
 
 // fixedPropertyWrite reports whether the store and its barrier know the
@@ -2630,7 +2654,7 @@ func (c *core) loopReceiver(h *ssa.Block) {
 				x.Args[0] != h.Preds[0].Control.Args[0] || x.Args[1] != h.Preds[1].Control.Args[0] {
 				return
 			}
-			c.useFlags[v.ID] |= loopObject
+			c.useFlags[v.ID] |= knownTag
 			for _, p := range h.Preds {
 				c.useFlags[p.Control.ID] |= loopObject
 			}

@@ -8583,7 +8583,12 @@ needs no identity check (`methodIs`), but the call and its exits can
 still use the word. For a paired load into a register the guard checks
 the receiver as usual, then the load makes the protected method's tagged
 word directly. It needs neither the prototype's table nor a load from
-that table. A single-case read can take as its source a copy in the
+that table. With several cases all protecting methods, each arm
+supplies its tagged word instead of a table slot. The common load
+then takes the selected word, already known to be an object. Each
+arm still records its own chain dependency.
+
+A single-case read can take as its source a copy in the
 code's feedback (`MethodCell`). Like a constant's cell, the copy keeps
 the method reachable even if a call changes the prototype and breaks
 the chain. When the load's only use outside frame states is the

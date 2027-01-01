@@ -4277,7 +4277,7 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 
 func (c *a64Compiler) objectOf(v *ssa.Value, dst arm64.Reg, guard a64Guard) bool {
 	w := c.gpr(v.Args[0], a64A)
-	if v.Known || c.useFlags[v.ID]&loopObject != 0 {
+	if v.Known || c.useFlags[v.ID]&knownTag != 0 {
 		c.a.AndImm(dst, w, 0xFFFFFFFF, true)
 		return true
 	}
@@ -12914,19 +12914,22 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 	c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
 	var prevSlot uint64
 	for i := 0; i <= len(cases); i++ {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table, Method: first.Method}
 		if i > 0 {
 			k = cases[i-1]
 		}
 		id := c.constShapeID(k.Shape)
 		if id != 0 && c.useFlags[v.ID]&indexedTable != 0 {
-			// Every case has a protected slot. Put its Ref in A
+			// Every case has a protected slot. Put the Ref or method in A
 			// before the comparison so a match branches straight
 			// to the common load. A miss just replaces the Ref.
 			c.chainDep(k.Holders[0])
-			// A miss leaves the last slot in A. A nearby slot
+			// A miss leaves the last choice in A. A nearby one
 			// then takes one add or subtract instead of two moves.
 			slot := uint64(k.Table) + uint64(k.Index)
+			if c.useFlags[v.ID]&selectedMethod != 0 {
+				slot = c.enc.TagObject | uint64(k.Method)
+			}
 			if delta := int64(slot) - int64(prevSlot); prevSlot != 0 && delta > -4096 && delta < 4096 {
 				c.a.AddImm(a64A, a64A, delta, true)
 			} else {
@@ -12987,9 +12990,13 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 			}
 		} else if !wide && k.Table != 0 && c.chainDep(k.Holders[0]) {
 			// A Ref counts eight-byte slots, as does the property index.
-			c.movImm(a64A, uint64(k.Table)+uint64(k.Index))
-			if c.useFlags[v.ID]&indexedTable == 0 {
-				c.refToPtr(a64A, a64A)
+			if c.useFlags[v.ID]&selectedMethod != 0 {
+				c.movImm(a64A, c.enc.TagObject|uint64(k.Method))
+			} else {
+				c.movImm(a64A, uint64(k.Table)+uint64(k.Index))
+				if c.useFlags[v.ID]&indexedTable == 0 {
+					c.refToPtr(a64A, a64A)
+				}
 			}
 		} else {
 			if !wide && c.chainDep(k.Holders[0]) {
@@ -15247,7 +15254,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		}
 		if c.useFlags[v.ID]&directReceiver != 0 {
 			w := c.gpr(v.Args[0], a64A)
-			if !v.Known && c.useFlags[v.ID]&loopObject == 0 {
+			if !v.Known && c.useFlags[v.ID]&knownTag == 0 {
 				c.heapCmpTag(w, a64B, c.enc.TagObject)
 				c.guardFor(v).jump(arm64.NE)
 			}
@@ -15256,7 +15263,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		if c.unread(v) {
-			if !v.Known && c.useFlags[v.ID]&loopObject == 0 {
+			if !v.Known && c.useFlags[v.ID]&knownTag == 0 {
 				c.heapCmpTag(c.gpr(v.Args[0], a64A), a64B, c.enc.TagObject)
 				c.guardFor(v).jump(arm64.NE)
 			}
@@ -15734,6 +15741,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		if cell := arg(0); c.pairedCell(cell) {
 			if c.useFlags[cell.ID]&methodWord != 0 {
 				c.movImm(d, c.enc.TagObject|uint64(cell.Holders().Method))
+			} else if c.useFlags[cell.ID]&selectedMethod != 0 {
+				c.a.MovRR(d, a64A)
 			} else if c.useFlags[cell.ID]&indexedTable != 0 {
 				c.a.LoadIdx(d, a64Cage, a64A, true)
 			} else {

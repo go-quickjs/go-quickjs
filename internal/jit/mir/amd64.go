@@ -13327,7 +13327,7 @@ func (c *compiler) objectOf(v *ssa.Value, into int, address bool, guard guardTo)
 	} else {
 		w = c.gpr(a, scratchA)
 	}
-	if !v.Known && c.useFlags[v.ID]&loopObject == 0 {
+	if !v.Known && c.useFlags[v.ID]&knownTag == 0 {
 		c.heapCmpTag(w, scratchB, c.enc.TagObject)
 		guard.jump(amd64.CondNE)
 	}
@@ -14800,7 +14800,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		c.a.LoadU32(scratchA, receiver, c.enc.HeaderAux32)
 	}
 	for i := range ncases {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table, Method: first.Method}
 		if i > 0 {
 			k = rest[i-1]
 		}
@@ -14855,7 +14855,9 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 				}
 			}
 		} else if !wide && c.chainDep(k.Holders[0]) {
-			if c.useFlags[v.ID]&indexedTable != 0 {
+			if c.useFlags[v.ID]&selectedMethod != 0 {
+				c.movImm(scratchA, c.enc.TagObject|uint64(k.Method))
+			} else if c.useFlags[v.ID]&indexedTable != 0 {
 				c.movImm(scratchA, uint64(k.Table)+uint64(k.Index))
 			} else {
 				disp = c.holderAddress(v, chainLast(k.Holders, k.More), k.Table, k.Index, disp)
@@ -17895,6 +17897,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if cell := arg(0); c.pairedCell(cell) {
 			if c.useFlags[cell.ID]&methodWord != 0 {
 				c.movImm(d, c.enc.TagObject|uint64(cell.Holders().Method))
+			} else if c.useFlags[cell.ID]&selectedMethod != 0 {
+				c.a.MovRR(d, scratchA)
 			} else if c.useFlags[cell.ID]&indexedTable != 0 {
 				c.a.Load(scratchB, regCtx, abi.OffCageBase)
 				c.a.LoadIdx(d, scratchB, scratchA, 8, 0)
