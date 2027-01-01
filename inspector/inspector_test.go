@@ -493,7 +493,10 @@ func TestInspectorValueWhileScriptRuns(t *testing.T) {
 	if err := rt.RunJobs(); err != nil {
 		t.Fatal(err)
 	}
-	hostaccess.VM(rt).Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
+	r := hostaccess.VM(rt)
+	r.BeginUse() // or it may be collected meanwhile, as one that nobody has
+	r.Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
+	r.EndUse()
 	serve(t, tg, func() {
 		c := dial(t, tg.WebSocketURL())
 		got := c.call("Runtime.evaluate", map[string]any{"expression": "made", "returnByValue": true})
@@ -518,10 +521,13 @@ func TestInspectorValueWhileScriptRuns(t *testing.T) {
 func TestInspectorValuesOverCollections(t *testing.T) {
 	t.Parallel()
 	rt, _, tg := newTarget(t)
-	h := hostaccess.VM(rt).Heap()
+	r := hostaccess.VM(rt)
+	h := r.Heap()
+	r.BeginUse() // or it may be collected meanwhile, as one that nobody has
 	h.SetChecks(heap.Checks{Stress: heap.StressMinor, Every: 50, Poison: true})
 	h.CollectMinor()
 	before := h.MinorVisits()
+	r.EndUse()
 	serve(t, tg, func() {
 		c := dial(t, tg.WebSocketURL())
 		ids := make([]any, 100)
@@ -536,6 +542,8 @@ func TestInspectorValuesOverCollections(t *testing.T) {
 			}
 		}
 	})
+	r.BeginUse()
+	defer r.EndUse()
 	h.CollectMinor()
 	if n := h.MinorVisits(); n >= before+50 {
 		t.Errorf("a minor collection is given %d references with 100 objects given to a client, and %d before", n, before)

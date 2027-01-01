@@ -262,7 +262,7 @@ func TestEveryWayOutReleasesTheHeap(t *testing.T) {
 			defer rt.Close()
 			e := wayOut{rt, hostaccess.VM(rt), t}
 			e.eval(fillHeap)
-			base, size := e.vm.Heap().Base(), e.vm.Heap().MemoryStats().ReservedAddressBytes
+			base, size := e.vm.Heap().Base(), e.vm.HeapStats().ReservedAddressBytes
 			if runtime.GOOS == "linux" && bits.UintSize == 64 && (!mappedAt(t, base) || residentIn(t, base, size) < 512) {
 				t.Fatalf("the open runtime's heap is mapped: %t, with %d KB: the test tests nothing", mappedAt(t, base), residentIn(t, base, size))
 			}

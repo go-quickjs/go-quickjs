@@ -81,8 +81,10 @@ func TestIdlePanicEndsALoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := hostaccess.VM(rt)
+	v.BeginUse() // or it may be collected meanwhile, as one that nobody has
 	v.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { panic("a fault of the collector's") })
 	v.IdleClock(func(_ time.Duration, f func()) { time.AfterFunc(20*time.Millisecond, f) }, true)
+	v.EndUse()
 	if err := l.Run(t.Context()); !errors.Is(err, quickjs.ErrInternal) || !strings.Contains(err.Error(), "a fault of the collector's") {
 		t.Errorf("the loop ends with %v", err)
 	}
