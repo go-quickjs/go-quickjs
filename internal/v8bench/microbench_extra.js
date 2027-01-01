@@ -179,6 +179,33 @@ function generator_objects(n)
     return n * 100;
 }
 
+/* the first elements of a generator, which the pattern closes */
+function generator_pattern(n)
+{
+    var j, sum = 0;
+    for(j = 0; j < n; j++) {
+        var [a, b, c, d] = extra_count_gen(100);
+        sum += a + b + c + d;
+    }
+    global_res = sum;
+    return n;
+}
+
+/* a for-of over a generator that a break ends, which closes it */
+function generator_break(n)
+{
+    var j, v, sum = 0;
+    for(j = 0; j < n; j++) {
+        for (v of extra_count_gen(100)) {
+            if (v === 3)
+                break;
+            sum += v;
+        }
+    }
+    global_res = sum;
+    return n;
+}
+
 async function extra_await_each(n)
 {
     var i, s = 0;

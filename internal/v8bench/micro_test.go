@@ -34,6 +34,27 @@ func TestArgumentsAndCellsMicrobenchmarks(t *testing.T) {
 	}
 }
 
+// TestGeneratorMicrobenchmarks checks the results of the rows that leave a
+// generator before its end, Node's, and that it was closed at each turn.
+func TestGeneratorMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Eval(`var closed = 0, plain = extra_count_gen;
+extra_count_gen = function* (n) { try { yield* plain(n); } finally { closed++; } };`); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"generator_pattern": "3:18:3", "generator_break": "3:9:3"} {
+		v, err := rt.Eval(`closed = 0, ` + name + `(3) + ":" + global_res + ":" + closed`)
+		if err != nil || v.String() != want {
+			t.Errorf("%s: got %v, %v, want %s", name, v, err, want)
+		}
+	}
+}
+
 func TestTailCallbackMicrobenchmarks(t *testing.T) {
 	rt := quickjs.New()
 	defer rt.Close()
