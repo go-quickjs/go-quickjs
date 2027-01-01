@@ -140,7 +140,7 @@ func (m *jsMap) moveEntries(ref heap.Ref, newCap int) {
 		nSlots := 2 * m.entriesLen
 		src := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(m.entriesRef, 0), nSlots)
 		dst := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(ref, 0), nSlots)
-		copy(dst, src)
+		copy(dst, src) // store: into storage just made (newEntries), which is young
 		m.rt.heap.ValueArrayHeader(ref).InitLen = uint32(nSlots)
 	}
 	m.entriesRef = ref
@@ -513,8 +513,8 @@ func (m *jsMap) compact() {
 				continue
 			}
 			if kept != j {
-				slots[2*kept] = slots[2*j]
-				slots[2*kept+1] = slots[2*j+1]
+				slots[2*kept] = slots[2*j]     // store: told of below, where any is kept
+				slots[2*kept+1] = slots[2*j+1] // store: as above
 				m.seqs[kept] = m.seqs[j]
 			}
 			kept++

@@ -884,6 +884,33 @@ calls than some number near today's give elements. It does not see:
 - what native code does with an address it is given, and views of a typed array's bytes,
   which are Go's memory.
 
+```sh
+go run ./internal/cmd/rootcheck -stores -tags quickjs_jit
+go run ./internal/cmd/rootcheck -stores -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+```
+
+With `-stores` it lists instead each write by such a slice of which the collector is not
+told: a minor collection looks into an old storage only where a barrier has told of it, so
+that a function that puts a reference into one, or moves what is there, tells of the
+storage or of its object after it, with nothing between the two that may collect. A
+function that writes into a parameter may leave that to who gave it the slice, and the call
+is a write of its caller's then; one that may collect after it has written cannot, and is
+given a list of Go's. A write into a storage that the function has just made needs no word
+until a collection may have come.
+
+A finding is mended by the barrier (`StoreElemRange`, `ElementBarrier`, `ObjectBarrier`),
+or by a list of Go's that is copied in as all is done. What is in order all the same says
+why at the end of the line: `// store: reason`, after another note if need be. A note that
+nothing needs fails the test, which holds the list empty, and so does a function of another
+package that is given a slice of storage and that `vmStoreRules` in stores.go does not say
+of whether it writes there. The test puts functions with faults at the end of a file of
+package vm's and wants each found. It does not see:
+
+- whether what is told of is the storage that was written to: a word of one is taken for
+  the other;
+- a store with no slice, which goes through `StoreElem` or is the business of `-barriers`,
+  and native code's: marks held open and `TestBuiltinsTellOfWhatTheyStore` are for these.
+
 ## compilediff
 
 `internal/cmd/compilediff` compares what the front end makes at two

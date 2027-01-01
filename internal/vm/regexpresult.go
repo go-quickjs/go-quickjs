@@ -73,7 +73,7 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 			elem = Str(r.strSubstring(input, lo, hi))
 			anyStr = true
 		}
-		elems[i] = elem
+		elems[i] = elem // store: told of below, where the array was there before
 	}
 	if reused && anyStr {
 		store := r.heap.ElemStoreRef(elemsRef)
@@ -97,8 +97,8 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 	}
 	props := r.heap.Ptr(oh.Vals)
 	*(*Value)(props) = Int(caps[0])
-	*(*Value)(unsafe.Add(props, heap.ValueSize)) = Str(input)
-	*(*Value)(unsafe.Add(props, 2*heap.ValueSize)) = groups
+	*(*Value)(unsafe.Add(props, heap.ValueSize)) = Str(input) // store: told of below, where the array was there before
+	*(*Value)(unsafe.Add(props, 2*heap.ValueSize)) = groups   // store: as the input
 	if reused && oh.Flags&heap.FlagLogged == 0 {
 		r.heap.RememberOwner(heap.Ref(arr))
 	}

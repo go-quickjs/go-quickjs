@@ -313,7 +313,7 @@ func (r *Runtime) initArrayExtras2() {
 			}
 		}
 		if !refs {
-			if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil { // elems: no script has out yet
+			if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil { // elems: no script has out yet // store: no value of the list is a reference (refs)
 				return Undefined, err
 			}
 			return Obj(out), nil
@@ -1766,7 +1766,7 @@ func (r *Runtime) shiftDense(this Value) (Value, bool, error) {
 	if isHole(first) {
 		first = Undefined
 	}
-	copy(elems, elems[1:])
+	copy(elems, elems[1:]) // store: of one element nothing is moved
 	r.objSetElemsLen(o, n-1)
 	if n > 1 {
 		r.heap.StoreElemRange(r.heap.ObjElemsStore(heap.Ref(o)), 0, uint32(n-1))

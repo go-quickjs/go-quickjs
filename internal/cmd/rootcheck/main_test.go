@@ -1054,6 +1054,196 @@ func TestStorageIsReadAfresh(t *testing.T) {
 	}
 }
 
+// TestStoresAreTold fails where package vm, or one around it, writes what may be a reference
+// into an object's elements or properties, or a map's entries, by a slice or a pointer into
+// them, and the collector is not told before a collection may come: in the function itself,
+// or in one that it gives the slice to (stores.go). What is in order all the same says why on
+// the line of the write or the call (// store: reason); a note that nothing needs fails.
+func TestStoresAreTold(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles the packages with -gcflags=-m and type-checks them, plain and with the JIT")
+	}
+	t.Parallel()
+	ofModule(t)
+	for _, c := range []struct {
+		tags    string
+		outside []string
+	}{{"", nil}, {"quickjs_jit", nil}, {"", around}, {"quickjs_jit,quickjs_wasm", around}} {
+		t.Run(fmt.Sprintf("tags=%s/outside=%v", c.tags, c.outside != nil), func(t *testing.T) {
+			t.Parallel()
+			p, err := loaded(c.tags, "internal/vm", c.outside...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, sc := checkStorage(p, vmStorageRules())
+			found, noted, k := checkStores(p, sc, vmStoreRules())
+			for _, f := range found {
+				t.Error(f.String(p))
+			}
+			for n := range k.unknown {
+				t.Errorf("%s is given a slice of storage, and the rule does not say whether it writes into it", n)
+			}
+			t.Logf("writes into storage by a slice: %d", k.seen)
+			if k.seen < 30 { // some fewer than there are
+				t.Errorf("%d writes into storage by a slice, want 30 at least: there is a way to write that the check does not see", k.seen)
+			}
+			for at, why := range p.inStores {
+				if !noted[at] || len(why) < 8 {
+					t.Errorf("%s: a store note where none is needed, or without a reason", at)
+				}
+			}
+		})
+	}
+}
+
+// storesPlanted is put at the end of a file of package vm's: each way a storage is written to
+// with nobody told, or too late, and beside each what is like it and in order.
+const storesPlanted = `
+func zzSorted(r *Runtime, o Object, cmp Value) error {
+	out, err := r.NewArray(nil)
+	if err != nil {
+		return err
+	}
+	_ = r.sortValues(r.objElems(o), cmp)   // want
+	_ = r.sortValues(r.objElems(out), cmp) // want
+	vs := slices.Clone(r.objElems(o))
+	if err := r.sortValues(vs, cmp); err != nil {
+		return err
+	}
+	copy(r.objElems(o), vs)
+	r.heap.StoreElemRange(r.heap.ObjElemsStore(heap.Ref(o)), 0, uint32(len(vs)))
+	return nil
+}
+
+func zzSortedAndTold(r *Runtime, o Object, cmp Value) {
+	_ = r.sortValues(r.objElems(o), cmp) // want
+	r.heap.StoreElemRange(r.heap.ObjElemsStore(heap.Ref(o)), 0, 9)
+}
+
+func zzPut(e []Value, v Value) { e[0] = v }
+
+func zzPutBy(e []Value, v Value) { zzPut(e[1:], v) }
+
+func zzPuts(r *Runtime, o Object, v Value) {
+	zzPutBy(r.objElems(o), v) // want
+	_ = r.DrainJobs()
+	zzPutBy(r.objElems(o), v)
+	r.heap.ElementBarrierRef(r.heap.ObjElemsStore(heap.Ref(o)), 1)
+	zzPutBy(r.objElems(o), Undefined)
+	if v.isImm() {
+		r.objElems(o)[2] = v
+	}
+}
+
+func zzLate(r *Runtime, o Object, v Value) {
+	r.objElems(o)[0] = v // want
+	_ = r.DrainJobs()
+	r.heap.ElementBarrierRef(r.heap.ObjElemsStore(heap.Ref(o)), 0)
+}
+
+func zzTurns(r *Runtime, o Object, vs []Value) {
+	for i, v := range vs {
+		_ = r.DrainJobs()
+		r.objVals(o)[i] = v // want
+	}
+	r.heap.ObjectBarrier(heap.Ref(o))
+}
+
+func zzMarks(r *Runtime, o Object, v Value, known bool) {
+	mark, other := Undefined, Undefined
+	if known {
+		mark, other = deletedKey, v
+	}
+	r.objElems(o)[0] = mark
+	r.objElems(o)[1] = other // want
+}
+
+func zzWhere(r *Runtime, o Object, v Value, known bool) {
+	r.objElems(o)[0] = v // want
+	if known {
+		r.heap.ElementBarrierRef(r.heap.ObjElemsStore(heap.Ref(o)), 0)
+	}
+}
+
+func zzMoved(r *Runtime, o Object) {
+	slices.Reverse(r.objElems(o)) // want
+	e := r.objElems(o)
+	copy(e, e[1:]) // want
+}
+
+func zzFromPointer(r *Runtime, o Object, v Value) {
+	p := &r.objElems(o)[0]
+	*p = v // want
+}
+
+func zzNew(r *Runtime, vs []Value) Object {
+	o, err := r.NewArray(nil)
+	if err != nil {
+		return 0
+	}
+	copy(r.objElems(o), vs)
+	_ = r.DrainJobs()
+	copy(r.objElems(o), vs) // want
+	return o
+}
+`
+
+// TestStoresPlantedInVM holds the check to what it finds in package vm itself.
+func TestStoresPlantedInVM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles package vm with -gcflags=-m and type-checks it")
+	}
+	t.Parallel()
+	ofModule(t)
+	p, want := plantedIn(t, "builtins_extra.go", storesPlanted)
+	_, _, sc := checkStorage(p, vmStorageRules())
+	found, _, _ := checkStores(p, sc, vmStoreRules())
+	var got []string
+	for _, f := range found {
+		got = append(got, p.at(f.pos))
+	}
+	if len(want) != 12 || !slices.Equal(got, want) {
+		t.Errorf("findings at %v, want %v", got, want)
+		for _, f := range found {
+			t.Log(f.String(p))
+		}
+	}
+}
+
+// plantedIn is package vm with the JIT and with planted at the end of its file name, and the
+// lines there that end in want.
+func plantedIn(t *testing.T, name, planted string) (p *pkgInfo, want []string) {
+	t.Helper()
+	c, err := built("quickjs_jit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := loaded("quickjs_jit", "internal/vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := ""
+	for _, f := range whole.files {
+		if n := whole.fset.Position(f.Pos()).Filename; filepath.Base(n) == name {
+			file = n
+		}
+	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src = append(src, planted...)
+	if p, err = c.read(map[string][]byte{file: src}, fromRoot("internal/vm")); err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
+			want = append(want, fmt.Sprintf("%s:%d", name, i+1))
+		}
+	}
+	return p, want
+}
+
 // storagePlanted is put at the end of a file of package vm's: an object's elements as the
 // words of a slice, used after a script; words that a function of no name known gives, so
 // used; and a slice made of an address that nothing is known of.
@@ -1089,35 +1279,8 @@ func TestStoragePlantedInVM(t *testing.T) {
 	}
 	t.Parallel()
 	ofModule(t)
-	c, err := built("quickjs_jit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	whole, err := loaded("quickjs_jit", "internal/vm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := ""
-	for _, f := range whole.files {
-		if n := whole.fset.Position(f.Pos()).Filename; filepath.Base(n) == "heap_ops.go" {
-			file = n
-		}
-	}
-	src, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src = append(src, storagePlanted...)
-	p, err := c.read(map[string][]byte{file: src}, fromRoot("internal/vm"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want, got []string
-	for i, l := range strings.Split(string(src), "\n") {
-		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
-			want = append(want, fmt.Sprintf("heap_ops.go:%d", i+1))
-		}
-	}
+	p, want := plantedIn(t, "heap_ops.go", storagePlanted)
+	var got []string
 	found, _, sc := checkStorage(p, vmStorageRules())
 	for _, f := range found {
 		got = append(got, sc.at(f.pos))

@@ -380,6 +380,9 @@ counts it, and says so when much of it has gone:
   - `rootcheck -elems` finds a slice of elements, properties or a map's
     entries used after either. Where that is in order, the line of the call
     says why (`// elems: reason`).
+  - What is written by the slice is told of after it, with no collection in
+    between: by the function, or by its caller where that gave it the slice.
+    `rootcheck -stores` finds a write that nobody tells of.
 - **Avoid Go 1.27 `unsafe.Add` hoisting hazards.** Never write `unsafe.Add`
   pointer arithmetic inside a loop guarded by a nil check where the compiler
   could hoist `nil + offset` into the loop preheader (`AGENTS.md`,
@@ -497,6 +500,7 @@ go run ./internal/cmd/rootcheck -barriers -tags quickjs_jit    # writes into pay
 go run ./internal/cmd/rootcheck -names -tags quickjs_jit       # names given to what the JIT keeps with no word of it
 go run ./internal/cmd/rootcheck -views -tags quickjs_jit       # a view of a string kept past its use
 go run ./internal/cmd/rootcheck -elems -tags quickjs_jit       # a slice of elements or properties used after what may replace them
+go run ./internal/cmd/rootcheck -stores -tags quickjs_jit      # a write by such a slice of which the collector is not told
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit      # writes into what a template's functions share
 go test ./internal/cmd/rootcheck                               # all of them, held to no finding
 ```
@@ -585,6 +589,7 @@ finds a breach of it for certain.
 | a built-in leaves nothing held (2) | `rootcheck -scopes`; `watchHeld`, in a heap that is checked |
 | a built-in is called through `callNative` (2) | `TestBuiltinsRunInOnePlace` |
 | a barrier for a write into a payload or a record, and nothing that may collect in between (3) | `rootcheck -barriers`, for Go's code |
+| a barrier for what is written into a storage by a slice of it (3) | `rootcheck -stores`; `TestBuiltinsTellOfWhatTheyStore` |
 | a barrier for a store into an object, a cell or an element, native code's too (3, 10) | `QJS_GC_VERIFY_MINOR`; marks held open; `TestUnrememberedIsFound`, `TestLayoutsAreTold` and `TestJITLayoutsAreTold` hold the look to finding each kind |
 | what the JIT keeps is listed as it is given a name (3) | `rootcheck -names`, for Go's code; what native code gives back to a pool is in its `nativePools` |
 | a flag that has a tracer visit more is told of (3) | only a run that sets it, with `QJS_GC_VERIFY_MINOR` or marks held open |

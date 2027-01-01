@@ -208,7 +208,7 @@ func (r *Runtime) initJSONProps(o Object, vals []Value) {
 	ref := heap.Ref(o)
 	oh := h.ObjectHeader(ref)
 	dst := unsafe.Slice((*Value)(h.Ptr(oh.Vals)), len(vals))
-	copy(dst, vals)
+	copy(dst, vals) // store: told of on both ways out, by the object or by the storage
 	if oh.Valn != 255 {
 		oh.Valn = uint8(len(vals))
 		if oh.Flags&heap.FlagLogged == 0 {

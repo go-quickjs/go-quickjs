@@ -12,7 +12,7 @@
 // a change is held to is this package's test, of every build with QUICKJS_ROOTCHECK=all.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...] [-list]
-//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-elems|-layouts|-unread [-tags quickjs_jit] [-list]
+//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-elems|-stores|-layouts|-unread [-tags quickjs_jit] [-list]
 package main
 
 import (
@@ -69,6 +69,7 @@ func run(args []string, out, errs io.Writer) int {
 		{"shares", "list the writes into what a template's functions share, and the comparisons that take them for one, instead"},
 		{"views", "list where a view of a string's text is kept, instead"},
 		{"elems", "list where a slice or a pointer into an object's elements or properties is used after a call that may replace them, instead"},
+		{"stores", "list where a slice of an object's elements, its properties or a map's entries is written to, here or by a function it is given to, and the collector is not told, instead"},
 		{"made", "list the numbers made of references, which the stack's scan may not know, instead"},
 		{"uncovered", "list the functions outside that may have a reference with the runtime not taken, instead (to be read: no findings)"},
 		{"unread", "list what is in a variable alone over a collection that does not read the goroutine's stack, instead"},
@@ -267,6 +268,16 @@ func (to *report) list(p *pkgInfo, mode, of string, words bool, errs io.Writer) 
 		found, _ := checkScopes(p, vmScopeRules())
 		for _, l := range found {
 			to.finds(l.String(p))
+		}
+		return nil
+	case "stores":
+		_, _, sc := checkStorage(p, vmStorageRules())
+		found, _, c := checkStores(p, sc, vmStoreRules())
+		for _, f := range found {
+			to.finds(f.String(p))
+		}
+		for n := range c.unknown {
+			to.finds(fmt.Sprint("given a slice of storage, and what it does with it is not known: ", n))
 		}
 		return nil
 	case "shares":

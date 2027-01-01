@@ -202,7 +202,7 @@ func (r *Runtime) recPutAt(o Object, slotIdx int32, ref heap.Ref, i uint32, val 
 		return
 	}
 	vals := valuesOf(rw.Vals())
-	copy(vals[j+1:n+1], vals[j:n])
+	copy(vals[j+1:n+1], vals[j:n]) // store: moved within a storage that is told of whole
 	r.putRecordVal(ref, rw, j, val)
 	rw.Mask = b | (1 << i)
 }
@@ -224,7 +224,7 @@ func (r *Runtime) recRemove(o Object, i uint32) bool {
 	rw.Mask = b &^ (1 << i)
 	vals := r.recordWordVals(ref)
 	for k := j; k < n-1; k++ {
-		vals[k] = vals[k+1]
+		vals[k] = vals[k+1] // store: moved within a storage that is told of whole
 	}
 	vals[n-1] = Undefined
 	return true

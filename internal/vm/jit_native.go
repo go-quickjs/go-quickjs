@@ -2654,7 +2654,7 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 		} else if isVirtualWord(&src[i]) {
 			r.jit.exitNotes.Unnamed++
 		}
-		*r.jitRegSlot(f, p, wb, slot) = src[i]
+		*r.jitRegSlot(f, p, wb, slot) = src[i] // store: a register: no record names a captured variable
 	}
 	ctx.Records = 0
 }
@@ -2829,7 +2829,7 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 		} else {
 			v = r.shortBigMag(false, eb.Bits)
 		}
-		*(*Value)(eb.At) = v
+		*(*Value)(eb.At) = v // store: a register of the frame (jitRegSlot): what is to be made of it is made below
 	}
 	if e.values == 0 || len(named) == 0 {
 		return
