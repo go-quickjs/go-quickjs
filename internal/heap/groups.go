@@ -58,7 +58,6 @@ type rootGroups struct {
 	sawAt    uint64 // and how many had been as sawN cycles were counted
 	sawN     uint64
 	before   groupSample // what had been as the host was last given a value before the last cycle ended, or earlier,
-	fresh    bool        // since which the slots have not been looked through (looked),
 	now      groupSample // and as it was last given one since
 	fit      groupFit
 	weaks    uint64 // how many weak pointers were made for the values,
@@ -170,7 +169,7 @@ func (h *Heap) lookAtGroups() (freed int) {
 	g := &t.groups
 	marks := h.GoMarks != nil && h.GoMarks()
 	if n := gopace.Cycles(); !marks && n > g.now.cycles {
-		g.before, g.fresh = g.now, true
+		g.before = g.now
 		g.now = groupSample{n, t.made, h.madeAll()}
 	}
 	told := g.told(marks)
@@ -283,6 +282,7 @@ func (h *Heap) breakUp(e *groupEntry) {
 	}
 	no := uint32(t.made)
 	t.made++
+	t.asks.made++ // a number of its own, for no value the host was given
 	t.broke = true
 	for cell := first.next; cell != nil; { // the last one given first, and the first at the end
 		if s := t.at(cell.slot); s != nil && s.inUse && s.grouped && s.gen == cell.gen {

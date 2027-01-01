@@ -23,10 +23,30 @@ func newAsking(t *testing.T) *asking {
 	if gopace.Goal(0, 0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
-	g := newGroupedHost(t)
-	v := g.give(1)
+	keepGoOff(t)
+	return newAskingOf(t, new(gopace.Values))
+}
+
+// keepGoOff keeps Go's collector from cycles of its own while the test runs, of which it would
+// have one for each 4 MB with next to nothing alive: by eight times the distance's floor that
+// is, which for the distance is as good as dropped.
+func keepGoOff(t *testing.T) {
+	ballast, other := make([]byte, 8*askLeast), gopace.NewHeap()
+	other.MayBeDropped(uint64(len(ballast)))
+	t.Cleanup(func() {
+		other.Close()
+		runtime.KeepAlive(ballast)
+	})
 	runtime.GC()
-	return &asking{g, g.h.hostRoots.at(v[0].slot).val}
+}
+
+// newAskingOf is one whose values count in v.
+func newAskingOf(t *testing.T, v *gopace.Values) *asking {
+	t.Helper()
+	g := newGroupedHostOf(t, nil, v)
+	cell := g.give(1)
+	runtime.GC()
+	return &asking{g, g.h.hostRoots.at(cell[0].slot).val}
 }
 
 // read gives the host the value, as the runtime does (Runtime.newHostRoot).
@@ -39,6 +59,7 @@ func (a *asking) read() *RootCell {
 
 // distance is how many bytes of values are due a cycle now.
 func (a *asking) distance() uint64 {
+	a.h.tellValues()
 	dist, _ := a.h.valuesDistance()
 	return dist
 }
@@ -108,7 +129,7 @@ func TestValuesOfAMarkCountForTheNext(t *testing.T) {
 			continue // Go had one of its own
 		}
 		a.h.SweepDroppedSinceCycle()
-		if from := a.h.hostRoots.asks.made; from > before || before-from > askEvery/cellBytes+groupMost {
+		if from := a.h.values().Began(); from > before || before-from > askEvery/cellBytes+groupMost {
 			t.Errorf("values count for the next cycle from number %d on, want %d or a few before", from, before)
 		}
 		return

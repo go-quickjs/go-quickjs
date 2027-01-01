@@ -44,6 +44,9 @@ type Config struct {
 	// GoDropped stands for Go's pace in a test of what it is told has died on
 	// Go's heap (tellFreed).
 	GoDropped func(n uint64)
+	// Values stands for the process's sum of what hosts have been given (gopace.AllValues)
+	// in a test that asks when a cycle is due for them.
+	Values *gopace.Values
 }
 
 // MemoryStats reports disjoint memory categories.
@@ -380,6 +383,9 @@ func (h *Heap) Close() {
 	if h == nil || h.closed {
 		return
 	}
+	// The last values are Go's to free, as those before; what was allocated with them goes here.
+	h.hostRoots.asks.allocated = h.madeAll()
+	h.tellValues()
 	h.closed = true
 	h.steps.on = false // no mark is open of what is given up
 	h.profiles = nil

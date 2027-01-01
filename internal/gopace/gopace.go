@@ -171,6 +171,7 @@ type Heap struct {
 	// What alive and given were as the last cycle asked for began.
 	aliveThen, givenThen uint64
 	gone                 bool
+	values               valuesShare
 
 	dead func() bool // Go's collector has found the runtime dropped (EndsWith)
 	end  func() bool // gives a part of its memory back, and reports whether there is more
@@ -456,6 +457,7 @@ func (h *Heap) leave() {
 	pace.add(h)
 	pace.inUse -= h.inUse
 	h.MayBeDropped(0)
+	h.values.leave()
 	last := len(pace.heaps) - 1
 	pace.heaps[h.at] = pace.heaps[last]
 	pace.heaps[h.at].at = h.at

@@ -3323,13 +3323,14 @@ drops each result would keep them all. So the engine looks after it:
 1. **It asks Go to collect.** Go's own goal is by what its last cycle found alive, and
    that has for alive all that was dropped after the cycle began to mark, or beside a value
    that is kept: the two added up to several times what such a host keeps. So a cycle is
-   asked for here as well, once the values given since the last began to mark, and what was
-   allocated with them, come to the **distance** (`valuesDistance`), and are 4,096 at least.
-   It is the largest of three: what lives on both heaps, by `GOGC`, as Go's goal has it, but
-   for what the values cost that are not known to be kept; twice what those cost that are;
-   and 16 MB. A value is known to be kept once a whole mark of Go's has found it alive
-   by a weak pointer of its own. Where the kept are replaced within a few cycles, most
-   are never known to be (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
+   asked for here as well, once the values that all hosts of the process have been given
+   since the last began to mark, and what was allocated with them, come to the **distance**
+   (`valuesDistance`), and are 4,096 at least. It is the largest of three: what lives on
+   Go's heap and the engine's, by `GOGC`, as Go's goal has it, but for what the values cost
+   that are not known to be kept; twice what those cost that are; and 16 MB. With
+   `GOGC=off` it is 16 MB. A value is known to be kept once a whole mark of Go's has found
+   it alive by a weak pointer of its own. Where the kept are replaced within a few cycles,
+   most are never known to be (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
    `TestValuesOfAMarkCountForTheNext`, `TestDistanceGoesByTheHeap`). The cycle runs on a
    goroutine of its own, one at a time in the process, and what it found is freed at the
    next safepoint. Where the cycles before have found half of the values dropped that there
@@ -3338,6 +3339,36 @@ drops each result would keep them all. So the engine looks after it:
    mark opened there, or the one that is open goes on: the cycle does not wait for its end,
    and what those had on Go's heap goes with the one after it there
    (`TestDroppedGoBeforeTheNextCycle`).
+
+   Both are the process's (`gopace.Values`), since the values of all its runtimes lie on
+   the one heap of Go's: many runtimes that are given values by turns have a cycle as often
+   as one that is given them all, and what each has dropped puts off nobody's
+   (`TestManyHostsAskTogether`). A runtime tells of its part once in 32 KB, and after each
+   look through its slots: what it was given, what its values take, and what it has alive by
+   itself, which so counts in the distance though its host is given nothing any more. What
+   it was given before a mark and tells of after it counts for the next cycle, which comes
+   sooner by less than 32 KB a runtime, and nothing is left out
+   (`TestValuesCountFromTheLastMark`). What was allocated counts for no more than 256 KB a
+   value (`TestValueGivenLateCountsForItself`). Of several that come to the distance at once
+   one asks (`TestHostsThatComeAtOnceAskOnce`, `TestOneAsksForAll`), and a runtime that is
+   closed, or dropped, takes its part off (`TestValuesOfClosedHeapsAreTakenOff`).
+
+   So the values there are at the most are those that are kept and what three distances
+   bring: what was given before the last mark began, which that finds dropped or, in a group
+   with one that is kept, the next; and what is given meanwhile. At 16 MB and 58 bytes each
+   that is some 290,000 values a distance. The distance grows with what is kept, as Go's goal
+   does: one runtime that is known to have 800,000 values kept, of 136 bytes each, may be
+   given 218 MB of them until the next cycle, 3.7 million where few of those are kept.
+
+   40 runtimes of 20,000 kept values each, of which a new one in 32 takes the place of
+   the oldest, so come to some 430 MB with 4 CPUs, and to some 400 MB with one, and stay
+   there: over three times as many reads, 576 million, it was 439 MB. A read takes some
+   400 ns there, and 630 ns with one CPU. Of the memory 109 MB is what 800,000 values
+   cost that are kept, a cell and a weak pointer each; twice as much may be given until
+   the next cycle is due; and the slots, 24 bytes each, are as many as there were values
+   at the most, some 3.7 million, 89 MB: those of a table's chunk go back once none of
+   it is in use. In v0.50.1, where a value was a pointer, such a process had 43 MB, and
+   a read took 25 ns with 4 CPUs.
 
    What counts is the value: its cell, its slot and its share of the weak pointers
    (`TestValuesWeighTheirWeakPointers`), 58 bytes where none is kept and up to 156. It

@@ -22,7 +22,14 @@ func newGroupedHost(t *testing.T) *groupedHost {
 
 func newGroupedHostWith(t *testing.T, hooks *ReserveHooks) *groupedHost {
 	t.Helper()
-	h, err := New(Config{GoGC: func() {}, MajorMinBytes: math.MaxInt64 / 4, Checks: Checks{VerifyHeap: true}, Hooks: hooks})
+	return newGroupedHostOf(t, hooks, new(gopace.Values))
+}
+
+// newGroupedHostOf is a host whose values count in v, which is its own but where the test has
+// several.
+func newGroupedHostOf(t *testing.T, hooks *ReserveHooks, v *gopace.Values) *groupedHost {
+	t.Helper()
+	h, err := New(Config{GoGC: func() {}, MajorMinBytes: math.MaxInt64 / 4, Checks: Checks{VerifyHeap: true}, Hooks: hooks, Values: v})
 	if err != nil {
 		t.Fatal(err)
 	}

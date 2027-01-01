@@ -172,7 +172,9 @@ func TestLateByHowMuch(t *testing.T) {
 	}
 	late := func(a *asking, distance uint64) bool {
 		asks := &a.h.hostRoots.asks
-		asks.late, asks.distance = false, distance
+		asks.late = false
+		a.h.tellValues()
+		a.h.values().SetDistance(distance)
 		a.h.noteLate()
 		return asks.late
 	}
@@ -194,7 +196,7 @@ func TestLateByHowMuch(t *testing.T) {
 // it runs, or for a cycle that is not under way.
 func TestNoCycleIsLate(t *testing.T) {
 	// Serial: sets GOMAXPROCS, and forces collections (runtime.GC).
-	const n = 400_000
+	n := int((lateLeast + askLeast) / cellBytes)
 	procs := func(n int) func() {
 		was := runtime.GOMAXPROCS(n)
 		return func() { runtime.GOMAXPROCS(was) }
