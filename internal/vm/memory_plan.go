@@ -551,10 +551,12 @@ func (m *memoryMeter) pointer(plan *meterPlan, p unsafe.Pointer) {
 	}
 	switch plan.op {
 	case meterPointer:
-		if m.suspended != nil && plan.typ == generatorPtrType {
+		if plan.typ == generatorPtrType {
 			// A generator object's, or an async function's, which the
 			// promise it waits for names.
-			m.letGoSuspended((*generator)(p))
+			if m.generators = true; m.suspended != nil {
+				m.letGoSuspended((*generator)(p))
+			}
 		}
 		if !m.has(p) {
 			m.total += int64(plan.elem.size)

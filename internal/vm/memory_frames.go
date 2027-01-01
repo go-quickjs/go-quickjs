@@ -28,13 +28,15 @@ import (
 //
 // What a suspended generator or async function is done with goes as the
 // measure's walk comes to it (letGoSuspended).
-func (r *Runtime) letGoOfDeadRegisters() {
+//
+// It reports whether it cleared any.
+func (r *Runtime) letGoOfDeadRegisters() (cleared bool) {
 	if r.debug != nil {
-		return
+		return false
 	}
 	native, ok := r.jitWindows()
 	if !ok {
-		return
+		return false
 	}
 	type window struct {
 		wb, pc, below int
@@ -93,10 +95,12 @@ func (r *Runtime) letGoOfDeadRegisters() {
 				reg := k - w.wb
 				if set[reg/64]&(1<<(reg%64)) == 0 && heap.Value(r.stack[k]).IsHeapRef() {
 					r.stack[k] = Undefined
+					cleared = true
 				}
 			}
 		}
 	}
+	return cleared
 }
 
 // registersItsCodes reports whether nothing but its code reads the registers

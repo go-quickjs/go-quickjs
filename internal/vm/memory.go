@@ -85,6 +85,8 @@ type memoryMeter struct {
 	// suspended is what of each place generators are suspended at is live,
 	// for a walk that lets go of the rest (letGoSuspended), nil for others.
 	suspended map[suspendedAt][]uint64
+	// generators says that the last walk met a generator, or an async function.
+	generators bool
 	// begins reports whether an object begins at a reference (heap.Begins).
 	begins func(heap.Ref) bool
 	// seenLayouts is which layouts the walk has counted, by their numbers, and
@@ -166,11 +168,12 @@ func (r *Runtime) measureMemory(need int64) error {
 // measure measures the heap, and v, all of which holds held bytes, with it
 // where the walk does not reach v, and reports whether need more bytes fit
 // under the limit. Where they do not, what may be done without goes, one
-// kind at a time, and the heap is measured anew: what the runtime keeps only to
-// find it again, as the compiled patterns of regular expressions (cachesLetGo),
-// what the functions under way are done with, and what the host has dropped its
-// Values of, which is alive until Go's collector has found that and for which it
-// is run. What the sites' caches and the JIT refer to needs no letting go of: they
+// kind at a time, and where there was any of it the heap is measured anew
+// (TestMeasuredAnewForWhatWentAlone): what the runtime keeps only to find it
+// again, as the compiled patterns of regular expressions (cachesLetGo), what the
+// functions under way are done with, and what the host has dropped its Values of,
+// which is alive until Go's collector has found that and for which it is
+// run. What the sites' caches and the JIT refer to needs no letting go of: they
 // hold it weakly. met says that the limit was met, and not that the script has
 // allocated some since the last measurement (checkMemory): a script that meets
 // it again and again with next to none of it free is stopped though need fits
@@ -222,9 +225,11 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 			case 0:
 				more = r.cachesLetGo()
 			case 1:
-				r.letGoOfDeadRegisters()
-				m.suspended = map[suspendedAt][]uint64{}
-				more = true
+				more = r.letGoOfDeadRegisters()
+				if m.generators { // which the walk lets go of what they are done with
+					m.suspended = map[suspendedAt][]uint64{}
+					more = true
+				}
 			case 2:
 				more = dropped()
 			default:
@@ -240,7 +245,9 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 // with the RegExps its literals may evaluate to next, the keys of the last
 // object a for...in listed them of, the strings of property names, and the syntax
 // trees of evaluated code that no call has run since a collection (evalTrees). It
-// reports whether there was any.
+// reports whether there was any: the heap is measured anew only then. What is cleared
+// here and not asked about is there only with something that is: a literal's spares with
+// its RegExp, the new key strings with the others.
 func (r *Runtime) cachesLetGo() bool {
 	had := len(r.regexpCache) != 0 || r.dictKeys.keys != nil || len(r.keyStrings) != 0 || len(r.evalTrees) != 0
 	r.dropEvalTrees()
@@ -823,7 +830,7 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	if m.epoch == 0 || m.epoch == processMark {
 		m.epoch = 1
 	}
-	m.total, m.realm, m.layout = 0, nil, nil
+	m.total, m.realm, m.layout, m.generators = 0, nil, nil, false
 	m.dictShape, m.dictRec = r.dictKeys.shape, r.dictKeys.rec
 	if plans := meterPlansFor(m.visit != nil); m.plans != plans {
 		m.plans, m.known = plans, [16]meterKnown{}

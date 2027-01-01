@@ -3383,9 +3383,27 @@ drops each result would keep them all. So the engine looks after it:
    `TestGroupsGoSmallAndLarge`, `TestFewGroupsTellNothing`). A runtime begins with 4, 8 and
    16, since most of a host with many runtimes are given next to nothing.
 
-   The cells in no group are in a
-   list of their own, which a look goes through, and so costs by how many those are and not
-   by how many slots there are (`TestLookBegunAnew`).
+   The cells in no group are in a list of their own, which a look goes through, and so costs
+   by how many those are and not by how many slots there are (`TestLookBegunAnew`).
+
+   What it costs a host that keeps some of the values it is given, and what its process
+   comes to: CPU time a value and the highest peak of five to seven runs (AMD Ryzen
+   Threadripper PRO 9985WX, 6 to 12 million values as fast as it can). "Before" is this heap
+   with Go's cycles left to Go's own goal. In v0.50.1 objects were Go's own, and a value no
+   more than a pointer.
+
+   | the host | 1 CPU: v0.50.1 | before | now | 4 CPUs: v0.50.1 | before | now |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | reads objects, keeps none | 16 ns, 10 MB | 107, 39 | 99, 32 | 17, 9 | 116, 22 | 103, 22 |
+   | keeps one in 32, the last 100,000 | 16, 12 | 159, 786 | 361, 80 | 16, 12 | 156, 734 | 295, 61 |
+   | one in 4 | 19, 12 | 120, 165 | 436, 84 | 20, 11 | 110, 131 | 547, 70 |
+   | makes objects, keeps one in 32 | 28, 62 | 166, 1,137 | 426, 88 | 31, 26 | 318, 599 | 351, 87 |
+   | one in 16 | 27, 35 | 178, 861 | 487, 90 | 30, 27 | 250, 419 | 452, 92 |
+   | makes values of mixed sizes | 160, 108 | 430, 2,910 | 859, 255 | 206, 44 | 1,057, 166 | 723, 89 |
+   | keeps them in a list of its own nodes | 45, 110 | 173, 479 | 233, 124 | 60, 109 | 198, 284 | 232, 180 |
+
+   These are the dearest of the shapes looked at: a value kept among others that are not has
+   its group broken up, and Go has more cycles, which mark all that the host keeps.
 2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes
    in again (`PollGoGC`). The slots are looked through, and what they alone
    held is garbage as any other. Whether that is collected at once goes by the

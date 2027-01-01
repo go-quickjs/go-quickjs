@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/goheap"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
@@ -234,4 +235,47 @@ func ledTo(t *testing.T, at uintptr) string {
 		}
 	}
 	return "nothing that the dump shows"
+}
+
+// TestMeasuredAnewForWhatWentAlone: over the limit the heap is measured anew for each kind of
+// what may go, where there was any of it, and not where there was none: a host with many
+// values waits for each measurement. What it counts is the same either way.
+func TestMeasuredAnewForWhatWentAlone(t *testing.T) {
+	// Serial: Go's collections
+	const large = 4 << 20
+	for _, c := range []struct {
+		name    string
+		src     string
+		dropped bool // the host has dropped what src comes to, and else keeps it
+		walks   uint16
+		fits    bool
+	}{
+		{"nothing goes", "'x'.repeat(4 << 20)", false, 2, false},
+		{"what the host dropped", "'x'.repeat(4 << 20)", true, 2, true},
+		{"and a generator waits", "globalThis.g = (function* () { yield 1 })(); g.next(); 'x'.repeat(4 << 20)", true, 3, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: Go's collections
+			r := newTestRuntime(t, Config{MemoryLimit: 2 * large})
+			v, err := r.Run(compileForTest(t, c.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := r.newHostRoot(heap.Value(v))
+			v = Undefined
+			r.cachesLetGo()
+			if !r.measure(0, Undefined, 0, false) {
+				t.Fatal("one text is over the limit")
+			}
+			if !c.dropped {
+				defer runtime.KeepAlive(root)
+			}
+			root = nil
+			was := r.meter.epoch
+			fits := r.measure(large+large/2, Undefined, 0, false)
+			if walks := r.meter.epoch - was; walks != c.walks || fits != c.fits {
+				t.Errorf("measured %d times, fits %t, want %d, %t", walks, fits, c.walks, c.fits)
+			}
+		})
+	}
 }
