@@ -20,7 +20,7 @@ func TestExitInlines(t *testing.T) {
 		for i := range depth {
 			inner = &ssa.InlineState{Parent: inner, PC: uint32(i), Base: i * 4, Site: i + 2, ThisSlot: -1}
 		}
-		c := core{exitFrame: &abi.ExitFrame{}, exitInlineLast: -1}
+		c := core{f: &ssa.Func{}, exitFrame: &abi.ExitFrame{}, exitInlineLast: -1}
 		check := func(kind uint64, share bool) (int, int) {
 			t.Helper()
 			at, n := c.exitInlines(inner, kind, share)
@@ -62,6 +62,34 @@ func TestExitInlines(t *testing.T) {
 		c.exitInlineLast = at
 		if got, _ := check(abi.ExitCalled, false); got != at+n {
 			t.Fatal("call frames shared")
+		}
+	}
+}
+
+// An inlined frame's window is told at its place in the frame, not by its
+// slots' numbers, and its arguments as far below the window as they lie
+// there: a loop's callback whose loop, and a callee whose caller, are the
+// second at their place.
+func TestExitInlinePlaces(t *testing.T) {
+	t.Parallel()
+	f := &ssa.Func{Locals: 10}
+	f.PlaceSlots(10, 10, 6) // a callee
+	f.PlaceSlots(16, 10, 4) // a loop, at its place
+	f.PlaceSlots(20, 14, 5) // the loop's callback
+	f.PlaceSlots(25, 19, 3) // one inlined in it
+	f.PlaceSlots(28, 10, 2) // the function's next
+	f.EndSlots(30)
+	c := core{f: f}
+	const three = 3 << 32 // two arguments
+	for _, x := range []struct {
+		base, below, wantBase, wantBelow int
+	}{{10, 7, 10, 7}, {20, 4, 14, 4}, {20, 12, 14, 6}, {25, 5, 19, 5}, {28, 20, 10, 2}} {
+		in := c.exitInline(&ssa.InlineState{Base: x.base, Args: three | uint64(x.below), ThisSlot: -1}, abi.ExitHost)
+		if in.Base != int64(x.wantBase) || in.Args != three|uint64(x.wantBelow) {
+			t.Errorf("a window at %d, its arguments %d below, is told at %d, %#x", x.base, x.below, in.Base, in.Args)
+		}
+		if in := c.exitInline(&ssa.InlineState{Base: x.base, ThisSlot: -1}, abi.ExitHost); in.Args != 0 {
+			t.Errorf("a window at %d with no arguments is told with %#x", x.base, in.Args)
 		}
 	}
 }

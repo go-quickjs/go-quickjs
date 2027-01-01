@@ -32,8 +32,13 @@ type jitLearned struct {
 	// pointers are cleared and whose sweep is that code's. In that padding
 	// too, as is young, its place in the list of what a minor collection
 	// looks at (jitYoung), from 1, 0 where it is not in it.
-	parked  bool
-	young   int32
+	parked bool
+	young  int32
+	// letGo counts the native calls let go of once learned, one more for
+	// each site they were let go of at (jitRegSpreadIterated): in what the
+	// code learned (jitLearnedCount) in their place, so that letting go of
+	// one is learning too, and code compiled before it learned less.
+	letGo   uint32
 	regLink *jitLink
 	// lists are the runtime's lists, which have it as it takes a reference
 	// (took); nil in what is listed nowhere, a compile's copy.

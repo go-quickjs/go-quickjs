@@ -4283,8 +4283,9 @@ holds its shape and its properties' values (`ssa.FrameState`'s `Virtual`):
 Go makes the object of them, one for each home, which every slot naming it
 is given, the words of others among its properties made too, as V8's
 deoptimizer materializes them (on a register frame, `jitRegMaterialize`).
-The frame takes the homes as it takes its loops' slots (`ssa.Func`'s
-`HomesEnd`), its callees' frames starting past them, and the VM keeps the
+The frame takes the homes, which lie past its inlined callees' frames, as
+it takes its loops' slots (`ssa.Func`'s `HomesEnd`), the windows of the
+functions it calls starting past them, and the VM keeps the
 room for them wherever the code is entered (the VM's `regRoom`), so that
 the code checks none where it does not make the object. The homes fit the
 slots an exit's records name (`abi.MaxRecords`) or some objects escape:
@@ -5219,7 +5220,7 @@ not the registers' of Go's frame of it. From the operands' register, in
 slots:
 
 ```
-window -> registers | scratch | operands, loops' slots, homes, inlined frames (valuesEnd)
+window -> registers | scratch | operands, loops' slots and inlined frames, homes (valuesEnd)
        -> registers' homes | spill slots (spillBase) | keep cells (keepBase)
        -> native calls' records (recordsBase)
        -> header: [Open] [Upvalues] [CellsKept] [Cells] [CallTarget] [CallCallee] [AwaitJob] ...  (as the code uses them)
@@ -6223,13 +6224,38 @@ makes the rest and fills the pool, so that one call of Go serves up to
 (CloneObjectIC), and makes a rest in a builtin that copies key by key.
 `TestJITRestByLayout`.
 
-For a call with one spread argument, `jitRegSpreadCall` reads the callee,
-receiver and array from the compiled operands when the array has dense
-elements and its ordinary iterator. It uses the interpreter's argument
-snapshot and call routines. Captured operands, nested native frames and
-metered execution use the whole-instruction path. A call that throws or
-invalidates the caller is finished at the exit with its saved result or
-exception, so the callee runs once.
+A call whose arguments are an array's elements, `f(...a)` (`call_spread`,
+`ssa.CallSite`'s `Spread`), is a forwarding call (`Forward`) of the
+functions its code learned: `mir`'s `spreadArgs` checks, before the call
+writes anything, that a is an array of at most `abi.MaxGoArgs` elements
+that iterates as the intrinsics do (`iteratesPlainly`) -- not asked of an
+array the register code made for the call -- and leaves the elements'
+address and count in the context, from which the callee's parameters and
+kept arguments are written (`givenArgs`) as a forwarding call's are from
+the frame's. An array with holes has its elements copied to the context
+first, undefined for each hole (`spreadHoles`, out of line), the code
+depending on the realm's no-elements protector. With `WithNodeQuirks` a
+sloppy function that has an `f.arguments` stays Go's to call (`callSite`):
+Go keeps the arguments, which the instruction does not say, and the array
+may be written before they are asked for.
+Any other array or iterable, and a function native code does not call, is
+Go's from native code, never an exit: `jitRegSpreadCall` iterates and calls
+of the operands the code passed, as the interpreter does of the registers',
+and learns the function where native code could have handed on the array
+(`jitRegForwardSeen`). A call that has once met anything else -- a Set, a
+string, a generator, an array whose iterator was replaced -- is Go's for
+good (`jitRegSpreadIterated`), before it was native or after, when the code
+is compiled again for it, once: a call that meets both would keep its loop
+compiled for the half that is native while the other half pays a call of Go
+on top of the iteration, more than the interpreter takes. What is let go of
+counts as learned (`jitLearned`'s `letGo`), so that the function's code for
+its loops, which learned less, goes with the code it was compiled beside.
+Nothing else is counted: an array native code hands on never comes to Go. A
+call that throws or invalidates the caller is finished at the exit with its
+saved result or exception, so the callee runs once.
+`TestJITSpreadCallNative`, `TestJITSpreadCallWaysOut`,
+`TestJITSpreadCallIterated`, `TestJITSpreadCallIteratedInLoop`,
+`TestJITSpreadCallOtherRealm`, `TestJITSpreadCallRandom`.
 
 **Loops' steps.** A for...of's or a for...in's step (`iter_next`, an
 `ir.IterStep` native code does not make itself) is a call of Go of the
@@ -7470,8 +7496,9 @@ can find nothing: it stops after its plan, and that build is made at once
 (`errFindsNothing`). A loop in an inlined frame has its own header, whose state is the
 frame's: its poll and its exits make the inlined frames.
 
-**The inlined frame.** The callee's frame is its window, laid in the
-builder's slot space past the caller's (`inlineWindowCall`): the function,
+**The inlined frame.** The callee's frame is its window, numbered in the
+builder's slot space past every slot before it (`inlineWindowCall`) and laid
+in the frame past the caller's ("Where its slots lie", below): the function,
 checked to be the callee, in register 0, a method call's receiver -- an
 object where the callee would coerce it -- or a plain call's undefined or
 global object (`ThisCell`) in 1, the arguments from 2, undefined in the
@@ -7602,6 +7629,33 @@ inside it runs its register instruction whole again (`atomicInstruction`,
 each frame's `readCalls`). Its own calls are asked the same way, of its own
 caches and what its code learned, and inlined in it in turn.
 
+**Where its slots lie.** The build numbers the slots of every callee it
+inlines, and of every loop it makes of a built-in's call, apart, so that a
+slot's number names one variable throughout the function: the frame states
+and the passes go by numbers. The frame needs no place for each. Of the
+callees inlined at different calls of one frame one runs at a time, and a
+frame state inside one names its slots and its callers' alone. So a callee's
+slots lie right past its caller's -- a loop's callback's past the loop's --
+where that caller's other callees have theirs too, and the homes of the
+objects the code does not make past the deepest callee's (`PlaceSlots`,
+`EndSlots`): a frame holds what its deepest chain of callees takes, not the
+sum of them all, and a recursion takes the less of the VM's stack a level.
+`ssa.Func`'s `SlotAt` is a number's place, and whatever the code writes in
+the frame or tells Go of it is at places: an exit's records and
+descriptions, a call state's records, the words that name homes, a level's
+`Base` and the loop's mark in the level's header, and `HomesEnd`,
+`LoopsEnd`, `InlineCallsEnd` and `FrameRoom`. Go counts from those and knows
+of no numbers. A program with no register frame, whose slots have each their
+kind throughout the code, keeps places and numbers the same. The verifier
+holds every frame state to it after each pass (`checkPlaces`): no two of its
+slots at one place, each inlined frame past its caller's. A place an inlined
+frame's slot has may hold what another callee left there, so the code itself
+reads none: every slot it loads, and every one a reference's origin names,
+is one of the function's own, which holds what it did at the entry
+(`checkReads`); an exit that goes on natively, a throw taken by the code's
+handler or a generator's yield, is of the function's own frame, with no
+object unmade.
+
 **The frame's room.** An exit inside an inlined callee writes its frame
 past the caller's slots, and Go makes it in a context past the caller's,
 one a level; a loop's slots, a forEach's, are written there too. The code
@@ -7682,7 +7736,7 @@ result is thrown stays an exit when an inlined callee makes it.
 
 **Its exits.** An exit inside an inlined callee writes the caller's state at
 the call -- a host exit there -- and the callee's window past the caller's
-slots, and two words in its level's context say where: the run of the
+slots (`SlotAt`), and two words in its level's context say where: the run of the
 levels' descriptions in its code's exit frame (`abi.ExitFrame`'s
 `Inlines`, `abi.Context`'s `ExitInlines`), and the first of the level's
 frame's slots in the VM's stack, which each level's `Base` counts from
@@ -7967,7 +8021,8 @@ number: an unmade object's home is 16 bits of a word (`abi.MaxSlot`,
 65,536). The context has room for `abi.MaxRecords` records (384), which
 every state of a function of up to that many slots fits: inlined callees'
 frames, native loops' slots and the homes of objects escape analysis leaves
-unmade all stay below it. A function of more takes none of those. Its exits
+unmade all stay below it, each counted apart though they share places in the
+frame. A function of more takes none of those. Its exits
 are described (`abi.ExitDescriptor`), and Go writes the frame of the
 description with no record; one with none -- a value is where a description
 cannot say -- writes its records itself, and the code is refused if they are

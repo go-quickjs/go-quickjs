@@ -749,6 +749,10 @@ func (q *jitCallCtx) wholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 	site := ssa.CallSite{Go: ssa.GoCall, Whole: true, Argc: argc, ThisSlot: -1}
 	realm := q.src.realm()
 	switch op := w.Op(); {
+	case argc == 3 && op == bytecode.RCallSpread && w.C() == 0:
+		// f(...a): a native call of the functions the code's calls of Go
+		// learned (ssa.CallSite's Spread), Go's of any other.
+		return q.forwardSites(pc, w)
 	case argc == 1 && op == bytecode.RForOfStart:
 		// A for...of's cursor, of the iterable: one over a generator with
 		// room for it native code takes from the generator, by the

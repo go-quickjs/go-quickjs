@@ -379,15 +379,20 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 	}
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
+		if uint(x.pc) < uint(len(rc.Code)) && rc.Code[x.pc].Op() == bytecode.RCallSpread && !t.protosTaken {
+			// What an array's holes are read as (callSite's Spread).
+			t.protos, t.protosTaken = live.arrayProtos(), true
+		}
 		if !x.obj.set() && !(x.byCode && x.tmpl != nil) || x.forEach || x.active.set() || int(x.pc) >= len(rc.Code) {
 			continue
 		}
 		w := rc.Code[x.pc]
 		argc := int(w.X())
 		switch w.Op() {
-		case bytecode.RIterNext, bytecode.RApplyArgs:
+		case bytecode.RIterNext, bytecode.RApplyArgs, bytecode.RCallSpread:
 			// A step's next, called of no argument (stepSites); a
-			// forwarding call's function, its arguments the frame's.
+			// forwarding call's function, its arguments the frame's or an
+			// array's.
 			argc = 0
 		}
 		if tm := (*closure)(x.tmpl); tm != nil && x.pool == nil && !x.byCode {
@@ -805,7 +810,7 @@ func (c jitCallCopy) superTarget(active Object, argc int) (Object, Object, *clos
 func (c jitCallCopy) arrayProtos() jitCallProtos {
 	t := c.data()
 	if !t.protosTaken {
-		panic("jit: a snapshot's derivation met a push its gather did not take")
+		panic("jit: a snapshot's derivation met a push or a spread call its gather did not take")
 	}
 	return t.protos
 }

@@ -1178,7 +1178,7 @@ func (c *compiler) slotAddr(slot int, scratch amd64.Reg) (amd64.Reg, int32) {
 	// An operand's, or, below Locals, a register program's scratch slot
 	// (ssa.Func's Scratch): the context's Stack is past those, which are
 	// past the window.
-	return regStack, int32(slot-c.f.Locals)*c.enc.ValueSize + off
+	return regStack, int32(c.f.SlotAt(slot)-c.f.Locals)*c.enc.ValueSize + off
 }
 
 // slotSource puts in dst a slot's source (ssa's origin.go): the address
@@ -3596,7 +3596,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			guard.jump(amd64.CondAE)
 		}
 	}
-	if site.Forward {
+	switch {
+	case site.Spread && generic:
+		c.spreadArgs(v, site, goCall())
+	case site.Forward && !site.Spread:
 		// The frame's arguments, which its context holds but where Go
 		// entered the code with more than it has room for
 		// (abi.MaxGoArgs): Go makes that call, from the frame's.
@@ -3683,10 +3686,12 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	// A forwarding call's miss, past as many functions as it calls
 	// natively (Generic), or of a receiver Go coerces, is Go's: it had
-	// left native code at each such call.
+	// left native code at each such call. So is any miss of a call that
+	// spreads an array, whose function Go's call learns, or, a built-in,
+	// never does.
 	forwardGo := site.Forward && generic
 	miss := stub
-	if forwardGo && site.Generic {
+	if forwardGo && (site.Generic || site.Spread) {
 		miss = goCall()
 	}
 	// Where a check of the function by its code goes on from the one before
@@ -3774,7 +3779,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// Function.prototype.call, or a forwarding call's receiver.
 			recv := v.Args[0]
 			if t.Via != 0 || t.Forward {
-				recv = v.Args[2]
+				recv = v.Args[forwardThis(t)]
 			}
 			c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 			if forwardGo || win && generic && c.callSkip == 0 && leftOut == nil {
@@ -3987,7 +3992,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			if callees == nil {
 				c.directOperand(v, v.Args[0], true, 0, &inC)
 			}
-			c.directOperand(v, v.Args[2], true, vs, &inC)
+			c.directOperand(v, v.Args[forwardThis(site)], true, vs, &inC)
 		case site.Via != 0:
 			// G.call(x, ...) through Function.prototype.call (ssa.CallSite's
 			// Via): G, the method call's receiver, its function, x its
@@ -4557,11 +4562,11 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		// f.apply(x, arguments)'s (genWindowForward); a callee that
 		// keeps its arguments given the frame's, as a call compiled
 		// for it gives them (forwardArgs).
-		c.genWindowForward(locals, calleeCtx, top, tmp)
+		c.genWindowForward(site, locals, calleeCtx, top, tmp)
 		kept := c.a.NewLabel()
 		c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
 		c.a.Jcc(amd64.CondE, kept)
-		c.ownArgs(tmp, amd64.R9)
+		c.givenArgs(site, tmp, amd64.R9)
 		c.frameArgsCopy(calleeCtx, tmp, amd64.R9, top, high2)
 		c.a.Bind(kept)
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
@@ -4892,16 +4897,17 @@ func (c *compiler) nextCtx(r amd64.Reg) {
 	c.a.MovRR(r, regCtx)
 }
 
-// callWords locates a slot's 8-byte Value word in the call's records or the
-// frame.
+// callWords locates a slot's 8-byte Value word in the call's records, which
+// name it by its place, or the frame.
 func (c *compiler) callWords(st *abi.CallState, slot int) (amd64.Reg, int32) {
+	place := c.f.SlotAt(slot)
 	for i := range st.Records {
-		if rec := &st.Records[i]; int(rec.Slot) == slot {
+		if rec := &st.Records[i]; int(rec.Slot) == place {
 			at := c.recordSpill(rec)
 			return c.kvr(), c.spillDisp(at)
 		}
 	}
-	if st.SharesSlot(slot) {
+	if st.SharesSlot(place) {
 		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
 	}
 	return c.slotAddr(slot, scratchC)
@@ -6828,24 +6834,17 @@ func (c *compiler) arrayOperand(at int32, slow amd64.Label) {
 	c.a.Jcc(amd64.CondNE, slow)
 }
 
-// spreadElems spreads v's source into its target, an array literal's
-// array (ssa.CallSite's ArrayIter): an array of the realm's prototype, no
-// property of its own, whose iteration is Array.prototype's intrinsics' --
-// the chains' validity cells set, the two methods' places holding them
-// (abi.IterCellArray) -- its elements, no hole among them, appended to the
-// target's, in its room, as V8's code spreads a fast array under its
-// ArrayIteratorProtector; it goes to slow otherwise, the target's length
-// as it was. The operands' words, which goCall wrote, and the copy's state,
-// are in the context's GoArgs. The result is the target, in the call's
-// keep cell. It uses every scratch register.
-func (c *compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
-	tgt, src := abi.OffGoArgs, abi.OffGoArgs+goArgSize
-	left, oldLenOff, newLenOff, storeRefOff := abi.OffNumberTemps, abi.OffNumberTemps+8, abi.OffNumberTemps+16, abi.OffNumberTemps+24
-	c.arrayOperand(src, slow)
+// iteratesPlainly goes to slow unless the array scratchB points to, whose
+// Value is the context's operand at at, iterates as Array.prototype's
+// intrinsics do, each element in turn: it is of the realm's prototype, with
+// no property of its own, the validity cells of the two chains iter's words
+// name are set, and the two methods' places hold the intrinsics
+// (abi.IterCellArray). It uses every scratch register.
+func (c *compiler) iteratesPlainly(iter uintptr, at int32, slow amd64.Label) {
 	c.a.CmpMem8(scratchB, c.enc.ObjValn, 0)
 	c.a.Jcc(amd64.CondNE, slow)
-	c.movImm(scratchC, uint64(site.ArrayIter))
-	c.a.LoadU32(scratchA, regCtx, src+goArgNum)
+	c.movImm(scratchC, uint64(iter))
+	c.a.LoadU32(scratchA, regCtx, at+goArgNum)
 	c.loadProtoPlain(scratchA, refA)
 	c.a.CmpMem(scratchA, scratchC, abi.IterProto, true)
 	c.a.Jcc(amd64.CondNE, slow)
@@ -6867,6 +6866,114 @@ func (c *compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow amd64.Labe
 		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 		c.a.Jcc(amd64.CondNE, slow)
 	}
+}
+
+// spreadArgs finds the arguments of a call that spreads an array
+// (ssa.CallSite's Spread), v's last operand, before anything of the call is
+// written: an array that iterates plainly (iteratesPlainly) -- or one the
+// register code made for the call (ArrayIter 0) -- of as many elements as
+// the context has room for, whose address and count it leaves in the
+// context for the call to copy (givenArgs), which nothing can write
+// before, or a copy's, where some are holes (spreadHoles). Go makes the
+// call of any other, from slow. It uses every scratch register.
+func (c *compiler) spreadArgs(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
+	c.goArg(v, spreadArray, v.Args[2])
+	c.arrayOperand(spreadArray, slow)
+	if site.ArrayIter != 0 {
+		c.iteratesPlainly(site.ArrayIter, spreadArray, slow)
+		c.a.LoadU32(scratchB, regCtx, spreadArray+goArgNum)
+		c.refToPtr(scratchB, refB)
+	}
+	c.a.LoadU32(scratchA, scratchB, c.enc.ArrLen)
+	c.a.OpImm(amd64.Cmp, scratchA, abi.MaxGoArgs, false)
+	c.a.Jcc(amd64.CondA, slow)
+	// Its elements lie anywhere where it has none: nothing reads them.
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrElems)
+	c.refToPtr(scratchC, refC)
+	c.a.Store(regCtx, spreadCount, scratchA)
+	c.a.Store(regCtx, spreadFrom, scratchC)
+	loop, done, hole := c.a.NewLabel(), c.a.NewLabel(), slow
+	if site.Protos[0].Object != 0 {
+		hole = c.a.NewLabel()
+		c.addColdFunc(func() {
+			c.a.Bind(hole)
+			c.spreadHoles(site, slow)
+			c.a.Jmp(done)
+		})
+	}
+	c.a.LeaIdx(scratchA, scratchC, scratchA, 8, 0)
+	c.a.Bind(loop)
+	c.a.Op(amd64.Cmp, scratchC, scratchA, true)
+	c.a.Jcc(amd64.CondAE, done)
+	c.a.Load(scratchB, scratchC, 0)
+	c.cmpWord(scratchB, c.holeWord())
+	c.a.Jcc(amd64.CondE, hole)
+	c.a.OpImm(amd64.Add, scratchC, 8, true)
+	c.a.Jmp(loop)
+	c.a.Bind(done)
+}
+
+// spreadHoles copies the elements spreadArgs found, a hole among them, to
+// the context, undefined for each hole, and leaves the copy's address in
+// their place: what the array's iteration reads there, its prototype the
+// realm's Array.prototype (site's Protos) and no element or index up its
+// chain (noElementsDep). It goes to slow for an array of another prototype.
+// It uses every scratch register.
+func (c *compiler) spreadHoles(site *ssa.CallSite, slow amd64.Label) {
+	c.a.LoadU32(scratchA, regCtx, spreadArray+goArgNum)
+	c.loadProtoPlain(scratchA, refA)
+	c.cmpWord(scratchA, uint64(site.Protos[0].Object))
+	c.a.Jcc(amd64.CondNE, slow)
+	c.noElementsDep()
+	c.a.Load(scratchA, regCtx, spreadCount)
+	c.a.Load(scratchB, regCtx, spreadFrom)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+	c.a.Store(regCtx, spreadEnd, scratchA)
+	c.a.Lea(scratchC, regCtx, spreadHeld)
+	c.a.Store(regCtx, spreadFrom, scratchC)
+	loop, value := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(loop)
+	c.a.Load(scratchA, scratchB, 0)
+	c.cmpWord(scratchA, c.holeWord())
+	c.a.Jcc(amd64.CondNE, value)
+	c.movImm(scratchA, c.enc.Undefined)
+	c.a.Bind(value)
+	c.a.Store(scratchC, 0, scratchA)
+	c.a.OpImm(amd64.Add, scratchB, 8, true)
+	c.a.OpImm(amd64.Add, scratchC, 8, true)
+	c.a.CmpMem(scratchB, regCtx, spreadEnd, true)
+	c.a.Jcc(amd64.CondB, loop)
+}
+
+// givenArgs loads into n how many arguments a forwarding call of site hands
+// its callee, into scratchA where the first of them is, and into stride how
+// many bytes on the next lies: the frame's own (ownArgs), or the elements
+// of the array it spreads (spreadArgs).
+func (c *compiler) givenArgs(site *ssa.CallSite, n, stride amd64.Reg) {
+	if !site.Spread {
+		c.ownArgs(n, stride)
+		return
+	}
+	c.a.Load(n, regCtx, spreadCount)
+	c.a.Load(scratchA, regCtx, spreadFrom)
+	c.movImm(stride, uint64(c.enc.ValueSize))
+}
+
+// spreadElems spreads v's source into its target, an array literal's
+// array (ssa.CallSite's ArrayIter): an array of the realm's prototype, no
+// property of its own, whose iteration is Array.prototype's intrinsics' --
+// the chains' validity cells set, the two methods' places holding them
+// (abi.IterCellArray) -- its elements, no hole among them, appended to the
+// target's, in its room, as V8's code spreads a fast array under its
+// ArrayIteratorProtector; it goes to slow otherwise, the target's length
+// as it was. The operands' words, which goCall wrote, and the copy's state,
+// are in the context's GoArgs. The result is the target, in the call's
+// keep cell. It uses every scratch register.
+func (c *compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
+	tgt, src := abi.OffGoArgs, abi.OffGoArgs+goArgSize
+	left, oldLenOff, newLenOff, storeRefOff := abi.OffNumberTemps, abi.OffNumberTemps+8, abi.OffNumberTemps+16, abi.OffNumberTemps+24
+	c.arrayOperand(src, slow)
+	c.iteratesPlainly(site.ArrayIter, src, slow)
 	// The target, its length and the source's, its capacity or less.
 	c.arrayOperand(tgt, slow)
 	c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagShared)
@@ -10184,7 +10291,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 		// no coercing.
 		recv := v.Args[0]
 		if site.Forward || site.Via != 0 {
-			recv = v.Args[2]
+			recv = v.Args[forwardThis(site)]
 		}
 		object := c.a.NewLabel()
 		c.a.Jcc(amd64.CondE, object)
@@ -10820,23 +10927,23 @@ func (c *compiler) appendBarrier(w amd64.Reg) {
 }
 
 // forwardArgs writes a forwarding call's arguments (ssa.CallSite's
-// Forward), the frame's own -- its context's Argc of them, no more than
-// abi.MaxGoArgs, in its Args -- to the callee's frame at locals: each of
-// its parameters the argument, or undefined past them; and, where the
-// callee reads its arguments past its parameters (FrameArgs), all of them
-// and their count to its context, calleeCtx, as V8's CallForwardVarargs
-// copies its caller's arguments. Plain stores, as a call writes its
-// arguments, the collector marking or not: what they copy, the caller's
-// context holds for as long as the callee runs, the records and frames
-// below keeping it alive. It uses R9, RBX, R12, R13, scratchA and scratchC
-// (keeping callLink/scratchB intact).
+// Forward), the array's it spreads or the frame's own -- its context's Argc
+// of them, no more than abi.MaxGoArgs, in its Args -- to the callee's frame
+// at locals: each of its parameters the argument, or undefined past them;
+// and, where the callee reads its arguments past its parameters
+// (FrameArgs), all of them and their count to its context, calleeCtx, as
+// V8's CallForwardVarargs copies its caller's arguments. Plain stores, as a
+// call writes its arguments, the collector marking or not: what they copy,
+// the caller's context holds for as long as the callee runs, the records
+// and frames below keeping it alive. It uses R9, RBX, R12, R13, scratchA
+// and scratchC (keeping callLink/scratchB intact).
 func (c *compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx amd64.Reg) {
 	const stride, n, w, x = amd64.R9, amd64.RBX, amd64.R12, amd64.R13
 	vs := int32(c.enc.ValueSize)
-	c.ownArgs(n, stride)
+	c.givenArgs(t, n, stride)
 	if t.FrameArgs {
 		c.frameArgsCopy(calleeCtx, n, stride, w, x)
-		c.ownArgs(n, stride)
+		c.givenArgs(t, n, stride)
 	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
@@ -11460,15 +11567,15 @@ func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Re
 // locals, its function and receiver written, its link in callLink. It
 // leaves the callee's context in ctx; it uses a, b, scratchA, scratchB and
 // scratchC.
-func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
+func (c *compiler) genWindowForward(site *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, undef, next, filled := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	// The frame's arguments where they are (ownArgs): ctx counts those
+	// The arguments where they are (givenArgs): ctx counts those
 	// left, scratchA walks them by stride R9, b the callee's
 	// parameters left, a its window's, scratchC the Value (callClosure,
 	// loaded after). Keeps callLink (scratchB) intact.
 	const stride = amd64.R9
-	c.ownArgs(ctx, stride)
+	c.givenArgs(site, ctx, stride)
 	c.a.Load(b, callLink, c.enc.LinkParams)
 	c.a.OpImm(amd64.Sub, b, 2, true)
 	c.a.Lea(a, locals, 2*vs)
@@ -11550,6 +11657,10 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		}
 	}
 	c.noUnmadeAt(s)
+	if then != nil && s.Inline != nil {
+		// What it goes on at reads the function's own slots alone.
+		panic(fmt.Errorf("%w: an exit inside an inlined callee that goes on natively", ErrLayout))
+	}
 	if then == nil {
 		// The level's frame registers, where Go reads the exit's level
 		// from (the context is every level's).

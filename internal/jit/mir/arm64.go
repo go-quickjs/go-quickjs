@@ -761,7 +761,7 @@ func (c *a64Compiler) slotAddr(slot int, scratch arm64.Reg) (arm64.Reg, int32) {
 	// An operand's, or, below Locals, a register program's scratch slot
 	// (ssa.Func's Scratch): the context's Stack is past those, which are
 	// past the window.
-	return a64Stack, int32(slot-c.f.Locals)*c.enc.ValueSize + off
+	return a64Stack, int32(c.f.SlotAt(slot)-c.f.Locals)*c.enc.ValueSize + off
 }
 
 // slotSource puts in dst a slot's source, as amd64's does.
@@ -1145,6 +1145,10 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		}
 	}
 	c.noUnmadeAt(s)
+	if then != nil && s.Inline != nil {
+		// What it goes on at reads the function's own slots alone.
+		panic(fmt.Errorf("%w: an exit inside an inlined callee that goes on natively", ErrLayout))
+	}
 	if then == nil {
 		// As amd64's: the level's frame registers where Go reads the
 		// exit's level from.
@@ -5059,7 +5063,7 @@ func (c *a64Compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int,
 		// arguments), and a call through call's x of G.call(x, ...).
 		recv := v.Args[0]
 		if site.Forward || site.Via != 0 {
-			recv = v.Args[2]
+			recv = v.Args[forwardThis(site)]
 		}
 		object := c.a.NewLabel()
 		c.a.BCond(arm64.EQ, object)
@@ -6005,7 +6009,10 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			guard.jump(arm64.HS)
 		}
 	}
-	if site.Forward {
+	switch {
+	case site.Spread && generic:
+		c.spreadArgs(v, site, goCall())
+	case site.Forward && !site.Spread:
 		// As amd64's: the frame's arguments, past the context's room for
 		// them, Go's.
 		c.loadOwnArgc(a64B)
@@ -6067,7 +6074,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// receiver Go coerces, Go's.
 	forwardGo := site.Forward && generic
 	miss := stub
-	if forwardGo && site.Generic {
+	if forwardGo && (site.Generic || site.Spread) {
 		miss = goCall()
 	}
 	var grow arm64.Label
@@ -6148,7 +6155,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if t.Coerce {
 			recv := v.Args[0]
 			if t.Via != 0 || t.Forward {
-				recv = v.Args[2]
+				recv = v.Args[forwardThis(t)]
 			}
 			c.heapCmpTag(c.gpr(recv, a64A), a64B, c.enc.TagObject)
 			if forwardGo || win && generic && c.callSkip == 0 && leftOut == nil {
@@ -6326,7 +6333,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			if callees == nil {
 				c.directOperand(v, v.Args[0], a64D, 0)
 			}
-			c.directOperand(v, v.Args[2], a64D, vs)
+			c.directOperand(v, v.Args[forwardThis(site)], a64D, vs)
 		case site.Via != 0:
 			// As amd64's: G its function, x its receiver.
 			c.directOperand(v, v.Args[0], a64D, 0)
@@ -6832,12 +6839,12 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	if cs.win && site.Forward {
 		// As amd64's (genWindowForward), a callee that keeps its
 		// arguments given the frame's (frameArgsCopy).
-		c.genWindowForward(locals, calleeCtx, top, tmp, high2)
+		c.genWindowForward(site, locals, calleeCtx, top, tmp, high2)
 		kept := c.a.NewLabel()
 		c.a.Load(top, a64CallLink, c.enc.LinkFlags)
 		c.a.TstImm(top, abi.LinkArgs, true)
 		c.a.BCond(arm64.EQ, kept)
-		c.ownArgs(tmp, arm64.Reg(4))
+		c.givenArgs(site, tmp, arm64.Reg(4))
 		c.frameArgsCopy(calleeCtx, tmp, arm64.Reg(4), top, high2)
 		c.a.Bind(kept)
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
@@ -6953,16 +6960,17 @@ func (c *a64Compiler) baseIndex(r arm64.Reg) {
 	c.a.ShiftImm(arm64.Lsr, r, r, c.valueShift(), true)
 }
 
-// callWordAt locates a slot's 8-byte Value word in the call's records or the
-// frame.
+// callWordAt locates a slot's 8-byte Value word in the call's records, which
+// name it by its place, or the frame.
 func (c *a64Compiler) callWordAt(st *abi.CallState, slot int) (base arm64.Reg, disp int32) {
+	place := c.f.SlotAt(slot)
 	for i := range st.Records {
-		if rec := &st.Records[i]; int(rec.Slot) == slot {
+		if rec := &st.Records[i]; int(rec.Slot) == place {
 			at := c.recordSpill(rec)
 			return c.kvr(), c.spillDisp(at)
 		}
 	}
-	if st.SharesSlot(slot) {
+	if st.SharesSlot(place) {
 		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
 	}
 	return c.slotAddr(slot, a64C)
@@ -7284,10 +7292,10 @@ func (c *a64Compiler) push(v *ssa.Value) {
 func (c *a64Compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx arm64.Reg) {
 	const stride, n, w, x = arm64.Reg(4), arm64.Reg(6), arm64.Reg(7), arm64.Reg(8)
 	vs := int32(c.enc.ValueSize)
-	c.ownArgs(n, stride)
+	c.givenArgs(t, n, stride)
 	if t.FrameArgs {
 		c.frameArgsCopy(calleeCtx, n, stride, w, x)
-		c.ownArgs(n, stride)
+		c.givenArgs(t, n, stride)
 	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
@@ -7668,14 +7676,14 @@ func (c *a64Compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b, u ar
 // parameters the frame's arguments, read from its context's Args, as its
 // link says. It leaves the callee's context in ctx; it uses a, b, u and
 // a64A.
-func (c *a64Compiler) genWindowForward(locals, ctx, a, b, u arm64.Reg) {
+func (c *a64Compiler) genWindowForward(site *ssa.CallSite, locals, ctx, a, b, u arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, undef, next, filled := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	// As amd64's: the arguments where they are (ownArgs, A walking
+	// As amd64's: the arguments where they are (givenArgs, A walking
 	// them, X4 the stride), ctx counting those left, b the parameters
 	// left, a the window's, u the words.
 	const stride = arm64.Reg(4)
-	c.ownArgs(ctx, stride)
+	c.givenArgs(site, ctx, stride)
 	c.a.Load(b, a64CallLink, c.enc.LinkParams)
 	c.a.AddImm(b, b, -2, true)
 	c.a.AddImm(a, locals, int64(2*vs), true)
@@ -10852,18 +10860,14 @@ func (c *a64Compiler) arrayOperand(at int32, slow arm64.Label) {
 	c.a.Cbnz(a64A, slow, false)
 }
 
-// spreadElems is amd64's: an array spread by its elements, or slow, the
-// target's length as it was.
-func (c *a64Compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow arm64.Label) {
-	tgt, src := abi.OffGoArgs, abi.OffGoArgs+goArgSize
-	tStoreRef := abi.OffNumberTemps + 0
-	tOldLen := abi.OffNumberTemps + 8
-	tNewLen := abi.OffNumberTemps + 16
-	c.arrayOperand(src, slow)
+// iteratesPlainly is amd64's: slow unless the array whose Ref a64B holds
+// iterates as Array.prototype's intrinsics do. It uses every scratch
+// register.
+func (c *a64Compiler) iteratesPlainly(iter uintptr, slow arm64.Label) {
 	c.refToPtr(a64D, a64B)
 	c.heapObjPropsLen(a64A, a64D, a64C)
 	c.a.Cbnz(a64A, slow, true)
-	c.movImm(a64C, uint64(site.ArrayIter))
+	c.movImm(a64C, uint64(iter))
 	c.loadProtoPlain(a64A, a64B)
 	c.a.Load(a64D, a64C, abi.IterProto)
 	c.a.Cmp(a64A, a64D, true)
@@ -10887,6 +10891,100 @@ func (c *a64Compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow arm64.L
 		c.a.Cmp(a64A, a64D, true)
 		c.a.BCond(arm64.NE, slow)
 	}
+}
+
+// spreadArgs is amd64's: the array a call spreads (ssa.CallSite's Spread),
+// its elements' address and count left in the context, or slow. It uses
+// every scratch register.
+func (c *a64Compiler) spreadArgs(v *ssa.Value, site *ssa.CallSite, slow arm64.Label) {
+	c.goArg(v, spreadArray, v.Args[2])
+	c.arrayOperand(spreadArray, slow)
+	if site.ArrayIter != 0 {
+		c.iteratesPlainly(site.ArrayIter, slow)
+		c.a.LoadU32(a64B, a64Ctx, spreadArray+goArgNum)
+	}
+	c.refToPtr(a64B, a64B)
+	c.a.LoadU32(a64A, a64B, c.enc.ArrLen)
+	c.a.CmpImm(a64A, abi.MaxGoArgs, true)
+	c.a.BCond(arm64.HI, slow)
+	c.a.LoadU32(a64C, a64B, c.enc.ArrElems)
+	c.refToPtr(a64C, a64C)
+	c.a.Store(a64Ctx, spreadCount, a64A)
+	c.a.Store(a64Ctx, spreadFrom, a64C)
+	loop, done, hole := c.a.NewLabel(), c.a.NewLabel(), slow
+	if site.Protos[0].Object != 0 {
+		hole = c.a.NewLabel()
+		c.addColdFunc(func() {
+			c.a.Bind(hole)
+			c.spreadHoles(site, slow)
+			c.a.B(done)
+		})
+	}
+	c.a.AddLsl(a64A, a64C, a64A, 3)
+	c.movImm(a64D, c.holeWord())
+	c.a.Bind(loop)
+	c.a.Cmp(a64C, a64A, true)
+	c.a.BCond(arm64.HS, done)
+	c.a.Load(a64B, a64C, 0)
+	c.a.Cmp(a64B, a64D, true)
+	c.a.BCond(arm64.EQ, hole)
+	c.a.AddImm(a64C, a64C, 8, true)
+	c.a.B(loop)
+	c.a.Bind(done)
+}
+
+// spreadHoles is amd64's: the elements spreadArgs found copied to the
+// context, undefined for each hole, or slow.
+func (c *a64Compiler) spreadHoles(site *ssa.CallSite, slow arm64.Label) {
+	c.a.LoadU32(a64B, a64Ctx, spreadArray+goArgNum)
+	c.loadProtoPlain(a64A, a64B)
+	c.movImm(a64C, uint64(site.Protos[0].Object))
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.NE, slow)
+	c.noElementsDep()
+	c.a.Load(a64A, a64Ctx, spreadCount)
+	c.a.Load(a64B, a64Ctx, spreadFrom)
+	c.a.AddLsl(a64A, a64B, a64A, 3)
+	c.a.Store(a64Ctx, spreadEnd, a64A)
+	c.a.AddImm(a64C, a64Ctx, int64(spreadHeld), true)
+	c.a.Store(a64Ctx, spreadFrom, a64C)
+	loop, value := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(loop)
+	c.a.Load(a64A, a64B, 0)
+	c.movImm(a64D, c.holeWord())
+	c.a.Cmp(a64A, a64D, true)
+	c.a.BCond(arm64.NE, value)
+	c.movImm(a64A, c.enc.Undefined)
+	c.a.Bind(value)
+	c.a.Store(a64C, 0, a64A)
+	c.a.AddImm(a64B, a64B, 8, true)
+	c.a.AddImm(a64C, a64C, 8, true)
+	c.a.Load(a64A, a64Ctx, spreadEnd)
+	c.a.Cmp(a64B, a64A, true)
+	c.a.BCond(arm64.LO, loop)
+}
+
+// givenArgs is amd64's: the count of a forwarding call's arguments in n,
+// where they start in a64A, the bytes from one to the next in stride.
+func (c *a64Compiler) givenArgs(site *ssa.CallSite, n, stride arm64.Reg) {
+	if !site.Spread {
+		c.ownArgs(n, stride)
+		return
+	}
+	c.a.Load(n, a64Ctx, spreadCount)
+	c.a.Load(a64A, a64Ctx, spreadFrom)
+	c.movImm(stride, uint64(c.enc.ValueSize))
+}
+
+// spreadElems is amd64's: an array spread by its elements, or slow, the
+// target's length as it was.
+func (c *a64Compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow arm64.Label) {
+	tgt, src := abi.OffGoArgs, abi.OffGoArgs+goArgSize
+	tStoreRef := abi.OffNumberTemps + 0
+	tOldLen := abi.OffNumberTemps + 8
+	tNewLen := abi.OffNumberTemps + 16
+	c.arrayOperand(src, slow)
+	c.iteratesPlainly(site.ArrayIter, slow)
 	c.arrayOperand(tgt, slow)
 	c.refToPtr(a64B, a64B) // tgtPtr
 	c.a.Load(a64C, a64Ctx, src)

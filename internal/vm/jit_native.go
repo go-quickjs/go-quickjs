@@ -3606,6 +3606,10 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 				// The function it forwards to, before its register is
 				// written.
 				callee = r.stack[wb+int(w.B())]
+			} else if w.Op() == bytecode.RCallSpread && w.C() == 0 && wb+int(w.A())+2 < len(r.stack) {
+				// Its array one native code handed on: Go makes the call of
+				// any other (mir's spreadArgs, before the function's checks).
+				callee = r.stack[wb+int(w.A())]
 			}
 			// A method call's operands, which may be a loop's built-in's
 			// (jitRegForEachSeen), read before Go runs it.
@@ -5050,7 +5054,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		// or its rest element: made here.
 		return r.jitRegIterMade(ctx, idx, *run, rpc, w)
 	}
-	if kind == abi.GoCallWhole && op == bytecode.RCallSpread && w.X() == bytecode.RCallSpreadIterable && w.C() == 0 {
+	if kind == abi.GoCallWhole && op == bytecode.RCallSpread && w.C() == 0 {
 		return r.jitRegSpreadCall(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallCompare {
@@ -6024,41 +6028,113 @@ func (r *Runtime) jitRegCallSettle(e *jitRegEntry, c *regCode, rpc int, callee V
 	}
 }
 
-// jitRegSpreadCall uses the operands already passed by compiled code when
-// the argument array can be read directly and the caller needs no cell
-// synchronization. A callee that throws or invalidates the caller has
-// already run when regFinishCall delivers its result at the exit.
+// jitRegSpreadCall makes, for native code, f(...a), the call_spread at
+// register pc rpc of run's frame, w, its own or a native callee's: of the
+// operands the code passed, as any call of Go is made of its operands, no
+// register read or written, as regCallSpread makes it of the registers'. A
+// function called with the elements of an array native code can hand on
+// itself (mir's spreadArgs), whose iteration gives them (jitDenseElems,
+// spreadElems), the code learns, to call natively once compiled again
+// (jitRegCallSeen); a call that met anything else is Go's from then on
+// (jitRegSpreadIterated). An iteration or a callee that throws, or that
+// invalidates the caller, has already run when regFinishCall delivers its
+// result at the exit.
 func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
-	if !jitRegOwnLevel(ctx, idx) || r.jitHeaderRef(ctx, abi.LevelCells) != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
-		int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 3 {
+	if run.e == nil || run.e.p == nil || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 3 {
 		return r.jitRegWhole(ctx, idx, &run, rpc)
 	}
-	p, base := run.e.p, int(w.A())
-	if p.IsCaptured(base) || p.IsCaptured(base+1) || p.IsCaptured(base+2) || p.IsCaptured(int(w.B())) {
-		return r.jitRegWhole(ctx, idx, &run, rpc)
-	}
-	args := jitGoArg(ctx, 2)
-	elems, ok := r.jitDenseElems(args) // gcroot: the array has them, an operand of the call
-	if !ok {
-		return r.jitRegWhole(ctx, idx, &run, rpc)
-	}
-	target, this := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	target, this, args := jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitGoArg(ctx, 2)
 	run.f.pc = uint32(rpc) + 1
 	s := r.jit
 	s.goCalls++
 	r.noteRegGoCall(w, false, target)
 	last, shared := s.ssaCtx, s.ssaSharedGen
-	v, err := r.callSpreadArgs(target, this, args.Object(), elems)
+	var v Value
+	var err error
+	var elems []Value // gcroot: the array has them, an operand of the call, held by the scope where the callee is given its storage
+	iterable := w.X() == bytecode.RCallSpreadIterable
+	handed, holey := true, false
+	if iterable {
+		if elems, handed = r.jitDenseElems(args); !handed {
+			if elems, holey, handed = r.spreadElems(args); !handed {
+				r.jitRegSpreadIterated(run.f, run.c, run.e, rpc)
+			}
+		}
+		handed = handed && r.meter == nil
+	} else if args.IsObject() {
+		elems = r.objElems(args.Object())
+	}
+	few := len(elems) <= abi.MaxGoArgs
+	if iterable && handed && !holey {
+		v, err = r.callSpreadArgs(target, this, args.Object(), elems)
+	} else {
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinValue(target.HeapValue())
+		r.heap.PinValue(this.HeapValue())
+		r.heap.PinValue(args.HeapValue())
+		if iterable {
+			list := r.newArrayFrom(nil)
+			r.heap.PinValue(Obj(list).HeapValue())
+			if err = r.spreadInto(list, args); err == nil {
+				v, err = r.call(target, this, r.objElems(list))
+			}
+		} else {
+			v, err = r.call(target, this, elems)
+		}
+		r.heap.CloseHandleScope(sc)
+	}
 	s.ssaCtx = last
 	if shared != s.ssaSharedGen {
 		r.jitShareContexts(idx, run.f)
 	}
+	if handed && few && err == nil && r.stopped == nil {
+		r.jitRegCallSeen(run.f, run.c, run.e, rpc, target)
+	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(&run, err)}
+		s.wholeLeft++
 		return false
 	}
 	*jitGoKept(ctx) = v
 	return true
+}
+
+// jitRegSpreadIterated settles the call_spread at register pc rpc of f's
+// code, c, e's, that met what is no array whose elements native code could
+// hand on (jitDenseElems, spreadElems) -- a Set, a string, a generator, an
+// array whose iterator was replaced -- as one Go makes, for good
+// (jitCallDone): its functions learned so far are let go, and code compiled
+// to call them natively is compiled again, at most once, the state being
+// final. The function's code for its loops (jitEntry's osr) is let go of
+// then too, as code that learned less (jitLearned's letGo). A call that
+// meets both, left native, would keep its loop compiled for the calls that
+// are native, not judged slow, while each other pays a call of Go besides
+// the iteration: about 1,000 instructions more than the interpreter's call.
+func (r *Runtime) jitRegSpreadIterated(f *frame, c *regCode, e *jitRegEntry, rpc int) {
+	l := r.jitRegLearnedFor(f, e)
+	if l == nil {
+		return
+	}
+	if len(l.callSites) != len(c.rc.Code) {
+		l.callSites = make([]uint8, len(c.rc.Code))
+	}
+	if l.callSites[rpc] == jitCallDone {
+		return
+	}
+	l.callSites[rpc] = jitCallDone
+	at := func(x jitInline) bool { return int(x.pc) == rpc }
+	// Lists of their own: a compile's snapshot and jitPruneMark hold the old.
+	if slices.ContainsFunc(l.settling, at) {
+		l.settling = slices.DeleteFunc(slices.Clone(l.settling), at)
+	}
+	if slices.ContainsFunc(l.nativeCalls, at) {
+		had := len(l.nativeCalls)
+		l.nativeCalls = slices.DeleteFunc(slices.Clone(l.nativeCalls), at)
+		l.letGo += uint32(had - len(l.nativeCalls) + 1)
+		if e != nil {
+			r.jitRegReopt(f.cl, e)
+		}
+	}
 }
 
 // jitRegWhole runs, for native code, register code's instruction at

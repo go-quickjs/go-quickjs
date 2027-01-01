@@ -3311,7 +3311,7 @@ func (e *escaper) transform() {
 			f.Virtuals++
 		}
 	}
-	f.HomesEnd = max(f.HomesEnd, e.homeAt)
+	f.HomesEnd = max(f.HomesEnd, f.SlotAt(e.homeAt))
 	recount(f)
 }
 
@@ -3678,9 +3678,9 @@ func (e *escaper) namedVal(x *Value, snap []escSnap) *Value {
 				return y.st.real
 			}
 			if o.isArray {
-				return e.word(o, abi.VirtualArrayWord(o.home, len(y.st.fields)))
+				return e.word(o, abi.VirtualArrayWord(e.f.SlotAt(o.home), len(y.st.fields)))
 			}
-			return e.word(o, abi.VirtualWord(o.home, len(y.st.fields)))
+			return e.word(o, abi.VirtualWord(e.f.SlotAt(o.home), len(y.st.fields)))
 		}
 	}
 	panic("ssa: an object not made with no state")

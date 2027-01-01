@@ -228,7 +228,7 @@ func (c *core) callNode(nd *ssa.SlotNode, h, base int) callNode {
 				k = sh.recs[k-1].next
 			}
 			if k == 0 {
-				rec, r := abi.CallRecord{Slot: int32(i), At: -1}, callRecord{slot: i, x: v, at: -1}
+				rec, r := abi.CallRecord{Slot: int32(c.f.SlotAt(i)), At: -1}, callRecord{slot: i, x: v, at: -1}
 				c.stateRecord(&rec, &r, nil, -1)
 				if r.num || r.ref {
 					x.own = true

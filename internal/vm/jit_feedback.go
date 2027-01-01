@@ -1303,14 +1303,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		if !q.p.Forwards || applyFn == 0 {
 			return nil
 		}
-		if sites, generic := q.callSites(pc, w, 2, false); len(sites) != 0 {
-			if l := q.src.learned(); generic || l != nil && jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
-				// As many as it calls natively: any other through its link
-				// (ssa.CallSite's Generic), as a call's, register code's
-				// (mir's genWindowForward), or Go's.
-				sites[0].Generic = true
-				sites[0].GenericEnv, sites[0].GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
-			}
+		if sites := q.forwardSites(pc, w); len(sites) != 0 {
 			return sites
 		}
 		k := q.src.keep()
@@ -1536,6 +1529,29 @@ func (q *jitCallCtx) callSites(pc int, w bytecode.RInstr, argc int, method bool)
 		return out, t.generic
 	}
 	return slices.Clone(t.sites[:t.n]), t.generic
+}
+
+// forwardSites are the functions the call at pc, w, one that hands on an
+// argument list (ssa.CallSite's Forward), calls natively: those its code
+// learned (jitRegForwardSeen), or none.
+func (q *jitCallCtx) forwardSites(pc int, w bytecode.RInstr) []ssa.CallSite {
+	sites, generic := q.callSites(pc, w, 2, false)
+	if len(sites) == 0 {
+		return nil
+	}
+	if w.Op() == bytecode.RCallSpread && q.src.realm().quirks {
+		// Not a function it has not learned, whose arguments f.arguments may
+		// have to have (callSite): those are Go's.
+		return sites
+	}
+	if l := q.src.learned(); generic || l != nil && jitCountAt(l.nativeCalls, int(q.rpcOf(pc))) >= jitCallTargets {
+		// As many as it calls natively: any other through its link
+		// (ssa.CallSite's Generic), as a call's, register code's (mir's
+		// genWindowForward), or Go's.
+		sites[0].Generic = true
+		sites[0].GenericEnv, sites[0].GenericRealm = uintptr(q.cl.env), uintptr(unsafe.Pointer(q.cl.realm))
+	}
+	return sites
 }
 
 // builtinAt reports whether the call w's site's cache holds a built-in the

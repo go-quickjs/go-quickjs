@@ -259,8 +259,10 @@ func makesArray(kind int) bool {
 // loop of: its site, its slots' first, and the keep cell its callback's
 // result is in, the array it makes in the next.
 type forEachPlan struct {
-	site       ForEachSite
-	base, keep int
+	site ForEachSite
+	// base is the first of the loop's slots by the builder's numbers, and
+	// at its place in the frame (Func's PlaceSlots).
+	base, at, keep int
 	// inline is the callback inlined in the loop (ForEachSite's Inline),
 	// if planning inlined it, made says it is the closure the caller's code
 	// makes just before the call (ForEachSite's Made), and unmade that the
@@ -268,6 +270,9 @@ type forEachPlan struct {
 	inline       *frame
 	made, unmade bool
 }
+
+// end is the place past the loop's slots, where its callback's frame lies.
+func (fp *forEachPlan) end() int { return fp.at + loopSlots(fp.site.Kind) }
 
 // forEachAt is the forEach, or another loop, the method call at pc of the
 // root, one Go makes (a GoCall site), makes on an array, if its feedback
@@ -364,7 +369,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 	nslots, before, keeps, inlined, pend := b.nslots, *total, b.f.Keeps, len(b.f.Inlined), len(b.queue.pend)
 	noCalls := b.noFrameCalls
 	b.noFrameCalls = true
-	fr, ok := b.inlineFrame(s, calls, nil, total, fp.base+loopLocalsOf(fp.site.Kind), pc, false)
+	fr, ok := b.inlineFrame(s, calls, nil, total, fp.base+loopLocalsOf(fp.site.Kind), pc, fp.end(), false)
 	b.noFrameCalls = noCalls
 	if ok && !b.returnsNatively(fr) {
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
@@ -516,12 +521,12 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 	// Room past the operands for the loop's slots, which an exit inside it
 	// writes there.
 	room := at(blk, call, OpFrameRoom, None)
-	room.Index = fp.base - b.root.p.Locals + loopSlots(kind)
+	room.Index = fp.end() - b.root.p.Locals
 	if fr := fp.inline; fr != nil {
 		// And past them for the callback's frame, which an exit inside it
 		// writes there, and a context for Go to make it from.
 		room := at(blk, call, OpFrameRoom, None)
-		room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+		room.Index = fr.end() - b.root.p.Locals
 		room.Const = ir.Value{Bits: uint64(fr.depth)}
 	}
 	boxF := func(blk *Block, x *Value) *Value { return f.newValue(blk, OpBoxF64, Tagged, x) }
@@ -618,7 +623,7 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 		b.assign(dest, blk, whole)
 	}
 	loop := f.newValue(blk, OpLoopMark, None)
-	loop.Const = ir.Value{Bits: uint64(mark)<<32 | uint64(base-b.root.p.Locals+1)}
+	loop.Const = ir.Value{Bits: uint64(mark)<<32 | uint64(fp.at-b.root.p.Locals+1)}
 	// The state inside the loop: the call's, and the loop's slots, depth of
 	// its operands.
 	state := func(blk *Block, depth int) *FrameState {
@@ -871,12 +876,12 @@ func (b *builder) sortCall(blk *Block, pc int, fp forEachPlan) {
 	}
 	n := at(blk, call, OpLength, Float64, recv)
 	room := at(blk, call, OpFrameRoom, None)
-	room.Index = fp.base - b.root.p.Locals + loopSlots(mark)
+	room.Index = fp.end() - b.root.p.Locals
 	{
 		// And past them for the comparator's frame, which an exit inside it
 		// writes there, and a context for Go to make it from.
 		room := at(blk, call, OpFrameRoom, None)
-		room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+		room.Index = fr.end() - b.root.p.Locals
 		room.Const = ir.Value{Bits: uint64(fr.depth)}
 	}
 	// The copy of the elements, its first half, the second the merges'.
@@ -897,7 +902,7 @@ func (b *builder) sortCall(blk *Block, pc int, fp forEachPlan) {
 	// The call's result, the array.
 	b.assign(dest, blk, recv)
 	loop := f.newValue(blk, OpLoopMark, None)
-	loop.Const = ir.Value{Bits: uint64(mark)<<32 | uint64(base-b.root.p.Locals+1)}
+	loop.Const = ir.Value{Bits: uint64(mark)<<32 | uint64(fp.at-b.root.p.Locals+1)}
 	state := func(blk *Block, depth int) *FrameState {
 		s := f.newState(FrameState{PC: call.PC, Depth: call.Depth, Site: call.Site})
 		s.shareSlots(call)
@@ -2423,6 +2428,16 @@ type CallSite struct {
 	// otherwise, learning there what to call.
 	Forward bool
 	Apply   uintptr
+	// Spread marks, of a Forward call, register code's call_spread,
+	// f(...a): its operands f, the receiver and the array a -- Argc 2 --
+	// it checks a is an array native code reads the elements of as its
+	// iteration would (ArrayIter), of no more than the context has room
+	// for, and calls f with them. Go makes the call of any other, whole.
+	// Apply is 0, no apply being called; ArrayIter is 0 where a is an array
+	// the code made for the call. Protos, where the realm's protector holds,
+	// are the prototypes with no element an array with holes reads through
+	// them; without, Go calls with such an array's elements.
+	Spread bool
 	// FrameArgs says the callee's code reads its call's arguments past its
 	// parameters (ir.Program's FrameArgs): the call writes all Argc of
 	// them, and their count, to its callee's context (abi.Context's Args
@@ -4548,7 +4563,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		return nil, calledPlan{}, false, errCallbackSeen
 	}
 	b.roomAtStart()
-	f.slotCount = b.nslots
+	f.EndSlots(b.nslots)
 	if len(b.inlined) != 0 {
 		for _, pc := range sortedKeysInto(b.inlined, f.ints(len(b.inlined))[:0]) {
 			if fr := b.inlined[pc]; !fr.given && p.Code[pc].Op == ir.Host {
@@ -5832,8 +5847,13 @@ type frame struct {
 	readCalls    []int32
 	readCallsBuf [8]int32
 	// base is a callee's first slot among the builder's, past the
-	// function's own and earlier callees'; blockAt its blocks, by its PC.
+	// function's own and earlier callees'; place where that lies in the
+	// function's frame, past its caller's slots alone (Func's PlaceSlots):
+	// callees inlined at different calls of one frame, of which no more
+	// than one runs at a time, share their place; blockAt its blocks, by
+	// its PC.
 	base    int
+	place   int
 	blockAt []*Block
 	site    InlineSite
 	// call is the state at the call, where every exit inside the callee
@@ -5982,6 +6002,10 @@ type frame struct {
 	loops  int32
 	inLoop []byte
 }
+
+// end is the place past fr's slots (its place), where a callee inlined in
+// it has its own.
+func (fr *frame) end() int { return fr.place + fr.p.Locals + fr.p.StackSize }
 
 // frameCall is a call an inlined callee makes natively from its frame
 // (frame's calls): its sites, and the keep cell its result is kept in,
@@ -6462,7 +6486,7 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 		if accessor.Setter {
 			result = -1
 		}
-		return b.inlineFrame(site, calls, givenCalls, total, result, pc, numbers)
+		return b.inlineFrame(site, calls, givenCalls, total, result, pc, b.cur.end(), numbers)
 	}
 	if in := &b.p.Code[pc]; in.Window || site.Window {
 		// Register code's call of a register callee (InlineSite's Window):
@@ -6495,7 +6519,7 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 				return b.refuse(constructNoPool)
 			}
 		}
-		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc, numbers)
+		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc, b.cur.end(), numbers)
 	}
 	depth, after := b.p.Maps[pc].Depth, b.p.Maps[pc+1].Depth
 	callee := site.Argc + 1
@@ -6534,7 +6558,7 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 			result = -1
 		}
 	}
-	return b.inlineFrame(site, calls, givenCalls, total, result, pc, numbers)
+	return b.inlineFrame(site, calls, givenCalls, total, result, pc, b.cur.end(), numbers)
 }
 
 // maxCallPolymorphism is the most functions a call inlines at once, each
@@ -7523,8 +7547,9 @@ func (f *Func) shownValues(n int) []bool {
 // inlineFrame is the frame of site inlined in the frame being translated,
 // its result to slot result, if inlining's bounds allow it, with calls,
 // those of its operations it leaves to Go (InlineCalls), inlined in it,
-// every one, or it is not.
-func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inlineBudget, result, at int, numbers bool) (*frame, bool) {
+// every one, or it is not. Its slots lie from past on in the function's
+// frame (frame's place): past its caller's, or its loop's.
+func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inlineBudget, result, at, past int, numbers bool) (*frame, bool) {
 	q := referenceReads(site.Program, site.Feedback)
 	// Its slots follow the function's and earlier callees': every slot's
 	// number stays below abi.MaxRecords, as records name slots by number.
@@ -7554,7 +7579,14 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	// once it inlines it and offers its calls as candidates in turn.
 	total.charge(site.size(), site.Inlined, numbers)
 	fr := b.f.newFrame()
-	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
+	if b.f.Kinds != nil {
+		// Typed code's slots each have a kind for the whole of the code
+		// (frameKinds), so its callees' share no place; and it makes no
+		// calls from them (noCalls), which alone would keep them in its
+		// frame.
+		past = b.nslots
+	}
+	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots, place: past,
 		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1,
 		hosts: b.f.bytes(len(q.Code))}
 	fr.freq, fr.known = b.callFrequency(at)
@@ -7576,6 +7608,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		// to: it does not count toward how deep calls are inlined.
 		fr.nest = b.cur.nest
 	}
+	b.f.PlaceSlots(fr.base, fr.place, q.Locals+q.StackSize)
 	b.nslots += q.Locals + q.StackSize
 	inlined, pend := len(b.f.Inlined), len(b.queue.pend)
 	cur := b.cur
@@ -8665,7 +8698,7 @@ func (b *builder) inlineCall(blk *Block, pc int, fr *frame, gd *guarder, state f
 	// it writes there, and a context for Go to make it from, and one for
 	// each inlined caller it is in.
 	room := gd.guard(OpFrameRoom, None, ir.HostExit)
-	room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+	room.Index = fr.end() - b.root.p.Locals
 	room.Const = ir.Value{Bits: uint64(fr.depth)}
 	fr.call = state()
 	if site.Construct {
@@ -8862,7 +8895,7 @@ func (b *builder) windowCallee(blk *Block, fr *frame, gd *guarder, state func() 
 		}
 	}
 	room := gd.guard(OpFrameRoom, None, ir.HostExit)
-	room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+	room.Index = fr.end() - b.root.p.Locals
 	room.Const = ir.Value{Bits: uint64(fr.depth)}
 	fr.call = state()
 	if site.Construct {
@@ -8938,7 +8971,7 @@ func (b *builder) windowForwardCall(blk *Block, a int, fn *Value, fr *frame, gd 
 		gd.guard(OpObjectOf, Ptr, ir.HostExit, this)
 	}
 	room := gd.guard(OpFrameRoom, None, ir.HostExit)
-	room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+	room.Index = fr.end() - b.root.p.Locals
 	room.Const = ir.Value{Bits: uint64(fr.depth)}
 	fr.call = state()
 	undefined := b.f.newValue(blk, OpConst, Tagged)
@@ -10424,7 +10457,7 @@ func (b *builder) forwardCall(blk *Block, pc, sp int, fr *frame, gd *guarder) {
 		gd.guard(OpObjectOf, Ptr, ir.HostExit, b.read(sp-1, blk))
 	}
 	room := gd.guard(OpFrameRoom, None, ir.HostExit)
-	room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+	room.Index = fr.end() - b.root.p.Locals
 	room.Const = ir.Value{Bits: uint64(fr.depth)}
 	fr.call = b.frameState(blk, pc)
 	undefined := b.f.newValue(blk, OpConst, Tagged)
@@ -10696,11 +10729,15 @@ func (b *builder) plan() error {
 					if b.forEaches == nil {
 						b.forEaches = map[int]forEachPlan{}
 					}
-					fp := forEachPlan{site: site, base: b.nslots, keep: b.f.Keeps}
+					fp := forEachPlan{site: site, base: b.nslots, at: b.root.end(), keep: b.f.Keeps}
+					if b.f.Kinds != nil {
+						fp.at = fp.base
+					}
 					nslots, keeps, loops, loopsEnd := b.nslots, b.f.Keeps, b.f.Loops, b.f.LoopsEnd
+					b.f.PlaceSlots(fp.base, fp.at, loopSlots(site.Kind))
 					b.nslots += loopSlots(site.Kind)
 					b.f.Keeps += loopKeeps(site.Kind)
-					b.f.Loops, b.f.LoopsEnd = true, b.nslots
+					b.f.Loops, b.f.LoopsEnd = true, max(b.f.LoopsEnd, fp.end())
 					planned := b.planCallback(pc, &fp, &total)
 					// What the callback's frame offers the queue (inlineQueued).
 					b.inlineQueued(&total)
@@ -14635,9 +14672,13 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		args[i] = b.read(reads[i], blk)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = f.siteOf(site), f.Keeps
+	calls := b.spreadSites(pc, n)
+	if calls == nil {
+		calls = f.siteOf(site)
+		b.operatedFrom(pc)
+	}
+	f.cache(call).Calls, call.Index = calls, f.Keeps
 	f.Keeps++
-	b.operatedFrom(pc)
 	if dest >= 0 {
 		cell := f.newValue(blk, OpCallCell, Source, call)
 		r := f.newValue(blk, OpKept, Tagged, cell, call)
@@ -14649,6 +14690,20 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		b.reloadAfterCall(blk)
 	}
 	return true
+}
+
+// spreadSites are the functions the call_spread at pc, of n operands, calls
+// natively (CallSite's Spread), or nil where Go makes it.
+func (b *builder) spreadSites(pc, n int) []*CallSite {
+	sites := b.fb.NativeCalls(pc)
+	if n != 3 || len(sites) == 0 || !sites[0].Spread {
+		return nil
+	}
+	var calls []*CallSite
+	for i := range sites {
+		calls = b.f.appendSite(calls, &sites[i])
+	}
+	return calls
 }
 
 // wholeEqual is the condition of a branch Go compares whole (ir's Whole on
@@ -14864,7 +14919,7 @@ func operates(in *ir.Instruction) bool {
 // function's from it (windowCall).
 func (b *builder) operatedFrom(pc int) {
 	if fr := b.cur; fr != b.root {
-		b.f.InlineCallsEnd = max(b.f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
+		b.f.InlineCallsEnd = max(b.f.InlineCallsEnd, fr.end())
 		return
 	}
 	b.f.HostsLeft = append(b.f.HostsLeft, pc)
@@ -14968,7 +15023,7 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 		// A call of a function from an inlined frame (frameCall): the
 		// frame takes the inlined frames' slots, its callee's window past
 		// them.
-		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
+		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.end())
 		if in.Tail && b.isThrough(blk) && !b.isMiss(blk) {
 			// In tail position where the stack is deep (frame's
 			// tailDeep): fr left out, as the interpreter gives it up,

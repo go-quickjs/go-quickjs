@@ -1562,7 +1562,7 @@ func regHostOnly(p *ir.Program, rc *bytecode.RegCode, fn *bytecode.Function, m l
 			if regHinted(m.hints.LoopCalls, uint32(pc), &steps) {
 				loop = true
 			}
-		case bytecode.RCallW, bytecode.RNewW, bytecode.RApplyArgs:
+		case bytecode.RCallW, bytecode.RNewW, bytecode.RApplyArgs, bytecode.RCallSpread:
 			calls = true
 		case bytecode.RCallWT, bytecode.RCallMWT:
 			// A call in tail position may be the function's own, which

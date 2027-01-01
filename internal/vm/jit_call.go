@@ -350,14 +350,15 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 	at.of(l, rpc)
 	// A site whose cache the interpreter has not filled, or not made yet
 	// (jitCallUnfilled).
-	unfilled := !newW && w.Op() != bytecode.RApplyArgs && uint(w.C()) >= uint(len(calls))
+	cached := jitCallCached(w.Op())
+	unfilled := cached && uint(w.C()) >= uint(len(calls))
 	// Targets observed by the handlers (interpreter misses and jitIn's
 	// Go fallbacks) in the template's shared call feedback vector.
 	var fb jitCallFeedView
-	if !newW && w.Op() != bytecode.RApplyArgs {
+	if cached {
 		fb = src.callFeed(int(w.C()))
 	}
-	if !newW && w.Op() != bytecode.RApplyArgs && uint(w.C()) < uint(len(calls)) {
+	if cached && uint(w.C()) < uint(len(calls)) {
 		if e := &calls[w.C()]; jitRegCallKind(e) {
 			// By its object or its code (jitLearnsByCode). Where another
 			// site of the function says by its code, the closure the cache
@@ -411,7 +412,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			unfilled = e.callee == 0
 		}
 	}
-	if !newW && w.Op() != bytecode.RApplyArgs {
+	if cached {
 		// The handlers' targets: read so the next compile knows every
 		// target the handlers saw, not only the last one left in the
 		// monomorphic regCalls cache.
@@ -1176,12 +1177,23 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			return false
 		}
 		o, cl = ce.callee, ce.cl
-	case bytecode.RApplyArgs:
-		// The function f.apply(x, arguments) called, which no cache holds:
-		// callee, if apply was the realm's -- learned once the forwards
-		// settle (jitRegForwardSeen).
-		if !callee.IsObject() || r.applyFn == 0 || !applied && (!r.stack[jitRegWindowOf(f, c)+int(w.B())+1].IsObject() ||
-			r.stack[jitRegWindowOf(f, c)+int(w.B())+1].Object() != r.applyFn) {
+	case bytecode.RApplyArgs, bytecode.RCallSpread:
+		// The function f.apply(x, arguments) or f(...a) called, which no
+		// cache holds: callee, if apply was the realm's -- learned once the
+		// forwards settle (jitRegForwardSeen).
+		if !callee.IsObject() || w.Op() == bytecode.RCallSpread && w.C() != 0 {
+			return false
+		}
+		if w.Op() == bytecode.RCallSpread && r.nodeQuirks {
+			// f.arguments of the function would find neither its count nor
+			// its arguments: the array may be written before it is read.
+			// Go's call keeps them (callSite).
+			if fd := r.objFn(callee.Object()); fd != nil && fd.closure != nil && legacyKept(true, fd.closure.fn, fd.closure.reg) {
+				return false
+			}
+		}
+		if w.Op() == bytecode.RApplyArgs && (r.applyFn == 0 || !applied && (!r.stack[jitRegWindowOf(f, c)+int(w.B())+1].IsObject() ||
+			r.stack[jitRegWindowOf(f, c)+int(w.B())+1].Object() != r.applyFn)) {
 			return false
 		}
 		o = callee.Object()
@@ -1894,12 +1906,20 @@ func (f *jitRegFeedback) regNowTargetAt(q int, w bytecode.RInstr, method bool) (
 	return o, cl, rc
 }
 
+// jitCallCached reports whether a call of op names its site's call cache
+// and feedback in its C: not a construction, nor a call that hands on an
+// argument list, f.apply(x, arguments) and f(...a), whose functions the
+// code's calls of Go learn (jitRegForwardSeen).
+func jitCallCached(op bytecode.ROp) bool {
+	return op != bytecode.RNewW && op != bytecode.RApplyArgs && op != bytecode.RCallSpread
+}
+
 // jitCallUnfilled reports whether the call w's site, whose call caches
 // are calls, is one the interpreter has not filled, or not made yet, as
 // callTargets finds it: a method's where method says, of argc arguments,
 // learned where the code learned anything.
 func jitCallUnfilled(calls []regCallCache, w bytecode.RInstr, method bool, argc int, learned bool) bool {
-	if w.Op() == bytecode.RNewW || w.Op() == bytecode.RApplyArgs {
+	if !jitCallCached(w.Op()) {
 		return false
 	}
 	if uint(w.C()) >= uint(len(calls)) {
@@ -2568,12 +2588,20 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		}
 		return site, true
 	}
-	forward := false
-	if w, ok := q.instr(pc); ok && w.Op() == bytecode.RApplyArgs {
+	forward, spread, iterates := false, false, false
+	if w, ok := q.instr(pc); ok && (w.Op() == bytecode.RApplyArgs || w.Op() == bytecode.RCallSpread) {
 		// f.apply(x, arguments) (ssa.CallSite's Forward): f's receiver x,
 		// as a method call's; its arguments the frame's, as many as its
-		// context holds (mir's checks), none known here.
+		// context holds (mir's checks), none known here -- or those of the
+		// array f(...a) spreads (Spread).
 		forward, method, argc = true, true, 0
+		spread, iterates = w.Op() == bytecode.RCallSpread, w.X() == bytecode.RCallSpreadIterable
+		if spread && legacyKept(realm.quirks, cl.fn, rc) {
+			// Go's, which keeps the arguments for f.arguments
+			// (regDirectLegacy): the instruction does not say them, and the
+			// array may be written before they are asked for.
+			return ssa.CallSite{}, false
+		}
 	}
 	var facts jitCallFacts
 	protoIndex, protoShape := -1, (*shape)(nil)
@@ -2635,7 +2663,19 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// (jitRegTargetFree refuses it by its object).
 		site.MakersNewTarget = arrow && cl.fn.UsesNewTarget
 	}
-	if forward {
+	switch {
+	case spread:
+		site.Argc, site.Forward, site.Spread = 2, true, true
+		if iterates {
+			site.ArrayIter = realm.arrayIter
+			if p := src.arrayProtos(); p.ok {
+				// An array's holes read as undefined under the realm's
+				// no-elements protector.
+				site.Protos[0].Object = uintptr(p.ap)
+				k.holders = append(k.holders, p.ap)
+			}
+		}
+	case forward:
 		site.Argc, site.Forward, site.Apply = 2, true, uintptr(realm.applyFn)
 		k.holders = append(k.holders, realm.applyFn)
 	}

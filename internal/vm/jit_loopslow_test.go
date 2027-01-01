@@ -310,21 +310,32 @@ func TestJITSpreadLoopAfterSetupCall(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	jitOSRAtCompileForTest(t)
+	// Go makes the call of a built-in, at each turn; the function's native
+	// code makes itself, and stays.
 	r, want := jitAnswersForTest(t, `
 		function args() { return [1, 2, 3, 4] }
 		function sum(a, b, c) { return a + b + c }
 		function spread(n) {
 			const xs = args()
 			let total = 0
+			for (let i = 0; i < n; ++i) total += Number(...xs)
+			return total
+		}
+		function native(n) {
+			const xs = args()
+			let total = 0
 			for (let i = 0; i < n; ++i) total += sum(...xs)
 			return total
 		}`)
 	for range 4 {
-		want("spread(200000)", "1200000")
+		want("spread(200000)", "200000")
+		want("native(200000)", "1200000")
 	}
-	e := jitNativeForTest(t, r, "spread")
-	if !e.loopSlow {
+	if e := jitNativeForTest(t, r, "spread"); !e.loopSlow {
 		t.Fatal("the setup call kept the spread loop in compiled code")
+	}
+	if e := jitNativeForTest(t, r, "native"); e.loopSlow {
+		t.Fatal("a loop whose spread native code calls judged slow")
 	}
 }
 

@@ -762,14 +762,19 @@ func (r *Runtime) closeIter(cursor Value) {
 	r.closeIterator(st.iter, nil)
 }
 
+// spreadInto appends the elements of an iterable to an array.
 func (r *Runtime) spreadInto(arr Object, src Value) error {
 	sc := r.heap.OpenHandleScope()
 	defer r.heap.CloseHandleScope(sc)
 	r.heap.PinValue(Obj(arr).HeapValue())
 	r.heap.PinValue(src.HeapValue())
 	before := cap(r.objElemsRoom(arr))
-	if els, ok := r.plainDenseElems(src); ok {
+	// A plain dense array is copied directly, without the protocol's iterator
+	// and a result for each element: by far the common case.
+	if els, holes, ok := r.spreadElems(src); ok && !holes {
 		r.objAppendElems(arr, els)
+	} else if ok {
+		r.objAppendHoley(arr, els)
 	} else if err := r.iterate(src, func(v Value) error {
 		r.objAppendElem(arr, v)
 		return nil
@@ -809,6 +814,40 @@ func (r *Runtime) plainDenseElems(src Value) ([]Value, bool) {
 		}
 	}
 	return elems, true
+}
+
+// spreadElems is plainDenseElems that takes an array with holes too, which
+// it says it has: its iteration gives undefined for each (objAppendHoley),
+// where no prototype of it has an element or an index (objElemsWatched).
+func (r *Runtime) spreadElems(src Value) (elems []Value, holes, ok bool) {
+	if !src.IsObject() {
+		return nil, false, false
+	}
+	o := src.Object()
+	h := r.head(o)
+	if headClass(h) != ClassArray || headFlags(h)&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
+		return nil, false, false
+	}
+	elems = r.objElems(o)
+	if headFlags(h)&objSharedElems == 0 {
+		for _, el := range elems {
+			if isHole(el) {
+				return elems, true, r.headProto(h, r.headShape(h)) == r.proto.array && r.objFlags(r.proto.array)&objElemsWatched != 0
+			}
+		}
+	}
+	return elems, false, true
+}
+
+// objAppendHoley is objAppendElems with undefined for each hole of elems.
+func (r *Runtime) objAppendHoley(o Object, elems []Value) {
+	n := r.heap.ObjElemsLen(heap.Ref(o))
+	r.objAppendElems(o, elems)
+	for i, end := n, r.heap.ObjElemsLen(heap.Ref(o)); i < end; i++ {
+		if isHole(r.objElems(o)[i]) {
+			r.storeElem(o, i, Undefined)
+		}
+	}
 }
 
 // usesIntrinsicArrayIterator reports whether an array still iterates the way

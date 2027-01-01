@@ -1547,7 +1547,7 @@ type Func struct {
 	GenEntry   bool
 	GenResumes []GenResume
 	// Loops says the code makes loops of built-ins' calls (OpLoopMark), whose
-	// word it clears at its entries; LoopsEnd is the slot past their slots,
+	// word it clears at its entries; LoopsEnd is the place past their slots,
 	// which the frame holds while they run: their callbacks' frames start
 	// past them.
 	Loops    bool
@@ -1794,12 +1794,13 @@ type Func struct {
 	// dies young. Not a generator's or an async function's code, whose
 	// cells live across a suspension.
 	CellsKept bool
-	// HomesEnd is the slot past the homes of the objects the code does
-	// not make (escape.go), which an exit writes past the frame's slots and
-	// Go makes the objects of: 0 for none. The frame takes them, as it
-	// takes its loops' slots (LoopsEnd), its callees' frames past them.
+	// HomesEnd is the place (SlotAt) past the homes of the objects the code
+	// does not make (escape.go), which an exit writes past the frame's
+	// slots and Go makes the objects of: 0 for none. The frame takes them,
+	// as it takes its loops' slots (LoopsEnd), the windows of the functions
+	// it calls past them.
 	HomesEnd int
-	// InlineCallsEnd is the slot past the inlined frames native calls of
+	// InlineCallsEnd is the place past the inlined frames native calls of
 	// functions are made from (the builder's frameCall), or an operator's
 	// routine is called from (operatedFrom): the frame takes
 	// them too, so that such a call's callee's window, at the VM's
@@ -1822,8 +1823,12 @@ type Func struct {
 	FrameRoom, FrameLevels int
 	// slotCount is how many slots the build numbered: the function's, its
 	// inlined callees', its loops' (the builder's nslots), past which
-	// homes are (escape.go).
-	slotCount int
+	// homes are (escape.go). places are the places in the frame of those
+	// from placed on, and unplaced how far below its number the place of
+	// one past slotCount is (slotplace.go).
+	slotCount        int
+	placed, unplaced int
+	places           []int32
 	// virtual is what the VM says of the objects the code may not make
 	// (VirtualFeedback), by pool, asked at the build (askVirtualRoots), or
 	// nil: none is left unmade. VirtualAsked are the pools whose answers

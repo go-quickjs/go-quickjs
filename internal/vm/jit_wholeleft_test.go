@@ -20,6 +20,7 @@ function act() {
 	ACT
 }
 function add(a, b) { act(); return a + b }
+function Sum(a, b) { act(); this.sum = a + b }
 function values() {
 	var i = 0;
 	return { next() { if (i === 1) act(); return i < 2 ? { value: ++i, done: false } : { value: undefined, done: true } } };
@@ -65,7 +66,9 @@ for (var i = 0; i < 24; i++) { others.privates.all[i] = new Run(); others.privat
 // The compiler gives some of them (object_rest, iter_next, to_property_key,
 // super's) x in a register of its own: those leave x's as it was, and show
 // what they are to in the build with the tag quickjs_verify, which checks
-// every register of the frame (checkWholeSlots).
+// every register of the frame (checkWholeSlots). Of the spread calls, Go
+// makes f(...x) of the operands native code passed, touching no register
+// (jitRegSpreadCall), and new F(...x) on the frame.
 var wholeLeftForms = []struct{ op, other, form string }{
 	{"array_spread", "started", "var q = [...x]; r += q.length"},
 	{"array_spread", "stepped", "x = [...x]; r += x.length"},
@@ -75,6 +78,10 @@ var wholeLeftForms = []struct{ op, other, form string }{
 	{"call_spread", "started", "x = add(...x)"},
 	{"call_spread", "string", "r += add(...x).length"},
 	{"call_spread", "string", "x = add(...x); r += x.length"},
+	{"call_spread", "started", "r += new Sum(...x).sum"},
+	{"call_spread", "started", "x = new Sum(...x); r += x.sum"},
+	{"call_spread", "string", "r += new Sum(...x).sum.length"},
+	{"call_spread", "string", "x = new Sum(...x); r += x.sum.length"},
 	{"object_rest", "getter", "var { a, ...q } = x; r += q.b"},
 	{"object_rest", "getter", "var a; ({ a, ...x } = x); r += x.b"},
 	{"for_of_start", "started", "for (var k of x) r += k"},
@@ -136,7 +143,17 @@ func TestJITWholeLeavesRegisters(t *testing.T) {
 					}
 				}
 				st := rts[0].RegNativeStats()
-				if st.GoCallOps["whole "+f.op]+st.GoCallOps[f.op] == 0 {
+				made := st.GoCallOps["whole "+f.op] + st.GoCallOps[f.op]
+				if strings.HasPrefix(f.form, "r += add(") || strings.HasPrefix(f.form, "x = add(") {
+					// Counted by what it calls.
+					made = 0
+					for k, n := range st.GoCallOps {
+						if strings.HasPrefix(k, "call_spread->") {
+							made += n
+						}
+					}
+				}
+				if made == 0 {
 					t.Errorf("no %s run whole by Go for native code: this tests nothing: %v", f.op, st.GoCallOps)
 				}
 				if act.name != "throws" && f.op != "iter_next" && st.WholeLeft == 0 {

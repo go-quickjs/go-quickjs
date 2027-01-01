@@ -9,7 +9,9 @@ import (
 // phis lead their blocks with one argument per predecessor; every guard has a
 // frame state; every value used is defined in f; an exit and a loop header
 // have a frame state, as has an entry block for its guards; a block's
-// successors match its kind; a frame state names tagged values alone;
+// successors match its kind; a frame state names tagged values alone,
+// each slot at a place of its own in the frame (checkPlaces), and the
+// slots read are the function's own (checkReads);
 // and, once shadows are made (Finish), a phi of two slots' values has one.
 func Check(f *Func) error {
 	defined := map[*Value]bool{}
@@ -42,6 +44,9 @@ func Check(f *Func) error {
 			// Its nodes: an entry for each bit, none past its slots.
 			return fmt.Errorf("ssa: %s's state's slots are malformed", where)
 		}
+		if err := f.checkPlaces(s); err != nil {
+			return fmt.Errorf("ssa: %s's state: %w", where, err)
+		}
 		return nil
 	}
 	for _, b := range f.Blocks {
@@ -66,6 +71,9 @@ func Check(f *Func) error {
 				if err := use(w, a); err != nil {
 					return err
 				}
+			}
+			if err := f.checkReads(v); err != nil {
+				return fmt.Errorf("ssa: %s: %w", w, err)
 			}
 			if v.Op.isGuard() {
 				if err := state(w, v.State); err != nil {
@@ -244,7 +252,8 @@ func checkDominance(f *Func) error {
 // whatever it is in the middle of (checkPass): every value used -- an
 // operand, a shadow, a control, a frame state's slot -- is one of f's, in
 // the block it records; a phi has an operand for each predecessor and
-// leads its block. Its table is the scratch's, and it names what it found
+// leads its block; a frame state's slots each have a place of their own
+// (checkPlaces), and none but the function's own are read (checkReads). Its table is the scratch's, and it names what it found
 // wrong only when it finds it.
 func checkDefined(f *Func) error {
 	sc := f.scr()
@@ -277,6 +286,9 @@ func checkDefined(f *Func) error {
 				return err
 			}
 		}
+		if err := f.checkPlaces(s); err != nil {
+			return fmt.Errorf("ssa: b%d%s: %w", b.ID, what, err)
+		}
 		return nil
 	}
 	for _, b := range f.Blocks {
@@ -300,6 +312,9 @@ func checkDefined(f *Func) error {
 			}
 			if err := use(b, v, "'s shadow", v.Shadow); err != nil {
 				return err
+			}
+			if err := f.checkReads(v); err != nil {
+				return fmt.Errorf("ssa: b%d: %w", b.ID, err)
 			}
 			if v.State != last {
 				if err := state(b, v, "'s state", v.State); err != nil {

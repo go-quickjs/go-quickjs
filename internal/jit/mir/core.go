@@ -6029,23 +6029,23 @@ func (c *core) noSlot(i int) bool {
 
 // recSlot is the slot an exit's record writes for slot i: where the code
 // keeps it (liveSlot) for an exit that goes on natively (live), which reads
-// it there again; slot i, where the interpreter's frame has it, for one to
-// Go.
+// it there again; i's place (ssa.Func's SlotAt), where the interpreter's
+// frame has it, for one to Go.
 func (c *core) recSlot(i int, live bool) uint64 {
 	if live {
 		return uint64(c.liveSlot(i))
 	}
-	return uint64(i)
+	return uint64(c.f.SlotAt(i))
 }
 
 // liveSlot is the slot number the code keeps slot i at: a register's home
 // past the frame's values (layRegHomes), as an operand's slot is numbered,
-// or i itself.
+// or i's place (ssa.Func's SlotAt).
 func (c *core) liveSlot(i int) int {
 	if h, ok := c.regHome(i); ok {
 		return c.f.Locals + h
 	}
-	return i
+	return c.f.SlotAt(i)
 }
 
 // ownSlot reports whether v, a state's value of slot i, is the slot's own
@@ -7632,7 +7632,7 @@ func (c *core) exitInlines(inner *ssa.InlineState, kind uint64, share bool) (at,
 			if in == inner {
 				k = kind
 			}
-			if f.Inlines[i] != exitInline(in, k) {
+			if f.Inlines[i] != c.exitInline(in, k) {
 				same = false
 				break
 			}
@@ -7649,7 +7649,7 @@ func (c *core) exitInlines(inner *ssa.InlineState, kind uint64, share bool) (at,
 		if in == inner {
 			k = kind
 		}
-		f.Inlines[i] = exitInline(in, k)
+		f.Inlines[i] = c.exitInline(in, k)
 	}
 	if !share {
 		return at, n
@@ -7677,11 +7677,17 @@ func (c *core) exitInlines(inner *ssa.InlineState, kind uint64, share bool) (at,
 	return at, n
 }
 
-// exitInline is in's entry in an exit frame's Inlines, of kind kind.
-func exitInline(in *ssa.InlineState, kind uint64) abi.ExitInline {
-	return abi.ExitInline{Closure: uint64(in.Closure), Callee: uint64(in.Callee), Locals: uint64(in.Locals), Args: in.Args,
+// exitInline is in's entry in an exit frame's Inlines, of kind kind: its
+// window where its slots lie (ssa.Func's SlotAt), and its arguments as far
+// below that as theirs do.
+func (c *core) exitInline(in *ssa.InlineState, kind uint64) abi.ExitInline {
+	base, args := c.f.SlotAt(in.Base), in.Args
+	if args != 0 {
+		args = args&^math.MaxUint32 | uint64(base-c.f.SlotAt(in.Base-int(uint32(args))))
+	}
+	return abi.ExitInline{Closure: uint64(in.Closure), Callee: uint64(in.Callee), Locals: uint64(in.Locals), Args: args,
 		ThisSlot: uint64(in.ThisSlot + 1), Kind: kind, PC: uint64(in.PC), Depth: uint64(in.Depth),
-		Site: int64(in.Site), Base: int64(in.Base)}
+		Site: int64(in.Site), Base: int64(base)}
 }
 
 // exitNodeInfo is what exitNode found of a state's slots' node, by its
@@ -7731,7 +7737,7 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 		if !c.exitWritten(i, v) {
 			continue
 		}
-		e := abi.ExitSlot{Slot: int32(i), Origin: -1}
+		e := abi.ExitSlot{Slot: int32(c.f.SlotAt(i)), Origin: -1}
 		var ok bool
 		if b := bigKept(v); b != nil {
 			// A BigInt's box, made of the BigInt unboxed, which a state
@@ -8426,7 +8432,7 @@ func (c *core) slotRecord(at *recordsOf, i int, x *ssa.Value) {
 		i >= at.skipLo && i < at.skipHi || at.window != 0 && at.v.Consumes(i-(at.window-1)) {
 		return
 	}
-	rec, r := abi.CallRecord{Slot: int32(i), At: -1}, callRecord{slot: i, x: x, at: -1}
+	rec, r := abi.CallRecord{Slot: int32(c.f.SlotAt(i)), At: -1}, callRecord{slot: i, x: x, at: -1}
 	if at.operands >= 0 && i >= at.operands && i < at.own {
 		// The callee takes its word from the record.
 		r.num, r.big = true, bigKept(x) != nil
@@ -9157,12 +9163,45 @@ func goCallWord(site *ssa.CallSite) uint64 {
 	if site.Accessor != ssa.AccessorNone {
 		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Accessor: site.Accessor, Key: site.Key})
 	}
+	if site.Spread {
+		// call_spread's, of f, the receiver and the array, run whole.
+		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: 3, Whole: true})
+	}
 	if site.Forward {
 		// apply_arguments' (GoCallForward), of f, apply and the receiver.
 		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Forward: true})
 	}
 	return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Method: site.Method, New: site.Pool != 0})
 }
+
+// forwardThis is which operand of a call of site, a forwarding one or one
+// through Function.prototype.call, is its callee's receiver: x of
+// f.apply(x, arguments) and G.call(x, ...), past the function read off f or
+// G; or the receiver of a call that spreads an array (ssa.CallSite's
+// Spread), f's next.
+func forwardThis(site *ssa.CallSite) int {
+	if site.Spread {
+		return 1
+	}
+	return 2
+}
+
+// Where in the context, among the operands of a call of Go, the call that
+// spreads an array (ssa.CallSite's Spread) keeps the array, and its
+// elements' address and count, from its checks to its callee's window.
+const (
+	spreadArray = int32(unsafe.Offsetof(abi.Context{}.GoArgs) + 2*unsafe.Sizeof(abi.GoArg{}))
+	spreadFrom  = int32(unsafe.Offsetof(abi.Context{}.GoArgs) + 3*unsafe.Sizeof(abi.GoArg{}))
+	spreadCount = spreadFrom + 8
+	// The elements of an array with holes, copied with undefined for each
+	// (spreadHoles): where the copy ends among the source's, and the copy, a
+	// word an element, for abi.MaxGoArgs of which there is room.
+	spreadEnd  = spreadFrom + int32(unsafe.Sizeof(abi.GoArg{}))
+	spreadHeld = spreadEnd + int32(unsafe.Sizeof(abi.GoArg{}))
+)
+
+// The copy has the room it is said to.
+const _ = uint(abi.MaxGoArgs-5)*uint(unsafe.Sizeof(abi.GoArg{})) - abi.MaxGoArgs*8
 
 // jitInOp reports whether op, a call of Go's word (goOpWord), is a call of
 // a function, a plain one or a method's, whose operands the context holds

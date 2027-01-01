@@ -1537,17 +1537,17 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Where:** the JIT's native frames (`internal/jit/mir`, `internal/vm`'s
   `StackEnd`). Recursion is bounded by the number of frames
   (`WithMaxCallDepth`, 8,192 by default) and by the value stack all frames
-  share (`WithStackSize`, 262,144 slots by default). A native frame holds the
-  slots of the callees its code inlined, and one with many of them takes far
-  more than the interpreter's frame of the same function: some 325 slots
-  against 9 in a function with 11 to 14 inlined callees.
+  share (`WithStackSize`, 524,288 slots by default). A native frame holds the
+  slots of its registers, of the values it keeps in memory and of the deepest
+  chain of callees its code inlined, and where those are many it takes more
+  than the stack has for each of 8,192 frames: some 70 slots in the function
+  below, 99 in one with 15 inlined method calls.
 - **Effect:** with the JIT, such a recursion throws `RangeError: maximum call
-  stack size exceeded` well before the depth it reaches in the interpreter:
-  after about 1,670 calls of the function below, and after 825 of the one
-  with 325 slots, where the interpreter makes some 8,185 of either. The
-  error can be caught, and the depth is there again after it. Of 13 ordinary
-  recursions measured -- over lists, trees and graphs, a parser, a deep copy
-  -- the other 12 reach the interpreter's depth. v0.49.3 does the same.
+  stack size exceeded` before the depth it reaches in the interpreter: after
+  7,501 calls of the function below, and after 5,306 of the one with 99
+  slots, where the interpreter makes 8,188 of either. The error can be
+  caught, and the depth is there again after it. Up to v0.50.1 a frame held
+  the slots of every inlined callee, not of the deepest chain alone.
 - **Repro:** with `--jit`:
   ```js
   function V(x, y) { this.x = x; this.y = y }
@@ -1559,13 +1559,13 @@ Paths are relative to this repository; `go-intl:` paths are in
     return go(n - 1, q).add(q).scale(0.5).add(new V(n, 1)).scale(0.25)
   }
   for (var i = 0; i < 3000; i++) go(30, new V(0, 0))
-  go(3000, new V(0, 0)).x
+  go(8000, new V(0, 0)).x
   ```
-- **Expected:** 857.178231292517, as without the JIT.
-- **Note:** give the runtime a longer value stack: `WithStackSize(1572864)`
-  (`qjs --stack-size 1572864`) is enough for the function above to reach the
-  default depth, and 3,145,728 slots for the one that took 325 a frame. A slot
-  is 8 bytes, 25 MB for the larger, for each runtime.
+- **Expected:** 2285.7496598639455, as without the JIT.
+- **Note:** give the runtime a longer value stack: `WithStackSize(589824)`
+  (`qjs --stack-size 589824`) is enough for the function above to reach the
+  default depth, and 819,200 slots for the one that takes 99 a frame. A slot
+  is 8 bytes, 6.6 MB for the larger, for each runtime.
 - **Status:** open.
 
 ### KI-117 An element another agent adds to a growable SharedArrayBuffer reads undefined at first

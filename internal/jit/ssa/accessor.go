@@ -243,7 +243,7 @@ func (b *builder) accessorInline(blk *Block, fr *frame, recv, value *Value, stat
 	// Room past the operands for the callee's frame, as for a call's
 	// (inlineCall).
 	room := b.guardOf(blk, state, OpFrameRoom, None, ir.HostExit)
-	room.Index = fr.base - b.root.p.Locals + fr.p.Locals + fr.p.StackSize
+	room.Index = fr.end() - b.root.p.Locals
 	room.Const = ir.Value{Bits: uint64(fr.depth)}
 	fr.call = state()
 	undefined := b.f.newValue(blk, OpConst, Tagged)

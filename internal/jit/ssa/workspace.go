@@ -376,6 +376,15 @@ func (f *Func) appendEntry(s []Entry, x Entry) []Entry {
 	return append(s, x)
 }
 
+// appendPlace is append(s, x), growing s in the workspace if there is one:
+// the Func's places.
+func (f *Func) appendPlace(s []int32, x int32) []int32 {
+	if f.ws != nil {
+		return f.ws.int32s.Append(s, x)
+	}
+	return append(s, x)
+}
+
 // appendInlineWork is append(s, x), growing s in the workspace if there
 // is one: the Func's InlineWork.
 func (f *Func) appendInlineWork(s []InlineWork, x InlineWork) []InlineWork {

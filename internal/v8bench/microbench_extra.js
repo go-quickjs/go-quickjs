@@ -7918,3 +7918,158 @@ function math_number_or_string(n)
     global_res = Math.round(s);
     return n;
 }
+
+/* array_spread's array with holes among its elements */
+function array_spread_holes(n)
+{
+    var ref = [1, , 3, 4, , 6, 7, 8], j, a;
+    for (j = 0; j < n; j++)
+        a = [j, ...ref];
+    global_res = a;
+    return n;
+}
+
+/* Calls whose arguments an array handed to the function gives: of one
+   function, of arrays of none to five elements, of eight functions in turn
+   and of a built-in; and the ones an array's elements alone do not answer
+   or that are many: an array with a hole, a Set, a hundred elements, and an
+   array while Array.prototype's iterator is a program's own. */
+function extra_spread(f, a)
+{
+    return f(...a);
+}
+
+function extra_spread_many(f, a)
+{
+    return f(...a);
+}
+
+function extra_spread_builtin(f, a)
+{
+    return f(...a);
+}
+
+function extra_spread_other(f, a)
+{
+    return f(...a);
+}
+
+function extra_count()
+{
+    return arguments.length;
+}
+
+var extra_spread_targets = [
+    (a, b, c) => a + b + c, (a, b, c) => a + b - c, (a, b, c) => a - b + c, (a, b, c) => a - b - c,
+    (a, b) => a + b, (a, b) => a - b, (a) => a, () => 1,
+];
+
+function spread_call_given(n)
+{
+    var j, s = 0, args = [1, 2, 3];
+    for (j = 0; j < n; j++)
+        s += extra_spread(extra_sum3, args);
+    global_res = s;
+    return n;
+}
+
+function spread_call_lengths(n)
+{
+    var j, s = 0, lists = [[], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]];
+    for (j = 0; j < n; j++)
+        s += extra_spread_many(extra_count, lists[j % 6]);
+    global_res = s;
+    return n;
+}
+
+function spread_call_targets(n)
+{
+    var j, s = 0, args = [1, 2, 3];
+    for (j = 0; j < n; j++)
+        s += extra_spread_many(extra_spread_targets[j & 7], args);
+    global_res = s;
+    return n;
+}
+
+function spread_call_builtin(n)
+{
+    var j, s = 0, args = [1, 2, 3];
+    for (j = 0; j < n; j++)
+        s += extra_spread_builtin(Math.max, args);
+    global_res = s;
+    return n;
+}
+
+function extra_spread_sum(args, n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += extra_spread_other(extra_count, args);
+    return s;
+}
+
+function extra_spread_hole(f, a)
+{
+    return f(...a);
+}
+
+function spread_call_hole(n)
+{
+    var j, s = 0, args = [1, , 3];
+    for (j = 0; j < n; j++)
+        s += extra_spread_hole(extra_count, args);
+    global_res = s;
+    return n;
+}
+
+function spread_call_or_set(n)
+{
+    var j, s = 0, args = [1, 2, 3], set = new Set(args);
+    for (j = 0; j < n; j++)
+        s += extra_sum3(...(j & 1 ? args : set));
+    global_res = s;
+    return n;
+}
+
+/* A quarter arrays, then Sets alone. */
+function spread_call_then_set(n)
+{
+    var j, s = 0, args = [1, 2, 3], set = new Set(args);
+    for (j = 0; j < n; j++)
+        s += extra_sum3(...(j < n / 4 ? args : set));
+    global_res = s;
+    return n;
+}
+
+function spread_call_seldom_set(n)
+{
+    var j, s = 0, args = [1, 2, 3], set = new Set(args);
+    for (j = 0; j < n; j++)
+        s += extra_sum3(...(j % 1000 === 999 ? set : args));
+    global_res = s;
+    return n;
+}
+
+function spread_call_set(n)
+{
+    global_res = extra_spread_sum(new Set([1, 2, 3]), n);
+    return n;
+}
+
+function spread_call_100(n)
+{
+    global_res = extra_spread_sum(Array.from({ length: 100 }, (_, i) => i), n);
+    return n;
+}
+
+function spread_call_iterator(n)
+{
+    var values = Array.prototype[Symbol.iterator];
+    Array.prototype[Symbol.iterator] = function () { return values.call(this); };
+    try {
+        global_res = extra_spread_sum([1, 2, 3], n);
+    } finally {
+        Array.prototype[Symbol.iterator] = values;
+    }
+    return n;
+}

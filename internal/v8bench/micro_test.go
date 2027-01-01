@@ -744,3 +744,48 @@ func TestMathOrFunctionMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+// TestArraySpreadHolesMicrobenchmark checks the result of the test of a
+// spread of holes, Node's.
+func TestArraySpreadHolesMicrobenchmark(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rt.Eval(`array_spread_holes(3) + ':' + global_res + ':' + Object.keys(global_res).length`)
+	if err != nil || v.String() != "3:2,1,,3,4,,6,7,8:9" {
+		t.Fatalf("got %v, %v", v, err)
+	}
+}
+
+// TestSpreadCallMicrobenchmarks checks the results of the tests of calls
+// that spread what a function is given, Node's, and that the one that
+// replaces the arrays' iterator puts it back.
+func TestSpreadCallMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{`spread_call_given(9) + ':' + global_res`, "9:54"},
+		{`spread_call_lengths(9) + ':' + global_res`, "9:18"},
+		{`spread_call_targets(8) + ':' + global_res`, "8:8"},
+		{`spread_call_builtin(8) + ':' + global_res`, "8:24"},
+		{`spread_call_hole(8) + ':' + global_res`, "8:24"},
+		{`spread_call_set(8) + ':' + global_res`, "8:24"},
+		{`spread_call_100(8) + ':' + global_res`, "8:800"},
+		{`spread_call_or_set(8) + ':' + global_res`, "8:48"},
+		{`spread_call_seldom_set(1001) + ':' + global_res`, "1001:6006"},
+		{`spread_call_then_set(24) + ':' + global_res`, "24:144"},
+		{`spread_call_iterator(8) + ':' + global_res + ':' + (Array.prototype[Symbol.iterator] === Array.prototype.values)`, "8:24:true"},
+	} {
+		v, err := rt.Eval(tc.src)
+		if err != nil || v.String() != tc.want {
+			t.Errorf("%s = %v, %v; want %q", tc.src, v, err, tc.want)
+		}
+	}
+}
