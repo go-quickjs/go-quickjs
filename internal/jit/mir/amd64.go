@@ -14090,8 +14090,7 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 	for _, h := range chain {
 		c.objectConst(scratchA, uint64(h.Object))
 		if id := c.constShapeID(h.Shape); id != 0 {
-			c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+			c.a.CmpMem32Imm(scratchA, c.enc.HeaderAux32, int32(id))
 			guard.jump(amd64.CondNE)
 		} else {
 			c.movImm(scratchB, uint64(h.Shape))
@@ -14131,8 +14130,7 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 		if !v.Known {
 			scan := c.a.NewLabel()
 			if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
-				c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
-				c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+				c.a.CmpMem32Imm(scratchA, c.enc.HeaderAux32, int32(id))
 				if !v.Megamorphic() {
 					guard.jump(amd64.CondNE)
 				} else {
@@ -14790,7 +14788,10 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		}
 	}
 	c.addrInto(v.Args[0], scratchC)
-	c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
+	// Only a dispatch among several shapes needs the ID again.
+	if ncases > 1 {
+		c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
+	}
 	for i := range ncases {
 		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
 		if i > 0 {
@@ -14798,7 +14799,11 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		}
 		next := c.a.NewLabel()
 		if id := c.constShapeID(k.Shape); id != 0 {
-			c.a.OpImm(amd64.Cmp, scratchA, int32(id), false)
+			if ncases == 1 {
+				c.a.CmpMem32Imm(scratchC, c.enc.HeaderAux32, int32(id))
+			} else {
+				c.a.OpImm(amd64.Cmp, scratchA, int32(id), false)
+			}
 			if i == ncases-1 {
 				missCond(amd64.CondNE, scan)
 			} else {
@@ -14813,7 +14818,11 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 			} else {
 				c.a.Jcc(amd64.CondE, next)
 			}
-			c.a.Op(amd64.Cmp, scratchA, scratchB, false)
+			if ncases == 1 {
+				c.a.CmpMem(scratchB, scratchC, c.enc.HeaderAux32, false)
+			} else {
+				c.a.Op(amd64.Cmp, scratchA, scratchB, false)
+			}
 			if i == ncases-1 {
 				missCond(amd64.CondNE, scan)
 			} else {
@@ -14857,8 +14866,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 				}
 				c.objectConst(scratchA, uint64(h.Object))
 				if id := c.constShapeID(h.Shape); id != 0 {
-					c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
-					c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+					c.a.CmpMem32Imm(scratchA, c.enc.HeaderAux32, int32(id))
 					missCond(amd64.CondNE, stale)
 				} else {
 					c.movImm(scratchB, uint64(h.Shape))
