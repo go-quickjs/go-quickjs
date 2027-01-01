@@ -606,10 +606,10 @@ var (
 	layoutPadDW5   [8 * min(1, max(0, layoutPadNDW-5))]byte
 	layoutPadDW6   [8 * min(1, max(0, layoutPadNDW-6))]byte
 	layoutPadDW7   [8 * min(1, max(0, layoutPadNDW-7))]byte
-	layoutPadDG0   [16 * min(1, max(0, layoutPadNDG-0))]byte
-	layoutPadDG1   [16 * min(1, max(0, layoutPadNDG-1))]byte
-	layoutPadDG2   [16 * min(1, max(0, layoutPadNDG-2))]byte
-	layoutPadDG3   [16 * min(1, max(0, layoutPadNDG-3))]byte
+	layoutPadDG0   [32 * min(1, max(0, layoutPadNDG-0))]byte
+	layoutPadDG1   [32 * min(1, max(0, layoutPadNDG-1))]byte
+	layoutPadDG2   [32 * min(1, max(0, layoutPadNDG-2))]byte
+	layoutPadDG3   [32 * min(1, max(0, layoutPadNDG-3))]byte
 	layoutPadDD0   = [1 + min(1, max(0, layoutPadNDD-0))]*byte{&layoutPadBytes[0]}
 	layoutPadDD1   = [1 + min(1, max(0, layoutPadNDD-1))]*byte{&layoutPadBytes[0]}
 	layoutPadDD2   = [1 + min(1, max(0, layoutPadNDD-2))]*byte{&layoutPadBytes[0]}
