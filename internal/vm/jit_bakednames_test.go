@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -144,8 +145,8 @@ func TestNamesInCodeOutliveTemplates(t *testing.T) {
 // TestNamesOfAProgramRunTwice runs a program, has the heap collected and runs it
 // again, in runtimes with the tiers a host's have. A program that is not run
 // between two collections keeps no template, its code stays with its
-// functions, and the next run gives its names what numbers are free. Once its code has been let go of, no name
-// is held.
+// functions, and the next run gives its names what numbers are free. Once its
+// code has been let go of, no name is held.
 func TestNamesOfAProgramRunTwice(t *testing.T) {
 	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
@@ -272,9 +273,279 @@ func bakedNamesGive(r *Runtime, to map[Atom]string) {
 	for i := 0; len(a.free) != 0; i++ {
 		next := a.baseLen() + Atom(a.free[len(a.free)-1])
 		if name, ok := to[next]; ok {
+			delete(to, next) // once: name may have a number, and next is free then still
 			a.intern(name)
 		} else {
 			a.intern("other" + string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676)))
+		}
+	}
+}
+
+// bakedNamesMakeSrc gives a function that reads o.first and an object that has no
+// such property, but another.
+const bakedNamesMakeSrc = `({ get(o) { return o.first }, o: { late: 1000 } })`
+
+// bakedNamesUseSrc calls what next gives it in a loop, whose code inlines the
+// callee by its code: next runs the program that makes it anew.
+const bakedNamesUseSrc = `(function use(next) {
+	let n = 0, made, get, o;
+	for (let i = 0; i < 400; i++) {
+		made = next(i); get = made.get; o = made.o;
+		for (let k = 0; k < 4; k++) n += get(o) === undefined ? 1 : 1000;
+		made = get = o = undefined;
+	}
+	return n })`
+
+// TestNamesOfAnInlinedCalleeUnderItsCode has the templates of a function die, and
+// the numbers that are free given out, while code that has inlined it runs: what
+// its loop calls has the collections made, with a mark open before them or
+// not. Running code keeps its callees' templates, and with them the numbers: by
+// its list of them, by what its function has learned of its calls and by the
+// functions it knows, so that no one of these taken away has the test fail.
+func TestNamesOfAnInlinedCalleeUnderItsCode(t *testing.T) {
+	t.Parallel()
+	if !blArch() || nativeBaselineTable == 0 {
+		t.Skip("no native code in this build")
+	}
+	for _, steps := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in steps %v", steps), func(t *testing.T) {
+			t.Parallel()
+			jitTestSwitch(t, func(c *jitTestConfig) { c.noBaseline = true })
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			r.jitStress = jitStressConfig{}
+			r.atoms.keepDead = false // the numbers' use again is what it tests
+			r.SetJITWarmUp(20, 20)
+			r.SetJITBackground(false)
+			program := compileForTest(t, bakedNamesMakeSrc)
+			use := runProgramForTest(t, r, compileForTest(t, bakedNamesUseSrc))
+			defer r.ReleaseHostRoot(r.NewHostRoot(use))
+			died, inlined := 0, 0
+			next := r.newNativeFunc("next", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+				if i := int(args[0].Number()); i > 200 && i%20 == 10 {
+					templates := func() (n int) {
+						for _, cl := range r.templateTable {
+							if cl != nil && cl.fn == program {
+								n++
+							}
+						}
+						return n
+					}
+					had := templates()
+					first, _ := r.atoms.lookup("first")
+					if steps {
+						r.heap.SetSteps(heap.StepMode{On: true, Every: 1, Hold: 1 << 20})
+						r.heap.CollectMinor()
+						if !r.heap.MarkOpen() {
+							t.Error("no mark is open")
+						}
+					}
+					r.heap.CollectMajor()
+					r.heap.SetSteps(heap.StepMode{On: true})
+					r.heap.CollectMajor()
+					died += had - templates()
+					bakedNamesGive(r, map[Atom]string{first: "late"})
+					for _, e := range r.jit.regCache {
+						if e.code != nil && e.keep != nil {
+							for _, cl := range e.keep.inlined {
+								if inlined++; cl.recordDead {
+									t.Errorf("call %d: a callee's template is dead under code that has inlined it", i)
+								}
+							}
+						}
+					}
+				}
+				return RunProgram[struct{}](r, program)
+			})
+			defer r.ReleaseHostRoot(r.NewHostRoot(Obj(next)))
+			got, err := r.Call(use, Undefined, []Value{Obj(next)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Number() != 400*4 {
+				t.Errorf("the loop comes to %v, want %d", got.Number(), 400*4)
+			}
+			if died == 0 || inlined == 0 {
+				t.Errorf("%d templates died, %d callees inlined: a test of nothing", died, inlined)
+			}
+		})
+	}
+}
+
+// bakedCallNames are functions that have the number of the name first in their code for
+// a call or for the test of a key, and the function of whose code there is to be some
+// with it: an accessor's that native code calls itself, at its miss, which the code of a
+// caller that inlines the function has; that of the definition of a literal's field,
+// which the function's own code alone has; and those of a keyed store and of a keyed
+// read of a getter, which no table of the function's has: the layout that has the
+// property has it (byLayout), and dies with its prototype.
+var bakedCallNames = []struct {
+	name, src, in string
+	byLayout      bool
+}{
+	{"an accessor's miss", `({ get(o) { return o.first }, o: { get first() { return 1 } } })`, "use", false},
+	{"a field's definition", `({ get(o) { return { ...o, first: 1 }.second }, o: { second: 1 } })`, "get", false},
+	{"a keyed store", bakedKeySrc(`o[key] = 0`, `o[key] = 1; return 1`), "get", true},
+	{"a keyed store of a new property", bakedKeySrc(`o.second = 0`, `o[key] = 1; return 1`), "get", true},
+	{"a keyed read of a getter", bakedKeySrc(`Object.defineProperty(o, key, { get() { return 1 } })`, `return o[key]`), "get", true},
+}
+
+// bakedKeySrc has get do what it does by the key first, a string that no text has
+// as a name, to an object made with a prototype of its own.
+func bakedKeySrc(made, get string) string {
+	return `(function () {
+	const key = ["first"][0], o = new (class {});
+	` + made + `;
+	return { get(o) { ` + get + ` }, o } })()`
+}
+
+// bakedCallUseSrc is bakedNamesUseSrc for these.
+const bakedCallUseSrc = `(function use(next) {
+	let n = 0, made, get, o;
+	for (let i = 0; i < 400; i++) {
+		made = next(i); get = made.get; o = made.o;
+		for (let k = 0; k < 4; k++) n += get(o) === 1 ? 1 : 1000;
+		made = get = o = undefined;
+	}
+	return n })`
+
+// TestNamesInCallsOutliveTemplates has a function's templates die, for each kind of
+// call that has the number of a name of theirs in the code, and the numbers that are
+// free given out, where that code is in the cache with its own function held or left,
+// runs, is parked, or is being compiled in the background. A caller's code keeps the
+// template of a callee it has inlined while its own function's lives, while it
+// runs and until it is installed, and goes with it otherwise; a function's own
+// code has its names whatever becomes of its templates; and what is parked keeps
+// nothing, and is not run again once something it knew has died. The heap's checks
+// look at every number there is in code after each collection.
+func TestNamesInCallsOutliveTemplates(t *testing.T) {
+	t.Parallel()
+	if !blArch() || nativeBaselineTable == 0 {
+		t.Skip("no native code in this build")
+	}
+	for _, c := range bakedCallNames {
+		for _, way := range []string{"held", "left", "running", "parked", "compiling"} {
+			t.Run(c.name+", "+way, func(t *testing.T) {
+				t.Parallel()
+				jitTestSwitch(t, func(c *jitTestConfig) {
+					c.noBaseline = true
+					c.noInline = func(fn *bytecode.Function) bool { return fn.Name == "get first" }
+				})
+				r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Poison: true}}}.withNative(true))
+				r.jitStress = jitStressConfig{}
+				r.atoms.keepDead = false // the numbers' use again is what it tests
+				r.SetJITWarmUp(20, 20)
+				// On the spot use's code is made before get can be inlined.
+				r.SetJITBackground(way == "compiling" || c.in == "use")
+				var program *bytecode.Function
+				lives := way == "held" || way == "running" // the caller's template
+				// named is how much of c.in's code has the name's number and may run.
+				named := func() (n int) {
+					look := func(key jitKey, e *jitRegEntry) {
+						if e == nil || e.code == nil || e.keep == nil || e.parked != nil && e.parked.heapDead {
+							return
+						}
+						if fn := key.Value(); fn != nil && fn.Name == c.in &&
+							slices.ContainsFunc(e.keep.baked, func(b codeName) bool { return b.was.name == "first" }) {
+							n++
+						}
+					}
+					for k, e := range r.jit.regCache {
+						look(k, e)
+					}
+					for k, e := range r.jit.regParked {
+						look(k, e)
+					}
+					for k, l := range r.jit.regLearned {
+						for _, e := range l.osr {
+							look(k, e)
+						}
+					}
+					return n
+				}
+				// free collects what has died and gives out the numbers that are free.
+				free := func() {
+					first, _ := r.atoms.lookup("first")
+					for range 3 {
+						r.heap.CollectMajor()
+					}
+					bakedNamesGive(r, map[Atom]string{first: "late"})
+				}
+				found, left := 0, 0
+				collect := func() {
+					n := named()
+					found += n
+					free()
+					r.heap.CollectMajor() // looks at what was given out
+					if n != 0 {
+						left += named()
+					}
+				}
+				next := r.newNativeFunc("next", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+					if i := int(args[0].Number()); way == "running" && i > 200 && i%40 == 10 {
+						collect()
+					}
+					return RunProgram[struct{}](r, program)
+				})
+				defer r.ReleaseHostRoot(r.NewHostRoot(Obj(next)))
+				var caller *bytecode.Function
+				var use Value
+				keeps := lives || c.in == "get" && !c.byLayout && way != "parked" && way != "compiling"
+				// A layout may have died before the code that was made with it is there.
+				some := !c.byLayout || way != "compiling"
+				// Compiles come when they come, and what use's code inlines hangs on what get
+				// has learned by then: with functions made anew each turn, until there was
+				// code to look at.
+				turns := 0
+				for ; turns < 8 || turns < 200 && (some && found == 0 || keeps && left == 0); turns++ {
+					if turns%2 == 0 {
+						program = compileForTest(t, c.src)
+						caller = compileForTest(t, bakedCallUseSrc)
+						use = runProgramForTest(t, r, caller)
+						if lives {
+							root := r.NewHostRoot(use)
+							defer r.ReleaseHostRoot(root)
+						}
+					} else if !lives {
+						use = runProgramForTest(t, r, caller)
+					}
+					got, err := r.Call(use, Undefined, []Value{Obj(next)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got.Number() != 400*4 {
+						t.Fatalf("turn %d: the loop comes to %v, want %d", turns, got.Number(), 400*4)
+					}
+					if way == "compiling" {
+						for _, j := range slices.Clone(r.jit.regJobs) {
+							<-j.done
+						}
+						free()
+					}
+					bakedNamesDone(r)
+					switch way {
+					case "parked":
+						r.jit.jitRegPark()
+						if len(r.jit.regParked) == 0 {
+							t.Error("nothing is parked")
+						}
+						fallthrough
+					case "held", "left", "compiling":
+						collect()
+					}
+				}
+				if some && found == 0 {
+					t.Errorf("no code of %s has the name's number: a test of nothing", c.in)
+				}
+				// A caller's code goes with the callee it has inlined, and code that knows nothing
+				// dead stays.
+				if keeps && left == 0 {
+					t.Error("no code is left after a collection")
+				}
+				if (c.in == "use" || c.byLayout) && !lives && left != 0 {
+					t.Errorf("%d times code is left that nothing keeps the callee or the layout of", left)
+				}
+				t.Logf("%d with the number, %d after, %d turns", found, left, turns)
+			})
 		}
 	}
 }

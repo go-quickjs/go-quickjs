@@ -10309,9 +10309,9 @@ func TestJITSSAObjectLiterals(t *testing.T) {
 		}
 		if i == 3 {
 			e := jitPortCode(r, cl)
-			// Its own: an inlined callee's, which it makes from pools of
-			// its own too, aside.
-			if e == nil || e.entrySlow || len(slices.DeleteFunc(slices.Clone(e.literals), func(l jitLiteral) bool { return l.fn != cl.fn })) != 2 {
+			// Its own: an inlined callee's, made from pools of its own
+			// too, are what the callee learned.
+			if e == nil || e.entrySlow || len(e.literals) != 2 {
 				t.Fatalf("run does not make its literals natively: %+v", e)
 			}
 			// Only for the pools to be filled again.
@@ -10659,7 +10659,7 @@ func TestJITSSAArrayLiterals(t *testing.T) {
 				t.Fatalf("run does not run natively: %+v", e)
 			}
 			// Its own, and mk's, inlined, from pools too.
-			if own := len(slices.DeleteFunc(slices.Clone(e.literals), func(l jitLiteral) bool { return l.fn != cl.fn })); own != 1 || len(jitPortCalleeLiterals(r, cl)) == 0 {
+			if own := len(e.literals); own != 1 || len(jitPortCalleeLiterals(r, cl)) == 0 {
 				t.Fatalf("run does not make its array literals, and mk's, natively: %+v", e)
 			}
 			if n := e.ssaStats.hosts - hosts; n > 2*300/abi.PoolCapacity+4 {

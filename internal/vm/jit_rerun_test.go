@@ -36,10 +36,13 @@ func TestJITProgramRerunsKeepLayouts(t *testing.T) {
 		// Register code's literals, which its functions' states that
 		// outlive their compiles hold (jitRegFeedback's literalAt), by
 		// register pc.
-		for _, e := range r.jit.regLearned {
+		for key, e := range r.jit.regLearned {
+			if key.Value() != cl.fn {
+				continue
+			}
 			for i := range e.literals {
 				l := &e.literals[i]
-				if l.root == nil || l.fn != cl.fn {
+				if l.root == nil {
 					continue
 				}
 				found++

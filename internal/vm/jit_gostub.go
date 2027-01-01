@@ -1378,7 +1378,7 @@ func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op byteco
 		// Its typed code linked or tried, as a call handler's first call of
 		// it has it (regCallKind): the native Call enters a function only
 		// once it is.
-		r.regTypedOf(fd.closure)
+		r.regTypedOf(m.Object(), fd.closure)
 		r.jitBridgeLink(fd.closure, fd.closure.reg)
 		p.none = nil
 	}

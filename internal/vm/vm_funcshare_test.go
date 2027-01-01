@@ -112,54 +112,141 @@ func TestSharedFunctionsAlloc(t *testing.T) {
 	})
 }
 
-// TestClosureLeavesNoPointer: a closure that is a function's own has what the function
-// captures, by the same numbers whatever is written to the bindings and whoever makes the
-// function, and no pointer into the function's object. What it has for itself is counted.
+// TestClosureLeavesNoPointer: a closure that is a function's own, which one with typed code
+// has, has nothing of what the function captures until that code is linked, at the first call
+// of one of its template's, and from then on the same numbers, whoever made the function and
+// whoever calls it, and no pointer into its object. What it has for itself is counted.
 func TestClosureLeavesNoPointer(t *testing.T) {
 	t.Parallel()
 	for _, jit := range []bool{false, true} {
 		if jit && !jitBuilt {
 			continue
 		}
-		t.Run(fmt.Sprintf("jit=%v", jit), func(t *testing.T) {
-			t.Parallel()
-			r := newTestRuntime(t, Config{JIT: jit})
-			closuresLeaveNoPointer(t, r)
-		})
+		for _, marks := range []bool{false, true} {
+			t.Run(fmt.Sprintf("jit=%v,in a mark=%v", jit, marks), func(t *testing.T) {
+				t.Parallel()
+				steps := heap.StepMode{}
+				if marks {
+					steps = heap.StepMode{On: true, Small: true, Every: 1, Objects: 20, Hold: 1 << 10}
+				}
+				// A cycle of Go's, which any test may force, ends the mark: again then.
+				for n, open := 0, false; open != marks || n == 0; n++ {
+					if n == 20 {
+						t.Fatal("no mark stays open while the functions are linked")
+					}
+					r := newTestRuntime(t, Config{JIT: jit, test: &testConfig{heapSteps: &steps,
+						heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}}})
+					open = closuresLeaveNoPointer(t, r, marks)
+				}
+			})
+		}
 	}
 }
 
-func closuresLeaveNoPointer(t *testing.T, r *Runtime) {
-	if _, err := r.Run(compileForTest(t, `
+// typedModules makes typed functions: those of 3,000 modules, by which native code comes to
+// make them where there is any, and of ten that are kept. Nobody calls one.
+const typedModules = `
 const M = function (std, ffi, buf) { "use asm"; var h = new std.Int32Array(buf), g = 0;
 	function get(i) { i = i | 0; g = g + 1 | 0; return h[i >> 2] | 0 } function count() { return g | 0 } function none() { }
 	return { get: get, count: count, none: none } };
-const all = [];
+globalThis.all = [];
 for (let i = 0; i < 3000; i++) M(globalThis, null, new ArrayBuffer(65536));
-for (let i = 0; i < 10; i++) { const m = M(globalThis, null, new ArrayBuffer(65536)); for (let n = 0; n < i; n++) m.get(4); m.none(); if (m.count() !== i) throw i; all.push(m) }
-globalThis.all = all`)); err != nil {
-		t.Fatal(err)
+for (let i = 0; i < 10; i++) all.push(M(globalThis, null, new ArrayBuffer(65536)));`
+
+// closuresLeaveNoPointer reports whether a mark was open as the functions were linked, which
+// marks has it see to.
+func closuresLeaveNoPointer(t *testing.T, r *Runtime, marks bool) (open bool) {
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(typedModules)
+	if linked, others := ownClosures(t, r); linked != 0 || others < 20 {
+		t.Errorf("%d functions that nobody has called have what they capture for themselves, %d have not; want none, and 20 at the least", linked, others)
+	}
+	if marks {
+		for n := 0; !r.heap.MarkOpen(); n++ {
+			if n == 10 {
+				t.Fatal("no mark is open")
+			}
+			r.heap.CollectMinor()
+		}
+	}
+	const calls = `all.forEach((m, i) => { for (let n = 0; n < i; n++) m.get(4); m.none(); if (m.count() !== i * calls) throw [i, m.count()].join() })`
+	run(`globalThis.calls = 1; ` + calls)
+	open = r.heap.MarkOpen()
+	// Of each template that captures something the first one called.
+	if linked, _ := ownClosures(t, r); linked != 2 {
+		t.Errorf("%d functions have what they capture for themselves, want 2", linked)
 	}
 	r.heap.CollectMajor()
-	seen, most := 0, 0
+	run(`calls = 2; ` + calls)
+	r.heap.CollectMajor()
+	if linked, others := ownClosures(t, r); linked != 2 || others < 18 {
+		t.Errorf("%d functions have what they capture for themselves, %d have not; want 2, and 18 at the least", linked, others)
+	}
+	return open
+}
+
+// ownClosures looks at each closure that is the own of a function with typed code that
+// captures something, and counts those that are linked, and the others.
+func ownClosures(t *testing.T, r *Runtime) (linked, others int) {
+	t.Helper()
 	r.heap.EachExtern(func(ref heap.Ref, data any, size uint64) {
 		fd, ok := data.(*funcData)
-		if !ok || fd.closure == nil || fd.closure.upvalues == nil {
+		if !ok || fd.shared || fd.closure == nil || len(fd.closure.fn.Upvalues) == 0 || !fd.closure.fn.HasRegTyped() {
 			return
 		}
-		seen++
-		own, caps := fd.closure.upvalues, r.captures(Object(ref))
-		most = max(most, len(own))
-		if len(own) > len(caps) || !slices.Equal(own, caps[:len(own)]) {
+		own, caps, has := fd.closure.upvalues, r.captures(Object(ref)), fd.closure.captureBytes()
+		if size != funcPayloadSize+has || has < uint64(4*len(own)) {
+			t.Errorf("a closure has %d bytes for %d captures, and %d are counted with them", has, len(own), size)
+		}
+		typed := fd.closure.regTyped
+		if typed == nil || typed.typedExt().asmCl != fd.closure {
+			if others++; own != nil {
+				t.Errorf("a closure that is not linked has %v", own)
+			}
+			return
+		}
+		linked++
+		if len(own) != len(fd.closure.fn.Upvalues) || !slices.Equal(own, caps[:len(own)]) || slices.Contains(own, 0) {
 			t.Errorf("a closure has %v of a function that captures %v", own, caps)
 		}
-		in, has := unsafe.SliceData(own) == unsafe.SliceData(caps), fd.closure.captureBytes()
-		if in || has < uint64(4*len(own)) || size != funcPayloadSize+has {
-			t.Errorf("a closure's %d captures lie in its function: %v, it has %d bytes for them, and %d are counted with them", len(own), in, has, size)
+		if unsafe.SliceData(own) == unsafe.SliceData(caps) {
+			t.Error("a closure's captures lie in its function")
+		}
+		if tw := typed.typedExt().twin; tw != nil && !slices.Equal(tw.upvalues, own) {
+			t.Errorf("its twin has %v, want %v", tw.upvalues, own)
 		}
 	})
-	if seen < 30 || most < 2 {
-		t.Errorf("%d functions have a closure of their own, with %d captures at most: the test shows nothing", seen, most)
+	return linked, others
+}
+
+// TestClosureNotLinked: where a binding is not what the typed code takes it for, the
+// function has no such code, nor has another of its template, and no closure has anything
+// for itself.
+func TestClosureNotLinked(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: jitBuilt})
+	v, err := r.Run(compileForTest(t, `
+const N = function (std, ffi, buf) { "use asm"; var h = new std.Int32Array(buf), imul = std.Math.imul;
+	function f(a) { a = a | 0; h[0] = a; return imul(h[0] | 0, 3) | 0 }
+	return { f: f } };
+globalThis.other = N({ Int32Array, Math: { imul: (a, b) => a * b + 1 } }, null, new ArrayBuffer(65536));
+globalThis.late = N(globalThis, null, new ArrayBuffer(65536));
+[other.f(2), late.f(2), other.f(4)].join()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.strGo(v.String()); got != "7,6,13" {
+		t.Errorf("the functions give %s, want 7,6,13", got)
+	}
+	// The two, and those that native code of N has in its pool, made ahead, where it was
+	// compiled for its first call and is there for its second.
+	if linked, others := ownClosures(t, r); linked != 0 || others < 2 {
+		t.Errorf("%d are linked and %d are not, want none, and 2 at the least", linked, others)
 	}
 }
 

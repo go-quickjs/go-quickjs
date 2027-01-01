@@ -74,7 +74,7 @@ func TestJITLiteralRootMovedIsPlannedAnew(t *testing.T) {
 		}
 		e = compiled(e)
 		for _, l := range e.life.literals {
-			if l.fn == cl.fn && l.root != nil && l.root != ic.shape {
+			if l.root != nil && l.root != ic.shape {
 				t.Errorf("the code compiled again plans its literal from root %p, its site's is %p", l.root, ic.shape)
 			}
 		}
@@ -181,7 +181,7 @@ func TestJITLiteralOfNoKeysPlannedAnewInARerun(t *testing.T) {
 				}
 				planned := 0
 				for _, l := range e.life.literals {
-					if l.fn != cl.fn || l.root == nil {
+					if l.root == nil {
 						continue
 					}
 					planned++

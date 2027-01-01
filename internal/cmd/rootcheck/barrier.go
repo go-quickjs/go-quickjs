@@ -1107,7 +1107,6 @@ func vmBarrierRules() barrierRules {
 			"Runtime.newOwnFunction, funcData.TracePayload: lexThisRef":                built,
 			"Runtime.newOwnFunction, funcData.TracePayload: extra (2)":                 built,
 			"Runtime.newOwnFunction, funcData.TracePayload: cls":                       built,
-			"Runtime.newOwnFunction, generator.TracePayload: upvalues":                 built,
 			"init$32, moduleRecord.TraceRecord: frames":                                "the trace is one being taken, no object's yet",
 			"Runtime.makeMainRealm, the current realm":                                 "the runtime's first realm",
 			"Runtime.jitRegMakeLazy, the current realm":                                "it makes frames, and writes nothing of the realms it goes through",

@@ -1213,7 +1213,7 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 		h(placed.Base(), len(b.code), b.st.Hot, ops, at, b.st.ColdAt, b.st.ColdTags)
 	}
 	b.u.b = bl
-	s.blInstalled(cc, c, b.u)
+	s.blInstalled(cc, c, b.u, t)
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
 	s.blZoneGrows += b.st.ZoneGrows

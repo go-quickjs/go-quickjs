@@ -1773,6 +1773,7 @@ func jitSeenCase(e *jitEntry, pc int, c propCache, write bool, now *shape) {
 // closure compiled for had it (shapeTree.siteRoot): its fields are
 // compiled for the transitions out of it.
 type jitLiteral struct {
+	_    [0]func() // nothing compares two
 	pc   int32
 	root *shape
 	pool *abi.ObjectPool
@@ -1786,15 +1787,11 @@ type jitLiteral struct {
 	// lit is a regular expression literal's pattern (new_regexp), whose
 	// objects are its RegExps.
 	lit *bytecode.Constant
-	// fn is the function the literal is of: e's, or a callee's e's code
-	// inlines.
-	fn *bytecode.Function
 	// tmpl is a closure's function template (closure), whose objects are
-	// its functions, made as the VM makes them in fn's frames, their
-	// captured bindings' cells unwritten (jitFillClosures); env is fn's
-	// closures' environment.
+	// its functions, made as the VM makes them in the frames of the
+	// function the literal is of, their captured bindings' cells unwritten
+	// (jitFillClosures).
 	tmpl Value
-	env  Object
 }
 
 // jitLiteralRoom bounds the room learned from one array result. Larger
@@ -1815,7 +1812,7 @@ func (r *Runtime) jitObjectLiteral(e *jitEntry, cl *closure, pc int, site uint32
 		return nil
 	}
 	e.took()
-	e.literals = append(e.literals, jitLiteral{pc: int32(pc), root: root, pool: new(abi.ObjectPool), n: n, fn: cl.fn})
+	e.literals = append(e.literals, jitLiteral{pc: int32(pc), root: root, pool: new(abi.ObjectPool), n: n})
 	l := &e.literals[len(e.literals)-1]
 	// Its pool learns into its site's record (literalkeys.go).
 	src := &jitPoolSource{root: root, n: l.n, site: &cl.ic[site]}
@@ -1829,7 +1826,7 @@ func (r *Runtime) jitObjectLiteral(e *jitEntry, cl *closure, pc int, site uint32
 // arrays with room for them, none yet.
 func (r *Runtime) jitArrayLiteral(e *jitEntry, cl *closure, pc, n int) *jitLiteral {
 	e.took()
-	e.literals = append(e.literals, jitLiteral{pc: int32(pc), pool: new(abi.ObjectPool), array: true, n: n, fn: cl.fn})
+	e.literals = append(e.literals, jitLiteral{pc: int32(pc), pool: new(abi.ObjectPool), array: true, n: n})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(jitLiteralArraySource(r, cl, l.pool, pc, n))
 	r.jitFillLiteral(l)
@@ -1846,7 +1843,7 @@ func (r *Runtime) jitRegExpLiteral(e *jitEntry, cl *closure, pc int, lit *byteco
 		return nil
 	}
 	e.took()
-	e.literals = append(e.literals, jitLiteral{pc: int32(pc), pool: new(abi.ObjectPool), lit: lit, fn: cl.fn})
+	e.literals = append(e.literals, jitLiteral{pc: int32(pc), pool: new(abi.ObjectPool), lit: lit})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(&jitPoolSource{lit: lit})
 	r.jitFillLiteral(l)
@@ -1870,7 +1867,7 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		defer r.jit.filled(r.jit.fill(pool))
 	}
 	if r.templateOf(l.tmpl) != nil {
-		r.jitFillClosures(pool, l.tmpl, l.fn, l.env)
+		r.jitFillClosures(pool, l.tmpl)
 		return
 	}
 	if l.lit != nil {
@@ -2025,7 +2022,7 @@ func (fb *jitFeedback) TypeofCells() (uintptr, bool) {
 }
 
 // jitFillClosures fills pool with Size functions of the template tmpl as
-// the VM makes them in a frame of fn's, its closures' environment env:
+// the VM makes them in a frame of the function whose site the pool is for:
 // their captured bindings' cells nil, and an arrow's this, new.target and
 // home object those of no frame, which native code writes as it takes one
 // (mir's closureTake) -- the cells and the this; an arrow that reads the
@@ -2038,8 +2035,8 @@ func (fb *jitFeedback) TypeofCells() (uintptr, bool) {
 // (newFunction), and the rest as any closure's (finishClosure).
 // Looking each binding up among the frame's locals (cellOfLocal) had been
 // a sixth of EarleyBoyer's filling of its closures.
-func (r *Runtime) jitFillClosures(pool *abi.ObjectPool, tmpl Value, fn *bytecode.Function, env Object) {
-	f := &frame{cl: &closure{fn: fn, closureCode: &closureCode{env: env}}, this: Undefined, newTarget: Undefined}
+func (r *Runtime) jitFillClosures(pool *abi.ObjectPool, tmpl Value) {
+	f := &frame{this: Undefined, newTarget: Undefined}
 	t := r.templateOf(tmpl)
 	pool.Count = 0
 	if r.jit != nil {
@@ -2050,16 +2047,15 @@ func (r *Runtime) jitFillClosures(pool *abi.ObjectPool, tmpl Value, fn *bytecode
 		pool.Count = pool.Size
 		return
 	}
-	if len(t.fn.Upvalues) != 0 && r.sharedFuncOf(t) == nil {
-		// Each has a closure of its own, with what it captures (ownCaptures),
-		// where native code does not write: Go makes each as it is asked for.
-		return
-	}
 	// Not the functions the JIT asks of: they capture nothing yet.
 	some := t.closureCode.someFn
 	defer func() { t.closureCode.someFn = some }()
 	for i := range int(pool.Size) {
 		o, fd, _ := r.newFunction(f, t)
+		if r.heap.Checked() && fd.closure.upvalues != nil {
+			// Native code writes what the function captures to its object alone.
+			panic("vm: a function that native code gives its captures has a closure with some")
+		}
 		pool.Refs[i] = uint32(r.finishClosure(f, t, o, fd))
 		pool.Count = uint64(i + 1)
 	}
@@ -2339,7 +2335,10 @@ type jitFeedback struct {
 	// keys with their numbers, and goes on after the template cl had, which
 	// is not kept, has died. A callee's it inlines need no holding: the code
 	// is let go of with the callee's template (jitRegKeepHasDead).
-	names  []Atom
+	names []Atom
+	// baked, the root's, are the names whose numbers the code has, as they were
+	// at its install, in a heap with checks (checkCodeNames).
+	baked  []codeName
 	shapes []*shape
 	// callee is, of an inlined callee's, the function the code checks it
 	// calls, whose captured bindings the answers are of (jitCaptures),
@@ -6069,11 +6068,8 @@ type jitPoolSource struct {
 	made     ssa.FrameMade
 	sharedPC int32
 	lit      *bytecode.Constant
-	// A closure's (jitFillClosures): its template, the function it is made
-	// in and that function's closures' environment.
+	// tmpl is a closure's template (jitFillClosures).
 	tmpl Value
-	fn   *bytecode.Function
-	env  Object
 	// room is how many elements an array literal's arrays are made with
 	// room for, past its own, learned of sample, the last array of the
 	// pool's last filling (jitFillLiteral); previous is the length the
@@ -6196,7 +6192,7 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 	} else if src.gen != 0 {
 		r.jitFillGens(pool)
 	} else {
-		r.jitFillLiteral(&jitLiteral{root: src.root, pool: pool, n: src.n, array: src.array, lit: src.lit, tmpl: src.tmpl, fn: src.fn, env: src.env})
+		r.jitFillLiteral(&jitLiteral{root: src.root, pool: pool, n: src.n, array: src.array, lit: src.lit, tmpl: src.tmpl})
 	}
 	return pool.Count != 0
 }

@@ -27,18 +27,18 @@ import (
 // each runtime (testConfig).
 var regTypedDefault = os.Getenv("QJS_NOTYPED") == ""
 
-// regTypedOf is closure cl's typed code, linked at its template's first
-// call where it has some (asmLink), or nil: where the runtime runs the JIT,
-// whose code is compiled from the ordinary code, and for a closure of the
-// template other than the one linked.
-func (r *Runtime) regTypedOf(cl *closure) *regCode {
+// regTypedOf is the typed code of cl, the closure of the function o, linked
+// at its template's first call where it has some (asmLink), or nil: where
+// the runtime runs the JIT, whose code is compiled from the ordinary code,
+// and for a closure of the template other than the one linked.
+func (r *Runtime) regTypedOf(o Object, cl *closure) *regCode {
 	t := cl.regTyped
 	if t == nil {
 		if cl.asmTried {
 			return nil
 		}
 		cl.asmTried = true
-		if t = r.asmLink(cl); t == nil {
+		if t = r.asmLink(o, cl); t == nil {
 			return nil
 		}
 	}
@@ -66,11 +66,13 @@ func init() {
 	}
 }
 
-// asmLink links cl, of a template whose function has typed code and
-// whose ordinary code cl.reg is, and gives its template the typed code, or
-// gives nil where the runtime runs the JIT or cl's upvalues are not what
-// the code takes them for.
-func (r *Runtime) asmLink(cl *closure) *regCode {
+// asmLink links cl, the closure of the function o, of a template whose
+// function has typed code and whose ordinary code cl.reg is, and gives its
+// template the typed code, or gives nil where the runtime runs the JIT or
+// what o captures is not what the code takes it for. A linked closure has
+// the numbers of what o captures (takeCaptures); one that is not, for
+// whatever reason, is left as it was.
+func (r *Runtime) asmLink(o Object, cl *closure) *regCode {
 	g := cl.reg
 	if !r.regTyped || g == nil || !g.wide || !cl.fn.HasRegTyped() {
 		return nil
@@ -80,6 +82,8 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 		return nil
 	}
 	t := newRegTypedCode(cl.fn, rc, g)
+	caps := r.captures(o)
+	caps = caps[:min(len(caps), len(cl.fn.Upvalues))]
 	if rc.Asm != nil {
 		t.typedExt().asmCl = cl
 		var heap *asmHeap
@@ -88,10 +92,10 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 			if up.Kind == bytecode.AsmUpNone {
 				continue
 			}
-			if k >= len(cl.upvalues) {
+			if k >= len(caps) {
 				return nil
 			}
-			v := r.getUpval(cl.upvalues[k])
+			v := r.getUpval(caps[k])
 			switch up.Kind {
 			case bytecode.AsmUpView:
 				view, ok := r.asmView(v, up.View)
@@ -126,6 +130,7 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 		}
 		t.typedExt().heap = heap
 	}
+	r.takeCaptures(o, cl, caps) // the twin has them of cl (asmTwin)
 	cl.regTyped = t
 	// The call caches of both codes, the typed code's sites numbered past
 	// the ordinary code's.

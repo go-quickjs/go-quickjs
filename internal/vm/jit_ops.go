@@ -536,7 +536,7 @@ func jitClosureOf(p *ir.Program, rc *bytecode.RegCode, consts []Value, pc int, t
 // made if e has none.
 func (r *Runtime) jitRegClosureLiteral(e *jitEntry, cl *closure, rpc, k int) *jitLiteral {
 	for i := range e.literals {
-		if int(e.literals[i].pc) == rpc && e.literals[i].fn == cl.fn {
+		if int(e.literals[i].pc) == rpc {
 			return &e.literals[i]
 		}
 	}
@@ -544,9 +544,9 @@ func (r *Runtime) jitRegClosureLiteral(e *jitEntry, cl *closure, rpc, k int) *ji
 	// A pool holds closures of it by the several.
 	r.templateOf(tmpl).made.Store(2)
 	e.took()
-	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), fn: cl.fn, tmpl: tmpl, env: cl.env})
+	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), tmpl: tmpl})
 	l := &e.literals[len(e.literals)-1]
-	l.pool.Source = unsafe.Pointer(&jitPoolSource{tmpl: tmpl, fn: cl.fn, env: cl.env})
+	l.pool.Source = unsafe.Pointer(&jitPoolSource{tmpl: tmpl})
 	r.jitFillLiteral(l)
 	return l
 }

@@ -9207,7 +9207,7 @@ func goCallWord(site *ssa.CallSite) uint64 {
 		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Super: true})
 	}
 	if site.Accessor != ssa.AccessorNone {
-		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Accessor: site.Accessor, Key: site.Key})
+		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Accessor: site.Accessor, Key: site.NameKey()})
 	}
 	if site.Spread {
 		// call_spread's, of f, the receiver and the array, run whole.
@@ -9492,7 +9492,7 @@ func (c *core) goLiveFlags(st *abi.GoCallState, target uint64, direct bool) uint
 // makes itself where it shortens an array (lengthWrite), the call Go's
 // otherwise: the receiver and the value, the values 8 bytes.
 func lengthWrites(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
-	return site.Go == ssa.GoCall && site.Accessor == ssa.AccessorSet && enc.LengthKey != 0 && site.Key == enc.LengthKey &&
+	return site.Go == ssa.GoCall && site.Accessor == ssa.AccessorSet && enc.LengthKey != 0 && site.NameKey() == enc.LengthKey &&
 		argc == 2 && enc.ValueSize == 8
 }
 
@@ -9688,7 +9688,7 @@ func goOpWord(site *ssa.CallSite) uint64 {
 	}
 	if site.Go == ssa.GoKeyedWrite {
 		// The atom of the key the code knows it to be, or 0.
-		op |= uint64(site.Key) << abi.GoOpIndexShift
+		op |= uint64(site.NameKey()) << abi.GoOpIndexShift
 	}
 	if (site.Go == ssa.GoClosure || site.Go == ssa.GoCells || site.Go == ssa.GoClose) && site.Pool != 0 {
 		op |= abi.GoClosurePool << abi.GoOpKindShift
@@ -9756,9 +9756,9 @@ func goOpWord(site *ssa.CallSite) uint64 {
 		case site.Instr != 0:
 			op |= abi.GoCallOp<<abi.GoOpKindShift | uint64(site.Instr)<<abi.GoOpIndexShift
 		case site.Accessor == ssa.AccessorGet:
-			op |= abi.GoCallGet<<abi.GoOpKindShift | uint64(site.Key)<<abi.GoOpIndexShift
+			op |= abi.GoCallGet<<abi.GoOpKindShift | uint64(site.NameKey())<<abi.GoOpIndexShift
 		case site.Accessor == ssa.AccessorSet:
-			op |= abi.GoCallSet<<abi.GoOpKindShift | uint64(site.Key)<<abi.GoOpIndexShift
+			op |= abi.GoCallSet<<abi.GoOpKindShift | uint64(site.NameKey())<<abi.GoOpIndexShift
 		}
 	}
 	return op

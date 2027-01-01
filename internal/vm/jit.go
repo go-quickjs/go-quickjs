@@ -3538,11 +3538,6 @@ func (s *jitState) age(now uint64) {
 	}
 	s.agedAt = now + 1
 	s.flush()
-	for key, l := range s.lowered {
-		if key.Value() == nil {
-			s.dropLowering(key, l)
-		}
-	}
 	s.regAge(now)
 	s.keepWithin()
 }

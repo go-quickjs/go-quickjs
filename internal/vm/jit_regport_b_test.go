@@ -244,11 +244,7 @@ func jitPortCalleeLiterals(r *Runtime, cl *closure) []jitLiteral {
 		}
 		seen = append(seen, c)
 		if l := jitPortLife(r, c); l != nil {
-			for _, x := range l.literals {
-				if x.fn == c.fn {
-					lits = append(lits, x)
-				}
-			}
+			lits = append(lits, l.literals...)
 		}
 	}
 	return lits

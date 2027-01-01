@@ -1248,7 +1248,9 @@ type closureCode struct {
 type closure struct {
 	fn *bytecode.Function
 	// upvalues are the captured bindings, shared with the frames that own them
-	// until those frames return.
+	// until those frames return, of a closure that is one function's and linked
+	// to its typed code (takeCaptures), and of its twin. Any other has none:
+	// the function has them (captures).
 	upvalues []upvalue
 	// closureCode is what every closure made from the template shares, held
 	// once: each had kept its own copy of the three slices, 72 bytes of a

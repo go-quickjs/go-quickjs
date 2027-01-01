@@ -982,7 +982,7 @@ func (c *a64Compiler) addRoom(v *ssa.Value, add *ssa.PropertyAdd, stub arm64.Lab
 	if recv.Op == ssa.OpObjectOf {
 		recv = recv.Args[0]
 	}
-	st, written := c.goState(uint64(ssa.GoAddProp)|uint64(v.Key)<<abi.GoOpIndexShift, 0, v, []*ssa.Value{recv, v.Args[1], v.Args[1]})
+	st, written := c.goState(uint64(ssa.GoAddProp)|uint64(v.NameKey())<<abi.GoOpIndexShift, 0, v, []*ssa.Value{recv, v.Args[1], v.Args[1]})
 	st.Args[2], written[2] = abi.GoCallArg{Kind: abi.GoArgConst, Word: uint64(add.Next)}, false
 	if recv.Type == ssa.Ptr {
 		st.Args[0], written[0] = abi.GoCallArg{}, true

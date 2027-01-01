@@ -10,6 +10,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
@@ -408,7 +409,6 @@ func traceObjectPool(s *jitState, v *heap.Visitor, pool *abi.ObjectPool) {
 		src := (*jitPoolSource)(pool.Source)
 		visitObjRef(v, src.ctor)
 		v.VisitValue(src.tmpl.HeapValue())
-		visitObjRef(v, src.env)
 		visitObjRef(v, src.sample)
 		for _, o := range src.samples {
 			visitObjRef(v, o)
@@ -509,7 +509,6 @@ func traceJITLearnedStrong(s *jitState, v *heap.Visitor, l *jitLearned) {
 		lit := &l.literals[i]
 		traceObjectPool(s, v, lit.pool)
 		v.VisitValue(lit.tmpl.HeapValue())
-		visitObjRef(v, lit.env)
 	}
 	for i := range l.madePools {
 		traceObjectPool(s, v, l.madePools[i].pool)
@@ -721,9 +720,6 @@ func sweepJITLearnedWeak(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool
 			sweepObjectPoolMajor(l.literals[i].pool, isLive, isRecordLive)
 			if hv := l.literals[i].tmpl.HeapValue(); (hv.IsHeapRef() && !isLive(hv.Ref())) || (hv.IsRecordNumber() && !isRecordLive(hv.Record())) {
 				l.literals[i].tmpl = Undefined
-			}
-			if l.literals[i].env != 0 && !isLive(heap.Ref(l.literals[i].env)) {
-				l.literals[i].env = 0
 			}
 		}
 	}
@@ -1112,10 +1108,6 @@ func sweepObjectPoolMajor(pool *abi.ObjectPool, isLive func(heap.Ref) bool, isRe
 		}
 		if hv := src.tmpl.HeapValue(); (hv.IsHeapRef() && !isLive(hv.Ref())) || (hv.IsRecordNumber() && !isRecordLive(hv.Record())) {
 			src.tmpl = Undefined
-			sourceDead = true
-		}
-		if src.env != 0 && !isLive(heap.Ref(src.env)) {
-			src.env = 0
 			sourceDead = true
 		}
 		if src.gen != 0 && !isLive(heap.Ref(src.gen)) {
@@ -2065,6 +2057,9 @@ func (cc *closureCode) jitApart() bool { return cc.jitReg != nil && !cc.jitReg.c
 // of its function left.
 func (r *Runtime) jitCodeOfTemplate(cc *closureCode) {
 	r.heap.NamesWeakly(heap.RecordTemplate, cc.recordID)
+	if e := cc.jitReg; r.heap.Poisons() && e != nil && e.keep != nil && !slices.Equal(cc.names, e.keep.names) {
+		panic("vm: a function's optimized code is given to a template whose names have other numbers than the code's")
+	}
 }
 
 // traceJITFilled visits, in the last step of a mark in steps, the code, the
@@ -2506,9 +2501,13 @@ func (s *jitState) letGoNames(names []Atom) {
 	t := s.rt.atoms
 	base := t.baseLen()
 	for _, a := range names {
-		if !t.keeps(uint32(a)) {
-			s.namesHeld[a-base]--
+		if t.keeps(uint32(a)) {
+			continue
 		}
+		if s.namesHeld[a-base] == 0 && s.rt.heap.Poisons() {
+			panic("vm: a name is let go of more often than code has held it")
+		}
+		s.namesHeld[a-base]--
 	}
 }
 
@@ -2527,6 +2526,90 @@ func (s *jitState) visitHeldNames(v *heap.Visitor) {
 	for at, n := range s.namesHeld {
 		if n != 0 {
 			v.VisitAtom(uint32(base) + uint32(at))
+		}
+	}
+}
+
+// codeName is a name whose number compiled code has, as the number stood for
+// it when the code was installed.
+type codeName struct {
+	_    [0]func() // nothing compares two
+	atom Atom
+	was  atomEntry
+}
+
+// codeNamed adds the name of the number a to l.
+func (r *Runtime) codeNamed(l []codeName, a Atom) []codeName {
+	if r.atoms.keeps(uint32(a)) || slices.ContainsFunc(l, func(n codeName) bool { return n.atom == a }) {
+		return l
+	}
+	return append(l, codeName{atom: a, was: *r.atoms.at(a)})
+}
+
+// checkCodeNames panics, in a heap with checks after a major collection has
+// freed the names nobody has, where one whose number is in code that may run
+// is among them, or the number is another name's. Whose code it is it asks a
+// weak pointer, which Go's collector may have wait, once it has found one.
+func (r *Runtime) checkCodeNames() {
+	s := r.jit
+	if s == nil {
+		return
+	}
+	dead := func(l []codeName) *codeName {
+		for i := range l {
+			n := &l[i]
+			if is := r.atoms.at(n.atom); is.dead || is.name != n.was.name || is.sym != n.was.sym {
+				return n
+			}
+		}
+		return nil
+	}
+	fail := func(tier string, fn *bytecode.Function, n *codeName) {
+		is, name := r.atoms.at(n.atom), "a function that is gone"
+		if fn != nil {
+			name = fmt.Sprintf("%q", fn.Name)
+		}
+		panic(fmt.Sprintf("vm: the %s code of %s has the number %d for the name %q (a symbol: %v), which is dead: %v, or now %q's (a symbol: %v)",
+			tier, name, n.atom, n.was.name, n.was.sym != 0, is.dead, is.name, is.sym != 0))
+	}
+	for k, u := range s.blCodes {
+		if u.b == nil {
+			continue
+		}
+		if n := dead(u.baked); n != nil {
+			if c := k.Value(); c != nil { // or nothing runs it any more
+				fail("baseline", c.fn, n)
+			}
+		}
+	}
+	code := func(e *jitRegEntry) *codeName {
+		if e == nil || e.code == nil || e.keep == nil {
+			return nil
+		}
+		return dead(e.keep.baked)
+	}
+	for k, e := range s.regCache {
+		if n := code(e); n != nil {
+			fail("optimized", k.Value(), n)
+		}
+	}
+	for k, e := range s.regParked {
+		if e.parked == nil || !e.parked.heapDead { // or it is let go of at its next use (jitParked's take)
+			if n := code(e); n != nil {
+				fail("optimized", k.Value(), n)
+			}
+		}
+	}
+	for _, e := range s.regRetired {
+		if n := code(e); n != nil {
+			fail("optimized", nil, n)
+		}
+	}
+	for k, l := range s.regLearned {
+		for _, e := range l.osr {
+			if n := code(e); n != nil {
+				fail("optimized", k.Value(), n)
+			}
 		}
 	}
 }
@@ -3338,7 +3421,7 @@ func jitRegKeepHasDead(e *jitRegEntry, isLive func(heap.Ref) bool, isRecordLive 
 		}
 		if pool.Source != nil {
 			src := (*jitPoolSource)(pool.Source)
-			if !refAlive(src.ctor) || !valAlive(src.tmpl) || !refAlive(src.env) || !refAlive(src.gen) ||
+			if !refAlive(src.ctor) || !valAlive(src.tmpl) || !refAlive(src.gen) ||
 				(src.sharedOf != nil && (recordGone(src.sharedOf.recordDead, heap.RecordTemplate, src.sharedOf.recordID, isRecordLive) || int(src.sharedPC) >= len(src.sharedOf.ic) || !refAlive(src.sharedOf.ic[src.sharedPC].p1))) ||
 				!shapeAlive(src.root) ||
 				(src.realm != nil && recordGone(src.realm.recordDead, heap.RecordRealm, src.realm.recordID, isRecordLive)) {
@@ -3448,7 +3531,7 @@ func jitPoolSourceHasDead(pool *abi.ObjectPool, isLive func(heap.Ref) bool, isRe
 	}
 	if pool.Source != nil {
 		src := (*jitPoolSource)(pool.Source)
-		if !refAlive(src.ctor) || !valAlive(src.tmpl) || !refAlive(src.env) || !refAlive(src.gen) ||
+		if !refAlive(src.ctor) || !valAlive(src.tmpl) || !refAlive(src.gen) ||
 			(src.sharedOf != nil && (recordGone(src.sharedOf.recordDead, heap.RecordTemplate, src.sharedOf.recordID, isRecordLive) || int(src.sharedPC) >= len(src.sharedOf.ic) || !refAlive(src.sharedOf.ic[src.sharedPC].p1))) ||
 			!shapeAlive(src.root) ||
 			(src.realm != nil && recordGone(src.realm.recordDead, heap.RecordRealm, src.realm.recordID, isRecordLive)) {
@@ -3472,9 +3555,6 @@ func jitLearnedHasDead(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool, 
 		for i := range l.literals {
 			lit := &l.literals[i]
 			if hv := lit.tmpl.HeapValue(); (hv.IsHeapRef() && !isLive(hv.Ref())) || (hv.IsRecordNumber() && !isRecordLive(hv.Record())) {
-				return true
-			}
-			if lit.env != 0 && !isLive(heap.Ref(lit.env)) {
 				return true
 			}
 		}
@@ -3752,9 +3832,6 @@ func sweepJITLearnedMajor(l *jitLearned, isLive func(heap.Ref) bool, isRecordLiv
 		if hv := lit.tmpl.HeapValue(); (hv.IsHeapRef() && !isLive(hv.Ref())) || (hv.IsRecordNumber() && !isRecordLive(hv.Record())) {
 			lit.tmpl = Undefined
 		}
-		if lit.env != 0 && !isLive(heap.Ref(lit.env)) {
-			lit.env = 0
-		}
 	}
 	for i := range l.madePools {
 		sweepObjectPoolMajor(l.madePools[i].pool, isLive, isRecordLive)
@@ -4002,7 +4079,6 @@ func (j *jitRegJob) collectRefs() {
 			src := (*jitPoolSource)(pool.Source)
 			addObj(src.ctor)
 			addVal(src.tmpl)
-			addObj(src.env)
 			addObj(src.gen)
 			addShape(src.root)
 			if src.sharedOf != nil && int(src.sharedPC) < len(src.sharedOf.ic) {

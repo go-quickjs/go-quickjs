@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"slices"
 	"strconv"
 	"unsafe"
 
@@ -262,9 +263,6 @@ func (r *Runtime) newOwnFunction(f *frame, tmpl *closure, s *sharedFunc, proto O
 		room = 4
 	}
 	o, caps := r.newScriptFuncObjectInParts(proto, ClassFunction, len(fn.Upvalues), fd.arrow, room, fd)
-	if s == nil {
-		cl.upvalues = caps[:len(fn.Upvalues):len(fn.Upvalues)]
-	}
 	if o != 0 {
 		r.heap.FunctionHeader(heap.Ref(o)).Template = tmpl.closureCode.recordID
 		r.setSome(tmpl.closureCode, o)
@@ -272,18 +270,25 @@ func (r *Runtime) newOwnFunction(f *frame, tmpl *closure, s *sharedFunc, proto O
 	return o, fd, caps
 }
 
-// ownCaptures has the closure of o, a function with one of its own whose captures are all
-// there, have their numbers for itself, in place of a slice into the function's object: Go's
-// collector may come to a closure that is dead when the object's memory is Go's own (package
-// addrwait). The numbers stay right because a function's captures are written only as it is
-// made, before this (native code writes them later in a function that it takes from a pool,
-// which has none with a closure of its own: jitFillClosures). A binding's cell does not move, and an eval, a debugger or a frame that
-// ends writes the cell. The object has them still, for the heap's collector and for the code.
-func (r *Runtime) ownCaptures(o Object, fd *funcData) {
-	cl := fd.closure
-	cl.upvalues = append([]upvalue{}, cl.upvalues...)
+// takeCaptures gives the closure cl of o, a function with one of its own that is being
+// linked to its typed code, the numbers of what the function captures (asmLink). Until
+// then it has none, as the closure that a template's functions share has none: who asks
+// does so of the function (jitCaptures). It has numbers and not a slice into the
+// function's object, for Go's collector may come to a closure that is dead when the
+// object's memory is Go's own (package addrwait).
+//
+// The numbers stay right. A function's captures are written only as it is made, or, in one
+// that native code takes from a pool (jitFillClosures), before anything can call it, and it
+// is linked for a call. What is captured is a cell, which does not move: an eval, a
+// debugger or a frame that ends writes the cell. The object has them still, for the heap's
+// collector and for the code.
+func (r *Runtime) takeCaptures(o Object, cl *closure, caps []upvalue) {
+	if r.heap.Checked() && slices.Contains(caps, 0) {
+		panic("vm: a function is linked before its captures are written")
+	}
+	cl.upvalues = append([]upvalue{}, caps...)
 	r.heap.ObjectBarrier(heap.Ref(o))
-	r.payloadResized(o, fd)
+	r.payloadResized(o, r.objFn(o))
 }
 
 // captureBytes is what cl, or nil, has for its captures beside the function's object.

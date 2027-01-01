@@ -2397,7 +2397,7 @@ func (c *a64Compiler) runCold(i int) {
 			c.a.Load(a64A, a64A, c.enc.HostRealm)
 			c.a.LoadU32(a64A, a64A, off)
 		}
-		if v.Key != c.enc.LengthKey {
+		if v.NameKey() != c.enc.LengthKey {
 			c.heapCmpTag(w, a64A, c.enc.TagString)
 			c.a.BCond(arm64.NE, notStr)
 			loadRealmProto(c.enc.RealmProtoStr)
@@ -2420,9 +2420,9 @@ func (c *a64Compiler) runCold(i int) {
 		loadRealmProto(c.enc.RealmProtoBool)
 		c.a.Bind(got)
 		back := c.a.NewLabel()
-		c.movImm(a64C, uint64(uint32(v.Key)))
+		c.movImm(a64C, uint64(v.NameKey()))
 		c.a.Store(a64Ctx, abi.OffProbeKey, a64C)
-		c.movImm(a64C, uint64(abi.MegaKeyHash(uint32(v.Key))))
+		c.movImm(a64C, uint64(abi.MegaKeyHash(v.NameKey())))
 		c.a.Store(a64Ctx, abi.OffProbeHash, a64C)
 		c.a.Adr(a64C, back)
 		c.a.Store(a64Ctx, abi.OffProbeBack, a64C)
@@ -4924,9 +4924,9 @@ func (c *a64Compiler) megaLook(v *ssa.Value) {
 		c.addCold(a64Cold{kind: a64ColdMegaProbe, i0: int32(write)})
 	}
 	back := c.a.NewLabel()
-	c.movImm(a64C, uint64(uint32(v.Key)))
+	c.movImm(a64C, uint64(v.NameKey()))
 	c.a.Store(a64Ctx, abi.OffProbeKey, a64C)
-	c.movImm(a64C, uint64(abi.MegaKeyHash(uint32(v.Key))))
+	c.movImm(a64C, uint64(abi.MegaKeyHash(v.NameKey())))
 	c.a.Store(a64Ctx, abi.OffProbeHash, a64C)
 	c.a.Adr(a64C, back)
 	c.a.Store(a64Ctx, abi.OffProbeBack, a64C)
@@ -5609,7 +5609,7 @@ func (c *a64Compiler) scanTable(v *ssa.Value, guard a64Guard, found, mega arm64.
 	loop, hit := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(loop)
 	c.a.LoadU32(a64C, a64A, c.enc.PropertyKey)
-	c.a.CmpImm(a64C, int64(v.Key), false)
+	c.a.CmpImm(a64C, int64(v.NameKey()), false)
 	c.a.BCond(arm64.EQ, hit)
 	c.a.AddImm(a64A, a64A, int64(c.enc.KeySize), true)
 	c.a.SubsImm(a64B, a64B, 1, true)
@@ -5666,7 +5666,7 @@ func (c *a64Compiler) keyAt(v *ssa.Value, guard a64Guard) {
 	guard.jump(arm64.LS)
 	c.a.Load(a64B, a64B, c.enc.ShapeKeys)
 	c.a.LoadU32(a64C, a64B, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
-	c.a.CmpImm(a64C, int64(v.Key), false)
+	c.a.CmpImm(a64C, int64(v.NameKey()), false)
 	guard.jump(arm64.NE)
 	done := c.a.NewLabel()
 	c.a.B(done)
@@ -9755,7 +9755,7 @@ func (c *a64Compiler) keyIs(v *ssa.Value, to *a64Target) {
 		c.a.CmpImm(a64C, 0, false)
 		c.jumpIf(t, arm64.EQ)
 	} else {
-		c.movImm(a64B, uint64(uint32(v.Const.Bits)))
+		c.movImm(a64B, uint64(v.NameKey()))
 		c.a.Cmp(a64C, a64B, false)
 		c.jumpIf(t, arm64.EQ)
 	}
@@ -11145,7 +11145,7 @@ func (c *a64Compiler) defineNext(v *ssa.Value, site *ssa.CallSite, slow arm64.La
 	c.a.Load(a64D, a64B, c.enc.ShapeNext)
 	c.a.Cbz(a64D, slow, true)
 	c.a.LoadU32(a64C, a64B, c.enc.ShapeNextKey)
-	c.movImm(arm64.X27, uint64(site.Key))
+	c.movImm(arm64.X27, uint64(site.NameKey()))
 	c.a.Cmp(a64C, arm64.X27, false)
 	c.a.BCond(arm64.NE, slow)
 	c.a.LoadU8(a64C, a64B, c.enc.ShapeNextFlags)
@@ -15539,7 +15539,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		}
 		c.a.Load(a64B, a64C, c.enc.ShapeKeys)
 		c.a.LoadU32(a64B, a64B, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
-		c.a.CmpImm(a64B, int64(v.Key), false)
+		c.a.CmpImm(a64B, int64(v.NameKey()), false)
 		guard.jump(arm64.NE)
 		c.stringPropAt(v)
 	case ssa.OpStringCode:

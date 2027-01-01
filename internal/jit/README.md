@@ -720,9 +720,10 @@ code the cache holds, whose runs count for that code's function, is left
 alone: the flush lets go of code unused, and the look after it empties the
 caches. Until then code compiled for a layout holds it, as V8's code holds
 none. What the JIT learned of the function then keeps only what holds no
-object (`idleForget`, `regForget`): the flush does so where it lets go of a
-function's code, and one that ran inlined in its callers' code, which learns
-of its sites too, has none of its own. It is kept by the function's key, for
+object (`idleForget`, `regForget`). The flush does so sooner where it looks
+(`regFlush`), for a function whose code it lets go of and for one that has
+none, having run inlined in its callers' code, which learns of its sites too.
+What was learned is kept by the function's key, for
 all its templates, of which code a host evaluates makes one each time it is
 run, and a Program one at its first runs and when it runs again after a
 while: it is forgotten once none of them runs or is inlined. The rule is the
@@ -8794,7 +8795,8 @@ current code (`jitReg`) for the calls Go makes. An entry goes when its
 function does (`jitKey`'s `gone`), when the runtime releases its JIT, and
 when it is compiled again -- closed then unless a run is still in it. A
 gone function's entry, state and lowering go at the cache's first look
-after the collector's cycle that collected it (`flush`, at the next
+after the collector's cycle that collected it, the cells its typed arrays'
+sites learned into (`lowered`) with them (`flush`, at the next
 return to the host or back-edge check; `regDropGone`), as the megamorphic
 cache is emptied, and at each look of the cache's (`regAge`): no call
 reaches its code again, and what the code holds -- the holders its guards
@@ -9072,7 +9074,13 @@ with no frame running (`jitReturned`, from `endTurn`), so that an idle
 runtime gives back what it no longer runs -- code used is code that
 ran, and the callees of code used, inlined there (its keep's `inlined`, what
 it learned of its calls) or called natively (its keep's `links`), whose own
-uses do not count those runs.
+uses do not count those runs. What a function with no code learned goes as
+that of one whose code the flush drops (`regForget`), once it has not run and
+no code inlines or calls it that was used since the last look, runs now, or is
+parked (`jitParked`'s `inlined`): the code of some a collection let go of,
+others never had any, a caller's code having inlined them, or theirs refused.
+It names other functions' code -- two that call each other name each other's
+-- and so keeps functions, and their keys, that nothing else does.
 
 A function's state (`regLearned`, a `jitEntry`) counts too: the entry and
 what it learned, its pools' objects among it (`regAccount`, `regCounted`),
@@ -10380,12 +10388,17 @@ compiled from (`blUse.names`), from its install until it is dropped, and a
 batch in the background from the copy its workers compile until it is
 installed or let go of; optimized code its function's own
 (`jitFeedback.names`), from its install until it is closed. A callee
-inlined in optimized code needs none, since the code goes with that callee's
-template (`jitRegKeepHasDead`), nor does a key met at run time, which a layout
-of the code's has. A template that a collection found dead is not compiled:
+inlined in optimized code needs none: running code keeps its callees'
+templates (`traceJITActiveLevels`), and other code goes with them
+(`jitRegKeepHasDead`). Nor does a key met at run time, which a layout of the
+code's has. A template that a collection found dead is not compiled:
 its names' numbers may be others' by then (`jitBLCompileBatch`). In a heap
 with checks the names of a template given code are compared with the code's
-(`blGive`).
+(`blGive`, `jitCodeOfTemplate`), and each major collection, having freed the
+numbers of dead names, looks up every one that code has in it, as the
+emitters were given it (`Template.SiteKeys`, `ssa.Func.Names`): one that is
+free, or another name's than at the code's install, is a panic that names the
+function (`checkCodeNames`).
 
 **Feedback.** The code's property sites feed the optimizing tier as the
 handlers' do: a miss is the handler's, which fills the site's entries,

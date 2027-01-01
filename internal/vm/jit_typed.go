@@ -78,7 +78,7 @@ func (r *Runtime) jitTypedLinked(cl *closure, t *regCode) {
 				r.regOf(sc)
 			}
 			if sc.reg != nil {
-				r.regTypedOf(sc)
+				r.regTypedOf(v.Object(), sc)
 			}
 		}
 	}

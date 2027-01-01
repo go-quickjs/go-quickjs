@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
@@ -652,7 +653,7 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 	// Closed before u is cleared: b is u's own jitBaseline where the
 	// tier installed it (jitBLInstall), which the clearing zeroes.
 	b.code.Close()
-	u.b, u.bl, u.users, u.names = nil, jitBaseline{}, nil, nil
+	u.b, u.bl, u.users, u.names, u.baked = nil, jitBaseline{}, nil, nil, nil
 	u.usersBuf[0] = weak.Pointer[closureCode]{}
 }
 
@@ -691,7 +692,7 @@ func (s *jitState) blDropDead(k weak.Pointer[regCode], u *blUse) {
 		s.letGoNames(u.names)
 		b.code.Close()
 	}
-	u.b, u.bl, u.users, u.names = nil, jitBaseline{}, nil, nil
+	u.b, u.bl, u.users, u.names, u.baked = nil, jitBaseline{}, nil, nil, nil
 	u.usersBuf[0] = weak.Pointer[closureCode]{}
 }
 
@@ -719,6 +720,8 @@ type blUse struct {
 	// templates made after that one has died, whose names, the same ones,
 	// must have the same numbers.
 	names []Atom
+	// baked is as jitFeedback's.
+	baked []codeName
 	// at is the register code's address, blAt's key.
 	at uintptr
 	bl jitBaseline
@@ -726,7 +729,7 @@ type blUse struct {
 
 // blInstalled notes u, the baseline code of c just made, used now, and
 // gives it to cc, the template it was made for.
-func (s *jitState) blInstalled(cc *closureCode, c *regCode, u *blUse) {
+func (s *jitState) blInstalled(cc *closureCode, c *regCode, u *blUse, t *baseline.Template) {
 	if s.blCodes == nil {
 		s.blCodes, s.blAt = make(map[weak.Pointer[regCode]]*blUse, 64), make(map[uintptr]struct{}, 64)
 	}
@@ -735,6 +738,11 @@ func (s *jitState) blInstalled(cc *closureCode, c *regCode, u *blUse) {
 	u.at = uintptr(unsafe.Pointer(c))
 	s.blAt[u.at] = struct{}{}
 	s.holdNames(u.names)
+	if s.rt.heap.Poisons() {
+		for _, key := range t.SiteKeys {
+			u.baked = s.rt.codeNamed(u.baked, Atom(key))
+		}
+	}
 	s.rt.blGive(cc, c, u)
 }
 

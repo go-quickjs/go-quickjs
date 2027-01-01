@@ -291,7 +291,7 @@ func (r *Runtime) regCallKind(o Object, fd *funcData, method bool, caller *regCo
 		kind, this = regCallThis, r.arrowThis(o)
 	}
 	if cl.regTyped != nil || !cl.asmTried {
-		if t := r.regTypedOf(cl); t != nil && (caller != nil && caller.typed || rc.leaf == regLeafNone) {
+		if t := r.regTypedOf(o, cl); t != nil && (caller != nil && caller.typed || rc.leaf == regLeafNone) {
 			rc = t
 			if tw := t.typedExt().twin; tw != nil {
 				// A runtime with the JIT's: the closure whose code is the

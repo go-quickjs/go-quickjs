@@ -2466,7 +2466,7 @@ func (c *compiler) runCold(i int) {
 			c.a.Load(scratchA, scratchA, c.enc.HostRealm)
 			c.a.LoadU32(scratchA, scratchA, off)
 		}
-		if v.Key != c.enc.LengthKey {
+		if v.NameKey() != c.enc.LengthKey {
 			c.heapCmpTag(w, scratchA, c.enc.TagString)
 			c.a.Jcc(amd64.CondNE, notStr)
 			loadRealmProto(c.enc.RealmProtoStr)
@@ -2487,8 +2487,8 @@ func (c *compiler) runCold(i int) {
 		c.a.Bind(got)
 		c.refToPtr(scratchA, refA)
 		back := c.a.NewLabel()
-		c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.Key))
-		c.a.StoreImm(regCtx, abi.OffProbeHash, int32(abi.MegaKeyHash(uint32(v.Key))))
+		c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.NameKey()))
+		c.a.StoreImm(regCtx, abi.OffProbeHash, int32(abi.MegaKeyHash(v.NameKey())))
 		c.a.LeaLabel(scratchC, back)
 		c.a.Store(regCtx, abi.OffProbeBack, scratchC)
 		c.a.Jmp(c.probe[0])
@@ -6896,7 +6896,7 @@ func (c *compiler) defineNext(v *ssa.Value, site *ssa.CallSite, slow amd64.Label
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Store(regCtx, nextID, scratchC)
-	c.movImm(scratchC, uint64(site.Key))
+	c.movImm(scratchC, uint64(site.NameKey()))
 	c.a.CmpMem(scratchC, scratchB, c.enc.ShapeNextKey, false)
 	c.a.Jcc(amd64.CondNE, slow)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ShapeNextFlags)
@@ -13222,7 +13222,7 @@ func (c *compiler) keyIs(v *ssa.Value, to *target) {
 		c.a.Op(amd64.Test, scratchC, scratchC, false)
 		c.jumpIf(t, amd64.CondNS)
 	} else {
-		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(v.Const.Bits)), false)
+		c.a.OpImm(amd64.Cmp, scratchC, int32(v.NameKey()), false)
 		c.jumpIf(t, amd64.CondE)
 	}
 	c.setBool(v, to, t, 1)
@@ -14246,7 +14246,7 @@ func (c *compiler) scanTable(v *ssa.Value, guard guardTo, found, mega amd64.Labe
 	loop, hit := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(loop)
 	c.a.LoadU32(scratchC, scratchA, c.enc.PropertyKey)
-	c.a.OpImm(amd64.Cmp, scratchC, int32(v.Key), false)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(v.NameKey()), false)
 	c.a.Jcc(amd64.CondE, hit)
 	c.a.OpImm(amd64.Add, scratchA, c.enc.KeySize, true)
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
@@ -14309,8 +14309,8 @@ func (c *compiler) megaLook(v *ssa.Value) {
 		c.addCold(amd64Cold{kind: amd64ColdMegaProbe, i0: int32(write)})
 	}
 	back := c.a.NewLabel()
-	c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.Key))
-	c.a.StoreImm(regCtx, abi.OffProbeHash, int32(abi.MegaKeyHash(uint32(v.Key))))
+	c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.NameKey()))
+	c.a.StoreImm(regCtx, abi.OffProbeHash, int32(abi.MegaKeyHash(v.NameKey())))
 	c.a.LeaLabel(scratchC, back)
 	c.a.Store(regCtx, abi.OffProbeBack, scratchC)
 	c.addrInto(v.Args[0], scratchA)
@@ -14559,7 +14559,7 @@ func (c *compiler) keyAt(v *ssa.Value, guard guardTo) {
 	guard.jump(amd64.CondBE)
 	c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
 	c.a.LoadU32(scratchC, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
-	c.a.OpImm(amd64.Cmp, scratchC, int32(v.Key), false)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(v.NameKey()), false)
 	guard.jump(amd64.CondNE)
 }
 
@@ -17750,7 +17750,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.movImm(scratchC, v.Const.Bits)
 		c.a.Load(scratchB, scratchC, c.enc.ShapeKeys)
 		c.a.LoadU32(scratchB, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
-		c.a.OpImm(amd64.Cmp, scratchB, int32(v.Key), false)
+		c.a.OpImm(amd64.Cmp, scratchB, int32(v.NameKey()), false)
 		guard.jump(amd64.CondNE)
 		c.stringPropAt(v)
 	case ssa.OpStringCode:

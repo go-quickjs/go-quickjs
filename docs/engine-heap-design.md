@@ -439,8 +439,9 @@ by a panic too, the list is cleared to the end of its room (`memoryMeter.letGo`)
 so is each array that the list has outgrown (`memoryMeter.run`, by which alone it
 grows): `append` leaves the old one as it was, dead and with its pointers, and a mark
 may be led to it by chance (`TestMeterLeavesNoPointer`). A closure that is a
-function's own has the numbers of what the function captures for itself, not a slice
-into the function (`Runtime.ownCaptures`). The second row holds for
+function's own has nothing of what the function captures until its typed code is
+linked, and then the numbers for itself, not a slice into the function
+(`Runtime.takeCaptures`). The second row holds for
 a runtime that is dropped and not closed too, and for one whose making failed.
 
 - *A whole mark* is needed where something dead may have the pointer still, as

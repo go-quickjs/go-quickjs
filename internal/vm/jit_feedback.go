@@ -2128,7 +2128,7 @@ func (f *jitRegFeedback) regLiteralAt(rpc int, w bytecode.RInstr) *abi.ObjectPoo
 	}
 	var l *jitLiteral
 	for i := range e.literals {
-		if int(e.literals[i].pc) == rpc && e.literals[i].fn == cl.fn {
+		if int(e.literals[i].pc) == rpc {
 			l = &e.literals[i]
 			break
 		}
@@ -2191,7 +2191,7 @@ func (f *jitRegFeedback) literalOf(rpc int, w bytecode.RInstr) *jitLiteral {
 	}
 	stale := -1
 	for i := range e.literals {
-		if l := &e.literals[i]; int(l.pc) == rpc && l.fn == cl.fn {
+		if l := &e.literals[i]; int(l.pc) == rpc {
 			if f.literalRootMoved(l, rpc, w) {
 				stale = i
 				break
@@ -2321,7 +2321,7 @@ func (r *Runtime) jitRegSharedLiteral(e *jitEntry, cl *closure, rc *bytecode.Reg
 	}
 	n := int(r.heap.ObjElemsLen(heap.Ref(ic.p1)))
 	e.took()
-	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), array: true, n: n, fn: cl.fn, shared: true})
+	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), array: true, n: n, shared: true})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(&jitPoolSource{array: true, n: n, sharedOf: cl.closureCode, sharedPC: int32(w.C())})
 	r.jitFillLiteral(l)
@@ -2428,7 +2428,7 @@ func (r *Runtime) jitRegLiteralSeen(f *frame, e *jitRegEntry, site int) bool {
 		first--
 	}
 	for i := range e.life.literals {
-		if l := &e.life.literals[i]; int(l.pc) == rpc && l.fn == f.cl.fn {
+		if l := &e.life.literals[i]; int(l.pc) == rpc {
 			_, next, _, ok := regLiteralField(f.cl, rc.ObjKeys[rc.Aux[rpc]], l.root, site-first-1)
 			return ok && (e.keep == nil || !slices.Contains(e.keep.shapes, next))
 		}

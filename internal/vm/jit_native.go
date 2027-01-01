@@ -1449,6 +1449,11 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	e.keep = rf.fb.keep()
 	e.keep.detachScratch()
 	e.keep.names = e.keep.cl.names
+	if r.heap.Poisons() {
+		var baked []codeName
+		f.Names(func(key uint32) { baked = r.codeNamed(baked, Atom(key)) })
+		e.keep.baked = baked
+	}
 	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen, e.keep.regCallees, e.keep.found, e.keep.self = nil, nil, nil, nil, nil, nil, nil
 	e.keep.plainLinks = jitRegPlainLinks(f, e.keep.links)
 	s.young.entry(e)
@@ -1546,7 +1551,8 @@ func (s *jitState) regInUseOf(e *jitRegEntry, called jitCalled) bool {
 // regDropGone lets go of what belonged to functions that are gone, whose
 // weak keys are empty (or whose realm is): their code, but where a run or
 // a native call is in it still (regInUse), their kept state and their
-// lowerings. No call reaches a gone function's code again: a frame running
+// lowerings, the cells their typed arrays' sites learned into (lowered) among
+// them. No call reaches a gone function's code again: a frame running
 // it, a context or a closure would have kept the function. It runs at
 // each look (regAge) and once a collector's cycle, as the cache first
 // looks after it (flush), since a cycle is what collects a function.
@@ -1565,6 +1571,11 @@ func (s *jitState) regDropGone() {
 	for key, l := range s.regLowered {
 		if key.gone() {
 			s.dropRegLowering(key, l)
+		}
+	}
+	for key, l := range s.lowered {
+		if key.Value() == nil {
+			s.dropLowering(key, l)
 		}
 	}
 }
@@ -2027,7 +2038,10 @@ func (s *jitState) regFlush(tick, now uint64) {
 		if e.code == nil {
 			continue
 		}
-		if u := s.regUses(e); u != e.flushSeen || e.flushAt == 0 {
+		// Code running all the while counts no use: its loop's callees,
+		// inlined there, are used by it all the same. So are those of a run
+		// in the function's code for a loop, which is counted on that code.
+		if u := s.regUses(e); u != e.flushSeen || e.flushAt == 0 || s.regInUseOf(e, called) || slices.ContainsFunc(e.loopCodes(), s.regRunning) {
 			e.flushSeen, e.flushAt = u, tick+1
 			used[key] = true
 			work = append(work, key)
@@ -2040,7 +2054,7 @@ func (s *jitState) regFlush(tick, now uint64) {
 		if u := regLifeUses(l); u != l.flushSeen {
 			l.flushSeen = u
 			live[key.realm] = true
-			if l.codeLost {
+			if l.codeLost || l.holds() {
 				ran[key] = true
 			}
 		}
@@ -2098,11 +2112,22 @@ func (s *jitState) regFlush(tick, now uint64) {
 		}
 		s.flushed++
 	}
-	// What the functions learned whose code a collection let go of, as where
-	// the code had gone here (regLetGo): two functions that call each other
-	// each name the other's code, and a program run once left them for good.
+	// Code parked goes once a flush age has gone by since (regAgeParked), and
+	// back into the cache at its next use: what the functions it inlines
+	// learned is let go of after it.
+	for _, e := range s.regParked {
+		for _, key := range e.parked.inlined {
+			ran[key] = true
+		}
+	}
+	// What the functions with no code learned, as where the code had gone
+	// here (regLetGo). A collection let go of the code of some; others never
+	// had any: a caller's compile inlined them, or asked what they learned
+	// and was handed over, or theirs was refused. Two functions that call
+	// each other each name the other's code, and a program run once left
+	// them for good.
 	for key, l := range s.regLearned {
-		if !l.codeLost || used[key] || ran[key] || l.used+jitCodeAge > now || s.regParked[key] != nil {
+		if !l.codeLost && !l.holds() || used[key] || ran[key] || l.used+jitCodeAge > now || s.regParked[key] != nil {
 			continue
 		}
 		if e := s.regCache[key]; e != nil && e.code != nil {
@@ -2112,9 +2137,10 @@ func (s *jitState) regFlush(tick, now uint64) {
 		if !s.regLifeSpare(key, l, called) {
 			continue
 		}
+		// Compiled later, it is compiled again only where it had code.
+		l.regFlushed = l.regFlushed || l.codeLost
 		l.codeLost = false
 		regForget(l)
-		l.regFlushed = true
 		s.regAccount(l)
 	}
 	// The realms none of whose functions ran: what the JIT keeps of their
@@ -5597,7 +5623,7 @@ func (r *Runtime) jitRegLitArgMade(f *frame, e *jitRegEntry, rpc int, m uint8, c
 	var lit *jitLiteral
 	if len(args) != 0 && e != nil && e.life != nil && r.regexpArgCall(o, this, args) {
 		for i := range e.life.literals {
-			if l := &e.life.literals[i]; int(l.pc) == rpc && l.fn == f.cl.fn && l.lit != nil && l.pool != nil {
+			if l := &e.life.literals[i]; int(l.pc) == rpc && l.lit != nil && l.pool != nil {
 				lit = l
 				break
 			}

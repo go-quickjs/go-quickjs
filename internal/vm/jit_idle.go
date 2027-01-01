@@ -230,6 +230,10 @@ type jitParked struct {
 	// the entries that share it (jitState's parkedPools; see pool).
 	// Whichever of them is first put back puts the pool back.
 	pools []*abi.ObjectPool
+	// inlined are the functions whose code the entry's inlines, whose
+	// closures its keep holds weakly now: what they learned stays while the
+	// entry is parked (regFlush).
+	inlined []jitKey
 	// s is the state parking the entry; seen are the structures walked,
 	// so that each is walked once; weaks, the parking's, the weak pointer
 	// made for each object, so that each is made once a parking however
@@ -705,6 +709,22 @@ func regForgotten(o *jitLearned) *jitLearned {
 		regHints: o.regHints, poly: o.topSites()}
 }
 
+// holds reports whether o has something regForgotten lets go of that names an
+// object, a layout or a function.
+func (o *jitLearned) holds() bool {
+	if len(o.literals)+len(o.regLitReads)+len(o.madePools)+len(o.genSteps)+len(o.stepResults)+
+		len(o.genResults)+len(o.genMakes)+len(o.creates)+len(o.nativeCalls)+len(o.viaLeaves)+
+		len(o.inlines)+len(o.settling) != 0 || o.cellsPool != nil {
+		return true
+	}
+	for i := range o.poly {
+		if p := &o.poly[i]; len(p.cases)+len(p.reads)+len(p.adds)+len(p.accessors)+len(p.accessorFns)+len(p.missed) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // deoptsKept are o's counts of deoptimizations, those of the lengths' sites
 // whose cases go (jitPolySite's length) begun again, but one at its bound.
 // A property's cases are its cache's too, which stays; a length has no
@@ -985,6 +1005,11 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 		p.own = false
 	}
 	if e.keep != nil {
+		for _, cl := range e.keep.inlined {
+			if cl != nil {
+				p.inlined = append(p.inlined, s.regKeyOfClosure(cl))
+			}
+		}
 		p.walk(plans.keep, unsafe.Pointer(e.keep))
 	}
 	globalsLetGo(e.code.Bindings())

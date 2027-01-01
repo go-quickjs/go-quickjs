@@ -307,6 +307,9 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		clear(r.groupsMade)
 		r.groupsMade = r.groupsMade[:0]
 		r.atoms.sweepDead(isLive)
+		if r.heap.Poisons() {
+			r.checkCodeNames()
+		}
 	}
 }
 

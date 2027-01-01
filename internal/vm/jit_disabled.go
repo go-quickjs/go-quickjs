@@ -185,6 +185,7 @@ func (*closureCode) sweepJITWeak(bool, func(heap.Ref) bool, func(heap.RecordTabl
 }
 func (*closureCode) jitNamesTold(bool, func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {
 }
+func (*Runtime) checkCodeNames()                                    {}
 func (*Runtime) traceJITRoots(*heap.Visitor)                        {}
 func (*Runtime) traceJITKeptTemplates(_ *heap.Visitor, mark func()) { mark() }
 func (*Runtime) jitDrainRest(*restLayout)                           {}

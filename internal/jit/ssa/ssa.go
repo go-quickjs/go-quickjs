@@ -2290,6 +2290,66 @@ func (f *Func) newValue(b *Block, op Op, t Type, args ...*Value) *Value {
 // NumValues bounds the function's value IDs, for tables indexed by them.
 func (f *Func) NumValues() int { return f.nextID }
 
+// named reports whether v has a name's number, which NameKey gives: the operations
+// that read, write or look up a property or a binding by its name, but a captured
+// binding's (Upvalue), and a keyed store's test of its key against one name. The Key
+// of any other operation is something else: a typed array's kind, or flags.
+func (v *Value) named() bool {
+	switch v.Op {
+	case OpPropCell, OpPropRead, OpPropWrite, OpHolderCell, OpStringProp, OpGlobalCell, OpLexCell, OpBindingCell, OpProtoIs:
+		return !v.Upvalue
+	case OpKeyIs:
+		return v.Index&KeyIsAny == 0
+	}
+	return false
+}
+
+// NameKey is the number of the name v reads, writes or compares a key with. What
+// makes the code takes a number from here alone, so that the code has none that
+// Names does not give: it panics for an operation that is not named.
+func (v *Value) NameKey() uint32 {
+	if !v.named() {
+		panic(fmt.Sprintf("ssa: the code is given a name's number by %v, which Names does not look at", v.Op))
+	}
+	if v.Op == OpKeyIs {
+		return uint32(v.Const.Bits)
+	}
+	return v.Key
+}
+
+// named is Value's for a call: an accessor's, which Go makes, or native code where the
+// function is the one it knows and Go otherwise, a literal's field's, and a keyed
+// store's.
+func (s *CallSite) named() bool {
+	return s.Accessor != AccessorNone || s.DefineNext || s.Go == GoKeyedWrite
+}
+
+// NameKey is Value's for a call, of which Go is given the number: 0 is no name, of a
+// keyed store whose key the code does not know.
+func (s *CallSite) NameKey() uint32 {
+	if !s.named() {
+		panic(fmt.Sprintf("ssa: a call (of Go, %d) is given a name's number, which Names does not look at", s.Go))
+	}
+	return s.Key
+}
+
+// Names gives add the number of each name f's code has in it: those it compares
+// keys with, asks the megamorphic cache for, or gives Go.
+func (f *Func) Names(add func(key uint32)) {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.named() && v.NameKey() != 0 {
+				add(v.NameKey())
+			}
+			for _, site := range v.Calls() {
+				if site.named() && site.Key != 0 {
+					add(site.Key)
+				}
+			}
+		}
+	}
+}
+
 // NumStates bounds its frame states' IDs (FrameState.ID).
 func (f *Func) NumStates() int { return f.nextState }
 
