@@ -461,6 +461,7 @@ func (c *session) register(r *remote) string {
 	c.nextObject++
 	id := strconv.Itoa(c.nextObject)
 	c.objects[id] = r
+	c.objectsNew = append(c.objectsNew, r)
 	return id
 }
 

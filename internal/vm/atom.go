@@ -152,6 +152,8 @@ type atomTable struct {
 	// bySymbol maps a symbol to its atom. Symbols are compared by identity.
 	// A symbol is a runtime's own, so no base holds one.
 	bySymbol map[Symbol]Atom
+	// symbolsNew are those bySymbol was given since the last collection.
+	symbolsNew newRoots
 	// free holds recycled indices into entries freed by major GC weak sweeping
 	// (TestHeapWeakAtomReuse).
 	free []uint32
@@ -586,6 +588,7 @@ func (t *atomTable) internSymbol(s Symbol) Atom {
 	}
 	a := t.allocSlot(atomEntry{sym: s})
 	t.bySymbol[s] = a
+	t.symbolsNew.add(heap.Ref(s))
 	if t.rt != nil && t.rt.heap != nil && !t.rt.heapClosed && s != 0 {
 		t.rt.heap.SymbolHeader(heap.Ref(s)).Atom = uint32(a)
 	}

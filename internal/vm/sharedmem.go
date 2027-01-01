@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/atomicwait"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // Shared memory.
@@ -328,6 +329,7 @@ type asyncWaits struct {
 // allocWaitAsyncPromise stores p in the runtime's waitAsync promise table and
 // returns its non-zero slot ID. Must be called on the runtime's goroutine.
 func (r *Runtime) allocWaitAsyncPromise(p Object) uint32 {
+	r.rootsNew.add(heap.Ref(p))
 	if len(r.waitAsyncPromises) == 0 {
 		r.waitAsyncPromises = append(r.waitAsyncPromises, 0) // reserve slot 0
 	}

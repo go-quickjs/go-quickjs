@@ -158,7 +158,7 @@ func (g *generator) TracePayload(v *heap.Visitor) {
 				v.VisitRef(heap.Ref(w))
 			}
 		}
-		for _, q := range x.queue {
+		for _, q := range x.queue[x.seen.from(v, len(x.queue)):] {
 			if q.result != 0 {
 				v.VisitRef(heap.Ref(q.result))
 			}
@@ -239,6 +239,8 @@ type genRare struct {
 	// draining marks a request being serviced, so that one arriving meanwhile
 	// joins the queue instead of re-entering the body.
 	draining bool
+	// seen is how many of queue the last collection visited.
+	seen seenCount
 }
 
 // rareOf is g's rare part, made if it has none.
@@ -746,6 +748,7 @@ func (r *Runtime) finishAsyncRequest(g *generator, reject bool, v Value) {
 	} else {
 		x.queue = x.queue[1:]
 	}
+	x.seen.gone(1)
 	x.draining = false
 	if reject {
 		r.rejectPromise(req.result, v)

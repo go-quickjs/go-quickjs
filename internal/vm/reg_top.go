@@ -179,7 +179,7 @@ func (r *Runtime) regNewDispose(w bytecode.RInstr, regs *[1 << 16]Value, suspend
 	} else {
 		r.usingFree = nil
 	}
-	scope.cap.stack = scope.first[:0]
+	scope.cap = disposeCapability{stack: scope.first[:0]}
 	regs[w.A()] = Obj(scope.self)
 	return nil
 }

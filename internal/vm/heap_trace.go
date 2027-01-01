@@ -147,19 +147,16 @@ func (p *promiseData) TracePayload(v *heap.Visitor) {
 		return
 	}
 	v.VisitValue(p.value.HeapValue())
-	for i := range p.reactions {
+	for i := p.seen.from(v, len(p.reactions)); i < len(p.reactions); i++ {
 		rc := &p.reactions[i]
 		v.VisitValue(rc.onFulfilled.HeapValue())
 		v.VisitValue(rc.onRejected.HeapValue())
 		visitObjRef(v, rc.result)
 		tracePromiseCap(v, rc.cap)
 		v.VisitValue(rc.ctx.HeapValue())
-		// A generator is its object's to trace, which its barriers tell of;
-		// an async function's has none.
-		if rc.gen != nil && rc.gen.self != 0 {
+		if rc.gen != nil {
+			// Its object's to trace, which its barriers tell of.
 			visitObjRef(v, rc.gen.self)
-		} else if rc.gen != nil {
-			rc.gen.TracePayload(v)
 		}
 	}
 }
@@ -187,8 +184,14 @@ func (e *combinatorElem) TracePayload(v *heap.Visitor) {
 // TracePayload traces what a Promise combinator's elements share.
 func (st *combinatorState) TracePayload(v *heap.Visitor) {
 	tracePromiseCap(v, st.cap)
-	for _, k := range st.keys {
+	for _, k := range st.keys[st.keysSeen.from(v, len(st.keys)):] {
 		v.VisitAtom(uint32(k))
+	}
+	if at, some := st.wrote.from(v, len(st.values)); some {
+		for _, i := range at {
+			v.VisitValue(st.values[i].HeapValue())
+		}
+		return
 	}
 	for _, val := range st.values {
 		v.VisitValue(val.HeapValue())
@@ -205,22 +208,22 @@ func (h *iterHelperData) TracePayload(v *heap.Visitor) {
 	v.VisitValue(h.fn.HeapValue())
 	v.VisitValue(h.inner.HeapValue())
 	v.VisitValue(h.innerNext.HeapValue())
-	for _, val := range h.buf {
+	for _, val := range h.buf[h.bufSeen.from(v, len(h.buf)):] {
 		v.VisitValue(val.HeapValue())
 	}
-	for _, item := range h.concat {
+	for _, item := range h.concat[h.concatSeen.from(v, len(h.concat)):] {
 		v.VisitValue(item.method.HeapValue())
 		v.VisitValue(item.iterable.HeapValue())
 	}
-	if h.zip != nil {
-		for _, it := range h.zip.iters {
+	if z := h.zip; z != nil {
+		for _, it := range z.iters[z.itersSeen.from(v, len(z.iters)):] {
 			v.VisitValue(it.iter.HeapValue())
 			v.VisitValue(it.next.HeapValue())
 		}
-		for _, val := range h.zip.padding {
+		for _, val := range z.padding[z.paddingSeen.from(v, len(z.padding)):] {
 			v.VisitValue(val.HeapValue())
 		}
-		for _, a := range h.zip.keys {
+		for _, a := range z.keys[z.keysSeen.from(v, len(z.keys)):] {
 			v.VisitAtom(uint32(a))
 		}
 	}
@@ -242,10 +245,7 @@ func (d *disposableStackData) TracePayload(v *heap.Visitor) {
 	if d == nil || d.cap == nil {
 		return
 	}
-	for _, res := range d.cap.stack {
-		v.VisitValue(res.value.HeapValue())
-		v.VisitValue(res.method.HeapValue())
-	}
+	d.cap.trace(v)
 }
 
 // TracePayload traces an in-flight AsyncDisposableStack disposal state's
@@ -254,7 +254,7 @@ func (st *disposeAsyncState) TracePayload(v *heap.Visitor) {
 	if st == nil {
 		return
 	}
-	for _, res := range st.stack {
+	for _, res := range st.stack[st.seen.from(v, len(st.stack)):] {
 		v.VisitValue(res.value.HeapValue())
 		v.VisitValue(res.method.HeapValue())
 	}

@@ -37,6 +37,15 @@ type barrierRules struct {
 	// roots are types every collection looks into whole: the runtime, with
 	// the realm that is current, and what is held for good.
 	roots map[string]bool
+	// passed are the roots that are records, or a part of one. A minor collection
+	// passes over what such a type's tracer visits only for the others (PassesSeen,
+	// IsMajor), and an open mark that has been at the record learns of a write there
+	// by a barrier alone. Of a write that begins at a root newRoots tells it: the
+	// functions that note an entry for the next minor collection, which visits those
+	// roots.
+	passed, newRoots map[string]bool
+	// parts are functions tracers call that give what they visit.
+	parts map[string]bool
 	// makers are the functions whose results are a new object and its new
 	// payload.
 	makers map[string]bool
@@ -88,6 +97,7 @@ type barrierChecker struct {
 	*graph
 	barrierRules
 	traced map[*types.Var]string // each field a tracer reads, and the tracer
+	each   map[*types.Var]bool   // and those that it reads for every collection
 	// numbers are the traced fields that are plain numbers: a tracer gives them
 	// to VisitRecord, and their type says nothing of it.
 	numbers map[*types.Var]bool
@@ -158,15 +168,34 @@ func (c *barrierChecker) holds1(t types.Type) bool {
 // findTraced collects the fields the tracers read, and those of the
 // functions they give their Visitor to.
 func (c *barrierChecker) findTraced() {
-	seen := map[*fn]bool{}
-	var visit func(f *fn, from string)
-	visit = func(f *fn, from string) {
-		if seen[f] || f.body() == nil || f.decl != nil && c.apart[f.decl.Name.Name] {
+	seen := map[*fn]int{} // 1 where it was gone through for some collections, 2 for each
+	var visit func(f *fn, from string, each bool)
+	visit = func(f *fn, from string, each bool) {
+		as := 1
+		if each {
+			as = 2
+		}
+		if seen[f] >= as || f.body() == nil || f.decl != nil && c.apart[f.decl.Name.Name] {
 			return
 		}
-		seen[f] = true
+		seen[f] = as
+		var some [][2]token.Pos // what runs in some collections
 		ast.Inspect(f.body(), func(n ast.Node) bool {
+			each := each && n != nil && !slices.ContainsFunc(some, func(p [2]token.Pos) bool { return p[0] <= n.Pos() && n.Pos() < p[1] })
 			switch x := n.(type) {
+			case *ast.IfStmt:
+				if !c.asksWhich(x.Cond) {
+					break
+				}
+				some = append(some, [2]token.Pos{x.Body.Pos(), x.Body.End()})
+				if n := len(x.Body.List); n != 0 {
+					if _, ok := x.Body.List[n-1].(*ast.ReturnStmt); ok {
+						some = append(some, [2]token.Pos{x.End(), f.body().End()})
+					}
+				}
+				if x.Else != nil {
+					some = append(some, [2]token.Pos{x.Else.Pos(), x.Else.End()})
+				}
 			case *ast.SelectorExpr:
 				s := c.info.Selections[x]
 				if s == nil || s.Kind() != types.FieldVal {
@@ -176,6 +205,9 @@ func (c *barrierChecker) findTraced() {
 				if c.holds(v.Type()) && c.traced[v] == "" && !c.weakly(x, v) {
 					c.traced[v] = from
 				}
+				if each {
+					c.each[v] = true
+				}
 			case *ast.CallExpr:
 				if v := c.numbered(x); v != nil && c.traced[v] == "" {
 					c.traced[v], c.numbers[v] = from, true
@@ -184,10 +216,13 @@ func (c *barrierChecker) findTraced() {
 				if !ok || c.byObj[o.Origin()] == nil {
 					break
 				}
+				if g := c.byObj[o.Origin()]; c.parts[g.name] {
+					visit(g, from, each)
+				}
 				sig := o.Type().(*types.Signature)
 				for i := 0; i < sig.Params().Len(); i++ {
 					if typeName(sig.Params().At(i).Type()) == "Visitor" {
-						visit(c.byObj[o.Origin()], from)
+						visit(c.byObj[o.Origin()], from, each)
 					}
 				}
 			}
@@ -196,9 +231,55 @@ func (c *barrierChecker) findTraced() {
 	}
 	for _, f := range c.fns {
 		if f.decl != nil && f.decl.Recv != nil && c.tracers[f.decl.Name.Name] {
-			visit(f, f.name)
+			visit(f, f.name, true)
 		}
 	}
+}
+
+// asksWhich reports whether e asks which collection a tracer is called by.
+func (c *barrierChecker) asksWhich(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if x, ok := n.(*ast.CallExpr); ok {
+			if s, ok := unparen(x.Fun).(*ast.SelectorExpr); ok && (s.Sel.Name == "PassesSeen" || s.Sel.Name == "IsMajor") {
+				found = found || typeName(c.info.Types[s.X].Type) == "Visitor"
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// passes reports whether v is a field of a record that is a root, or of a part of
+// one, that some collections pass over.
+func (c *barrierChecker) passes(v *types.Var) bool {
+	if v == nil || c.each[v] {
+		return false
+	}
+	for name := range c.passed {
+		if o := c.pkg.Scope().Lookup(name); o != nil {
+			if st, ok := o.Type().Underlying().(*types.Struct); ok {
+				for i := 0; i < st.NumFields(); i++ {
+					if st.Field(i) == v {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// newKey is the key by which l, of an assignment, puts a reference into a map, or nil.
+func (c *barrierChecker) newKey(l ast.Expr) ast.Expr {
+	x, ok := unparen(l).(*ast.IndexExpr)
+	if !ok {
+		return nil
+	}
+	if m, ok := c.info.Types[x.X].Type.Underlying().(*types.Map); !ok || !c.holds(m.Key()) || c.none(x.Index, "") {
+		return nil
+	}
+	return x.Index
 }
 
 // numbered is the field whose value the call x gives to VisitRecord as a
@@ -605,6 +686,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		returns            []token.Pos
 		leaves             [][2]token.Pos // the statements that return, whose calls nothing follows
 		listed             []token.Pos    // where a holder is listed until it is written
+		noted              []token.Pos    // where the next minor collection is told of a root's
 		inPlace            []*ast.CallExpr
 	)
 	own := func(visit func(ast.Node)) {
@@ -754,7 +836,9 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					writes = append(writes, write{x.End(), v, root, c.shared(into, shares, false)})
 				}
 			}
-			if !c.leftOut(x) && c.among(x, c.lists) {
+			if !c.leftOut(x) && c.among(x, c.newRoots) {
+				noted = append(noted, x.Pos())
+			} else if !c.leftOut(x) && c.among(x, c.lists) {
 				listed = append(listed, x.Pos())
 			} else if c.isBarrier(x) || slices.Contains(inPlace, x) && !c.leftOut(x) {
 				barriers = append(barriers, x.Pos())
@@ -784,8 +868,12 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 	}
 	var l []unbarred
 	for _, w := range writes {
+		tells := barriers
 		if w.root != nil && c.isRoot(w.root, from) {
-			continue
+			if !c.passes(w.field) {
+				continue
+			}
+			tells = append(slices.Clip(barriers), noted...)
 		}
 		if at := made[w.root]; at.IsValid() && !w.shared {
 			if g := given[w.root]; !g.IsValid() || g > w.pos || between(at, w.pos) == "" {
@@ -802,7 +890,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 				break
 			}
 		}
-		for _, b := range barriers {
+		for _, b := range tells {
 			if ok {
 				break
 			}
@@ -827,18 +915,6 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		}
 	}
 	return l
-}
-
-// newKey is the key by which l, of an assignment, puts a reference into a map, or nil.
-func (c *barrierChecker) newKey(l ast.Expr) ast.Expr {
-	x, ok := unparen(l).(*ast.IndexExpr)
-	if !ok {
-		return nil
-	}
-	if m, ok := c.info.Types[x.X].Type.Underlying().(*types.Map); !ok || !c.holds(m.Key()) || c.none(x.Index, "") {
-		return nil
-	}
-	return x.Index
 }
 
 // asked is a part of a function that runs only where cond holds.
@@ -920,7 +996,7 @@ func (c *barrierChecker) excused(f *fn, used map[string]bool) (l []unbarred) {
 func checkBarriers(p *pkgInfo, r barrierRules) (l []unbarred, used map[string]bool) {
 	g := newGraph(p)
 	g.link(r.sinks, r.cut)
-	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
+	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, each: map[*types.Var]bool{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
 	c.findTraced()
 	used = map[string]bool{}
 	for _, f := range g.fns {
@@ -964,8 +1040,12 @@ func vmBarrierRules() barrierRules {
 		apart: set("traceJIT"),
 		// The runtime's fields, and what is held until it closes: the
 		// WebAssembly namespace's state and a client's session.
-		roots:  set("Runtime", "installation", "api", "session"),
-		makers: set("newSlabFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newUniqueShapeOn", "newMemberCtor"),
+		roots: set("Runtime", "installation", "api", "session", "templateSites"),
+		// Of the current realm; one that is not has no root.
+		passed:   set("Realm", "templateSites"),
+		newRoots: set("newRoots.add"),
+		parts:    set("Realm.templateObjects"),
+		makers:   set("newSlabFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newUniqueShapeOn", "newMemberCtor"),
 		// The array of keys and the index are the layout's that the object leaves,
 		// where an open mark may have been.
 		shares: map[string][]string{"newUniqueShapeOn": {"keys", "index"}, "newUniqueShape": {"index"}},
@@ -1031,7 +1111,6 @@ func vmBarrierRules() barrierRules {
 			"setMathFns, realmRecord.TraceRecord: atan2Fn":                             "the realm is being built, and is the current one",
 			"setMathFns, realmRecord.TraceRecord: hypotFn":                             "the realm is being built, and is the current one",
 			"Runtime.regThrow, moduleRecord.TraceRecord: Value":                        "the exception is its caller's, no object's payload",
-			"Runtime.templateObject, realmRecord.TraceRecord: objects":                 "the sites are the current realm's",
 		},
 	}
 }

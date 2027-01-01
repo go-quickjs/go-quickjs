@@ -6,7 +6,7 @@
 // With -outside it lists those of the packages that use package vm.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...]
-//	go run ./internal/cmd/rootcheck -barriers|-names|-shares|-views|-layouts [-tags quickjs_jit]
+//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-layouts [-tags quickjs_jit]
 package main
 
 import (
@@ -32,6 +32,7 @@ func main() {
 	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
 	names := flag.Bool("names", false, "list the writes of names into what the JIT keeps of which nobody is told, instead")
 	layouts := flag.Bool("layouts", false, "list where a layout is kept for other objects without asking whether objects share it, instead")
+	given := flag.Bool("args", false, "list the writes of a built-in into the arguments it is given, and those into a list that grows, instead")
 	flag.Parse()
 	var out []string
 	if *outside != "" {
@@ -109,6 +110,19 @@ func main() {
 		for _, f := range found {
 			fmt.Println(f.String(p))
 		}
+		return
+	}
+	if *given {
+		found, all := checkArgs(p, "NativeFunc")
+		for _, w := range found {
+			fmt.Println(w.String(p))
+		}
+		fmt.Println("of", all, "built-ins")
+		found, all = checkGathered(p, "heldList.values")
+		for _, w := range found {
+			fmt.Println(w.String(p))
+		}
+		fmt.Println("of", all, "functions that give a list that grows")
 		return
 	}
 	if *views {
@@ -207,7 +221,7 @@ func vmRules() rules {
 		parts:   set("iterState", "forInState", "zipState", "zipIter", "genRare", "disposeWalk", "disposeCapability", "usingScope"),
 		through: set("Obj", "Str", "Sym", "Value.Object", "Value.String", "Value.HeapValue", "arg", "Grow", "Runtime.viewArrayLike"),
 		pins: set("Heap.PinValue", "Heap.PinRef", "Heap.PinRecord", "Heap.PinAtom", "Heap.PinAtoms", "Runtime.pinKeys",
-			"Runtime.hold", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
+			"Runtime.hold", "Runtime.holdComplete", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
 			"Runtime.pinKey", "Runtime.HoldValue", "Runtime.HoldValues", "Runtime.HoldKeys", "Runtime.HoldUntil", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),
 		closes: set("Runtime.closeIterator", "Runtime.closeZip"),
 		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",

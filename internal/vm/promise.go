@@ -39,6 +39,9 @@ type promiseData struct {
 	// handled records whether a rejection has been observed, which an unhandled
 	// rejection reporter consults.
 	handled bool
+
+	// seen is how many of reactions the last collection visited.
+	seen seenCount
 }
 
 // reaction is one registered pair of callbacks plus the promise they resolve.
@@ -355,7 +358,7 @@ func (r *Runtime) reportUnhandledRejections() {
 // scheduleReactions queues the callbacks of a promise that has just settled.
 func (r *Runtime) scheduleReactions(p *promiseData) {
 	reactions := p.reactions
-	p.reactions = nil
+	p.reactions, p.seen = nil, 0
 	for _, rc := range reactions {
 		r.enqueueReaction(p, rc)
 	}
@@ -550,7 +553,7 @@ func (j *job) call(r *Runtime) {
 }
 
 // trace visits what j holds. A job that waits is not written: a list of them is
-// read once (seenRoots), and what is written into its generator meanwhile, an
+// read once (seenCount), and what is written into its generator meanwhile, an
 // async one's requests, tells the barrier of it.
 func (j *job) trace(v *heap.Visitor) {
 	v.VisitValue(j.ctx.HeapValue())
@@ -1087,6 +1090,17 @@ type combinatorState struct {
 	keys      []Atom
 	values    []Value
 	remaining int
+	keysSeen  seenCount
+	wrote     writtenAt // in values
+}
+
+// put has the owner keep v as the result of the element i.
+func (st *combinatorState) put(r *Runtime, i int, v Value) {
+	st.values[i] = v
+	if v.IsHeapRef() {
+		st.wrote.note(uint32(i), len(st.values))
+		r.heap.ObjectBarrier(heap.Ref(st.owner))
+	}
 }
 
 type combinatorElem struct {
@@ -1143,13 +1157,9 @@ func promiseCombinatorFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error
 		o := rt.newObj(rt.proto.object, ClassObject)
 		rt.objSetOwnRaw(o, rt.atoms.intern("status"), Str(rt.newString("fulfilled")), propDefault)
 		rt.objSetOwnRaw(o, atomValue, v, propDefault)
-		st.values[elem.idx] = Obj(o)
-	default:
-		st.values[elem.idx] = v
+		v = Obj(o)
 	}
-	if st.values[elem.idx].IsHeapRef() {
-		rt.heap.ObjectBarrier(heap.Ref(st.owner))
-	}
+	st.put(rt, elem.idx, v)
 	// A throw from the settling leaves through this function, as it
 	// would through any other callback: the element's own promise
 	// rejects, and a combinator still running hears it where it
@@ -1165,19 +1175,15 @@ func promiseCombinatorRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error)
 	}
 	elem.called = true
 	st := elem.state
-	reason := arg(a, 0)
+	v := arg(a, 0)
 	switch st.kind {
 	case combinatorAllSettled:
 		o := rt.newObj(rt.proto.object, ClassObject)
 		rt.objSetOwnRaw(o, rt.atoms.intern("status"), Str(rt.newString("rejected")), propDefault)
-		rt.objSetOwnRaw(o, rt.atoms.intern("reason"), reason, propDefault)
-		st.values[elem.idx] = Obj(o)
-	default: // any
-		st.values[elem.idx] = reason
+		rt.objSetOwnRaw(o, rt.atoms.intern("reason"), v, propDefault)
+		v = Obj(o)
 	}
-	if st.values[elem.idx].IsHeapRef() {
-		rt.heap.ObjectBarrier(heap.Ref(st.owner))
-	}
+	st.put(rt, elem.idx, v)
 	return Undefined, st.finish(rt)
 }
 

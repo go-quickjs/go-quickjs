@@ -46,10 +46,7 @@ func (r *Runtime) DefineNativeModule(specifier string, exports []NativeExport) *
 		r.objSetOwnRaw(m.env, r.atoms.intern(e.Name), e.Value, propEnumerable)
 		m.exports[e.Name] = e.Name
 	}
-	if r.modules == nil {
-		r.modules = make(map[string]*Module)
-	}
-	r.modules[specifier] = m
+	r.addModule(specifier, m)
 	return m
 }
 
@@ -76,10 +73,7 @@ func (r *Runtime) DefineSyntheticModule(specifier string, names []string, evalua
 	}
 	// It imports nothing, so there is nothing to link.
 	m.state = ModuleLinked
-	if r.modules == nil {
-		r.modules = make(map[string]*Module)
-	}
-	r.modules[specifier] = m
+	r.addModule(specifier, m)
 	return m
 }
 

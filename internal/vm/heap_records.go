@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"iter"
 	"math"
 	"sync/atomic"
 	"unsafe"
@@ -555,6 +556,23 @@ func (rec *realmRecord) GoSides(add func(unsafe.Pointer, uintptr)) {
 	add(unsafe.Pointer(rec.re), unsafe.Sizeof(*rec.re))
 }
 
+// templateObjects are the arrays of strings the realm's tagged templates have, of
+// those whose code may still run.
+func (re *Realm) templateObjects() iter.Seq[Object] {
+	return func(yield func(Object) bool) {
+		for _, ts := range re.templateCache {
+			if ts == nil || goneFn(ts.fn, &ts.dead) {
+				continue
+			}
+			for _, o := range ts.objects {
+				if o != 0 && !yield(o) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	re := rec.re
 	if re == nil || re.recordDead {
@@ -652,9 +670,6 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	for _, o := range re.leafFns {
 		visitObj(o)
 	}
-	for o := range re.finalizing {
-		visitObj(o)
-	}
 	for _, o := range re.callerAccessors {
 		visitObj(o)
 	}
@@ -720,16 +735,19 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	visitObj(p.sharedArrayBuffer)
 	visitObj(p.callSite)
 	visitObj(p.hostIter)
-	for _, ts := range re.templateCache {
-		if ts != nil && !goneFn(ts.fn, &ts.dead) {
-			for _, o := range ts.objects {
-				visitObj(o)
-			}
+	if v.PassesSeen() {
+		re.realmRootsNew.visit(v) // and no module, whose record a minor collection does not free
+	} else {
+		for o := range re.finalizing {
+			visitObj(o)
 		}
-	}
-	for _, m := range re.modules {
-		if m != nil && m.recordID != 0 {
-			v.VisitRecord(heap.RecordModule, m.recordID)
+		for o := range re.templateObjects() {
+			visitObj(o)
+		}
+		for _, m := range re.modules {
+			if m != nil && m.recordID != 0 {
+				v.VisitRecord(heap.RecordModule, m.recordID)
+			}
 		}
 	}
 	for _, sh := range re.argsLayouts {
@@ -1009,44 +1027,88 @@ func (r *Runtime) visitedWhole(record func(heap.RecordTable, uint32), payload fu
 	}
 }
 
-// seenRoots is how many entries of a list of roots, from its first, the last
-// collection visited. What they name is old since then: whatever gives a color,
-// a minor collection, with a mark open or without, or the marking a major one
-// ends with, leaves nothing young that it was given, and a step of a mark is none
-// that counts here. So a minor collection passes over them, whose work would else
-// grow with all that waits: a script that queues jobs without end had each of its
-// minor collections look at every one of them. It holds for a list whose entries
-// are not written again. Who takes entries from the front, or empties the list,
-// says so here. A heap that checks what is remembered looks at what was passed
-// over (seenRootsOf).
-type seenRoots int
+// seenCount is how many entries of a list, from its first, the last collection
+// visited. What they name is old since then: whatever gives a color, a minor
+// collection, with a mark open or without, or the marking a major one ends with,
+// leaves nothing young that it was given, and a step of a mark is none that counts
+// here. So a minor collection passes over them, whose work would else grow with all
+// that the list has: a script that queues jobs without end had each of its minor
+// collections look at every one of them, and one that has many wait for a promise,
+// which is told of with each. Who takes entries from the front, empties the list or
+// writes one again says so here. A heap that checks what is remembered looks at what
+// was passed over.
+type seenCount uint32
 
 // from is where v begins with a list of have entries, all of which the
 // collections after this one have seen, if v is one's.
-func (s *seenRoots) from(v *heap.Visitor, have int) int {
+func (s *seenCount) from(v *heap.Visitor, have int) int {
 	seen := int(*s)
 	if v.Sweeps() {
-		*s = seenRoots(have)
+		*s = seenCount(have)
 	}
-	if v.IsMajor() || v.IsVerifying() {
-		return 0
+	switch {
+	case v.PassesAll():
+		return have
+	case v.PassesSeen():
+		return seen
 	}
-	return seen
+	return 0
 }
 
 // gone is that the first n entries were taken from the list.
-func (s *seenRoots) gone(n int) { *s = max(*s-seenRoots(n), 0) }
+func (s *seenCount) gone(n int) { *s -= min(*s, seenCount(n)) }
 
-// seenRootsOf visits what the next minor collection passes over in the lists of
-// roots, and calls entry after each with its list and its place there.
-func (r *Runtime) seenRootsOf(v *heap.Visitor, entry func(list string, i int)) {
-	for i, o := range r.maybeUnhandled[:r.unhandledSeen] {
-		v.VisitRef(heap.Ref(o))
-		entry("the rejections nobody has taken", i)
+// wrote is that the entry i was written again.
+func (s *seenCount) wrote(i int) { *s = min(*s, seenCount(i)) }
+
+// writtenAt is which entries of an owner's many were given a reference since the
+// last collection, where they are written in no order, or nil for any of them.
+type writtenAt []uint32
+
+// writtenLeast is how many entries an owner has for which that is noted.
+const writtenLeast = 64
+
+// note is that the entry i, of have, was given a reference.
+func (w *writtenAt) note(i uint32, have int) {
+	if len(*w) >= have {
+		*w = nil // as many as looking at all
+	} else if *w != nil {
+		*w = append(*w, i)
 	}
-	for i := r.jobHead; i < int(r.jobsSeen); i++ {
-		r.microtasks[i].trace(v)
-		entry("the jobs that wait", i)
+}
+
+// from is which entries v has to be given, if not all, of have, all of which the
+// collections after this one have seen, if v is one's. A few are looked at whole.
+func (w *writtenAt) from(v *heap.Visitor, have int) (at []uint32, some bool) {
+	at = *w
+	if v.Sweeps() {
+		if *w = nil; have >= writtenLeast {
+			*w = make([]uint32, 0, 8)
+		}
+	}
+	if v.PassesAll() {
+		return nil, true
+	}
+	return at, at != nil && v.PassesSeen()
+}
+
+// newRoots is what was added to a table of roots since the last collection, for a
+// table that is no list with its newest last: all that a minor collection needs of
+// it. sweepWeakCollections empties it, after a collection of either kind.
+type newRoots []heap.Ref
+
+func (n *newRoots) add(ref heap.Ref) { *n = append(*n, ref) }
+
+func (n *newRoots) forget() {
+	if cap(*n) > 1024 {
+		*n = nil
+	}
+	*n = (*n)[:0]
+}
+
+func (n newRoots) visit(v *heap.Visitor) {
+	for _, ref := range n {
+		v.VisitRef(ref)
 	}
 }
 
@@ -1060,6 +1122,12 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	}
 	if r.shapes != nil {
 		r.shapes.flushPendingShapes()
+	}
+	if r.frameDepth != 0 {
+		// The frames that calls of Go from native code put off, which a read
+		// of one makes: before all that is walked here, as it writes some of
+		// it (thisCells).
+		r.frameAt(0)
 	}
 	if r.Realm != nil {
 		if r.Realm.recordID != 0 {
@@ -1108,14 +1176,22 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 			v.VisitRef(heap.Ref(sym))
 		}
 	}
-	for _, sym := range r.symbolRegistry {
-		if sym != 0 {
+	if v.PassesSeen() {
+		r.rootsNew.visit(v)
+		if r.atoms != nil {
+			for _, sym := range r.atoms.symbolsNew {
+				v.VisitPassing(sym)
+			}
+		}
+	} else {
+		for _, sym := range r.symbolRegistry {
 			v.VisitRef(heap.Ref(sym))
 		}
-	}
-	if r.atoms != nil && !v.IsMajor() {
-		for sym := range r.atoms.bySymbol {
-			if sym != 0 {
+		for _, o := range r.waitAsyncPromises {
+			v.VisitRef(heap.Ref(o))
+		}
+		if r.atoms != nil && !v.IsMajor() {
+			for sym := range r.atoms.bySymbol {
 				v.VisitPassing(heap.Ref(sym))
 			}
 		}
@@ -1215,7 +1291,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		}
 	}
 	// Runtime queues, buffers, and transient state.
-	for _, val := range r.keptAlive {
+	for _, val := range r.keptAlive[r.keptSeen.from(v, len(r.keptAlive)):] {
 		v.VisitValue(val.HeapValue())
 	}
 	r.traceHeld(v)
@@ -1233,11 +1309,6 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	}
 	v.VisitValue(r.asyncCtx.HeapValue())
 	for _, o := range r.joining {
-		if o != 0 {
-			v.VisitRef(heap.Ref(o))
-		}
-	}
-	for _, o := range r.waitAsyncPromises {
 		if o != 0 {
 			v.VisitRef(heap.Ref(o))
 		}
@@ -1382,8 +1453,11 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		if f.evalVars != 0 {
 			v.VisitRef(heap.Ref(f.evalVars))
 		}
-		if f.thisRef != nil {
-			v.VisitValue(f.thisRef.value.HeapValue())
+		if t := f.thisRef; t != nil {
+			v.VisitValue(t.value.HeapValue())
+			if t.arrows && !t.init && !t.listed && v.Sweeps() {
+				r.listUnboundThis(t)
+			}
 		}
 	}
 	r.traceJITRoots(v)
@@ -1703,10 +1777,17 @@ func (r *Runtime) registerModuleRecord(m *Module) uint32 {
 	return id
 }
 
-// listUnboundThis has the collections visit what t is bound to: an arrow
-// made before super() keeps t, and super(), native code's too, binds it
-// without a word to the arrow's owner, so that a minor collection would not
-// look at an arrow it has promoted.
+// listUnboundThis has the next collection visit what t is bound to: an arrow
+// made before super() keeps t, and super() binds it without a word to the
+// arrow's owner, so that a minor collection would not look at an arrow it has
+// promoted.
+//
+// A binding is listed as an arrow takes it, by each collection that finds it
+// in a frame, unbound (traceHeapRoots), and by a super() that binds one
+// that is not (superBind). So the list holds what is new and what the frames
+// hold, not every binding that was never bound. Native code binds only the
+// this of its constructor's own frame (nativeSuper), which was there at the
+// last collection or is newer than it: it need tell nobody.
 //
 //go:noinline
 func (r *Runtime) listUnboundThis(t *thisBinding) {
@@ -1714,22 +1795,20 @@ func (r *Runtime) listUnboundThis(t *thisBinding) {
 	r.unboundThis = append(r.unboundThis, weak.Make(t))
 }
 
-// traceUnboundThis visits the listed bindings, and lets go of those bound:
-// what they are bound to has been promoted by this collection.
+// traceUnboundThis visits the listed bindings and empties the list: what they
+// are bound to is promoted by this collection, or is old, of which a mark that is
+// open is told by the visit alone (Visitor.VisitRef's noteRoot). It comes before the
+// frames in traceHeapRoots, which list again what they hold unbound: after them it
+// would lose those.
 func (r *Runtime) traceUnboundThis(v *heap.Visitor) {
-	left := r.unboundThis[:0]
 	for _, p := range r.unboundThis {
-		t := p.Value()
-		if t == nil {
-			continue
-		}
-		v.VisitValue(t.value.HeapValue())
-		if !t.init || v.IsVerifying() {
-			left = append(left, p)
-		} else {
-			t.listed = false
+		if t := p.Value(); t != nil {
+			v.VisitValue(t.value.HeapValue())
+			t.listed = t.listed && !v.Sweeps()
 		}
 	}
-	clear(r.unboundThis[len(left):])
-	r.unboundThis = left
+	if v.Sweeps() {
+		clear(r.unboundThis)
+		r.unboundThis = r.unboundThis[:0]
+	}
 }

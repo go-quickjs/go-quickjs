@@ -30,14 +30,11 @@ func (s *usingScope) TracePayload(v *heap.Visitor) {
 	if s.self != 0 {
 		v.VisitRef(heap.Ref(s.self))
 	}
-	for _, res := range s.cap.stack {
-		v.VisitValue(res.value.HeapValue())
-		v.VisitValue(res.method.HeapValue())
-	}
+	s.cap.trace(v)
 	v.VisitValue(s.first[0].value.HeapValue())
 	v.VisitValue(s.first[0].method.HeapValue())
 	if w := s.step; w != nil {
-		for _, res := range w.walk {
+		for _, res := range w.walk[w.seen.from(v, len(w.walk)):] {
 			v.VisitValue(res.value.HeapValue())
 			v.VisitValue(res.method.HeapValue())
 		}
@@ -56,6 +53,7 @@ func (s *usingScope) TracePayload(v *heap.Visitor) {
 // so far and the one the scope was leaving with.
 type disposeWalk struct {
 	walk                   []disposableResource
+	seen                   seenCount // of walk, by the last collection
 	next                   int
 	needsAwait, hasAwaited bool
 	completion, leaving    error
@@ -84,8 +82,9 @@ func init() {
 		c := scope.step
 		switch {
 		case mode&bytecode.DisposeStart != 0:
-			c = &disposeWalk{walk: scope.cap.stack, next: len(scope.cap.stack) - 1}
-			scope.step, scope.cap.stack = c, nil
+			walk := scope.cap.take()
+			c = &disposeWalk{walk: walk, next: len(walk) - 1}
+			scope.step = c
 			if mode&bytecode.DisposeRecord != 0 && completionKind(b.Number()) == completionThrow {
 				c.completion = r.throw(a)
 			}

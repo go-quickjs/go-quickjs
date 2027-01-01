@@ -197,7 +197,7 @@ func namesUntold(p *pkgInfo, r barrierRules) (all int, blind map[string]string) 
 func (k nameKinds) checker(p *pkgInfo, r barrierRules) *barrierChecker {
 	g := newGraph(p)
 	g.link(r.sinks, r.cut)
-	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
+	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, each: map[*types.Var]bool{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
 	for n := range k.holders {
 		o := c.keptType(n)
 		if o == nil {

@@ -1724,5 +1724,6 @@ const (
 	ctorDerived
 )
 
-// NativeFunc is a function implemented in Go.
+// NativeFunc is a function implemented in Go. args are its caller's, and nothing is
+// written into them (internal/cmd/rootcheck, -args).
 type NativeFunc func(rt *Runtime, this Value, args []Value) (Value, error)

@@ -402,6 +402,10 @@ func (h *Heap) handOn() {
 			h.unsettle(owner)
 		case (hdr.Kind == KindValueArray || hdr.Kind == KindPropStore) && hdr.IsCarded():
 			h.scanCardedValueArray(owner, v)
+		case hdr.HasExtern():
+			v.handing = true
+			h.scan(owner, v)
+			v.handing = false
 		default:
 			h.worklist = append(h.worklist, owner)
 		}

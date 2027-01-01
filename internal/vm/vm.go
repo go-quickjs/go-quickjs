@@ -1678,8 +1678,11 @@ func (r *Runtime) superBind(f *frame, parent Object, res Value) error {
 		}
 		f.this = res
 	}
-	f.thisRef.value = f.this
-	f.thisRef.init = true
+	t := f.thisRef
+	t.value, t.init = f.this, true
+	if t.arrows && !t.listed {
+		r.listUnboundThis(t) // by an arrow whose constructor has returned
+	}
 	return nil
 }
 
@@ -1893,6 +1896,7 @@ func (r *Runtime) templateObject(fn *bytecode.Function, idx int) Object {
 	r.objSetOwnRaw(o, atomRaw, Obj(r.freezeArray(r.newArrayFrom(raw))), 0)
 	r.freezeArray(o)
 	cache[idx] = o
+	r.realmRootsNew.add(heap.Ref(o))
 	return o
 }
 

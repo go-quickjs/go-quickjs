@@ -202,11 +202,20 @@ func (r *Runtime) LoadModule(specifier string, shape ModuleShape) (*Module, erro
 	m.requests = requests
 	m.initFn = shape.Init
 
+	r.addModule(specifier, m)
+	return m, nil
+}
+
+// addModule has the current realm keep m, under the name its loader resolves to it.
+// All that makes a module gives it to its realm here: a minor collection passes over
+// a realm's modules, as it frees none, and so an open mark that has been through the
+// realm learns of m by the barrier alone.
+func (r *Runtime) addModule(name string, m *Module) {
 	if r.modules == nil {
 		r.modules = make(map[string]*Module)
 	}
-	r.modules[specifier] = m
-	return m, nil
+	r.modules[name] = m
+	r.touchRealm(r.Realm)
 }
 
 // ModuleImportRequest is one import a compiled module declares.
@@ -1286,10 +1295,7 @@ func (r *Runtime) makeTypedModule(specifier, typ, source, resolved string) (*Mod
 	m.state = ModuleEvaluated
 	r.objSetOwnRaw(m.env, r.atoms.intern("default"), v, propEnumerable)
 	m.exports["default"] = "default"
-	if r.modules == nil {
-		r.modules = make(map[string]*Module)
-	}
-	r.modules[key] = m
+	r.addModule(key, m)
 	return m, nil
 }
 

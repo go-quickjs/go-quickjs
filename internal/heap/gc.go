@@ -22,8 +22,11 @@ type Visitor struct {
 	remembered *remembered // the check's of that name
 	stepping   bool        // of a mark in steps, but for its last step
 	notes      bool        // a minor collection's, whose references, records and atoms an open mark is given too (noteRoot)
+	handing    bool        // PassesAll
 	asMajor    bool        // onVisitRef is given what a major collection would visit
 	told       bool        // PassesCaches
+	counts     bool        // MinorVisits' and MajorVisits', which is given what a collection would be
+	passes     bool        // of a look that does not mark, which PassesSeen is to say true of
 	onRecord   func(table RecordTable, id uint32)
 	budget     int // one more than the objects drainWorklistFast may still scan, 0 for all
 }
@@ -77,7 +80,24 @@ func (v *Visitor) IsMajor() bool { return v.isMajor && (v.onVisitRef == nil || v
 // IsVerifying reports whether this visitor is a read-only verifier walk that
 // must not mutate stack slots. Remembering's is none: it is to be given what a
 // minor collection would visit, and meets no stack.
-func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembered == nil && !v.asMajor }
+func (v *Visitor) IsVerifying() bool {
+	return v.onVisitRef != nil && v.remembered == nil && !v.asMajor && !v.counts
+}
+
+// PassesAll reports whether v is an open mark's that is handed on an owner it has
+// reached (handOn). Of a list that notes what it was given since the last collection
+// it needs nothing: each of the entries was there as it came to the owner, or is new
+// to the first minor collection after it was written, which told the mark of it in
+// the same pause (collectMinor). Such a list has no VisitLoose, of which none tells.
+func (v *Visitor) PassesAll() bool { return v.handing }
+
+// PassesSeen reports whether v is a minor collection's, which has no need of what
+// the last collection visited, unless something was written there since: a list, of
+// roots or of an owner that was written, that notes what it was given since gives v
+// that alone.
+func (v *Visitor) PassesSeen() bool {
+	return !v.isMajor && (v.onVisitRef == nil || v.counts || v.passes)
+}
 
 // Sweeps reports whether v's is the marking of a collection that goes on to free what
 // it did not reach, with no script between: not a step of a mark, nor a look that a
@@ -1564,7 +1584,13 @@ func (h *Heap) collectMinor() {
 		case (hdr.Kind == KindValueArray || hdr.Kind == KindPropStore) && hdr.IsCarded():
 			h.scanCardedValueArray(owner, v)
 		default:
+			// What a payload's list was given since the last collection this look
+			// alone is given (PassesSeen): a mark that has reached the owner is told
+			// of it here, and not given the list by handOn. One that has not comes to
+			// the owner yet, and is given all.
+			v.notes = h.steps.on && hdr.HasExtern() && hdr.Color() == h.alsoLive
 			h.scan(owner, v)
+			v.notes = false
 		}
 	}
 	h.drainWorklist(v)

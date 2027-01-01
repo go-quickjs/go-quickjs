@@ -662,8 +662,8 @@ func TestHeapHostPromiseSecondSettlement(t *testing.T) {
 
 // TestHeapFinalizationQueuedDuringCleanup verifies that cells queued by a GC
 // triggered inside another cleanup callback stay traced in their registry
-// until delivery starts, rather than being pruned by the first drain's
-// pruneRegistries().
+// until delivery starts, rather than being pruned by the first drain
+// (finalizationData.prune).
 func TestHeapFinalizationQueuedDuringCleanup(t *testing.T) {
 	t.Parallel()
 	r := quickjs.New()

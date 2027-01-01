@@ -64,6 +64,9 @@ type iterHelperData struct {
 	size    int64
 	buf     []Value
 	partial bool
+	// bufSeen and concatSeen are how many of buf and concat the last collection
+	// visited.
+	bufSeen, concatSeen seenCount
 
 	// concat is Iterator.concat's list of iterables not yet opened. The one
 	// being drawn from is inner.
@@ -327,7 +330,7 @@ func (r *Runtime) initHelperPrototype() {
 		}
 		if !h.done {
 			h.done = true
-			h.buf = nil
+			h.buf, h.bufSeen = nil, 0
 			// A helper that has started is a generator suspended in a yield,
 			// and closing what is beneath it resumes that generator: while it
 			// does, the helper is running, and a next or return from inside a
@@ -359,7 +362,7 @@ func (r *Runtime) closeHelper(h *iterHelperData) error {
 	if h.kind == helperConcat {
 		// concat holds one iterable open at a time, and none before it starts
 		// or between two of them.
-		h.concat = nil
+		h.concat, h.concatSeen = nil, 0
 		if !h.hasInner {
 			return nil
 		}
@@ -515,6 +518,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				}
 				item := h.concat[0]
 				h.concat = h.concat[1:]
+				h.concatSeen.gone(1)
 				iter, err := r.call(item.method, item.iterable, nil)
 				if err == nil && !iter.IsObject() {
 					err = r.throwTypeError("Symbol.iterator must return an object")
@@ -524,7 +528,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 					iter, next, err = r.getIteratorDirect(iter)
 				}
 				if err != nil {
-					h.done, h.concat = true, nil
+					h.done, h.concat, h.concatSeen = true, nil, 0
 					return Undefined, false, err
 				}
 				h.inner, h.innerNext, h.hasInner = iter, next, true
@@ -534,7 +538,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 			// passed along, so what next returns is always a fresh object.
 			v, ok, err := r.stepIterator(h.inner, h.innerNext)
 			if err != nil {
-				h.done, h.concat, h.hasInner = true, nil, false
+				h.done, h.concat, h.concatSeen, h.hasInner = true, nil, 0, false
 				return Undefined, false, err
 			}
 			if ok {
@@ -557,14 +561,14 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 					return Undefined, false, nil
 				}
 				out := h.buf
-				h.buf = nil
+				h.buf, h.bufSeen = nil, 0
 				return Obj(r.newArrayFrom(out)), true, nil
 			}
 			h.buf = append(h.buf, v)
 			r.rememberHelper(h)
 			if int64(len(h.buf)) == h.size {
 				out := h.buf
-				h.buf = nil
+				h.buf, h.bufSeen = nil, 0
 				return Obj(r.newArrayFrom(out)), true, nil
 			}
 		}
@@ -579,7 +583,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				// A source shorter than one window yields nothing unless
 				// partial windows were asked for, and then yields itself.
 				out := h.buf
-				h.buf = nil
+				h.buf, h.bufSeen = nil, 0
 				if !h.partial || len(out) == 0 || int64(len(out)) == h.size {
 					return Undefined, false, nil
 				}
@@ -587,6 +591,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 			}
 			if int64(len(h.buf)) == h.size {
 				h.buf = h.buf[1:]
+				h.bufSeen.gone(1)
 			}
 			h.buf = append(h.buf, v)
 			r.rememberHelper(h)

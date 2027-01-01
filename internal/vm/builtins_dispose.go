@@ -26,6 +26,21 @@ type disposableResource struct {
 // disposeCapability is a stack of resources waiting to be disposed of.
 type disposeCapability struct {
 	stack []disposableResource
+	seen  seenCount // of stack, by the last collection
+}
+
+// take is the stack, which is c's no longer.
+func (c *disposeCapability) take() []disposableResource {
+	stack := c.stack
+	c.stack, c.seen = nil, 0
+	return stack
+}
+
+func (c *disposeCapability) trace(v *heap.Visitor) {
+	for _, res := range c.stack[c.seen.from(v, len(c.stack)):] {
+		v.VisitValue(res.value.HeapValue())
+		v.VisitValue(res.method.HeapValue())
+	}
 }
 
 // disposableStackData is a DisposableStack's or an AsyncDisposableStack's
@@ -168,13 +183,13 @@ func (r *Runtime) disposeResources(c *disposeCapability, completion error) error
 		res := &c.stack[i]
 		if _, err := r.callScriptMethod(res.method, res.value, nil); err != nil {
 			if _, ok := err.(*Thrown); !ok {
-				c.stack = nil
+				c.take()
 				return err
 			}
 			return r.disposeThrowing(c, i, err)
 		}
 	}
-	c.stack = nil
+	c.take()
 	return nil
 }
 
@@ -196,7 +211,7 @@ func (r *Runtime) disposeThrowing(c *disposeCapability, n int, completion error)
 	// As callNative's, with no defer: a panic drops what is held with the
 	// entry it ends.
 	r.closeHeld(sc)
-	c.stack = nil
+	c.take()
 	return d.err
 }
 
@@ -216,6 +231,7 @@ func (d *heldCompletion) traceHeld(v *heap.Visitor) { visitThrown(v, d.err) }
 // awaits once at the end.
 type disposeAsyncState struct {
 	stack      []disposableResource
+	seen       seenCount // of stack, by the last collection
 	idx        int
 	completion error
 	needsAwait bool
@@ -300,8 +316,7 @@ func (st *disposeAsyncState) onRejected(rt *Runtime, reason Value) {
 }
 
 func (r *Runtime) disposeResourcesAsync(c *disposeCapability, p Object) error {
-	stack := c.stack
-	c.stack = nil
+	stack := c.take()
 	st := &disposeAsyncState{
 		stack:     stack,
 		idx:       len(stack) - 1,

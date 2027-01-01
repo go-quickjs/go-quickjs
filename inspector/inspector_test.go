@@ -512,3 +512,32 @@ func TestInspectorValueWhileScriptRuns(t *testing.T) {
 		}
 	})
 }
+
+// What a client was given is kept, whichever collection came since, and one that
+// it was given long ago is not given to a minor collection again.
+func TestInspectorValuesOverCollections(t *testing.T) {
+	t.Parallel()
+	rt, _, tg := newTarget(t)
+	h := hostaccess.VM(rt).Heap()
+	h.SetChecks(heap.Checks{Stress: heap.StressMinor, Every: 50, Poison: true})
+	h.CollectMinor()
+	before := h.MinorVisits()
+	serve(t, tg, func() {
+		c := dial(t, tg.WebSocketURL())
+		ids := make([]any, 100)
+		for i := range ids {
+			got := c.call("Runtime.evaluate", map[string]any{"expression": fmt.Sprintf("({value: 'value ' + %d})", i)})
+			ids[i] = get(got, "result", "objectId")
+		}
+		for i, id := range ids {
+			l := c.call("Runtime.getProperties", map[string]any{"objectId": id, "ownProperties": true})
+			if v := get(l, "result", 0, "value", "value"); v != fmt.Sprint("value ", i) {
+				t.Errorf("object %d has %v", i, l)
+			}
+		}
+	})
+	h.CollectMinor()
+	if n := h.MinorVisits(); n >= before+50 {
+		t.Errorf("a minor collection is given %d references with 100 objects given to a client, and %d before", n, before)
+	}
+}

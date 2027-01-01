@@ -340,7 +340,8 @@ type notedNames struct {
 	// of is what each record found clean named then, and what it was given since
 	// that need not be told of (NamesLayout).
 	of map[weakName][]weakName
-	// reached are the layouts that the mark had reached by the look's end, by number.
+	// reached are the layouts that the mark had reached by the look's last part, by
+	// number.
 	reached []bool
 }
 
@@ -350,7 +351,7 @@ func (m *notedNames) add(rec, n weakName) {
 	}
 }
 
-// known reports whether n is a layout that the mark had reached as the look was done.
+// known reports whether n is a layout that the mark had reached by the look.
 func (m *notedNames) known(n weakName) bool {
 	_, rec := n.parts()
 	return rec.id != 0 && rec.table == RecordShape && int(rec.id) < len(m.reached) && m.reached[rec.id]
@@ -420,8 +421,8 @@ func (l *recordLook) noteNames(rec weakName) {
 	l.h.noted.of[rec] = append(l.h.noted.of[rec][:0], l.names...)
 }
 
-// noteReached keeps which layouts the mark has reached, as the look is done with the
-// records.
+// noteReached keeps which layouts the mark has reached, as a part of the look is done
+// with its records: a mark that is ended at once has no part after it.
 func (l *recordLook) noteReached() {
 	if m := l.h.noted; m != nil {
 		m.reached = m.reached[:0]
@@ -585,6 +586,7 @@ func (h *Heap) lookRecords(start, most time.Duration) bool {
 	m := &h.steps
 	l := h.newLook()
 	l.notes = h.cfg.Poison
+	defer l.noteReached()
 	test := h.cfg.Steps.Objects
 	for n := 1; m.lookTable < len(lookedTables); {
 		t := &h.records[lookedTables[m.lookTable]]
@@ -608,7 +610,6 @@ func (h *Heap) lookRecords(start, most time.Duration) bool {
 			return false
 		}
 	}
-	l.noteReached()
 	return true
 }
 

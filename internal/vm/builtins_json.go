@@ -72,7 +72,7 @@ func (r *Runtime) initJSONBuiltins() {
 		root := rt.newObj(rt.proto.object, ClassObject)
 		rt.objSetOwnRaw(root, rt.atoms.intern(""), v, propDefault)
 		if rec != nil {
-			rt.hold(rec)
+			rt.holdComplete(rec)
 		}
 		rv := &jsonReviver{fn: reviver, context: context}
 		if !context {
@@ -245,8 +245,10 @@ type jsonEncoder struct {
 // while the list's getters run, and what a cycle is found by: a getter may
 // take an object being written out of the one that has it.
 func (e *jsonEncoder) traceHeld(v *heap.Visitor) {
-	for _, a := range e.allowed {
-		v.VisitAtom(uint32(a))
+	if !v.PassesSeen() { // which frees no atom
+		for _, a := range e.allowed {
+			v.VisitAtom(uint32(a))
+		}
 	}
 	for _, o := range e.stack[:min(e.depth, jsonStackScan)] {
 		visitObjRef(v, o)

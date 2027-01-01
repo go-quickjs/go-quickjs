@@ -452,6 +452,8 @@ func TestHeapDenseSpliceShiftUnshiftWriteBarriers(t *testing.T) {
 // since it was made -- the initializer of its class's fields, made after their
 // computed keys, and the this that a super() binds for an arrow made before
 // it -- is kept by a function that a minor collection has promoted in between.
+// The parents that return an object of their own have this bound to one newer
+// than the function, not to the one that was made for the constructor.
 func TestFunctionPartsAreRemembered(t *testing.T) {
 	t.Parallel()
 	const fill = `function fill() { let a = []; for (let i = 0; i < 40; i++) a.push({ i, s: "fill" + i }); return a.length }
@@ -468,11 +470,38 @@ func TestFunctionPartsAreRemembered(t *testing.T) {
 			class C extends Array { constructor(k) { f = () => this[0]; wait(); super("arr" + k, 1) } }
 			function make(k) { new C(k); return f }`,
 			`made.map(f => f()).join()`, "arr0,arr1,arr2,arr3,arr4,arr5"},
+		{"this of a super an arrow calls later", `class A { constructor(k) { return { k: "this" + k } } }
+			class B extends A { constructor(k) { return { bind: () => { super(k) }, get: () => this.k } } }
+			function make(k) { return new B(k) }`,
+			`made.map(o => (fill(), o.bind(), fill(), wait(), fill(), o.get())).join()`, "this0,this1,this2,this3,this4,this5"},
+		{"this of a super an inner arrow calls", `class A { constructor(k) { return { k: "this" + k } } }
+			class B extends A { constructor(k) { return { bind: () => (() => { super(k) })(), get: () => this.k } } }
+			function make(k) { return new B(k) }`,
+			`made.map(o => (fill(), o.bind(), fill(), wait(), fill(), o.get())).join()`, "this0,this1,this2,this3,this4,this5"},
+		{"this of a super in an eval of an arrow", `class A { constructor(k) { return { k: "this" + k } } }
+			class B extends A { constructor(k) { return { bind: () => eval('super(k)'), get: () => this.k } } }
+			function make(k) { return new B(k) }`,
+			`made.map(o => (fill(), o.bind(), fill(), wait(), fill(), o.get())).join()`, "this0,this1,this2,this3,this4,this5"},
+		{"this of a super an async arrow calls", `class A { constructor(k) { return { k: "this" + k } } }
+			class B extends A { constructor(k) { return { bind: async () => { wait(); super(k) }, get: () => this.k } } }
+			function make(k) { return new B(k) }`,
+			`made.map(o => (fill(), o.bind(), fill(), wait(), fill(), o.get())).join()`, "this0,this1,this2,this3,this4,this5"},
+		{"this of a super the arrow of a constructor that threw calls", `class A { constructor(k) { return { k: "this" + k } } }
+			class B extends A { constructor(k) { last = { bind: () => { super(k) }, get: () => this.k }; wait(); throw 1 } }
+			let last;
+			function make(k) { try { new B(k) } catch { return last } }`,
+			`made.map(o => (fill(), o.bind(), fill(), wait(), fill(), o.get())).join()`, "this0,this1,this2,this3,this4,this5"},
+		{"this of a super called over collections", `let kept;
+			class P { constructor(k) { wait(); fill(); return { k: "this" + k } } }
+			class B extends P { constructor(k) { kept = () => this.k; wait(); super(k) } }
+			function make(k) { new B(k); return kept }`,
+			`made.map(f => f()).join()`, "this0,this1,this2,this3,this4,this5"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			for _, native := range []bool{true, false} {
-				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}}}.withNative(native))
+				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true, VerifyHeap: true, VerifyMinor: true}}}.withNative(native))
+				r.SetEvaluator(captureEvaluator)
 				// wait is a minor collection, and fill writes over what one freed.
 				if err := r.SetProp(Obj(r.Global()), r.Intern("wait"), r.NewFunction("wait", 0, func(*Runtime, Value, []Value) (Value, error) {
 					r.heap.CollectMinor()
@@ -487,12 +516,76 @@ func TestFunctionPartsAreRemembered(t *testing.T) {
 				if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("native handlers %v: %s, want %s", native, got, c.want)
 				}
-				if n := len(r.unboundThis); n > 2 {
+				r.heap.CollectMinor()
+				if n := len(r.unboundThis); n > 0 {
 					t.Errorf("%d bindings are listed still", n)
 				}
 				r.Close()
 			}
 		})
+	}
+}
+
+// TestThisOfASuperDuringOpenMark has super() bind this to an old object that nothing
+// else holds, for an arrow that an open mark has been through: by the constructor
+// itself and by the arrow once that has returned. The next minor collection takes the
+// binding off its list (traceUnboundThis), and what it then tells the mark is all that
+// does.
+func TestThisOfASuperDuringOpenMark(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, class, bind string }{
+		{"by its constructor", `constructor() { made.push(() => this); wait(); super() }`, `for (let i = 0; i < n; i++) new C()`},
+		{"by an arrow", `constructor() { made.push(() => this); binds.push(() => { super() }); return {} }`, `for (const b of binds) b()`},
+	} {
+		for _, native := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, native handlers %v", c.name, native), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{test: &testConfig{
+					heapSteps:  &heap.StepMode{On: true, Small: true, Every: 1, Objects: 100000, Hold: 1000},
+					heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true},
+				}}.withNative(native))
+				noGoCycles(t, r) // a major collection between, for one, would free the objects
+				const n = 20
+				old := make([]Value, 0, n)
+				r.defMethod(r.global, "give", 0, func(*Runtime, Value, []Value) (Value, error) {
+					v := old[0]
+					old = old[1:]
+					return v, nil
+				})
+				minor := func() {
+					r.heap.CollectMinor() // with a step after it, which reaches all there is
+					if !r.heap.MarkOpen() {
+						t.Error("no mark is open")
+					}
+				}
+				r.defMethod(r.global, "wait", 0, func(*Runtime, Value, []Value) (Value, error) {
+					minor()
+					return Undefined, nil
+				})
+				stressRun(t, r, fmt.Sprintf(`var n = %d, made = [], binds = []; class P { constructor() { return give() } } class C extends P { %s }`, n, c.class))
+				sc := r.heap.OpenHandleScope()
+				for i := range n {
+					o := r.newObj(0, ClassObject)
+					r.heap.PinRef(heap.Ref(o))
+					r.objSetOwnRaw(o, r.atoms.intern("id"), Int(i), propDefault)
+					old = append(old, Obj(o))
+				}
+				r.heap.CollectMajor()
+				r.heap.CloseHandleScope(sc) // no minor collection frees them
+				if c.name == "by an arrow" {
+					stressRun(t, r, `for (let i = 0; i < n; i++) new C()`)
+				}
+				for range 4 {
+					minor()
+				}
+				stressRun(t, r, c.bind)
+				minor()
+				r.heap.CollectMajor()
+				if got, want := stressRun(t, r, `made.map(function (f, i) { return f().id === i }).join()`), strings.Repeat(",true", n)[1:]; got != want {
+					t.Errorf("the arrows' this: %s", got)
+				}
+			})
+		}
 	}
 }
 

@@ -178,14 +178,30 @@ type serializer struct {
 	codec  *Codec
 	out    *Serialized
 	memory map[Object]int
+	met    []Object // what memory was given since the last collection
 	depth  int
+}
+
+// meet notes that o is the node i.
+func (s *serializer) meet(o Object, i int) {
+	s.memory[o] = i
+	s.met = append(s.met, o)
 }
 
 // traceHeld visits the objects met: a getter may drop one, and another made
 // in its memory would be taken for it.
 func (s *serializer) traceHeld(v *heap.Visitor) {
-	for o := range s.memory {
-		visitObjRef(v, o)
+	if v.PassesSeen() {
+		for _, o := range s.met {
+			visitObjRef(v, o)
+		}
+	} else {
+		for o := range s.memory {
+			visitObjRef(v, o)
+		}
+	}
+	if v.Sweeps() {
+		s.met = s.met[:0]
 	}
 }
 
@@ -215,7 +231,7 @@ func (r *Runtime) Serialize(v Value, transfer []Value, codec *Codec) (*Serialize
 			if b.detached || b.immutable || b.external {
 				return nil, &DataCloneError{"Cannot transfer object of unsupported type."}
 			}
-			s.memory[o] = s.add(snode{kind: snArrayBuffer})
+			s.meet(o, s.add(snode{kind: snArrayBuffer}))
 			buffers = append(buffers, o)
 			continue
 		}
@@ -225,7 +241,7 @@ func (r *Runtime) Serialize(v Value, transfer []Value, codec *Codec) (*Serialize
 				return nil, err
 			}
 			if ok {
-				s.memory[o] = s.add(snode{kind: snHost, token: token})
+				s.meet(o, s.add(snode{kind: snHost, token: token}))
 				continue
 			}
 		}
@@ -308,7 +324,7 @@ func (s *serializer) value(v Value) (int, error) {
 		case CloneOpaque:
 			// Its state is its own, and none of it is cloned.
 			i := s.add(snode{kind: snObject})
-			s.memory[o] = i
+			s.meet(o, i)
 			return i, nil
 		}
 	}
@@ -320,7 +336,7 @@ func (s *serializer) value(v Value) (int, error) {
 			return 0, s.uncloneable(o)
 		}
 		i := s.add(snode{kind: snHost, token: token})
-		s.memory[o] = i
+		s.meet(o, i)
 		return i, nil
 	}
 	if s.codec != nil && s.codec.Serialize != nil && (branded ||
@@ -331,7 +347,7 @@ func (s *serializer) value(v Value) (int, error) {
 		}
 		if ok {
 			i := s.add(snode{kind: snHost, token: token})
-			s.memory[o] = i
+			s.meet(o, i)
 			return i, nil
 		}
 	}
@@ -341,7 +357,7 @@ func (s *serializer) value(v Value) (int, error) {
 	}
 
 	i := s.add(snode{})
-	s.memory[o] = i
+	s.meet(o, i)
 	n := snode{}
 	switch s.r.objClass(o) {
 	case ClassBooleanWrapper, ClassNumberWrapper, ClassStringWrapper, ClassBigIntWrapper:

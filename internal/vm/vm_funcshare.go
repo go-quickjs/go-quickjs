@@ -239,6 +239,7 @@ func (r *Runtime) newOwnFunction(f *frame, tmpl *closure, s *sharedFunc, proto O
 	if fd.arrow {
 		fd.extra.lexThisRef = f.thisRef
 		if t := f.thisRef; t != nil && !t.init && !t.listed {
+			t.arrows = true
 			r.listUnboundThis(t)
 		}
 		if fn.UsesNewTarget {

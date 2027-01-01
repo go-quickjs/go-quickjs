@@ -165,18 +165,19 @@ func shadowWrapFn(rt *Runtime, this Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	wrappedArgs := make([]Value, len(args))
-	rt.holdValues(wrappedArgs)
-	for i, a := range args {
-		if wrappedArgs[i], err = rt.wrappedValue(targetRealm, a); err != nil {
+	wrapped := rt.newHeldList()
+	for _, a := range args {
+		w, err := rt.wrappedValue(targetRealm, a)
+		if err != nil {
 			return Undefined, err
 		}
+		wrapped.add(w)
 	}
 	wrappedThis, err := rt.wrappedValue(targetRealm, this)
 	if err != nil {
 		return Undefined, err
 	}
-	res, err := rt.call(Obj(target), wrappedThis, wrappedArgs)
+	res, err := rt.call(Obj(target), wrappedThis, wrapped.values())
 	if err != nil {
 		return Undefined, rt.crossedError(err)
 	}

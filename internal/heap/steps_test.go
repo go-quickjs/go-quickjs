@@ -820,6 +820,55 @@ func TestLookAheadSweepsNothing(t *testing.T) {
 	}
 }
 
+// A mark that is ended while its look ahead is half through finds no fault with a
+// record that was clean and names a layout since that the mark had reached by then:
+// such a name need not be told of (checkNames). One of a layout that it had not reached
+// is found as after a look that was through, though the layout lives.
+func TestLookAheadCutShort(t *testing.T) {
+	t.Parallel()
+	for _, reached := range []bool{true, false} {
+		t.Run(fmt.Sprintf("reached %v", reached), func(t *testing.T) {
+			t.Parallel()
+			h, _ := stepsHeap(t, StepMode{})
+			site := &testShapeRecord{}
+			held := reached
+			layout := h.RegisterRecord(RecordShape, &testShapeRecord{})
+			templates := []uint32{h.RegisterRecord(RecordTemplate, site)}
+			for range 100 {
+				templates = append(templates, h.RegisterRecord(RecordTemplate, &testShapeRecord{}))
+			}
+			h.TraceRoots = func(v *Visitor) {
+				for _, id := range templates {
+					v.VisitRecord(RecordTemplate, id)
+				}
+				if held {
+					v.VisitRecord(RecordShape, layout)
+				}
+			}
+			h.minorOnly()
+			h.markOpened()
+			clean := func(i int) bool { return h.records[RecordTemplate].slots[templates[i]].clean }
+			for !clean(0) {
+				h.stepOn(0)
+			}
+			if clean(100) {
+				t.Fatal("the look was through at once")
+			}
+			site.weakChildID, held = layout, true
+			var found any
+			func() {
+				defer func() { found = recover() }()
+				h.CollectMajor()
+			}()
+			if reached && found != nil {
+				t.Errorf("the name of a layout that the mark had reached is found fault with: %v", found)
+			} else if !reached && !strings.Contains(fmt.Sprint(found), "nobody told of") {
+				t.Errorf("the name of one that it had not is not found: %v", found)
+			}
+		})
+	}
+}
+
 // The payloads' owners are looked at ahead: of the old ones the last step asks those
 // that the mark had not reached, and those that came to be old, or got a payload,
 // since. The payloads of the dead are gone, and one that nobody listed is found.

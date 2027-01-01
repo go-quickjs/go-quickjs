@@ -199,9 +199,11 @@ func (g *graphFetch) traceHeld(v *heap.Visitor) {
 	if g.realm != nil && g.realm.recordID != 0 {
 		v.VisitRecord(heap.RecordRealm, g.realm.recordID)
 	}
-	for m := range g.seen {
-		if m != nil && m.recordID != 0 {
-			v.VisitRecord(heap.RecordModule, m.recordID)
+	if !v.PassesSeen() { // which frees no module's record
+		for m := range g.seen {
+			if m != nil && m.recordID != 0 {
+				v.VisitRecord(heap.RecordModule, m.recordID)
+			}
 		}
 	}
 	visitThrown(v, g.err)

@@ -27,6 +27,37 @@ type finalizationData struct {
 	cleanup Value
 	cells   []*finalizationCell
 	ctx     Value
+	// seen is how many of cells the last collection visited, which writes
+	// nothing into a cell but undefined.
+	seen seenCount
+	// retired is how many of cells have had their callback, whose cells are left
+	// until they are half of all (prune).
+	retired int
+}
+
+// prune lets go of the retired registrations of the registry reg once they are half of
+// all: a look at every cell after each callback would be one for each pair of them.
+func (d *finalizationData) prune(r *Runtime, reg Object) {
+	if d.retired != 0 && 2*d.retired >= len(d.cells) {
+		d.retired = 0
+		d.drop(r, reg, func(c *finalizationCell) bool { return c.unregistered })
+	}
+}
+
+// drop takes the cells that gone says from the list of the registry reg.
+func (d *finalizationData) drop(r *Runtime, reg Object, gone func(*finalizationCell) bool) {
+	kept, seen := d.cells[:0], seenCount(0)
+	for i, c := range d.cells {
+		if gone(c) {
+			continue
+		}
+		if kept = append(kept, c); i < int(d.seen) {
+			seen++
+		}
+	}
+	clear(d.cells[len(kept):])
+	d.cells, d.seen = kept, seen
+	r.heap.ObjectBarrier(heap.Ref(reg))
 }
 
 // TracePayload traces the cleanup callback, async context, and every active
@@ -37,7 +68,7 @@ func (d *finalizationData) TracePayload(v *heap.Visitor) {
 	}
 	v.VisitValue(d.cleanup.HeapValue())
 	v.VisitValue(d.ctx.HeapValue())
-	for _, c := range d.cells {
+	for _, c := range d.cells[d.seen.from(v, len(d.cells)):] {
 		if c != nil && !c.unregistered {
 			v.VisitValue(c.held.HeapValue())
 		}
@@ -159,21 +190,18 @@ func (r *Runtime) initWeakRefBuiltins() {
 		if !rt.canBeWeak(token) {
 			return Undefined, rt.throwTypeError("the unregister token must be an object or an unregistered symbol")
 		}
-		kept := d.cells[:0]
 		removed := false
-		for _, c := range d.cells {
-			if c.hasTok && !c.token.IsUndefined() && rt.StrictEquals(c.token, token) {
-				c.unregistered = true
-				c.held = Undefined
-				c.token = Undefined
-				c.hasTok = false
-				removed = true
-				continue
+		d.drop(rt, this.Object(), func(c *finalizationCell) bool {
+			if !c.hasTok || c.token.IsUndefined() || !rt.StrictEquals(c.token, token) {
+				return false
 			}
-			kept = append(kept, c)
-		}
-		d.cells = kept
-		rt.heap.ObjectBarrier(heap.Ref(this.Object()))
+			c.unregistered = true
+			c.held = Undefined
+			c.token = Undefined
+			c.hasTok = false
+			removed = true
+			return true
+		})
 		return Bool(removed), nil
 	})
 
@@ -186,24 +214,4 @@ func (r *Runtime) isRegisteredSymbol(sym Symbol) bool {
 		return false
 	}
 	return r.symbolRegistered(sym)
-}
-
-// pruneRegistries drops retired registrations from live FinalizationRegistries.
-func (r *Runtime) pruneRegistries() {
-	for _, o := range r.finalizers {
-		d, ok := r.objData(o).(*finalizationData)
-		if !ok {
-			continue
-		}
-		live := d.cells[:0]
-		for _, c := range d.cells {
-			if c.unregistered {
-				continue
-			}
-			live = append(live, c)
-		}
-		clear(d.cells[len(live):])
-		d.cells = live
-		r.heap.ObjectBarrier(heap.Ref(o))
-	}
 }

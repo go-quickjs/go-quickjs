@@ -132,11 +132,11 @@ func TestMemoryMeterFunctions(t *testing.T) {
 		{closure{}, "fn upvalues closureCode realm"},
 		{closureCode{}, "names consts ic arrays regTyped made reg regCalls regEpochs fwd regSeen name ctorInit recordID codeRecordID recordRT someFn sharedFn jitCodeFields env"},
 		{shape{}, "tree parent proto more side keys key nextKey next index num recordID"},
-		{ordElems{}, "owner dense dict top ver"},
+		{ordElems{}, "owner dense dict top ver wrote"},
 		{jsMap{}, "rt owner entriesRef seqs index seq gen"},
 		{weakMap{}, "owner tbl"},
 		{symbolBox{}, "sym"},
-		{finalizationData{}, "cleanup cells ctx"},
+		{finalizationData{}, "cleanup cells ctx seen"},
 		{finalizationCell{}, "registry target held token"},
 	} {
 		typ := reflect.TypeOf(c.of)

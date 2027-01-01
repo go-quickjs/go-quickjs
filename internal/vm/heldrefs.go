@@ -31,11 +31,15 @@ type heldPayload struct{ heap.Payload }
 
 func (p heldPayload) traceHeld(v *heap.Visitor) { p.Payload.TracePayload(v) }
 
-// heldEntry is one thing held: a list whose length is settled, whose values
-// may change, or a structure.
+// heldEntry is one thing held: a list, or a structure. Of a list a minor
+// collection is given what is new since the last one saw it (seenCount), unless
+// its values are written while it is held, and so a structure that is complete.
 type heldEntry struct {
-	values []Value
-	refs   heldRefs
+	values   []Value
+	refs     heldRefs
+	seen     seenCount // of values, or whether refs was visited
+	written  bool      // values change
+	complete bool      // refs does not
 }
 
 // heldScope is how much was held as a scope was opened.
@@ -71,6 +75,13 @@ func (r *Runtime) dropHeld(n int) {
 // hold has the collector read h until the scope is closed.
 func (r *Runtime) hold(h heldRefs) { r.newHeld().refs = h }
 
+// holdComplete is hold for what is all there, with nothing written into it while it
+// is held.
+func (r *Runtime) holdComplete(h heldRefs) {
+	e := r.newHeld()
+	e.refs, e.complete = h, true
+}
+
 // newHeld is a new entry of what is held, of nothing yet: written where it is,
 // since one made on the stack and copied is read before its writes are done.
 func (r *Runtime) newHeld() *heldEntry {
@@ -83,7 +94,8 @@ func (r *Runtime) newHeld() *heldEntry {
 	return &r.held[n]
 }
 
-// holdValues holds a list that does not grow.
+// holdValues holds a list that does not grow, and is given no value while it is
+// held but one that is held in such a list already: a sort moves them about.
 func (r *Runtime) holdValues(vs []Value) {
 	if len(vs) != 0 {
 		r.newHeld().values = vs
@@ -99,7 +111,10 @@ type heldList struct {
 	i int
 }
 
-// newHeldList is an empty list, which costs nothing until it is added to.
+// newHeldList is an empty list, which costs nothing until it is added to. A value stays
+// where it was added: put in another order, one that came since the last collection could
+// lie where that has looked, and be passed over. What sorts holds what it sorts with
+// holdValues (internal/cmd/rootcheck, -args).
 func (r *Runtime) newHeldList() heldList {
 	r.newHeld()
 	return heldList{r, len(r.held) - 1}
@@ -152,7 +167,12 @@ func (r *Runtime) HoldValue(v Value) { r.heap.PinValue(v.HeapValue()) }
 
 // HoldValues keeps the values of a list that does not grow, whichever they
 // are as a collection comes, until the scope that is open is closed.
-func (r *Runtime) HoldValues(vs []Value) { r.holdValues(vs) }
+func (r *Runtime) HoldValues(vs []Value) {
+	if len(vs) != 0 {
+		e := r.newHeld()
+		e.values, e.written = vs, true
+	}
+}
 
 // HoldKeys keeps the names of a list of keys, which are numbers used again
 // once nothing has the names, until the scope that is open is closed.
@@ -192,17 +212,21 @@ func visitValues(v *heap.Visitor, vs []Value) {
 	}
 }
 
-// traceHeld visits all that is held. It is a root read whole at every
-// collection, so that no store into it needs a barrier.
+// traceHeld visits what is held. It is a root, so that no store into it needs a
+// barrier.
 func (r *Runtime) traceHeld(v *heap.Visitor) {
 	for _, p := range r.hostHeld {
 		p.TracePayload(v)
 	}
 	for i := range r.held {
-		if e := &r.held[i]; e.refs != nil {
+		switch e := &r.held[i]; {
+		case e.complete && e.seen.from(v, 1) != 0:
+		case e.refs != nil:
 			e.refs.traceHeld(v)
-		} else {
+		case e.written:
 			visitValues(v, e.values)
+		default:
+			visitValues(v, e.values[e.seen.from(v, len(e.values)):])
 		}
 	}
 }

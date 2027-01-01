@@ -141,6 +141,7 @@ type Heap struct {
 	stacks           []*ValueStack
 	handleVals       []Value
 	handleValHigh    int
+	handlesSeen      int // how many of handleVals the last collection visited
 	handleAtoms      []uint32
 	handleAtomHigh   int
 	hostRoots        hostRootTable
@@ -239,10 +240,7 @@ type Heap struct {
 	// OnVisitedWhole tells the check of what is remembered (Checks) which
 	// records and which payloads every minor collection visits, remembered or
 	// not.
-	OnVisitedWhole func(record func(table RecordTable, id uint32), payload func(p Payload))
-	// OnSeenRoots tells it what the runtime's own lists have that the next minor
-	// collection passes over, since the last one visited it.
-	OnSeenRoots      func(v *Visitor, entry func(list string, i int))
+	OnVisitedWhole   func(record func(table RecordTable, id uint32), payload func(p Payload))
 	OnRememberedScan func(owner Ref)             // optional test hook for scan counts
 	InFrame          func() bool                 // whether a frame runs or a call of Go's is made, whose Go code may hold references in variables
 	StackAtom        func(v *Visitor, id uint32) // visits id, a word of the goroutine's stack, if it is an atom

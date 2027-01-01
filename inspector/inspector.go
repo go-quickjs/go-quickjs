@@ -31,8 +31,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -433,6 +435,7 @@ type session struct {
 	runtimeEnabled  bool
 	debuggerEnabled bool
 	objects         map[string]*remote
+	objectsNew      []*remote // those the client was given since the last collection
 	nextObject      int
 	heap            heapProfiler
 	// release ends the hold on the objects, which are the client's until it
@@ -442,11 +445,20 @@ type session struct {
 
 // TracePayload visits the values the client has been given.
 func (c *session) TracePayload(v *heap.Visitor) {
-	for _, r := range c.objects {
+	given := maps.Values(c.objects)
+	if v.PassesSeen() {
+		// The rest is old since the last collection, and nothing writes to it.
+		given = slices.Values(c.objectsNew)
+	}
+	for r := range given {
 		v.VisitValue(r.value.HeapValue())
 		for _, b := range r.scope {
 			v.VisitValue(b.Value.HeapValue())
 		}
+	}
+	if v.Sweeps() {
+		clear(c.objectsNew)
+		c.objectsNew = c.objectsNew[:0]
 	}
 }
 

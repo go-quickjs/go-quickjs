@@ -39,6 +39,8 @@ type zipState struct {
 	// keys are zipKeyed's property keys, one per iterator; zip has none.
 	keys  []Atom
 	keyed bool
+	// How many of iters, padding and keys the last collection visited.
+	itersSeen, paddingSeen, keysSeen seenCount
 }
 
 func (r *Runtime) initIteratorZip(ctor Object) {
@@ -93,6 +95,7 @@ func (r *Runtime) initIteratorZip(ctor Object) {
 						return Undefined, rt.closeZip(z, err)
 					}
 					z.padding[i] = v
+					z.paddingSeen.wrote(i)
 					rt.heap.ObjectBarrier(heap.Ref(o))
 				}
 			}
@@ -279,6 +282,7 @@ func (r *Runtime) zipPadding(owner Object, z *zipState, padding Value) error {
 			return nil
 		}
 		z.padding[i] = v
+		z.paddingSeen.wrote(i)
 		r.heap.ObjectBarrier(heap.Ref(owner))
 	}
 	if err := r.closeIteratorErr(iter); err != nil {

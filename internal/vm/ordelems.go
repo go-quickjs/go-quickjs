@@ -24,12 +24,33 @@ type ordElems struct {
 	top   uint32
 	ver   uint32
 	room  int32
+	wrote *writtenAt // the indices, or nil for any
+}
+
+// noteAt is that i was given a reference.
+func (e *ordElems) noteAt(i uint32) {
+	if e.wrote != nil {
+		e.wrote.note(i, int(e.n))
+	}
 }
 
 // TracePayload traces all values stored inside an ordElems record.
 func (e *ordElems) TracePayload(v *heap.Visitor) {
 	if e == nil {
 		return
+	}
+	if e.wrote == nil && e.n >= writtenLeast && v.Sweeps() {
+		e.wrote = new(writtenAt)
+	}
+	if e.wrote != nil {
+		if at, some := e.wrote.from(v, int(e.n)); some {
+			for _, i := range at {
+				if val, ok := e.get(i); ok {
+					v.VisitValue(val.HeapValue())
+				}
+			}
+			return
+		}
 	}
 	for _, val := range e.dense {
 		if !isHole(val) {
@@ -122,6 +143,7 @@ func (e *ordElems) set(r *Runtime, i uint32, v Value) bool {
 		if _, ok := e.dict[i]; ok {
 			e.dict[i] = v
 			if v.IsHeapRef() && e.owner != heap.RefNull {
+				e.noteAt(i)
 				r.heap.ObjectBarrier(e.owner)
 			}
 			return true
@@ -133,6 +155,7 @@ func (e *ordElems) set(r *Runtime, i uint32, v Value) bool {
 	}
 	e.dense[i] = v
 	if v.IsHeapRef() && e.owner != heap.RefNull {
+		e.noteAt(i)
 		r.heap.ObjectBarrier(e.owner)
 	}
 	return true
@@ -140,6 +163,7 @@ func (e *ordElems) set(r *Runtime, i uint32, v Value) bool {
 
 func (e *ordElems) put(r *Runtime, i uint32, v Value) {
 	if v.IsHeapRef() && e.owner != heap.RefNull {
+		e.noteAt(i)
 		r.heap.ObjectBarrier(e.owner)
 	}
 	if e.dict != nil {
@@ -404,6 +428,8 @@ func keepRecordNames[_ any](r *Runtime, s *shape, c *forInKeys) {
 	}
 }
 
+// copyFrom fills the new record e, of which no collection has seen anything:
+// it notes no places (e.wrote), and all of e is read.
 func (e *ordElems) copyFrom(f *ordElems) {
 	if f.dict != nil {
 		e.dict = make(map[uint32]Value, len(f.dict))

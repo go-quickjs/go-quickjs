@@ -134,10 +134,7 @@ func init() {
 		m.hostLocals = locals
 		r.touchModule(m)
 		m.hostEval = h.Evaluate
-		if r.modules == nil {
-			r.modules = make(map[string]*Module)
-		}
-		r.modules[h.Name] = m
+		r.addModule(h.Name, m)
 		return m
 	}
 	hostNoJSON = func(r *Runtime, o Object) bool {

@@ -5,6 +5,8 @@ package vm
 import (
 	"sync"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestJITLazyFramesFromRecords holds the frames Go makes of the levels a
@@ -101,5 +103,49 @@ func TestJITLazyFramesFromRecords(t *testing.T) {
 				t.Logf("%d put-off levels made, %d with the function their caller's call found, %d depth words checked at the traces", levels, fromRecords, depths)
 			})
 		})
+	}
+}
+
+// TestJITRootsWalkedOverPutOffFrames holds a walk of the runtime's roots, below native
+// levels whose frames a call of Go put off, to the one that follows it: the first has
+// the frames made, and is given what the second is, a derived constructor's this too,
+// which is in a cell of the runtime's.
+func TestJITRootsWalkedOverPutOffFrames(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitStress = jitStressConfig{threshold: true}
+	made, bound := 0, 0
+	r.defMethod(r.global, "look", 0, func(*Runtime, Value, []Value) (Value, error) {
+		walk := func() (n int) {
+			r.traceHeapRoots(r.heap.Probe(func(heap.Ref) { n++ }))
+			return n
+		}
+		r.heap.MemoryStats() // takes in what native code allocated
+		was := r.jit.lazyMade
+		first := walk()
+		made += int(r.jit.lazyMade - was)
+		for i := range r.frameDepth {
+			if f := r.frameAt(i); f.thisRef != nil && i < len(r.thisCells) && f.thisRef == &r.thisCells[i] && f.thisRef.value.IsObject() {
+				bound++
+			}
+		}
+		if second := walk(); first != second {
+			t.Errorf("a walk gives %d references and the next one %d", first, second)
+		}
+		return Undefined, nil
+	})
+	stressRun(t, r, `
+		class A { constructor(k) { this.a = k } }
+		class B extends A { constructor(k) { super(k); this.b = below(k) } }
+		class C extends B { constructor(k) { super(k); this.c = k } }
+		function below(k) { if (k < 0) look(); return k }
+		function one(k) { return new C(k).c }
+		for (let i = 0; i < 3000; i++) one(i)
+		for (let i = 0; i < 5; i++) one(-1)`)
+	if made == 0 || bound == 0 {
+		t.Errorf("%d walks had frames made, with %d of a constructor whose this is bound", made, bound)
 	}
 }

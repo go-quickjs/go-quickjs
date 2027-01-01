@@ -607,7 +607,23 @@ that need none, each with its reason; `testdata/barriers` is its sample. An exce
 names one write, by the function and the field, with `, told` where a barrier is told
 but not on every way, or late, and a number from the second to one field on: another
 write in the same function is found. To put a reference into a map as a key is a write,
-whatever value goes with it.
+whatever value goes with it. A write that begins at the runtime needs no barrier, as
+every collection reads that whole, but for one into a field of the current realm which
+its tracer visits for some collections alone (`passed`); there an entry in the realm's
+list of what is new (`newRoots`) tells it as well.
+
+```sh
+go run ./internal/cmd/rootcheck -args -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+```
+
+With `-args` it lists instead each write of a built-in into the slice of arguments it is
+given, by itself or by a function it gives them to: an element set, its address taken, a
+`copy`, `clear`, `append` or sort. A built-in is each function that takes what a
+`NativeFunc` does, a leaf's and a constructor's too, in package vm and in those that use
+it. And it lists each such write into what a `heldList`, which grows while the collector
+reads it, has so far. Both lists are held empty, with no exception; `testdata/args` is
+the sample. It does not see a write by a function that is called through a variable. An
+embedder's own Go function is given what the arguments are converted to, not the slice.
 
 ```sh
 go run ./internal/cmd/rootcheck -names -tags quickjs_jit

@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // keepRegistry has the realm of reg's callback keep reg, which a registration
 // has just been made in (watchForCollection). Registries with no live cells
 // left are dropped as the set doubles.
@@ -23,9 +25,12 @@ func keepRegistry[_ any](r *Runtime, reg Object) {
 	if re.finalizing == nil {
 		re.finalizing = map[Object]struct{}{}
 	}
-	re.finalizing[reg] = struct{}{}
-	if re != r.Realm {
-		r.touchRealm(re) // no collection visits it for being current
+	if _, ok := re.finalizing[reg]; !ok {
+		re.finalizing[reg] = struct{}{}
+		re.realmRootsNew.add(heap.Ref(reg))
+		if re != r.Realm {
+			r.touchRealm(re) // no collection visits it for being current
+		}
 	}
 }
 

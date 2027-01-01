@@ -27,7 +27,7 @@ func (r *Runtime) keepDuringJob(v Value) {
 func (r *Runtime) releaseKeptValues() {
 	if len(r.keptAlive) > 0 {
 		clear(r.keptAlive)
-		r.keptAlive = r.keptAlive[:0]
+		r.keptAlive, r.keptSeen = r.keptAlive[:0], 0
 	}
 }
 
@@ -47,7 +47,8 @@ func (r *Runtime) OnObjectCollected(o Object, fn func()) {
 }
 
 // pendingCleanup is a finalization registration whose target has been
-// collected, waiting to be delivered between jobs.
+// collected, waiting to be delivered between jobs, or one that no collection has
+// looked at yet (runtimeTail's registered).
 type pendingCleanup struct {
 	registry Object
 	cell     *finalizationCell
@@ -87,88 +88,77 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	if len(r.asmHeaps) > 0 {
 		r.sweepAsmHeaps(isLive)
 	}
-	if len(r.weakRefs) > 0 {
-		kept := r.weakRefs[:0]
-		for _, o := range r.weakRefs {
-			if o == 0 || !isLive(heap.Ref(o)) {
-				continue
-			}
-			if d, ok := r.objData(o).(*weakRefData); ok {
-				if d.target.IsHeapRef() && !isLive(d.target.HeapValue().Ref()) {
-					d.target = Undefined
-				}
-				if !d.target.IsUndefined() {
-					kept = append(kept, o)
-				}
-			}
-		}
-		clear(r.weakRefs[len(kept):])
-		r.weakRefs = kept
+	// Of these lists, whose length a script decides, a minor collection looks at what
+	// they were given since the last one alone. It frees what is young, and what an
+	// entry names was there as it was made: all that the last collection left is old.
+	if isMajor {
+		r.weakRefsSeen, r.finalizersSeen, r.objFinalizersSeen = 0, 0, 0
 	}
+	r.weakRefs = keepSince(r.weakRefs, &r.weakRefsSeen, func(o Object) bool {
+		if o == 0 || !isLive(heap.Ref(o)) {
+			return false
+		}
+		d, ok := r.objData(o).(*weakRefData)
+		if ok && d.target.IsHeapRef() && !isLive(d.target.HeapValue().Ref()) {
+			d.target = Undefined
+		}
+		return ok && !d.target.IsUndefined()
+	})
 
 	// 2. Sweep FinalizationRegistry objects.
-	if len(r.finalizers) > 0 {
-		kept := r.finalizers[:0]
-		for _, o := range r.finalizers {
-			if o == 0 || !isLive(heap.Ref(o)) {
-				continue
-			}
-			kept = append(kept, o)
-			d, ok := r.objData(o).(*finalizationData)
-			if !ok {
-				continue
-			}
+	sweepCell := func(o Object, c *finalizationCell) {
+		if c.unregistered {
+			return
+		}
+		if !c.queued && c.target.IsHeapRef() && !isLive(c.target.HeapValue().Ref()) {
+			c.queued = true
+			c.target = Undefined
+			r.pendingCleanups = append(r.pendingCleanups, pendingCleanup{registry: o, cell: c})
+		}
+		if c.hasTok && c.token.IsHeapRef() && !isLive(c.token.HeapValue().Ref()) {
+			c.token = Undefined
+			c.hasTok = false
+		}
+	}
+	r.finalizers = keepSince(r.finalizers, &r.finalizersSeen, func(o Object) bool {
+		if o == 0 || !isLive(heap.Ref(o)) {
+			return false
+		}
+		if d, ok := r.objData(o).(*finalizationData); ok && isMajor {
 			for _, c := range d.cells {
-				if c.unregistered {
-					continue
-				}
-				if !c.queued && c.target.IsHeapRef() && !isLive(c.target.HeapValue().Ref()) {
-					c.queued = true
-					c.target = Undefined
-					r.pendingCleanups = append(r.pendingCleanups, pendingCleanup{
-						registry: o,
-						cell:     c,
-					})
-				}
-				if c.hasTok && c.token.IsHeapRef() && !isLive(c.token.HeapValue().Ref()) {
-					c.token = Undefined
-					c.hasTok = false
-				}
+				sweepCell(o, c)
 			}
 		}
-		clear(r.finalizers[len(kept):])
-		r.finalizers = kept
+		return true
+	})
+	if !isMajor {
+		for _, p := range r.registered {
+			if isLive(heap.Ref(p.registry)) {
+				sweepCell(p.registry, p.cell)
+			}
+		}
 	}
+	clear(r.registered)
+	r.registered = r.registered[:0]
 
 	// 2b. Drop queued cleanups whose registry died so a dead FinalizationRegistry
-	// never keeps a dropped realm alive before runCleanups drains.
-	if len(r.pendingCleanups) > 0 {
-		kept := r.pendingCleanups[:0]
-		for _, p := range r.pendingCleanups {
-			if p.registry == 0 || !isLive(heap.Ref(p.registry)) {
-				continue
-			}
-			kept = append(kept, p)
-		}
-		clear(r.pendingCleanups[len(kept):])
-		r.pendingCleanups = kept
+	// never keeps a dropped realm alive before runCleanups drains. It was alive at the
+	// collection that queued them, and so is old.
+	if isMajor {
+		seen := 0
+		r.pendingCleanups = keepSince(r.pendingCleanups, &seen, func(p pendingCleanup) bool {
+			return p.registry != 0 && isLive(heap.Ref(p.registry))
+		})
 	}
 
 	// 3. Sweep host object finalizers (e.g. Go iterator sequence stops).
-	if len(r.objFinalizers) > 0 {
-		kept := r.objFinalizers[:0]
-		for _, f := range r.objFinalizers {
-			if f.o == 0 || !isLive(heap.Ref(f.o)) {
-				if f.fn != nil {
-					f.fn()
-				}
-				continue
-			}
-			kept = append(kept, f)
+	r.objFinalizers = keepSince(r.objFinalizers, &r.objFinalizersSeen, func(f objFinalizer) bool {
+		live := f.o != 0 && isLive(heap.Ref(f.o))
+		if !live && f.fn != nil {
+			f.fn()
 		}
-		clear(r.objFinalizers[len(kept):])
-		r.objFinalizers = kept
-	}
+		return live
+	})
 
 	// 4. Sweep weak array literal samples, the functions' caches, and the realms'.
 	for _, s := range r.arraySamples {
@@ -209,6 +199,10 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		}
 	}
 	r.keyStringsNew = r.keyStringsNew[:0]
+	r.rootsNew.forget()
+	if r.atoms != nil {
+		r.atoms.symbolsNew.forget()
+	}
 	if r.json != nil && isMajor {
 		for i := range r.json.keys {
 			if r.json.keys[i] != 0 && deadAtom(r.json.keys[i]) {
@@ -220,6 +214,7 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		if re == nil || re.recordDead {
 			continue
 		}
+		re.realmRootsNew.forget()
 		if !isMajor && re.regexpExecDead != nil && sweepRegexpExecLeafHook != nil {
 			// A major's is its record's (realmRecord's SweepRecordWeak).
 			sweepRegexpExecLeafHook(re.regexpExecDead, isLive)
@@ -318,6 +313,23 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	}
 }
 
+// keepSince lets go of the entries of l from *seen on that keep says no of, and sets
+// *seen to how many are left.
+func keepSince[T any](l []T, seen *int, keep func(T) bool) []T {
+	if *seen == len(l) {
+		return l
+	}
+	kept := l[:*seen]
+	for _, e := range l[*seen:] {
+		if keep(e) {
+			kept = append(kept, e)
+		}
+	}
+	clear(l[len(kept):])
+	*seen = len(kept)
+	return kept
+}
+
 // runCleanups invokes queued finalization callbacks between jobs.
 func (r *Runtime) runCleanups() {
 	if len(r.pendingCleanups) == 0 {
@@ -327,8 +339,7 @@ func (r *Runtime) runCleanups() {
 	r.pendingCleanups = nil
 	// The callbacks run script, and what is taken off the list is no root's
 	// any longer: a registry goes with its realm (keepRegistry), and what it
-	// holds for a target that died with the next look at its cells
-	// (pruneRegistries).
+	// holds for a target that died with the next look at its cells (prune).
 	sc := r.heap.OpenHandleScope()
 	defer r.heap.CloseHandleScope(sc)
 	for _, p := range pending {
@@ -346,7 +357,11 @@ func (r *Runtime) runCleanups() {
 		c.hasTok = false
 		c.unregistered = true
 		d, ok := r.objData(p.registry).(*finalizationData)
-		if !ok || !r.isCallable(d.cleanup) {
+		if !ok {
+			continue
+		}
+		d.retired++
+		if !r.isCallable(d.cleanup) {
 			continue
 		}
 		prev := r.asyncCtx
@@ -357,7 +372,11 @@ func (r *Runtime) runCleanups() {
 			r.reportUncaught(err)
 		}
 	}
-	r.pruneRegistries()
+	for _, p := range pending {
+		if d, ok := r.objData(p.registry).(*finalizationData); ok {
+			d.prune(r, p.registry)
+		}
+	}
 }
 
 // reportUncaught hands the host an exception a job threw that nothing can
@@ -373,6 +392,7 @@ func (r *Runtime) reportUncaught(err error) {
 // weak sweeping and keeps the registry alive while its callback's realm is live.
 func (r *Runtime) watchForCollection(reg Object, cell *finalizationCell, _ Value) {
 	cell.registry = reg
+	r.registered = append(r.registered, pendingCleanup{registry: reg, cell: cell})
 	keepRegistry[struct{}](r, reg)
 	r.heap.ObjectBarrier(heap.Ref(reg))
 }

@@ -8,6 +8,7 @@ type Visitor struct{}
 
 func (*Visitor) VisitValue(Value)        {}
 func (*Visitor) VisitRecord(int, uint32) {}
+func (*Visitor) PassesSeen() bool        { return false }
 
 type Runtime struct {
 	*Realm
@@ -19,9 +20,39 @@ type Realm struct {
 	proto    Value
 	recordID uint32
 	count    Value // which no tracer reads
+	// These a minor collection passes over, but for what is new.
+	names    map[string]*Realm
+	kept     map[Object]bool
+	found    []Value
+	keptNew  newRoots
+	everSeen Value
 }
 
-func (re *Realm) TraceRecord(v *Visitor) { v.VisitValue(re.proto) }
+type newRoots []Object
+
+func (n *newRoots) add(o Object) { *n = append(*n, o) }
+
+func (re *Realm) TraceRecord(v *Visitor) {
+	v.VisitValue(re.proto)
+	if v.PassesSeen() {
+		v.VisitValue(re.everSeen)
+	} else {
+		for _, r := range re.names {
+			v.VisitRecord(0, r.recordID)
+		}
+		for o := range re.kept {
+			v.VisitValue(Value(o))
+		}
+		re.finds(func(x Value) { v.VisitValue(x) })
+	}
+	v.VisitValue(re.everSeen)
+}
+
+func (re *Realm) finds(f func(Value)) {
+	for _, x := range re.found {
+		f(x)
+	}
+}
 
 type member struct {
 	fn   Value
@@ -196,6 +227,31 @@ func (r *Runtime) realms(re *Realm, v Value) {
 	r.Realm = re // want
 	r.collect()
 	r.Realm = re
+	r.touch(re)
+}
+
+// What some collections pass over is told of in the current realm too, where the list
+// of what is new does as well, and in another its barrier alone.
+func (r *Runtime) passed(o Object, re *Realm, v Value) {
+	r.names["x"] = re   // want
+	r.kept[o] = true    // want
+	r.found = []Value{} // no reference
+	l := r.found
+	l[0] = v // want
+	r.everSeen, r.proto = v, v
+	delete(r.kept, o)
+	r.names = map[string]*Realm{}
+	r.collect()
+	r.names["x"] = re
+	r.touch(r.Realm)
+	r.collect()
+	r.kept[o] = true
+	r.keptNew.add(o)
+	r.collect()
+	re.kept[o] = true // want
+	re.keptNew.add(o)
+	r.collect()
+	re.kept[o] = true
 	r.touch(re)
 }
 

@@ -1172,18 +1172,58 @@ The roots are:
 No other realm, template or compiled code is a root. WebAssembly's calls that
 are running or suspended lead to [what they hold](#webassembly).
 
-**What a script adds to without end, a minor collection does not read whole.** A
-script may queue a hundred thousand jobs before the first runs, over which some
-thirty minor collections come: were each to look at every job, their work would
+**The lists that a script adds to without end** a minor collection does not read
+whole. A script may queue a hundred thousand jobs before the first runs, over which
+some thirty minor collections come: were each to look at every job, their work would
 grow with the square of their number. What a collection has visited is old, so
-that such a list notes how many of its entries the last one saw (`seenRoots`),
-and the next minor one begins past them. That holds as nothing writes to an entry
-again: a job that waits is what it was as it was queued, and a request that an
-async generator is given meanwhile tells the barrier of the generator. A major
-collection visits all. `TestRootsOfAMinorDoNotGrow` counts what each kind of
-collection is given with N entries and with twice as many, and a heap that checks
-[what is remembered](#checking-the-collector) looks at the entries passed over
-too (`OnSeenRoots`).
+that a list notes how many of its entries the last one saw (`seenCount`), and the
+next minor one begins past them. That holds as nothing writes to an entry again: a
+job that waits is what it was as it was queued, and a request that an async
+generator is given meanwhile tells the barrier of the generator. A table, whose
+newest entries are nowhere together, keeps a list of what it was given since
+(`newRoots`): the symbols of `Symbol.for` and those that are keys, the promises of
+`Atomics.waitAsync`, a realm's registries and its templates.
+
+The same goes for a list that one object owns, which a write puts into the
+remembered set whole: the reactions of a promise for which a thousand functions
+wait, an async generator's requests, a registry's cells, the resources of a stack,
+the iterators and the values an iterator helper has. What is written in no order,
+an object's index keys and the results of `Promise.all`, notes which entries were
+given something (`writtenAt`), up to as many as there are.
+
+The handles are a list of their own: one that is set, or pinned where a scope was
+closed, is below what the last collection saw, and takes the number down
+(`handlesSeen`). What [Go's memory holds](#what-gos-memory-holds) says of itself what is new
+in it: a list whose length is settled, or that grows, by its `seenCount`, as a sort only
+moves the values that it has; a structure that is complete is read once
+(`holdComplete`); one that goes on being filled keeps a list of the new, as a clone does
+of the objects it has met. The lists that a host package holds it may write to at any time, so
+that they are read whole (`HoldValues`).
+
+A mark that is open is no collection, and has seen another part of such a list.
+[`handOn`](#marking-in-steps) says how it learns of the rest.
+
+A major collection visits all. `TestSeenListsAreNotReadAgain` counts what each kind
+of collection is given with N entries and with twice as many. A heap that checks
+[what is remembered](#checking-the-collector) gives a visitor all that the roots,
+and each owner and record that is remembered, lead to, and another what a minor
+collection is given: a young object that the first meets more often is one that
+the collection would pass over. So it finds a fault in any such list, without
+knowing of the list. What it cannot see are lists that a minor collection reads by
+another that holds what is new, where a visitor that looks is given all: the sources
+of the RegExps the runtime keeps (traced references), the texts of keys
+(`keyStringsNew`) and what the JIT's code names (`jitYoung`). The minor verifier
+looks at these, and the checks of traced references and of the JIT's lists.
+
+The lists behind [weak references](#weak-references), which are no roots, are looked
+through in the same way. The `this` that an arrow made before `super()` keeps is no
+object, so that the binding of it tells no owner: `Runtime.unboundThis` lists such
+bindings for the next collection as the arrow is made, as a collection finds one
+unbound in a frame, and as an arrow calls `super()` after its constructor has returned
+(`listUnboundThis`).
+
+The slots of [public values](#public-values) are not among these: a minor collection
+reads them whole.
 
 ### The value stack
 
@@ -1677,8 +1717,9 @@ reaches a safepoint, says so (internal/vm/heldrefs.go): `hold` a structure
 that visits its own references (`traceHeld`), `holdValues` a list whose
 length is settled, `newHeldList` one that grows, `holdPayload` the state of
 an object not made yet, `holdThrown` an exception's value, `heap.PinValue`
-one value. What is held is read at each collection until the scope it was
-held in is closed. A built-in's scope is that of its call: every call of one,
+one value. A structure that nothing is written into any more is held by
+`holdComplete`. What is held is kept until the scope it was held in is
+closed; a minor collection reads [what is new in it](#roots). A built-in's scope is that of its call: every call of one,
 from any tier, goes through `Runtime.callNative`
 (`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
 every way out (`openHeld`, `closeHeld`); a host package does so by
@@ -2357,7 +2398,12 @@ minor collection forgets them:
 
 - an old object that was written is scanned again if the mark has reached it; if
   it has not, it will be scanned as it is then. Of a large store the dirty cards
-  are enough;
+  are enough. A payload's list that notes what it was given since the last
+  collection ([Roots](#roots)) is not read again. What is new in it the minor
+  collection finds, and it alone, and as it scans such an object that the mark has
+  reached it notes each reference for the mark, in the same pause. The rest was
+  there as the mark came to the object, or was new to an earlier minor collection
+  since, which did the same;
 - where such an object is not reached but its table of properties is, which only
   a word on the stack leads to, the table is scanned again;
 - a touched record that the mark has been at is traced again;
@@ -2418,6 +2464,27 @@ holds it.
 | inline caches, feedback, what compiled code names | lists of the runtime's: what was filled since the mark was opened, which the last step visits (below) |
 | weak tables, caches of strings | nothing: asked at the end, and what they give out is on the stack |
 | an immortal object | never written: its page is read-only |
+
+**What a minor collection passes over**, as it frees none of that kind or none that is
+old, it does not tell the mark of either. So it passes over something only where the
+write into it tells the mark by itself, or where the last step reads it whole; a
+minor collection that visited all, only so that the mark is told, would cost what the
+passing over saves. These are all there are:
+
+| Passed over | What tells the mark |
+|---|---|
+| a realm's modules | the write (`addModule`): the realm is a record, and touched |
+| a realm's registries and templates, but the new ones | the minor collection visits the new, where the realm is current; a write into another realm touches it (`keepRegistry`), and so does leaving one (`popRealm`) |
+| what is not new in a payload's list | [above](#marking-in-steps): each entry was new to one minor collection |
+| handles' atoms and what is not new in the handles, in held lists, in the runtime's queues and tables; the modules a fetch has met; the keys `JSON.stringify` was asked for; the RegExps the runtime keeps; code that runs, was retired or is held to be given out (`jitState`) | they are roots, and the last step reads all of each. What is taken from one before that and put elsewhere, the holder there is told of |
+| the texts of keys, results of `RegExp.prototype.exec` that may be used again (`reuseTable`) | nothing: they are weak, and the last step's sweep asks of each, as no look ahead passes by a realm |
+| the layouts that caches name; what compiled code and its feedback name | the lists of what was filled since the mark was opened |
+| WebAssembly's objects | the last step walks them again (`WalksFrom`) |
+
+`rootcheck -barriers` knows the first two: a realm's field that not every collection
+visits is told of like any other record's, although the realm that is current is a
+root. `TestModulesDuringOpenMark` and `TestRegistryOfAnotherRealmsCallback` add to
+each while a mark is open that has been through the realm.
 
 **The end.** Once the lists are empty, the roots, the goroutine's stack and the
 ephemeron tables are read and followed, in steps again (`stepOn`), until that
@@ -2631,6 +2698,13 @@ content with the end of the mark that is open.
   (`TestHeapFinalizationStrongHolding`).
 - **`WeakRef`** targets, unregistered symbols among them, are cleared when
   dead, but not in the turn that made or read them (`keptAlive`).
+- **Their lists** (`weakRefs`, `finalizers`, `objFinalizers`) a minor collection looks
+  through from where the last one ended, and of the registries' cells at those made since
+  (`registered`): it frees what is young, and all that the last collection left is old.
+  A major one looks at all. A registration whose callback has run stays in its registry
+  until half of them have (`finalizationData.prune`), so that a program which registers and
+  loses objects all the time does not have the list read for each one
+  (`TestWeakListsOverCollections`).
 - **Weak tables in Go** ([swept](#references-outside-the-heap)) lose their dead
   entries at every collection, minor ones too, or a `Ref` would name whatever
   fills the hole.
@@ -2644,9 +2718,10 @@ that its payload names, written with the element barrier. The hash index is
 Go's and has no reference. Entries hash by `Ref` or by content, which no
 collection changes (`TestHeapLargeMapOneInsert`).
 
-Scanned whole are a generator's registers, a promise's reactions, an
-iterator's state and a mapped arguments object. Each is as long as one frame,
-or one list the program walks itself.
+Scanned whole are a generator's registers, a mapped arguments object and what a
+bound function was given, each no longer than one frame or one call's arguments.
+Other lists of a payload [note what they were given since the last
+collection](#roots).
 
 ### When a call ends abnormally
 

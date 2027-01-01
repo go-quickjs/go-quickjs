@@ -1191,6 +1191,9 @@ func (m *memoryMeter) elemRecord(e *ordElems) {
 		m.values(e.dense)
 	}
 	m.total += int64(len(e.dict)) * (valueSize + 8)
+	if w := e.wrote; w != nil {
+		m.total += int64(unsafe.Sizeof(*w)) + int64(cap(*w))*4
+	}
 	for _, v := range e.dict {
 		if v.meterVisit() {
 			m.value(v)

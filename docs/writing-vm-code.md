@@ -85,8 +85,8 @@ payload or a record that no barrier is told of (section 3); `-views` and
 ## 2. What Go code holds
 
 What has a reference in Go's memory over such a call says so
-(`internal/vm/heldrefs.go`), and is read at each collection until the scope it
-said it in is closed:
+(`internal/vm/heldrefs.go`), and is kept until the scope it said it in is
+closed:
 
 ```go
 sc := r.openHeld()
@@ -103,10 +103,23 @@ for {
 
 - **`holdValues`** for a list whose length is settled, **`newHeldList`** for
   one that grows, **`hold`** for a structure that visits its own references
-  (`traceHeld`), **`holdPayload`** for the state of an object not made yet,
+  (`traceHeld`), **`holdComplete`** for one that nothing is written into while it
+  is held, **`holdPayload`** for the state of an object not made yet,
   **`holdThrown`** for the value of an exception, `r.heap.PinValue` and
   `r.heap.PinAtom` for one value or atom (`r.pinKey` for a property key, which
   may be an index and no atom).
+- **A held list is given nothing new but by `add`.** A minor collection reads
+  what came since the last one, so that a value stored into a list that is held,
+  which is held nowhere else, would be passed over. Moving its values about, as
+  a sort does, is no such store in a list whose length is settled. A list that
+  grows (`newHeldList`) is not put in another order: a value that came since would
+  move to where the last collection has looked. A sort of it holds it anew, with
+  `holdValues`, or sorts a copy.
+- **Nobody writes into the arguments they are given.** They are the caller's, and may lie
+  in a register or in a handle's place that a collection has seen, which is not told of
+  another value put there. A built-in that gives an argument a default or converts it
+  does so in a variable, or in a list of its own; so does what it gives them to. An append
+  to them writes past their end. `rootcheck -args` finds both (`docs/tools.md`).
 - **A built-in has a scope**, that of its call: every call of one goes through
   `Runtime.callNative` (`TestBuiltinsRunInOnePlace`). A job and a host's entry
   have one too. Anything else opens one and closes it on every way out: an
@@ -165,6 +178,17 @@ program from a weak name into a held one, and `programTemplate` runs `keyTold`
 as it sets it. `rootcheck -barriers` does not see that kind, since no reference
 is written; only the look of `QJS_GC_VERIFY_MINOR` finds it, and only in a run
 that sets the flag.
+
+**What a minor collection leaves out because it frees none of that kind** -- a
+record, an atom, what is old -- **is left out only where no mark is open, or where
+the write tells the mark by itself.** Such a tracer asks `Visitor.PassesSeen` or
+`IsMajor`. What a minor collection visits of the runtime's roots it tells an open mark
+of, so that a write there needed no word for as long as each visited all: with the
+visit goes the word. A root's own list is read whole by the mark's last step, and needs
+none; a record's field, a realm's too, is not, once the mark has been at the record,
+and has its writer call the barrier. Each such place stands in
+[the design's table](engine-heap-design.md#marking-in-steps); a new one is added there,
+with a test that writes into it while a mark is open.
 
 **Nothing that may collect lies between the write and its barrier,** in whichever
 order they come. An allocation does not collect; a call of a function does, a

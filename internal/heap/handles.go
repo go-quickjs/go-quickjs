@@ -28,6 +28,7 @@ func (hdl Handle) Get(h *Heap) Value {
 // Set updates the rooted Value stored in this Handle.
 func (hdl Handle) Set(h *Heap, v Value) {
 	h.handleVals[hdl.idx] = v
+	h.handlesSeen = min(h.handlesSeen, hdl.idx)
 }
 
 // HandleScope records marks into the value and atom root stacks. Closing the
@@ -49,6 +50,7 @@ func (h *Heap) OpenHandleScope() HandleScope {
 func (h *Heap) CloseHandleScope(scope HandleScope) {
 	if scope.valMark < len(h.handleVals) {
 		h.handleVals = h.handleVals[:scope.valMark]
+		h.handlesSeen = min(h.handlesSeen, scope.valMark)
 	}
 	if scope.atomMark < len(h.handleAtoms) {
 		h.handleAtoms = h.handleAtoms[:scope.atomMark]
@@ -65,6 +67,7 @@ func (h *Heap) HandleMarks() (valLen, atomLen int) {
 func (h *Heap) RestoreHandleMarks(valLen, atomLen int) {
 	if valLen < len(h.handleVals) {
 		h.handleVals = h.handleVals[:valLen]
+		h.handlesSeen = min(h.handlesSeen, valLen)
 	}
 	if atomLen < len(h.handleAtoms) {
 		h.handleAtoms = h.handleAtoms[:atomLen]
@@ -125,11 +128,21 @@ func (h *Heap) prepareAndTraceHandles(v *Visitor, mutateState bool) {
 			h.handleAtomHigh = len(h.handleAtoms)
 		}
 	}
-	for _, val := range h.handleVals {
-		v.VisitValue(val)
+	if v.PassesSeen() {
+		// What the last collection visited is old, and this one frees no atom.
+		for _, val := range h.handleVals[h.handlesSeen:] {
+			v.VisitValue(val)
+		}
+	} else {
+		for _, val := range h.handleVals {
+			v.VisitValue(val)
+		}
+		for _, id := range h.handleAtoms {
+			v.VisitAtom(id)
+		}
 	}
-	for _, id := range h.handleAtoms {
-		v.VisitAtom(id)
+	if mutateState && v.Sweeps() {
+		h.handlesSeen = len(h.handleVals)
 	}
 }
 

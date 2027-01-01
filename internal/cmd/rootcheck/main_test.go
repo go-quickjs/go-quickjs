@@ -735,7 +735,8 @@ func TestBarrierSample(t *testing.T) {
 	r := barrierRules{
 		rules:   rules{refs: set("Value", "Object"), sinks: set("Runtime.collect")},
 		tracers: set("TracePayload", "TraceRecord"), barriers: set("barrier", "touch", "attach"), records: set("Realm"),
-		swept: set("site"), roots: set("Runtime"), makers: set("made", "handed", "copied"),
+		swept: set("site"), roots: set("Runtime"), passed: set("Realm"), newRoots: set("newRoots.add"), parts: set("Realm.finds"),
+		makers: set("made", "handed", "copied"),
 		shares: map[string][]string{"handed": {"keys", "index"}, "copied": {"index"}}, writers: set("give", "payload.setOne"), blanks: set("None"), current: "Realm",
 		except: map[string]string{"Runtime.known, payload.TracePayload: one": "a sample's"},
 	}
@@ -944,5 +945,62 @@ func TestParserReachesNoCollection(t *testing.T) {
 	}
 	for name := range collects {
 		t.Errorf("there is no function %s", name)
+	}
+}
+
+// TestNobodyWritesIntoWhatItIsGiven fails for each built-in that writes into its
+// arguments, the packages' that use package vm too, and for each function that writes
+// into a list the collector reads as it grows (args.go).
+func TestNobodyWritesIntoWhatItIsGiven(t *testing.T) {
+	if testing.Short() {
+		t.Skip("type-checks package vm and those that use it")
+	}
+	t.Parallel()
+	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
+		t.Run("tags="+tags, func(t *testing.T) {
+			t.Parallel()
+			p, err := loaded(tags, "internal/vm", around...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, all := checkArgs(p, "NativeFunc")
+			if all < 500 {
+				t.Errorf("found %d built-ins", all)
+			}
+			gathered, give := checkGathered(p, "heldList.values")
+			if give < 5 {
+				t.Errorf("found %d functions that give a list that grows", give)
+			}
+			for _, w := range append(found, gathered...) {
+				t.Error(w.String(p))
+			}
+		})
+	}
+}
+
+// TestArgsSample holds what the two find to the lines of testdata/args that say so.
+func TestArgsSample(t *testing.T) {
+	t.Parallel()
+	p, err := loadAll(filepath.Join("testdata", "args"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join("testdata", "args", "sample.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wants, got []string
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(l, "// want") {
+			wants = append(wants, "sample.go:"+strconv.Itoa(i+1))
+		}
+	}
+	args, _ := checkArgs(p, "NativeFunc")
+	gathered, _ := checkGathered(p, "list.values")
+	for _, w := range append(args, gathered...) {
+		got = append(got, strings.Join(strings.Split(w.String(p), ":")[:2], ":"))
+	}
+	if !slices.Equal(got, wants) {
+		t.Errorf("found %q\nwant %q", got, wants)
 	}
 }

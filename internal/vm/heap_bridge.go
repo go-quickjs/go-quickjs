@@ -185,10 +185,8 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	h.LookPart = r.lookPart
 	h.TraceFilled = r.traceFilledCaches
 	h.SweepFilled = r.sweepFilledCaches
-	if checks.Poison {
-		h.NamesTold = r.namesTold
-		h.NamedWhere = r.namedWhere
-	}
+	h.NamesTold = r.namesTold // asked where the heap poisons, from now on or later (SetChecks)
+	h.NamedWhere = r.namedWhere
 	h.OwnLayout = func(layout uint32) bool {
 		s := r.shapeByID(layout)
 		return s != nil && sharedLayout(s) == nil
@@ -231,7 +229,6 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		}
 	}
 	h.OnVisitedWhole = r.visitedWhole
-	h.OnSeenRoots = r.seenRootsOf
 	st.SyncTop = func() (uint32, uint32) {
 		return uint32(r.stackTop), uint32(r.stackHigh)
 	}

@@ -2705,6 +2705,7 @@ func (r *Runtime) initSymbolBuiltins() {
 		}
 		sym := rt.newRegisteredSymbol(key)
 		rt.symbolRegistry[key] = sym
+		rt.rootsNew.add(heap.Ref(sym))
 		return Sym(sym), nil
 	})
 
