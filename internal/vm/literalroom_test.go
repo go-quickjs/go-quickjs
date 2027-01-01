@@ -100,7 +100,7 @@ func TestEmptySiteAllocations(t *testing.T) {
 					t.Fatalf("got %v, %v", v, err)
 				}
 			}) / n
-			if per > 3.05 {
+			if skipUnlessAllocsOrdinary(t); per > 3.05 {
 				countErrorf(t, "%.3f allocations an object, want 3", per)
 			}
 		})

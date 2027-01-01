@@ -3508,6 +3508,8 @@ func (in *jitInline) holdsDead(isLive func(uint32) bool) bool {
 			continue
 		}
 		if was, now := w.p, *w; was != (weak.Pointer[closure]{}) {
+			// sharecheck: one field before and after its own sweep, which only
+			// empties it (TestJITLearnedClosureOfDeadCellLetGo).
 			if now.sweep(isLive); now.p != was {
 				return true
 			}

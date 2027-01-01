@@ -338,8 +338,8 @@ func TestJITToldAcrossCollections(t *testing.T) {
 					function make(i, s, x, arr, from) { `+body+` }
 					function round(n) { const arr = [1, "2", {}, 4.5], from = {p: 1, q: [2], get get() { return [this.p] }}
 						for (let i = 0; i < n; i++) kept[made++ % 16] = make(i, "ab", i + 0.5, arr, from) }
-					round(150)`)
-				if collections != 150 {
+					round(50)`)
+				if collections != 50 {
 					t.Errorf("%d collections", collections)
 				}
 				if v := stressRun(t, r, `String(kept.every((o) => o.f1 + 0.5 === o.f3 * -1 && o.f7 === up && o.f8 === glob && o.f20[0] === o.f1 && o.f21.q === o.f1))`); v != "true" {

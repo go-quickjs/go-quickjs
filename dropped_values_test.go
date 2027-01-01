@@ -36,7 +36,7 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 		{"arrays", fmt.Sprintf(`new Array(%d).fill(1.5)`, size/8)},
 		{"typed arrays", fmt.Sprintf(`new Uint8Array(%d)`, size)},
 		{"closures", fmt.Sprintf(`(a => () => a)(new Array(%d).fill(1.5))`, size/8)},
-		{"objects", `Array.from({length: 4e4}, (_, i) => ({i, s: i + 0.5}))`},
+		{"objects", `Array.from({length: 1e4}, (_, i) => ({i, a: i + 0.5, b: i, c: i, d: i, e: i, f: i, g: i, h: i, j: i, k: i, l: i, m: i, n: i}))`},
 	} {
 		for _, use := range []struct {
 			name           string

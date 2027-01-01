@@ -765,20 +765,21 @@ func TestAppendedRopeFlattensZeroGoAllocs(t *testing.T) {
 		ropes = append(ropes, s)
 	}
 	i, at := 0, r.heap.TotalAllocatedBytes()
-	if n := testing.AllocsPerRun(100, func() {
+	made := testing.AllocsPerRun(100, func() {
 		if _, err := r.heap.FlattenString(heap.Ref(ropes[i])); err != nil {
 			t.Fatal(err)
 		}
 		i++
-	}); n != 0 {
-		t.Errorf("flattening a rope of 5,000 appends made %v Go allocations, want 0", n)
-	}
-	// And of the engine's, the flat string alone: no stack of the pieces.
+	})
+	// Of the engine's, the flat string alone: no stack of the pieces.
 	if n, want := (r.heap.TotalAllocatedBytes()-at)/uint64(i), uint64(heap.StringHdrSize+64+5000); n < want || n > want+16 {
 		t.Errorf("flattening a rope of 5,000 appends took %d bytes of the engine's heap, want %d", n, want)
 	}
 	if got := r.strGo(ropes[0]); got != strings.Repeat("a", 64)+strings.Repeat("b", 5000) {
 		t.Errorf("flattened to %d bytes, wrong", len(got))
+	}
+	if skipUnlessAllocsOrdinary(t); made != 0 {
+		t.Errorf("flattening a rope of 5,000 appends made %v Go allocations, want 0", made)
 	}
 }
 

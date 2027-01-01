@@ -2855,6 +2855,9 @@ func (r *Runtime) jitRegMadeIn(f *frame, e *jitRegEntry, wb int, spans [][2]int)
 		if t == nil {
 			return
 		}
+		// sharecheck: the slot holds the template itself, and the code leaves
+		// one closure of each unmade at a time (ssa's calledClosures;
+		// TestJITStoredAnswers).
 		i := slices.Index(made, t)
 		if i < 0 {
 			return

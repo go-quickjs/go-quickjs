@@ -1031,7 +1031,7 @@ func TestLastStepLeavesTheStacksTreeToSteps(t *testing.T) {
 //go:noinline
 func lastStepAfterTrees(t *testing.T, trees, objects int) {
 	now := time.Duration(0)
-	h, err := New(Config{Checks: Checks{Poison: true}, Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
+	h, err := New(Config{MajorMinBytes: 1 << 30, Checks: Checks{Poison: true}, Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1041,15 +1041,17 @@ func lastStepAfterTrees(t *testing.T, trees, objects int) {
 	}
 	h.InFrame = func() bool { return true }
 	h.OpenHandleScope()
-	hidden := make([]uint64, trees)
+	hidden := make([]uint64, trees+stepRounds)
+	last := make([]uint64, len(hidden)) // the end of each, which is reached if any of it is
 	for i := range hidden {
 		hidden[i] = scanOldTree(t, h, objects)
+		last[i] = scanLast(h, hidden[i])
 	}
 	scanWipe()
+	h.markOpened()
 	if n := h.stats.MajorGCs; n != 0 {
 		t.Fatalf("%d major collections have let go of the trees", n)
 	}
-	h.markOpened()
 	for i := 0; !h.steps.ready; i++ {
 		if i == 1000 {
 			t.Fatal("the mark is not ready for its last step")
@@ -1057,15 +1059,24 @@ func lastStepAfterTrees(t *testing.T, trees, objects int) {
 		h.minorOnly()
 		h.stepOn(time.Hour)
 	}
-	for i, tree := range hidden {
-		if h.reachedYet(Ref(^tree)) {
-			t.Fatalf("tree %d of %d is reached before the stack has it", i, trees)
+	// The stack may lead into a tree before it has its word. On a 32-bit system a
+	// number counts as a distance from the first chunk, and return addresses and
+	// times are such numbers. The next tree is one that nothing has led into.
+	at := -1
+	next := func() {
+		for at++; at < len(hidden) && h.reachedYet(Ref(^last[at])); at++ {
+		}
+		if at == len(hidden) {
+			t.Fatalf("the stack led into all of %d trees before it had their words", at)
 		}
 	}
 	word := [1]uintptr{1}
 	pauses, steps := 0, h.steps.stats.Steps
 	for i := 0; ; i++ {
-		word[0] = uintptr(^hidden[min(i, trees-1)])
+		if i < trees {
+			next()
+			word[0] = uintptr(^hidden[at])
+		}
 		scanUse(&word)
 		h.minorOnly()
 		before := h.steps.liveCount
@@ -1083,10 +1094,12 @@ func lastStepAfterTrees(t *testing.T, trees, objects int) {
 		t.Error("the last step comes with marks left to it")
 	}
 	if n := h.steps.stats.Steps - steps; n < uint64(objects/(21*stepObjects))+1 {
-		t.Errorf("%d steps marked from the stack", n)
+		t.Errorf("%d steps marked from the stack, fewer than its %d objects take", n, objects)
 	}
-	if h.steps.late > stepRounds || trees > 1 && h.steps.late != stepRounds {
-		t.Errorf("the stack was read %d times, want %d at most, and as often as that where it leads to more each time", h.steps.late, stepRounds)
+	if n := h.steps.late; n > stepRounds {
+		t.Errorf("the stack was read %d times, more than %d", n, stepRounds)
+	} else if trees > 1 && n < stepRounds {
+		t.Errorf("the stack was read %d times, fewer than %d, though it led to more each time", n, stepRounds)
 	}
 	first := Ref(word[0])
 	h.lastStep()
@@ -1121,6 +1134,17 @@ func scanChain(h *Heap, first Ref) (n int) {
 		n++
 	}
 	return n
+}
+
+// scanLast is the last object of the tree that scanOldTree returned, inverted too.
+//
+//go:noinline
+func scanLast(h *Heap, tree uint64) uint64 {
+	last := Ref(^tree)
+	for v := ObjectValue(last); v.IsObject(); v = *h.ValueArraySlotPtr(last, 0) {
+		last = v.Ref()
+	}
+	return ^uint64(last)
 }
 
 // reachedYet reports whether the open mark has come to ref.

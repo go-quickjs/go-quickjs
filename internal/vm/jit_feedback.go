@@ -1280,6 +1280,8 @@ func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, callee Object, p *
 		callee = 0
 	}
 	for _, c := range k.regCallees {
+		// sharecheck: callee, compared beside it, is the function where its
+		// captures may be its own (TestJITFunctionsAlikeShareASnapshot).
 		if c.fb.cl == cl && c.fb.callee == callee && c.p == p {
 			return c
 		}

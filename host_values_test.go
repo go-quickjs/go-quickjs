@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
@@ -456,6 +457,8 @@ func TestHostCallsAllocateNothing(t *testing.T) {
 	}
 	rt := quickjs.New()
 	defer rt.Close()
+	apitest.Heap(rt).SetChecks(heap.Checks{}) // a collection at every step has work of its own on Go's heap
+	apitest.Heap(rt).SetSteps(heap.StepMode{})
 	for _, op := range hostOps(t, rt) {
 		i := 0
 		at := apitest.Heap(rt).TotalAllocatedBytes()

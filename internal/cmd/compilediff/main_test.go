@@ -118,6 +118,9 @@ func TestRegOutputIsWhole(t *testing.T) {
 	}
 	for i := range v.NumField() {
 		name := v.Type().Field(i).Name
+		if name == "kept" {
+			continue // a sum of the others' sizes, made when a runtime asks for it
+		}
 		plant(name, func(f reflect.Value) {
 			switch f.Kind() {
 			case reflect.Slice:

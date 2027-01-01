@@ -287,7 +287,8 @@ func dataPhase(n int) int {
 }
 
 // padDataBase is padData's size at a phase of 0: big enough to be laid
-// out on a 32-byte boundary at either size.
+// out on a 32-byte boundary at either size. A build may take 32 bytes more
+// (dataShort).
 const padDataBase = 64
 
 // padCounts is how many one-slot functions each pad needs for placement
@@ -391,8 +392,16 @@ func buildCmd(args []string) error {
 		if err != nil {
 			return err
 		}
+		first, err := readLayout(exe)
+		if err != nil {
+			return err
+		}
+		more := dataShort(locked, first, n)
+		if more != 0 {
+			fmt.Printf("%s-%d: %d bytes more of initialized data, which put the variables where the layout lock has them\n", *label, n, more)
+		}
 		counts := padCounts(ref, n)
-		got, err := buildAt(counts, dataPhase(n), *tags, exe)
+		got, err := buildAt(counts, dataPhase(n)+more, *tags, exe)
 		if err != nil {
 			return err
 		}

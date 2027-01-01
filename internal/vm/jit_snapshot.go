@@ -77,6 +77,8 @@ type jitSnapshot struct {
 // lists shrank, which the capture cannot take back: such a compile is
 // built on the runtime's goroutine.
 type jitSnapRoot struct {
+	// sharecheck: the key has the function where its captures may be its own,
+	// and a forwarder's constructor.
 	callees map[jitSnapCallee]*jitSnapshot
 	// chains and protoNow are the validity cells of the prototype chains
 	// the property data's gathers took, by the prototype each starts from
@@ -102,6 +104,7 @@ type jitSnapRoot struct {
 	// (closureCopy), found by a search of copied while they are few, by
 	// copies once they are many.
 	copied []jitCopied
+	// sharecheck: a copy is of what the template has.
 	copies map[*closure]*jitClosureCopy
 	// links are the links its compile's gathers made (gatherLink): the
 	// only ones a derivation's effects may name.
@@ -608,8 +611,13 @@ func (l *jitSnapLists) apply(f *jitFeedback) {
 	f.links = append(f.links, l.links...)
 	inlined := l.inlined
 	for _, t := range l.made {
+		// sharecheck: both lists have templates of the code's own, as
+		// jitCalledClosureOf lists them; one listed twice would only be walked
+		// twice.
 		if slices.Contains(f.made, t) {
 			// Made already: neither it nor its inlining is appended again.
+			// sharecheck: the inlining of the template found above; listed
+			// twice it would only be walked twice.
 			if i := slices.Index(inlined, t); i >= 0 {
 				inlined = slices.Delete(slices.Clone(inlined), i, i+1)
 			}

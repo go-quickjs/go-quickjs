@@ -34,10 +34,11 @@ func TestJSONStringifyCopiesNoString(t *testing.T) {
 		}
 		run()
 		holdCollector(t)
-		if n := allocsPerRun(t, r, 20, uint64(c.want)+few/2, run); n > 20 {
+		if n := allocsPerRun(t, r, 20, uint64(c.want)+few/2, run); n > 20 && allocsOrdinary() {
 			countErrorf(t, "%s allocates %v times a call, want the call's own few", c.call, n)
 		}
 	}
+	skipUnlessAllocsOrdinary(t)
 }
 
 // A long string that is much of the JSON it was read from is a slice of it,

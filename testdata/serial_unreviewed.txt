@@ -190,7 +190,6 @@ internal/cmd/layoutpad/main_test.go TestSolveCodeKeepsRecordedPage
 internal/cmd/layoutpad/main_test.go TestSolveCodeWrapsPastRoom
 internal/cmd/layoutpad/main_test.go TestStores
 internal/cmd/layoutpad/main_test.go TestTargetsAddress
-internal/cmd/layoutpad/main_test.go TestTargetsRoundTrip
 internal/cmd/layoutpad/parallel_test.go TestForEachConfigError
 internal/cmd/layoutpad/parallel_test.go TestForEachConfigOrder
 internal/cmd/layoutpad/parallel_test.go TestReplaceFile

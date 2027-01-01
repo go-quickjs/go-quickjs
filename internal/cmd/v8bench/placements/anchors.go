@@ -244,6 +244,39 @@ func offTarget(l layout, as []anchor, n int) []string {
 	return off
 }
 
+// dataShort is how many bytes more of padData put the variables of the lock's
+// anchors where placement n's build must have them, given l, the build of the
+// pads with no function in them: 32 where all of them are 32 bytes off, else 0.
+//
+// The pads' own data is a multiple of 64 bytes, but not all they add. Their
+// init is one more in package vm's list of them, 8 bytes of initialized data
+// before the variables, which the alignment of what follows takes up or makes
+// 32: as many as the package has inits, so that a revision with one init more
+// had every variable half a line off its target. Variables that are apart from
+// their targets by anything else, or not by the same, are off for a reason of
+// their own, which checkLock names.
+func dataShort(k lock, l layout, n int) int {
+	as := k.configs[l.config]
+	if l.toolchain != k.toolchain {
+		return 0
+	}
+	off := false
+	for _, a := range as {
+		if !a.data {
+			continue
+		}
+		at, ok := l.syms[a.name]
+		if !ok || distance(a.target+uint64(dataPhase(n)), at, 64)%64 != 32 {
+			return 0
+		}
+		off = true
+	}
+	if !off {
+		return 0
+	}
+	return 32
+}
+
 // distance is how far at is from want modulo m, the shorter way.
 func distance(want, at, m uint64) int64 {
 	d := int64((at - want) % m)

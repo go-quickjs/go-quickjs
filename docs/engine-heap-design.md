@@ -628,11 +628,13 @@ few that a script gives a name, a prototype or a home object.
   by the closure; the function, by the frame's callee or register 0 of the
   window, by which native code finds the captures as well.
 - `rootcheck -shares` ([tools](tools.md#rootcheck)) lists every write into such
-  data that is not to a function's own, and every comparison of two of their
-  addresses; its test holds the lists to those that are in order, each with its
-  reason. A heap that checks itself compares every template's shared data with
-  what a new function has (`verifyShared`), at each major collection and at the
-  minor ones [that check](#caches).
+  data that is not to a function's own, every comparison of two of their
+  addresses -- alone, in a structure, or as a slice is searched -- and every
+  map whose keys have one; its test holds the lists to those that are in order,
+  each with its reason: what a map by closure keeps is the template's, or its
+  key has the function too. A heap that checks itself compares every template's
+  shared data with what a new function has (`verifyShared`), at each major
+  collection and at the minor ones [that check](#caches).
   `TestSharedFunctions` and `TestJITSharedFunctions` tell two functions of a
   template apart in each way a script can, in every tier.
 

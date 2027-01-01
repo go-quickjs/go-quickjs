@@ -33,10 +33,10 @@ func TestJITSizeLeaf(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	if n := r.jit.goCalls - before; n > 20 {
-		t.Errorf("%d calls of Go with a frame at 4,000 reads", n)
+		countErrorf(t, "%d calls of Go with a frame at 4,000 reads", n)
 	}
 	if r.JITStats().SSAEntries == entries {
-		t.Error("nothing was run as native code")
+		countErrorf(t, "nothing was run as native code")
 	}
 	for _, c := range [][2]string{
 		{"thrown(Map.prototype)", "TypeError"},

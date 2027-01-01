@@ -108,7 +108,8 @@ With `-jit` (a build with `-tags quickjs_jit`):
   next (see compilediff native below).
 - `-jitonce`, with `-jitheld`, leaves out the second making of each compile
   that `-jitheld` adds, which has all of them made on the spot, so that
-  `-jitbackground` takes effect beside it: `jitdiff -modes` runs so.
+  `-jitbackground` takes effect beside it: `jitdiff -modes` runs so. The
+  two without `-jitonce` are refused.
 - `-randomseed N` starts every runtime's Math.random at the state the seed
   gives (`WithRandomSeed`, node's `--random-seed`). It changes the
   program's Math.random sequence, so its results, and what the JIT makes
@@ -406,6 +407,9 @@ code.
   measures, with `CGO_ENABLED=0` and `-buildvcs=false`.
   The pads are code and initialized data; they add nothing to the zeroed
   data, where the Go runtime's hot variables are.
+  Where the pads' `init`, one more in package vm's list of them, puts those
+  variables half a line off all the same, `build` makes the initialized data
+  32 bytes larger and says so.
 - Both commands check the layout lock's anchors (`internal/vm/layoutlock.txt`)
   by `go tool nm`, code modulo 4 KB and the Go runtime's variables modulo
   64: `build` refuses a build with an anchor off its target, moved by the
@@ -644,11 +648,15 @@ go run ./internal/cmd/rootcheck -shares -tags quickjs_jit
 
 With `-shares` it lists instead what goes against the functions of a template
 sharing their data (docs/engine-heap-design.md, "Functions"): each write into a
-`funcData` or a `funcExtra` that may be shared, and each comparison of two
-functions' data or closures, which are the same for all of them. A write is in
-order into what the function made itself or `ownFn` gave it. `vmShareRules` in
-shares.go names the functions that may do either, each with its reason;
-`testdata/shares` is its sample, with a fault of each kind.
+`funcData` or a `funcExtra` that may be shared, each comparison of two
+functions' data or closures, which are the same for all of them, and each map
+by such pointers. A write is in order into what the function made itself or
+`ownFn` gave it. A comparison or a map that is in order says why in a remark on
+its line or right above it, `// sharecheck: reason`, which covers that one
+alone; a remark beside nothing that needs it is listed too. `vmShareRules` in
+shares.go names older functions that may write or compare, each with its
+reason: a new one gets a remark, not an entry there. `testdata/shares` is its
+sample, with a fault of each kind.
 
 ```sh
 go run ./internal/cmd/rootcheck -views -tags quickjs_jit

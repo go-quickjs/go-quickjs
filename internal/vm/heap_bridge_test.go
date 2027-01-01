@@ -305,7 +305,9 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 // and the engine's counts none of it, so that it is far from its own trigger,
 // and only what Go's cycles find live shows that a collection would free much.
 // A mark in steps comes to its end by those cycles, with little allocated and
-// little time gone by.
+// little time gone by: by a step after each, or, where marking is slow, as under
+// the race detector, once they find 32 MB more alive than as it was opened
+// (goGrew), which 60 texts come to wherever it is opened among the first 17.
 func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	//
@@ -327,7 +329,10 @@ func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 			var fns []weak.Pointer[bytecode.Function]
 			most := uint64(0)
 			majors := r.heap.MemoryStats().MajorGCs
-			for i := range 40 {
+			for i := range 60 {
+				if i >= 40 && r.heap.MemoryStats().MajorGCs != majors {
+					break
+				}
 				fn := compileForTest(t, fmt.Sprintf("%s%d", src, i))
 				fns = append(fns, weak.Make(fn))
 				if _, err := r.Run(fn); err != nil {
@@ -343,9 +348,9 @@ func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 					alive++
 				}
 			}
-			t.Logf("%d major collections, %d of 40 programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
-			if made == 0 || alive > 30 {
-				t.Errorf("%d major collections, and %d of 40 dropped programs alive", made, alive)
+			t.Logf("%d major collections, %d of %d programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, len(fns), low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
+			if made == 0 || alive > len(fns)*3/4 {
+				t.Errorf("%d major collections, and %d of %d dropped programs alive", made, alive, len(fns))
 			}
 		})
 	}

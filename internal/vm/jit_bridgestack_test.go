@@ -125,7 +125,8 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i, 2, 3);
 
 // TestBridgeStackInterrupted stops a run with its deadline while a level
 // the handlers' bridge entered spins in its loop: the run's error is the
-// deadline's, and the bridge stack is empty as the run returns.
+// deadline's, and the bridge stack is empty as the run returns. That the
+// bridge entered a level at all is a count, which stress may take away.
 func TestBridgeStackInterrupted(t *testing.T) {
 	// Serial: reads time against a deadline (the run's context's).
 	const setup = `
@@ -149,7 +150,7 @@ for (var w = 0; w < 5; w++) spin(1, 100)`
 	}
 	bridgeStackEmptyForTest(t, r, args)
 	if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
-		t.Error("no call entered its code by the bridge")
+		countErrorf(t, "no call entered its code by the bridge")
 	}
 }
 

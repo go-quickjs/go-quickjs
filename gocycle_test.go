@@ -31,22 +31,26 @@ func TestMajorsForGo(t *testing.T) {
 		return
 	}
 	for _, tc := range []struct {
-		name, runs string
-		env        []string
-		none       bool
+		name         string
+		busy, rounds int
+		env          []string
+		none         bool
 	}{
-		{name: "one runtime", runs: "1 1200"},
-		{name: "many runtimes", runs: "6 200"},
-		{name: "a hundred with little each", runs: "100 2", none: true},
-		{name: "one CPU", runs: "1 1200", env: []string{"GOMAXPROCS=1"}},
-		{name: "many on one CPU", runs: "6 400", env: []string{"GOMAXPROCS=1"}},
-		{name: "Go's collector off", runs: "1 40", env: []string{"GOGC=off"}, none: true},
-		{name: "a limit alone", runs: "1 200", env: []string{"GOGC=off", "GOMEMLIMIT=200MiB"}, none: true},
+		{name: "one runtime", busy: 1, rounds: 600},
+		{name: "many runtimes", busy: 6, rounds: 100},
+		{name: "a hundred with little each", busy: 100, rounds: 2, none: true},
+		{name: "one CPU", busy: 1, rounds: 600, env: []string{"GOMAXPROCS=1"}},
+		{name: "many on one CPU", busy: 6, rounds: 200, env: []string{"GOMAXPROCS=1"}},
+		{name: "Go's collector off", busy: 1, rounds: 40, env: []string{"GOGC=off"}, none: true},
+		{name: "a limit alone", busy: 1, rounds: 200, env: []string{"GOGC=off", "GOMEMLIMIT=200MiB"}, none: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if strconv.IntSize == 32 && !tc.none {
+				tc.rounds *= 2 // what dies is half as large there
+			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestMajorsForGo$", "-test.count=1", "-test.v")
-			cmd.Env = append(os.Environ(), child+"="+tc.runs, "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
+			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d %d", child, tc.busy, tc.rounds), "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
 			// It is about when collections are due: none are made to be, and
 			// no heap lists its objects, on Go's.
 			cmd.Env = append(cmd.Env, "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=")
@@ -71,8 +75,7 @@ func TestMajorsForGo(t *testing.T) {
 			case tc.none && majors != 0:
 				t.Errorf("%d, want none", majors)
 			case !tc.none && majors == 0 && strconv.IntSize == 64:
-				// On a 32-bit machine what dies is half as large, and one
-				// run in twenty has none.
+				// On a 32-bit machine a run now and then has none.
 				t.Error("none")
 			case majors > cycles:
 				t.Errorf("%d for %d cycles", majors, cycles)

@@ -16,16 +16,20 @@ const (
 var handlerLine = regexp.MustCompile(`(?m)^// .* native handlers, \d+$|^//\t\s*\d+\s+\S+$`)
 
 // handlersSum is a sum over how long the native handlers' code is and where each
-// begins, as the generated file's head says: opcache writes the same with its
-// count.
-func handlersSum(src string) string {
-	head, _, _ := strings.Cut(src, "\nTEXT")
+// begins, as the generated file's head says, whatever its line endings: a checkout
+// on Windows may have CRLF. opcache writes the same with its count.
+func handlersSum(src string) (string, error) {
+	head, _, _ := strings.Cut(strings.ReplaceAll(src, "\r\n", "\n"), "\nTEXT")
+	lines := handlerLine.FindAllString(head, -1)
+	if len(lines) == 0 {
+		return "", fmt.Errorf("%s names no handlers in its head", handlersRel)
+	}
 	h := fnv.New64a()
-	for _, l := range handlerLine.FindAllString(head, -1) {
+	for _, l := range lines {
 		h.Write([]byte(strings.Join(strings.Fields(l), " ")))
 		h.Write([]byte("\n"))
 	}
-	return fmt.Sprintf("%016x", h.Sum64())
+	return fmt.Sprintf("%016x", h.Sum64()), nil
 }
 
 // handlersMoved is what to say where the native handlers no longer begin where
@@ -37,11 +41,15 @@ func handlersMoved() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	sum, err := handlersSum(string(src))
+	if err != nil {
+		return "", err
+	}
 	count, err := os.ReadFile(opcacheRel)
 	if err != nil {
 		return "", err
 	}
-	return countSays(string(count), handlersSum(string(src)))
+	return countSays(string(count), sum)
 }
 
 // countSays is handlersMoved of the count and the handlers' sum.

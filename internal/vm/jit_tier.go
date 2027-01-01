@@ -1869,6 +1869,9 @@ func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, name
 // register build's time. A parked callee is brought back before its caches
 // are read (jitCalleeLearned).
 func (r *Runtime) jitRegSeenInlined(k *jitFeedback, cl *closure) {
+	// sharecheck: what the caches have seen is the template's, taken once for
+	// all its functions; asked again it would be merged again, to the same,
+	// and never asked it is missed (TestJITSSANativeCallTargets).
 	if slices.Contains(k.regSeen, cl) {
 		return
 	}

@@ -15,7 +15,7 @@ import (
 func TestPadsAddNoZeroedData(t *testing.T) {
 	t.Parallel()
 	for _, arch := range []string{"amd64", "arm64"} {
-		for _, data := range []int{0, 32} {
+		for _, data := range []int{0, 32, 64} {
 			t.Run(fmt.Sprintf("%s/%d", arch, data), func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
@@ -162,6 +162,45 @@ func TestAnchorsOffTargetRefused(t *testing.T) {
 	l.toolchain = "go1.1"
 	if note, err := checkLock(k, l, "build", 0); err != nil || !strings.Contains(note, "no targets for linux/amd64 jit with go1.1") {
 		t.Errorf("another toolchain's build: %q, %v", note, err)
+	}
+}
+
+// The pads' own data is made 32 bytes more where the build of the pads with no
+// function has every variable of the lock half a line off, by which the second
+// build has them in place; where one is not off, or by another distance, the
+// data stays as it is, for checkLock to name what is off.
+func TestDataPadMadeUp(t *testing.T) {
+	t.Parallel()
+	k, err := parseLock([]byte(lockText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range 8 {
+		for _, c := range []struct{ heap, barrier, want int }{
+			{0, 0, 0}, {32, 32, 32}, {-32, 32, 32}, {96, 32, 32}, {64, 0, 0}, {32, 0, 0}, {0, 32, 0}, {16, 16, 0}, {-16, -16, 0}, {48, 48, 0},
+		} {
+			moved := map[string]int{"runtime.mheap_": c.heap, "runtime.writeBarrier": c.barrier}
+			got := dataShort(k, placed(t, n, moved), n)
+			if got != c.want {
+				t.Errorf("placement %d, the variables %d and %d bytes off: %d more, want %d", n, c.heap, c.barrier, got, c.want)
+			}
+			moved["runtime.mheap_"] += got
+			moved["runtime.writeBarrier"] += got
+			if _, err := checkLock(k, placed(t, n, moved), "build", n); (err == nil) != (c.want == 32 || c.heap%64 == 0 && c.barrier%64 == 0) {
+				t.Errorf("placement %d, the variables %d and %d bytes off, with %d more: %v", n, c.heap, c.barrier, got, err)
+			}
+		}
+		// Nothing is made up by a lock of another toolchain, nor without a
+		// variable to go by.
+		l := placed(t, n, map[string]int{"runtime.mheap_": 32, "runtime.writeBarrier": 32})
+		l.toolchain = "go1.1"
+		if got := dataShort(k, l, n); got != 0 {
+			t.Errorf("placement %d, another toolchain: %d more, want none", n, got)
+		}
+		l.toolchain, l.config = "go1.0", "linux/amd64 plain"
+		if got := dataShort(k, l, n); got != 0 {
+			t.Errorf("placement %d, a configuration the lock has not: %d more, want none", n, got)
+		}
 	}
 }
 

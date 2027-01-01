@@ -70,6 +70,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -115,6 +116,9 @@ func main() {
 	if *outFlag == "" || !*diffFlag && (*tipFlag == "" || (*baseFlag == "") != *modesFlag) {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if err := argsInBackground(*heldFlag, strings.Fields(*extraFlag)); err != nil && !*diffFlag {
+		fatal(err)
 	}
 	if err := os.MkdirAll(*outFlag, 0o755); err != nil {
 		fatal(err)
@@ -327,6 +331,28 @@ func binary(label, arg string) string {
 		}
 	}
 	return bin
+}
+
+// argsInBackground is what is wrong with -args for runs with -jitheld, which every
+// run has but for -held=false: with -jitbackground alone none of them would compile in
+// the background, and v8bench refuses each.
+func argsInBackground(held bool, args []string) error {
+	given := func(name string) bool {
+		on := false
+		for _, a := range args {
+			switch strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-") {
+			case name, name + "=true":
+				on = true
+			case name + "=false":
+				on = false
+			}
+		}
+		return on
+	}
+	if held && given("jitbackground") && !given("jitonce") {
+		return errors.New(`-args "-jitbackground" has no effect beside the runs' -jitheld, which makes each compile a second time and so all of them on the spot: give -args "-jitonce -jitbackground", whose compiles come at other moments in each run and with them most flags, or compare one build's two modes with -modes`)
+	}
+	return nil
 }
 
 // run runs one benchmark on a binary, its output to its .txt and its tier

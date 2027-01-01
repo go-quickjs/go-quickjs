@@ -364,6 +364,7 @@ func TestBaselineCompileOffHeap(t *testing.T) {
 	if counts["first"] == 0 || counts["budget"] == 0 || counts["background"] == 0 {
 		countFatalf(t, "no input in a mode: %v", counts)
 	}
+	skipUnlessAllocsOrdinary(t)
 	c := new(baseline.Compiler)
 	defer c.Release()
 	out := blOutGet(1 << 12)

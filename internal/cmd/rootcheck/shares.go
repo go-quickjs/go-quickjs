@@ -22,7 +22,9 @@ type shareRules struct {
 	// not anyone's yet.
 	owns map[string]bool
 	// writes and compares are the functions that may write what is shared, or
-	// compare the addresses, and why.
+	// compare the addresses, and why. Such an entry is silent about whatever
+	// is added to its function later: a comparison, or a map's key, that is in
+	// order says so by a remark of its own ("// sharecheck: reason", shareNotes).
 	writes, compares map[string]string
 	// builds are the functions that build a realm, by the start of their
 	// name: the data they write is a built-in's, which has its own.
@@ -63,7 +65,6 @@ func vmShareRules() shareRules {
 			"jitCallCopy.superTarget":     "what the gather asked with the same closure, its function compared first",
 			"Runtime.jitRegPlainReceiver": "whose code a frame runs, of a function the caller knows",
 			"jitState.jitEntryFrom":       "a count of entries by code",
-			"Runtime.jitRegCalleeOf":      "a compile's feedback, the template's",
 			"jitGenLevel":                 "whose code a generator runs, found by its level",
 			"Runtime.jitRegRunEnd":        "whether a frame runs other code: the captures it opened are its callee's either way",
 			"Runtime.jitRegRunGo":         "whether a frame was given to other code: a sibling's is the same",
@@ -83,8 +84,8 @@ func vmShareRules() shareRules {
 	}
 }
 
-// A shareFinding is a write into what functions share, or a comparison that
-// takes two functions of a template for one.
+// A shareFinding is a write into what functions share, or a comparison, or a
+// map, that takes two functions of a template for one.
 type shareFinding struct {
 	pos      token.Pos
 	fn, what string
@@ -94,11 +95,15 @@ func (f shareFinding) String(p *pkgInfo) string {
 	return fmt.Sprintf("%s: %s: %s", p.at(f.pos), f.fn, f.what)
 }
 
-// checkShares finds, in p, each write into data that is not of a function's own
-// and each comparison of two of its addresses, and says which of r's exceptions
-// it needed.
+// checkShares finds, in p, each write into data that is not of a function's
+// own, each comparison of two of its addresses -- by == or a switch, alone or
+// in a structure, or by one of package slices' functions that compare elements
+// -- and each map whose keys have one, but for those with a remark that says
+// why it is in order, and says which of r's exceptions it needed. A remark with
+// no reason, or beside nothing it is needed for, is a finding too.
 func checkShares(p *pkgInfo, r shareRules) (found []shareFinding, used map[string]bool) {
 	used = map[string]bool{}
+	notes := shareNotes(p)
 	named := func(t types.Type, of map[string]bool) string {
 		if ptr, ok := t.(*types.Pointer); ok {
 			t = ptr.Elem()
@@ -115,8 +120,61 @@ func checkShares(p *pkgInfo, r shareRules) (found []shareFinding, used map[strin
 		}
 		return named(t, r.ids)
 	}
+	// holds is the name of the address a value of type t is or has in itself,
+	// which comparing two such values compares.
+	var holds func(t types.Type) string
+	holds = func(t types.Type) string {
+		if _, ok := t.(*types.Pointer); ok {
+			return named(t, r.ids)
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Struct:
+			for i := range u.NumFields() {
+				if h := holds(u.Field(i).Type()); h != "" {
+					return h
+				}
+			}
+		case *types.Array:
+			return holds(u.Elem())
+		}
+		return ""
+	}
+	// key reports the variable or field id, called name, if it is a map with
+	// such keys.
+	key := func(id *ast.Ident, name string) {
+		v, ok := p.info.Defs[id].(*types.Var)
+		if !ok {
+			return
+		}
+		m, ok := v.Type().Underlying().(*types.Map)
+		if !ok {
+			return
+		}
+		if t := holds(m.Key()); t != "" && !notes.take(id.Pos(), p) {
+			found = append(found, shareFinding{id.Pos(), name, "is a map by " + t + " pointers, which are one for all the functions of a template"})
+		}
+	}
 	for _, f := range p.files {
 		for _, d := range f.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok {
+				for _, s := range gd.Specs {
+					switch s := s.(type) {
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							key(id, id.Name)
+						}
+					case *ast.TypeSpec:
+						ast.Inspect(s.Type, func(n ast.Node) bool {
+							if f, ok := n.(*ast.Field); ok {
+								for _, id := range f.Names {
+									key(id, s.Name.Name+"."+id.Name)
+								}
+							}
+							return true
+						})
+					}
+				}
+			}
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
 				continue
@@ -143,6 +201,11 @@ func checkShares(p *pkgInfo, r shareRules) (found []shareFinding, used map[strin
 					return
 				}
 				found = append(found, shareFinding{pos, name, what})
+			}
+			compared := func(pos token.Pos, what string) {
+				if !notes.take(pos, p) {
+					report(pos, r.compares, what)
+				}
 			}
 			own := ownVars(p, r, fd)
 			write := func(e ast.Expr) {
@@ -183,8 +246,10 @@ func checkShares(p *pkgInfo, r shareRules) (found []shareFinding, used map[strin
 					return
 				}
 			}
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
+			ast.Inspect(fd, func(n ast.Node) bool {
 				switch n := n.(type) {
+				case *ast.Ident:
+					key(n, name)
 				case *ast.AssignStmt:
 					if n.Tok != token.DEFINE {
 						for _, l := range n.Lhs {
@@ -199,10 +264,32 @@ func checkShares(p *pkgInfo, r shareRules) (found []shareFinding, used map[strin
 							report(n.Pos(), r.writes, "calls "+t+"."+s.Sel.Name+" of data that functions may share")
 						}
 					}
+					if fn, t := comparesElements(p, n); t != nil {
+						if t := holds(t); t != "" {
+							compared(n.Pos(), "compares "+t+" pointers by slices."+fn+", which are one for all the functions of a template")
+						}
+					}
 				case *ast.BinaryExpr:
 					if n.Op == token.EQL || n.Op == token.NEQ {
 						if a, b := pointer(n.X), pointer(n.Y); a != "" && a == b {
-							report(n.OpPos, r.compares, "compares two "+a+" pointers, which are one for all the functions of a template")
+							compared(n.OpPos, "compares two "+a+" pointers, which are one for all the functions of a template")
+						} else if t := p.info.Types[n.X].Type; t != nil && a == "" && b == "" && !empty(n.X) && !empty(n.Y) {
+							if a := holds(t); a != "" {
+								compared(n.OpPos, "compares two structures by their "+a+" pointers, which are one for all the functions of a template")
+							}
+						}
+					}
+				case *ast.SwitchStmt:
+					if n.Tag == nil {
+						break
+					}
+					if t := holds(p.info.Types[n.Tag].Type); t != "" {
+						for _, c := range n.Body.List {
+							for _, e := range c.(*ast.CaseClause).List {
+								if !p.info.Types[e].IsNil() {
+									compared(e.Pos(), "compares two "+t+" pointers, which are one for all the functions of a template")
+								}
+							}
 						}
 					}
 				}
@@ -210,8 +297,87 @@ func checkShares(p *pkgInfo, r shareRules) (found []shareFinding, used map[strin
 			})
 		}
 	}
+	for _, n := range notes {
+		if !n.used {
+			found = append(found, shareFinding{n.pos, "a remark", "is beside no comparison and no map that needs one, or beside a second"})
+		} else if len(n.why) < 8 {
+			found = append(found, shareFinding{n.pos, "a remark", "has no reason"})
+		}
+	}
 	sort.Slice(found, func(i, j int) bool { return found[i].pos < found[j].pos })
 	return found, used
+}
+
+// A shareNote is a remark, "// sharecheck: reason", on the line of a comparison or
+// a map or right above it: why that one takes no two functions of a template
+// for one that differ in what it is asked for.
+type shareNote struct {
+	pos  token.Pos
+	at   string // the line it ends on
+	next string // the one after
+	why  string
+	used bool
+}
+
+type shareNoteList []*shareNote
+
+// shareNotes are the remarks in p's files.
+func shareNotes(p *pkgInfo) (l shareNoteList) {
+	for _, f := range p.files {
+		for _, g := range f.Comments {
+			var n *shareNote
+			for _, c := range g.List {
+				if _, why, ok := strings.Cut(c.Text, "// sharecheck:"); ok {
+					end := p.fset.Position(g.End())
+					n = &shareNote{pos: c.Pos(), at: p.at(g.End()), next: fmt.Sprintf("%s:%d", p.file(end.Filename), end.Line+1), why: strings.TrimSpace(why)}
+					l = append(l, n)
+				} else if n != nil {
+					n.why += " " + strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
+				}
+			}
+		}
+	}
+	return l
+}
+
+// take is whether a remark says of what is at pos that it is in order. One says
+// it of one comparison or one map.
+func (l shareNoteList) take(pos token.Pos, p *pkgInfo) bool {
+	at := p.at(pos)
+	for _, n := range l {
+		if !n.used && (n.at == at || n.next == at) {
+			n.used = true
+			return true
+		}
+	}
+	return false
+}
+
+// empty is whether e is a structure of no values, which a comparison with asks
+// whether there is one.
+func empty(e ast.Expr) bool {
+	c, ok := ast.Unparen(e).(*ast.CompositeLit)
+	return ok && len(c.Elts) == 0
+}
+
+// comparesElements is the function of package slices that c calls and the type
+// of the elements it compares with ==, or nil where c calls none.
+func comparesElements(p *pkgInfo, c *ast.CallExpr) (string, types.Type) {
+	s, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok || len(c.Args) == 0 {
+		return "", nil
+	}
+	fn, ok := p.info.Uses[s.Sel].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "slices" {
+		return "", nil
+	}
+	switch fn.Name() {
+	case "Contains", "Index", "Equal", "Compact":
+		if t, ok := p.info.Types[c.Args[0]].Type.Underlying().(*types.Slice); ok {
+			return fn.Name(), t.Elem()
+		}
+	}
+	return "", nil
 }
 
 // owned are a function's variables that hold data no function shares.

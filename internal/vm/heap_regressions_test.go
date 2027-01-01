@@ -506,7 +506,7 @@ func TestRegistryOfAnotherRealmsCallback(t *testing.T) {
 		for _, old := range []bool{false, true} { // whether the registry is as it is let go of
 			t.Run(fmt.Sprintf("mark open %v, registry old %v", open, old), func(t *testing.T) {
 				t.Parallel()
-				cfg := &testConfig{heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}}
+				cfg := &testConfig{heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true}, heapSteps: &heap.StepMode{}}
 				if open {
 					cfg.heapSteps = &heap.StepMode{On: true, Small: true, Every: 1, Objects: 100000, Hold: 1000}
 				}

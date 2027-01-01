@@ -17,14 +17,17 @@ func TestGoRecursionIsBounded(t *testing.T) {
 	catch := func(src string) string {
 		return `try { ` + src + `; "finished" } catch (e) { e.name + ": " + e.message }`
 	}
+	// The chains are four times as long as what the limit refuses, which is a
+	// little over 50,000 links and half of that on a 32-bit platform: with no
+	// limit they would be followed to their end, and be no RangeError.
 	for name, src := range map[string]string{
 		"proxy cycle get": `var a = {}; var p = new Proxy(a, {}); Object.setPrototypeOf(a, p); a.x`,
 		"proxy cycle set": `var a = {}; var p = new Proxy(a, {}); Object.setPrototypeOf(a, p); a.x = 1`,
 		"proxy cycle has": `var a = {}; var p = new Proxy(a, {}); Object.setPrototypeOf(a, p); "x" in a`,
-		"proxy chain":     `var o = {}; for (var i = 0; i < 2e6; i++) o = Object.create(new Proxy(o, {})); o.x`,
+		"proxy chain":     `var o = {}; for (var i = 0; i < 2e5; i++) o = Object.create(new Proxy(o, {})); o.x`,
 		// Each name is reset, so that the chain's names do not grow with it.
 		"bound chain": `var f = function () { return 1 };
-			for (var i = 0; i < 1e6; i++) { f = f.bind(null); Object.defineProperty(f, "name", {value: ""}) }
+			for (var i = 0; i < 2e5; i++) { f = f.bind(null); Object.defineProperty(f, "name", {value: ""}) }
 			f()`,
 		"toJSON": `var level = 0;
 			function deep(n, leaf) { let d = leaf; for (let i = 0; i < n; i++) d = [d]; return d }

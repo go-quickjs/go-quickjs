@@ -168,6 +168,9 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		levels[k].cl, levels[k].callee = r.jitInlineCallee(called, levels[k].cl)
 		r.heap.PinValue(Obj(levels[k].known).HeapValue())
 		r.heap.PinValue(Obj(levels[k].callee).HeapValue())
+		// sharecheck: made has templates, and no function called has one for
+		// its closure: had the call not found a made one, this says so
+		// (TestJITLiteralsUpvalueAddsPushes).
 		if kp := owner.keep; kp != nil && slices.Contains(kp.made, levels[k].cl) {
 			panic("vm: an inlined closure the code did not make is not where its call is")
 		}

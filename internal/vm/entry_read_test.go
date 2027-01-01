@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -271,9 +272,10 @@ func TestReadThatPanics(t *testing.T) {
 			told := 0
 			r.OnUnwound = func() { told++ }
 			refs := r.refs
-			r.refs, o = heap.Refs{}, Obj(16) // of a heap that begins at address 0
+			r.refs, o = heap.Refs{}, Obj(4096) // of a heap that begins at address 0, in no page that there is
 			var p any
 			func() {
+				defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 				defer func() { p = recover() }()
 				read.do(r, o)
 			}()

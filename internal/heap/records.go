@@ -443,9 +443,18 @@ func (l *recordLook) checkNames(s *recordSlot, rec recordRef) {
 		return
 	}
 	var told []weakName
-	asked := false
-	for _, n := range l.names {
-		if slices.Contains(was, n) || l.h.noted.known(n) {
+	asked, sorted := false, false
+	for i, n := range l.names {
+		// A record of thousands of names has them nearly always as they were, and in
+		// their order: it is put in the numbers' order once one is not.
+		if !sorted && i < len(was) && was[i] == n {
+			continue
+		}
+		if !sorted {
+			slices.Sort(was)
+			sorted = true
+		}
+		if _, ok := slices.BinarySearch(was, n); ok || l.h.noted.known(n) {
 			continue
 		}
 		if !asked && l.h.NamesTold != nil {
@@ -457,8 +466,9 @@ func (l *recordLook) checkNames(s *recordSlot, rec recordRef) {
 				told = append(told, nameOf(table, id))
 				return true
 			})
+			slices.Sort(told)
 		}
-		if slices.Contains(told, n) {
+		if _, ok := slices.BinarySearch(told, n); ok {
 			continue
 		}
 		l.ref, l.rec = n.parts()

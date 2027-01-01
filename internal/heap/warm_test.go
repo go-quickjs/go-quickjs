@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,8 +35,16 @@ func warmedWith(t *testing.T, hooks *ReserveHooks, marks func() bool) *Heap {
 		}
 	}
 	h.CollectMajor()
-	if n := h.cage.warmBytes(); n < 32<<20 {
-		t.Fatalf("%d MB kept warm, want 32 at least", n>>20)
+	// Another test's heap, coming to more than warmMost with this one, may have it
+	// given back at once (warmOver).
+	w, kept := &h.cage.warm, uint64(0)
+	w.mu.Lock()
+	for _, sp := range append(slices.Clone(w.spans), w.gone...) {
+		kept += sp.size
+	}
+	w.mu.Unlock()
+	if kept < 32<<20 {
+		t.Fatalf("%d MB kept warm, want 32 at least", kept>>20)
 	}
 	return h
 }

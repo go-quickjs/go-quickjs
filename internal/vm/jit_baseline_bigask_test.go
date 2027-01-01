@@ -40,9 +40,9 @@ func TestBaselineBigIntAsksAtNextEdge(t *testing.T) {
 			if jitGlobalClosureForTest(r, "loop").closureCode.jitBL == nil {
 				t.Fatal("loop has no baseline code")
 			}
-			clock, minors := r.edgeClock(), r.heap.MemoryStats().MinorGCs
+			clock, was := r.edgeClock(), r.heap.GCCycles() // of either kind: a stress setting may make them all major
 			run(call)
-			if got := r.heap.MemoryStats().MinorGCs - minors; got < 3 {
+			if got := r.heap.GCCycles() - was; got < 3 {
 				t.Fatalf("%d collections, the test needs some", got)
 			}
 			if fell := clock - r.edgeClock(); fell < n-1 || fell > n {

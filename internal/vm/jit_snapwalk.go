@@ -181,10 +181,13 @@ type jitWalkData struct {
 	// nodes are found by a search while they are few, by byCl past
 	// jitWalkFew.
 	nodes []*jitWalkNode
+	// sharecheck: a node is the template's, and keeps a callee for each
+	// function whose captures may be its own.
 	byCl  map[*closure]*jitWalkNode
 	order []*jitWalkNode
 	// counts are jitCountedCallee's answers of the closures the gather's
 	// asking asked them of (jitRegCallColdOf).
+	// sharecheck: calls are counted by the template's code.
 	counts map[*closure]bool
 	// noInline, global and rootFn are the test's switch of what is never
 	// inlined, the realm's global object and the compile's own function.
@@ -491,6 +494,9 @@ func (n *jitWalkNode) megaOf(r *Runtime, k *jitFeedback) {
 	c := n.cl
 	n.mega = r.jitMegaGetterIn(c, n.reg, n.e)
 	n.seenMega = n.mega
+	// sharecheck: what the caches have seen is the template's, taken once for
+	// all its functions, as jitRegSeenInlined takes it; found where it was not
+	// taken, it is missed (TestJITSnapshotWalkMissesNothing).
 	if n.seen = slices.Contains(k.regSeen, c); !n.seen {
 		if !n.scratch {
 			k.regSeen = append(k.regSeen, c)

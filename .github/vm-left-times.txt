@@ -51,6 +51,7 @@ TestJITHoleReadHeldInExitState 33
 TestJITLegacyArgumentsForms 33
 TestJITSpreadCallRandom 33
 TestJITKeyedGetterFinishedByGo 32
+TestJITNewTargetValues 32
 TestStressedPrograms 32
 TestJITExoticSites 31
 TestJITLoopCallbackShown 31

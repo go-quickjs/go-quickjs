@@ -24,14 +24,21 @@ func TestParseNM(t *testing.T) {
 	}
 }
 
-// A targets file is written back as it was read, its values changed.
+// A targets file is written back as it was read, its values changed, and with one
+// kind of line ending where a checkout on Windows gave it CRLF.
 func TestTargetsRoundTrip(t *testing.T) {
+	t.Parallel()
+	testTargetsRoundTrip(t, "\n")
+	testTargetsRoundTrip(t, "\r\n")
+}
+
+func testTargetsRoundTrip(t *testing.T, end string) {
 	path := filepath.Join(t.TempDir(), "targets.txt")
 	src := "# comment\ntoolchain go1.27.3\n\nconfig windows/amd64 plain\n" +
 		"anchor Q  0x00580 github.com/x/vm.(*Runtime).runReg\n" +
 		"anchor W  0x00b60 github.com/x/vm.listSites[go.shape.struct {}].func1\n" +
 		"anchor DW 0x020 runtime.writeBarrier\n"
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(src, "\n", end)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	tg, err := readTargets(path)

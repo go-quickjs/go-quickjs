@@ -130,9 +130,23 @@ func compileReg(fn *bytecode.Function) {
 	}
 }
 
+// heldInBackground is what is wrong with -jitheld and -jitbackground together,
+// but with -jitonce: -jitheld makes each compile a second time, for which every one
+// is made on the spot, so that the run would say it compiled in the background and
+// have done nothing there.
+func heldInBackground(held, background, once bool) error {
+	if held && background && !once {
+		return errors.New("-jitheld makes each compile a second time and so all of them on the spot, whatever -jitbackground says: give -jitonce too, or leave -jitheld out")
+	}
+	return nil
+}
+
 func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 	if *jitFlag && !jit.Supported() {
 		return nil, errors.New("JIT benchmarking requires a supported build with -tags quickjs_jit")
+	}
+	if err := heldInBackground(*jitHeldFlag, *jitBgFlag, *jitOnceFlag); err != nil {
+		return nil, err
 	}
 	if *jitHeldFlag {
 		vm.HoldCollections(jitHeldHeap)

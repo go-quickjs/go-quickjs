@@ -1,6 +1,7 @@
 package quickjs_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -49,7 +50,9 @@ func TestUnwoundRuntimeGivesItsMemoryBack(t *testing.T) {
 	// closes it, keeping a function that captured a variable of each level.
 	run := func(jitted bool, end string) quickjs.Value {
 		opts := []quickjs.Option{}
+		turns := 100
 		if jitted {
+			turns = 3000 // it is compiled by then
 			opts = append(opts, quickjs.WithJIT(), quickjs.WithJITBackground(false))
 		}
 		rt := quickjs.New(opts...)
@@ -69,7 +72,7 @@ func TestUnwoundRuntimeGivesItsMemoryBack(t *testing.T) {
 			}
 			return 0
 		})
-		if _, err := rt.Eval(`
+		if _, err := rt.Eval(fmt.Sprintf(`
 			var kept = [];
 			function leaf(n) { return end() + n }
 			function down(n, a) { return n === 0 ? leaf(a) : down(n - 1, a) + 1 }
@@ -81,7 +84,7 @@ func TestUnwoundRuntimeGivesItsMemoryBack(t *testing.T) {
 				return r + mine;
 			}
 			function run() { return level(20, 1) }
-			for (var i = 0; i < 3000; i++) run()`); err != nil {
+			for (var i = 0; i < %d; i++) run()`, turns)); err != nil {
 			t.Fatal(err)
 		}
 		if st := hostaccess.VM(rt).JITStats(); jitted && st.Budget != 0 && st.Entries == 0 {
@@ -107,6 +110,9 @@ func TestUnwoundRuntimeGivesItsMemoryBack(t *testing.T) {
 		return fn
 	}
 	for _, jitted := range []bool{false, true} {
+		if jitted && !jit.Supported() {
+			continue // the build has no JIT: it would be the first again
+		}
 		var normal int64
 		for _, end := range []string{"normal", "panic", "exit", "close"} {
 			mapped0, heap0 := measure()

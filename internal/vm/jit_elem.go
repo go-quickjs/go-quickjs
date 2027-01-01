@@ -308,6 +308,9 @@ func (r *Runtime) jitRegLowering(cl *closure, rc *bytecode.RegCode) (jitKey, *ji
 	if s.hintsDepth != 0 {
 		// Taken once a compile (jitState's hintsTaken): nothing runs
 		// between its asks that marks the code.
+		// sharecheck: hints are the template's code's: whichever of its
+		// functions asked first took them for all. Asked again they would be
+		// taken again, each pc once: work, and nothing else.
 		if slices.Contains(s.hintsTaken, cl) {
 			return r.jitRegLowered(key, cl)
 		}

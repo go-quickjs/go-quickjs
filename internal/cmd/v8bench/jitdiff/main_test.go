@@ -317,3 +317,27 @@ func TestModeArgs(t *testing.T) {
 		}
 	}
 }
+
+// -args "-jitbackground" beside -jitheld is refused, whose runs would all compile on
+// the spot, but not with -jitonce, without -jitheld or for the other arguments.
+func TestArgsInBackground(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		held    bool
+		args    string
+		refused bool
+	}{
+		{true, "", false},
+		{true, "-jitnobaseline -jitmem 8", false},
+		{true, "-jitbackground", true},
+		{true, "-jitmem 8 --jitbackground=true", true},
+		{true, "-jitbackground=false", false},
+		{true, "-jitonce -jitbackground", false},
+		{true, "-jitonce=false -jitbackground", true},
+		{false, "-jitbackground", false},
+	} {
+		if err := argsInBackground(c.held, strings.Fields(c.args)); (err != nil) != c.refused {
+			t.Errorf("held %v, -args %q: %v, want it refused: %v", c.held, c.args, err, c.refused)
+		}
+	}
+}

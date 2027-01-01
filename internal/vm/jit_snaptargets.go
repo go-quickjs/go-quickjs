@@ -92,8 +92,11 @@ type jitTargetsData struct {
 	rooms      []jitTargetRoom
 	// byFacts indexes them where they are many (factsFor), made where it
 	// is first asked; regs are found by regAt (regFor).
+	// sharecheck: the key has the function called beside its closure, as
+	// factsFor compares it.
 	byFacts map[jitTargetKey]jitCallFacts
 	// regAt indexes regs on the gather's side, made once they are many.
+	// sharecheck: register code and its link are the template's.
 	regAt map[*closure]int
 }
 
@@ -708,6 +711,8 @@ const jitTargetsFew = 16
 func (t *jitTargetsData) factsFor(k jitTargetKey) (jitCallFacts, bool) {
 	if t.byFacts == nil && len(t.facts) <= jitTargetsFew {
 		for i := len(t.facts) - 1; i >= 0; i-- {
+			// sharecheck: the key has the function called beside its closure
+			// (TestJITTargetsOfOneTemplateApart).
 			if t.facts[i].k == k {
 				return t.facts[i].f, true
 			}

@@ -1033,7 +1033,7 @@ func writeTargets(path string, t *targets) error {
 	}
 	var out strings.Builder
 	ci, ai := -1, 0
-	for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n"), "\n") {
 		f := strings.Fields(line)
 		switch {
 		case len(f) > 0 && f[0] == "toolchain":

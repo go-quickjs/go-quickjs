@@ -940,6 +940,9 @@ func jitCalledClosureOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.MadeCallba
 	if !ok {
 		return ssa.MadeCallback{}, ssa.InlineSite{}, false
 	}
+	// sharecheck: t is a template of the code's own, not a function's closure.
+	// Listed twice it would be walked twice, and found at its first place:
+	// nothing a script or a compile tells apart.
 	if !slices.Contains(kp.made, t) {
 		kp.inlined = append(kp.inlined, t)
 		kp.made = append(kp.made, t)

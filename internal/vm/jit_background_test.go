@@ -99,21 +99,38 @@ func TestJITBackgroundFirstCompile(t *testing.T) {
 }
 
 // Code compiled again in the background runs on, valid, until its
-// replacement is installed, which replaces it then.
+// replacement is installed, at the check its schedule names, which replaces
+// it then. A call comes to one check, or to more where its loop leaves its
+// code, as for a step of a mark held open: the replacement is installed in
+// the midst of the call then, at a turn of the loop of the code it replaces.
 func TestJITBackgroundRecompileRunsOldCode(t *testing.T) {
 	t.Parallel()
-	r := jitBackgroundForTest(t, 2)
+	const k = 6
+	r := jitBackgroundForTest(t, k)
 	e, j := jitRegPendingRecompileForTest(t, r)
 	cl := jitGlobalClosureForTest(r, "sum")
 	old := e.code
-	before, reoptimized := r.JITStats().SSAEntries, r.jit.reoptimized
-	jitCallForTest(t, r, `sum(10)`, 45)
-	if r.jit.regPendingJobs[e.key] != j || jitRegOfForTest(r, cl) != e || e.code != old || r.JITStats().SSAEntries == before {
-		t.Fatalf("pending %v, same code %v, native %v: want the old code run while the new compiles", r.jit.regPendingJobs[e.key] != nil, jitRegOfForTest(r, cl) == e, r.JITStats().SSAEntries != before)
+	reoptimized, ranOld := r.jit.reoptimized, 0
+	for call := 1; ; call++ {
+		before, checks := r.JITStats().SSAEntries, j.checks
+		jitCallForTest(t, r, `sum(10)`, 45)
+		pending, same, native := r.jit.regPendingJobs[e.key] == j, jitRegOfForTest(r, cl) == e, r.JITStats().SSAEntries != before
+		if j.checks == checks || !native {
+			t.Fatalf("call %d: checks %d, %d before, native %v: want more, and native code run", call, j.checks, checks, native)
+		}
+		if j.checks >= k {
+			if pending || same || r.jit.reoptimized != reoptimized+1 {
+				t.Fatalf("call %d, check %d: pending %v, same code %v, reoptimized %d: want the new code installed", call, j.checks, pending, same, r.jit.reoptimized-reoptimized)
+			}
+			break
+		}
+		if !pending || !same || e.code != old || e.invalid || r.jit.reoptimized != reoptimized {
+			t.Fatalf("call %d, check %d: pending %v, same code %v, invalid %v: want the old code run while the new compiles", call, j.checks, pending, same, e.invalid)
+		}
+		ranOld++
 	}
-	jitCallForTest(t, r, `sum(10)`, 45)
-	if r.jit.regPendingJobs[e.key] != nil || jitRegOfForTest(r, cl) == e || r.jit.reoptimized != reoptimized+1 {
-		t.Fatalf("pending %v, same code %v, reoptimized %d: want the new code installed", r.jit.regPendingJobs[e.key] != nil, jitRegOfForTest(r, cl) == e, r.jit.reoptimized-reoptimized)
+	if ranOld == 0 {
+		t.Fatalf("the first call came to %d checks: no call ran the old code to its end", j.checks)
 	}
 }
 
