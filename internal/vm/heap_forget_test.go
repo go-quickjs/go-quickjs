@@ -19,6 +19,9 @@ func TestClosedHasNoAddress(t *testing.T) {
 	if bits.UintSize == 32 || heap.StackInGo {
 		t.Skip("a heap has no range of addresses of its own")
 	}
+	if heapChecksDefault.Fences {
+		t.Skip("a heap with fences keeps notes of the addresses behind them, and its memory is no next runtime's")
+	}
 	holdCollector(t)
 	for _, c := range []struct {
 		name string

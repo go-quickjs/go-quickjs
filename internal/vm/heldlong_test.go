@@ -102,6 +102,9 @@ var leaks = map[string]func(r *Runtime, n int){
 // the entry says so in a test.
 func TestBuiltinThatLeavesMuchHeld(t *testing.T) {
 	t.Parallel()
+	if heapChecksDefault.Fences {
+		t.Skip("no heap checks nothing there: the first call that leaves something is said")
+	}
 	program := compileForTest(t, `(function caller() { for (var i = 0; i < 90000; i++) leaves(i) })()`)
 	for name, leak := range leaks {
 		t.Run(name, func(t *testing.T) {
