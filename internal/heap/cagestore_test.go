@@ -3,6 +3,8 @@ package heap
 import (
 	"bytes"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"testing"
 	"time"
 	"unsafe"
@@ -175,6 +177,86 @@ func TestCageOfLargeObjectsIsKept(t *testing.T) {
 		if left := set.warm.Load(); left != 0 || c.warmBytes() != 0 {
 			t.Errorf("dead %q: %d bytes count as left still, %d of the closed heap's", dead, left, c.warmBytes())
 		}
+	}
+}
+
+// TestClosedCageGivesNothingBack: a goroutine that gives warm memory back to the system, and
+// has the cage of a heap that is closed meanwhile, gives back nothing of it: the memory is the
+// next heap's.
+func TestClosedCageGivesNothingBack(t *testing.T) {
+	// Serial: the process's kept cages.
+	unfenced(t, "no cage of its is kept for another")
+	if is64Bit == 0 {
+		t.Skip("cages are kept on 64 bits")
+	}
+	const large = 300 << 10
+	fill := func(h *Heap) (all [][]byte) {
+		roots := liveRoots(h)
+		for range 4 {
+			ref, err := h.allocRawArray(large)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := bytesAt(h, ref+RawArrayHdrSize>>refShift, large)
+			for i := range b {
+				b[i] = 0xF9
+			}
+			*roots, all = append(*roots, ref), append(all, b)
+		}
+		return all
+	}
+	for _, c := range []struct {
+		name  string
+		aside bool
+		gives func(c *cage)
+	}{
+		{"a look at what is not touched", false, func(c *cage) { c.giveBackIdle(time.Now().Add(2 * warmIdle)) }},
+		{"a look past the process's bound", false, func(c *cage) { c.giveBackUntouched(); c.giveBackUntouched() }},
+		{"what a collection left to give back", true, (*cage).giveAside},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: as the test.
+			h := smallHeap(t, Config{}, 1)
+			fill(h)
+			liveRoots(h) // none
+			h.CollectMajor()
+			old := h.cage
+			if old.giveBackIdle(time.Now()); old.warmBytes() < 4*large {
+				t.Fatalf("%d bytes are warm, want %d", old.warmBytes(), 4*large)
+			}
+			spans := slices.Clone(old.warm.spans)
+			if c.aside {
+				old.warm.mu.Lock()
+				old.warm.going = spans // as trimAside has them, before its goroutine begins
+				old.warm.mu.Unlock()
+			}
+			base, mem := h.Base(), old.mem
+			h.Close()
+			next := smallHeap(t, Config{}, 1)
+			if next.Base() != base {
+				t.Fatal("the next heap has another cage")
+			}
+			objs := fill(next)
+			at := uint64(uintptr(unsafe.Pointer(&objs[0][0])) - base)
+			if !slices.ContainsFunc(spans, func(sp cageSpan) bool { return at-sp.off < sp.size }) {
+				t.Fatal("the next heap's objects lie elsewhere")
+			}
+			old.mem = mem // which a goroutine on its way has at hand
+			c.gives(old)
+			old.mem = nil
+			defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("the next heap's object is not there: %v", p)
+				}
+			}()
+			for _, b := range objs {
+				if n := len(b) - bytes.Count(b, []byte{0xF9}); n != 0 {
+					t.Errorf("%d bytes of the next heap's object have changed", n)
+				}
+			}
+			next.Close()
+		})
 	}
 }
 
