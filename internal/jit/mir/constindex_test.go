@@ -182,6 +182,9 @@ func TestReadBeforeWrite(t *testing.T) {
 	if !readBeforeWrite(before, store) {
 		t.Fatal("lost the checks on a numeric update")
 	}
+	if other := (&ssa.Value{Op: ssa.OpElemRead, Known: true, Args: []*ssa.Value{array, {}}}); !readBeforeWrite([]*ssa.Value{read, other}, store) {
+		t.Fatal("lost the checks past a read of another element")
+	}
 	for _, op := range []ssa.Op{ssa.OpPoll, ssa.OpCall, ssa.OpElemStore, ssa.OpElemWrite, ssa.OpPropWrite} {
 		between.Op = op
 		if readBeforeWrite(before, store) {

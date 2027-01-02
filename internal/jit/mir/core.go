@@ -8289,22 +8289,17 @@ type callRecord struct {
 }
 
 // readBeforeWrite recognizes a numeric update such as a[i] += x.
-// Look back at most 32 values in this block, through arithmetic and
-// its guards alone. A call, poll or other write could change the
-// length or put a reference in the slot. The array may still share
-// its backing store, which the write checks as usual.
+// Look back at most 32 values in this block, past quiet ones alone.
+// A call, poll or other write could change the length or put a
+// reference in the slot. The array may still share its backing
+// store, which the write checks as usual.
 func readBeforeWrite(before []*ssa.Value, store *ssa.Value) bool {
 	for i := len(before) - 1; i >= 0 && i >= len(before)-32; i-- {
 		v := before[i]
-		switch v.Op {
-		case ssa.OpElemRead:
-			return v.Known && v.Args[0] == store.Args[0] && v.Args[1] == store.Args[1]
-		case ssa.OpConstF64, ssa.OpConstI32, ssa.OpBoxF64, ssa.OpUnboxF64,
-			ssa.OpToInt32, ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpCheckI32,
-			ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64,
-			ssa.OpAddI32, ssa.OpSubI32, ssa.OpMulI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov,
-			ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32, ssa.OpNotI32:
-		default:
+		if v.Op == ssa.OpElemRead && v.Args[0] == store.Args[0] && v.Args[1] == store.Args[1] {
+			return v.Known
+		}
+		if !quiet(v) {
 			return false
 		}
 	}
@@ -8899,6 +8894,7 @@ func (c *core) stateRecord(rec *abi.CallRecord, r *callRecord, saves []saved, ca
 func (c *core) finishCalls() {
 	if c.opts.PoisonSpills {
 		c.checkMaps()
+		c.checkQuiet()
 	}
 	nrec, ncallee, narg := 0, 0, 0
 	for _, st := range c.calls {
@@ -10415,19 +10411,36 @@ func (c *core) noteTold(v *ssa.Value) {
 			}
 			return
 		}
+	default:
+		if quiet(v) {
+			return
+		}
+	}
+	c.told = c.told[:0]
+}
+
+// quiet reports whether v leaves everything there before it as it was: it
+// calls no function and polls nothing, so that no script runs and no collection
+// begins, it writes no property and no element, and it changes no array's
+// length and no object's layout. It may exit, and a call of Go it makes only
+// computes something (ssa.GoOp's KeepsAll), which checkQuiet holds in the
+// tests' builds.
+func quiet(v *ssa.Value) bool {
+	switch v.Op {
 	case ssa.OpLoadSlot, ssa.OpConst, ssa.OpConstF64, ssa.OpConstI32, ssa.OpConstCell, ssa.OpUpvalueCell, ssa.OpUnboxF64,
 		ssa.OpNumberF64, ssa.OpOddballF64, ssa.OpCheckInit, ssa.OpCheckTrue, ssa.OpTruth, ssa.OpArrayOf, ssa.OpObjectOf,
 		ssa.OpTypeIs, ssa.OpSameObject, ssa.OpSameCode, ssa.OpPropRead, ssa.OpPropCell, ssa.OpLoadCell, ssa.OpGlobalCell,
 		ssa.OpLexCell, ssa.OpBindingCell, ssa.OpLocalCell, ssa.OpHolderCell, ssa.OpChainCheck, ssa.OpFreeze, ssa.OpBoxF64,
 		ssa.OpBoxBool, ssa.OpBoxObject, ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64, ssa.OpCmpF64,
 		ssa.OpToInt32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32, ssa.OpNotI32,
-		ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpAddI32, ssa.OpSubI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov, ssa.OpCmpI32, ssa.OpCheckI32,
+		ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpAddI32, ssa.OpSubI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov, ssa.OpMulI32, ssa.OpCmpI32,
+		ssa.OpCheckI32,
 		ssa.OpKeepRef, ssa.OpKeep, ssa.OpKept, ssa.OpCallCell, ssa.OpElemRead, ssa.OpElemCell, ssa.OpLength,
 		ssa.OpKeyIs, ssa.OpEqWord, ssa.OpSameBits, ssa.OpSameSymbol, ssa.OpCellNone, ssa.OpNumberIs, ssa.OpPrimitive,
 		ssa.OpStrictNullish, ssa.OpLooseNullish, ssa.OpTruthF64, ssa.OpNot:
-		return
+		return true
 	}
-	c.told = c.told[:0]
+	return false
 }
 
 // plainStore reports whether a store of x tells the engine heap's barrier of

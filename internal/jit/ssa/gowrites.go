@@ -161,6 +161,13 @@ var goCalls = [...]goEffect{
 	GoBigBox: {WritesNothing, LayoutsKept},
 }
 
+// KeepsAll reports whether Go, making op, leaves the cells values were read
+// from, the objects' layouts and the collector as they were: it writes none
+// of them and runs neither script nor a poll.
+func (op GoOp) KeepsAll() bool {
+	return int(op) < len(goCalls) && goCalls[op] == goEffect{WritesNothing, LayoutsKept}
+}
+
 // goWithin are the operations of Go, a bit each, that the backend makes
 // inside another SSA operation -- a store's or a read's slow part, a
 // call's result object, a back edge's poll -- and none is a call of its own

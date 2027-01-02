@@ -998,6 +998,41 @@ func (c *core) slotWrites(b *ssa.Block) []slotWrite {
 	return ws
 }
 
+// checkQuiet panics where a value said to be quiet makes a native call, or a
+// call of Go that may do more than compute something: each call's map names the
+// place of the value that makes it.
+func (c *core) checkQuiet() {
+	w := &c.cs.maps.walk
+	if len(w.asks) == 0 {
+		return
+	}
+	at := make(map[int32]*ssa.Value)
+	for _, b := range c.f.Blocks {
+		for _, v := range b.Values {
+			if v.ID < len(c.vpos) && c.vpos[v.ID] >= 0 && quiet(v) {
+				at[int32(c.vpos[v.ID])] = v
+			}
+		}
+	}
+	ops := make(map[**abi.SafepointMap]uint64, len(c.goCalls))
+	for _, st := range c.goCalls {
+		ops[&st.Safepoint] = st.Op
+	}
+	for i := range w.asks {
+		a := &w.asks[i]
+		if a.tick != 3*a.p && a.tick != 3*a.p+2 {
+			continue // a block's start
+		}
+		v := at[a.p]
+		if v == nil {
+			continue
+		}
+		if op, ok := ops[a.to]; !ok || !ssa.GoOp(op&0xff).KeepsAll() {
+			panic(&AllocationError{Msg: fmt.Sprintf("v%d (%v), which is to leave everything as it was, makes a call, of Go %v, %#x", v.ID, v.Op, ok, op)})
+		}
+	}
+}
+
 // checkMaps checks that each value a map names has been made, and named by
 // every map since, and that nothing has been written to its spill slot since,
 // whichever way the code came to the map's place: another has in its slot
