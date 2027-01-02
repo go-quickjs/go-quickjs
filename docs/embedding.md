@@ -60,8 +60,8 @@ of a function that is given an object and reads two properties of it:
 
 | it reads | with a `*Scope` | with `Value`s alone |
 | --- | --- | --- |
-| an object and a string | 0.08 µs, 48 bytes | 0.18 µs, 179 bytes |
-| two numbers | 0.08 µs, 48 bytes | 0.10 µs, 59 bytes |
+| an object and a string | 0.11 µs, 48 bytes | 0.20 µs, 180 bytes |
+| two numbers | 0.08 µs, 48 bytes | 0.10 µs, 60 bytes |
 
 (An AMD Ryzen Threadripper PRO 9985WX under Linux, one CPU. The bytes are on Go's heap.)
 
@@ -495,16 +495,16 @@ collection's work: several times what the read does by itself. An object read co
 | the host reads | ns a read |
 | --- | --- |
 | without a scope | 61 |
-| one in a scope | 55 |
-| two in a scope | 38 |
-| ten in a scope | 26 |
-| hundreds in a scope | 22 |
-| one in a scope of its own, and holds it while it reads 20,000 more | 33 |
-| the same in each of 40 runtimes, in turn | 69 to 113 |
-| 20,000 in one scope in each of 40 runtimes | 23 |
+| one in a scope | 53 |
+| two in a scope | 37 |
+| ten in a scope | 23 |
+| hundreds in a scope | 20 |
+| one in a scope of its own, and holds it while it reads 20,000 more | 71 |
+| the same in each of 40 runtimes, in turn | 77 to 112 |
+| 20,000 in one scope in each of 40 runtimes | 21 |
 
 (An AMD Ryzen Threadripper PRO 9985WX under Linux, one CPU. The 40 runtimes that hold
-each value in a scope of its own come to 325 MB, and to 63 MB with a scope for each.)
+each value in a scope of its own come to 320 MB, and to 63 MB with a scope for each.)
 
 Of an array of 100,000 objects with two numbers and a short string each, `Decode`
 takes 0.22 to 0.24 µs an object. To keep every object's `Value` and read the fields
