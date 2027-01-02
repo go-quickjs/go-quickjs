@@ -316,6 +316,7 @@ amd64 or arm64, and the 386 build and `TestLengthsPastAnInt32` (386 runs the
 Go table alone). A change to `internal/heap`, or to code that holds or stores
 references, also runs `internal/heap`, `internal/vm` with
 `QJS_GC_STRESS=minor` and with `QJS_GC_STEPS=0`, and `internal/cmd/rootcheck`.
+A change to tests or to a `recover` also runs `internal/cmd/faultcheck` on Linux.
 A branch whose code is final goes to CI before it is timed.
 
 ```sh
@@ -342,6 +343,8 @@ moves such arithmetic or a loop around it, run CI's check with Go 1.27
 
 docs/tools.md ("The test harness") describes the helpers named here.
 
+- A test that faults on purpose calls `amxtest.Skip` (golang/go#81238); any
+  other failure it needs is an explicit panic.
 - Turn the collector off only through internal/vm's collector gate
   (`holdCollector(t)`, `holdCollectorNow(t)`, `paceCollector(t, 1)`).
   `TestNoTestSetsTheCollectorPercent` fails on any other
