@@ -7841,6 +7841,38 @@ routines.
   18/18 tools with exact `main` result hashes across Plain (-5.0% CPU, -81.8%
   Go GC), Sync JIT (-4.2% CPU, -75.2% Go GC), and Background JIT (-64.8% Go
   GC), as well as under `QJS_HEAP_VERIFY=1 QJS_HEAP_POISON=1`.
+- **Open** (2027-01-02, after v0.51.0), the first two in work:
+  - *Runtimes made and closed for each request.* `Close` takes 9, 34 and 64 ms
+    with 50, 200 and 500 MB alive, and only the memory of small runtimes
+    serves the next one: that of larger ones is to. Small ones on many
+    goroutines are slower than in v0.50.1
+    ([KI-124](known-issues.md#ki-124-small-runtimes-made-and-closed-by-many-goroutines-are-slower-than-in-v0501)).
+    `New` and `Close` also wait for each other as they read Go's figures. What
+    it costs to make the built-ins is a project of its own.
+  - *32 bits.* After a last `Close` up to 128 MB of addresses may wait for Go's
+    next cycle. A heap that is full at the engine's own bound of addresses
+    tells of a memory limit, though the host set none.
+  - *When to collect.* A major collection that the heap's growth starts frees
+    nothing where Go has not told yet of what the host dropped. A mark reads
+    each element of arrays that hold only numbers. Its first step takes the
+    whole of its time though its speed is not known yet, and a small heap's
+    first major collection may fall in the first turn of jobs.
+  - *Beside Go's collector.* A script that makes buffers and strings takes 2.6
+    times as long as in v0.50.1 where the host's own memory alone is over
+    `GOMEMLIMIT`. What a host drops at a high rate stays longer than it did
+    ([What is open](engine-heap-design.md#what-is-open)), and a dropped graph
+    takes `runtime.GC()` and `Runtime.GC()` three times in a row to go.
+  - *Values a host reads.* One that keeps some of very many breaks up groups
+    that could stay whole. An Error, a function, a `Date` and a `Map` have no
+    quick read yet. A string's bytes cannot be looked at without a copy.
+  - *Allocation in optimized code.* Literals, arrays, closures, cells and
+    receivers come from pools that Go fills; only BigInts use the heap's
+    cursor.
+  - *Layout and memory.* `internal/heap` is not in the layout lock. A runtime
+    with the JIT maps 0.8 MB for machine code, 3 MB on macOS, of which a small
+    script uses a hundredth.
+  - What was left out by design is under
+    [What is not built](engine-heap-design.md#what-is-not-built).
 
 ### Order
 
