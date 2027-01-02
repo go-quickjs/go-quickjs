@@ -407,7 +407,7 @@ func (p *parser) parseAlternation() (node, error) {
 		}
 		alts = append(alts, n)
 	}
-	return nodeAlt{alts: alts}, nil
+	return nodeAlt{alts: alts, facts: new(nodeFacts)}, nil
 }
 
 // parseSequence parses terms until an alternation bar or a closing paren.
@@ -481,7 +481,7 @@ func (p *parser) parseTerm() (node, error) {
 	if p.validateOnly {
 		return valEmpty, nil
 	}
-	return nodeRepeat{item: atom, min: min, max: max, greedy: greedy}, nil
+	return nodeRepeat{item: atom, min: min, max: max, greedy: greedy, facts: new(nodeFacts)}, nil
 }
 
 // quantifierFollows reports whether a quantifier starts at the current

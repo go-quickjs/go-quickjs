@@ -106,6 +106,46 @@ func TestRepeatsCompileTheirBodyOnce(t *testing.T) {
 	}
 }
 
+// TestWhatARepeatHoldsIsWorkedOutOnce counts how often what the repeats and
+// alternations around a node ask of it is worked out: once each, whatever
+// stands around it.
+func TestWhatARepeatHoldsIsWorkedOutOnce(t *testing.T) {
+	t.Parallel()
+	const deep = 1000
+	for _, q := range []string{")*", ")+", "|b)?", "){2,}"} {
+		tree, _, _, err := parse(strings.Repeat("(", deep)+"a*"+strings.Repeat(q, deep), 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compileNode(tree, 0)
+		nodes, worked := 0, 0
+		for n := tree; n != nil; {
+			var facts *nodeFacts
+			switch of := n.(type) {
+			case nodeRepeat:
+				facts, n = of.facts, of.item
+			case nodeAlt:
+				facts, n = of.facts, of.alts[0]
+			case nodeGroup:
+				n = of.item
+			default:
+				n = nil
+			}
+			if facts == nil {
+				continue
+			}
+			nodes++
+			worked += int(facts.worked)
+			if facts.worked > 4 { // whether it is empty, its groups, and its first by either case
+				t.Fatalf("%s: what node %d holds was worked out %d times", q, nodes, facts.worked)
+			}
+		}
+		if nodes <= deep || worked < deep {
+			t.Errorf("%s: %d nodes, what they hold worked out %d times in all", q, nodes, worked)
+		}
+	}
+}
+
 // TestRequiredIterationsMayMatchNothing pins what tells a quantifier's
 // required iterations from those past them: a required one may match nothing,
 // and sets its groups so; one past them that matches nothing is none, and

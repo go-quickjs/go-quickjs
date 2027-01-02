@@ -148,14 +148,42 @@ type nodeClass struct {
 type nodeSeq struct{ items []node }
 
 // nodeAlt matches whichever alternative succeeds first, in source order.
-type nodeAlt struct{ alts []node }
+type nodeAlt struct {
+	alts  []node
+	facts *nodeFacts
+}
 
 // nodeRepeat applies a quantifier.
 type nodeRepeat struct {
+	_ [0]func() // no equality function is made
+
 	item     node
 	min, max int // max is -1 for unbounded
 	// greedy selects whether the longest or the shortest match is tried first.
 	greedy bool
+	// facts are the item's.
+	facts *nodeFacts
+}
+
+// nodeFacts is what the compiler has worked out of a node, kept beside it for
+// the repeats and alternations around it, which ask the same of all they hold:
+// each is worked out once.
+type nodeFacts struct {
+	_ [0]func() // no equality function is made
+
+	emptyKnown, empty bool   // canMatchEmpty
+	groupsKnown       bool   // groupRange
+	worked            uint32 // how often one of these was worked out
+	lo, hi            int
+	first             [2]firstFacts // by whether the case is folded
+}
+
+// firstFacts is what first says of a node.
+type firstFacts struct {
+	_ [0]func() // no equality function is made
+
+	known, empty, ok bool
+	units            firstUnits
 }
 
 // nodeGroup is a parenthesized subexpression.

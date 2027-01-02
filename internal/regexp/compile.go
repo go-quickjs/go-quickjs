@@ -7,7 +7,10 @@ package regexp
 // counted quantifiers use an explicit counter rather than being unrolled, so
 // that a{1,10000} costs ten instructions rather than ten thousand.
 
-import "unicode/utf16"
+import (
+	"slices"
+	"unicode/utf16"
+)
 
 type opcode uint8
 
@@ -529,7 +532,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 		// Leftwards the rest is nearer the cursor, so it comes first; the
 		// iterations are all alike and capture nothing, so which of them
 		// the optional ones are changes nothing but the order.
-		fixed, rest := t.min, nodeRepeat{item: t.item, min: 0, max: t.max - t.min, greedy: t.greedy}
+		fixed, rest := t.min, nodeRepeat{item: t.item, min: 0, max: t.max - t.min, greedy: t.greedy, facts: t.facts}
 		if t.max < 0 {
 			fixed, rest.min, rest.max = t.min-1, 1, -1
 		}
@@ -548,7 +551,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 	// A body that can match the empty string needs a guard, or an unbounded
 	// repetition of it would never terminate -- and an iteration that matched
 	// nothing is not one, so whatever it captured is undone.
-	needsGuard := t.max < 0 && canMatchEmpty(t.item)
+	needsGuard := t.max < 0 && t.itemEmpty()
 
 	switch {
 	case t.min == 0 && t.max == 1:
@@ -569,7 +572,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 		c.setSplit(split, t.greedy, c.here(), 0)
 		c.quickRepeat(split, t)
 		guard := -1
-		if canMatchEmpty(t.item) {
+		if t.itemEmpty() {
 			guard = c.prog.emptyChecks
 			c.prog.emptyChecks++
 			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 0})
@@ -593,7 +596,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 			c.prog.emptyChecks++
 			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 0})
 		}
-		c.clearCapsFor(t.item)
+		c.clearCapsFor(t)
 		c.compile(t.item)
 		if needsGuard {
 			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 1})
@@ -619,7 +622,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 			c.quickRepeat(split, t)
 			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 0})
 			c.prog.code[first].arg = c.here()
-			c.clearCapsFor(t.item)
+			c.clearCapsFor(t)
 			c.compile(t.item)
 			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 1})
 			c.emit(instr{op: opJmp, arg: start})
@@ -627,7 +630,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 			return
 		}
 		start := c.here()
-		c.clearCapsFor(t.item)
+		c.clearCapsFor(t)
 		c.compile(t.item)
 		split := c.emit(instr{op: opSplit})
 		c.setSplit(split, t.greedy, start, c.here())
@@ -640,7 +643,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 	// on "ab"; and past the minimum of {n,} it would go round for ever, or
 	// until the step budget ran out. The n required ones are not checked.
 	guard := -1
-	if canMatchEmpty(t.item) && t.max != t.min {
+	if t.itemEmpty() && t.max != t.min {
 		guard = c.prog.emptyChecks
 		c.prog.emptyChecks++
 	}
@@ -672,7 +675,7 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 	if required >= 0 {
 		c.prog.code[required].arg = c.here()
 	}
-	c.clearCapsFor(t.item)
+	c.clearCapsFor(t)
 	c.compile(t.item)
 	if guard >= 0 {
 		c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 1})
@@ -723,8 +726,8 @@ func (c *compiler) compileLook(t nodeLook) {
 
 // clearCapsFor emits the instruction that unsets the groups inside a repeated
 // atom, if it has any.
-func (c *compiler) clearCapsFor(item node) {
-	lo, hi := groupRange(item)
+func (c *compiler) clearCapsFor(t nodeRepeat) {
+	lo, hi := t.itemGroups()
 	if lo > hi {
 		return
 	}
@@ -736,17 +739,13 @@ func (c *compiler) clearCapsFor(item node) {
 // the subtree's groups are exactly the indices between them.
 func groupRange(n node) (lo, hi int) {
 	lo, hi = 1<<30, -1
+	add := func(l, h int) { lo, hi = min(lo, l), max(hi, h) }
 	var walk func(node)
 	walk = func(n node) {
 		switch t := n.(type) {
 		case nodeGroup:
 			if t.index > 0 {
-				if t.index < lo {
-					lo = t.index
-				}
-				if t.index > hi {
-					hi = t.index
-				}
+				add(t.index, t.index)
 			}
 			walk(t.item)
 		case nodeSeq:
@@ -758,7 +757,7 @@ func groupRange(n node) (lo, hi int) {
 				walk(alt)
 			}
 		case nodeRepeat:
-			walk(t.item)
+			add(t.itemGroups())
 		case nodeLook:
 			walk(t.item)
 		case nodeModifier:
@@ -792,18 +791,37 @@ func canMatchEmpty(n node) bool {
 		}
 		return true
 	case nodeAlt:
-		for _, alt := range t.alts {
-			if canMatchEmpty(alt) {
-				return true
-			}
+		if f := t.facts; !f.emptyKnown {
+			f.worked++
+			f.emptyKnown, f.empty = true, slices.ContainsFunc(t.alts, canMatchEmpty)
 		}
-		return false
+		return t.facts.empty
 	case nodeGroup:
 		return canMatchEmpty(t.item)
 	case nodeRepeat:
-		return t.min == 0 || canMatchEmpty(t.item)
+		return t.min == 0 || t.itemEmpty()
 	}
 	return true
+}
+
+// itemEmpty is canMatchEmpty of t's item.
+func (t nodeRepeat) itemEmpty() bool {
+	if f := t.facts; !f.emptyKnown {
+		f.worked++
+		f.emptyKnown, f.empty = true, canMatchEmpty(t.item)
+	}
+	return t.facts.empty
+}
+
+// itemGroups is groupRange of t's item.
+func (t nodeRepeat) itemGroups() (lo, hi int) {
+	f := t.facts
+	if !f.groupsKnown {
+		f.worked++
+		f.lo, f.hi = groupRange(t.item)
+		f.groupsKnown = true
+	}
+	return f.lo, f.hi
 }
 
 // foldsWordChars reports whether \b counts the two characters outside ASCII

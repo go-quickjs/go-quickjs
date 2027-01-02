@@ -152,7 +152,7 @@ func (v *classSetValue) node() node {
 	if len(alts) == 1 {
 		return alts[0]
 	}
-	return nodeAlt{alts: alts}
+	return nodeAlt{alts: alts, facts: new(nodeFacts)}
 }
 
 // positive returns a set's ranges with negation resolved, so that the set

@@ -160,20 +160,24 @@ func first(n node, fold, unicodeFold bool) (f firstUnits, empty, ok bool) {
 		}
 		return f, true, true
 	case nodeAlt:
-		for _, alt := range n.alts {
-			g, e, ok := first(alt, fold, unicodeFold)
-			if !ok {
-				return f, false, false
+		return n.facts.firstOnce(fold, func() (f firstUnits, empty, ok bool) {
+			for _, alt := range n.alts {
+				g, e, ok := first(alt, fold, unicodeFold)
+				if !ok {
+					return f, false, false
+				}
+				f.union(g)
+				empty = empty || e
 			}
-			f.union(g)
-			empty = empty || e
-		}
-		return f, empty, true
+			return f, empty, true
+		})
 	case nodeRepeat:
 		if n.max == 0 {
 			return f, true, true
 		}
-		f, empty, ok = first(n.item, fold, unicodeFold)
+		f, empty, ok = n.facts.firstOnce(fold, func() (firstUnits, bool, bool) {
+			return first(n.item, fold, unicodeFold)
+		})
 		return f, empty || n.min == 0, ok
 	case nodeGroup:
 		return first(n.item, fold, unicodeFold)
@@ -183,6 +187,17 @@ func first(n node, fold, unicodeFold bool) (f firstUnits, empty, ok bool) {
 	// Anything else -- `.`, a backreference -- can begin with nearly
 	// anything, or with what only the match knows.
 	return f, false, false
+}
+
+// firstOnce is what work, first of the node f is of, says, asked once.
+func (f *nodeFacts) firstOnce(fold bool, work func() (firstUnits, bool, bool)) (firstUnits, bool, bool) {
+	k := &f.first[boolArg(fold)]
+	if !k.known {
+		f.worked++
+		k.units, k.empty, k.ok = work()
+		k.known = true
+	}
+	return k.units, k.empty, k.ok
 }
 
 // anchoredStart reports whether every match of n begins at the start of the

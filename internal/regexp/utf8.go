@@ -82,9 +82,9 @@ func joinPairs(n node) node {
 		for i, a := range t.alts {
 			alts[i] = joinPairs(a)
 		}
-		return nodeAlt{alts: alts}
+		return nodeAlt{alts: alts, facts: new(nodeFacts)}
 	case nodeRepeat:
-		t.item = joinPairs(t.item)
+		t.item, t.facts = joinPairs(t.item), new(nodeFacts)
 		return t
 	case nodeGroup:
 		t.item = joinPairs(t.item)
