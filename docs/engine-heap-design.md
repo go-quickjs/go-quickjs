@@ -307,10 +307,11 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   of the others, sweeps none and takes no memory for them
   (`TestUnusedBlocksAreNotTouched`).
 - A closed runtime's cage serves the next runtime where its heap was small:
-  one chunk, 16 blocks of it used at most, no large object left. The blocks
-  are cleared and the value stack's pages given back first. The process keeps
-  eight such cages at most, 4 MB, and releases one that two cycles of Go's
-  collector have found unused ([cagestore.go](../internal/heap/cagestore.go)).
+  one chunk, 16 blocks of it used at most. The blocks are cleared, and the
+  pages of the large objects and of the value stack given back, first. The
+  process keeps eight such cages at most, 4 MB, and releases one that two cycles
+  of Go's collector have found unused
+  ([cagestore.go](../internal/heap/cagestore.go)).
   A heap with [checks](../internal/heap/gc_checks.go) on releases its cage, so
   that a reference used past its runtime's end faults.
 - Where there are no such calls, a heap's memory is Go's. On WebAssembly, whose

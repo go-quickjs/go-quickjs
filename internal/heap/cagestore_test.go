@@ -126,6 +126,58 @@ func TestSmallCageIsKept(t *testing.T) {
 	}
 }
 
+// TestCageOfLargeObjectsIsKept: a small heap's cage is kept though there are large objects in
+// it, or the memory of dead ones, and holds nothing of them for the next heap, nor for the
+// process: that memory has gone back to the system.
+func TestCageOfLargeObjectsIsKept(t *testing.T) {
+	// Serial: the process's kept cages.
+	unfenced(t, "no cage of its is kept for another")
+	if is64Bit == 0 {
+		t.Skip("cages are kept on 64 bits")
+	}
+	const large = 300 << 10
+	var base uintptr
+	for _, dead := range []string{"none", "some", "all", "on their way back", "none"} {
+		h := smallHeap(t, Config{}, 1)
+		if base != 0 && h.Base() != base {
+			t.Fatalf("dead %q: the heap has a new cage", dead)
+		}
+		base = h.Base()
+		roots := liveRoots(h)
+		for i := range 4 {
+			ref, err := h.allocRawArray(large) // as the allocator has it, not cleared
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := bytesAt(h, ref+RawArrayHdrSize>>refShift, large)
+			if i := bytes.IndexFunc(b, func(r rune) bool { return r != 0 }); i >= 0 {
+				t.Fatalf("dead %q: new memory holds %#x at %d", dead, b[i], i)
+			}
+			for i := range b {
+				b[i] = 0xF9
+			}
+			if dead == "none" || dead == "some" && i < 2 {
+				*roots = append(*roots, ref)
+			}
+		}
+		h.CollectMajor()
+		c, set := h.cage, h.cage.owner.set
+		if warm := c.warmBytes(); (dead == "none") != (warm == 0) {
+			t.Fatalf("dead %q: %d bytes of dead large objects are left", dead, warm)
+		}
+		if dead == "on their way back" {
+			c.trimAside(0)
+		}
+		n := keptCount()
+		if h.Close(); keptCount() != n+1 {
+			t.Fatalf("dead %q: the cage is not kept", dead)
+		}
+		if left := set.warm.Load(); left != 0 || c.warmBytes() != 0 {
+			t.Errorf("dead %q: %d bytes count as left still, %d of the closed heap's", dead, left, c.warmBytes())
+		}
+	}
+}
+
 // TestKeptCageGivesItsRestUp: a heap among those at rest that keep some leaves its place as
 // its cage is kept, and the next heap of the cage has none.
 func TestKeptCageGivesItsRestUp(t *testing.T) {
@@ -166,12 +218,10 @@ func TestKeptCagesAreBounded(t *testing.T) {
 		t.Fatalf("%d cages are kept by an idle process", keptCount())
 	}
 	for name, h := range map[string]*Heap{
-		"a large heap":       smallHeap(t, Config{}, maxKeptBlocks+1),
-		"a checked heap":     smallHeap(t, Config{Checks: Checks{Poison: true}}, 1),
-		"a heap with hooks":  smallHeap(t, Config{Hooks: &ReserveHooks{MaxCageBytes: MinCageBytes}}, 1),
-		"a heap cut short":   smallHeap(t, Config{}, 1),
-		"a heap of a string": smallHeap(t, Config{}, 1),
-
+		"a large heap":             smallHeap(t, Config{}, maxKeptBlocks+1),
+		"a checked heap":           smallHeap(t, Config{Checks: Checks{Poison: true}}, 1),
+		"a heap with hooks":        smallHeap(t, Config{Hooks: &ReserveHooks{MaxCageBytes: MinCageBytes}}, 1),
+		"a heap cut short":         smallHeap(t, Config{}, 1),
 		"a heap whose runtime was": smallHeap(t, Config{}, 1),
 	} {
 		live.add(h)
@@ -180,10 +230,6 @@ func TestKeptCagesAreBounded(t *testing.T) {
 			h.busy = true
 		case "a heap whose runtime was":
 			h.EndCollections()
-		case "a heap of a string":
-			if _, err := h.AllocRawArray(100 << 10); err != nil {
-				t.Fatal(err)
-			}
 		}
 		if h.Close(); keptCount() != 0 {
 			t.Fatalf("the cage of %s is kept", name)

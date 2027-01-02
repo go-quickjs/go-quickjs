@@ -16,11 +16,12 @@ import (
 // cycles of Go's collector is released, as sync.Pool drops what it holds;
 // a process that has gone idle makes a cycle every two minutes.
 //
-// A cage is as good as new to the heap that takes it: its blocks are zero
-// and its value stack's pages the system's again, so that nothing of one
-// runtime is seen in another. A heap whose checks are on releases its cage, so
-// that a reference used after its heap has closed faults there; and so does one
-// that was cut short (Heap.cutShort).
+// A cage is as good as new to the heap that takes it: its blocks are zero,
+// and the pages of its large objects and of its value stack the system's
+// again, so that nothing of one runtime is seen in another. A heap whose
+// checks are on releases its cage, so that a reference used after its heap
+// has closed faults there; and so does one that was cut short
+// (Heap.cutShort).
 var keptCages struct {
 	sync.Mutex
 	cages []keptCage
@@ -38,10 +39,16 @@ const (
 )
 
 // keep offers c, a closed heap's, to the heaps made next, and reports false
-// where it is not to be kept, with what it holds as it was.
+// where it is not to be kept and is to be closed.
+//
+// The blocks are cleared here, and all from losFloor to the cage's end goes
+// back to the system: the large objects, alive and dead, and the value
+// stacks. What lies between the two is the system's already and reads as
+// zero, for losFloor rises only over a span that osDecommit has given back
+// (insertFreeLOSSpan). It must not over one that osDiscard has, which may
+// leave the old words.
 func (c *cage) keep() bool {
-	c.settleWarm()
-	if is64Bit == 0 || c.hooks != nil || c.fences != nil || len(c.chunks) != 1 || !c.chunks[0].committed || c.losFloor != c.stackFloor {
+	if is64Bit == 0 || c.hooks != nil || c.fences != nil || len(c.chunks) != 1 || !c.chunks[0].committed {
 		return false
 	}
 	ch := c.chunks[0]
@@ -52,7 +59,11 @@ func (c *cage) keep() bool {
 	keptCages.Lock()
 	full := len(keptCages.cages) >= maxKeptCages
 	keptCages.Unlock()
-	if full || osDecommit(c.mem[c.stackFloor:]) != nil {
+	if full {
+		return false
+	}
+	c.closeWarm() // nobody else gives back what is another heap's
+	if osDecommit(c.mem[c.losFloor:]) != nil {
 		return false
 	}
 	clear(ch.mem()[:used])

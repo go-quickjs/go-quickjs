@@ -881,30 +881,38 @@ Paths are relative to this repository; `go-intl:` paths are in
 ### KI-124 Small runtimes made and closed by many goroutines are slower than in v0.50.1
 - **Where:** `New` and `Close`: what a runtime takes of Go's heap, and the
   pages of its own (`internal/heap/cagestore.go`, `cage.go`).
-- **Effect:** a host that makes a runtime for each request, runs a small
-  script in it and closes it serves fewer requests a second than with v0.50.1,
-  and gains less from more goroutines. Runtimes a second, on a Ryzen 5 3600 (6
-  cores) under Windows, without the JIT, for a script that keeps so many small
-  objects:
+- **Effect:** in v0.51.0 a host that makes a runtime for each request, runs a
+  small script in it and closes it serves fewer requests a second than with
+  v0.50.1. Runtimes a second, on a Ryzen 5 3600 (6 cores) under Windows,
+  without the JIT, for a script that keeps 1,000 small objects, by what the
+  host has alive on Go's heap itself:
 
-  | objects | goroutines | v0.50.1 | v0.51.0 |
-  | --- | --- | --- | --- |
-  | 1,000 | 1 | 1,880 | 1,440 |
-  | 1,000 | 4 | 5,340 | 2,100 |
-  | 1,000 | 12 | 7,460 | 3,050 |
-  | 12,000 | 12 | 1,170 | 1,390 |
-  | 120,000 | 12 | 120 | 210 |
+  | the host's own | goroutines | v0.50.1 | v0.51.0 | now |
+  | --- | --- | --- | --- | --- |
+  | 8 MB | 1 | 1,980 | 1,660 | 2,210 |
+  | 8 MB | 4 | 5,150 | 3,820 | 5,910 |
+  | 8 MB | 12 | 7,360 | 4,480 | 7,750 |
+  | 8 MB | 32 | 7,240 | 4,940 | 7,880 |
+  | 41 MB | 4 | 4,560 | 4,170 | 5,740 |
+  | 41 MB | 12 | 6,250 | 4,840 | 8,490 |
+  | next to none | 1 | 1,920 | 1,480 | 1,980 |
+  | next to none | 4 | 5,360 | 2,070 | 2,680 |
+  | next to none | 12 | 7,400 | 2,940 | 4,100 |
+  | next to none | 32 | 7,470 | 4,280 | 6,500 |
 
-- **Cause:** scripts' objects are no longer on Go's heap, so little lives
-  there, and Go collects each time some 4 MB are in use, its least; a runtime
-  takes over 300 KB of that. At four goroutines the collector ran for every two
-  or three runtimes. Each runtime also asks the system for pages and gives them
-  back.
-- **Until it is fixed:** where such a host's memory allows it, a higher `GOGC`
-  gives back much of it: with `GOGC=800` 4,700 a second at 4 goroutines and
-  5,130 at 12, for a peak of 64 and 100 MB instead of 37 and 68. A host whose
-  requests may share a runtime saves the making of it.
-- **Status:** open.
+- **Mended:** v0.51.0 asked the system for the pages of each runtime anew
+  where its script had an object of more than 8,192 bytes, and gave them back
+  at its close. An array that has grown past 512 elements has one, its room for
+  1,024. All pages but those of such objects now serve the next runtime. A
+  runtime also takes 40 KB less of Go's heap, and asks for fewer cycles of Go's
+  collector.
+- **What is left:** a host that has next to nothing alive on Go's heap itself.
+  Scripts' objects are no longer there, and Go collects each time some 4 MB are
+  in use, its least; a runtime with its script takes 300 KB of that, so that
+  the collector runs for every three or four runtimes. Such a host can set a
+  higher `GOGC`: with `GOGC=300` 6,620 a second at 4 goroutines and 7,480 at
+  12, for a peak of 31 and 57 MB instead of 22 and 34.
+- **Status:** fixed, but for a host with next to nothing on Go's heap.
 
 ## P2: wrong results
 
