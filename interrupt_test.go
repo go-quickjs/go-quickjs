@@ -213,6 +213,40 @@ func TestRegExpMatchingIsInterruptible(t *testing.T) {
 	}
 }
 
+// TestBackreferencesMatchIsStopped pins that a host's two means end a slow
+// match of a pattern with back references, which would go on for years: its
+// context's deadline, and the runtime's memory limit where the match comes to
+// hold more than that.
+func TestBackreferencesMatchIsStopped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opts []quickjs.Option
+	}{
+		{"interpreted", nil},
+		{"jit", []quickjs.Option{quickjs.WithJIT()}},
+	} {
+		for _, flags := range []string{"", "i", "u"} {
+			rt := quickjs.New(tc.opts...)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			_, err := rt.EvalContext(ctx, `const slow = /^(?:(a+)\1?)+$/`+flags+`;
+				for (;;) slow.test("a".repeat(40) + "b")`)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s /%s: %v, want the deadline", tc.name, flags, err)
+			}
+			cancel()
+			rt.Close()
+
+			rt = quickjs.New(append(tc.opts, quickjs.WithMemoryLimit(32<<20))...)
+			_, err = rt.Eval(`/(?:(a|b)\1?)*c/` + flags + `.test("ab".repeat(1e6))`)
+			if !errors.Is(err, quickjs.ErrMemoryLimit) {
+				t.Errorf("%s /%s: %v, want the memory limit", tc.name, flags, err)
+			}
+			rt.Close()
+		}
+	}
+}
+
 // TestStringSearchIsLinear pins that indexOf and lastIndexOf take time
 // linear in the string and the needle: on a string with anything but ASCII
 // in it, a needle that almost matched everywhere was compared again at every
