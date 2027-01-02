@@ -162,13 +162,14 @@ var CodePlaced func(s *SSACode, c *mir.Code)
 func (s *SSACode) Text() []byte { return s.code }
 
 // GoCallStates is the descriptions of the code's calls of Go
-// (abi.Context's GoState), which the code holds: what the VM's leaf keeps
-// its account of a call in (abi.GoCallState's BigScore), which a test
-// reads.
+// (abi.Context's GoState), which the code holds: what the contexts let go of
+// as it is closed (the VM's jitForgetCalls), and what the VM's leaf keeps its
+// account of a call in (abi.GoCallState's BigScore), which a test reads.
 func (s *SSACode) GoCallStates() []*abi.GoCallState { return s.goCalls }
 
 // CallStates is the descriptions of the code's native calls, in the order
-// of the indexes their markers hold (abi.CallMarker), for tests.
+// of the indexes their markers hold (abi.CallMarker), for the contexts to let
+// go of as it is closed (the VM's jitForgetCalls), and for tests.
 func (s *SSACode) CallStates() []*abi.CallState { return s.calls }
 
 // Exits are the descriptions of the code's exits.

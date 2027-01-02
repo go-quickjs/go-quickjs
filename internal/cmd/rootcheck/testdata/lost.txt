@@ -104,6 +104,7 @@ jitBridgeStackCheck is set by a test or another build
 jitBridgeUntakenCheck is set by a test or another build
 jitBridgeWordsCheck is set by a test or another build
 jitCellsCheck is set by a test or another build
+jitClosedCheck is set by a test or another build
 jitCmpUntakenTest is set by a test or another build
 jitExpandHook is set by a test or another build
 jitFrameArgsCheck is set by a test or another build

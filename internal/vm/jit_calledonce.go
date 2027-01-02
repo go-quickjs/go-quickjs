@@ -25,7 +25,10 @@ type regCallsLook struct {
 	under, known bool
 	levelsKnown  bool
 	runsSorted   bool
-	called       jitCalled
+	// callsNamed says that the look has found the words in the contexts
+	// that name calls' descriptions (jitState's callNames).
+	callsNamed bool
+	called     jitCalled
 	// gapAt and gapEnd are the gap checkRunFound last went over: no run is
 	// under way in the contexts between the two, and one is in gapEnd, or
 	// gapEnd is the runs' number. gapAt is -2 where it has been over none.
@@ -114,6 +117,7 @@ func (s *jitState) regLookBegin() bool {
 func (s *jitState) regLookEnd(own bool) {
 	if own {
 		s.regCalls = regCallsLook{read: s.regCalls.read}
+		s.callNames = letGoCallNames(s.callNames)
 	}
 }
 

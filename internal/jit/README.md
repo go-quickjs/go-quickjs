@@ -9309,6 +9309,15 @@ that names an address adds what holds it here, and there:
   the code has; a private member's key, which the runtime's atoms hold; the
   heap of typed code, which its register code holds.
 
+What the code holds goes with it, and so must each word that names it. The
+descriptions of calls are named by the contexts too, by address alone:
+`CallState`, `CallLast`, `GoState`, `GoLast` and `FrameMap`, and the copies of
+them the In words keep (`InLevel`, `InCmpSt`). A call that is over stays named
+until the next one in the context, so closing a code first clears each of
+these words, in every context, that names one of its calls
+(`jitForgetCalls`). The VM's tests overwrite a closed code's descriptions and
+fail where a context names one (jit_closedcalls_test.go).
+
 Three addresses are compared and not held. The code's own function: the frame
 that runs the code holds it, and held by its own code, a recursive function
 would live for as long as the cache keeps the code. A callee's environment

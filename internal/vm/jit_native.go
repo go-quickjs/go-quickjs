@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -2320,7 +2321,11 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 		s.jitBridgeForget(e)
 	}
 	s.regCodeDrop(e)
+	s.jitForgetCalls(e.code)
 	_ = e.code.Close()
+	if jitClosedCheck != nil {
+		jitClosedCheck(s, e.code)
+	}
 	s.regHoldLinks(e.keep, -1)
 	if e.keep != nil {
 		s.letGoNames(e.keep.names)
@@ -2364,6 +2369,93 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 		}
 		e.retiredAt, e.retiredWait = 0, retiredHeld
 	}
+}
+
+// jitClosedCheck, which the package's tests set, is given each code of the
+// optimizing tier as it has been closed (regCloseUnused).
+var jitClosedCheck func(s *jitState, code *jit.SSACode)
+
+// jitCallName is a word of a context, or of its In words, that names a call's
+// description, and the description's address (jitState's callNames).
+type jitCallName struct {
+	at   uintptr
+	word *uintptr
+}
+
+// jitForgetCalls has no context name a call of code, which is about to be
+// closed: the words that name the description of a native call (an
+// abi.CallState) or of a call of Go (an abi.GoCallState) hold its address
+// alone, and the code alone keeps it. A call that is over stays named until
+// another is made in the context: by CallState and GoState, which native code
+// writes at the call, by FrameMap, CallLast and GoLast, and by the copies the
+// In words keep of a level whose callee the handlers run, which are written
+// back as the callee returns (abi.InWords' InLevel). None of a call under way
+// is meant: its code is in use, and is not closed (regInUse).
+//
+// The addresses are compared with those of the code's own descriptions, while
+// it holds them: none of them can be another's.
+func (s *jitState) jitForgetCalls(code *jit.SSACode) {
+	if !s.regCalls.under || !s.regCalls.callsNamed {
+		s.callNames = s.jitCallNames(s.callNames[:0])
+		s.regCalls.callsNamed = s.regCalls.under
+	}
+	names := s.callNames
+	if len(names) != 0 {
+		for _, st := range code.CallStates() {
+			forgetCallNames(names, uintptr(unsafe.Pointer(st)))
+		}
+		for _, st := range code.GoCallStates() {
+			forgetCallNames(names, uintptr(unsafe.Pointer(st)))
+		}
+	}
+	if !s.regCalls.under {
+		s.callNames = letGoCallNames(names)
+	}
+}
+
+// jitCallNames adds to names the words of every context that name a call's
+// description, sorted by what they name.
+func (s *jitState) jitCallNames(names []jitCallName) []jitCallName {
+	add := func(word *uintptr) {
+		if *word != 0 {
+			names = append(names, jitCallName{*word, word})
+		}
+	}
+	context := func(c *abi.Context) {
+		add(&c.CallState)
+		add(&c.CallLast)
+		add(&c.GoState)
+		add(&c.GoLast)
+		add(&c.FrameMap)
+		if c.In != 0 {
+			in := c.Ins()
+			add(&in.InLevel[abi.InLevelGoState])
+			add(&in.InLevel[abi.InLevelCallState])
+			add(&in.InCmpSt)
+		}
+	}
+	for _, c := range s.ssaCtxs {
+		context(c)
+	}
+	if s.rtCtx != nil {
+		context(s.rtCtx)
+	}
+	slices.SortFunc(names, func(a, b jitCallName) int { return cmp.Compare(a.at, b.at) })
+	return names
+}
+
+// forgetCallNames clears those of names, sorted, that name at.
+func forgetCallNames(names []jitCallName, at uintptr) {
+	i, _ := slices.BinarySearchFunc(names, at, func(n jitCallName, at uintptr) int { return cmp.Compare(n.at, at) })
+	for ; i < len(names) && names[i].at == at; i++ {
+		*names[i].word = 0
+	}
+}
+
+// letGoCallNames empties names, whose room keeps no context.
+func letGoCallNames(names []jitCallName) []jitCallName {
+	clear(names)
+	return names[:0]
 }
 
 // retiredWait is what the closing of a retired entry (regRetired) waits for.

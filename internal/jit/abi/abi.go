@@ -1073,8 +1073,13 @@ var InLevelWords = [len(InWords{}.InLevel)]int32{
 	int32(unsafe.Offsetof(Context{}.ExitKind)),
 }
 
-// InLevelExitKind is ExitKind's index in InWords' InLevel.
-const InLevelExitKind = 8
+// InLevelGoState, InLevelCallState and InLevelExitKind are the indexes of
+// GoState, CallState and ExitKind in InWords' InLevel.
+const (
+	InLevelGoState   = 0
+	InLevelCallState = 7
+	InLevelExitKind  = 8
+)
 
 // LevelBack writes back into c the words of its level its In's InLevel
 // keeps, as the VM's native end of a call into the handlers does: Go's

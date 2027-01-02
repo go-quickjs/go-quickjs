@@ -2872,6 +2872,11 @@ type jitState struct {
 	// counts the templates looked at to have them name none.
 	hintLeft   []uint32
 	hintWalked int
+	// callNames are the words in the contexts that name calls' descriptions,
+	// by what they name, while code is being closed (jitForgetCalls): room
+	// kept from one time to the next, empty between. Past the fields the
+	// handlers read.
+	callNames []jitCallName
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

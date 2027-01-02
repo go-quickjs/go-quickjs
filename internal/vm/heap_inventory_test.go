@@ -145,6 +145,8 @@ var vmRawPointerFields = map[string]string{
 	"jitCodeFields.jitBLEntry":     "none: baseline entry code address",
 	"jitCodeFields.jitBLMap":       "none: baseline pc-map pointer",
 	"jitCodeFields.jitBLTypedMap":  "none: baseline typed pc-map pointer",
+	"jitCallName.at":               "none: address of a call's description, which the code holds",
+	"jitCallName.word":             "none: Go pointer to a word of a context",
 	"jitCtxStub.next":              "none: JIT bridge stub chain pointer",
 	"jitDrive.resume":              "none: native resume address",
 	"jitFramePrice.cl":             "none: closure identity for the next compile's inlining estimate, compared and never followed",
