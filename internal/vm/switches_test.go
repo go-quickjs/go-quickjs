@@ -59,7 +59,27 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	for _, made := range testRuntimeMade {
 		made(tb, r)
 	}
+	endLooks(tb, r) // last, so that it runs before what looks at r
 	return r
+}
+
+// endLooks has r looked at no more as tb ends, whatever clock the test has given it: by
+// that clock, or as a cycle of Go's ends, on another goroutine. It waits for the look that
+// is under way, and one that comes later leaves the heap alone, which what tests check at
+// their ends reads without taking r. It leaves alone what they leave alone. It holds r
+// weakly, as they do.
+func endLooks(tb testing.TB, r *Runtime) {
+	w := weak.Make(r)
+	tb.Cleanup(func() {
+		defer func() {
+			if p := recover(); p != nil {
+				tb.Errorf("a look at the runtime panicked, and no call was told: %v", p)
+			}
+		}()
+		if r := w.Value(); r != nil && !tb.Failed() && !r.heapClosed {
+			r.IdleClock(nil, false)
+		}
+	})
 }
 
 // releaseAtEnd closes r as tb ends, where the test has not, and releases its

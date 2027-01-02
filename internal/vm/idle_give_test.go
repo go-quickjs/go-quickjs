@@ -151,7 +151,7 @@ func TestReadsBesideLooks(t *testing.T) {
 	r.BeginUse()
 	global := rooted{v: Obj(r.global)}
 	r.EndUse()
-	r.IdleClock(func(_ time.Duration, f func()) { go f() }, true)
+	r.IdleClock(func(_ time.Duration, f func()) { go f() }, true) // until the test ends (endLooks)
 	began, reads := collections(), 0
 	for i := range rounds {
 		if _, err := entryRun(t, r, fmt.Sprintf(`globalThis.o = { n: %d, s: "text " + %[1]d, c: { n: %[1]d, s: "child " + %[1]d } }; 0`, i)); err != nil {
