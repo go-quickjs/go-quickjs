@@ -3740,6 +3740,11 @@ func (r *Runtime) releaseJIT() bool {
 		r.jit.arena.ReleaseEmpty()
 		r.jit.forgetStack()
 		r.jit = nil
+		for _, re := range r.realmTable {
+			if re != nil {
+				re.rx = nil // no code is left that reads it (jitRegExpRealm)
+			}
+		}
 	}
 	return optimized
 }

@@ -635,8 +635,9 @@ func (r *Runtime) maxStackWindowEnd() uint32 {
 }
 
 // forgetStates clears the windows of the register frames' states, which are pointers into
-// the value stack: the states are dead with the lists that had them, but Go's collector may
-// come to them yet, and the stack is no more the runtime's (addrwait's GiveLate).
+// the value stack, and the addresses in the cage that native code ran with: the states are
+// dead with the lists that had them, but Go's collector may come to them yet, and the stack
+// is no more the runtime's (addrwait's GiveLate).
 func (r *Runtime) forgetStates() {
 	for _, st := range [...]*regState{r.regFree, r.regFreeTyped} {
 		for ; st != nil; st = st.next {
@@ -655,6 +656,8 @@ func (r *Runtime) forgetStates() {
 		run.st.regs = nil
 	}
 	for _, ctx := range r.nativeCtxs {
+		ctx.regs, ctx.cageBase, ctx.absentObj = 0, 0, 0
+		clear(ctx.scratch[:])
 		ctx.st.regs = nil
 		for _, st := range ctx.states {
 			if st != nil {

@@ -295,7 +295,9 @@ func (r *Runtime) EndUseNow() {
 }
 
 // HostRuns is called within a use before code of the host's runs, and HostRan, with what it
-// returned, once that code has. A goroutine that exits there shows in nothing else.
+// returned, once that code has: a goroutine that exits there shows in nothing else. A new
+// place within a use that runs code of the host's needs the two, and nothing finds one that
+// has not. An entry needs neither: it ends without its Complete then.
 func (r *Runtime) HostRuns() (was bool) {
 	was, r.hostRuns = r.hostRuns, true
 	return was

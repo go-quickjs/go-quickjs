@@ -7,7 +7,7 @@ package heap
 // The layout lock's levers for windows/amd64 jit+wasm (internal/vm/layoutlock.txt): each
 // pad's byte stores, -1 for a pad left out.
 const (
-	layoutPadNXH = 454
+	layoutPadNXH = 449
 	layoutPadNXO = 559
-	layoutPadNXP = 120
+	layoutPadNXP = 93
 )

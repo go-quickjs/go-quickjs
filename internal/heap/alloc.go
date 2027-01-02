@@ -395,9 +395,7 @@ func (h *Heap) Close() {
 	// objects is let go of as a whole.
 	h.hostRoots.letGo()
 	h.externs.letGo()
-	for _, s := range h.stacks {
-		s.mem, s.basePtr = nil, nil
-	}
+	h.forget()
 	if !h.cutShort() && h.cfg.Checks == (Checks{}) && h.cage.keep() {
 		h.cage.forget()
 		h.cage = &cage{} // another heap's from here on

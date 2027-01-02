@@ -464,3 +464,24 @@ func (c *cage) warmBytes() uint64 {
 	c.warm.mu.Unlock()
 	return n
 }
+
+// forget clears the addresses that the heap has of its memory but for the cage's own
+// (cage.forget). Nothing of a closed runtime's reads or writes there: another heap may have
+// that memory by then.
+func (h *Heap) forget() {
+	if n := h.cursor - h.cursorAtReconcile; h.cursor > h.cursorAtReconcile {
+		h.totalAllocated += uint64(n) // MemoryStats goes on answering
+		h.smallAllocSinceGC += uint64(n)
+	}
+	h.cursor, h.limit, h.blockEnd, h.cursorAtReconcile = 0, 0, 0, 0
+	h.ovCursor, h.ovBlockEnd = 0, 0
+	h.curBlock, h.ovBlock, h.openChunk = nil, nil, nil
+	h.freeBlocks, h.recyclableBlocks, h.fullBlocks, h.usedSinceGCBlocks = nil, nil, nil, nil
+	h.holes, h.gaps = nil, nil
+	h.youngLOS, h.oldLOS = nil, nil
+	h.goStack.words = nil
+	h.spans = spanSet{}
+	for _, s := range h.stacks {
+		s.mem, s.basePtr, s.baseAddr = nil, nil, 0
+	}
+}

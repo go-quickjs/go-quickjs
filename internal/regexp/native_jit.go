@@ -244,6 +244,7 @@ func (m *matcherASCII) searchNative(re *Regexp, dst []int, start int, sticky boo
 		m.native = &nativeRun{room: re.prog.room}
 	}
 	caps, err = m.searchBytes(c, units, dst, start, sticky, lit, m.check)
+	m.native.leave()
 	return caps, true, err
 }
 
@@ -290,6 +291,7 @@ func (m *matcher) searchNative(re *Regexp, dst []int, start int, sticky bool, li
 		m.native = &nativeRun{room: re.prog.room}
 	}
 	caps, err = m.searchUnits(c, units, dst, start, sticky, lit, m.check)
+	m.native.leave()
 	return caps, true, err
 }
 
@@ -415,6 +417,7 @@ func (re *Regexp) execNative(dst []int, units []uint16, start int, check func() 
 // larger than it was only if r's stack, which had stack words, grew.
 func (re *Regexp) giveBackNative(m *matcher, lent bool, r *nativeRun, stack int) {
 	m.busy = false
+	r.leave()
 	if len(r.stack) != stack && largeMatcher(m) {
 		re.outgrown(m, lent)
 	}
@@ -570,6 +573,11 @@ func (r *nativeRun) begin(c *nativeCode, subject unsafe.Pointer, n int, caps, co
 		x.sticky = 1
 	}
 }
+
+// leave has the context without the subject, which is the runtime's that asked for the match:
+// the matcher may be there longer than it. A match that panics, in check, may leave it: nothing
+// reads there, and the next match has its own (begin).
+func (r *nativeRun) leave() { r.ctx.subject, r.ctx.end = 0, 0 }
 
 // run enters the code until it matches, fails, or the search needs the
 // required literal looked for again -- ctx.status says which of the last

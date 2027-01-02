@@ -988,10 +988,12 @@ func (c *cage) close() {
 	c.owner.close()
 }
 
-// forget clears the pointers into the cage that a host has with a closed runtime: that
+// forget clears the addresses in the cage that a host has with a closed runtime: that
 // memory is another heap's next, or Go's.
 func (c *cage) forget() {
 	c.mem, c.basePtr, c.firstChunkPtr = nil, nil, nil
+	c.baseAddr, c.firstChunkAddr = 0, 0
+	c.chunks, c.decommChunks = nil, nil
 	c.dir.entries = nil
 }
 
