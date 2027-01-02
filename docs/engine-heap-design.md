@@ -3409,7 +3409,10 @@ drops each result would keep them all. So the engine looks after it:
 
    So the values there are at the most are those that are kept and what three distances
    bring: what was given before the last mark began, which that finds dropped or, in a group
-   with one that is kept, the next; and what is given meanwhile. At 16 MB and 58 bytes each
+   with one that is kept, the next; and what is given meanwhile. Where groups are halved,
+   what was dropped beside a kept one stays for up to four cycles more, some of it gone with
+   each, and has no weak pointer of its own meanwhile, which weighs more than it does. At
+   16 MB and 58 bytes each
    that is some 290,000 values a distance. The distance grows with what is kept, as Go's goal
    does: one runtime that is known to have 800,000 values kept, of 136 bytes each, may be
    given 218 MB of them until the next cycle, 3.7 million where few of those are kept.
@@ -3498,6 +3501,88 @@ drops each result would keep them all. So the engine looks after it:
    time, so that a host may change its ways (`TestGroupsFitTheHost`,
    `TestGroupsGoSmallAndLarge`, `TestFewGroupsTellNothing`). A runtime begins with 4, 8 and
    16, since most of a host with many runtimes are given next to nothing.
+
+   A host that keeps one small value in five for a few cycles has one kept in every group
+   of any size, and would pay a weak pointer for each value. Its groups are **halved**
+   instead: one that is found alive becomes two, with one more weak pointer, and each half
+   that the next cycle finds alive two again, down to cells in no group. What is dropped
+   early so goes with few weak pointers made for it, and what is kept for a few cycles is
+   let go of before it has one of its own. Which of both is done is a runtime's own choice,
+   made anew at each look ([groupway.go](../internal/heap/groupway.go)), by counts of the
+   last few looks and not by what kind of host it may be:
+
+   - *Cost against cost.* Halves save at the most the weak pointers that were made for each
+     value while groups were broken up whole, at 80 bytes. What they hold for longer is the
+     values beside one that is kept, each at its cell and what was allocated for it. Groups
+     are halved where the first is no less than the second, and no longer once the second is
+     more than twice the first. A host that reads objects it has, or makes very small ones,
+     comes to halves, and one that is given arrays of ten elements does not.
+   - *How long a value is kept.* One that is kept for good comes to a weak pointer of its own
+     either way, and to five more on the way there. So groups are halved only where, of the
+     values that were found kept, an eighth or less still is eight looks later, and no longer
+     once it is three quarters.
+   - *How many lie in a group.* Where more than half of the groups have all that is kept of
+     them in one half, few values are, and groups of a fitting size cost less.
+
+   A runtime begins with groups broken up whole, and changes after ten looks at the
+   earliest; each change back that comes within 64 looks doubles that, so that a host
+   between both ways does not go to and fro (`TestGroupWay`, `TestGroupWayOfAHost`). One
+   that comes to keep other values, or to be given larger ones, has the way that fits it
+   after some three to twelve looks; until then it costs what the other way does.
+
+   What a host sees of this is when a dropped value goes that was given beside one it keeps.
+   Broken up whole, the cycle after the one that found the group alive tells of it: two of
+   Go's cycles. In halves each cycle tells of half of those that are left, and the last go
+   with the sixth. That holds where Go's own cycles and those asked for here are all there
+   is. A host that collects by itself waits no longer than it does otherwise: one
+   `runtime.GC` frees each value whose whole group it has dropped, and `Runtime.GC` takes all
+   halves apart as it does groups, so that both, three times in a row, free all that was
+   dropped (`TestHostCollectsHalves`). So does a limit's error (`TestBreakGroupsTakesHalves`),
+   and the runtime's end visits the errors in halves as it does those in groups, and lets go
+   of all (`TestCloseTakesHalves`). A value that a [scope](#scopes) was lent stays until that
+   ends, though the host has released it and its group is halved
+   (`TestHalvesOfWhatAScopeHas`). Halves are broken up beside the groups, one of each at a
+   time, so that those there are do not wait for a host that brings new ones all the time
+   (`TestOlderHalvesAreBrokenUpToo`).
+
+   Of a half that is found alive one value is kept, and nothing says which. So it counts with
+   one cell in what puts off the next cycle, and what its values name not at all before each
+   is alone (`TestHalfIsNotKnownToBeKept`, `TestHalvesCountOneKeptEach`). The halving itself counts as no value given
+   (`TestHalvedGroupsCountForNoValue`). A value's share of the weak pointers
+   is of those that were made: while its group is in two or four that is next to nothing,
+   and it comes to one for each value once as many become single in a cycle as are given
+   (`TestHalvesWeighWhatTheyCost`). Where groups are broken up while the host is given
+   nothing, they count at once all the same (`TestWeaksMadeWithNoValueGivenCount`).
+
+   A host that keeps one value in so many by turns has one in every group, and in every half
+   down to as many cells. Until the kept ones are let go of they so hold all that was given
+   beside them, each cycle's values for up to five cycles, where cells of their own would hold
+   them for one. That is what halves cost: a host that keeps one in six of what it reads, the
+   last 200,000, has 1.47 million values at its peak and 0.73 million with groups broken up
+   whole, some 42 MB more, and 12 MB less of weak pointers. That row and the one in eight are
+   the dearest there are, a third and somewhat over two fifths more at the peak, for less
+   than half of the time. Cycles that come sooner do not
+   help, for it goes by how long a value is kept, and neither do smaller groups to begin with.
+
+   CPU time a value and the highest peak, the median of three runs of 12 to 64 million
+   values (AMD Ryzen Threadripper PRO 9985WX, one CPU). The first seven rows come to halves:
+
+   | the host keeps | broken up whole | as it chooses |
+   | --- | --- | --- |
+   | one read in 2, the last 200,000 | 455 ns, 88 MB | 123 ns, 90 MB |
+   | one in 5, the last 100,000 | 812, 104 | 155, 90 |
+   | one in 5, the last 400,000 | 1,015, 217 | 317, 258 |
+   | one in 6, the last 200,000 | 939, 117 | 401, 154 |
+   | one in 8, the last 100,000 | 739, 80 | 238, 115 |
+   | one in 5, the last 20,000, in each of 40 runtimes | 2,070, 461 | 499, 494 |
+   | one object made in 5, the last 100,000 | 1,033, 108 | 302, 115 |
+   | one read in 12, the last 50,000 | 474, 73 | 488, 72 |
+   | one in 32, the last 20,000 | 281, 69 | 272, 69 |
+   | none | 65, 26 | 66, 25 |
+   | one array of 10 elements in 5, the last 20,000 | 798, 64 | 808, 63 |
+
+   A host that goes from the first kind to another that keeps one in 32 has some 30 MB more
+   than it would once, for some ten looks, and then no more.
 
    The cells in no group are in a list of their own, which a look goes through, and so costs
    by how many those are and not by how many slots there are (`TestLookBegunAnew`).

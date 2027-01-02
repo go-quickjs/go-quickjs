@@ -13,7 +13,10 @@ import (
 // and one weak pointer names the first. It is found dead once none of them is kept. A
 // ring found alive is broken up: its cells have a weak pointer each from then on, and name
 // no other, so that a value the host keeps holds those given beside it for one cycle of
-// Go's, and none for good.
+// Go's, and none for good. Where the weak pointers weigh more than what is held so, it is
+// made two rings instead, and each of these that is found alive two again, until a cell is
+// alone (halve): a value that is kept then holds fewer with each cycle, and none after five
+// more. Which of both is done goes by what the host is given and keeps (groupWay).
 //
 // Only who has the runtime touches what a cell names. The host's goroutines have cells
 // alone.
@@ -39,12 +42,22 @@ type groupEntry struct {
 	n           uint32
 	judged      bool // the answer of the first look after a mark is counted (groupFit)
 	thrown      bool // one of its cells is an error of Go's (NoteThrown)
+	twin        bool // the younger half of a whole group, which the other comes after: what Go says of them is not counted yet
 	slots       []uint32
 }
 
-// rootGroups are the groups of a heap's cells, in the order they were begun.
+// groupList is groups in the order of their numbers.
+type groupList struct {
+	list []groupEntry
+	left int // of the groups before this one some are to be broken up yet
+}
+
+// rootGroups are the groups of a heap's cells, in the order they were begun, and the halves
+// of those that were broken up, in that order.
 type rootGroups struct {
-	list     []groupEntry
+	groupList
+	halves   groupList
+	sure     int  // how many of both the last look knew to have a value that is kept
 	single   int  // how many slots in use are in none
 	size     int  // how many cells the next is to have,
 	most     int  // and at the most, by what fit has counted
@@ -53,7 +66,6 @@ type rootGroups struct {
 	inMark   bool // and was begun while Go marked, or not, with so many cycles counted and
 	passed   uint64
 	lookedAt uint64 // what had been allocated as Joins was last false
-	left     int    // of the groups before this one some are to be broken up yet
 	marked   uint64 // Go's collector has marked since so many values had been given (made),
 	armed    uint64 // how many had been as a cycle was last seen to have run (CycleSeen),
 	sawAt    uint64 // and how many had been as sawN cycles were counted
@@ -61,9 +73,11 @@ type rootGroups struct {
 	before   groupSample // what had been as the host was last given a value before the last cycle ended, or earlier,
 	now      groupSample // and as it was last given one since
 	fit      groupFit
+	way      groupWay
 	weaks    uint64 // how many weak pointers were made for the values,
 	share    uint64 // what those took of each value's bytes, of some thousands (noteWeaks),
-	shareAt  uint64 // how many values had been made by then,
+	sharedAt uint64 // how many numbers had been taken by then,
+	shareAt  uint64 // and values given,
 	weaksAt  uint64 // and weak pointers
 	hosts    uint64 // how many cycles the host had had Go run as HostCollects was last called,
 	hostMade uint64 // and how many values had been given
@@ -124,13 +138,14 @@ func (h *Heap) weakCell(cell *RootCell) weak.Pointer[RootCell] {
 	return weak.Make(cell)
 }
 
-// noteWeaks settles the share of the weak pointers' bytes that a value has, now that made
-// have been made. It is one of its own and a part of its group's at the most: those of the
-// values given before the last look may be made after it, and few be given since.
-func (g *rootGroups) noteWeaks(made uint64) {
-	if n := made - g.shareAt; n >= 4096 {
-		g.share = min(weakBytes*(g.weaks-g.weaksAt)/n, weakBytes+weakBytes/groupFirst)
-		g.shareAt, g.weaksAt = made, g.weaks
+// noteWeaks settles the share of the weak pointers' bytes that a value has, now that so many
+// have been given, and took more numbers were taken by groups broken up. It is one of its own
+// and a part of its group's at the most: those of the values given before the last look may
+// be made after it, and few be given since, or none.
+func (g *rootGroups) noteWeaks(given, took uint64) {
+	if given+took-g.sharedAt >= 4096 {
+		g.share = min(weakBytes*(g.weaks-g.weaksAt)/max(given-g.shareAt, 1), weakBytes+weakBytes/groupFirst)
+		g.sharedAt, g.shareAt, g.weaksAt = given+took, given, g.weaks
 	}
 }
 
@@ -179,20 +194,48 @@ func (h *Heap) lookAtGroups() (freed int) {
 		g.now = groupSample{n, t.made, h.madeAll()}
 	}
 	told := g.told(marks)
+	g.sure = 0
+	freed = h.lookAt(&g.groupList, told, true) + h.lookAt(&g.halves, told, false)
+	if g.toBreak() {
+		h.wait()
+	}
+	t.found += uint64(freed)
+	return freed
+}
+
+// toBreak reports whether some groups, or halves of them, are to be broken up yet.
+func (g *rootGroups) toBreak() bool { return g.left|g.halves.left != 0 }
+
+// lookAt is lookAtGroups for those of l, which are whole ones or halves.
+func (h *Heap) lookAt(l *groupList, told uint64, whole bool) (freed int) {
+	t := &h.hostRoots
+	g := &t.groups
 	to, left := 0, 0
-	last := len(g.list) - 1
-	for i := range g.list {
-		if i == g.left {
+	last := len(l.list) - 1
+	twin, lives := false, false // the one before is one, and is alive
+	for i := range l.list {
+		if i == l.left {
 			left = to
 		}
-		e := &g.list[i]
+		e := &l.list[i]
 		if e.n == 0 {
+			twin = false
 			continue // broken up
 		}
 		dead := e.group.Value() == nil
-		if !e.judged && i != last && (dead || int32(e.first-uint32(told)) < 0) {
+		if twin {
+			g.way.pair(lives, !dead)
+		}
+		// Of a half that is alive a whole mark has to have told, and of the other, numbered next.
+		if twin, lives = e.twin && (dead || int32(e.first+1-uint32(told)) < 0), !dead; twin {
+			e.twin = false
+		}
+		if whole && !e.judged && i != last && (dead || int32(e.first-uint32(told)) < 0) {
 			if e.judged = true; int(e.n) == g.most {
 				g.fit.group(e.first, int(e.n), !dead)
+			}
+			if g.way.halves && !dead {
+				g.way.came[0]++
 			}
 		}
 		if dead {
@@ -201,43 +244,133 @@ func (h *Heap) lookAtGroups() (freed int) {
 					freed++
 				}
 			}
-			if i == last {
+			if whole && i == last {
 				g.filling = false
 			}
 			continue
 		}
+		if int32(e.first-uint32(told)) < 0 {
+			g.sure++
+		}
 		if to != i {
-			g.list[to] = *e
+			l.list[to] = *e
 		}
 		to++
 	}
-	if g.left > last {
+	if l.left > last {
 		left = to
 	}
-	clear(g.list[to:])
-	g.list = g.list[:to]
-	if g.left = left; left == 0 {
+	clear(l.list[to:])
+	l.list = l.list[:to]
+	if c := cap(l.list); !whole && c > 64 && to < c/4 {
+		// Each value kept was in a half of its own or nearly, and is in none now.
+		l.list = append(make([]groupEntry, 0, 2*to), l.list...)
+	}
+	if l.left = left; left == 0 {
 		// Those there were to break up are done with: the next may be behind them.
-		for g.left = to; g.left > 0 && int32(g.list[g.left-1].first-uint32(g.marked)) >= 0; {
-			g.left-- // Go has not marked since it was begun
+		for l.left = to; l.left > 0 && int32(l.list[l.left-1].first-uint32(g.marked)) >= 0; {
+			l.left-- // Go has not marked since it was begun
 		}
 	}
-	if g.left != 0 {
-		h.wait()
-	}
-	t.found += uint64(freed)
 	return freed
 }
 
-// breakSome breaks up the next n groups that are to be. The youngest is first, and of each
-// the last cell: Go has what is asked about a span's objects in a list by their addresses,
-// which it goes along, and so finds the place at its head. A group read while Go marks
-// lives for that cycle; but it is read for this only once.
+// breakSome breaks up the next n groups that are to be, and as many halves, for a host that
+// is given a group with each value would else come to none of these. The youngest is first,
+// and of each the last cell: Go has what is asked about a span's objects in a list by their
+// addresses, which it goes along, and so finds the place at its head. A group read while Go
+// marks lives for that cycle; but it, and each half, is read for this only once.
 func (h *Heap) breakSome(n int) {
 	g := &h.hostRoots.groups
-	for ; n > 0 && g.left > 0; n-- {
-		g.left--
-		h.breakUp(&g.list[g.left])
+	for ; n > 0 && g.toBreak(); n-- {
+		for _, l := range [...]*groupList{&g.groupList, &g.halves} {
+			if l.left == 0 {
+				continue
+			}
+			l.left--
+			if g.way.halves {
+				h.halve(&l.list[l.left])
+			} else {
+				h.breakUp(&l.list[l.left])
+			}
+		}
+	}
+}
+
+// halve makes two groups of the cells of e's, those given first and the others, which the
+// next cycle tells of: one more weak pointer, where each cell would have had its own. So
+// one that is kept among 32 costs five, over as many cycles, each of which tells of half of
+// those beside it that are left. A cell that is left alone is in no group.
+func (h *Heap) halve(e *groupEntry) {
+	t := &h.hostRoots
+	g := &t.groups
+	if e.n == 0 {
+		return
+	}
+	first := e.group.Value()
+	if first == nil {
+		return // it has died since: the next look lets go of its slots
+	}
+	if g.filling && e == &g.list[len(g.list)-1] {
+		g.filling = false
+	}
+	group, whole := e.group, int(e.n) == groupMost
+	*e = groupEntry{} // before the list it is in grows
+	n := 1
+	for c := first.next; c != first; c = c.next {
+		n++
+	}
+	old := groupEntry{group: group, slots: make([]uint32, 0, n-n/2), judged: true}
+	if n > 1 {
+		// From the last one given on: the first n/2 are the younger half.
+		young := groupEntry{slots: make([]uint32, 0, n/2), judged: true, twin: whole}
+		c := first.next
+		newest := c
+		for range n/2 - 1 {
+			c = c.next
+		}
+		rest := c.next
+		c.next = newest // c, the oldest of them, is their first
+		young.group = h.weakCell(c)
+		t.at(c.slot).first = firstOfSome
+		h.enlist(&young, c)
+		first.next = rest // which is first itself where it is left alone
+	}
+	h.enlist(&old, first)
+	runtime.KeepAlive(first)
+}
+
+// enlist numbers the cells of the ring that first begins as if they were given now, and has
+// them in the halves, or, for one alone, among those in no group.
+func (h *Heap) enlist(e *groupEntry, first *RootCell) {
+	t := &h.hostRoots
+	no := uint32(t.made)
+	t.made++
+	t.took++ // a number of its own, for no value the host was given
+	t.asks.made++
+	t.broke = true
+	if first.next == first {
+		s := t.at(first.slot)
+		first.next = nil
+		if s == nil || !s.inUse || !s.grouped || s.gen != first.gen {
+			return
+		}
+		t.singles.add(singleCell{cell: e.group, idx: first.slot, gen: s.gen})
+		s.grouped, s.first, s.judged, s.no = false, notFirst, true, no
+		t.groups.single++
+		return
+	}
+	for c := first; ; {
+		if s := t.at(c.slot); s != nil && s.inUse && s.grouped && s.gen == c.gen {
+			s.no = no
+			e.slots, e.thrown = append(e.slots, c.slot), e.thrown || c.thrown
+		}
+		if c = c.next; c == first {
+			break
+		}
+	}
+	if e.first, e.last, e.n = no, no, uint32(len(e.slots)); e.n != 0 {
+		t.groups.halves.list = append(t.groups.halves.list, *e)
 	}
 }
 
@@ -270,6 +403,10 @@ func (h *Heap) HostCollects() {
 			h.breakUp(e)
 		}
 	}
+	for i := len(g.halves.list) - 1; i >= 0; i-- {
+		h.breakUp(&g.halves.list[i]) // each is of a group that was found alive
+	}
+	g.halves.left = 0
 }
 
 // breakUp gives each cell of e's group a weak pointer of its own. What the host has dropped
@@ -283,12 +420,13 @@ func (h *Heap) breakUp(e *groupEntry) {
 	if first == nil {
 		return // it has died since: the next look lets go of its slots
 	}
-	if t.groups.filling && e == &t.groups.list[len(t.groups.list)-1] {
+	if g := &t.groups; g.filling && e == &g.list[len(g.list)-1] {
 		t.groups.filling = false
 	}
 	no := uint32(t.made)
 	t.made++
-	t.asks.made++ // a number of its own, for no value the host was given
+	t.took++ // a number of its own, for no value the host was given
+	t.asks.made++
 	t.broke = true
 	for cell := first.next; cell != nil; { // the last one given first, and the first at the end
 		if s := t.at(cell.slot); s != nil && s.inUse && s.grouped && s.gen == cell.gen {
@@ -307,13 +445,15 @@ func (h *Heap) breakUp(e *groupEntry) {
 func (h *Heap) BreakGroups() bool {
 	g := &h.hostRoots.groups
 	some := false
-	for i := len(g.list) - 1; i >= 0; i-- {
-		if e := &g.list[i]; e.n != 0 {
-			h.breakUp(e)
-			some = true
+	for _, l := range [...]*groupList{&g.groupList, &g.halves} {
+		for i := len(l.list) - 1; i >= 0; i-- {
+			if e := &l.list[i]; e.n != 0 {
+				h.breakUp(e)
+				some = true
+			}
 		}
+		l.left = 0
 	}
-	g.left = 0
 	return some
 }
 

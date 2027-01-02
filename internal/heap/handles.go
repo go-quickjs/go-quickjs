@@ -297,7 +297,8 @@ type hostRootTable struct {
 	singles          singleCells // the cells in no group, in the order their groups were broken up
 	room             int         // no chunk before this one has a slot free
 	liveCount        int
-	thrown           int // of which so many are errors of Go's (NoteThrown)
+	thrown           int    // of which so many are errors of Go's (NoteThrown)
+	took             uint64 // how many numbers were taken by groups broken up, and by no value
 	retiredCount     int
 	built            map[uint32]builtRoot // by slot, what the host's realms are made of (EndBuilt)
 	held             builtRoot            // of those made since the last major collection and not freed
@@ -512,7 +513,7 @@ func (h *Heap) NewHostRoot(val Value) *RootCell {
 	idx, gen := h.hostRoots.allocSlot(val)
 	cell := &RootCell{slot: idx, gen: gen}
 	h.join(idx, cell)
-	if h.hostRoots.groups.left != 0 {
+	if h.hostRoots.groups.toBreak() {
 		h.breakSome(1)
 	}
 	return cell
@@ -998,11 +999,16 @@ func (h *Heap) mayLook(passed uint64) bool {
 func (h *Heap) looked(passed, cycles uint64) {
 	t := &h.hostRoots
 	t.lookedAt, t.sawCycle = passed, cycles
+	g := &t.groups
+	another := g.way.looked(uint32(t.made), wayCount{t.made - t.took, g.weaks, h.madeAll()})
 	t.beginLook()
 	t.when.Made()
-	g := &t.groups
-	g.most = g.fit.best(g.most)
-	g.noteWeaks(t.made)
+	if another {
+		g.most, g.fit = groupMost, groupFit{}
+	} else if !g.way.halves {
+		g.most = g.fit.best(g.most)
+	}
+	g.noteWeaks(t.made-t.took, t.took)
 	g.noteMarked(t.made, passed)
 	t.giveChunks()
 	h.tellValues()
@@ -1045,7 +1051,7 @@ func (h *Heap) SweepDroppedSinceCycle() int {
 const lookEach = 8192
 
 // beginLook has a look at the cells in no group begin with the first of them.
-func (t *hostRootTable) beginLook() { t.lookFrom, t.lookTo, t.lookSure = 0, 0, 0 }
+func (t *hostRootTable) beginLook() { t.lookFrom, t.lookTo, t.lookSure, t.groups.way.old = 0, 0, 0, 0 }
 
 // LookDropped looks through a part of the slots, where a cycle of Go's has ended since they
 // were last looked through, or else breaks up a few groups that are to be. It returns how
@@ -1058,7 +1064,7 @@ func (h *Heap) LookDropped() (freed int, more bool) {
 	passed := gopace.Passed()
 	if passed == t.lookedAt || !h.mayLook(passed) || t.lookFrom == 0 && t.sawAll(passed, gopace.Cycles()) {
 		h.breakSome(4)
-		return 0, t.groups.left != 0
+		return 0, t.groups.toBreak()
 	}
 	if t.lookFrom == 0 {
 		t.lookBegan, t.lookCycle = passed, gopace.Cycles()
@@ -1068,7 +1074,7 @@ func (h *Heap) LookDropped() (freed int, more bool) {
 	n, all := h.freeDropped(lookEach)
 	if freed += n; all {
 		h.looked(t.lookBegan, t.lookCycle)
-		return freed, t.groups.left != 0
+		return freed, t.groups.toBreak()
 	}
 	return freed, true
 }
@@ -1115,6 +1121,9 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 		if !s.judged && (dead || known) {
 			s.judged = true
 			g.fit.cell(s.no, !dead)
+			if !g.way.halves && !dead {
+				g.way.came[0]++
+			}
 		}
 		if dead {
 			h.freeSlot(e.idx, e.gen)
@@ -1122,6 +1131,7 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 			continue
 		}
 		if known {
+			g.way.known(s.no)
 			t.lookSure++
 		}
 		*t.singles.at(t.lookTo) = e
@@ -1162,24 +1172,26 @@ func (h *Heap) VisitThrown(fn func(cell *RootCell, val Value)) {
 		return
 	}
 	t := &h.hostRoots
-	for i := len(t.groups.list) - 1; i >= 0 && t.thrown > 0; i-- {
-		e := &t.groups.list[i]
-		if !e.thrown {
-			continue
-		}
-		first := e.group.Value()
-		if first == nil {
-			continue
-		}
-		for cell, last := first.next, false; !last; {
-			if s := t.at(cell.slot); cell.thrown && s != nil && s.inUse && s.gen == cell.gen {
-				fn(cell, s.val)
-				t.thrown--
+	for _, l := range [...]*groupList{&t.groups.groupList, &t.groups.halves} {
+		for i := len(l.list) - 1; i >= 0 && t.thrown > 0; i-- {
+			e := &l.list[i]
+			if !e.thrown {
+				continue
 			}
-			last = cell == first
-			cell.next, cell = nil, cell.next
+			first := e.group.Value()
+			if first == nil {
+				continue
+			}
+			for cell, last := first.next, false; !last; {
+				if s := t.at(cell.slot); cell.thrown && s != nil && s.inUse && s.gen == cell.gen {
+					fn(cell, s.val)
+					t.thrown--
+				}
+				last = cell == first
+				cell.next, cell = nil, cell.next
+			}
+			runtime.KeepAlive(first)
 		}
-		runtime.KeepAlive(first)
 	}
 	for i := 0; i < t.singles.n && t.thrown > 0; i++ {
 		e := *t.singles.at(i)
@@ -1201,7 +1213,8 @@ func (t *hostRootTable) letGo() {
 	t.chunks, t.slots, t.room, t.liveCount, t.thrown = []rootChunk{{gen: 1}}, 0, 0, 0, 0
 	t.singles, t.built = singleCells{}, nil
 	t.lookFrom, t.lookTo, t.lookSure, t.sure = 0, 0, 0, 0
-	t.groups.list, t.groups.filling, t.groups.left, t.groups.single = nil, false, 0, 0
+	t.groups.groupList, t.groups.halves = groupList{}, groupList{}
+	t.groups.filling, t.groups.single, t.groups.sure = false, 0, 0
 }
 
 // triggerBackgroundGoGC has Go's collector run a cycle on a goroutine of its
@@ -1235,9 +1248,9 @@ func (h *Heap) tellValues() {
 		a.made, a.allocated = t.made, all
 	}
 	h.values().Tell(h.goPace, made, bytes, gopace.ValuesHeld{
-		Kept:    uint64(t.sure) * (cellBytes + weakBytes),
+		Kept:    uint64(t.kept()) * (cellBytes + weakBytes),
 		Unknown: t.unknownBytes(),
-		Objects: objectLeast * uint64(max(0, t.liveCount-t.sure)),
+		Objects: objectLeast * uint64(max(0, t.liveCount-t.kept())),
 		Own:     t.counted(),
 	}, h.GoMarks)
 }
@@ -1303,6 +1316,15 @@ const (
 // weight is what a value costs outside the heap, with its share of the weak pointers.
 func (t *hostRootTable) weight() uint64 { return cellBytes + t.groups.share }
 
+// kept is how many values at the least the last look knew to be kept: those in no group, and
+// one of each group that it has found alive.
+func (t *hostRootTable) kept() int {
+	if !t.groups.way.halves {
+		return t.sure // the groups are broken up before the next cycle
+	}
+	return t.sure + t.groups.sure
+}
+
 // unknownBytes is what the values have outside the heap that are not known to be kept, and
 // the room between them.
 func (t *hostRootTable) unknownBytes() uint64 {
@@ -1310,9 +1332,9 @@ func (t *hostRootTable) unknownBytes() uint64 {
 	n := uint64(t.slots)*uint64(unsafe.Sizeof(hostRootSlot{})) +
 		uint64(t.liveCount)*uint64(unsafe.Sizeof(RootCell{})) +
 		uint64(len(t.singles.parts))*uint64(unsafe.Sizeof([singlesEach]singleCell{})) +
-		uint64(cap(g.list))*uint64(unsafe.Sizeof(groupEntry{})) +
-		uint64(len(g.list)+t.singles.n)*64
-	return n - min(n, uint64(t.sure)*(cellBytes+weakBytes))
+		uint64(cap(g.list)+cap(g.halves.list))*uint64(unsafe.Sizeof(groupEntry{})) +
+		uint64(len(g.list)+len(g.halves.list)+t.singles.n)*64
+	return n - min(n, uint64(t.kept())*(cellBytes+weakBytes))
 }
 
 // valuesDistance is how many bytes of values, and of what was allocated with them, all hosts
@@ -1534,7 +1556,7 @@ func (h *Heap) ForEachHostRoot(fn func(Value)) {
 type RootState struct {
 	Slot, Gen     uint32
 	InUse         bool
-	Group, Groups int // its group's place among the groups, or -1 if it is in none (breakUp)
+	Group, Groups int // its group's place among the groups, and the halves behind them, or -1 if it is in none (breakUp)
 	Cells, Used   int // how many cells that was given, and how many of their slots are in use
 	Left          int // of the groups before this one some are to be broken up
 	Slots         int // how many slots are in use, all told
@@ -1544,14 +1566,18 @@ type RootState struct {
 // keep what it names while Go marks.
 func RootStateForTest(h *Heap, idx uint32) RootState {
 	t := &h.hostRoots
-	st := RootState{Slot: idx, Group: -1, Groups: len(t.groups.list), Left: t.groups.left, Slots: t.liveCount}
+	st := RootState{Slot: idx, Group: -1, Groups: len(t.groups.list) + len(t.groups.halves.list), Left: t.groups.left, Slots: t.liveCount}
 	s := t.at(idx)
 	if s == nil {
 		return st
 	}
 	st.Gen, st.InUse = s.gen, s.inUse
-	for i := range t.groups.list {
-		e, has, used := &t.groups.list[i], false, 0
+	for i := range st.Groups {
+		list, at := t.groups.list, i
+		if at >= len(list) {
+			list, at = t.groups.halves.list, at-len(list)
+		}
+		e, has, used := &list[at], false, 0
 		for j := range e.n {
 			if s := t.slotOf(e, j); s != nil {
 				used++
