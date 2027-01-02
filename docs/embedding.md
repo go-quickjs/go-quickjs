@@ -474,7 +474,8 @@ What else helps where there are more than a few:
   an element with `Index` when it needs it, and keeps nothing of it.
 - `String` makes a Go string at each call. A host that reads many strings and keeps
   none has them written into one buffer, `buf, err = v.AppendString(buf[:0])`, and a
-  string that fits in it takes nothing of Go's heap.
+  string that fits in it takes nothing of Go's heap, unless a script made it by many
+  additions at its front (`s = x + s`).
 
 ```go
 var people []struct {

@@ -338,9 +338,9 @@ func (v Value) ownText() (string, bool) {
 //
 //	buf, err = v.AppendString(buf[:0])
 //
-// and a string for which b has room allocates nothing on Go's heap. Half a
-// surrogate pair, which a script's string may have, is three bytes that are no
-// valid UTF-8.
+// and a string for which b has room allocates nothing on Go's heap, unless a
+// script made it by many additions at its front, as s = x + s. Half a surrogate
+// pair, which a script's string may have, is three bytes that are no valid UTF-8.
 //
 // Where String has a placeholder AppendString returns an error, and b as it
 // was: what the conversion throws, of a symbol or an object whose toString
