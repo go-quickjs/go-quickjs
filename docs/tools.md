@@ -1484,6 +1484,9 @@ seed, `QJS_STRFUZZ` the random string programs'.
 run the programs of COUNT seeds from FROM on, where they otherwise take a
 few from 1: a thousand take some minutes, by hand, for a change to what a
 loop's or a pattern's cursor holds or to when it is given back.
+`QUICKJS_GIVE_ROUNDS=N` has `TestGivenBackWhole` and `TestReadsBesideLooks`
+go on N times as long, by hand, for a change to how the runtime is taken or
+given back; no CI job sets it.
 
 **The process's modes, which tests ask about.** `QJS_JIT_STRESS`
 (above); `WASM_JIT`, how the WebAssembly engine compiles
