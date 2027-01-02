@@ -77,7 +77,7 @@ const (
 	layoutPadNHO  = 344
 	layoutPadNGHO = -1
 	layoutPadNMHO = -1
-	layoutPadNIN  = 468
+	layoutPadNIN  = 463
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNIT  = 439

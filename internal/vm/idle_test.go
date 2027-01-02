@@ -853,6 +853,9 @@ func TestEntryWithinAUse(t *testing.T) {
 // and none is kept alive by it.
 func TestRestingRuntimesAreLookedThrough(t *testing.T) {
 	// Serial: forces collections.
+	// No cycle of Go's own ends while they are made: one that a runtime is passed by has it
+	// looked at sooner (TestFirstCallMarksNoRealm).
+	release := holdCollectorNow(t)
 	const n = 24
 	var rs [n]*Runtime
 	var clocks [n]*idleTestClock
@@ -869,6 +872,7 @@ func TestRestingRuntimesAreLookedThrough(t *testing.T) {
 			t.Fatalf("asked for looks after %v, want one after %v", got, idleLook)
 		}
 	}
+	release()
 	rs[1].BeginUse()
 	var asked [n][]time.Duration
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {

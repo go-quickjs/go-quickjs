@@ -179,6 +179,11 @@ func cyclesForWhatDied(t *testing.T, busy, rounds int) {
 		}
 		return rt
 	}
+	// The idle one comes first, before the process has allocated as much as Go's first cycle
+	// waits for: where one ends between its making and its call, it is collected as it is
+	// left alone, once.
+	idle := open()
+	was := hostaccess.VM(idle).HeapStats().MajorGCs
 	// Go's alone: how often its collector runs, and what that finds alive, is
 	// what the majors are for.
 	figures := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
@@ -193,8 +198,6 @@ func cyclesForWhatDied(t *testing.T, busy, rounds int) {
 		}
 		rts = append(rts, rt)
 	}
-	idle := open()
-	was := hostaccess.VM(idle).HeapStats().MajorGCs
 	peak := uint64(0)
 	for i := range rounds {
 		for _, rt := range rts {

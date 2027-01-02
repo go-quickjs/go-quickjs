@@ -221,3 +221,37 @@ func TestEndBuiltSkippedDuringSteps(t *testing.T) {
 	h.steps.on = false
 	runtime.KeepAlive(root)
 }
+
+// TestMakingIsNoGrowth: what was there as the making of a heap's runtime ended is what its
+// growth is measured against, until a major collection has found what is alive.
+func TestMakingIsNoGrowth(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	for range 64 {
+		if _, err := h.AllocValueArray(KindValueArray, 500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.externs.goBytes += 1000
+	defer func() { h.externs.goBytes -= 1000 }()
+	made, least := h.built().bytes, h.cfg.MajorMinBytes
+	if made < 64*500*ValueSize+1000 || h.lastInUse() != 0 {
+		t.Fatalf("%d bytes are made, and %d were there last", made, h.lastInUse())
+	}
+	h.EndMaking()
+	own := made - h.recordBytes
+	if last := h.lastInUse(); last != made || h.madeAll() != h.hostRoots.madeThen {
+		t.Errorf("once it is made %d bytes were there last, want %d, and %d have been made since, want none", last, made, h.madeAll()-h.hostRoots.madeThen)
+	}
+	if h.dueAt(own+least-1, h.recordBytes) || !h.dueAt(own+least, h.recordBytes) {
+		t.Errorf("a major collection is due once the heap has grown by %d: %v, and by one byte less: %v; want the first alone", least, h.dueAt(own+least, h.recordBytes), h.dueAt(own+least-1, h.recordBytes))
+	}
+	h.CollectMajor()
+	if last := h.lastInUse(); last != h.inUse() {
+		t.Errorf("after a major collection %d bytes were there last, want the %d that it left", last, h.inUse())
+	}
+}

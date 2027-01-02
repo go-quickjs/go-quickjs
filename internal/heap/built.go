@@ -74,6 +74,23 @@ func (h *Heap) EndBuilt(from Built, root *RootCell) {
 	h.reconcileLimit()
 }
 
+// EndMaking says that what has been allocated so far is what the heap's runtime is made of:
+// its first realm, which lives for as long as the heap does. It counts as what a major
+// collection had just found alive, so that growth is measured against it, as against a
+// realm that EndBuilt is told of. A heap that knew of none had no last size, and the first
+// cycle of Go's, whoever it ran for, had all of the realm marked at the runtime's first
+// call, to free nothing of it (cycleTells).
+//
+// Where a collection was made meanwhile, as in a stressed heap, it has noted that.
+func (h *Heap) EndMaking() {
+	t := &h.hostRoots
+	if h.stats.MajorGCs != 0 || h.stats.MinorGCs != 0 || h.steps.on || h.closed {
+		return
+	}
+	t.held = h.built().builtRoot
+	t.madeThen = h.madeAll()
+}
+
 // tenure makes old what has been allocated since from, all of it alive. It is
 // a minor collection whose roots are that, and which frees nothing: the marks
 // are what one would leave, on it and on what it refers to that was young

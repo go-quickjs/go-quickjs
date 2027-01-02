@@ -268,6 +268,7 @@ func New(cfg Config) *Runtime {
 	// Package vm's own tests are in the runtime without a call.
 	r.idle.shuts = HeapsShut && cfg.test == nil
 	r.idle.bubble = gopace.InBubble()
+	r.heap.EndMaking()
 	r.heap.Left()
 	return r
 }

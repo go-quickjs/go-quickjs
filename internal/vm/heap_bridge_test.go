@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -153,6 +154,93 @@ func checkCollectsNoMore(t *testing.T, r *Runtime) {
 	if after := r.Heap().MemoryStats(); after.MajorGCs != before.MajorGCs || after.MinorGCs != before.MinorGCs {
 		t.Errorf("collections after a panic: %d major, %d minor, want none",
 			after.MajorGCs-before.MajorGCs, after.MinorGCs-before.MinorGCs)
+	}
+}
+
+// TestFirstCallMarksNoRealm has a cycle of Go's that is not the host's pass between the
+// making of a runtime and its first call: no major collection comes of it, which would mark
+// the realm alone. One comes of the next once the script has made as much as the realm is,
+// and one of a cycle that the host has Go run, whatever was made. A runtime that had made
+// anything as it heard of the cycle is to be looked at once it is left alone, and is collected
+// then.
+func TestFirstCallMarksNoRealm(t *testing.T) {
+	// Serial: forces collections, and counts Go's cycles.
+	release := holdCollectorNow(t) // no cycle asked for before is under way
+	// None of Go's own comes beside one that is asked for here: what follows the two is
+	// taken for the host's (gopace.HostCycles).
+	paceCollector(t, 10000)
+	runtime.GC() // one that has begun is over
+	release()
+	heard := func(r *Runtime, gc func()) {
+		t.Helper()
+		for tries := 0; ; tries++ {
+			armed := r.goGCCanary
+			gc()
+			if r.PollGoGC(); r.goGCCanary != armed {
+				return
+			}
+			if tries == 20 {
+				t.Fatal("no poll has heard of a cycle")
+			}
+		}
+	}
+	ours := func() {
+		done := make(chan struct{})
+		for !gopace.Collect(runtime.GC, func() { close(done) }) {
+			runtime.Gosched()
+		}
+		<-done
+	}
+	majors := func(r *Runtime) uint64 { return r.Heap().MemoryStats().MajorGCs }
+	for _, jit := range []bool{false, true} {
+		if jit && !jitBuilt {
+			continue
+		}
+		// No collection is made but what the heap asks for, whatever the process's settings.
+		checks := heapChecksDefault
+		checks.Stress, checks.Every = 0, 0
+		cfg := Config{JIT: jit, test: &testConfig{heapChecks: &checks, heapSteps: &heap.StepMode{On: true}}}
+		r := newTestRuntime(t, cfg)
+		heard(r, ours)
+		if n := majors(r); n != 0 {
+			t.Errorf("JIT %v: %d major collections before the first call, want none", jit, n)
+		}
+		if _, err := r.Run(compileForTest(t, `for (let i = 0; i < 20000; i++) globalThis.last = [i, i]`)); err != nil {
+			t.Fatal(err)
+		}
+		if n := majors(r); n != 0 {
+			t.Fatalf("JIT %v: the script made %d major collections of its own, want none", jit, n)
+		}
+		heard(r, ours)
+		if n := majors(r); n != 1 {
+			t.Errorf("JIT %v: %d major collections once the script has made more than the realm is, want 1", jit, n)
+		}
+		r = newTestRuntime(t, cfg)
+		heard(r, runtime.GC)
+		if n := majors(r); n != 1 {
+			t.Errorf("JIT %v: %d major collections after a cycle that the host had Go run, want 1", jit, n)
+		}
+		for _, made := range []bool{false, true} {
+			r, want := newTestRuntime(t, cfg), idleLook
+			c := newIdleTestClock(r)
+			if made {
+				want = idleAfter
+				r.NewHostRoot(Obj(r.NewObject()))
+			}
+			heard(r, ours)
+			c.run(t, r, `globalThis.few = [1, 2, 3].map(x => ({ x }))`)
+			if got, n := c.asked(), majors(r); n != 0 || !slices.Equal(got, []time.Duration{want}) {
+				t.Errorf("JIT %v, an object made before the cycle %v: the first call makes %d major collections and asks for looks after %v, want none and one after %v",
+					jit, made, n, got, want)
+			}
+			if !made {
+				continue
+			}
+			c.pass()
+			if got, n := c.asked(), majors(r); n != 1 || len(got) != 0 {
+				t.Errorf("JIT %v: the look makes %d major collections and asks for looks after %v, want 1 and none", jit, n, got)
+			}
+		}
 	}
 }
 

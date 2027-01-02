@@ -9,5 +9,5 @@ package heap
 const (
 	layoutPadNXH = 24
 	layoutPadNXO = 600
-	layoutPadNXP = 203
+	layoutPadNXP = 125
 )
