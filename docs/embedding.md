@@ -1000,6 +1000,11 @@ runtime at once: it panics where it finds that out. Runtimes share nothing unles
 a host shares it: a `SharedArrayBuffer`, or a message, which `stdlib`'s workers
 post.
 
+To use a `Value` or a `Scope` is to use its runtime, `String` and the other reads
+too. To read one on a goroutine while another runs or closes the runtime is not
+supported: what it gives then is not defined, and it may crash the process. Hand other
+goroutines what you have read, as Go values.
+
 The same holds for a function given to `EnqueueJob` and for one that is posted. What
 the other goroutines' calls drop is collected as they run, if the function that waits
 was called by the script itself, was posted, or was given to `EnqueueJob`. It stays in
