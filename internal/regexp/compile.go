@@ -48,7 +48,9 @@ const (
 	// earlier pass is not part of the match unless it matches again.
 	opClearCaps
 	// opEmptyCheck fails a repetition whose body matched nothing, which is what
-	// stops (a*)* from looping forever.
+	// stops (a*)* from looping forever. Its arg2 is 0 where an iteration
+	// begins, 1 where it ends, and 2 where one begins that the quantifier
+	// requires, which may match nothing.
 	opEmptyCheck
 	// opGreedy is a greedy * or + of the one-unit matcher that follows it --
 	// a character, a class, a dot -- outside unicode mode and matching
@@ -605,12 +607,23 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 		if needsGuard {
 			// The first iteration is required, and a required iteration has no
 			// empty check: `(a*)b\1+` matches "b", because the one repetition
-			// of an empty backreference is allowed to match nothing. Only what
-			// repeats after it needs the guard, so the body is compiled once
-			// on its own and then as a `*`.
+			// of an empty backreference is allowed to match nothing. It enters
+			// the loop past the choice point, and past the check's beginning.
+			guard := c.prog.emptyChecks
+			c.prog.emptyChecks++
+			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 2})
+			first := c.emit(instr{op: opJmp})
+			start := c.here()
+			split := c.emit(instr{op: opSplit})
+			c.setSplit(split, t.greedy, c.here(), 0)
+			c.quickRepeat(split, t)
+			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 0})
+			c.prog.code[first].arg = c.here()
 			c.clearCapsFor(t.item)
 			c.compile(t.item)
-			c.compileRepeat(nodeRepeat{item: t.item, min: 0, max: -1, greedy: t.greedy})
+			c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 1})
+			c.emit(instr{op: opJmp, arg: start})
+			c.patchSplitAlt(split, t.greedy, c.here())
 			return
 		}
 		start := c.here()
@@ -622,30 +635,12 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 		return
 	}
 
-	if needsGuard {
-		// {n,} over a body that can match nothing: the n required
-		// iterations need no check, and what may repeat after them is a
-		// guarded *. Counted as one loop, an empty iteration past the
-		// minimum would go round for ever, or until the step budget ran
-		// out.
-		c.compileRepeat(nodeRepeat{item: t.item, min: t.min, max: t.min, greedy: t.greedy})
-		c.compileRepeat(nodeRepeat{item: t.item, min: 0, max: -1, greedy: t.greedy})
-		return
-	}
-
-	empty := canMatchEmpty(t.item)
-	if empty && t.min > 0 && t.max != t.min {
-		// {n,m} over a body that can match nothing: an iteration past the
-		// minimum that matches nothing is no iteration, as for the other
-		// quantifiers, so /(a|){0,2}b/ leaves "a" in its group on "ab".
-		// The n required ones are not checked.
-		c.compileRepeat(nodeRepeat{item: t.item, min: t.min, max: t.min, greedy: t.greedy})
-		c.compileRepeat(nodeRepeat{item: t.item, min: 0, max: t.max - t.min, greedy: t.greedy})
-		return
-	}
-	// With a minimum of zero every iteration is optional, and guarded.
+	// Over a body that can match nothing, an iteration past the minimum that
+	// matches nothing is no iteration, so /(a|){0,2}b/ leaves "a" in its group
+	// on "ab"; and past the minimum of {n,} it would go round for ever, or
+	// until the step budget ran out. The n required ones are not checked.
 	guard := -1
-	if empty && t.min == 0 {
+	if canMatchEmpty(t.item) && t.max != t.min {
 		guard = c.prog.emptyChecks
 		c.prog.emptyChecks++
 	}
@@ -661,11 +656,21 @@ func (c *compiler) compileRepeat(t nodeRepeat) {
 	inc := c.emit(instr{op: opCounterInc, arg: counter, arg2: t.min})
 	c.prog.code[inc].r = rune(t.max)
 
+	// A required iteration goes on past the split, an optional one from its
+	// branch: where the check tells the two apart, each has its beginning.
 	split := c.emit(instr{op: opSplit})
+	required := -1
+	if guard >= 0 && t.min > 0 {
+		c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 2})
+		required = c.emit(instr{op: opJmp})
+	}
 	c.setSplit(split, t.greedy, c.here(), 0)
 	c.quickRepeat(split, t)
 	if guard >= 0 {
 		c.emit(instr{op: opEmptyCheck, arg: guard, arg2: 0})
+	}
+	if required >= 0 {
+		c.prog.code[required].arg = c.here()
 	}
 	c.clearCapsFor(t.item)
 	c.compile(t.item)

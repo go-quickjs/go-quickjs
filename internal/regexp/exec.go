@@ -830,13 +830,17 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 			pc += 2
 
 		case opEmptyCheck:
-			if in.arg2 == 0 {
-				// Entering an iteration: remember where it started.
+			if in.arg2 != 1 {
+				// Entering an iteration: remember where it started, or, of
+				// a required one, no position, which may match nothing.
 				m.push(frame{
 					pc: -1, emptyIdx: int32(in.arg), emptyVal: int32(m.emptyMarks[in.arg]),
 					pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1,
 				})
 				m.emptyMarks[in.arg] = pos
+				if in.arg2 == 2 {
+					m.emptyMarks[in.arg] = -1
+				}
 				pc++
 				break
 			}
@@ -927,18 +931,14 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 // reached.
 //
 // The layout emitted by compileRepeat is: opCounterInc, opSplit, body...,
-// opJmp. The split's non-body branch is the exit.
+// opJmp. The split's branches are an iteration, in the loop, and the exit
+// past its end.
 func (m *matcher) exitOfCounterLoop(code []instr, pc int) int {
 	split := code[pc+1]
 	if split.op != opSplit {
 		return pc + 1
 	}
-	// The body branch is whichever target follows the split; the other is the
-	// exit.
-	if split.arg == pc+2 {
-		return split.arg2
-	}
-	return split.arg
+	return max(split.arg, split.arg2)
 }
 
 func (m *matcher) push(f frame) {

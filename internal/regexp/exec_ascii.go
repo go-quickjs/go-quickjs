@@ -461,9 +461,12 @@ func (m *matcherASCII) run(code []instr, pos int) (bool, error) {
 			m.push(frame{pc: int32(pc + 2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: lazyFrame, counterVal: int32(pc)})
 			pc += 2
 		case opEmptyCheck:
-			if in.arg2 == 0 {
+			if in.arg2 != 1 {
 				m.push(frame{pc: -1, emptyIdx: int32(in.arg), emptyVal: int32(m.emptyMarks[in.arg]), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1})
 				m.emptyMarks[in.arg] = pos
+				if in.arg2 == 2 {
+					m.emptyMarks[in.arg] = -1
+				}
 				pc++
 				break
 			}
@@ -536,10 +539,7 @@ func (m *matcherASCII) exitOfCounterLoop(code []instr, pc int) int {
 	if split.op != opSplit {
 		return pc + 1
 	}
-	if split.arg == pc+2 {
-		return split.arg2
-	}
-	return split.arg
+	return max(split.arg, split.arg2)
 }
 
 func (m *matcherASCII) push(f frame) {

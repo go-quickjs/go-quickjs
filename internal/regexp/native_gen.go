@@ -202,7 +202,7 @@ func (g *nativeGen) check() (int, bool) {
 			if in.arg < 0 || in.arg >= g.prog.emptyChecks {
 				return 0, false
 			}
-			if in.arg2 == 0 {
+			if in.arg2 != 1 {
 				push = 2
 			}
 		case opGreedy, opGreedyRune:
@@ -1095,9 +1095,14 @@ func (g *nativeGen) instr(pc int) {
 	case opEmptyCheck:
 		k := in.arg
 		a.Load(rC, rCtx, offMarks)
-		if in.arg2 == 0 {
-			// Entering an iteration: where it starts.
+		if in.arg2 != 1 {
+			// Entering an iteration: where it starts, or, of a required
+			// one, no position.
 			g.saveOld(rC, k, g.undo(g.undoMk, k, offMarks))
+			if in.arg2 == 2 {
+				a.StoreImm(rC, int32(k*8), -1)
+				break
+			}
 			g.curIndex()
 			a.Store(rC, int32(k*8), rA)
 			break
