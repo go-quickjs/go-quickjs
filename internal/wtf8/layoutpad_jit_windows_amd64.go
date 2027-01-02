@@ -8,5 +8,5 @@ package wtf8
 // pad's byte stores, -1 for a pad left out.
 const (
 	layoutPadNXA = 710
-	layoutPadNXU = 814
+	layoutPadNXU = 828
 )

@@ -6,4 +6,4 @@ package jsnum
 
 // The layout lock's lever for linux/amd64 wasm (internal/vm/layoutlock.txt): its
 // pad's byte stores, -1 for the pad left out.
-const layoutPadNXF = 676
+const layoutPadNXF = 680

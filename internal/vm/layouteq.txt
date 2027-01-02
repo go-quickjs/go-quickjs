@@ -42,7 +42,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -333,7 +332,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -656,7 +654,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -945,7 +942,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -1266,7 +1262,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -1606,7 +1601,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -1987,7 +1981,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
@@ -2325,7 +2318,6 @@ eq type:.eq.IIS
 eq type:.eq.IM11K5M32IM1277
 eq type:.eq.IM16
 eq type:.eq.IM16S
-eq type:.eq.IM17
 eq type:.eq.IM1K3M4
 eq type:.eq.IM1K7M8
 eq type:.eq.IM2
