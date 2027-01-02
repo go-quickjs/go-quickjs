@@ -12,7 +12,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/addrwait"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
@@ -342,25 +344,46 @@ func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
 		runtime.ReadMemStats(&m)
 		cycles = m.NumGC
 	}
-	longest := time.Duration(0)
+	longest, last := time.Duration(0), time.Duration(0)
 	for _, h := range heaps {
 		begun := time.Now()
 		h.Close()
-		longest = max(longest, time.Since(begun))
+		last = time.Since(begun)
+		longest = max(longest, last)
 	}
+	// What waits for no cycle any more goes with the next look, which the end of the last one
+	// has made: on another goroutine, maybe after the last Close has returned. So does what
+	// waits for the one under way where a Close has waited for that as long as it may.
+	more := waitsForMark(addrWaits(osSystem), 0)
 	runtime.ReadMemStats(&m)
 	cycles = m.NumGC - cycles
+	const may = 16 << 20
+	gaveUp := last >= closeMost
+	if is64Bit == 0 && (more <= may || gaveUp) {
+		for end := time.Now().Add(5 * time.Second); osSystem.Waiting() > may && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+	}
 	waiting := osSystem.Waiting()
-	t.Logf("%d cycles, %d MB wait still; the longest Close took %v", cycles, waiting>>20, longest)
+	t.Logf("%d cycles, %d MB wait for one more, and %d MB wait still; the longest Close took %v, the last %v", cycles, more>>20, waiting>>20, longest, last)
 	switch {
 	case is64Bit == 1 && cycles != 0:
 		t.Error("a Close asked for a cycle")
 	case is64Bit == 1 && waiting < 1<<37:
 		t.Errorf("%d GB wait, want 128: the test shows nothing", waiting>>30)
-	case is64Bit == 0 && (cycles == 0 || waiting > 16<<20):
-		t.Error("want a cycle at the least, and no more than 16 MB that wait")
+	case is64Bit == 0 && (cycles == 0 || more > may && !gaveUp || waiting > may):
+		t.Errorf("want a cycle at the least, no more than 16 MB that wait in the end, and no more for a mark unless the last Close took %v", closeMost)
 	}
 }
+
+// addrWaits are the ranges of s that wait, with those of all others, and waitsForMark is how
+// many bytes of them wait for a mark to end, or 0 where no more than least wait at all.
+//
+//go:linkname addrWaits github.com/go-quickjs/go-quickjs/internal/addrwait.(*System).waits
+func addrWaits(s *addrwait.System) unsafe.Pointer
+
+//go:linkname waitsForMark github.com/go-quickjs/go-quickjs/internal/addrwait.(*waits).pending
+func waitsForMark(l unsafe.Pointer, least uint64) uint64
 
 // TestDroppedHeapsGoThoughFoundLate drops 250 heaps with a value stack of 2 MB each, has one
 // cycle run, and nothing more happens: the stacks go back all the same, though that cycle
