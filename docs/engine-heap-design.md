@@ -2813,20 +2813,31 @@ to compare the two, and to tell whether a fault is the steps'.
 
 What it is for is the longest time a script stands still. `internal/cmd/v8bench/pauses`
 times each turn of a small request's work beside records that live; on a Ryzen 9
-9950X3D2 under Windows, medians of three processes of 200,000 turns or more:
+9950X3D2 under Windows with all its 32 CPUs free, medians of processes of 200,000 turns
+or more, ten for the last two columns beside 50 and 200 MB and three for the rest:
 
 | Records alive | A turn, middle | Longest, at a stroke | Longest, in steps | Longest, objects on Go's heap |
 |---|---:|---:|---:|---:|
 | 10 MB | 5 us | 3.7 ms | 3.1 ms | 2.2 ms |
-| 50 MB | 5 us | 28.1 ms | 2.5 ms | 0.9 ms |
-| 200 MB | 5 us | 147.9 ms | 5.6 ms | 0.5 ms |
+| 50 MB | 5 us | 28.1 ms | 5.9 ms | 2.5 ms |
+| 200 MB | 5 us | 147.9 ms | 6.0 ms | 1.3 ms |
 | 10 MB, with the JIT | 3 us | 3.9 ms | 3.0 ms | 2.7 ms |
-| 50 MB, with the JIT | 3 us | 23.9 ms | 1.8 ms | 0.9 ms |
-| 200 MB, with the JIT | 3 us | 121.5 ms | 5.2 ms | 0.6 ms |
+| 50 MB, with the JIT | 3 us | 23.9 ms | 5.9 ms | 2.7 ms |
+| 200 MB, with the JIT | 3 us | 121.5 ms | 6.0 ms | 1.0 ms |
 
 The last column is of the engine with its objects on Go's heap, whose collector
 marks on other CPUs, which were free here, and took about three times as much of their
 time as the script ran (four with the JIT), whose middle turn was 9 to 11 us (7 to 8).
+Its longest pause depends on how many CPUs the process has, and the longest in steps does
+not. Pinned to one or four, with `GOMAXPROCS` the same, medians of ten processes, without
+the JIT and with it:
+
+| Records alive | CPUs | Longest, in steps | Longest, objects on Go's heap |
+|---|---:|---:|---:|
+| 50 MB | 1 | 5.9, 5.9 ms | 47.5, 46.3 ms |
+| 50 MB | 4 | 5.9, 5.9 ms | 10.6, 12.1 ms |
+| 200 MB | 1 | 6.0, 6.1 ms | 116.6, 106.5 ms |
+| 200 MB | 4 | 6.1, 6.2 ms | 32.2, 29.1 ms |
 
 Of the turns 99.9% take under 0.3 ms either way. It costs some of the time that all
 takes: V8's Splay without the JIT, which keeps nearly all it makes, scores 2.7% less in
@@ -3065,13 +3076,16 @@ of what it has reached is let go of, and stays. So an open mark has an
 the least, may be allocated until it is at its end. Each step makes the part of
 the work left that was allocated, since the step before, of the allowance left. A
 program that allocates fast has long steps, one at rest short ones. A step takes,
-with the minor collection before it, 3 ms at most in a heap that was left with up
-to 20 MiB in use, and up to 6 ms in one with 100 MiB and more. Once the allowance is
+with the minor collection before it, 3 ms at most in a heap with up to 20 MiB, and up to
+6 ms in one with 100 MiB and more: of what the last major collection left in use or,
+if that is more, of what is thought to be alive as the mark is opened, which is what that
+one found alive and half of what the heap has grown by since. So 50 MB that live, in a
+heap that is marked at 150, have steps of up to 5.9 ms. Once the allowance is
 overrun a step may also be as long as the minor collection before it, in any heap:
 on a slow machine that alone may take most of the 3 ms, and the mark would stay open
 until the heap has grown by its bound. The
-first step is made in the pause that opens the mark, where there is time left
-(`TestFirstStepInTheOpeningPause`).
+first step is made in the pause that opens the mark, where there is time left, and may
+take all of that (`TestFirstStepInTheOpeningPause`).
 
 So a mark ends by its steps on a slow CPU too. It takes about four times as many
 there, and what grows with the slowness is the pause of the last. With the clock that
