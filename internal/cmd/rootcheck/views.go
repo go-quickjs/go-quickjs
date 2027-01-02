@@ -700,13 +700,19 @@ func (c *viewChecker) leaksOf(path string) map[string]leak {
 	c.leaks[path] = m
 	lines := c.p.said[path]
 	if lines == nil { // another module's, or Go's own
-		cmd := exec.Command("go", "build", "-gcflags="+path+"=-m", path)
-		cmd.Dir = c.p.dir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			panic(fmt.Sprintf("go build -gcflags=-m %s: %v\n%s", path, err, out))
+		// Once more where nothing is said, which the build cache may have lost
+		// (compiled's again): it would read as a package that keeps no parameter.
+		for _, flags := range []string{"-m", "-m " + uncached()} {
+			cmd := exec.Command("go", "build", "-gcflags="+path+"="+flags, path)
+			cmd.Dir = c.p.dir
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				panic(fmt.Sprintf("go build -gcflags=-m %s: %v\n%s", path, err, out))
+			}
+			if lines = strings.Split(string(out), "\n"); len(lines) > 1 {
+				break
+			}
 		}
-		lines = strings.Split(string(out), "\n")
 	}
 	for _, l := range lines {
 		if s := leaking.FindStringSubmatch(l); s != nil {

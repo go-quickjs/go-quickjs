@@ -13,6 +13,7 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A pkgInfo is a package as it is built with one set of tags: its files,
@@ -167,6 +169,10 @@ type compiled struct {
 	order []string // the packages, each after what it imports
 	// said is what the compiler's -m says of each package of the module.
 	said map[string][]string
+	// again compiles the package at path once more and gives what -m says of it. Go's
+	// build cache keeps a package and what was said of it as two entries, each dropped by
+	// when it was used last, and a package whose lines alone are gone comes without a word.
+	again func(path string) ([]string, error)
 }
 
 type listed struct {
@@ -191,7 +197,7 @@ func compile(t target, dirs ...string) (*compiled, error) {
 		}
 		return out.String(), errs.String(), err
 	}
-	c := &compiled{target: t, paths: map[string]string{}, pkgs: map[string]listed{}, said: map[string][]string{}}
+	c := &compiled{target: t, paths: map[string]string{}, pkgs: map[string]listed{}}
 	at := make([]string, len(dirs))
 	for i, d := range dirs {
 		d, err := filepath.Abs(d)
@@ -215,14 +221,27 @@ func compile(t target, dirs ...string) (*compiled, error) {
 	if len(c.paths) != len(at) {
 		return nil, fmt.Errorf("go list has %d packages in %q", len(c.paths), at)
 	}
-	over, err := os.MkdirTemp("", "rootcheck")
-	if err != nil {
-		return nil, err
+	// list is go list of the packages at with what -m says, the compiler given more flags
+	// for one package.
+	list := func(more string, at ...string) (string, string, error) {
+		over, err := os.MkdirTemp("", "rootcheck")
+		if err != nil {
+			return "", "", err
+		}
+		defer os.RemoveAll(over)
+		overlay, err := unpadded(c.root, over)
+		if err != nil {
+			return "", "", err
+		}
+		args := []string{"list", "-overlay=" + overlay, "-tags=" + t.tags, "-deps", "-export", "-gcflags=" + module + "/...=-m=1"}
+		if more != "" {
+			args = append(args, "-gcflags="+more)
+		}
+		return run(c.root, slices.Concat(args, []string{"-f", "{{.ImportPath}}|{{.Export}}|{{.Dir}}|{{join .Imports \" \"}}"}, at)...)
 	}
-	defer os.RemoveAll(over)
-	overlay, err := unpadded(c.root, over)
-	if err != nil {
-		return nil, err
+	c.again = func(path string) ([]string, error) {
+		_, said, err := list(path+"=-m=1 "+uncached(), path)
+		return saidOf(said)[path], err
 	}
 	// The standard library first and by itself: what comes after it for the other tags needs
 	// the same, and go commands that run at once each compile it.
@@ -236,8 +255,7 @@ func compile(t target, dirs ...string) (*compiled, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, said, err := run(c.root, slices.Concat([]string{"list", "-overlay=" + overlay, "-tags=" + t.tags, "-deps", "-export", "-gcflags=" + module + "/...=-m=1",
-		"-f", "{{.ImportPath}}|{{.Export}}|{{.Dir}}|{{join .Imports \" \"}}"}, at)...)
+	out, said, err := list("", at...)
 	if err != nil {
 		return nil, err
 	}
@@ -247,15 +265,25 @@ func compile(t target, dirs ...string) (*compiled, error) {
 			c.order = append(c.order, f[0])
 		}
 	}
-	path := ""
-	for _, l := range strings.Split(said, "\n") {
+	c.said = saidOf(said)
+	return c, nil
+}
+
+// uncached is a flag of the compiler's that changes nothing it does, and that no build had
+// before: the directory for imports by relative paths, of which a module has none.
+func uncached() string { return fmt.Sprintf("-D=rootcheck%d", time.Now().UnixNano()) }
+
+// saidOf is what go printed of its compiles, by the package each is of.
+func saidOf(out string) map[string][]string {
+	said, path := map[string][]string{}, ""
+	for _, l := range strings.Split(out, "\n") {
 		if of, ok := strings.CutPrefix(l, "# "); ok {
 			path = strings.TrimSpace(of)
 		} else if l != "" {
-			c.said[path] = append(c.said[path], l)
+			said[path] = append(said[path], l)
 		}
 	}
-	return c, nil
+	return said
 }
 
 // stds has what std has done.
@@ -358,7 +386,7 @@ func (c *compiled) read(edited map[string][]byte, dir string, outside ...string)
 		return nil, err
 	}
 	p := &pkgInfo{dir: c.pkgs[paths[0]].dir, fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
-		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, testSets: map[string]bool{}, inStorage: map[string]string{}, inStores: map[string]string{}, pkgs: map[*types.Package]bool{}, said: c.said}
+		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, testSets: map[string]bool{}, inStorage: map[string]string{}, inStores: map[string]string{}, pkgs: map[*types.Package]bool{}, said: maps.Clone(c.said)}
 	p.info = &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -379,34 +407,44 @@ func (c *compiled) read(edited map[string][]byte, dir string, outside ...string)
 	}
 	for _, path := range paths {
 		dir := c.pkgs[path].dir
-		own := 0
-		for _, l := range c.said[path] {
-			file, _, ok := strings.Cut(l, ".go:")
-			if file += ".go"; !filepath.IsAbs(file) {
-				file = filepath.Join(c.root, file)
+		// take has p take what the compiler said of the package's own files, and
+		// reports whether there was any.
+		take := func(lines []string) bool {
+			own := false
+			for _, l := range lines {
+				file, _, ok := strings.Cut(l, ".go:")
+				if file += ".go"; !filepath.IsAbs(file) {
+					file = filepath.Join(c.root, file)
+				}
+				if !ok || filepath.Dir(file) != dir {
+					continue // another package's, inlined
+				}
+				own = true
+				m := escapes.FindStringSubmatch(l)
+				if m == nil {
+					continue
+				}
+				at := p.file(file) + ":" + m[2]
+				switch {
+				case m[4] != "":
+					p.stackAt[at+" "+m[4]] = true
+					continue
+				case m[3] != "":
+					p.movedAt[at+" "+m[3]] = true
+				}
+				p.heapAt[at] = true
 			}
-			if !ok || filepath.Dir(file) != dir {
-				continue // another package's, inlined
-			}
-			own++
-			m := escapes.FindStringSubmatch(l)
-			if m == nil {
-				continue
-			}
-			at := p.file(file) + ":" + m[2]
-			switch {
-			case m[4] != "":
-				p.stackAt[at+" "+m[4]] = true
-				continue
-			case m[3] != "":
-				p.movedAt[at+" "+m[3]] = true
-			}
-			p.heapAt[at] = true
+			return own
 		}
-		if own == 0 {
-			// It says something of every function. Silence would read as a
-			// package that has nothing in Go's heap.
-			return nil, fmt.Errorf("the compiler's -m of %s says nothing of its files", path)
+		if !take(p.said[path]) {
+			if p.said[path], err = c.again(path); err != nil {
+				return nil, err
+			}
+			if !take(p.said[path]) {
+				// It says something of every function. Silence would read as a
+				// package that has nothing in Go's heap.
+				return nil, fmt.Errorf("the compiler's -m of %s says nothing of its files", path)
+			}
 		}
 		bp, err := ctx.ImportDir(dir, 0)
 		if err != nil {
