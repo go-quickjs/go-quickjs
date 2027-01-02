@@ -2,6 +2,7 @@ package regcomp
 
 import (
 	"math"
+	"runtime"
 	"testing"
 )
 
@@ -17,5 +18,19 @@ func TestASTsAgeTwoCycles(t *testing.T) {
 				t.Errorf("born at %d, %d cycles on: due %v, want %v", born, after, got, want)
 			}
 		}
+	}
+}
+
+// TestAgingMakesNothing: where no tree is to be let go of, the aging makes nothing on Go's
+// heap as it is told of a cycle and waits for the next: over its memory limit Go would begin
+// that for it.
+func TestAgingMakesNothing(t *testing.T) {
+	// Serial: counts allocations, and ages the trees of the process.
+	s := &agingSentinel{}
+	if n := testing.AllocsPerRun(100, func() {
+		cycleAges(s)
+		runtime.SetFinalizer(s, nil)
+	}); n != 0 {
+		t.Errorf("a cycle's aging makes %v objects", n)
 	}
 }

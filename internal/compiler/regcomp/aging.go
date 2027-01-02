@@ -43,10 +43,9 @@ var astAging struct {
 	// waiting says groups has any.
 	waiting atomic.Bool
 	started sync.Once
-	// sentinel is the aging's garbage of the next collection. It reads nil
-	// from the collection until the aging it begins has queued its groups
-	// to be frozen and has made another (AwaitFreezing).
-	sentinel weak.Pointer[agingSentinel]
+	// aged is how many agings that a collection began have queued their
+	// groups to be frozen (AwaitFreezing).
+	aged atomic.Uint32
 }
 
 type agingGroup struct {
@@ -70,7 +69,7 @@ func AgeASTs(g *ASTGroup) {
 
 // startAging has the process's cycles counted from now on.
 func startAging() {
-	newAgingSentinel()
+	ageAtNextCycle(&agingSentinel{})
 	gopace.OnCycle(func() {
 		if astAging.waiting.Load() {
 			go ageASTs()
@@ -114,18 +113,17 @@ func (u Uncalled) Leave(g *ASTGroup) {
 }
 
 // agingSentinel is garbage as soon as it is made: its finalizer runs after
-// the next collection, ages the groups and makes another.
+// the next collection, ages the groups and is set on the same object again.
+// It makes nothing of its own: over its memory limit Go begins a cycle for
+// what a cycle's end makes.
 type agingSentinel struct{ _ *int }
 
-func newAgingSentinel() {
-	s := &agingSentinel{}
-	runtime.SetFinalizer(s, func(*agingSentinel) {
-		ageASTs()
-		newAgingSentinel()
-	})
-	astAging.mu.Lock()
-	astAging.sentinel = weak.Make(s)
-	astAging.mu.Unlock()
+func ageAtNextCycle(s *agingSentinel) { runtime.SetFinalizer(s, cycleAges) }
+
+func cycleAges(s *agingSentinel) {
+	ageASTs()
+	ageAtNextCycle(s)
+	astAging.aged.Add(1)
 }
 
 // ageASTs counts a cycle, and lets go of the ASTs of the groups whose age it

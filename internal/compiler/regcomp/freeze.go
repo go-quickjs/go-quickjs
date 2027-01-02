@@ -199,12 +199,10 @@ func FreezeNow(f *bytecode.Function) {
 func AwaitFreezing() {
 	// The aging's sentinel is there before the collection, which ages.
 	astAging.started.Do(startAging)
+	before := astAging.aged.Load()
 	runtime.GC()
 	for {
-		astAging.mu.Lock()
-		aged := astAging.sentinel.Value() != nil
-		astAging.mu.Unlock()
-		if aged && freezes.idle() {
+		if astAging.aged.Load() != before && freezes.idle() {
 			return
 		}
 		time.Sleep(time.Millisecond)
