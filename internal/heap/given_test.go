@@ -294,7 +294,8 @@ func heapsInTurns(t *testing.T) {
 
 // TestCloseWaitsWhereAddressesAreFew closes 200 heaps one after another, in a process whose
 // collector runs for nothing that Go allocates. Where addresses have 32 bits cycles are run
-// for those that wait, and few wait once the last has closed. Where they have 64 a Close
+// for those that wait, and few wait once the last has closed, but where that has waited for
+// them as long as it may: then no more than may at any time. Where they have 64 a Close
 // asks for no cycle and waits for none, though more wait than would be waited for by one
 // who makes a mapping.
 func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
@@ -321,6 +322,21 @@ func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
 		}
 		t.Logf("%v: in this process", err)
 	}
+	const tries = 10
+	for try := 1; closeMany(t, os.Getenv(child) == ""); try++ {
+		if try == tries {
+			t.Fatalf("the last Close took %v or longer in each of %d tries", closeMost, tries)
+		}
+	}
+}
+
+// closeMany is a try of TestCloseWaitsWhereAddressesAreFew, and reports whether its last Close
+// waited as long as it may. collects says that Go's collector is on.
+//
+// Where addresses have 32 bits it has all that waits go before the last of the heaps close.
+// These give back less than may wait at any time, so that nobody has a cycle run for them but
+// the last Close, for what has been given before.
+func closeMany(t *testing.T, collects bool) (gaveUp bool) {
 	var heaps []*Heap
 	for range 200 {
 		h, err := New(Config{})
@@ -333,57 +349,74 @@ func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
 		heaps = append(heaps, h)
 	}
 	var m runtime.MemStats
-	cycles := uint32(0)
-	if os.Getenv(child) == "" {
+	if collects {
 		// Go's collector is on here: the cycles that the heaps were due as they were made
 		// are over before it is counted, and none is due for a while.
 		for gopace.Collecting() {
 			runtime.Gosched()
 		}
 		runtime.GC()
-		runtime.ReadMemStats(&m)
-		cycles = m.NumGC
 	}
+	runtime.ReadMemStats(&m)
+	cycles := m.NumGC
 	longest, last := time.Duration(0), time.Duration(0)
-	for _, h := range heaps {
+	asked := gopace.Begun()
+	for i, h := range heaps {
+		if i == 160 && is64Bit == 0 {
+			for end := time.Now().Add(10 * time.Second); osSystem.Waiting() != 0 || gopace.Collecting(); time.Sleep(time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("%d MB wait still after cycles for them", osSystem.Waiting()>>20)
+				}
+				runtime.GC()
+			}
+			asked = gopace.Begun() - asked // not those of here
+		}
 		begun := time.Now()
 		h.Close()
 		last = time.Since(begun)
 		longest = max(longest, last)
 	}
 	// What waits for no cycle any more goes with the next look, which the end of the last one
-	// has made: on another goroutine, maybe after the last Close has returned. So does what
-	// waits for the one under way where a Close has waited for that as long as it may.
-	more := waitsForMark(addrWaits(osSystem), 0)
+	// has made: on another goroutine, maybe after the last Close has returned. So does what is
+	// more than may wait at any time, where that Close has waited for it as long as it may.
+	all := addrWaits(osSystem)
+	more := waitsForMark(all, 0)
 	runtime.ReadMemStats(&m)
 	cycles = m.NumGC - cycles
-	const may = 16 << 20
-	gaveUp := last >= closeMost
+	may := uint64(16 << 20)
+	if gaveUp = is64Bit == 0 && last >= closeMost; gaveUp {
+		may = mayWait(all)
+	}
 	if is64Bit == 0 && (more <= may || gaveUp) {
 		for end := time.Now().Add(5 * time.Second); osSystem.Waiting() > may && time.Now().Before(end); {
 			time.Sleep(time.Millisecond)
 		}
 	}
 	waiting := osSystem.Waiting()
-	t.Logf("%d cycles, %d MB wait for one more, and %d MB wait still; the longest Close took %v, the last %v", cycles, more>>20, waiting>>20, longest, last)
+	t.Logf("%d cycles, %d asked for before the last heaps, %d MB wait for one more, and %d MB wait still; the longest Close took %v, the last %v", cycles, asked, more>>20, waiting>>20, longest, last)
 	switch {
 	case is64Bit == 1 && cycles != 0:
 		t.Error("a Close asked for a cycle")
 	case is64Bit == 1 && waiting < 1<<37:
 		t.Errorf("%d GB wait, want 128: the test shows nothing", waiting>>30)
-	case is64Bit == 0 && (cycles == 0 || more > may && !gaveUp || waiting > may):
-		t.Errorf("want a cycle at the least, no more than 16 MB that wait in the end, and no more for a mark unless the last Close took %v", closeMost)
+	case is64Bit == 0 && (asked == 0 || more > may && !gaveUp || waiting > may):
+		t.Errorf("want a cycle asked for before the last heaps, no more than %d MB that wait in the end, and no more for a mark unless the last Close took %v", may>>20, closeMost)
 	}
+	return gaveUp && !t.Failed()
 }
 
-// addrWaits are the ranges of s that wait, with those of all others, and waitsForMark is how
-// many bytes of them wait for a mark to end, or 0 where no more than least wait at all.
+// addrWaits are the ranges of s that wait, with those of all others. waitsForMark is how many
+// bytes of them wait for a mark to end, or 0 where no more than least wait at all, and mayWait
+// how many may before a cycle is asked for.
 //
 //go:linkname addrWaits github.com/go-quickjs/go-quickjs/internal/addrwait.(*System).waits
 func addrWaits(s *addrwait.System) unsafe.Pointer
 
 //go:linkname waitsForMark github.com/go-quickjs/go-quickjs/internal/addrwait.(*waits).pending
 func waitsForMark(l unsafe.Pointer, least uint64) uint64
+
+//go:linkname mayWait github.com/go-quickjs/go-quickjs/internal/addrwait.(*waits).limit
+func mayWait(l unsafe.Pointer) uint64
 
 // TestDroppedHeapsGoThoughFoundLate drops 250 heaps with a value stack of 2 MB each, has one
 // cycle run, and nothing more happens: the stacks go back all the same, though that cycle
