@@ -777,13 +777,17 @@ func (h *Heap) noteGrown() {
 
 // lookDue reports, as a large object is allocated and after a minor collection, whether a
 // major one is due to tell the pace what is alive: the host has been given values since
-// the last, and what it may have dropped has come to three quarters of the goal, by an
-// eighth of it since then at least. By the heap's own size it comes at up to three times
-// what that one found. While a cycle asked for is under way there is nothing to ask for.
+// the last, and what it may have dropped has come to the goal, by an eighth of it since then
+// at least. By the heap's own size it comes at up to three times what that one found. While a
+// cycle asked for is under way there is nothing to ask for.
+//
+// The pace asks for a cycle once what that collection finds comes to three quarters of the goal.
+// It frees some of what there was. Were it due at three quarters itself, it would stay below
+// them, and have no cycle asked for, and another be due an eighth of the goal later.
 func (h *Heap) lookDue() bool {
 	t := &h.hostRoots
 	return t.given != t.givenThen && h.largeGrown() >= max(t.goal/8, lookLeast) &&
-		h.grown() >= t.goal/4*3 && !gopace.Collecting()
+		h.grown() >= t.goal && !gopace.Collecting()
 }
 
 // waitDue reports whether the host is to wait for Go's collector: it is behind, and

@@ -572,8 +572,63 @@ func TestLookDueByAllThatHasGrown(t *testing.T) {
 		give(1)
 		set()
 	}
-	if n != 9 {
-		t.Errorf("due once %d MB may have been dropped, want 96 of a goal of 128", 60+4*n)
+	if n != 17 {
+		t.Errorf("due once %d MB may have been dropped, want all of a goal of 128", 60+4*n)
+	}
+	runtime.KeepAlive(cells)
+}
+
+// TestLookHasACycleAsked: the major collection that is due to tell the pace what is alive has a
+// cycle of Go's asked for, though it frees some of what there was. Else it has marked all there
+// is for nothing, and another is due soon after.
+func TestLookHasACycleAsked(t *testing.T) {
+	// Serial: asks for collections, which the process's pace answers one at a time.
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	if gopace.Goal(0, 0) > 1<<40 {
+		t.Skip("Go's collector is off")
+	}
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	text := strings.Repeat("x", 4<<20)
+	h.CollectMajor()
+	for range 32 {
+		s, err := h.AllocFlatASCIIString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.PinValue(StringValue(s))
+	}
+	h.CollectMajor() // knows what is the script's own
+	runtime.GC()     // what other tests left is not alive
+	var cells []*RootCell
+	n := 0
+	for ; !h.lookDue(); n++ {
+		if n == 400 {
+			t.Fatal("not due with 1600 MB more")
+		}
+		s, err := h.AllocFlatASCIIString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cell := h.NewHostRoot(StringValue(s)); n%8 == 0 {
+			h.ReleaseHostRoot(cell)
+		} else {
+			cells = append(cells, cell)
+		}
+	}
+	for !gopace.Await(waitMost) {
+	}
+	begun := gopace.Begun()
+	h.CollectMajor()
+	for !gopace.Await(waitMost) {
+	}
+	if gopace.Begun() == begun {
+		t.Errorf("no cycle is asked for after a collection that %d values of 4 MB were due for, with %d of them alive", n, len(cells))
 	}
 	runtime.KeepAlive(cells)
 }

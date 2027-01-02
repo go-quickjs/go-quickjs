@@ -3344,7 +3344,10 @@ drops each result would keep them all. So the engine looks after it:
    memory. A cycle's cost goes by how many values there are. With small ones it is most of
    what giving a value takes; a large one has to be made as well, which takes several times
    as long. `GOGC` holds as for the rest: the distance goes up and down with it, half or
-   not, and with `GOGC=off` is 16 MB, whatever the values are.
+   not, and with `GOGC=off` is 16 MB, whatever the values are. A host that keeps 2,000
+   arrays of 8 KB, 16 MB, one in eight of what it is given, comes to 210 to 270 MB with one
+   CPU and to 170 to 190 with four, in 4.7 and 3.9 us a value, where v0.50.1 came to 80 and
+   90 MB in 4.9 and 2.4 us (AMD Ryzen Threadripper PRO 9985WX).
 
    The cycle runs on a goroutine of its own, one at a time in the process, and what it
    found is freed at the next safepoint. Where the cycles before have found half of the
@@ -3750,11 +3753,26 @@ longer drives. Some things go by its cycles all the same, and package
   | nothing of older values taken for kept | 34-115 | 2,300-10,000 | 132 | 40-76 | 2,400-6,400 | 402 |
   | as it is | 29-315 | 1,200-34,400 | 227 | 37-338 | 2,700-34,200 | 501 |
 
-  So that Go is told in time, a
-  major collection is due as well once what the host may have dropped has come
-  to three quarters of what a cycle is due at, `GOGC` percent of what is alive
-  here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large
-  object. A cycle runs on a goroutine of its own,
+  So that Go is told in time, a major collection is due as well once what the host may
+  have dropped has come to what a cycle is due at, `GOGC` percent of what is alive here
+  and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large object. The pace
+  asks for the cycle at three quarters of that, since more is dropped until it is over,
+  and goes by what the collection finds alive. That is less than what the collection was
+  due at, by what it frees itself. It is therefore not due at three quarters as well: it
+  would find less than these, have no cycle asked for, and another would be due an eighth
+  of the goal later. Of the collections of a host that keeps 10,000 arrays of 80 KB, one
+  in five of what it is given, 102 of 183 had no cycle asked for so, and 47 of 99 have
+  none where they are due at the whole goal (`TestLookHasACycleAsked`); each of them reads
+  every element of every array. That it comes a quarter of the goal later shows in the
+  highest memory with four CPUs: where one in 32 is kept it is 1,226 to 1,445 MB against
+  1,139 to 1,162, and where nothing is kept of arrays of 8 MB 102 to 117 against 87 to 101
+  (87 to 102 while each runtime had cycles for its own values alone). With one CPU those
+  come to 58 to 66 MB either way, and arrays of 1 MB of which none is kept to 23 to 26.
+  With `GOMEMLIMIT=300MiB` the host of 80 KB arrays, with 2,000 of them kept, comes to 311
+  and 312 MB against 307 to 339, since near the limit the cycle is due by another rule.
+  Where ten arrays of 8 MB are kept, one in four, a cycle follows each such collection
+  more often, which costs one CPU 6 % more and takes 196 MB in place of 211.
+  A cycle runs on a goroutine of its own,
   comes late where other work has the CPUs, and takes long where much is alive
   on Go's heap. A host that has come to the goal by then, and to 64 MB, waits
   for it: 10 ms at a time, as it calls in or at a large allocation, and again
