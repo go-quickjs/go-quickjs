@@ -359,7 +359,7 @@ func (r *Runtime) matchRoom(n int64) error {
 // string: one that finds no room there is refused too, limit or none.
 func (r *Runtime) reserveInHeap(n int) error {
 	if n > 0 && !r.heap.Fits(uint64(n)) {
-		return r.stop(ErrMemoryLimit)
+		return r.stop(r.SpentError())
 	}
 	return r.reserveMemory(n)
 }

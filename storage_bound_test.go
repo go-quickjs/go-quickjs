@@ -106,6 +106,15 @@ func TestStorageBound(t *testing.T) {
 	for _, c := range boundCases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			// No limit was set that it could be over: it is told how many there may be.
+			list := fmt.Sprintf("array of more than %d elements", mostHere)
+			switch c.holds {
+			case mostHere / 2:
+				list = fmt.Sprintf("Map or Set of more than %d entries", c.holds)
+			case 128:
+				list = "WeakMap or WeakSet of more than 128 entries"
+			}
+			want := "out of memory: no room for the runtime's " + list
 			for less := range 3 {
 				n := c.holds - less
 				rt := quickjs.New()
@@ -116,8 +125,8 @@ func TestStorageBound(t *testing.T) {
 					%s`, n, c.add, c.make))
 				before := mustEval(t, rt, c.seen).String()
 				_, err := rt.Eval(`add()`)
-				if fits := less > 0; fits != (err == nil) || !fits && !errors.Is(err, quickjs.ErrMemoryLimit) {
-					t.Errorf("%d and what is added: %v, want it to fit: %v", n, err, fits)
+				if fits := less > 0; fits != (err == nil) || !fits && (!errors.Is(err, quickjs.ErrMemoryLimit) || err.Error() != want) {
+					t.Errorf("%d and what is added: %v, want it to fit: %v, or %s", n, err, fits, want)
 				}
 				if less == 0 {
 					if got := mustEval(t, rt, c.seen).String(); got != before {

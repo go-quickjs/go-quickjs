@@ -373,7 +373,14 @@ func (r *Runtime) elemsFit(n int64) error {
 	if n <= int64(r.heap.MaxElems()) {
 		return nil
 	}
-	return r.stop(ErrMemoryLimit)
+	return r.elemsPast()
+}
+
+// elemsPast is what elemsFit stops the script with, apart so that that is inlined.
+//
+//go:noinline
+func (r *Runtime) elemsPast() error {
+	return r.stopAtMost("array", int(r.heap.MaxElems()), "elements")
 }
 
 // newArrObj returns an array about to be given n elements, no more than fit (elemsFit).
@@ -1372,7 +1379,7 @@ func (r *Runtime) appendResult(o Object, v Value) error {
 	// it is small.
 	n := int64(r.heap.ObjElemsLen(heap.Ref(o)))
 	if n >= 1<<16 && !r.heap.Fits(uint64((n+n/2+16)*valueSize)) {
-		return r.stop(ErrMemoryLimit)
+		return r.stop(r.SpentError())
 	}
 	if !r.objAppendElemGrow(o, v) {
 		return r.stopped

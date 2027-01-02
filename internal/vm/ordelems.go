@@ -853,7 +853,7 @@ func (p *jsonParser) fillWordRecord(o Object, b uint64, mark int, ascending bool
 	if ref == heap.RefNull {
 		// No memory for it, and nobody to say so (heap.Heap.OnExhausted): the
 		// script does not go on without what the text has.
-		p.rt.stop(ErrMemoryLimit)
+		p.rt.stop(p.rt.SpentError())
 		clear(ix)
 		p.indices = p.indices[:mark]
 		return

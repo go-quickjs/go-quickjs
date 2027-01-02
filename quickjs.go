@@ -884,11 +884,13 @@ func (r *Runtime) Context() context.Context {
 
 // ErrMemoryLimit is returned when a script has exceeded the memory limit
 // WithMemoryLimit set, or filled the engine's heap where no limit is set: 32
-// GiB at most, and less where the process's address space is small. Where it was
-// the system that refused the heap more memory, or a Runtime that New makes any,
-// the error says so and wraps the system's: errors.Is finds both. Where no
-// memory at all is left for what the engine was doing, the runtime is closed
-// too, and its other methods return ErrClosed.
+// GiB at most, 1 GiB on a system of 32 bits, 2 on WebAssembly, and less where
+// the process's address space is small. The error then says how much the heap
+// may have, and for an array, a Map or a Set longer than any may be how many it
+// may have. Where it was the system that refused the heap more memory, or a
+// Runtime that New makes any, the error says so and wraps the system's:
+// errors.Is finds both. Where no memory at all is left for what the engine was
+// doing, the runtime is closed too, and its other methods return ErrClosed.
 var ErrMemoryLimit = vm.ErrMemoryLimit
 
 // ErrClosed is returned by a Runtime that has been closed, and by a Value that was

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"math/rand/v2"
 	"testing"
 
@@ -151,7 +152,7 @@ func TestWeakMapSetRehashFailureNoPanic(t *testing.T) {
 	hooks.MapChunk = func(uint64) ([]byte, error) { return nil, heap.ErrMemoryLimit }
 	m.set(r, k, Int(1))
 	refuse, hooks.MapChunk = false, nil
-	if r.stopped != ErrMemoryLimit {
+	if !errors.Is(r.stopped, ErrMemoryLimit) {
 		t.Errorf("the runtime goes on (stopped: %v), and the entry was never set", r.stopped)
 	}
 	if m.size != 2048 {

@@ -377,6 +377,15 @@ func (c *cage) commit(mem []byte) error {
 // finds none says no more than ErrMemoryLimit.
 func (h *Heap) Refusal() error { return h.cage.refusal }
 
+// Most is how many bytes the heap may take at most: its cage's, or where addresses have 32
+// bits what of them it may map.
+func (h *Heap) Most() uint64 {
+	if is64Bit == 0 {
+		return h.cage.maxBytes32
+	}
+	return h.cage.size()
+}
+
 // roomForGo is how much of the addresses a mapping is to leave in one piece where they have
 // 32 bits, or a sixteenth of what the heap may have where that is less. Without any, Go can
 // neither grow its heap nor begin a thread, as for a cycle of its collector, and ends the

@@ -336,7 +336,7 @@ func (m *jsMap) add(k, v Value, h, slot uint32) bool {
 		most := m.mostEntries()
 		if m.entriesLen >= most {
 			if m.size >= most {
-				m.rt.stop(ErrMemoryLimit)
+				m.rt.stopAtMost("Map or Set", most, "entries")
 				return false
 			}
 			if !m.rebuild() { // without the deleted ones

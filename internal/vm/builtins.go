@@ -3934,7 +3934,7 @@ func (r *Runtime) fillArray(o Object, start, end int64, v Value) (int64, error) 
 	// and is copied a dozen times on its way to thousands of elements. As
 	// many as the script's end says, which are reserved first.
 	if !r.heap.Fits(uint64(end * valueSize)) {
-		return start, r.stop(ErrMemoryLimit)
+		return start, r.stop(r.SpentError())
 	}
 	if err := r.reserveElems(end - start); err != nil {
 		return start, err

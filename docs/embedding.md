@@ -284,7 +284,7 @@ The errors that are not exceptions are:
 | Error | Cause |
 |---|---|
 | wraps `context.DeadlineExceeded` or `context.Canceled` | `CallContext`'s context, or the script's, ended |
-| `quickjs.ErrMemoryLimit` | the script went over `WithMemoryLimit`, or the system had no memory for the runtime (see `quickjs.New`); test with `errors.Is` |
+| `quickjs.ErrMemoryLimit` | the script went over `WithMemoryLimit`, or filled all that the runtime's heap may have without one, or the system had no memory for the runtime (see `quickjs.New`); test with `errors.Is` |
 | `quickjs.ErrClosed` | the runtime was closed |
 | `quickjs.ErrInternal` | a bug in the engine; please report it (with the JIT on, some end the process instead: see [Sandboxing](sandboxing.md)) |
 | `quickjs: … is not a function` | the value called isn't a function |

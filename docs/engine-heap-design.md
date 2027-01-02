@@ -238,7 +238,9 @@ thousands fit 47 bits (`TestHeapDefaultReservation`). On 32-bit there is no
 reservation: chunks of 512 KB are mapped as they are needed, each with one block of
 32 KB more to align it. A heap of 1 GiB takes 1.06 GiB of addresses so, and 1.13 on
 Windows, which gives them out by 64 KB. All runtimes of a process share 2 to 4 GB of
-them, of which a small one takes 2.8 MB: its stack and one chunk.
+them, of which a small one takes 2.8 MB: its stack and one chunk. Addresses that
+Go's heap has once had stay Go's, which gives the memory behind them back and the
+addresses never: a host whose own heap was large leaves the scripts' that much less.
 
 32 GiB are the most one runtime's engine heap can have; buffers lie outside. A
 wider `Ref` would not fit the 4-byte fields of the [layouts](#layouts).

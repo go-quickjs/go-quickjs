@@ -252,11 +252,14 @@ func (m *weakMap) setGrown(r *Runtime, k, v Value) bool {
 	for 2*newCap > h.MaxElems() {
 		newCap >>= 1 // it need be half free no more than now
 	}
-	if 2*(live+1) > int(newCap) || !m.rehash(r, newCap) {
-		// No table is as large as this, or the heap has no room for one
-		// and nobody to say so (heap.Heap.OnExhausted). The script does
-		// not go on as if it had the entry.
-		r.stop(ErrMemoryLimit)
+	if 2*(live+1) > int(newCap) { // no table is as large as this
+		r.stopAtMost("WeakMap or WeakSet", int(newCap/2), "entries")
+		return false
+	}
+	if !m.rehash(r, newCap) {
+		// The heap has no room for one and nobody to say so
+		// (heap.Heap.OnExhausted). The script does not go on as if it had the entry.
+		r.stop(r.SpentError())
 		return false
 	}
 	return m.setProbed(r, k, v)

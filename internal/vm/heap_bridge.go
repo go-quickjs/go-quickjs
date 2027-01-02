@@ -116,17 +116,23 @@ func (r *Runtime) InitErr() error {
 }
 
 // noHeapError is why a runtime has no heap: what says what it had no memory
-// for, and err is the system's error, nil where the heap was full. It is
-// ErrMemoryLimit to errors.Is, whatever refused the memory.
+// for, and err is the system's error, nil where the heap was full: most is then
+// how many bytes it may have, where it is known. It is ErrMemoryLimit to
+// errors.Is, whatever refused the memory.
 type noHeapError struct {
 	what string
 	err  error
+	most uint64
 }
 
 func (e *noHeapError) Error() string {
 	s := "out of memory: no room for the runtime's " + e.what
 	if e.err != nil {
 		s += ": " + e.err.Error()
+	} else if e.most >= 1<<30 && e.most%(1<<30) == 0 {
+		s += fmt.Sprintf(": it has %d GiB at most", e.most>>30)
+	} else if e.most != 0 {
+		s += fmt.Sprintf(": it has %d MiB at most", e.most>>20)
 	}
 	return s
 }
@@ -135,13 +141,20 @@ func (e *noHeapError) Unwrap() error { return e.err }
 
 func (e *noHeapError) Is(target error) bool { return target == ErrMemoryLimit }
 
-// SpentError is what a script ends with whose heap has no more memory: ErrMemoryLimit,
-// which says that the heap is full, or where the system refused it more, what that said.
+// SpentError is what a script ends with whose heap has no more memory. Where the system
+// refused it more it says what that said, and else how much the heap may have: no limit
+// that the host has set is why. It is a call of its own, as those who ask for it are no
+// larger so.
+//
+//go:noinline
 func (r *Runtime) SpentError() error {
-	if err := r.heap.Refusal(); err != nil {
-		return &noHeapError{what: "heap to grow", err: err}
-	}
-	return ErrMemoryLimit
+	return &noHeapError{what: "heap to grow", err: r.heap.Refusal(), most: r.heap.Most()}
+}
+
+// stopAtMost stops a script that asks for a list of more than most of what it has, which is as
+// many as any may have, whatever the host's limit.
+func (r *Runtime) stopAtMost(list string, most int, of string) error {
+	return r.stop(&noHeapError{what: fmt.Sprintf("%s of more than %d %s", list, most, of)})
 }
 
 // What the first realm makes, and a small script beside it: every built-in

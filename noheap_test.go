@@ -29,36 +29,46 @@ var readsSource = map[string]bool{"CheckSyntax": true, "CheckModuleSyntax": true
 // the system for, which gives none where that has an error.
 func memoryAsked(ask func() error) *heap.ReserveHooks {
 	hooks := &heap.ReserveHooks{MaxCageBytes: 64 << 20, Commit: func([]byte) error { return ask() }}
-	// A heap whose addresses have 32 bits, or are Go's, maps each chunk and commits none.
+	// A heap whose addresses have 32 bits, or are Go's, maps each chunk and commits none. All
+	// it has is Go's memory here, its first range too: what Release did not take back would
+	// wait for good, and hold the hooks.
 	if bits.UintSize == 32 || runtime.GOARCH == "wasm" {
 		given := map[uintptr][]byte{}
+		hooks.Reserve = func(size uint64) ([]byte, error) {
+			mem := make([]byte, size)
+			given[uintptr(unsafe.Pointer(&mem[0]))] = mem
+			return mem, nil
+		}
 		hooks.MapChunk = func(size uint64) ([]byte, error) {
 			if err := ask(); err != nil {
 				return nil, err
 			}
-			mem := make([]byte, size)
-			given[uintptr(unsafe.Pointer(&mem[0]))] = mem
-			return mem, nil
+			return hooks.Reserve(size)
 		}
 		hooks.Release = func(base uintptr, _ uint64) error {
 			if given[base] == nil {
 				return errors.New("the system's")
 			}
+			delete(given, base)
 			return nil
 		}
 	}
 	return hooks
 }
 
-// TestNoMoreMemoryForAScript: a script whose heap can grow no more ends with ErrMemoryLimit,
-// and where it is the system that gives no more, with what that said beside it. It is
-// ErrMemoryLimit itself where the heap is full.
+// TestNoMoreMemoryForAScript: a script whose heap can grow no more ends with an error that
+// is ErrMemoryLimit to errors.Is. It says what the system said where that gives no more, and
+// where the heap is full how much it may have: no limit was set that it could be over.
 func TestNoMoreMemoryForAScript(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("the system refuses")
 	for name, script := range map[string]string{
 		"objects":      `for (const all = [];;) all.push({ a: all.length, b: [1, 2, 3] })`,
 		"large arrays": `for (const all = [];;) all.push(new Array(20000).fill(1))`,
+		"a long array": `for (const all = [];;) all.push(.5)`,
+		"a string that is added to and read": `
+			for (let s = "", p = "\u4e00".repeat(1 << 18);; s.charCodeAt(s.length >> 1)) s += p`,
+		"a string repeated": `for (let s, n = 0;;) s = "\u4e00".repeat(n += 1 << 18)`,
 	} {
 		for _, system := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, the system refuses %v", name, system), func(t *testing.T) {
@@ -77,7 +87,7 @@ func TestNoMoreMemoryForAScript(t *testing.T) {
 				}
 				full = system
 				_, err := rt.Eval(script)
-				want := ErrMemoryLimit.Error()
+				want := "out of memory: no room for the runtime's heap to grow: it has 64 MiB at most"
 				if system {
 					want = "out of memory: no room for the runtime's heap to grow: the system refuses"
 				}
