@@ -415,7 +415,7 @@ func testConfigFor(tb testing.TB, cfg Config) Config {
 // stepsAwayFromLimit is hooks, with which a heap takes the process for far from the limit
 // of its memory where they do not say. Near it every mark is at a stroke, and the tests
 // beside one that waits for a mark in steps bring the process there: on a 32-bit system,
-// where the limit is 1 GB (heavyMemoryLimit32), and where a run sets one for each of its
+// whose limit is low (heavyMemoryLimit32), and where a run sets one for each of its
 // processes, as testslow does. Such a wait has no end. The price is that on a 64-bit system
 // a heap with hooks is not made on memory that an earlier one has left (newCage): it is for
 // a test that asks for steps alone.

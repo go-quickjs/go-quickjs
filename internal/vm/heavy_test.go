@@ -148,16 +148,23 @@ func parseMemorySize(s string) (uint64, bool) {
 // heavyMemoryLimit32 is the package's process's memory limit on a 32-bit
 // platform where GOMEMLIMIT sets none, for the same reason, and the
 // address space's: a 386 program has 2 GB of it on Windows, whose linker
-// does not mark it as taking large addresses. A test that holds the
-// collector off (holdCollector) runs beside the parallel tests that are not
-// heavy, which allocate meanwhile with nothing collecting: the half second
-// TestFreshRunsOfTwoLiteralsStayBounded held it, on 32 CPUs, grew the heap
-// to 1.8 to 2.1 GB from 0.3 GB live, and the process ran out of memory in
-// whichever test asked next, in two runs of three. Under the limit the
-// collector runs where the heap reaches it, held off or not -- as it does
-// past heavyMemoryLimit on a 64-bit platform -- and the heap peaked at 0.9
-// to 1.04 GB, the suite 3% slower.
-const heavyMemoryLimit32 = 1 << 30
+// does not mark it as taking large addresses, and some 1.4 GB of that are
+// free as it begins. A test that holds the collector off (holdCollector)
+// runs beside the parallel tests that are not heavy, which allocate
+// meanwhile with nothing collecting: under the limit the collector runs
+// where Go's heap reaches it, held off or not -- as it does past
+// heavyMemoryLimit on a 64-bit platform.
+//
+// The limit is of what Go's heap uses, not of the addresses it has: those
+// it never gives back, and it takes new ones where what it gave back lies
+// in pieces too small. With 32 tests at once it has come to between 1.9 and
+// 3 times this limit in addresses, and the runtimes' memory, which Go does
+// not count, to as much as 0.74 GB. In five runs of the whole package at
+// this limit the least that was free at any moment was 189 to 596 MB. At
+// 448 MB one run of six ended for want of 256 MB in one piece, which
+// TestStrAppend's longest string is; at 640 MB one of three ran out of
+// addresses too, and at 1 GB each did, in whichever test asked next.
+const heavyMemoryLimit32 = 384 << 20
 
 func init() {
 	if debug.SetMemoryLimit(-1) != math.MaxInt64 {
