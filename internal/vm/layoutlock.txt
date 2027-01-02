@@ -985,7 +985,7 @@ anchor JN 0x008a0 @0xdc08a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor JS 0x003c0 @0xe503c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor GJR 0x002e0 @0x10792e0 github.com/go-quickjs/go-quickjs/internal/vm.jitRegExpRefill[go.shape.struct {}]
 anchor P  0x007c0 @0xeba7c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
-anchor HJ 0x00800 @0x1003800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
+anchor HJ 0x00800 @0x1004800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor AY 0x002a0 @0xea12a0 github.com/go-quickjs/go-quickjs/internal/vm.nativeApply
 anchor CS 0x00dc0 @0xed3dc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00e20 @0xcd4e20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
