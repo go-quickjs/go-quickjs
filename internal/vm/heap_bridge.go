@@ -146,10 +146,11 @@ func (r *Runtime) SpentError() error {
 
 // What the first realm makes, and a small script beside it: every built-in
 // function has a payload, and one with properties a layout of its own
-// (TestRealmRoom).
+// (TestRealmRoom). The payloads lie in chunks of 256 places, the first of
+// which is nobody's: room for one more would take a chunk more.
 const (
 	realmShapes  = 224
-	realmExterns = 768
+	realmExterns = 3*256 - 1
 )
 
 // initHeap attaches a StickyImmix engine heap and ValueStack to the runtime.

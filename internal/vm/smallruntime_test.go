@@ -64,7 +64,7 @@ func TestNewRuntimeAllocates(t *testing.T) {
 	if engine > 64<<10 {
 		countErrorf(t, "a runtime allocates %d KB of its own heap, want at most %d", engine>>10, 64)
 	}
-	most := uint64(242 << 10)
+	most := uint64(234 << 10)
 	if jitBuilt {
 		most += 6 << 10 // the JIT's own state
 	}
