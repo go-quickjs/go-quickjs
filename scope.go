@@ -162,11 +162,21 @@ func (v Value) give(val vm.Value) Value { return wrapOf(v.rt, v.root, val) }
 // wrapOf is wrapValue, but of the scope that has the cell of, if it is a scope's. One that
 // has ended meanwhile gives a value that has ended.
 func wrapOf(rt *vm.Runtime, of *heap.RootCell, val vm.Value) Value {
-	if of == nil || !of.IsScope() || !val.NeedsHostRoot() {
-		return wrapValue(rt, val)
+	var root *heap.RootCell
+	if val.NeedsHostRoot() {
+		root = rootOf(rt, of, val)
 	}
-	rt.KeepInScope(of, val)
-	return Value{v: val, root: of, rt: rt}
+	return Value{v: val, root: root, rt: rt}
+}
+
+// rootOf is the root of val, which needs one: that of the scope that has the cell of, if it
+// is a scope's, and otherwise one of its own.
+func rootOf(rt *vm.Runtime, of *heap.RootCell, val vm.Value) *heap.RootCell {
+	if of != nil && of.IsScope() {
+		rt.KeepInScope(of, val)
+		return of
+	}
+	return rt.NewHostRoot(val)
 }
 
 // closedErr is the error of a value that is closed.
