@@ -157,6 +157,13 @@ func (h *Heap) keepsWarm() bool {
 	return true
 }
 
+// restsNoMore has the heap of s no more among those that keep that: another may.
+func (s *mappingSet) restsNoMore() {
+	if s.rests.Swap(false) {
+		resting.Add(-1)
+	}
+}
+
 // GiveFree gives the system the pages of the free blocks beside those in use, of
 // chunks that no collection gives back whole, and what a deep call has touched of the
 // value stack. A heap left with 100 KB alive had kept 5.9 MB of blocks. The memory

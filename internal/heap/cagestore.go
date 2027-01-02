@@ -72,6 +72,7 @@ func (c *cage) keep() bool {
 		return false
 	}
 	k.owner.set.count(false)
+	k.owner.set.restsNoMore()
 	keptCages.cages = append(keptCages.cages, keptCage{cage: k})
 	if !keptCages.aging {
 		keptCages.aging = true

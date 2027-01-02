@@ -560,9 +560,7 @@ func (s *mappingSet) release(most int) (more bool) {
 		}
 		warmAll.Add(-s.warm.Swap(0))
 		fencesAll.Add(-s.fenced.Swap(0))
-		if s.rests.Swap(false) {
-			resting.Add(-1)
-		}
+		s.restsNoMore()
 		if counted {
 			liveRuntimes.Add(-1)
 		}

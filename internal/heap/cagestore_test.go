@@ -126,6 +126,24 @@ func TestSmallCageIsKept(t *testing.T) {
 	}
 }
 
+// TestKeptCageGivesItsRestUp: a heap among those at rest that keep some leaves its place as
+// its cage is kept, and the next heap of the cage has none.
+func TestKeptCageGivesItsRestUp(t *testing.T) {
+	// Serial: how many keep some is the process's, as its kept cages are.
+	unfenced(t, "no cage of its is kept for another")
+	if is64Bit == 0 {
+		t.Skip("cages are kept on 64 bits")
+	}
+	h := smallHeap(t, Config{}, 1)
+	set := h.cage.owner.set
+	if !h.keepsWarm() {
+		t.Skipf("%d heaps at rest keep some already", resting.Load())
+	}
+	if h.Close(); set.rests.Load() {
+		t.Error("the closed heap is one of them still")
+	}
+}
+
 // TestKeptCagesAreBounded closes heaps the store is not for, more than it
 // has room for, and leaves it alone: it is empty two of Go's cycles later.
 func TestKeptCagesAreBounded(t *testing.T) {
