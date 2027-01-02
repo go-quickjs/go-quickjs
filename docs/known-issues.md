@@ -1559,6 +1559,21 @@ Paths are relative to this repository; `go-intl:` paths are in
   static field of 2, where the standard takes the name.
 - **Status:** open.
 
+### KI-123 Local times in Manitoba, Inuvik and Cuba are an hour behind in winter
+- **Where:** `go-intl:`, whose time zones are those of the tz database's
+  release 2026c.
+- **Effect:** since 2026-11-01 `Date`, `Intl` and `Temporal` give times in
+  `America/Winnipeg`, `America/Inuvik` and `America/Havana`, and in the zones
+  that are links to them, an hour too early while the older rules have winter
+  time. All three places kept their summer clocks: 2026d has the Northwest
+  Territories' change, 2026e Manitoba's and 2026f Cuba's.
+- **Repro:** `new Date("2027-01-02T12:00Z").toLocaleTimeString("en", {
+  timeZone: "America/Winnipeg" })` is `6:00:00 AM`; Node 26.12.1, which has
+  2026e: `7:00:00 AM`.
+- **Expected:** 7:00 in Winnipeg, 6:00 in Inuvik and 8:00 in Havana.
+- **Status:** open. It goes with the next go-intl, which a host may take by
+  itself: `go get github.com/go-quickjs/go-intl@latest`.
+
 ## P3: small divergences
 
 ### KI-56 Intl details
