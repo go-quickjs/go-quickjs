@@ -8,7 +8,8 @@ It began as a reimplementation of [QuickJS-NG], and keeps its name, its
 `qjs` command and its small embedding model. How it runs code is its own:
 functions compile to register code, run by an interpreter whose handlers
 are native code generated for each architecture, as V8's Ignition runs
-bytecode -- not QuickJS's stack bytecode.
+bytecode -- not QuickJS's stack bytecode. What scripts make lies in a heap
+of the engine's own, with a garbage collector of its own, outside Go's.
 
 No cgo, no C toolchain, and no C engine compiled to WebAssembly, the JIT
 included. It cross-compiles anywhere Go does; the JIT runs on `linux/amd64`,
@@ -117,6 +118,40 @@ average, and 0.11 times with the JIT, though a few of ours take the
 interpreter up to 2.8 times as long.
 See [Compared with C QuickJS](docs/benchmarks.md#compared-with-c-quickjs).
 
+## Memory
+
+Each runtime has a heap of its own, in pure Go like the rest ([its
+design](docs/engine-heap-design.md)). The objects, arrays, strings, closures
+and long BigInts that a script makes lie there, in memory the engine maps from
+the system, and Go's garbage collector does not walk them. A value takes 8
+bytes, and most allocations are an addition and a compare. The bytes of an
+`ArrayBuffer` stay on Go's heap, so that a host can share them.
+
+The engine's collector is generational: small collections go through what was
+made lately, full ones through everything, and a large heap is marked in small
+steps between which the script runs on. It works on the goroutine that runs the
+script, and no other runtime waits for it. Beside 200 MB of live objects the
+longest pause was 6 ms on a Ryzen 9 9950X3D2; with the objects on Go's heap, as
+up to v0.50.1, it was 117 ms with one CPU, 32 ms with four, and 1 ms with 32
+that had nothing else to do. A runtime that nobody calls is collected too,
+eight to sixteen seconds after its last call.
+
+What a host should know:
+
+- **Close a runtime when you are done with it.** Its memory goes back then, and
+  the next runtime may take it over. Take what you need of a `Value` first:
+  [once the runtime is closed](docs/embedding.md#before-the-runtime-is-closed)
+  it cannot be read.
+- **Read many values in a `Scope`**, or with `Decode`. A `Value` keeps its
+  object alive until the host is known to have dropped it, which
+  [costs a read more](docs/embedding.md#what-a-read-costs) outside of one.
+- **`WithMemoryLimit` bounds what a script holds**, and `GOMEMLIMIT` counts
+  the runtimes' heaps beside Go's memory; see
+  [Sandboxing](docs/sandboxing.md).
+- Small runtimes made and closed by many goroutines at once are slower in
+  v0.51.0 than they were in v0.50.1:
+  [KI-124](docs/known-issues.md#ki-124-small-runtimes-made-and-closed-by-many-goroutines-are-slower-than-in-v0501).
+
 ## WebAssembly
 
 The `wasm` package runs WebAssembly from Go, with an API shaped like
@@ -161,6 +196,7 @@ and arm64 (macOS and Linux), with `-tags quickjs_jit` and
 | [Sandboxing](docs/sandboxing.md) | what a script can reach, and how its time and memory are bounded |
 | [Debugging](docs/debugging.md) | Chrome's DevTools and VS Code attached to a runtime, from qjs --inspect or a host; what a script's memory holds, and which functions allocate it |
 | [Design notes](docs/design.md) | how the engine is built, for reading the source |
+| [The engine heap](docs/engine-heap-design.md) | where scripts' objects lie, how they are collected, and how Go code refers to them |
 | [Benchmarks](docs/benchmarks.md) | Go benchmarks, and the V8 suite and micro-benchmarks against goja and C QuickJS, with the JIT and without |
 | [The JIT](internal/jit/README.md) | the experimental native tier: how it compiles, speculates and deoptimizes, and the contracts its code keeps |
 | [Performance plan](docs/performance-plan.md) | the optimizations still to make, how each is measured, and what was tried and rejected |
