@@ -156,6 +156,11 @@ func TestLostCalls(t *testing.T) {
 						}
 					}
 				}
+				for n := range callsHosts {
+					if c.outside != nil && hostsCalls(g, n) == 0 {
+						t.Errorf("callsHosts has %q, which calls no function it has as a value", n)
+					}
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				for n := range g.used {
@@ -186,4 +191,20 @@ func TestLostCalls(t *testing.T) {
 			t.Errorf("placed has %q, which nothing needs, or without a reason", n)
 		}
 	}
+}
+
+// hostsCalls is how many calls of a function that it has as a value the function named n
+// has, each of which may do anything and is of none of the engine's.
+func hostsCalls(g *graph, n string) (calls int) {
+	for _, f := range g.fns {
+		if f.name != n {
+			continue
+		}
+		for _, c := range f.calls {
+			if strings.HasSuffix(c.sink, " of the host's") && len(c.to) == 0 {
+				calls++
+			}
+		}
+	}
+	return calls
 }

@@ -703,7 +703,8 @@ func (c *checker) oneOf(e ast.Expr) bool {
 // wholeSlice reports whether x is all of what it slices.
 func wholeSlice(x *ast.SliceExpr) bool { return x.Low == nil && x.High == nil }
 
-// everyIndex reports whether x's index is a variable that a loop round x declares.
+// everyIndex reports whether x's index is a variable that a loop round x declares. A loop's
+// number is taken to go over all of them.
 func (c *checker) everyIndex(x *ast.IndexExpr) bool {
 	id, ok := unparen(x.Index).(*ast.Ident)
 	if !ok {

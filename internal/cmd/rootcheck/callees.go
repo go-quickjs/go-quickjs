@@ -946,6 +946,10 @@ func (g *graph) callees(c *callSite, sinks map[string]bool) bool {
 	o, ok := g.object(x.Fun).(*types.Func)
 	if !ok {
 		v, _ := g.object(x.Fun).(*types.Var)
+		if callsHosts[f.name] != "" {
+			c.sink, c.own = name+" of the host's", true // as reflect's Call (asksHost)
+			return true
+		}
 		value(x.Fun)
 		return v == nil || f.decl == nil || g.taken[f] || !slices.Contains(f.params, v)
 	}
@@ -1134,6 +1138,14 @@ func keepsHosts(t types.Type) bool {
 		return false
 	}
 	return in(n)
+}
+
+// callsHosts are the functions whose calls of a function that they have as a value are of one
+// the host gave, as reflect's Call is: it may do anything. That one of the engine's has the
+// same type says nothing of them. What the engine's own packages give a script to call is
+// asked itself, as the host's is not.
+var callsHosts = map[string]string{
+	"quickjs.callListed": "the function that wrapGoFunc was given, by its type",
 }
 
 // placed are what is called of which none is found, and why that is nothing of the engine's
