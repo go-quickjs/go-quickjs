@@ -602,6 +602,10 @@ type runtimeTail struct {
 	// which says ReleaseClosed was called before then, and dueHeld (noteHeld).
 	left  bool
 	atEnd uint8
+	// cut says that a panic went through a use (BeginUse), and hostRuns that code of the
+	// host's runs within one, or never returned (HostRuns). The runtime goes on, but what its
+	// heap says of itself is not relied on as it is closed (closeHeap).
+	cut, hostRuns bool
 	// below is what the calls under way hold (entry_below.go).
 	below uint32
 

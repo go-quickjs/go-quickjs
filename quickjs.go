@@ -720,16 +720,17 @@ func New(opts ...Option) *Runtime {
 // once more: a Close waits for that then, a tenth of a second at the most. Where
 // they have 64 it never waits.
 func (r *Runtime) Close() error {
-	rt := r.rt
+	rt, was := r.rt, false
 	if rt != nil {
 		// To the end, though a hook of the host's panics: what an idle collection
 		// tells of would run here, on its goroutine, once the jobs are closed.
 		rt.BeginClose()
+		defer rt.EndUse()
 		defer func() {
 			rt.ReleaseClosed()
 			r.rt, r.heapSampler, r.looseEquals = nil, nil, Value{}
-			rt.EndUse()
 		}()
+		was = rt.HostRuns() // the hooks
 	}
 	r.closed = true
 	if r.unwatch != nil {
@@ -758,6 +759,9 @@ func (r *Runtime) Close() error {
 		if hooks[i] != nil {
 			(*hooks[i])()
 		}
+	}
+	if rt != nil {
+		rt.HostRan(was)
 	}
 	return nil
 }
@@ -1297,6 +1301,7 @@ type ctxLeave struct {
 func (l ctxLeave) leave(err *error) {
 	l.rt.BeginUse()
 	defer l.rt.EndUse()
+	was := l.rt.HostRuns() // the contexts' methods
 	if l.cancel != nil {
 		l.cancel()
 	}
@@ -1307,6 +1312,7 @@ func (l ctxLeave) leave(err *error) {
 			*err = l.r.wrapError(l.rt.Stopped())
 		}
 	}
+	l.rt.HostRan(was)
 	if l.nested {
 		return
 	}
@@ -1343,13 +1349,14 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave ctxLeave) {
 		// for the rest of its turn leaves it there.
 		l.prevAsync = rt.AsyncContext()
 	}
-	run := ctx
+	run, was := ctx, rt.HostRuns() // the contexts' methods
 	if nested || rt.Draining() {
 		l.part, l.own = true, ctx
 		run, l.cancel = within(l.prev, ctx)
 	}
 	rt.SetContext(run)
 	r.watchStop()
+	rt.HostRan(was)
 	if !nested && l.prevAsync.NeedsHostRoot() {
 		l.root = rt.NewHostRoot(l.prevAsync)
 	}

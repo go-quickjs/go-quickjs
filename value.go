@@ -1012,7 +1012,7 @@ func (e *Error) Error() string {
 	if rt := v.rt; rt != nil && !v.gone() {
 		rt.BeginUse()
 		s, ok := rt.StoppedErrorText(v.v)
-		rt.EndUse()
+		rt.EndUseNow()
 		v.keep()
 		if ok {
 			return s
@@ -1034,7 +1034,7 @@ func (e *Error) ended() *heap.ClosedError {
 	// The runtime was closed by its script, or broken, and its heap is there yet.
 	v.rt.BeginUse()
 	c := v.rt.ClosedThrown(v.root, v.v)
-	v.rt.EndUse()
+	v.rt.EndUseNow()
 	v.keep()
 	return c
 }

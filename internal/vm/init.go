@@ -275,6 +275,7 @@ func (r *Runtime) makeMainRealm() {
 		if made {
 			return
 		}
+		r.heap.EndCollections() // it was cut short, as by a panic within a call
 		r.closeHeap()
 		if p := recover(); p == any(ErrMemoryLimit) {
 			r.initErr = &noHeapError{what: "globals", err: r.heap.Refusal()}

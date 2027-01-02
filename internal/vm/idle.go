@@ -257,8 +257,13 @@ func (r *Runtime) BeginClose() {
 	r.uses++
 }
 
-// EndUse is the end of what BeginUse or BeginClose began.
+// EndUse is the end of what BeginUse or BeginClose began. Deferred itself, not called by a
+// deferred function, it is told of a panic that goes through the use, and has it go on.
 func (r *Runtime) EndUse() {
+	if p := recover(); p != nil {
+		r.cutUse(p)
+		return
+	}
 	r.uses--
 	if r.entryDepth--; r.entryDepth == 0 {
 		if r.atEnd&dueRelease != 0 {
@@ -266,6 +271,36 @@ func (r *Runtime) EndUse() {
 		}
 		r.giveUp()
 	}
+}
+
+// EndUseNow is EndUse called plainly, where the work of the use is done, and never deferred: it
+// asks for no panic, which takes as long as the rest of it. After one the use stays open, and
+// so the heap is not closed: it is left to Go's collector, with its runtime.
+func (r *Runtime) EndUseNow() {
+	r.uses--
+	if r.entryDepth--; r.entryDepth == 0 {
+		if r.atEnd&dueRelease != 0 {
+			r.releaseClosed()
+		}
+		r.giveUp()
+	}
+}
+
+// HostRuns is called within a use before code of the host's runs, and HostRan, with what it
+// returned, once that code has. A goroutine that exits there shows in nothing else.
+func (r *Runtime) HostRuns() (was bool) {
+	was, r.hostRuns = r.hostRuns, true
+	return was
+}
+
+// HostRan is the other half of HostRuns.
+func (r *Runtime) HostRan(was bool) { r.hostRuns = was }
+
+// cutUse is EndUse as the panic p goes through the use.
+func (r *Runtime) cutUse(p any) {
+	r.cut = true
+	defer panic(p)
+	r.EndUseNow()
 }
 
 // askIdle is as a call into the runtime ends that is the first since a collection,

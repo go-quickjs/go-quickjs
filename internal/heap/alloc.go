@@ -398,7 +398,7 @@ func (h *Heap) Close() {
 	for _, s := range h.stacks {
 		s.mem, s.basePtr = nil, nil
 	}
-	if !h.busy && h.cfg.Checks == (Checks{}) && h.cage.keep() {
+	if !h.cutShort() && h.cfg.Checks == (Checks{}) && h.cage.keep() {
 		h.cage.forget()
 		h.cage = &cage{} // another heap's from here on
 		return
@@ -416,6 +416,11 @@ const closeMost = 100 * time.Millisecond
 
 // KeepAlive keeps the heap's mappingOwner alive through the caller's last mapped access.
 func (h *Heap) KeepAlive() { runtime.KeepAlive(h.cage.owner) }
+
+// cutShort reports whether a panic, or its goroutine's end, cut short what the heap or its
+// runtime was doing. What the heap says of itself, and of the memory it has used, is not to
+// be relied on then, and nobody has the cage after it.
+func (h *Heap) cutShort() bool { return h.busy || h.ended }
 
 // Broken reports whether a panic or abnormal exit left the heap mid-mutation.
 func (h *Heap) Broken() bool { return h.busy }

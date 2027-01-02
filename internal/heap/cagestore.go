@@ -18,9 +18,9 @@ import (
 //
 // A cage is as good as new to the heap that takes it: its blocks are zero
 // and its value stack's pages the system's again, so that nothing of one
-// runtime is seen in another. A heap whose checks are on, or that stopped in
-// the middle of a change, releases its cage, so that a reference used after
-// its heap has closed faults there.
+// runtime is seen in another. A heap whose checks are on releases its cage, so
+// that a reference used after its heap has closed faults there; and so does one
+// that was cut short (Heap.cutShort).
 var keptCages struct {
 	sync.Mutex
 	cages []keptCage

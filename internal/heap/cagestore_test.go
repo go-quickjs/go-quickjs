@@ -171,11 +171,15 @@ func TestKeptCagesAreBounded(t *testing.T) {
 		"a heap with hooks":  smallHeap(t, Config{Hooks: &ReserveHooks{MaxCageBytes: MinCageBytes}}, 1),
 		"a heap cut short":   smallHeap(t, Config{}, 1),
 		"a heap of a string": smallHeap(t, Config{}, 1),
+
+		"a heap whose runtime was": smallHeap(t, Config{}, 1),
 	} {
 		live.add(h)
 		switch name {
 		case "a heap cut short":
 			h.busy = true
+		case "a heap whose runtime was":
+			h.EndCollections()
 		case "a heap of a string":
 			if _, err := h.AllocRawArray(100 << 10); err != nil {
 				t.Fatal(err)

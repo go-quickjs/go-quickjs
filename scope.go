@@ -74,7 +74,7 @@ func (s *Scope) Value(v Value) Value {
 	if !c.Released() && !c.Lend(v.root) {
 		s.rt.BeginUse()
 		s.rt.KeepInScope(c, v.v)
-		s.rt.EndUse()
+		s.rt.EndUseNow()
 		v.keep()
 	}
 	return Value{v: v.v, root: c, rt: v.rt}
@@ -102,7 +102,7 @@ func (s *Scope) Close() {
 	if !c.Ends() {
 		s.rt.BeginUse()
 		s.rt.CloseScope(c)
-		s.rt.EndUse()
+		s.rt.EndUseNow()
 	}
 }
 

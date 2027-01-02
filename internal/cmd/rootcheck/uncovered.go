@@ -237,7 +237,7 @@ var errorAsked = set("Unwrap", "Is", "As")
 func (g *graph) runtimeTaken(b *ast.BlockStmt) stretches {
 	return g.stretches(b, func(name string, x *ast.CallExpr) bool {
 		return name == "BeginUse" || name == "BeginClose" || isEntry(name)
-	}, "EndUse", "Exit", "ExitTo")
+	}, "EndUse", "EndUseNow", "Exit", "ExitTo")
 }
 
 // plain are the functions that ask a Value's word and nothing it names.

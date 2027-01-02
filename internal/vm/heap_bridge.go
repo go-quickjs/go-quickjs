@@ -675,6 +675,9 @@ func (r *Runtime) closeHeap() {
 	r.heapStack = nil
 	r.refs = heap.Refs{}
 	if r.heap != nil {
+		if r.cut || r.hostRuns {
+			r.heap.EndCollections() // its memory is nobody's after it (heap's cutShort)
+		}
 		r.heap.Close()
 		r.heapUnmapCount++
 	}

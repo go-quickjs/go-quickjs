@@ -521,7 +521,7 @@ func (r *Runtime) EnqueueJob(fn func()) {
 	}
 	r.rt.BeginUse()
 	r.rt.EnqueueHostCode(fn)
-	r.rt.EndUse() // not deferred: nothing above runs fn or panics
+	r.rt.EndUseNow() // nothing above runs fn
 }
 
 // HasPendingJobs reports whether any microtask is waiting to run.
@@ -718,7 +718,7 @@ func (r *Runtime) ThrowError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowPlainError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowPlainError(format, args...))
 }
 
 // ThrowTypeError returns an error that throws a new TypeError: the value is
@@ -729,7 +729,7 @@ func (r *Runtime) ThrowTypeError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowTypeError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowTypeError(format, args...))
 }
 
 // ThrowRangeError returns an error that throws a new RangeError: a number is
@@ -740,7 +740,7 @@ func (r *Runtime) ThrowRangeError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowRangeError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowRangeError(format, args...))
 }
 
 // ThrowReferenceError returns an error that throws a new ReferenceError: a
@@ -751,7 +751,7 @@ func (r *Runtime) ThrowReferenceError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowReferenceError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowReferenceError(format, args...))
 }
 
 // ThrowSyntaxError returns an error that throws a new SyntaxError: source the
@@ -762,7 +762,7 @@ func (r *Runtime) ThrowSyntaxError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowSyntaxError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowSyntaxError(format, args...))
 }
 
 // ThrowEvalError returns an error that throws a new EvalError, which the
@@ -773,7 +773,7 @@ func (r *Runtime) ThrowEvalError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowEvalError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowEvalError(format, args...))
 }
 
 // ThrowURIError returns an error that throws a new URIError: a URI the
@@ -784,7 +784,14 @@ func (r *Runtime) ThrowURIError(format string, args ...any) error {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapThrown(r.rt, r.rt.ThrowURIError(format, args...))
+	return r.threw(r.rt.HostRuns(), r.rt.ThrowURIError(format, args...))
+}
+
+// threw is the error err, which was made after HostRuns, as an argument of the message may
+// have methods of the host's.
+func (r *Runtime) threw(was bool, err error) error {
+	r.rt.HostRan(was)
+	return wrapThrown(r.rt, err)
 }
 
 // SetCanBlock controls whether JavaScript may suspend the runtime in
