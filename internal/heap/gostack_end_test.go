@@ -2,13 +2,9 @@ package heap
 
 import (
 	"runtime"
-	"sync/atomic"
 	"testing"
 	"unsafe"
 )
-
-// endedHeaps counts what newEnded has made.
-var endedHeaps atomic.Uint32
 
 // newEnded is a heap whose collections read the stack, with what is dead poisoned.
 func newEnded(t *testing.T) *Heap {
@@ -16,17 +12,8 @@ func newEnded(t *testing.T) *Heap {
 	if goStackError() != nil || !EndsStack {
 		t.Skip("the stack is read whole here, or not at all")
 	}
-	h, err := New(Config{Checks: Checks{Poison: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	h := newScanned(t, apart())
 	t.Cleanup(h.Close)
-	h.InFrame = func() bool { return true }
-	// The first objects of every heap have the same references. A stack may lie where one
-	// did that had these of another's.
-	for range endedHeaps.Add(1) % 1000 * 3 {
-		scanMake(h, "none of the test's")
-	}
 	return h
 }
 
@@ -270,45 +257,59 @@ func TestHostEndOfAnotherStack(t *testing.T) {
 // TestHostEndAfterAnotherStacksCollection: a collection on another goroutine, made while
 // the entry's waits, reads that one's stack whole, and the next one here is within the
 // entry's end again and takes no word for one it has seen.
+//
+// A string that the host's word alone names may be held all the same: Go's collector halves
+// a stack of which little is used, and the memory it moves to then is wiped by nobody and
+// may be that of a stack this test had. So that is asked of up to three heaps.
 func TestHostEndAfterAnotherStacksCollection(t *testing.T) {
 	t.Parallel()
 	for _, major := range []bool{false, true} {
-		h := newEnded(t)
-		s := &h.goStack
-		not := hostCalls(h, func() {
-			end := s.hostEnd
-			collectAs(h, major)
-			if end == 0 || s.past != end {
-				t.Errorf("major %v: the first collection left %d words alone, want %d, not 0", major, s.past, end)
-			}
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				held := scanMake(h, "the other's")
-				scanWipe()
-				collectAs(h, major)
-				if s.past != 0 {
-					t.Errorf("major %v: the other goroutine's left %d words alone", major, s.past)
-				}
-				if got := scanRead(h, held); got != "the other's" {
-					t.Errorf("major %v: what the other goroutine had is %q", major, got)
-				}
-			}()
-			<-done
-			held := scanMake(h, "the entry's")
-			scanWipe()
-			collectAs(h, major)
-			if s.past != end {
-				t.Errorf("major %v: the last collection left %d words alone, want %d", major, s.past, end)
-			}
-			if got := scanRead(h, held); got != "the entry's" {
-				t.Errorf("major %v: what a variable under the entry had is %q", major, got)
-			}
-			h.HostLeft()
-		})
-		// The first of the collections here has let go of it.
-		if !h.Poisoned(^not) {
-			t.Errorf("major %v: a word of the host's frame held a string", major)
+		held := true
+		for tries := 0; held && tries < 3; tries++ {
+			held = endAfterAnothers(t, major)
+		}
+		if held {
+			t.Errorf("major %v: a word of the host's frame held a string, in each of three heaps", major)
 		}
 	}
+}
+
+// endAfterAnothers is TestHostEndAfterAnotherStacksCollection with one heap, and reports
+// whether the string of the host's frame is there after the collections.
+func endAfterAnothers(t *testing.T, major bool) bool {
+	h := newEnded(t)
+	s := &h.goStack
+	not := hostCalls(h, func() {
+		end := s.hostEnd
+		collectAs(h, major)
+		if end == 0 || s.past != end {
+			t.Errorf("major %v: the first collection left %d words alone, want %d, not 0", major, s.past, end)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			held := scanMake(h, "the other's")
+			scanWipe()
+			collectAs(h, major)
+			if s.past != 0 {
+				t.Errorf("major %v: the other goroutine's left %d words alone", major, s.past)
+			}
+			if got := scanRead(h, held); got != "the other's" {
+				t.Errorf("major %v: what the other goroutine had is %q", major, got)
+			}
+		}()
+		<-done
+		held := scanMake(h, "the entry's")
+		scanWipe()
+		collectAs(h, major)
+		if s.past != end {
+			t.Errorf("major %v: the last collection left %d words alone, want %d", major, s.past, end)
+		}
+		if got := scanRead(h, held); got != "the entry's" {
+			t.Errorf("major %v: what a variable under the entry had is %q", major, got)
+		}
+		h.HostLeft()
+	})
+	// The first of the collections here has let go of it.
+	return !h.Poisoned(^not)
 }

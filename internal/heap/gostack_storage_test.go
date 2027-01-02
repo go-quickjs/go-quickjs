@@ -17,44 +17,61 @@ func TestDroppedStorageOnTheStack(t *testing.T) {
 	if goStackError() != nil {
 		t.Skip("the stack is not scanned here")
 	}
+	lies := apart()
 	for _, n := range []uint32{1, 6, CardThreshold, CardThreshold + 1, 5000, 1 << 17} {
 		for _, at := range []uint32{0, 1, n / 2, n - 1, n} {
 			for _, majors := range [][]bool{{false}, {false, false, false}, {true}, {false, true, false}} {
-				for _, told := range []bool{true, false} {
-					if at > n || !told && slices.Contains(majors, true) {
-						continue // a major traces the element wherever it is, or finds it freed
-					}
-					h, err := New(Config{Checks: Checks{Poison: true}})
-					if err != nil {
-						t.Fatal(err)
-					}
-					h.InFrame = func() bool { return true }
-					p, i := droppedStorage(h, n, at, told)
-					scanWipe()
-					for _, major := range majors {
-						if major {
-							h.CollectMajor()
-						} else {
-							h.CollectMinor()
-						}
-						for range 50 {
-							scanMake(h, "another in its place")
-						}
-					}
-					// Where the store did not tell of it, it is gone, by which this test sees that.
-					read := storageAt
-					if !told {
-						read = storageGone
-					}
-					if got := read(h, p, i, at); (got == "an element") != told {
-						t.Errorf("%d elements, the address of element %d, major collections %v, told of the store %v: element %d is %q", n, at, majors, told, i, got)
-					}
-					runtime.KeepAlive(p)
-					h.Close()
+				if at > n {
+					continue
+				}
+				if i, got := droppedAfter(t, lies, n, at, majors, true); got != "an element" {
+					t.Errorf("%d elements, the address of element %d, major collections %v: element %d is %q", n, at, majors, i, got)
+				}
+				if slices.Contains(majors, true) {
+					continue // a major traces the element wherever it is, or finds it freed
+				}
+				// Where the store did not tell of it, it is gone, by which this test sees that.
+				// Go's collector may have moved the stack after the wipe, though, to where an
+				// earlier heap's reference is left that names it: in the next it lies elsewhere.
+				i, got := droppedAfter(t, lies, n, at, majors, false)
+				for again := 0; got == "an element" && again < 2; again++ {
+					lies = apart()
+					i, got = droppedAfter(t, lies, n, at, majors, false)
+				}
+				if got == "an element" {
+					t.Errorf("%d elements, the address of element %d, major collections %v: element %d, of which the store did not tell, is there in each of three heaps", n, at, majors, i)
 				}
 			}
 		}
 	}
+}
+
+// droppedAfter is what the element that droppedStorage gives is after the collections,
+// with the address of element at on the stack, and which element that was.
+//
+//go:noinline
+func droppedAfter(t *testing.T, lies, n, at uint32, majors []bool, told bool) (uint32, string) {
+	h := newScanned(t, lies)
+	defer h.Close()
+	p, i := droppedStorage(h, n, at, told)
+	scanWipe()
+	for _, major := range majors {
+		if major {
+			h.CollectMajor()
+		} else {
+			h.CollectMinor()
+		}
+		for range 50 {
+			scanMake(h, "another in its place")
+		}
+	}
+	read := storageAt
+	if !told {
+		read = storageGone
+	}
+	got := read(h, p, i, at)
+	runtime.KeepAlive(p)
+	return i, got
 }
 
 // droppedStorage makes a storage of n old numbers, gives one a young string and returns

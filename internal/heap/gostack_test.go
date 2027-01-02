@@ -70,6 +70,39 @@ func scanMake(h *Heap, s string) Ref {
 	return ref
 }
 
+// heapsApart counts what apart has given.
+var heapsApart atomic.Uint32
+
+// apart is a number for newScanned, another for each that asks in turn, for a thousand.
+func apart() uint32 { return heapsApart.Add(1) % 1000 }
+
+// newScanned is a heap whose collections read the stack, with what is dead poisoned, for a
+// test that something is not held. The first objects of every heap have the same
+// references, and a goroutine's stack may lie where one did that had these of another's.
+// Some frames have a word there that is not written, or in part: that of a function with
+// deferred calls has one byte that says which are due, and testing.tRunner, which every
+// test runs under, is one. A collection takes what is left beside it for a reference, as
+// it has to. So this heap's objects lie behind others, which stay, as many as at says
+// (apart). Each of those is a line long, by which one of the test's lies to the next as in
+// any heap: one that begins where another ends is named by the address of that end. A test
+// of many heaps has one number for all: with one for each it would come by whatever such a
+// word has.
+func newScanned(t *testing.T, at uint32) *Heap {
+	t.Helper()
+	h, err := New(Config{Checks: Checks{Poison: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.InFrame = func() bool { return true }
+	line := strings.Repeat("-", LineSize-StringHdrSize)
+	for i := range at + 3 {
+		if r := scanMake(h, line); i <= at { // the others die: what shares a line with one that stays is not poisoned
+			h.PinValue(StringValue(r))
+		}
+	}
+	return h
+}
+
 //go:noinline
 func scanTag(h *Heap) Value { return StringValue(scanMake(h, "valuevalue")) }
 
@@ -613,11 +646,19 @@ func scanHold(*[4]uint64) {}
 // wiped, as its collector halves one, to memory that has their reference, the
 // same in every heap, and a frame has slots that are not written when the scan
 // reads them. So it is asked again after another wipe, and on other goroutines,
-// whose first frames, laid on such memory too, no wipe reaches.
+// which wipe where the frame that asks will be. Their own first frame no wipe
+// reaches, and it may lie on such memory too: each of them stays until the last has
+// answered, for the next would else have its stack, and the same words in it.
 func scanKeeps(h *Heap, w uint64) (n uint64) {
 	out := make(chan uint64)
+	end := make(chan struct{})
+	defer close(end)
 	for range 3 {
-		go scanAsk(h, w, out)
+		go func() {
+			scanWipe()
+			scanAsk(h, w, out)
+			<-end
+		}()
 		if n = <-out; n == 0 {
 			break
 		}
@@ -755,12 +796,8 @@ func stackFill() {
 //
 //go:noinline
 func scanSpareLeft(t *testing.T, major bool) {
-	h, err := New(Config{Checks: Checks{Poison: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	h := newScanned(t, apart())
 	defer h.Close()
-	h.InFrame = func() bool { return true }
 	spare, held := scanSpare(h)
 	scanWipe()
 	if major {
@@ -982,16 +1019,9 @@ func TestStackScanSkipsItsFrames(t *testing.T) {
 		t.Skip("the stack is not scanned here")
 	}
 	for _, major := range []bool{false, true} {
-		h, err := New(Config{Checks: Checks{Poison: true}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		h := newScanned(t, apart())
 		defer h.Close()
-		h.InFrame = func() bool { return true }
 		h.CollectMinor()
-		if major {
-			scanMake(h, "so that the two heaps' strings lie apart")
-		}
 		not := scanLeave(h)
 		if major {
 			h.CollectMajor()
