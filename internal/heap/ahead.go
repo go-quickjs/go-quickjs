@@ -156,14 +156,15 @@ func (h *Heap) markFound() {
 }
 
 // markBatch marks the first n of refs, whichever are not marked, as visit does.
+// n is how many put had found when the batch was handed over, never more than
+// aheadBatch, which puts it there, and none before the first batch.
 func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 	v := h.aheadFor
 	base := h.cage.basePtr
 	liveColor, lineMark, scanning := h.liveColor, h.lineMark, h.goStack.on
 	marked := uint32(1)<<liveColor | uint32(1)<<(h.alsoLive&ColorMask) | 1<<ColorImmortal
 	var bytes, count uint64
-	for i := 0; i < n && i < len(refs); i++ {
-		r := refs[i]
+	for _, r := range refs[:n] {
 		ptr := unsafe.Add(base, uintptr(r)<<refShift)
 		hdr := (*Header)(ptr)
 		flags := hdr.Flags

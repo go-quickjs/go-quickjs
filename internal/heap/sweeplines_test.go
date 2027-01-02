@@ -53,3 +53,28 @@ func TestSweepLines(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkBlockLines checks the first and last bytes of spans ending on
+// either side of a line boundary, including the last line of the block.
+func TestMarkBlockLines(t *testing.T) {
+	t.Parallel()
+	for _, off := range []uintptr{BlockHeaderSize, BlockHeaderSize + LineSize - 8, BlockSize - 2*LineSize} {
+		for _, size := range []uintptr{8, 16, LineSize, LineSize + 8, 2 * LineSize, BlockSize - off} {
+			var b blockHeader
+			for i := range b.lineMarks {
+				b.lineMarks[i] = 1
+			}
+			b.markBlockLines(off, size, 2)
+			for i, got := range b.lineMarks {
+				start := uintptr(i) * LineSize
+				want := byte(1)
+				if start < off+size && start+LineSize > off {
+					want |= 2
+				}
+				if got != want {
+					t.Fatalf("offset %d, size %d, line %d: got %d, want %d", off, size, i, got, want)
+				}
+			}
+		}
+	}
+}
