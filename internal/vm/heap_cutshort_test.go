@@ -173,8 +173,9 @@ func TestCutShortKeepsNoCage(t *testing.T) {
 			if r.heapClosed == c.open {
 				t.Fatalf("its heap is closed: %v, want %v", r.heapClosed, !c.open)
 			}
-			if kept := fresh().heap.Base() == base; kept != c.kept {
-				t.Errorf("its cage is the next runtime's: %v, want %v", kept, c.kept)
+			keeps := c.kept && !heapChecksDefault.Fences // a heap that fences what it frees keeps none
+			if kept := fresh().heap.Base() == base; kept != keeps {
+				t.Errorf("its cage is the next runtime's: %v, want %v", kept, keeps)
 			}
 		})
 	}
