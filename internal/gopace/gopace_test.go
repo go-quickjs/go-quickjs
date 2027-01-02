@@ -634,6 +634,21 @@ func TestBesideCountsForTheLimit(t *testing.T) {
 	}
 }
 
+// withNoCycle does f, again where a cycle of Go's ended meanwhile: what f reads of Go's heap
+// before that and after is not of the same. Ten times at most, should f have them asked for.
+func withNoCycle(f func()) {
+	s := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	ended := uint64(math.MaxUint64)
+	for range 10 {
+		metrics.Read(s)
+		if s[0].Value.Uint64() == ended {
+			return
+		}
+		ended = s[0].Value.Uint64()
+		f()
+	}
+}
+
 // TestGoalOfWhatMayBeDropped: what of Go's heap may have been dropped is told of all engine
 // heaps together, and is not taken for alive; one that is closed has none.
 func TestGoalOfWhatMayBeDropped(t *testing.T) {
@@ -648,7 +663,9 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 	if n := Goal(0, 0); n < of(64*mb) {
 		t.Errorf("the goal is %d with 64 MB alive on Go's heap, want %d at least", n, of(64*mb))
 	}
-	if n, all := Goal(0, 32*mb), Goal(0, 0); n > all-of(31*mb) {
+	var n, all uint64
+	withNoCycle(func() { n, all = Goal(0, 32*mb), Goal(0, 0) })
+	if n > all-of(31*mb) {
 		t.Errorf("the goal is %d where its caller may have dropped 32 MB there, and %d where nothing", n, all)
 	}
 	a, b := NewHeap(), NewHeap()
@@ -672,9 +689,12 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 		t.Errorf("%d may have been dropped of heaps that have nothing, want %d", n, was)
 	}
 	b.Close()
-	all := Goal(0, 0)
-	Dropped(16 * mb) // of 64 alive, for which no cycle is due
-	if n := Goal(0, 0); n > all-of(15*mb) {
+	withNoCycle(func() {
+		all = Goal(0, 0)
+		Dropped(16 * mb) // of 64 alive, for which no cycle is due
+		n = Goal(0, 0)
+	})
+	if n > all-of(15*mb) {
 		t.Errorf("the goal is %d, and was %d before 16 MB of Go's heap died", n, all)
 	}
 	runtime.GC()

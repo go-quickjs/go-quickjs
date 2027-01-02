@@ -3,6 +3,7 @@ package heap
 import (
 	"math"
 	"runtime"
+	"runtime/metrics"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
@@ -38,6 +39,14 @@ func keepGoOff(t *testing.T) {
 		runtime.KeepAlive(ballast)
 	})
 	runtime.GC()
+}
+
+// goPercent is GOGC, read for itself: two of Go's goals differ by what its last cycle found
+// alive as well, where one ends between them.
+func goPercent() uint64 {
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	metrics.Read(s)
+	return s[0].Value.Uint64()
 }
 
 // newAskingOf is one whose values count in v.
@@ -292,7 +301,7 @@ func TestDroppedGoBeforeTheNextCycle(t *testing.T) {
 // TestDistanceGoesByTheHeap: what the script keeps puts off the cycles for the host's values,
 // by as much as it is.
 func TestDistanceGoesByTheHeap(t *testing.T) {
-	// Serial: forces collections (runtime.GC), and reads Go's goal.
+	// Serial: forces collections (runtime.GC), and goes by Go's goal.
 	a := newAsking(t)
 	h := a.h
 	h.CollectMajor() // knows of the values there are
@@ -304,8 +313,7 @@ func TestDistanceGoesByTheHeap(t *testing.T) {
 	h.PinValue(StringValue(s))
 	h.CollectMajor()
 	runtime.GC()
-	percent := gopace.Goal(1<<30, 0) >> 20 // of 1024 MB
-	if dist, want := a.distance(), uint64(own)/1024*percent; dist < want || dist > want+want/4 {
+	if dist, want := a.distance(), own*goPercent()/100; dist < want || dist > want+want/4 {
 		t.Errorf("the distance is %d with %d bytes of the script's own, want %d or little more", dist, own, want)
 	}
 }
@@ -314,7 +322,7 @@ func TestDistanceGoesByTheHeap(t *testing.T) {
 // heap keeps puts off the next cycle for them: half, and no less, of values however large. That
 // goes by what each leads to, and not by what a script has allocated meanwhile.
 func TestLargeValuesHaveCyclesSooner(t *testing.T) {
-	// Serial: forces collections (runtime.GC), and reads Go's goal.
+	// Serial: forces collections (runtime.GC), and goes by Go's goal.
 	a := newAsking(t)
 	h := a.h
 	const own = 128 << 20
@@ -323,7 +331,7 @@ func TestLargeValuesHaveCyclesSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.PinValue(StringValue(s))
-	percent := (gopace.Goal(2<<30, 0) - gopace.Goal(1<<30, 0)) >> 20 // of 1024 MB
+	percent := goPercent()
 	for _, c := range []struct{ size, want int }{
 		{0, own}, {128, own}, {640, own / 4 * 3}, {1024, own / 2}, {8 << 10, own / 2},
 	} {
@@ -344,7 +352,7 @@ func TestLargeValuesHaveCyclesSooner(t *testing.T) {
 		a.cycle()
 		h.noteLook()
 		h.CollectMajor()
-		if dist, want := a.distance(), uint64(c.want)/1024*percent; dist < want || dist > want+want/16 {
+		if dist, want := a.distance(), uint64(c.want)*percent/100; dist < want || dist > want+want/16 {
 			t.Errorf("the distance is %d KB where values of %d bytes are given, want %d or little more", dist>>10, c.size, want>>10)
 		}
 		for _, cell := range given {
