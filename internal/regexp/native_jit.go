@@ -240,6 +240,9 @@ func (m *matcherASCII) searchNative(re *Regexp, dst []int, start int, sticky boo
 	if c == nil || uint(start) > uint(len(units)) {
 		return nil, false, nil
 	}
+	if m.native == nil {
+		m.native = &nativeRun{room: re.prog.room}
+	}
 	caps, err = m.searchBytes(c, units, dst, start, sticky, lit, m.check)
 	return caps, true, err
 }
@@ -254,10 +257,6 @@ func (m *matcherASCII) searchBytes(c *nativeCode, units []byte, dst []int, start
 		}
 	}
 	r := m.native
-	if r == nil {
-		r = new(nativeRun)
-		m.native = r
-	}
 	r.begin(c, unsafe.Pointer(unsafe.SliceData(units)), len(units), m.caps, m.counters, m.emptyMarks, start, sticky, litAt)
 	for {
 		ok, err := r.run(c, &m.steps, &m.checkAt, check)
@@ -287,6 +286,9 @@ func (m *matcher) searchNative(re *Regexp, dst []int, start int, sticky bool, li
 	if c == nil || uint(start) > uint(len(units)) {
 		return nil, false, nil
 	}
+	if m.native == nil {
+		m.native = &nativeRun{room: re.prog.room}
+	}
 	caps, err = m.searchUnits(c, units, dst, start, sticky, lit, m.check)
 	return caps, true, err
 }
@@ -301,10 +303,6 @@ func (m *matcher) searchUnits(c *nativeCode, units []uint16, dst []int, start in
 		}
 	}
 	r := m.native
-	if r == nil {
-		r = new(nativeRun)
-		m.native = r
-	}
 	r.begin(c, unsafe.Pointer(unsafe.SliceData(units)), 2*len(units), m.caps, m.counters, m.emptyMarks, start, sticky, litAt)
 	for {
 		ok, err := r.run(c, &m.steps, &m.checkAt, check)
@@ -363,17 +361,17 @@ func (re *Regexp) execASCIINative(dst []int, b []byte, start int, check func() e
 		a.emptyMarks = fitInts(a.emptyMarks, len(m.emptyMarks))
 	}
 	a.steps, a.checkAt = 0, checkInterval
-	stack := 0
-	if a.native != nil {
-		stack = len(a.native.stack)
+	if a.native == nil {
+		a.native = &nativeRun{room: prog.room}
 	}
+	stack := len(a.native.stack)
 	if check == nil {
 		// Nothing but the code runs until the matcher is given back.
 		caps, err = a.searchBytes(c, b, dst, start, sticky, lit, nil)
-		re.giveBackNative(m, lent, &a.native, stack)
+		re.giveBackNative(m, lent, a.native, stack)
 		return caps, true, err
 	}
-	defer re.giveBackNative(m, lent, &a.native, stack)
+	defer re.giveBackNative(m, lent, a.native, stack)
 	caps, err = a.searchBytes(c, b, dst, start, sticky, lit, check)
 	return caps, true, err
 }
@@ -398,28 +396,27 @@ func (re *Regexp) execNative(dst []int, units []uint16, start int, check func() 
 	}
 	m, lent := re.borrow()
 	m.steps, m.checkAt = 0, checkInterval
-	stack := 0
-	if m.native != nil {
-		stack = len(m.native.stack)
+	if m.native == nil {
+		m.native = &nativeRun{room: prog.room}
 	}
+	stack := len(m.native.stack)
 	if check == nil {
 		caps, err = m.searchUnits(c, units, dst, start, sticky, lit, nil)
-		re.giveBackNative(m, lent, &m.native, stack)
+		re.giveBackNative(m, lent, m.native, stack)
 		return caps, true, err
 	}
-	defer re.giveBackNative(m, lent, &m.native, stack)
+	defer re.giveBackNative(m, lent, m.native, stack)
 	caps, err = m.searchUnits(c, units, dst, start, sticky, lit, check)
 	return caps, true, err
 }
 
 // giveBackNative is giveBack for a match execASCIINative or execNative
-// made, which set neither the matcher's input nor its check: a matcher
-// lent small is large now only if the code's stack r, which had stack
-// words, grew.
-func (re *Regexp) giveBackNative(m *matcher, lent bool, r **nativeRun, stack int) {
+// made, which set neither the matcher's input nor its check: the matcher is
+// larger than it was only if r's stack, which had stack words, grew.
+func (re *Regexp) giveBackNative(m *matcher, lent bool, r *nativeRun, stack int) {
 	m.busy = false
-	if lent && *r != nil && len((*r).stack) != stack && re.lent == m && largeMatcher(m) {
-		re.lent, re.scratch = nil, m
+	if len(r.stack) != stack && largeMatcher(m) {
+		re.outgrown(m, lent)
 	}
 }
 
@@ -522,10 +519,19 @@ const (
 type nativeRun struct {
 	ctx   nativeCtx
 	stack []uint64
+	// room is the program's: see AskRoom.
+	room func(bytes int64) error
 }
 
 // large reports whether the stack has grown past what a lent matcher keeps.
 func (r *nativeRun) large() bool { return r != nil && len(r.stack) > 4*maxLentFrames }
+
+// letGo lets go of a stack larger than a pattern keeps from match to match.
+func (r *nativeRun) letGo() {
+	if r != nil && 8*len(r.stack) > keepsStack {
+		r.stack = nil
+	}
+}
 
 // footprint is what r takes, its stack the most of it.
 func (r *nativeRun) footprint() int {
@@ -568,7 +574,8 @@ func (r *nativeRun) begin(c *nativeCode, subject unsafe.Pointer, n int, caps, co
 // run enters the code until it matches, fails, or the search needs the
 // required literal looked for again -- ctx.status says which of the last
 // two -- with the matcher's steps and check; or until the check or the
-// budget stops it. The matcher holds what the context addresses.
+// budget stops it, or its stack is refused the room to grow. The matcher holds
+// what the context addresses.
 func (r *nativeRun) run(c *nativeCode, steps, checkAt *int, check func() error) (bool, error) {
 	x := &r.ctx
 	for {
@@ -586,7 +593,13 @@ func (r *nativeRun) run(c *nativeCode, steps, checkAt *int, check func() error) 
 				return false, err
 			}
 		case nativeGrow:
-			s := make([]uint64, 2*len(r.stack)+c.maxPush)
+			n := 2*len(r.stack) + c.maxPush
+			if r.room != nil && 8*n >= asksRoomFrom {
+				if err := r.room(8 * int64(n)); err != nil {
+					return false, err
+				}
+			}
+			s := make([]uint64, n)
 			copy(s, r.stack[:x.top/8])
 			r.stack = s
 			r.setStack(c)

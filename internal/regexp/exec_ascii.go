@@ -54,6 +54,8 @@ type matcherASCII struct {
 	steps      int
 	check      func() error
 	checkAt    int
+	look       bool
+	around     int64
 	busy       bool
 	skipNext   [2]int
 	bytes      *matcherASCII
@@ -263,13 +265,21 @@ func (m *matcherASCII) run(code []instr, pos int) (bool, error) {
 					break
 				}
 			}
-			m.stack = append(m.stack, frame{pc: int32(in.arg2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1})
+			if n := len(m.stack); n < cap(m.stack) {
+				m.stack = m.stack[:n+1]
+				m.stack[n] = frame{pc: int32(in.arg2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1}
+			} else {
+				m.growStack(frame{pc: int32(in.arg2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1})
+			}
 			pc = in.arg
 		case opJmp:
 			pc = in.arg
 		case opSave:
 			if in.arg < 2 {
 				m.caps[in.arg] = pos
+			} else if caps := m.caps; len(m.trail) < cap(m.trail) {
+				m.trail = append(m.trail, capWrite{slot: in.arg, prev: caps[in.arg]})
+				caps[in.arg] = pos
 			} else {
 				m.setCap(in.arg, pos)
 			}
@@ -379,7 +389,14 @@ func (m *matcherASCII) run(code []instr, pos int) (bool, error) {
 			pc++
 		case opClearCaps:
 			for g := in.arg; g <= in.arg2; g++ {
-				if m.caps[2*g] >= 0 || m.caps[2*g+1] >= 0 {
+				both := m.caps[2*g : 2*g+2 : 2*g+2]
+				if both[0] < 0 && both[1] < 0 {
+					continue
+				}
+				if cap(m.trail)-len(m.trail) >= 2 {
+					m.trail = append(m.trail, capWrite{slot: 2 * g, prev: both[0]}, capWrite{slot: 2*g + 1, prev: both[1]})
+					both[0], both[1] = -1, -1
+				} else {
 					m.setCap(2*g, -1)
 					m.setCap(2*g+1, -1)
 				}
@@ -543,10 +560,48 @@ func (m *matcherASCII) exitOfCounterLoop(code []instr, pc int) int {
 }
 
 func (m *matcherASCII) push(f frame) {
-	if f.counterIdx == 0 && f.pc != -1 {
-		f.counterIdx = -1
+	if len(m.stack) < cap(m.stack) {
+		m.stack = append(m.stack, f)
+		return
 	}
-	m.stack = append(m.stack, f)
+	m.growStack(f)
+}
+
+func (m *matcherASCII) growStack(f frame) {
+	if !m.refused(grownBytes(len(m.stack), frameBytes)) {
+		m.stack = append(m.stack, f)
+	}
+}
+
+func (m *matcherASCII) refused(n int64) bool {
+	if n < asksRoomFrom || m.prog.room == nil {
+		return false
+	}
+	if m.look {
+		n += m.around + m.stacksBytes()
+	}
+	err := m.prog.room(n)
+	if err == nil {
+		return false
+	}
+	m.check, m.checkAt = func() error {
+		return err
+	}, 0
+	return true
+}
+
+func (m *matcherASCII) letGo() {
+	if int64(cap(m.stack))*frameBytes > keepsStack {
+		m.stack = nil
+	}
+	if int64(cap(m.trail))*writeBytes > keepsStack {
+		m.trail = nil
+	}
+	m.native.letGo()
+}
+
+func (m *matcherASCII) stacksBytes() int64 {
+	return int64(cap(m.stack))*frameBytes + int64(cap(m.trail))*writeBytes
 }
 
 func (m *matcherASCII) unitMatches(in instr, u uint16) bool {
@@ -608,7 +663,9 @@ func (m *matcherASCII) runeMatches(in instr, r rune) bool {
 }
 
 func (m *matcherASCII) setCap(slot, pos int) {
-	m.trail = append(m.trail, capWrite{slot: slot, prev: m.caps[slot]})
+	if n := len(m.trail); n < cap(m.trail) || !m.refused(grownBytes(n, writeBytes)) {
+		m.trail = append(m.trail, capWrite{slot: slot, prev: m.caps[slot]})
+	}
 	m.caps[slot] = pos
 }
 
@@ -650,7 +707,10 @@ func (m *matcherASCII) compareRange(a, b, n int, fold bool) bool {
 func (m *matcherASCII) runLook(idx, pos int) (bool, error) {
 	look := m.prog.looks[idx]
 	base := len(m.trail)
-	sub := &matcherASCII{prog: m.prog, in: m.in, caps: m.caps, trail: m.trail, counters: make([]int, m.prog.counters), emptyMarks: make([]int, m.prog.emptyChecks), steps: m.steps, checkAt: m.checkAt, check: m.check}
+	sub := &matcherASCII{prog: m.prog, in: m.in, caps: m.caps, trail: m.trail, counters: make([]int, m.prog.counters), emptyMarks: make([]int, m.prog.emptyChecks), steps: m.steps, checkAt: m.checkAt, check: m.check, look: true}
+	if m.look {
+		sub.around = m.around + m.stacksBytes()
+	}
 	for i := range sub.emptyMarks {
 		sub.emptyMarks[i] = -1
 	}

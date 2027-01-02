@@ -25,6 +25,8 @@ const (
 
 func (r *nativeRun) large() bool { return false }
 
+func (r *nativeRun) letGo() {}
+
 func (r *nativeRun) footprint() int { return 0 }
 
 func (re *Regexp) nativeTick(bool) {}

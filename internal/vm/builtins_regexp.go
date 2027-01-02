@@ -286,6 +286,7 @@ func (r *Runtime) compileRegExp(source, flags string) (*regexp.Regexp, error) {
 		if err := r.reserveMemory(prog + own); err != nil {
 			return nil, err
 		}
+		re.AskRoom(r.matchRoom)
 	}
 	if jitBuilt && r.jitOn() {
 		r.jitRegExpNative(re)

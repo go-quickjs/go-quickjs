@@ -141,6 +141,8 @@ type program struct {
 	counters int
 	// emptyChecks is the number of repetitions that need an empty-body guard.
 	emptyChecks int
+	// room is asked before what a match works with grows; see AskRoom.
+	room func(bytes int64) error
 	// unicodeFold says which case-insensitive comparison the program uses. It
 	// is a property of the whole program: a modifier group may turn the i flag
 	// on and off, but nothing can change the u flag partway through.

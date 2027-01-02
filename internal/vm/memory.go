@@ -339,6 +339,22 @@ func (r *Runtime) reserveMemory(n int) error {
 	return r.measureMemory(int64(n))
 }
 
+// matchRoom is reserveMemory for what a RegExp's match works with, before it
+// grows to n bytes: how much it comes to is the pattern's and the subject's to
+// say. What it grew from is counted with it, as it is there until the larger one
+// is filled. It is reckoned in 64 bits, as reserveElems does.
+func (r *Runtime) matchRoom(n int64) error {
+	if r.stopped != nil {
+		return r.stopped
+	}
+	m := r.meter
+	if m.live+n <= m.limit {
+		m.live += n
+		return nil
+	}
+	return r.measureMemory(n)
+}
+
 // reserveInHeap is reserveMemory of what is to lie in the engine's heap, a
 // string: one that finds no room there is refused too, limit or none.
 func (r *Runtime) reserveInHeap(n int) error {

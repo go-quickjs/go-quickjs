@@ -148,6 +148,10 @@ type matcher struct {
 	// it divides may be stepped over.
 	check   func() error
 	checkAt int
+	// look marks a lookaround's matcher, and around is what those of the
+	// lookarounds it stands in take.
+	look   bool
+	around int64
 	// busy marks the matcher a pattern lends out, so that a pattern used again
 	// while a match is running does not have its state overwritten.
 	busy bool
@@ -304,14 +308,27 @@ func (re *Regexp) giveBack(m *matcher, lent bool) {
 	if m.check != nil {
 		m.check = nil
 	}
-	// A core lends only a small matcher, since it lives as long as the
-	// runtime's cache of patterns: one a match has made large is the
-	// borrower's from now on, and goes when the borrower does.
-	if lent && re.lent == m && largeMatcher(m) {
-		re.lent, re.scratch = nil, m
+	if largeMatcher(m) {
+		re.outgrown(m, lent)
 	}
 	if re.concurrent {
 		matcherPool.Put(m)
+	}
+}
+
+// outgrown is done with a matcher that a match has made large, lent by the
+// core or not: what is too large to keep goes now.
+//
+// A core lends only a small matcher, since it lives as long as the runtime's
+// cache of patterns: one that is large yet is the borrower's from now on, and
+// goes when the borrower does.
+func (re *Regexp) outgrown(m *matcher, lent bool) {
+	m.letGo()
+	if a := m.bytes; a != nil {
+		a.letGo()
+	}
+	if lent && re.lent == m && largeMatcher(m) {
+		re.lent, re.scratch = nil, m
 	}
 }
 
@@ -567,7 +584,12 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 			}
 			// The second branch becomes a choice point to return to, pushed
 			// here as push would push it.
-			m.stack = append(m.stack, frame{pc: int32(in.arg2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1})
+			if n := len(m.stack); n < cap(m.stack) {
+				m.stack = m.stack[:n+1]
+				m.stack[n] = frame{pc: int32(in.arg2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1}
+			} else {
+				m.growStack(frame{pc: int32(in.arg2), pos: int32(pos), capsLen: int32(len(m.trail)), counterIdx: -1})
+			}
 			pc = in.arg
 
 		case opJmp:
@@ -579,6 +601,10 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 			// backreference can read either slot.
 			if in.arg < 2 {
 				m.caps[in.arg] = pos
+			} else if caps := m.caps; len(m.trail) < cap(m.trail) {
+				// setCap, where the trail has room.
+				m.trail = append(m.trail, capWrite{slot: in.arg, prev: caps[in.arg]})
+				caps[in.arg] = pos
 			} else {
 				m.setCap(in.arg, pos)
 			}
@@ -733,7 +759,15 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 			// matched on an earlier pass is not part of the match unless it
 			// matches again.
 			for g := in.arg; g <= in.arg2; g++ {
-				if m.caps[2*g] >= 0 || m.caps[2*g+1] >= 0 {
+				both := m.caps[2*g : 2*g+2 : 2*g+2]
+				if both[0] < 0 && both[1] < 0 {
+					continue
+				}
+				if cap(m.trail)-len(m.trail) >= 2 {
+					// setCap of both, where the trail has room.
+					m.trail = append(m.trail, capWrite{slot: 2 * g, prev: both[0]}, capWrite{slot: 2*g + 1, prev: both[1]})
+					both[0], both[1] = -1, -1
+				} else {
 					m.setCap(2*g, -1)
 					m.setCap(2*g+1, -1)
 				}
@@ -943,10 +977,55 @@ func (m *matcher) exitOfCounterLoop(code []instr, pc int) int {
 }
 
 func (m *matcher) push(f frame) {
-	if f.counterIdx == 0 && f.pc != -1 {
-		f.counterIdx = -1
+	if len(m.stack) < cap(m.stack) {
+		m.stack = append(m.stack, f)
+		return
 	}
-	m.stack = append(m.stack, f)
+	m.growStack(f)
+}
+
+// growStack is push on a full stack. Where that is refused the room to grow,
+// the match ends with the error at its next instruction, which takes no choice
+// point back: f is left out.
+func (m *matcher) growStack(f frame) {
+	if !m.refused(grownBytes(len(m.stack), frameBytes)) {
+		m.stack = append(m.stack, f)
+	}
+}
+
+// refused asks for the room of a stack that is to grow to n bytes, if the
+// pattern is to ask (AskRoom), and reports whether it was refused, which ends
+// the match as its check would: at the next instruction, with the error.
+func (m *matcher) refused(n int64) bool {
+	if n < asksRoomFrom || m.prog.room == nil {
+		return false
+	}
+	if m.look {
+		// Nothing but the match knows of a lookaround's stacks.
+		n += m.around + m.stacksBytes()
+	}
+	err := m.prog.room(n)
+	if err == nil {
+		return false
+	}
+	m.check, m.checkAt = func() error { return err }, 0
+	return true
+}
+
+// letGo lets go of the stacks larger than a pattern keeps from match to match.
+func (m *matcher) letGo() {
+	if int64(cap(m.stack))*frameBytes > keepsStack {
+		m.stack = nil
+	}
+	if int64(cap(m.trail))*writeBytes > keepsStack {
+		m.trail = nil
+	}
+	m.native.letGo()
+}
+
+// stacksBytes is what m's choice points and capture writes take.
+func (m *matcher) stacksBytes() int64 {
+	return int64(cap(m.stack))*frameBytes + int64(cap(m.trail))*writeBytes
 }
 
 // unitMatches reports whether one code unit is what a one-unit matcher --
@@ -1014,9 +1093,12 @@ func (m *matcher) runeMatches(in instr, r rune) bool {
 	}
 }
 
-// setCap records a capture write so that backtracking can undo it.
+// setCap records a capture write so that backtracking can undo it. Where the
+// trail is refused the room to grow, the match ends as growStack's does.
 func (m *matcher) setCap(slot, pos int) {
-	m.trail = append(m.trail, capWrite{slot: slot, prev: m.caps[slot]})
+	if n := len(m.trail); n < cap(m.trail) || !m.refused(grownBytes(n, writeBytes)) {
+		m.trail = append(m.trail, capWrite{slot: slot, prev: m.caps[slot]})
+	}
 	m.caps[slot] = pos
 }
 
@@ -1078,6 +1160,10 @@ func (m *matcher) runLook(idx, pos int) (bool, error) {
 		steps:      m.steps,
 		checkAt:    m.checkAt,
 		check:      m.check,
+		look:       true,
+	}
+	if m.look {
+		sub.around = m.around + m.stacksBytes()
 	}
 	for i := range sub.emptyMarks {
 		sub.emptyMarks[i] = -1
