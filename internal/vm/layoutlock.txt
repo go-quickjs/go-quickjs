@@ -358,7 +358,7 @@ anchor XF 0x009a0 @0x14011a9a0 github.com/go-quickjs/go-quickjs/internal/jsnum.P
 anchor XU 0x00360 @0x140121360 github.com/go-quickjs/go-quickjs/internal/wtf8.Scan
 anchor XA 0x000c0 @0x1401220c0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCIIPrefix
 anchor XN 0x00720 @0x1401e9720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
-anchor XH 0x002a0 @0x1402bb2a0 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).AllocValueArray
+anchor XH 0x002a0 @0x1402bc2a0 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).AllocValueArray
 anchor XO 0x00500 @0x1402bf500 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjectBarrier
 anchor XP 0x00e80 @0x1402f6e80 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjAppendPropInRoom
 anchor H  0x00a40 @0x140547a40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
@@ -438,8 +438,8 @@ anchor XF 0x009a0 @0x14023d9a0 github.com/go-quickjs/go-quickjs/internal/jsnum.P
 anchor XU 0x00360 @0x140649360 github.com/go-quickjs/go-quickjs/internal/wtf8.Scan
 anchor XA 0x000c0 @0x14064b0c0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCIIPrefix
 anchor XN 0x00720 @0x1406f2720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
-anchor XH 0x002a0 @0x1401d32a0 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).AllocValueArray
-anchor XO 0x00500 @0x1401d9500 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjectBarrier
+anchor XH 0x002a0 @0x1401d42a0 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).AllocValueArray
+anchor XO 0x00500 @0x1401da500 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjectBarrier
 anchor XP 0x00e80 @0x140211e80 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjAppendPropInRoom
 anchor XJ 0x00280 @0x14063e280 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00200 @0x14081e200 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
@@ -610,8 +610,8 @@ anchor XF 0x00820 @0x5fc820 github.com/go-quickjs/go-quickjs/internal/jsnum.Pars
 anchor XU 0x00360 @0xa0b360 github.com/go-quickjs/go-quickjs/internal/wtf8.Scan
 anchor XA 0x00cc0 @0xa0ccc0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCIIPrefix
 anchor XN 0x001a0 @0xab41a0 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
-anchor XH 0x000e0 @0x5920e0 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).AllocValueArray
-anchor XO 0x00340 @0x598340 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjectBarrier
+anchor XH 0x000e0 @0x5930e0 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).AllocValueArray
+anchor XO 0x00340 @0x599340 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjectBarrier
 anchor XP 0x00e20 @0x5d0e20 github.com/go-quickjs/go-quickjs/internal/heap.(*Heap).ObjAppendPropInRoom
 anchor XJ 0x001c0 @0xa001c0 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00080 @0xbe9080 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0

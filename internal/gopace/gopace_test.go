@@ -987,10 +987,11 @@ func TestDroppedHeapEndsAtTheNextLook(t *testing.T) {
 			ended := make(chan int, 4)
 			var heaps [2]*Heap
 			for i := range heaps {
-				h := NewHeap()
+				h := NewHeapOf(func(*Heap) (func() bool, func() bool) {
+					return func() bool { asked[i]++; return i == 0 && gone }, func() bool { ended <- i; return false }
+				})
 				defer h.Close()
 				heaps[i] = h
-				h.EndsWith(func() bool { asked[i]++; return i == 0 && gone }, func() bool { ended <- i; return false })
 			}
 			look := looker(t)
 			looks := func() (n [2]int, cycles uint32) {
@@ -1044,17 +1045,18 @@ func TestDroppedHeapsEndOverLooks(t *testing.T) {
 	var gone bool // under pace's lock
 	calls, asked := 0, 0
 	for range heaps {
-		h := NewHeap()
+		left := parts
+		h := NewHeapOf(func(*Heap) (func() bool, func() bool) {
+			return func() bool { asked++; return gone }, func() bool {
+				for start := spanclock.Now(); spanclock.Now()-start < part; {
+				}
+				calls++
+				left--
+				return left > 0
+			}
+		})
 		defer h.Close()
 		h.holds.Store(64 << 20)
-		left := parts
-		h.EndsWith(func() bool { asked++; return gone }, func() bool {
-			for start := spanclock.Now(); spanclock.Now()-start < part; {
-			}
-			calls++
-			left--
-			return left > 0
-		})
 	}
 	look := looker(t)
 	look()

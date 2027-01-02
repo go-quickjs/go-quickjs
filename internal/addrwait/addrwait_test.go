@@ -403,6 +403,20 @@ func TestAwait(t *testing.T) {
 	}
 }
 
+// TestCyclesAreCountedNow: how many cycles have ended is asked of Go each time, and is no
+// figure that somebody had before. By an older one a range would be taken for due at a cycle
+// whose mark began before the range was given.
+func TestCyclesAreCountedNow(t *testing.T) {
+	// Serial: runs collections.
+	for i := range 20 {
+		was := process.ended()
+		runtime.GC()
+		if now := process.ended(); now <= was {
+			t.Fatalf("cycle %d: %d have ended, and %d before it", i, now, was)
+		}
+	}
+}
+
 // over is called as a cycle that was asked for is over (gopace.EachOver).
 var over atomic.Pointer[func()]
 

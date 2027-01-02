@@ -260,20 +260,23 @@ type mappingSet struct {
 	fenced   atomic.Int64 // what of fencesAll is in them
 }
 
-// setPace says which heap ends as the mappings of o are released, and tells it how it is
-// known that its runtime was dropped, which has them released before o's cleanup may run.
-func (o *mappingOwner) setPace(p *gopace.Heap) {
-	s := o.set
+// newPace returns the pace's entry of the heap that ends as the mappings of o are released.
+// It tells the pace how it is known that its runtime was dropped, which has them released
+// before o's cleanup may run.
+func (o *mappingOwner) newPace() *gopace.Heap {
+	s, at := o.set, weak.Make(o)
+	p := gopace.NewHeapOf(func(p *gopace.Heap) (func() bool, func() bool) {
+		return func() bool { return at.Value() == nil }, func() bool {
+			if p.Held() <= releasePart {
+				return s.release(math.MaxInt) // in no parts, of all the addresses reserved
+			}
+			return s.release(releasePart)
+		}
+	})
 	s.mu.Lock()
 	s.pace = p
 	s.mu.Unlock()
-	at := weak.Make(o)
-	p.EndsWith(func() bool { return at.Value() == nil }, func() bool {
-		if p.Held() <= releasePart {
-			return s.release(math.MaxInt) // in no parts, of all the addresses reserved
-		}
-		return s.release(releasePart)
-	})
+	return p
 }
 
 // gaveBack tells the pace of n bytes that went back to the system without the
@@ -521,7 +524,7 @@ func (s *mappingSet) releaseAll() {
 }
 
 // releasePart is what a script stands still for, on one CPU, as a runtime goes that was
-// dropped (gopace's EndsWith): the system takes under a millisecond for so many pages.
+// dropped (gopace's NewHeapOf): the system takes under a millisecond for so many pages.
 const releasePart = 16 << 20
 
 // release releases a mapping in s, or gives most bytes of it back to the system where it

@@ -350,11 +350,10 @@ func New(cfg Config) (*Heap, error) {
 		liveColor:    ColorOldA,
 		alsoLive:     ColorOldA,
 		lineMark:     1,
-		goPace:       gopace.NewHeap(),
+		goPace:       c.owner.newPace(),
 		hostCycles:   gopace.HostCycles(),
 		remSet:       make([]Ref, 0, 1024),
 	}
-	c.owner.setPace(h.goPace)
 	c.collects = &h.busy
 	if is64Bit == 0 {
 		c.forChunk = h.roomForChunk

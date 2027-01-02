@@ -91,10 +91,11 @@ var pace struct {
 	mu sync.Mutex
 	pacer
 	readings [8]metrics.Sample
+	reads    atomic.Uint64 // how often Go's figures have been read with the lock held
 	onCycle  []func()
 	onTurn   []func()
 	heaps    []*Heap              // those that are not gone
-	ending   []func() (more bool) // what is left to give back of dropped ones (EndsWith)
+	ending   []func() (more bool) // what is left to give back of dropped ones (NewHeapOf)
 }
 
 // moved is what the engine heaps have taken since the last look for it.
@@ -177,27 +178,20 @@ type Heap struct {
 	gone                 bool
 	values               valuesShare
 
-	dead func() bool // Go's collector has found the runtime dropped (EndsWith)
+	dead func() bool // Go's collector has found the runtime dropped (NewHeapOf)
 	end  func() bool // gives a part of its memory back, and reports whether there is more
 }
 
 // NewHeap is the entry of a heap just made. The pace keeps it until Close,
 // which the heap's end calls, or a cleanup once Go has found the heap dead: it
 // refers to nothing of the heap's.
-func NewHeap() *Heap {
-	h := &Heap{kept: math.MaxUint64}
-	pace.mu.Lock()
-	h.at = len(pace.heaps)
-	pace.heaps = append(pace.heaps, h)
-	pace.mu.Unlock()
-	Passed()
-	return h
-}
+func NewHeap() *Heap { return NewHeapOf(nil) }
 
-// EndsWith says how it is known that h's runtime was dropped: dead reports whether Go's
-// collector has found it so, and each call of end then gives back a part of what it has,
-// and reports whether there is more. Neither keeps the runtime alive, and end may be
-// called though a cleanup does the same, at once too.
+// NewHeapOf is NewHeap for the heap of a runtime that may be dropped. ends, which is nil for
+// none, is given the entry and says how it is known that the runtime was dropped: dead
+// reports whether Go's collector has found it so, and each call of end then gives back a part
+// of what it has, and reports whether there is more. Neither keeps the runtime alive, and end
+// may be called though a cleanup does the same, at once too.
 //
 // Go calls a cleanup once what it is of has been swept, and the goroutine that calls
 // them has a CPU. A cycle asked for (runtime.GC) sweeps a span at a time and lets others
@@ -205,10 +199,20 @@ func NewHeap() *Heap {
 // has ten milliseconds of others between two, and dropped runtimes waited by the
 // hundred for the end of it. So whoever looks first after a cycle asks for each heap, on
 // its own goroutine, and waits for nobody: a weak pointer has what it names swept.
-func (h *Heap) EndsWith(dead func() bool, end func() (more bool)) {
+//
+// It is said as the entry is made, so that a runtime's making takes the pace's lock once:
+// goroutines that make many wait for one another there.
+func NewHeapOf(ends func(h *Heap) (dead func() bool, end func() (more bool))) *Heap {
+	h := &Heap{kept: math.MaxUint64}
+	if ends != nil {
+		h.dead, h.end = ends(h)
+	}
 	pace.mu.Lock()
-	h.dead, h.end = dead, end
+	h.at = len(pace.heaps)
+	pace.heaps = append(pace.heaps, h)
 	pace.mu.Unlock()
+	Passed()
+	return h
 }
 
 // endMost is how long who looks gives memory of dropped runtimes back for, but for the
@@ -282,7 +286,7 @@ var Marks func() bool
 // counts nor a heap tells of, and that goes back as its runtimes do: the machine code of
 // the JIT's arenas, 0.8 MB for a runtime that has compiled one function. It counts for
 // Go's limit alone, and where there is none is not asked. It is set as Marks is, and is
-// called with a lock held: it waits for nothing.
+// called on any goroutine, with a lock held too: it waits for nothing.
 var Beside func() uint64
 
 // Holds tells what h has now of the system's memory, for its objects, which counts
@@ -302,12 +306,51 @@ func (h *Heap) Holds(n, taken uint64) {
 		h.told = true
 		h.busy.Store(true)
 	}
-	// This is where a script allocates: it waits for no other goroutine's look,
-	// and has its own once more is held.
-	if n > old && moved.Add(n-old) >= step && pace.mu.TryLock() {
-		moved.Store(0)
-		h.settle()
+	if n > old && moved.Add(n-old) >= step {
+		h.lookFor()
 	}
+}
+
+// ahead is what lookFor reads Go's figures with. One goroutine has it at a time.
+var ahead struct {
+	taken    atomic.Bool
+	readings [8]metrics.Sample
+}
+
+// lookFor is the look for what the heaps have taken. This is where a script allocates: it
+// waits for no other goroutine's look, and has its own once more is held.
+//
+// Go's figures are read before the lock is taken, as most of a look is that, and whoever
+// makes or closes a runtime meanwhile would wait for it. Nothing is waited for between the
+// two, and the figures are used only where nobody has read any with the lock held since:
+// what the pace has noted is never newer than what it is compared with, and a cycle that
+// ends in between is one that ends right after the figures were read, as it may with the
+// lock held too.
+func (h *Heap) lookFor() {
+	if !ahead.taken.CompareAndSwap(false, true) {
+		return
+	}
+	defer ahead.taken.Store(false)
+	h.lookAt(readAhead())
+}
+
+// readAhead reads Go's figures, for who has ahead, and tells how often they had been read with
+// the lock held.
+func readAhead() (g figures, reads uint64) {
+	reads = pace.reads.Load()
+	return readWith(samplesIn(&ahead.readings)), reads
+}
+
+// lookAt is lookFor with what readAhead gave.
+func (h *Heap) lookAt(g figures, reads uint64) {
+	if !pace.mu.TryLock() {
+		return
+	}
+	moved.Store(0)
+	if pace.reads.Load() != reads {
+		g = read()
+	}
+	h.settleAt(g)
 }
 
 // LeftAlone is how many heaps have taken something that nobody is known to work in, which
@@ -599,7 +642,13 @@ func GivenBack(n uint64) {
 
 // samples is what Go is asked its figures with, with pace's lock held.
 func samples() []metrics.Sample {
-	r := pace.readings[:]
+	pace.reads.Add(1)
+	return samplesIn(&pace.readings)
+}
+
+// samplesIn is samples with a place of the caller's own.
+func samplesIn(readings *[8]metrics.Sample) []metrics.Sample {
+	r := readings[:]
 	if r[0].Name == "" {
 		r[0].Name = "/gc/cycles/total:gc-cycles"
 		r[1].Name = "/gc/heap/live:bytes"
@@ -614,8 +663,10 @@ func samples() []metrics.Sample {
 }
 
 // read reads Go's figures, with pace's lock held.
-func read() figures {
-	r := samples()
+func read() figures { return readWith(samples()) }
+
+// readWith is read with the samples of the caller's.
+func readWith(r []metrics.Sample) figures {
 	metrics.Read(r)
 	total, rel, limit := r[4].Value.Uint64(), r[5].Value.Uint64(), r[6].Value.Uint64()
 	tired := int64(spanclock.Now()) < rested.Load()
@@ -667,8 +718,10 @@ func (p *pacer) turn(g figures) bool {
 // settle looks at Go's figures and the engine heaps', with pace's lock held,
 // which it lets go of. h, whose goroutine looks, is alive, or nil. It reports
 // whether memory is near the limit.
-func (h *Heap) settle() bool {
-	g := read()
+func (h *Heap) settle() bool { return h.settleAt(read()) }
+
+// settleAt is settle at the figures g.
+func (h *Heap) settleAt(g figures) bool {
 	cycled := g.cycles != pace.cycles // a cycle, since the last look
 	pace.held, pace.grown, pace.all = 0, 0, 0
 	pace.ask = pace.ask || cycled

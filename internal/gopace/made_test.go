@@ -348,8 +348,7 @@ func BenchmarkSettle(b *testing.B) {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			heaps := make([]*Heap, n)
 			for i := range heaps {
-				heaps[i] = NewHeap()
-				heaps[i].EndsWith(func() bool { return false }, nil)
+				heaps[i] = NewHeapOf(func(*Heap) (func() bool, func() bool) { return func() bool { return false }, nil })
 				defer heaps[i].Close()
 			}
 			for b.Loop() {
