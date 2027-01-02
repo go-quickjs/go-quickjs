@@ -220,6 +220,8 @@ func ownProgram(t *testing.T) string {
 // The bounds are a tenth over what the process took when a script's objects
 // lay on Go's heap: 641, 701 and 202 MB. More runtimes are held at once than
 // were then, two to four times as many, each of which takes less memory.
+// On darwin what is held is without the program's own pages, some 15 MB, and the
+// bounds are as much wider there.
 func TestDroppedRuntimesOfALargeHost(t *testing.T) {
 	// Serial: measures what the collector has released.
 	if testing.Short() || !countsJudged() || raceDetector {
@@ -239,8 +241,9 @@ func TestDroppedRuntimesOfALargeHost(t *testing.T) {
 		// the script's lets go of it: the process took 560 MB where it did not.
 		// A machine under load has it take 190 to 250.
 		{"oneCPU", 50, 20000, 500, 300, []string{"GOGC=off", "GOMEMLIMIT=200MiB", "GOMAXPROCS=1"}},
-		// With the JIT each has 0.8 MB of machine code too, which neither Go nor the
-		// engine's heap counts: the process took 275 MB where nobody did.
+		// With the JIT each has three chunks of machine code too, 0.8 MB, or 3 MB on
+		// darwin, which neither Go nor the engine's heap counts: the process took
+		// 275 MB where nobody did.
 		{"code", 50, 20000, 300, 222, []string{"GOGC=off", "GOMEMLIMIT=200MiB"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -310,7 +313,8 @@ func TestRefusedRuntimeHasTheDroppedFound(t *testing.T) {
 }
 
 // dropRuntimes makes runtimes by cfg of so many objects each and drops them, in a
-// host with ballast bytes of its own, and holds the process's peak. With wait
+// host with ballast bytes of its own, and holds the most that the process had at
+// once, without what it had given back (memstat.PeakHeld). With wait
 // the host waits for a cycle that is asked for before it makes the next, and
 // until what the cycle found dropped has been given back: the peak then says
 // when the cycles are asked for, and not how many runtimes a machine under load
@@ -342,7 +346,7 @@ func dropRuntimes(t *testing.T, cfg Config, ballast, objects, made int, most uin
 	}
 	runtime.ReadMemStats(&after)
 	runtime.KeepAlive(host)
-	peak := memstat.PeakRSS() >> 20
+	peak := memstat.PeakHeld() >> 20
 	if jitBuilt {
 		most += 16 // the program itself and the JIT's own memory
 	}

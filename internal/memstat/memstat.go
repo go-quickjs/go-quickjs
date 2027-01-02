@@ -4,7 +4,8 @@
 // classes took, the cycles, the heap left live and scannable -- which the
 // benchmark runner and the conformance run print, so that a change that
 // keeps memory longer, or has the collector mark more, shows in their
-// output beside its time.
+// output beside its time. A test that holds a process to a bound reads the
+// most memory it has held (PeakHeld), which is without what it has given back.
 package memstat
 
 import (

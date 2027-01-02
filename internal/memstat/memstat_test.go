@@ -46,6 +46,9 @@ func TestReadGC(t *testing.T) {
 		if p < m.HeapInuse {
 			t.Errorf("peak RSS %d below the heap in use %d", p, m.HeapInuse)
 		}
+		if p := PeakHeld(); p < m.HeapInuse {
+			t.Errorf("the most memory held %d below the heap in use %d", p, m.HeapInuse)
+		}
 	}
 	runtime.KeepAlive(keep)
 	t.Log(g)
