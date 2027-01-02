@@ -126,39 +126,67 @@ func TestGoIsToldWhatDied(t *testing.T) {
 	// In arrays of a thousand: a word of the goroutine's stack that by chance names a
 	// place among an array's elements, as a time may on 32 bits, keeps those
 	// (docs/engine-heap-design.md, "The goroutine's stack", Chance), and not all.
-	if _, err := rt.Eval(`var kept = [], more = []; for (let i = 0; i < 100000; i++) { if (i % 1000 === 0) kept.unshift([]); kept[0].push({["a" + i]: 1, ["b" + i]: 2}) }`); err != nil {
+	if _, err := rt.Eval(`var kept = [], more; for (let i = 0; i < 100000; i++) { if (i % 1000 === 0) kept.unshift([]); kept[0].push({["a" + i]: 1, ["b" + i]: 2}) }`); err != nil {
 		t.Fatal(err)
 	}
 	runtime.GC()
+	for gopace.Collecting() { // one asked for before is not one of those counted below
+		time.Sleep(time.Millisecond)
+		runtime.GC()
+	}
 	// Go's alone: what its own collector finds alive is what it is told of.
 	figures := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(figures)
 	live, begun := figures[0].Value.Uint64(), gopace.Begun()
-	stats := hostaccess.VM(rt).HeapStats
-	for was, i := stats().MajorGCs, 0; stats().MajorGCs == was; i++ {
-		if _, err := rt.Eval(`kept = null; for (let i = 0; i < 1000; i++) more.push({i})`); err != nil || i == 10000 {
-			t.Fatalf("no major collection was due: %v", err)
-		}
+	if _, err := rt.Eval(`kept = null`); err != nil {
+		t.Fatal(err)
 	}
-	// It lies on the engine heap alone, 100,000 objects of 24 bytes a turn.
-	const turn = 2400 << 10
-	lives, made := live+stats().OccupiedLineBytes, uint64(0)
-	for ; gopace.Begun() == begun && !gopace.Collecting(); made += turn {
-		if made > lives {
-			t.Fatalf("no cycle of Go's, whose last found %d MB alive, is asked for after most of it was let go of and %d MB were allocated, where %d lived on both heaps", live>>20, made>>20, lives>>20)
+	// Once the call is over, and on a stack with none of the words that it, or another
+	// goroutine, has left there: any may name the arrays (the same section).
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		clearWords()
+		r := hostaccess.VM(rt)
+		r.BeginUse()
+		defer r.EndUse()
+		apitest.Heap(rt).CollectMajor()
+	}()
+	<-collected
+	// It lies on the engine heap alone, 100,000 objects of 24 bytes a turn, and the heap looks
+	// at Go's figures each time it has allocated 4 MB.
+	const turn, look = 2400 << 10, 4 << 20
+	lives := live + hostaccess.VM(rt).HeapStats().OccupiedLineBytes
+	for made := uint64(0); ; made += turn {
+		// A cycle runs on a goroutine of its own, which waits for a CPU as others do. One
+		// that began before that collection finds no less than the last.
+		for gopace.Collecting() {
+			time.Sleep(time.Millisecond)
+		}
+		if metrics.Read(figures); figures[0].Value.Uint64() <= live/2 {
+			t.Logf("a cycle after %d MB, where %d lived on both heaps, has found %d MB alive on Go's, and the one before %d",
+				made>>20, lives>>20, figures[0].Value.Uint64()>>20, live>>20)
+			break
+		}
+		if made > lives+2*look {
+			t.Fatalf("after most of the %d MB on Go's heap was let go of and %d MB were allocated, where %d lived on both heaps, Go has last found %d MB alive, and %d cycles were asked for",
+				live>>20, made>>20, lives>>20, figures[0].Value.Uint64()>>20, gopace.Begun()-begun)
 		}
 		if _, err := rt.Eval(`for (let i = 0; i < 100000; i++) more = {i}`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Logf("a cycle after %d MB, where %d lived on both heaps", made>>20, lives>>20)
-	// It runs on a goroutine of its own, which waits for a CPU as others do.
-	for gopace.Collecting() {
-		time.Sleep(time.Millisecond)
+	if gopace.Begun() == begun {
+		t.Error("the cycle was Go's own: none was asked for")
 	}
-	if metrics.Read(figures); figures[0].Value.Uint64() > live/2 {
-		t.Errorf("Go's cycle found %d MB alive, and the one before %d", figures[0].Value.Uint64()>>20, live>>20)
-	}
+}
+
+// clearWords clears the 4 KB of the goroutine's stack below its caller.
+//
+//go:noinline
+func clearWords() {
+	var words [512]uint64
+	runtime.KeepAlive(&words)
 }
 
 // cyclesForWhatDied has busy runtimes by turns make rounds functions each, beside one
