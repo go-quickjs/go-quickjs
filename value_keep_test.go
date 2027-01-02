@@ -86,7 +86,7 @@ func TestReadsOfValuesKeepThem(t *testing.T) {
 					}
 					if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
 						switch m := sel.Sel.Name; {
-						case m == "BeginUse" || m == "EnterEntry":
+						case m == "BeginUse" || m == "EnterEntry" || m == "EnterFound":
 							held = max(held, n.Pos())
 						case m == "enterHost":
 							held = max(held, n.Pos())

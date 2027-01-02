@@ -1419,10 +1419,35 @@ func (r *Runtime) Get(name string) (Value, error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
-	if got, root, ok := r.rt.ReadProp(vmObj(r.rt.Global()), nil, name); ok {
+	got, root, how := r.rt.ReadProp(vmObj(r.rt.Global()), nil, name)
+	if how == vm.ReadMade {
 		return Value{v: got, root: root, rt: r.rt}, nil
 	}
+	if how == vm.ReadGetter {
+		return r.getFound(got)
+	}
 	return r.getEntered(name)
+}
+
+// getFound is Get by an entry where the read has handed on the getter it found
+// (vm.Runtime.ReadProp).
+func (r *Runtime) getFound(getter vm.Value) (_ Value, err error) {
+	rt := r.rt
+	var g vm.EntryGuard
+	rt.EnterFound(&g, rt.OnUnwound)
+	defer g.ExitTo(&err)
+	v, err := rt.GetFound(getter, vmObj(rt.Global()))
+	if r.closed {
+		rt.ReleaseClosed()
+		g.Complete()
+		return Value{}, ErrClosed
+	}
+	if err != nil {
+		g.Complete()
+		return Value{}, r.wrapError(err)
+	}
+	g.Complete()
+	return wrapValue(rt, v), nil
 }
 
 // getEntered is Get by an entry.

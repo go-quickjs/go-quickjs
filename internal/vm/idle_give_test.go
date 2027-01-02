@@ -99,10 +99,10 @@ func TestGivenBackWhole(t *testing.T) {
 	t.Logf("%d holds of the host's, %d looks", holds, looks.Load())
 }
 
-// TestReadsBesideLooks reads numbers, objects and strings, in scopes and without, while the
-// runtime is collected without a pause on other goroutines and what dies is overwritten.
-// Each read takes the runtime and gives it back: one that is made while a look has it gives
-// a wrong answer. Every round the script lets go of what was read, and the reads go on
+// TestReadsBesideLooks reads numbers, objects and strings, and what a getter gives, in scopes
+// and without, while the runtime is collected without a pause on other goroutines and what
+// dies is overwritten. Each read takes the runtime and gives it back: one that is made while
+// a look has it gives a wrong answer. Every round the script lets go of what was read, and the reads go on
 // once a collection has been made of it. QUICKJS_GIVE_ROUNDS is TestGivenBackWhole's.
 func TestReadsBesideLooks(t *testing.T) {
 	t.Parallel()
@@ -115,16 +115,25 @@ func TestReadsBesideLooks(t *testing.T) {
 		v    Value
 		root *heap.RootCell
 	}
-	entered := 0
+	entered, handed := 0, 0
 	get := func(o rooted, scope *heap.RootCell, name string) (got rooted) {
 		t.Helper()
-		v, root, ok := r.ReadProp(o.v, scope, name)
-		if !ok {
-			entered++
-			g := r.EnterEntry(true, nil)
-			defer g.Exit()
+		v, root, how := r.ReadProp(o.v, scope, name)
+		if how != ReadMade {
+			var g EntryGuard
 			var err error
-			if v, err = r.GetProp(o.v, r.Intern(name)); err != nil {
+			if how == ReadGetter {
+				handed++
+				r.EnterFound(&g, nil)
+				defer g.Exit()
+				v, err = r.GetFound(v, o.v)
+			} else {
+				entered++
+				r.EnterGuard(true, &g, nil)
+				defer g.Exit()
+				v, err = r.GetProp(o.v, r.Intern(name))
+			}
+			if err != nil {
 				t.Error(err)
 			}
 			if root = scope; scope != nil {
@@ -154,7 +163,7 @@ func TestReadsBesideLooks(t *testing.T) {
 	r.IdleClock(func(_ time.Duration, f func()) { go f() }, true) // until the test ends (endLooks)
 	began, reads := collections(), 0
 	for i := range rounds {
-		if _, err := entryRun(t, r, fmt.Sprintf(`globalThis.o = { n: %d, s: "text " + %[1]d, c: { n: %[1]d, s: "child " + %[1]d } }; 0`, i)); err != nil {
+		if _, err := entryRun(t, r, fmt.Sprintf(`globalThis.o = { n: %d, s: "text " + %[1]d, c: { n: %[1]d, s: "child " + %[1]d }, get g() { return { n: this.n, s: "child " + this.n } } }; 0`, i)); err != nil {
 			t.Fatal(err)
 		}
 		o, wantText, wantChild := get(global, nil, "o"), fmt.Sprint("text ", i), fmt.Sprint("child ", i)
@@ -168,7 +177,11 @@ func TestReadsBesideLooks(t *testing.T) {
 			if s, d := text(s), text(d); s != wantText || d != wantChild {
 				t.Fatalf("round %d: the strings are %q and %q", i, s, d)
 			}
-			reads += 5
+			c = get(o, scope, "g")
+			if m, d = get(c, scope, "n"), get(c, scope, "s"); m.v.Number() != float64(i) || text(d) != wantChild {
+				t.Fatalf("round %d: a getter's object has %x and %q", i, uint64(m.v), text(d))
+			}
+			reads += 8
 		}
 		for range 50 {
 			read(o, nil)
@@ -190,5 +203,8 @@ func TestReadsBesideLooks(t *testing.T) {
 	if entered*2 > reads {
 		t.Errorf("%d of %d reads took an entry, want less than half", entered, reads)
 	}
-	t.Logf("%d collections beside %d reads, %d of which took an entry", n, reads, entered)
+	if handed == 0 {
+		t.Error("no read handed on a getter")
+	}
+	t.Logf("%d collections beside %d reads, %d of which took an entry and %d handed on a getter", n, reads, entered, handed)
 }

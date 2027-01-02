@@ -2192,7 +2192,10 @@ read or write a plain property, an element or a length, or to ask for a buffer's
 bytes, takes the word for that long alone (`ReadProp`,
 [entry_read.go](../internal/vm/entry_read.go)): it runs nothing and makes nothing but
 the root of what it finds, and wherever it would, or a collection is due, it lets go and
-the method makes its entry, which begins anew. So what the values given ask for waits
+the method makes its entry, which begins anew. A getter that an outermost read finds is
+handed on instead (`ReadGetter`): the read keeps the word, and the method enters with it and
+calls the getter (`EnterFound`), or lets go (`LeaveFound`). Nothing comes between the two,
+so that what the read found still holds. So what the values given ask for waits
 for the host's next call and no longer, though that only reads
 (`TestReadsPutOffNoMoreThanOneCall`). An empty object is made so too (`MakeObject`,
 [entry_make.go](../internal/vm/entry_make.go)): it lies in room that is there, so that

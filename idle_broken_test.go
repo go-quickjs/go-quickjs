@@ -53,7 +53,7 @@ func TestIdlePanicIsTheHosts(t *testing.T) {
 	var others sync.Mutex // the cases take turns at it
 	broken := func(t *testing.T, opts ...Option) (*Runtime, Value) {
 		rt := New(opts...)
-		o, err := rt.Eval("({ x: 1 })")
+		o, err := rt.Eval("({ x: 1, get g() { return 1 } })")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,6 +108,7 @@ func TestIdlePanicIsTheHosts(t *testing.T) {
 			return internal(rt.Try(func() error { rt.NewObject(); return nil }))
 		},
 		"a method that enters":   func(t *testing.T, rt *Runtime, o Value) bool { return panics(func() { o.Get("x") }) == any(fault) },
+		"a read of a getter":     func(t *testing.T, rt *Runtime, o Value) bool { return panics(func() { o.Get("g") }) == any(fault) },
 		"a method that does not": func(t *testing.T, rt *Runtime, o Value) bool { return panics(func() { rt.Global() }) == any(fault) },
 		"Close":                  func(t *testing.T, rt *Runtime, o Value) bool { return rt.Close() == nil },
 	} {

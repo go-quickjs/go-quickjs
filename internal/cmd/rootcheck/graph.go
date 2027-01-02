@@ -470,7 +470,7 @@ func isNoGC(name string, x *ast.CallExpr) bool {
 
 // isEntry reports whether name is that of a function by which the host enters.
 func isEntry(name string) bool {
-	return name == "enterHost" || name == "EnterEntry" || name == "EnterGuard"
+	return name == "enterHost" || name == "EnterEntry" || name == "EnterGuard" || name == "EnterFound"
 }
 
 // outside reports whether f is of a package that uses p.

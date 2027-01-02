@@ -27,12 +27,14 @@ func TestHeapAuditedHostEntries(t *testing.T) {
 		"Value.CallWithThis":    true,
 		"Value.New":             true,
 		"Runtime.getEntered":    true, // Get's, where it cannot read without one
+		"Runtime.getFound":      true, // Get's, of a getter that the read has found
 		"Runtime.Set":           true,
 		"Runtime.Encode":        true,
 		"Runtime.Deserialize":   true,
 		"Runtime.SetModule":     true,
 		"Runtime.NewArray":      true,
 		"Value.getEntered":      true, // Get's, likewise
+		"Value.getFound":        true, // Get's and Index's, of a getter that a read has found
 		"Value.Set":             true,
 		"Value.indexEntered":    true, // Index's, likewise
 		"Value.Len":             true,
@@ -118,6 +120,9 @@ func TestHeapAuditedHostEntries(t *testing.T) {
 				switch node := n.(type) {
 				case *ast.CallExpr:
 					if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+						if sel.Sel.Name == "EnterFound" { // which is audited
+							hasEnter, hasAuditedTrue = true, true
+						}
 						if sel.Sel.Name == "enterHost" || sel.Sel.Name == "EnterEntry" {
 							hasEnter = true
 							if len(node.Args) > 0 {

@@ -536,13 +536,37 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 // Get reads a property.
 func (v Value) Get(name string) (Value, error) {
 	if v.readable() {
-		got, root, ok := v.rt.ReadProp(v.v, v.root, name)
+		got, root, how := v.rt.ReadProp(v.v, v.root, name)
 		v.keep()
-		if ok {
+		if how == vm.ReadMade {
 			return Value{v: got, root: root, rt: v.rt}, nil
+		}
+		if how == vm.ReadGetter {
+			return v.getFound(got)
 		}
 	}
 	return v.getEntered(name)
+}
+
+// getFound is Get, or Index, by an entry where the read has handed on the getter it found
+// (vm.Runtime.ReadProp). v is open, and so is its runtime: the read has asked.
+func (v Value) getFound(getter vm.Value) (_ Value, err error) {
+	var g vm.EntryGuard
+	v.rt.EnterFound(&g, v.rt.OnUnwound)
+	v.keep()
+	defer g.ExitTo(&err)
+	res, err := v.rt.GetFound(getter, v.v)
+	if host, _ := v.rt.Host.(*Runtime); host != nil && host.closed {
+		v.rt.ReleaseClosed()
+		g.Complete()
+		return Value{}, ErrClosed
+	}
+	if err != nil {
+		g.Complete()
+		return Value{}, wrapThrown(v.rt, err)
+	}
+	g.Complete()
+	return v.give(res), nil
 }
 
 // getEntered is Get by an entry.
@@ -606,10 +630,13 @@ func (v Value) Set(name string, val any) (err error) {
 // Index reads an array element.
 func (v Value) Index(i int) (Value, error) {
 	if v.readable() && uint(i) < 1<<31 {
-		got, root, ok := v.rt.ReadIndex(v.v, v.root, uint32(i))
+		got, root, how := v.rt.ReadIndex(v.v, v.root, uint32(i))
 		v.keep()
-		if ok {
+		if how == vm.ReadMade {
 			return Value{v: got, root: root, rt: v.rt}, nil
+		}
+		if how == vm.ReadGetter {
+			return v.getFound(got)
 		}
 	}
 	return v.indexEntered(i)
@@ -643,10 +670,13 @@ func (v Value) Len() int {
 		return 0
 	}
 	if v.readable() {
-		got, _, ok := v.rt.ReadProp(v.v, v.root, "length")
+		got, _, how := v.rt.ReadProp(v.v, v.root, "length")
 		v.keep()
-		if ok && got.IsNumber() {
+		if how == vm.ReadMade && got.IsNumber() {
 			return lenOf(got.Number())
+		}
+		if how == vm.ReadGetter {
+			v.rt.LeaveFound()
 		}
 	}
 	var g vm.EntryGuard
