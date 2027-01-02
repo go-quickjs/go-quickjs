@@ -46,9 +46,10 @@ func TestLearningBackWithoutItsCodeIsTold(t *testing.T) {
 		run(`0`)
 	}
 	past := false
-	for was := r.heap.Steps().Finished; !past; past = s.look.done == s.majorTraceGen && r.heap.MarkOpen() {
-		if r.heap.CollectMinor(); r.heap.Steps().Finished > was+3 {
-			t.Fatal("no look ahead was done")
+	for was, n := r.heap.Steps().Finished, 0; !past; past = s.look.done == s.majorTraceGen && r.heap.MarkOpen() {
+		r.heap.CollectMinor()
+		if n++; n == mostCollections || r.heap.Steps().Finished > was+3 {
+			t.Fatalf("no look ahead was done in %d minor collections: %+v", n, r.heap.Steps())
 		}
 	}
 	e.invalid = true
@@ -64,7 +65,7 @@ func TestLearningBackWithoutItsCodeIsTold(t *testing.T) {
 			t.Error(fmt.Sprint(p))
 		}
 	}()
-	for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
-		r.heap.CollectMinor()
+	if err := endMark(r); err != nil {
+		t.Fatal(err)
 	}
 }

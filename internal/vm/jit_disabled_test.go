@@ -16,5 +16,8 @@ func jitDecidedForTest(*Runtime) {}
 // it.
 func jitStepFlushForTest(*Runtime) func() { return func() {} }
 
+// jitNeverShortForTest is the JIT's, without one.
+func jitNeverShortForTest(*Runtime) {}
+
 // idleClocksForTest is testClocks, without a JIT that has clocks.
 func idleClocksForTest(*testing.T, *Runtime) {}

@@ -156,14 +156,14 @@ func TestLookAheadFindsAnUntoldFill(t *testing.T) {
 			}
 			dead := v.Object()
 			cell := r.NewHostRoot(v)
-			for s := r.heap.Steps(); s.Finished == 0 || s.Opened != s.Finished; s = r.heap.Steps() {
-				r.heap.CollectMinor()
+			if err := endEveryMark(r); err != nil {
+				t.Fatal(err)
 			}
 			r.heap.ReleaseHostRoot(cell)
 			var site *propCache
-			for finished := r.heap.Steps().Finished; site == nil; {
-				if r.heap.CollectMinor(); r.heap.Steps().Finished != finished {
-					t.Fatal("no template that has sites is clean")
+			for finished, n := r.heap.Steps().Finished, 0; site == nil; n++ {
+				if r.heap.CollectMinor(); r.heap.Steps().Finished != finished || n == mostCollections {
+					t.Fatalf("no template that has sites is clean after %d minor collections: %+v", n, r.heap.Steps())
 				}
 				for id, cl := range r.templateTable {
 					if cl != nil && len(cl.ic) != 0 && r.heap.WillPassBy(heap.RecordTemplate, uint32(id)) {
@@ -181,8 +181,8 @@ func TestLookAheadFindsAnUntoldFill(t *testing.T) {
 						found = fmt.Sprint(p)
 					}
 				}()
-				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
-					r.heap.CollectMinor()
+				if err := endMark(r); err != nil {
+					t.Fatal(err)
 				}
 				return ""
 			}()
@@ -223,16 +223,20 @@ func TestMarksInStepsStayLevel(t *testing.T) {
 			// the clock, over so few would take more steps for each mark.
 			noGoCycles(t, r)
 			flushAge := jitStepFlushForTest(r)
+			jitNeverShortForTest(r)
 			level := func() int {
 				return r.heap.RecordCount(heap.RecordTemplate) + r.heap.RecordCount(heap.RecordShape)
 			}
 			// mark runs until a mark has ended, and script or not between its steps.
 			mark := func(script bool) {
-				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+				was := r.heap.Steps().Finished
+				if err := collectUntil(r, func() {
 					if script {
 						stressRun(t, r, "String(churn(60) + sites(60))")
 					}
 					r.heap.CollectMinor()
+				}, func() bool { return r.heap.Steps().Finished != was }); err != nil {
+					t.Fatal(err)
 				}
 			}
 			// left is what there is once what was made has had marks of its own, with
@@ -440,12 +444,13 @@ func TestLookAheadAtConstants(t *testing.T) {
 				for i := range 50 {
 					r.heap.PinRef(heap.Ref(r.constString(fmt.Sprintf("a constant that dies %d", i))))
 				}
-				for s := r.heap.Steps(); s.Finished == 0 || s.Opened != s.Finished; s = r.heap.Steps() {
-					r.heap.CollectMinor()
+				if err := endEveryMark(r); err != nil {
+					t.Fatal(err)
 				}
 			}()
-			for r.looked = (tablesLook{}); !r.looked.done; {
-				r.heap.CollectMinor()
+			r.looked = tablesLook{}
+			if err := collectUntil(r, r.heap.CollectMinor, func() bool { return r.looked.done }); err != nil {
+				t.Fatal(err)
 			}
 			if n := len(r.looked.consts); n < 50 || n > len(r.strConsts)-1 {
 				t.Errorf("the look leaves %d of %d constants to the last step", n, len(r.strConsts))
@@ -460,8 +465,8 @@ func TestLookAheadAtConstants(t *testing.T) {
 						r.heap.EndCollections()
 					}
 				}()
-				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
-					r.heap.CollectMinor()
+				if err := endMark(r); err != nil {
+					t.Fatal(err)
 				}
 				return ""
 			}()
@@ -551,9 +556,9 @@ func (c *toldCase) run(t *testing.T, r *Runtime, told bool) (found string) {
 	define("past", func() error {
 		fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure
 		collectBelow(r, r.heap.CollectMinor)
-		for was := r.heap.Steps().Finished; !r.heap.WillPassBy(heap.RecordTemplate, fn.recordID); {
-			if collectBelow(r, r.heap.CollectMinor); r.heap.Steps().Finished > was+3 {
-				return fmt.Errorf("no look ahead found %s clean", c.fn)
+		for was, n := r.heap.Steps().Finished, 0; !r.heap.WillPassBy(heap.RecordTemplate, fn.recordID); n++ {
+			if collectBelow(r, r.heap.CollectMinor); r.heap.Steps().Finished > was+3 || n == mostCollections {
+				return fmt.Errorf("no look ahead found %s clean in %d minor collections: %+v", c.fn, n, r.heap.Steps())
 			}
 		}
 		return nil
@@ -577,10 +582,8 @@ func (c *toldCase) run(t *testing.T, r *Runtime, told bool) (found string) {
 				r.heap.EndCollections()
 			}
 		}()
-		for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
-			collectBelow(r, r.heap.CollectMinor)
-		}
-		return nil
+		was := r.heap.Steps().Finished
+		return collectUntil(r, func() { collectBelow(r, r.heap.CollectMinor) }, func() bool { return r.heap.Steps().Finished != was })
 	})
 	stressRun(t, r, c.warm+"\n; past(); "+c.first+"; drop(); "+c.store+"; drop(); end()")
 	return found

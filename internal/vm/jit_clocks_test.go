@@ -4,6 +4,7 @@ package vm
 
 import (
 	"os"
+	"runtime/metrics"
 	"testing"
 )
 
@@ -64,4 +65,12 @@ func jitStepFlushForTest(r *Runtime) func() {
 			r.jit.flush()
 		}
 	}
+}
+
+// jitNeverShortForTest has the looks for functions that do not run (jitIdleLook) go by
+// r's clocks alone: where much of the process's memory limit is taken, by the tests beside
+// this one too, they come at each cycle of Go's (jitMemoryShort).
+func jitNeverShortForTest(r *Runtime) {
+	none := metrics.Sample{Name: "/no/limit:bytes"} // read as of no kind
+	r.weakMapRegistry().idle.memory = []metrics.Sample{none, none}
 }

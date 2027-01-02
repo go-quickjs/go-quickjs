@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -140,6 +141,37 @@ func collectBelow(r *Runtime, collect func()) {
 	if r.frameDepth == 0 && r.entryDepth == 0 || r.mayCollect() {
 		collect()
 	}
+}
+
+// mostCollections is how many a test makes at the most until a mark in steps has come where
+// it waits for it, more than any takes: where none is in steps after all, as near the memory
+// limit, the wait has no other end.
+const mostCollections = 2000
+
+// collectUntil makes minor collections, by collect, until done, mostCollections at the most.
+func collectUntil(r *Runtime, collect func(), done func() bool) error {
+	majors := r.heap.MemoryStats().MajorGCs
+	for n := 0; !done(); n++ {
+		if n == mostCollections {
+			return fmt.Errorf("what a mark in steps is to bring has not come after %d minor collections, with %d major ones: %+v", n, r.heap.MemoryStats().MajorGCs-majors, r.heap.Steps())
+		}
+		collect()
+	}
+	return nil
+}
+
+// endMark makes minor collections until a mark in steps has ended.
+func endMark(r *Runtime) error {
+	was := r.heap.Steps().Finished
+	return collectUntil(r, r.heap.CollectMinor, func() bool { return r.heap.Steps().Finished != was })
+}
+
+// endEveryMark makes them until one has, and none is open.
+func endEveryMark(r *Runtime) error {
+	return collectUntil(r, r.heap.CollectMinor, func() bool {
+		s := r.heap.Steps()
+		return s.Finished != 0 && s.Opened == s.Finished
+	})
 }
 
 // noScanModes is whether the goroutine's stack is left unread, for a test that has its

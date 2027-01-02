@@ -174,8 +174,8 @@ func TestLastStepPassesByTheJITs(t *testing.T) {
 				t.Fatal(err)
 			}
 			dead, cell := v.Object(), r.NewHostRoot(v)
-			for s := r.heap.Steps(); s.Finished == 0 || s.Opened != s.Finished; s = r.heap.Steps() {
-				r.heap.CollectMinor()
+			if err := endEveryMark(r); err != nil {
+				t.Fatal(err)
 			}
 			r.heap.ReleaseHostRoot(cell)
 			s := r.jit
@@ -208,8 +208,8 @@ func TestLastStepPassesByTheJITs(t *testing.T) {
 						r.heap.EndCollections()
 					}
 				}()
-				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
-					r.heap.CollectMinor()
+				if err := endMark(r); err != nil {
+					t.Fatal(err)
 				}
 				return ""
 			}()

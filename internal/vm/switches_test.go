@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -357,8 +356,8 @@ func setTestSwitch(tb testing.TB, set func(*testConfig)) {
 
 // testConfigFor is cfg with the switches tb set, and those the tests it is
 // a subtest of set before them, in the order they were set, and cfg's own
-// over them all. On a 32-bit system the heap of one that asks for marks in steps
-// is kept from the memory limit (stepsAwayFromLimit).
+// over them all. The heap of one that asks for marks in steps is kept from the
+// memory limit (stepsAwayFromLimit).
 func testConfigFor(tb testing.TB, cfg Config) Config {
 	var chain []*testSwitchEntry
 	for name := tb.Name(); ; {
@@ -407,17 +406,19 @@ func testConfigFor(tb testing.TB, cfg Config) Config {
 		t.heapChecks = &checks
 	}
 	cfg.test = t
-	if strconv.IntSize == 32 && t.heapSteps != nil && t.heapSteps != lanes && t.heapSteps.On {
+	if t.heapSteps != nil && t.heapSteps != lanes && t.heapSteps.On {
 		cfg.HeapHooks = stepsAwayFromLimit(cfg.HeapHooks)
 	}
 	return cfg
 }
 
 // stepsAwayFromLimit is hooks, with which a heap takes the process for far from the limit
-// of its memory where they do not say. Near it every mark is at a stroke, and on a 32-bit
-// system, where the limit is 1 GB (heavyMemoryLimit32), the tests beside one that waits for
-// a mark in steps bring the process there. It is for such a system alone: on a 64-bit one a
-// heap with hooks is not made on memory that an earlier one has left (newCage).
+// of its memory where they do not say. Near it every mark is at a stroke, and the tests
+// beside one that waits for a mark in steps bring the process there: on a 32-bit system,
+// where the limit is 1 GB (heavyMemoryLimit32), and where a run sets one for each of its
+// processes, as testslow does. Such a wait has no end. The price is that on a 64-bit system
+// a heap with hooks is not made on memory that an earlier one has left (newCage): it is for
+// a test that asks for steps alone.
 func stepsAwayFromLimit(hooks *heap.ReserveHooks) *heap.ReserveHooks {
 	h := heap.ReserveHooks{}
 	if hooks != nil {
@@ -429,9 +430,9 @@ func stepsAwayFromLimit(hooks *heap.ReserveHooks) *heap.ReserveHooks {
 	return &h
 }
 
-// On a 32-bit system a runtime for which a test asks for marks in steps, in its Config or
-// as a switch, makes them whatever the process holds; one for which none does goes by the
-// limit, and so does one whose hooks say what is near. Elsewhere none is given a hook.
+// A runtime for which a test asks for marks in steps, in its Config or as a switch, makes
+// them whatever the process holds; one for which none does goes by the limit, and so does
+// one whose hooks say what is near.
 func TestStepsAreAwayFromLimit(t *testing.T) {
 	t.Parallel()
 	near := func(cfg Config) string {
@@ -445,24 +446,20 @@ func TestStepsAreAwayFromLimit(t *testing.T) {
 		}
 		return "far"
 	}
-	is := func(name string, cfg Config, on32, on64 string) {
+	is := func(name string, cfg Config, want string) {
 		t.Helper()
-		want := on64
-		if strconv.IntSize == 32 {
-			want = on32
-		}
 		if got := near(cfg); got != want {
 			t.Errorf("%s: %s, want %s", name, got, want)
 		}
 	}
 	on := &testConfig{heapSteps: &heap.StepMode{On: true}}
-	is("none asked for", Config{}, "no hooks", "no hooks")
-	is("steps off", Config{test: &testConfig{heapSteps: &heap.StepMode{}}}, "no hooks", "no hooks")
-	is("steps", Config{test: on}, "far", "no hooks")
-	is("steps, and other hooks", Config{test: on, HeapHooks: &heap.ReserveHooks{}}, "far", "hooks that do not say")
-	is("steps, and a hook of the test's", Config{test: on, HeapHooks: &heap.ReserveHooks{NearLimit: func() bool { return true }}}, "near", "near")
+	is("none asked for", Config{}, "no hooks")
+	is("steps off", Config{test: &testConfig{heapSteps: &heap.StepMode{}}}, "no hooks")
+	is("steps", Config{test: on}, "far")
+	is("steps, and other hooks", Config{test: on, HeapHooks: &heap.ReserveHooks{}}, "far")
+	is("steps, and a hook of the test's", Config{test: on, HeapHooks: &heap.ReserveHooks{NearLimit: func() bool { return true }}}, "near")
 	setTestSwitch(t, func(c *testConfig) { c.heapSteps = &heap.StepMode{On: true} })
-	is("steps by a switch", Config{}, "far", "no hooks")
+	is("steps by a switch", Config{}, "far")
 }
 
 // overlay sets t's fields to those of o that are set.

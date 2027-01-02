@@ -86,8 +86,8 @@ func putKeysAtStep(t *testing.T, put string, at int, seen, told bool) (visited b
 	r.heap.CollectMajor()
 	o := globalObject(r, "o")
 	opened, before := r.heap.Steps().Opened, r.objShape(o).index.mark
-	for r.heap.Steps().Opened == opened {
-		r.heap.CollectMinor()
+	if err := collectUntil(r, r.heap.CollectMinor, func() bool { return r.heap.Steps().Opened != opened }); err != nil {
+		t.Fatal(err)
 	}
 	for range at {
 		r.heap.CollectMinor()
