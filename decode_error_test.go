@@ -239,7 +239,7 @@ var throwing = []string{
 	"Runtime.RequireModule", "Runtime.RunProgram", "Runtime.RunProgramContext", "Runtime.Serialize",
 	"Runtime.Throw", "Runtime.ThrowError", "Runtime.ThrowEvalError", "Runtime.ThrowRangeError",
 	"Runtime.ThrowReferenceError", "Runtime.ThrowSyntaxError", "Runtime.ThrowTypeError",
-	"Runtime.ThrowURIError", "Runtime.Try", "Value.Await", "Value.Call", "Value.CallContext",
+	"Runtime.ThrowURIError", "Runtime.Try", "Value.AppendString", "Value.Await", "Value.Call", "Value.CallContext",
 	"Value.CallWithThis", "Value.CallWithThisContext", "Value.Decode", "Value.Equal", "Value.Get",
 	"Value.Index", "Value.New", "Value.Set",
 }

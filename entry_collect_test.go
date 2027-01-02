@@ -97,6 +97,11 @@ var scriptEntries = []struct {
 		}, "[a b]"},
 	{"Value.String", `({ toString() { body(0); return {} }, valueOf() { body(this); return "text " + 1 } })`,
 		func(rt *quickjs.Runtime, v quickjs.Value) (any, error) { return v.String(), nil }, "text 1"},
+	{"Value.AppendString", `({ toString() { body(0); return {} }, valueOf() { body(this); return "text " + 1 } })`,
+		func(rt *quickjs.Runtime, v quickjs.Value) (any, error) {
+			b, err := v.AppendString(nil)
+			return string(b), err
+		}, "text 1"},
 	{"Value.Float", `({ [Symbol.toPrimitive](hint) { body(this); return hint + 1 === "number1" ? "0x" + 10 : 0 } })`,
 		func(rt *quickjs.Runtime, v quickjs.Value) (any, error) { return v.Float(), nil }, "16"},
 	{"Value.Equal", `({ valueOf() { body(this); return "one " + 1 } })`,

@@ -154,6 +154,36 @@ func TestValuesOfTheHostsBesideACollection(t *testing.T) {
 	}
 }
 
+// The text of a string that compiled code has grown lies beside others in a table on Go's
+// heap, which a collection changes: who reads the text has the runtime. Who does not is a
+// race that the race detector finds here in a build with the JIT.
+func TestTextsBesideACollection(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New(quickjs.WithJIT())
+	defer rt.Close()
+	collectedAllTheWhile(rt)
+	if _, err := rt.Eval(`function grow() { let s = ""; for (let i = 0; i < 30; i++) s += "0123456789"; return s }
+		for (let i = 0; i < 20000; i++) grow()`); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("0123456789", 30)
+	var text []byte
+	for i := range 20 {
+		grown, err := rt.Eval("(() => { const kept = grow(); for (let i = 0; i < 1000; i++) grow(); return kept })()")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 0 {
+			text, err = grown.AppendString(text[:0])
+		} else {
+			text = append(text[:0], grown.String()...)
+		}
+		if err != nil || string(text) != want {
+			t.Fatalf("%q, %v; want %q", text, err, want)
+		}
+	}
+}
+
 // A runtime that is left alone gives back what its script let go of, without a call of
 // the host's, once and no more; and collectedAllTheWhile, which the tests above go by,
 // does collect.

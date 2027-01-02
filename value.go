@@ -280,6 +280,9 @@ func (v Value) IsArray() bool {
 // For the same reason it is "<closed>" where the value cannot be read any more:
 // of a string, a symbol, an object or a large BigInt, once the runtime is closed
 // or the value released.
+//
+// Each call makes a Go string. AppendString writes into a buffer of the host's,
+// and returns an error in place of a placeholder.
 func (v Value) String() string {
 	if v.rt == nil {
 		return "0" // the zero Value
@@ -301,23 +304,98 @@ func (v Value) String() string {
 		}
 		return v.rt.StrCopyGo(s)
 	}
+	if text, ok := v.ownText(); ok {
+		return text
+	}
+	return closedText // the runtime was closed since
+}
+
+// ownText is the text of a value that lies in the Value itself, which is readable once
+// the runtime is closed.
+func (v Value) ownText() (string, bool) {
 	switch v.v.Kind() {
 	case vm.KindUndefined:
-		return "undefined"
+		return "undefined", true
 	case vm.KindNull:
-		return "null"
+		return "null", true
 	case vm.KindBool:
-		return strconv.FormatBool(v.v.BoolValue())
+		return strconv.FormatBool(v.v.BoolValue()), true
 	case vm.KindNumber:
-		return jsnum.FormatFloat(v.v.Number())
+		return jsnum.FormatFloat(v.v.Number()), true
 	case vm.KindBigInt:
 		if !v.v.IsHeapBigInt() {
 			text := v.rt.ValueBigIntText(v.v)
 			v.keep()
-			return text
+			return text, true
 		}
 	}
-	return closedText // the runtime was closed since
+	return "", false
+}
+
+// AppendString appends the value's string form to b and returns the extended
+// slice. The text is String's, byte for byte, and no Go string is made of it: a
+// host that reads many strings uses one buffer for all,
+//
+//	buf, err = v.AppendString(buf[:0])
+//
+// and a string for which b has room allocates nothing on Go's heap. Half a
+// surrogate pair, which a script's string may have, is three bytes that are no
+// valid UTF-8.
+//
+// Where String has a placeholder AppendString returns an error, and b as it
+// was: what the conversion throws, of a symbol or an object whose toString
+// throws, as an *Error, and ErrClosed once the runtime is closed or the value
+// released. An object's toString has run before anything is appended.
+func (v Value) AppendString(b []byte) ([]byte, error) {
+	if v.rt == nil {
+		return append(b, '0'), nil // the zero Value
+	}
+	if v.refused() {
+		return b, v.closedErr()
+	}
+	if v.v.IsString() {
+		return v.appendText(b), nil
+	}
+	return v.appendConverted(b)
+}
+
+// appendText is AppendString of a string that is not refused.
+func (v Value) appendText(b []byte) []byte {
+	s := v.v.String()
+	if !v.rt.StrFlat(s) {
+		v.rt.BeginUse() // it is in pieces, or beside others in a table
+		defer v.rt.EndUse()
+	}
+	b = v.rt.Heap().AppendString(b, heap.Ref(s))
+	v.keep()
+	return b
+}
+
+// appendConverted is AppendString of any other value.
+func (v Value) appendConverted(b []byte) (out []byte, err error) {
+	out = b
+	var g vm.EntryGuard
+	host, ok := v.enterHost(true, &g)
+	if !ok {
+		text, ok := v.ownText()
+		if !ok {
+			return b, v.closedErr()
+		}
+		return append(b, text...), nil
+	}
+	defer g.ExitTo(&err)
+	s, err := v.rt.ToString(v.v)
+	if host != nil && host.closed {
+		v.rt.ReleaseClosed()
+		g.Complete()
+		return b, ErrClosed
+	}
+	if err != nil {
+		g.Complete()
+		return b, wrapThrown(v.rt, err)
+	}
+	g.Complete()
+	return v.rt.Heap().AppendString(b, heap.Ref(s)), nil
 }
 
 // Bool returns the value's truthiness, as a condition would treat it. Of a value

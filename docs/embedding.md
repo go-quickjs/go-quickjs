@@ -472,6 +472,9 @@ What else helps where there are more than a few:
   its buffer, which `Bytes` gives.
 - What it needs only now and then stays in the script: it holds the one array, reads
   an element with `Index` when it needs it, and keeps nothing of it.
+- `String` makes a Go string at each call. A host that reads many strings and keeps
+  none has them written into one buffer, `buf, err = v.AppendString(buf[:0])`, and a
+  string that fits in it takes nothing of Go's heap.
 
 ```go
 var people []struct {

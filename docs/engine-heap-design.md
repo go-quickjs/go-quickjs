@@ -2110,7 +2110,7 @@ What the public entries hold over a script's or a host's code:
 | `Serialize` | getters, the codec | what it reads | the objects met, by where they lie; what it transfers; a `Map`'s entries | `hold`, `holdValues`, handles |
 | `Deserialize` | the codec's `Revive` | the object it fills | what is made so far | `HoldValues` |
 | `Await` | a `then` getter, jobs | the promise | | what the host has of it, until the end (`KeepAlive`) |
-| `Get`, `Set`, `Index`, `Len`, `String`, `Float`, `Equal`, `Error.Stack`, `Promise.Resolve` | a getter, a setter, a trap, a conversion | the receiver, what it is given | | the stack |
+| `Get`, `Set`, `Index`, `Len`, `String`, `AppendString`, `Float`, `Equal`, `Error.Stack`, `Promise.Resolve` | a getter, a setter, a trap, a conversion | the receiver, what it is given | | the stack |
 
 `TestEntriesKeepWhatTheyHave` calls each with a script that drops what it can reach and
 has both collectors run.

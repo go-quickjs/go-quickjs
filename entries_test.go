@@ -35,7 +35,7 @@ var runScript = []string{
 	"Runtime.Serialize",
 	"Runtime.ThrowError", "Runtime.ThrowEvalError", "Runtime.ThrowRangeError", "Runtime.ThrowReferenceError",
 	"Runtime.ThrowSyntaxError", "Runtime.ThrowTypeError", "Runtime.ThrowURIError", "Runtime.Try",
-	"Value.Await", "Value.Call", "Value.CallContext", "Value.CallWithThis", "Value.CallWithThisContext",
+	"Value.AppendString", "Value.Await", "Value.Call", "Value.CallContext", "Value.CallWithThis", "Value.CallWithThisContext",
 	"Value.Decode", "Value.Equal", "Value.Float", "Value.Get", "Value.Index", "Value.Int", "Value.Keys",
 	"Value.Len", "Value.New", "Value.Set", "Value.String",
 }
@@ -330,6 +330,16 @@ var noEntry = []struct {
 		func(_ *quickjs.Runtime, v quickjs.Value) (string, error) { return v.String()[98:102], nil }, "xxyy"},
 	{"Value.String of a number", "a primitive's text", "1.5",
 		func(_ *quickjs.Runtime, v quickjs.Value) (string, error) { return v.String(), nil }, "1.5"},
+	{"Value.AppendString of a string joined of pieces", "writes its text after the host's", `"x".repeat(100) + "y".repeat(100)`,
+		func(_ *quickjs.Runtime, v quickjs.Value) (string, error) {
+			b, err := v.AppendString(nil)
+			return string(b[98:102]), err
+		}, "xxyy"},
+	{"Value.AppendString of a number", "a primitive's text", "1.5",
+		func(_ *quickjs.Runtime, v quickjs.Value) (string, error) {
+			b, err := v.AppendString(nil)
+			return string(b), err
+		}, "1.5"},
 	{"Value.Get of a data property", "reads a value", "({ b: 'read' })",
 		func(_ *quickjs.Runtime, v quickjs.Value) (string, error) {
 			b, err := v.Get("b")

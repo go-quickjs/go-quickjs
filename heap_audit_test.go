@@ -40,6 +40,7 @@ func TestHeapAuditedHostEntries(t *testing.T) {
 		"Value.Len":             true,
 		"Value.Keys":            true,
 		"Value.String":          true,
+		"Value.appendConverted": true, // AppendString's, of what is no string
 		"Value.Float":           true,
 		"Value.Equal":           true,
 		"Value.Decode":          true,

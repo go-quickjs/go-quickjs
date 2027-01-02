@@ -1,6 +1,10 @@
 package heap
 
-import "unsafe"
+import (
+	"runtime"
+	"slices"
+	"unsafe"
+)
 
 // Walk visits what the heap's roots lead to, a step at a time, for whoever
 // draws the graph of it: a snapshot of the heap for DevTools. It is the walk by
@@ -88,6 +92,23 @@ func (h *Heap) StoresOf(obj Ref) (elems, props Ref) {
 func (h *Heap) RopeOf(ref Ref) (left, right Ref) {
 	s := (*ConsStringObj)(h.cage.ptrAt(ref))
 	return s.Left, s.Right
+}
+
+// AppendString appends the text of the string ref to b, the bytes that CopyGo gives, and
+// returns the longer slice. It writes none of b's own bytes, and b grows once at the most.
+func (h *Heap) AppendString(b []byte, ref Ref) []byte {
+	if ref == RefNull {
+		return b
+	}
+	if s, ok := h.StringFlatView(ref); ok {
+		b = append(b, s...)
+	} else {
+		at, n := len(b), int((*StringHeader)(h.cage.ptrAt(ref)).ByteLen)
+		b = slices.Grow(b, n)[:at+n]
+		h.writeStringBytesEnd(b[at:], ref)
+	}
+	runtime.KeepAlive(h.cage.owner)
+	return b
 }
 
 // PayloadBytes is what the payload of ref's own is charged for, 0 without one.
