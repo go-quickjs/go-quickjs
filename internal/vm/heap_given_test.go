@@ -446,9 +446,11 @@ func (g *givenRanges) given(base uintptr, size uint64) {
 	if *n++; !stack && !g.all && !deep && !slices.Contains([]int{1, 2, 5, 20, 50}, *n) && !(g.ending && *n%16 == 0) {
 		return
 	}
-	if g.looks++; stack && g.dead {
+	if g.looks++; stack && g.dead || builtWithCheckptr() {
 		// The states of the frames that were left are nowhere but in those: this is the
-		// mark that addrwait has the range wait for (GiveLate).
+		// mark that addrwait has the range wait for (GiveLate). A build with checkptr=2
+		// moves each variable to Go's heap whose address is made an unsafe.Pointer, the
+		// header of a slice of values among them, which is dead as its function returns.
 		runtime.GC()
 	}
 	d := g.read(uint64(base), size)
