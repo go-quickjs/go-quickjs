@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"context"
 	"runtime"
 	"testing"
 )
@@ -202,7 +203,9 @@ const holderMethodPrototype = `
 	var obj = create()
 `
 
-const holderMethodSetup = holderMethodPrototype + `
+const holderMethodSetup = holderMethodPrototype + holderMethodWork
+
+const holderMethodWork = `
 	function work(o, n) {
 		var sum = 0
 		for (var i = 0; i < n; ++i) sum += o.method()
@@ -475,4 +478,158 @@ func TestJITHolderMethodExit(t *testing.T) {
 		t.Fatal("prototype write left the old method protected")
 	}
 	jitCallForTest(t, r, "use(obj, 2)", 97)
+}
+
+// A megamorphic write can find the slot by scanning a small table.
+// It must leave the first overwrite to Go even if it has never seen
+// the prototype before. The method read depends on that overwrite.
+func TestJITSmallMethodScan(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, holderTableSetup+`
+		const others = Array.from({length: 12}, (_, i) =>
+			({["p" + i]: i, method: null}))
+		function write(n, o) {
+			for (let i = 0; i < n; i++) {
+				let target = i + 1 === n ? o : others[i % others.length]
+				target.method = replacement
+			}
+			return n
+		}
+		function replacement() { return 7 }
+	`)
+	both.agree(t, "work(obj, 2000)", "write(2000, others[0])", "write(2000, others[1])")
+	r := both.jit
+	e := jitNativeForTest(t, r, "work")
+	jitNativeForTest(t, r, "write")
+	p, err := r.Run(compileForTest(t, "Parent.prototype"))
+	if err != nil || !p.IsObject() || !r.objShape(p.Object()).pristine {
+		t.Fatalf("small method table not protected: %v, %v", p, err)
+	}
+	jitCallForTest(t, r, "write(100, Parent.prototype)", 100)
+	if !e.invalid || r.objShape(p.Object()).pristine {
+		t.Fatal("the first overwrite left the method protected")
+	}
+	jitCallForTest(t, r, "work(obj, 100)", 700)
+}
+
+// A store to a layout checked before a call of Go that runs no script
+// compares nothing after it. Such a call may be the first to take the
+// object as a prototype, and Go would not hear of the store: the object's
+// methods stay without protection.
+func TestJITMethodStoreAfterGo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, between string }{
+		{"has", "sum += k in o ? 2 : 1"},
+		{"poll", "sum += 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, `
+				const first = function () { return 1 }, second = function () { return 2 }
+				const keys = Array.from({length: 40}, (_, i) => "k" + i)
+				function made() { return {method: first, other: first} }
+				function on(p) { const o = {}; Object.setPrototypeOf(o, p); return o }
+				function work(p, o, n, k) {
+					let sum = 0
+					p.method = first
+					for (let i = 0; i < n; i++) {
+						`+tc.between+`
+						p.method = second
+					}
+					return sum
+				}
+				for (let i = 0; i < 400; i++) {
+					const o = {method: 1}
+					o[keys[i % 40]] = i
+					work(made(), o, 20, "method")
+				}
+				let p = made(), o = on(p)`)); err != nil {
+				t.Fatal(err)
+			}
+			jitNativeForTest(t, r, "work")
+			v, err := r.Run(compileForTest(t, "p"))
+			if err != nil || !v.IsObject() {
+				t.Fatalf("p: %v, %v", v, err)
+			}
+			p := v.Object()
+			was := r.objShape(p)
+			if was.unique {
+				t.Fatal("the object has a layout of its own before it is a prototype's")
+			}
+			n := "3"
+			if tc.name == "poll" {
+				// As a compile asked for at the poll takes it.
+				n = "1e6"
+				done := make(chan struct{})
+				close(done)
+				r.SetContext(askedContext{context.Background(), done, func() {
+					if r.objShape(p) == was && r.jit.layoutsHeld {
+						r.optimizeAsPrototype(p)
+						r.ensureProtoShape(p)
+					}
+				}})
+			}
+			code := jitRegEntryForTest(r, "work").code
+			if _, err := r.Run(compileForTest(t, "work(p, o, "+n+`, "method")`)); err != nil {
+				t.Fatal(err)
+			}
+			if e := jitRegEntryForTest(r, "work"); e.code != code || e.invalid {
+				t.Fatal("the code was left for another")
+			}
+			s := r.objShape(p)
+			if s == was || !s.unique {
+				t.Fatal("no call of Go gave the prototype a layout of its own")
+			}
+			if s.pristine {
+				t.Fatal("the methods are protected, and were written without a word to Go")
+			}
+			jitCallForTest(t, r, "o.method()", 2)
+		})
+	}
+}
+
+// A computed key's read remembers what it finds up the chain, and may be a
+// call of native code's that goes by layouts it has checked: it protects no
+// prototype, and leaves what held them as it was. A name's read, which no
+// such call makes, protects the same one.
+func TestJITKeyedFillProtectsNothing(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	j := r.jitState() // whether or not anything is compiled
+	made := func() (o, p Object) {
+		v, err := r.Run(compileForTest(t, `(() => {
+			function F() {}
+			F.prototype = {method: function () {}, other: function () {}}
+			return new F
+		})()`))
+		if err != nil || !v.IsObject() {
+			t.Fatalf("o: %v, %v", v, err)
+		}
+		return v.Object(), r.objProto(v.Object())
+	}
+	method, absent := r.atoms.intern("method"), r.atoms.intern("absent")
+	for _, key := range []Atom{method, absent} {
+		for _, held := range []bool{false, true} {
+			o, p := made()
+			if s := r.objShape(p); !s.unique || s.seen() || s.pristine {
+				t.Fatalf("the prototype's layout: unique %v, seen %v, protected %v", s.unique, s.seen(), s.pristine)
+			}
+			j.layoutsHeld = held
+			_, ok := r.jitKeyedRead(Obj(o), Str(r.newString(r.atoms.name(key))))
+			was := j.layoutsHeld
+			j.layoutsHeld = false
+			if !ok || was != held {
+				t.Errorf("%s, held %v: read %v, held after it %v", r.atoms.name(key), held, ok, was)
+			}
+			if r.objShape(p).pristine {
+				t.Errorf("%s, held %v: the prototype is protected", r.atoms.name(key), held)
+			}
+		}
+		o, p := made()
+		if r.sharedProp(o, key, true); !r.objShape(p).pristine {
+			t.Errorf("%s: a name's read protects the prototype no more, and this test shows nothing", r.atoms.name(key))
+		}
+	}
 }

@@ -52,6 +52,8 @@ const (
 	// was found by the layout it had is where it was, and a write that adds
 	// a property, which alone names the layout to come, compares the
 	// object's whatever was checked before (checksShape, mir's addAlong).
+	// A write of a property there compares nothing after it, so Go protects
+	// no prototype's methods in such a call (the VM's layoutsHeld).
 	LayoutsOwn
 	// LayoutsKept changes none.
 	LayoutsKept

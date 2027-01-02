@@ -159,6 +159,7 @@ var jitEncoding = abi.Encoding{
 	FlagRecord:         uint8(objElemRecord >> 8),
 	FlagWatched:        uint8(objElemsWatched >> 8),
 	ShapeUnique:        int32(unsafe.Offsetof(shape{}.unique)),
+	ShapePristine:      int32(unsafe.Offsetof(shape{}.pristine)),
 	ShapeSide:          int32(unsafe.Offsetof(shape{}.side)),
 	SideForIn:          int32(unsafe.Offsetof(shapeSide{}.forIn)),
 	EnumKeys:           int32(unsafe.Offsetof(forInKeys{}.keys)),
@@ -3386,67 +3387,10 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		}
 		return true
 	case ssa.GoPoll:
-		// A debugger's interrupt may stop and show the frames, which the
-		// exit makes; stress (QJS_JIT_STRESS's budget) wants the exits.
-		s, stamp, own := r.jit, r.edgeStamp, false
-		if r.debug != nil || r.jitStress.budget != 0 {
-			return false
-		}
-		if idx := int(jitLevelOf(ctx).Index()); jitLevelOf(ctx).Live() == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && !r.jitRegRunCallee(ctx) {
-			// The run's own level's poll, not a native callee's whose
-			// words its context holds (jitRegRunCallee).
-			run := &s.regRuns[idx]
-			own = true
-			if ne := r.jitRegReplacedBy(run.f, run.c, run.e); ne != nil {
-				// The run's code replaced meanwhile: the loop leaves at its
-				// header where the new code's code for it is there to go on
-				// in (jitRegPollOSR), and goes on natively otherwise.
-				if r.jitRegPollOSR(run, ne, ctx) {
-					return false
-				}
-			} else if e := run.e; e != nil && e.life != nil && e.life.reopt && !e.invalid {
-				// Register code that learned what to be compiled again for
-				// (jitRegReopt), at a call of Go its loop goes on after: the
-				// loop leaves at its header (abi.ExitPoll), where its work is
-				// counted toward the code's budget and the code compiled again
-				// once that is due, the loop going on in the new code
-				// (jitRegLeft), as V8's back edges spend its interrupt
-				// budget. Never leaving, a loop that runs a whole invocation
-				// natively had made each construction it learned by Go to the
-				// end.
-				return false
-			} else {
-				run.awaited = 0
-			}
-		}
-		r.fillEdges(s.backEdgeBudget())
-		s.budgets++
-		if r.checkInterruptPoll() != nil {
-			return false
-		}
-		r.safepointGC()
-		r.jitRegRehome(ctx)
-		r.jitPollSweep(ctx)
-		// The loop goes on without asking whether its code still holds, as
-		// a call of Go that may run script does (jitLazyFrames): nothing a
-		// poll does breaks a dependency of code (jitDepsBreak) -- neither
-		// the budgets, the baseline tier's batches, the memory limit's walk
-		// and the flush, nor a compile asked for or finished here, which
-		// may give a prototype a layout of its own, one no chain's cell is
-		// kept of yet. No script and no host's function runs but the
-		// context's Err, which ends the run. A poll may leave the code
-		// marked invalid all the same, with code for one of its loops a
-		// dependency of which broke while it was compiled
-		// (jitRegInvalidate): the loop goes on, rightly, as what its own
-		// code depends on holds, and leaves at its next call of Go that may
-		// run script.
-		if jitPollCheck != nil {
-			jitPollCheck(r, ctx)
-		}
-		if jitEdgesSpared[struct{}](r) && (own || !jitRunAwaitsPoll[struct{}](r)) {
-			r.edgeStamp = stamp
-		}
-		return true
+		r.jit.layoutsHeld = true
+		ok := r.jitGoPoll(ctx)
+		r.jit.layoutsHeld = false
+		return ok
 	case ssa.GoRandom:
 		// Math.random's cache, found empty: filled again, its next number
 		// the result -- never from a host's source, which invalidates the
@@ -3460,6 +3404,72 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		return jitGoMathOp(ctx, ssa.GoOp(ctx.GoOp&0xff))
 	}
 	return false
+}
+
+// jitGoPoll is a poll of a loop's or an entry's that native code goes on
+// after (ssa.GoPoll). It reports false where the code is to leave instead.
+func (r *Runtime) jitGoPoll(ctx *abi.Context) bool {
+	// A debugger's interrupt may stop and show the frames, which the
+	// exit makes; stress (QJS_JIT_STRESS's budget) wants the exits.
+	s, stamp, own := r.jit, r.edgeStamp, false
+	if r.debug != nil || r.jitStress.budget != 0 {
+		return false
+	}
+	if idx := int(jitLevelOf(ctx).Index()); jitLevelOf(ctx).Live() == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && !r.jitRegRunCallee(ctx) {
+		// The run's own level's poll, not a native callee's whose
+		// words its context holds (jitRegRunCallee).
+		run := &s.regRuns[idx]
+		own = true
+		if ne := r.jitRegReplacedBy(run.f, run.c, run.e); ne != nil {
+			// The run's code replaced meanwhile: the loop leaves at its
+			// header where the new code's code for it is there to go on
+			// in (jitRegPollOSR), and goes on natively otherwise.
+			if r.jitRegPollOSR(run, ne, ctx) {
+				return false
+			}
+		} else if e := run.e; e != nil && e.life != nil && e.life.reopt && !e.invalid {
+			// Register code that learned what to be compiled again for
+			// (jitRegReopt), at a call of Go its loop goes on after: the
+			// loop leaves at its header (abi.ExitPoll), where its work is
+			// counted toward the code's budget and the code compiled again
+			// once that is due, the loop going on in the new code
+			// (jitRegLeft), as V8's back edges spend its interrupt
+			// budget. Never leaving, a loop that runs a whole invocation
+			// natively had made each construction it learned by Go to the
+			// end.
+			return false
+		} else {
+			run.awaited = 0
+		}
+	}
+	r.fillEdges(s.backEdgeBudget())
+	s.budgets++
+	if r.checkInterruptPoll() != nil {
+		return false
+	}
+	r.safepointGC()
+	r.jitRegRehome(ctx)
+	r.jitPollSweep(ctx)
+	// The loop goes on without asking whether its code still holds, as
+	// a call of Go that may run script does (jitLazyFrames): nothing a
+	// poll does breaks a dependency of code (jitDepsBreak) -- neither
+	// the budgets, the baseline tier's batches, the memory limit's walk
+	// and the flush, nor a compile asked for or finished here, which
+	// may give a prototype a layout of its own, one no chain's cell is
+	// kept of yet. No script and no host's function runs but the
+	// context's Err, which ends the run. A poll may leave the code
+	// marked invalid all the same, with code for one of its loops a
+	// dependency of which broke while it was compiled
+	// (jitRegInvalidate): the loop goes on, rightly, as what its own
+	// code depends on holds, and leaves at its next call of Go that may
+	// run script.
+	if jitPollCheck != nil {
+		jitPollCheck(r, ctx)
+	}
+	if jitEdgesSpared[struct{}](r) && (own || !jitRunAwaitsPoll[struct{}](r)) {
+		r.edgeStamp = stamp
+	}
+	return true
 }
 
 // jitGoMathOp runs the pure math stub ops (GoPow, GoMath, GoAtan2, GoHypot, GoMod).

@@ -5667,6 +5667,12 @@ func (c *a64Compiler) scanTable(v *ssa.Value, guard a64Guard, found, mega arm64.
 	c.a.LoadU32(a64C, p, c.enc.HeaderAux32)
 	noSh := c.a.NewLabel()
 	c.heapShapePtr(a64A, a64C, a64D, noSh)
+	if v.Op == ssa.OpPropWrite {
+		// The first write to a protected method must break its chain.
+		c.a.LoadU8(a64C, a64A, c.enc.ShapePristine)
+		c.a.CmpImm(a64C, 0, false)
+		guard.jump(arm64.NE)
+	}
 	c.a.Load(a64A, a64A, c.enc.ShapeKeys)
 	have := c.a.NewLabel()
 	c.a.B(have)

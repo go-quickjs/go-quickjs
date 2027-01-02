@@ -9,6 +9,19 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
+// holderPrototypes are prototypes of more methods than native code searches
+// itself and of two, whose table it does search.
+var holderPrototypes = []struct{ name, src string }{
+	{"many", holderMethodPrototype},
+	{"two", `
+		function C() { this.x = 1 }
+		var initial = function () { return 2 }
+		C.prototype.method = initial
+		function create() { return new C() }
+		var obj = create()
+	`},
+}
+
 // Every way a method of a protected prototype is written in place breaks the
 // chain before the store: code that left out the method's identity check is
 // invalid after it, and a call answers with what the slot has.
@@ -67,25 +80,27 @@ func TestJITHolderMethodWays(t *testing.T) {
 		{"swap", "obj.__proto__ = {method: next}"},
 		{"reviver", "JSON.parse('{\"a\":1,\"b\":2}', function (k, v) { if (k === 'a') this.b = C.prototype; return k === 'method' ? next : v })"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			both := jitBothForTest(t, holderMethodSetup+warm)
-			r := both.jit
-			both.agree(t, "work(obj, 2000)", "work(obj, 2000)")
-			v, err := r.Run(compileForTest(t, "C.prototype"))
-			if err != nil || !v.IsObject() || !r.objShape(v.Object()).pristine {
-				t.Fatalf("method table not protected: %v, %v", v, err)
-			}
-			e := jitRegEntryForTest(r, "work")
-			if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
-				t.Fatal("work has no code depending on the method's chain")
-			}
-			both.script(t, tc.write)
-			both.agree(t, "work(obj, 3)", "work(obj, 2000)", "work(obj, 2000)")
-			if !e.invalid && tc.name != "swap" {
-				t.Error("the write left the code valid")
-			}
-		})
+		for _, p := range holderPrototypes {
+			t.Run(tc.name+"/"+p.name, func(t *testing.T) {
+				t.Parallel()
+				both := jitBothForTest(t, p.src+holderMethodWork+warm)
+				r := both.jit
+				both.agree(t, "work(obj, 2000)", "work(obj, 2000)")
+				v, err := r.Run(compileForTest(t, "C.prototype"))
+				if err != nil || !v.IsObject() || !r.objShape(v.Object()).pristine {
+					t.Fatalf("method table not protected: %v, %v", v, err)
+				}
+				e := jitRegEntryForTest(r, "work")
+				if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
+					t.Fatal("work has no code depending on the method's chain")
+				}
+				both.script(t, tc.write)
+				both.agree(t, "work(obj, 3)", "work(obj, 2000)", "work(obj, 2000)")
+				if !e.invalid && tc.name != "swap" {
+					t.Error("the write left the code valid")
+				}
+			})
+		}
 	}
 }
 
@@ -132,9 +147,9 @@ func TestJITHolderMethodFromOutside(t *testing.T) {
 	}
 }
 
-// Native code writes a table it can search whole, or through an entry of a
-// cache, and tells nothing: neither such a table nor a layout a cache has
-// is protected, and one written is not protected again.
+// A prototype of methods alone is protected whatever their number. Native
+// code writes through an entry of a cache and tells nothing: a layout a
+// cache has is not protected, and one written is not protected again.
 func TestJITMethodsNotProtected(t *testing.T) {
 	t.Parallel()
 	const make = `
@@ -149,7 +164,9 @@ func TestJITMethodsNotProtected(t *testing.T) {
 		want      bool
 	}{
 		{"eight and the constructor", "fill(8)", true},
-		{"seven and the constructor", "fill(7)", false},
+		{"seven and the constructor", "fill(7)", true},
+		{"one and the constructor", "fill(1)", true},
+		{"one and a value", "fill(1); C.prototype.v = 1", false},
 		{"a value", "fill(9); C.prototype['v' + 0] = 1", false},
 		{"a getter", "fill(9); Object.defineProperty(C.prototype, 'g', {get: f})", false},
 		{"written before", "fill(9); for (var i = 0; i < 100; i++) store(C.prototype, f)", false},
@@ -176,7 +193,7 @@ func TestJITMethodsNotProtected(t *testing.T) {
 // leaves, and the turns after it call the new method.
 func TestJITHolderMethodBreaksAsker(t *testing.T) {
 	t.Parallel()
-	const src = holderMethodSetup + `
+	const src = holderMethodWork + `
 		var next = function () { return 7 }, objs = []
 		for (var k = 0; k < 24; k++) { var o = {}; o['q' + k] = 1; o.method = 0; objs.push(o) }
 		function setNamed(x, k, v) { x.method = v }
@@ -199,28 +216,30 @@ func TestJITHolderMethodBreaksAsker(t *testing.T) {
 			if inlined {
 				name = way + " inlined"
 			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				jitTestSwitch(t, func(jc *jitTestConfig) {
-					jc.noInline = func(fn *bytecode.Function) bool { return !inlined && fn.Name == "set"+way }
+			for _, p := range holderPrototypes {
+				t.Run(name+"/"+p.name, func(t *testing.T) {
+					t.Parallel()
+					jitTestSwitch(t, func(jc *jitTestConfig) {
+						jc.noInline = func(fn *bytecode.Function) bool { return !inlined && fn.Name == "set"+way }
+					})
+					both := jitBothForTest(t, p.src+src)
+					r, asks := both.jit, "asks"+way
+					for range 3 {
+						both.script(t, "for (var j = 0; j < 300; j++) "+asks+"(20, -1)")
+					}
+					e := jitRegEntryForTest(r, asks)
+					if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
+						t.Fatal("no valid code depends on the method's chain")
+					}
+					if got := slices.Contains(jitInlinedNamesForTest(r, asks), "set"+way); got != inlined {
+						t.Fatalf("the writer inlined: %v, want %v", got, inlined)
+					}
+					both.agree(t, asks+"(200, 150)", asks+"(200, -1)")
+					if !e.invalid {
+						t.Error("the write left the code valid")
+					}
 				})
-				both := jitBothForTest(t, src)
-				r, asks := both.jit, "asks"+way
-				for range 3 {
-					both.script(t, "for (var j = 0; j < 300; j++) "+asks+"(20, -1)")
-				}
-				e := jitRegEntryForTest(r, asks)
-				if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
-					t.Fatal("no valid code depends on the method's chain")
-				}
-				if got := slices.Contains(jitInlinedNamesForTest(r, asks), "set"+way); got != inlined {
-					t.Fatalf("the writer inlined: %v, want %v", got, inlined)
-				}
-				both.agree(t, asks+"(200, 150)", asks+"(200, -1)")
-				if !e.invalid {
-					t.Error("the write left the code valid")
-				}
-			})
+			}
 		}
 	}
 }

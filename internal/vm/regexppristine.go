@@ -1,9 +1,8 @@
 package vm
 
-// pristineMinProps is the fewest properties an object armPristine arms may
-// have: more than native code searches a table of for a write (abi.MaxScan),
-// which writes through no entry of a cache's, and so would not clear
-// pristine.
+// armPristine keeps the RegExp intrinsics outside the range of the
+// small-table write scan (abi.MaxScan). Ordinary method tables can be
+// smaller: the scan itself checks pristine before writing.
 const pristineMinProps = 8
 
 // armRealm is armPristine, which initRealm calls through it so that the

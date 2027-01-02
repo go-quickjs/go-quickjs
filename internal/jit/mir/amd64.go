@@ -14295,6 +14295,11 @@ func (c *compiler) scanTable(v *ssa.Value, guard guardTo, found, mega amd64.Labe
 	c.a.LoadIdx(scratchA, scratchC, scratchA, 8, 0)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	guard.jump(amd64.CondE)
+	if v.Op == ssa.OpPropWrite {
+		// The first write to a protected method must break its chain.
+		c.a.CmpMem8(scratchA, c.enc.ShapePristine, 0)
+		guard.jump(amd64.CondNE)
+	}
 	c.a.Load(scratchA, scratchA, c.enc.ShapeKeys)
 	mask, want := int32(c.enc.PropNotData), int32(0)
 	if v.Op == ssa.OpPropWrite {

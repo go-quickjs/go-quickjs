@@ -8559,12 +8559,17 @@ layout, as does compacting it. A reservation can move the table at the
 same layout, so `reserveTable` breaks the cell itself. A write can still replace a method in
 place. The code checks the target unless the chain also protects that
 method. An ordinary prototype of functions gets this protection when a cache
-first takes its unique layout (`armMethods`), with no
-cached writes to it and too many slots for a native write scan. As on
-RegExp.prototype, the first overwrite goes through Go. It breaks the
+first takes its unique layout (`armMethods`), with no cached writes to
+it. A native write that scans a small table checks the layout's
+`pristine` bit before using a slot. The first overwrite goes through
+Go, as on RegExp.prototype. It breaks the
 chains through that prototype before the store, and further writes need
-no such notice. A background snapshot copies the protected slots and
-keeps their objects alive. A single-case load with the expected object
+no such notice. Some calls of Go run no script but can give an object
+its own layout (`ssa.LayoutsOwn`). Native code goes by the layouts it
+checked before one, and its next store compares nothing. Go protects
+no methods in such a call (`layoutsHeld`), a poll's compile included.
+A background snapshot copies the protected slots and keeps their
+objects alive. A single-case load with the expected object
 needs no identity check (`methodIs`), but the call and its exits can
 still use the word. For a paired load into a register the guard checks
 the receiver as usual, then the load makes the protected method's tagged

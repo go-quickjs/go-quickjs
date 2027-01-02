@@ -2293,7 +2293,16 @@ func (r *Runtime) sharedProp(o Object, key Atom, named bool) (Value, bool) {
 	}
 	c := r.scratchOf(propCache{shape: noShape, ownShape: noShape})
 	learns := r.jitLearnsNow()
-	r.fillCacheOf(c, o, key, false, named)
+	if named {
+		r.fillCacheOf(c, o, key, false, true)
+	} else {
+		// Maybe native code's (ssa.GoIndex), past which it goes by layouts
+		// it has checked. Of a keyed read's ways this one alone comes to
+		// ensureProtoShape, which protects.
+		held := r.jitHoldLayouts(true)
+		r.fillCacheOf(c, o, key, false, false)
+		r.jitHoldLayouts(held)
+	}
 	r.jitLearnsBack(learns)
 	if c.fills == 0 {
 		return Undefined, false
@@ -2856,7 +2865,7 @@ func (r *Runtime) ensureProtoShape(o Object) *shape {
 	s := r.headShape(h)
 	if s != nil {
 		if !s.loose {
-			if jitBuilt && !s.seen() && s.unique && s.n > pristineMinProps && r.jitOn() {
+			if jitBuilt && !s.seen() && s.unique && s.n != 0 && r.jitOn() {
 				r.armMethods(o)
 			}
 			return s

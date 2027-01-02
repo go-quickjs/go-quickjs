@@ -2573,6 +2573,7 @@ type Encoding struct {
 	ExternSlotData    int32
 	ShapeRecordID     int32
 	ShapeLen          int32
+	ShapePristine     int32 // a write must invalidate protected methods
 	FlagLogged        uint8
 	FlagCarded        uint8
 	FlagHasExtern     uint8

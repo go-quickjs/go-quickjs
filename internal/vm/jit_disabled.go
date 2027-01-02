@@ -499,3 +499,6 @@ type randomCell struct{}
 func jitRandomSourced(*mathRandom) {}
 
 func (*Runtime) armMethods(Object) {}
+
+// jitHoldLayouts is false: no native code goes by layouts.
+func (*Runtime) jitHoldLayouts(bool) bool { return false }

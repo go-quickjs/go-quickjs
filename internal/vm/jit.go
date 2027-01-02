@@ -2877,6 +2877,16 @@ type jitState struct {
 	// kept from one time to the next, empty between. Past the fields the
 	// handlers read.
 	callNames []jitCallName
+	// layoutsHeld is set while native code waits for a call of Go past which
+	// it goes by the layouts it checked before (ssa.LayoutsOwn): a store
+	// after it compares none, and so would not tell of a method it writes.
+	// Nothing is protected meanwhile (armMethods). A poll sets it, within
+	// which no script runs and so none is made again; a keyed read sets it
+	// where it fills a cache alone (sharedProp), which a compile at a poll
+	// may come to as well, and puts back what it found. The in operator
+	// needs none: what it remembers holds a chain's cell (chainCell), which
+	// gives a prototype a layout of its own and protects none.
+	layoutsHeld bool
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

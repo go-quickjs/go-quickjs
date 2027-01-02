@@ -166,15 +166,21 @@ func (r *Runtime) jitStableCell(p Object) *protoCell {
 
 // armMethods protects an ordinary prototype at the first use of its own
 // layout by a cache. No cache can yet write through the new layout.
-// As for RegExp.prototype, only a table too large for native code's write
-// scan qualifies. Its first overwrite goes through Go (writtenSlow), which
-// breaks the chains through it before changing a method.
+// A native write scan checks pristine before taking a slot. The first
+// overwrite goes through Go (writtenSlow), which breaks the chains
+// through the prototype before changing a method. It protects none while
+// native code goes by layouts it has checked (layoutsHeld): a store of
+// that code compares no more, so Go would not hear of it. A cache then
+// remembers the layout as it is, and it stays without protection.
 func (r *Runtime) armMethods(p Object) {
+	if r.jit != nil && r.jit.layoutsHeld {
+		return
+	}
 	s := r.objShape(p)
 	// An intrinsic armed by armPristine already has a side, which
 	// follows it across layout changes. Never rearm it as a method table.
 	if s == nil || !s.unique || s.loose || s.seen() || s.side != nil || r.shapes.building ||
-		s.n <= pristineMinProps || r.objClass(p) != ClassObject || r.objFlags(p)&objGlobalBindings != 0 {
+		s.n == 0 || r.objClass(p) != ClassObject || r.objFlags(p)&objGlobalBindings != 0 {
 		return
 	}
 	for i, v := range r.objVals(p) {
@@ -211,6 +217,14 @@ func (l jitPropLive) protoMethod(p Object, i int32) Object {
 		return v.Object()
 	}
 	return 0
+}
+
+// jitHoldLayouts sets whether native code goes by layouts it has checked
+// (layoutsHeld), and returns what it was.
+func (r *Runtime) jitHoldLayouts(on bool) bool {
+	was := r.jit.layoutsHeld
+	r.jit.layoutsHeld = on
+	return was
 }
 
 // methodsKept reports whether p is an ordinary object whose values are
