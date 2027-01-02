@@ -651,7 +651,7 @@ every package that one of them asks about, and read each selection of these once
 What it reads is source for a platform and tags, and where the compiler puts things there:
 the machine it runs on makes no difference. Its tests read the machine's own platform,
 or what `QUICKJS_ROOTCHECK` says: another of the list `builds` (`linux/386`); `all`, every
-build of that list, each platform in a process of its own, three at once in 13 GB, which
+build of that list, each platform in a process of its own, two at once, which
 fails unless every test that reads the module passed on each; or `samples`, none of the
 module, the packages under `testdata` alone. CI has one step that reads all, on Linux; the
 job with the newest Go reads `linux/amd64`, and every other step `samples`. A new test that

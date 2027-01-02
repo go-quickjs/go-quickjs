@@ -119,8 +119,9 @@ func TestEveryBuild(t *testing.T) {
 		done chan struct{}
 	}
 	runs := map[string]*run{}
-	// So many at once as there is memory for: a package's compile with -m uses one processor.
-	room := make(chan struct{}, 3)
+	// Two at once, each with a soft limit, for a machine with 16 GB: one has 2 to 3 GB live
+	// at its highest, and without the limit it grows to 6 before Go collects.
+	room := make(chan struct{}, 2)
 	for _, b := range builds {
 		if strings.Contains(b, " ") {
 			continue
@@ -133,7 +134,7 @@ func TestEveryBuild(t *testing.T) {
 			defer func() { <-room }()
 			began := time.Now()
 			cmd := exec.CommandContext(ctx, exe, "-test.v", "-test.run=^("+strings.Join(tests, "|")+")$")
-			cmd.Env = append(os.Environ(), "QUICKJS_ROOTCHECK="+b)
+			cmd.Env = append(os.Environ(), "QUICKJS_ROOTCHECK="+b, "GOMEMLIMIT=4GiB")
 			r.out, r.err = cmd.CombinedOutput()
 			r.took = time.Since(began)
 		}()
