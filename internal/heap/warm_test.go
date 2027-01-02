@@ -414,9 +414,14 @@ func TestWarmMemoryGivenBackInUse(t *testing.T) {
 				return
 			default:
 			}
-			now = now.Add(2 * warmIdle)
-			if !c.giveBackIdle(now) {
-				gone.Add(1)
+			// It gives back at the second of two looks between which the heap has not
+			// touched its spans. With one CPU the script's goroutine runs between two
+			// that let it, and touches them.
+			for range 2 {
+				now = now.Add(2 * warmIdle)
+				if !c.giveBackIdle(now) {
+					gone.Add(1)
+				}
 			}
 			runtime.Gosched()
 		}

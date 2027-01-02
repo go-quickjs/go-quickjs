@@ -96,6 +96,21 @@ func (a *asking) until(most int, keep func(*RootCell)) int {
 	return most
 }
 
+// untilItsOwn is until where how many it takes is judged. A cycle that another asks for, as
+// for what a test before has left dropped, has what was given before it done with: it begins
+// anew then, five times at the most. What a asks for runs none here.
+func (a *asking) untilItsOwn(t *testing.T, most int) int {
+	t.Helper()
+	for range 5 {
+		cycles := gopace.Cycles()
+		if n := a.until(most, nil); gopace.Cycles() == cycles {
+			return n
+		}
+	}
+	t.Fatal("a cycle that was not asked for here came amid each of five rounds")
+	return 0
+}
+
 // slack is by how many bytes a cycle may be asked for late: the distance is reckoned again
 // at each askAgain, as a value begins a group or askEvery is spent.
 const slack = askAgain + 2*askEvery + 128*256
@@ -111,7 +126,7 @@ func TestValuesAskForACycle(t *testing.T) {
 		if dist < askLeast || dist > 2*askLeast {
 			t.Fatalf("round %d: the distance is %d with next to nothing alive, want %d or little more", round, dist, askLeast)
 		}
-		n := uint64(a.until(1<<20, nil)) * a.h.hostRoots.weight()
+		n := uint64(a.untilItsOwn(t, 1<<20)) * a.h.hostRoots.weight()
 		if n+slack < dist || n > dist+slack {
 			t.Errorf("round %d: a cycle was asked for after %d bytes of values, want %d", round, n, dist)
 		}
@@ -217,7 +232,7 @@ func TestKeptValuesPutOffTheNext(t *testing.T) {
 	if sure, dist := a.h.hostRoots.sure, a.distance(); sure != n || dist < want {
 		t.Errorf("%d values are known to be kept and the distance is %d, want %d and %d", sure, dist, n, want)
 	}
-	if got := uint64(a.until(1<<22, nil)) * a.h.hostRoots.weight(); got+slack < want || got > want+want/4 {
+	if got := uint64(a.untilItsOwn(t, 1<<22)) * a.h.hostRoots.weight(); got+slack < want || got > want+want/4 {
 		t.Errorf("the next cycle is asked for after %d bytes of values, want %d", got, want)
 	}
 	runtime.KeepAlive(kept)

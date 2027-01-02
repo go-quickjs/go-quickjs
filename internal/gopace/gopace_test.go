@@ -659,7 +659,11 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 	}
 	of := func(n uint64) uint64 { return mulPercent64(n, percent[0].Value.Uint64()) }
 	alive := make([]byte, 64*mb)
-	runtime.GC()
+	quiet(t)
+	for range 2 { // the second forgets what was told while the first marked
+		runtime.GC()
+		Dropped(0)
+	}
 	if n := Goal(0, 0); n < of(64*mb) {
 		t.Errorf("the goal is %d with 64 MB alive on Go's heap, want %d at least", n, of(64*mb))
 	}
@@ -690,6 +694,7 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 	}
 	b.Close()
 	withNoCycle(func() {
+		Dropped(0) // forgets what was told before the last cycle
 		all = Goal(0, 0)
 		Dropped(16 * mb) // of 64 alive, for which no cycle is due
 		n = Goal(0, 0)
@@ -708,6 +713,9 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 // TestCollectOneAtATime has a second cycle refused while one is under way.
 func TestCollectOneAtATime(t *testing.T) {
 	// Serial: the one cycle asked for is the process's
+	quiet(t) // of what a test before this one had asked for,
+	Dropped(0)
+	quiet(t) // and of what was due after that
 	hold, ended := make(chan bool), make(chan bool)
 	if !Collect(func() { <-hold }, func() { ended <- true }) {
 		t.Fatal("no cycle under way, and one refused")
@@ -1133,6 +1141,9 @@ func TestLetBeginWaitsForItsOwn(t *testing.T) {
 // under a Hold, nor on a goroutine of Go's that runs cleanups or finalizers.
 func TestRun(t *testing.T) {
 	// Serial: runs cycles of Go's collector and counts them.
+	quiet(t) // of what a test before this one had asked for, which may have one with it,
+	Dropped(0)
+	quiet(t) // and of what was due after that
 	cycles := func() uint64 { all, _ := ran(); return all }
 	host, was := HostCycles(), cycles()
 	if !Run() || cycles() == was {

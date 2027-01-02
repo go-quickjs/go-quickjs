@@ -24,6 +24,7 @@ func TestCatchUp(t *testing.T) {
 	if gopace.Goal(0, 0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
+	runtime.GC() // or the goal is by what a test before this one had
 	// gate, while it is held, keeps h's own cycles from beginning.
 	var gate sync.Mutex
 	var begun atomic.Int32
@@ -686,6 +687,7 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 	if gopace.Goal(0, 0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
+	runtime.GC() // or the goal is by what a test before this one had
 	var gate sync.Mutex
 	var begun atomic.Int32
 	slow := func() { begun.Add(1); gate.Lock(); gate.Unlock(); runtime.GC() }

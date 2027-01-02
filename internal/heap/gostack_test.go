@@ -710,16 +710,19 @@ func TestStackScanSpare(t *testing.T) {
 // round stay until the last: each round's are made of memory anew, and not of
 // the stacks of the round before, or of a test's that ran before this one,
 // which hold no probe. Where Go had other memory at hand for all of them, as
-// where the package's other tests run beside, they end and it begins again.
+// stacks that the tests before have left, they end, a cycle of Go's takes those
+// that nobody has from it, and it begins again.
 func TestStackSpareIsAll(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC).
 	if goStackError() != nil {
 		t.Skip("the stack is not scanned here")
 	}
 	left, read := 0, 0
 	for tries := 0; tries < 100 && left == 0; tries++ {
 		l, r := stackSpareLeft()
-		left, read = left+l, read+r
+		if left, read = left+l, read+r; left == 0 {
+			runtime.GC()
+		}
 	}
 	if read != 0 {
 		t.Errorf("the first word a scan reads was not written by Go in %d goroutines", read)
