@@ -936,7 +936,7 @@ func turnsLookedAt(t *testing.T) uint64 {
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
 		runtime.GC() // whose end has them looked at
 		resting.mu.Lock()
-		done := (resting.turns >= turns || len(resting.settling) == 0) && !resting.going
+		done := (resting.settling.turns >= turns || len(resting.settling.of) == 0) && !resting.going
 		resting.mu.Unlock()
 		if done {
 			return turns
@@ -1024,6 +1024,279 @@ func TestSettledByTheTurns(t *testing.T) {
 			t.Fatal("a runtime that settles is kept alive")
 		}
 		goTurn(t, func() {})
+	}
+}
+
+// settlers are n runtimes that settle, each with its clock, and a list of them that the test
+// alone looks at, in turns of its own.
+func settlers(t *testing.T, n int) (rs []*Runtime, clocks []*idleTestClock, l *settlingList) {
+	l = &settlingList{}
+	for range n {
+		r := newTestRuntime(t, Config{})
+		c := newIdleTestClock(r)
+		c.run(t, r, `globalThis.last = Array.from({ length: 30000 }, (_, i) => ({ i })); last = 0`)
+		c.asked()
+		rs, clocks = append(rs, r), append(clocks, c)
+		l.of = append(l.of, settling{r: weak.Make(r), made: inUse})
+	}
+	return rs, clocks, l
+}
+
+// looked is how many of l's have been looked at in the turn.
+func (l *settlingList) looked(turn uint64) (n int) {
+	for _, s := range l.of {
+		if s.turn == turn {
+			n++
+		}
+	}
+	return n
+}
+
+// Runtimes that settle are not looked at while Go marks. Those that a mark comes before are in
+// the same turn, once it has ended, and they alone; and none is lost that came meanwhile.
+func TestSettlingWaitForTheMark(t *testing.T) {
+	// Serial: holds the collector, for a look may be in a mark once two cycles have ended.
+	defer holdCollectorNow(t)()
+	const n = 5
+	rs, clocks, l := settlers(t, n)
+	never, always := func() bool { return false }, func() bool { return true }
+	// order is the runtimes by their places.
+	order := func() (at []int) {
+		for _, s := range l.of {
+			at = append(at, slices.Index(rs, s.r.Value()))
+		}
+		return at
+	}
+	l.look(1, always)
+	if got := l.looked(1); got != 0 || l.turns != 0 {
+		t.Errorf("%d runtimes were looked at while Go marks, and the turn is taken for done: %v", got, l.turns == 1)
+	}
+	// A mark begins after two looks, and one more runtime comes to settle then.
+	more, _, _ := settlers(t, 1)
+	looks := 0
+	l.look(1, func() bool {
+		if looks++; looks == 3 {
+			l.of = append(l.of, settling{r: weak.Make(more[0]), made: inUse})
+		}
+		return looks > 2
+	})
+	rs = append(rs, more[0])
+	if got := l.looked(1); got != 2 || l.turns != 0 {
+		t.Errorf("%d runtimes were looked at before the mark, want 2; the turn is taken for done: %v", got, l.turns == 1)
+	}
+	if got := order(); !slices.Equal(got, []int{0, 1, 2, 3, 4, 5}) {
+		t.Errorf("the list has the runtimes %v, want each once", got)
+	}
+	// One that is looked at twice in a turn would be found at rest.
+	looks = 0
+	l.look(1, func() bool { looks++; return false })
+	if got := l.looked(1); looks != n-1 || got != n+1 || l.turns != 1 {
+		t.Errorf("%d looks once the mark has ended, want %d; %d runtimes looked at in all, want %d; the turn is done: %v",
+			looks, n-1, got, n+1, l.turns == 1)
+	}
+	l.look(1, func() bool { t.Error("looked at again in the turn"); return false })
+	for i, c := range clocks {
+		if got := c.asked(); len(got) != 0 {
+			t.Errorf("runtime %d asked for looks after %v in its first turn", i, got)
+		}
+	}
+	l.look(2, never)
+	for i, c := range clocks {
+		if got := c.asked(); !slices.Equal(got, []time.Duration{0}) {
+			t.Errorf("runtime %d asked for looks after %v once a turn has gone by without a use, want one at once", i, got)
+		}
+	}
+	if len(l.of) != 0 {
+		t.Errorf("%d runtimes settle that are at rest", len(l.of))
+	}
+	runtime.KeepAlive(rs)
+}
+
+// A look that panics takes none with it but the runtime it was at.
+func TestSettlingPastAPanic(t *testing.T) {
+	t.Parallel()
+	rs, clocks, l := settlers(t, 4)
+	l.look(1, func() bool { return false })
+	rs[1].idle.after = func(time.Duration, func()) { panic("a look's") }
+	func() {
+		defer func() {
+			if p := recover(); p != "a look's" {
+				t.Errorf("the panic is %v", p)
+			}
+		}()
+		l.look(2, func() bool { return false })
+	}()
+	if len(l.of) != 2 || l.of[0].r.Value() != rs[2] || l.of[1].r.Value() != rs[3] || l.turns == 2 {
+		t.Fatalf("%d runtimes are left to be looked at, want the two after it; the turn is taken for done: %v", len(l.of), l.turns == 2)
+	}
+	l.look(2, func() bool { return false })
+	for i, want := range []int{1, 0, 1, 1} {
+		if got := clocks[i].asked(); len(got) != want {
+			t.Errorf("runtime %d asked for looks after %v, want %d", i, got, want)
+		}
+	}
+	if len(l.of) != 0 || l.turns != 2 {
+		t.Errorf("%d runtimes settle yet; the turn is done: %v", len(l.of), l.turns == 2)
+	}
+	runtime.KeepAlive(rs)
+}
+
+// A runtime that is closed settles no more, though its host has it still.
+func TestSettlingNotOnceClosed(t *testing.T) {
+	t.Parallel()
+	rs, clocks, l := settlers(t, 2)
+	rs[0].Close()
+	rs[0].ReleaseClosed()
+	l.look(1, func() bool { return false })
+	if len(l.of) != 1 || l.of[0].r.Value() != rs[1] {
+		t.Errorf("%d runtimes settle, want the one that is not closed", len(l.of))
+	}
+	if got := clocks[0].asked(); len(got) != 0 {
+		t.Errorf("a closed runtime asked for looks after %v", got)
+	}
+	runtime.KeepAlive(rs)
+}
+
+// goTree is a tree of Go's, by which a mark takes its time.
+type goTree struct{ a, b *goTree }
+
+func newGoTree(depth int) *goTree {
+	if depth == 0 {
+		return &goTree{}
+	}
+	return &goTree{newGoTree(depth - 1), newGoTree(depth - 1)}
+}
+
+// inAMark has Go run a cycle and calls f as it marks. It reports whether it marked still as
+// that returned.
+func inAMark(f func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.GC()
+	}()
+	for !gopace.Marks() {
+		select {
+		case <-done:
+			return false
+		default:
+			runtime.Gosched()
+		}
+	}
+	f()
+	marked := gopace.Marks()
+	<-done
+	return marked
+}
+
+// Runtimes that their host has dropped go with Go's next cycle, though a turn ends just as
+// that begins to mark and has those that settle looked at.
+func TestDroppedGoThoughATurnEnds(t *testing.T) {
+	// Serial: forces collections, and holds the collector.
+	defer holdCollectorNow(t)()
+	own := newGoTree(20)
+	const n, rounds = 8, 3
+	for done, tries := 0, 0; done < rounds; tries++ {
+		if tries == 100*rounds {
+			t.Fatalf("%d looks of %d came while Go marked, want %d: the test sees nothing", done, tries, rounds)
+		}
+		var freed atomic.Int32
+		l := func() *settlingList {
+			rs, _, l := settlers(t, n)
+			for _, r := range rs {
+				runtime.AddCleanup(r, func(int) { freed.Add(1) }, 0)
+			}
+			return l
+		}()
+		turn, marked := uint64(0), false
+		func() {
+			beginLook(t)
+			var giveBack func()
+			turn, giveBack = settleAlone(l)
+			defer giveBack()
+			marked = inAMark(func() {
+				cycleOver() // it is to look once more, and so nobody else begins to
+				lookAtRestingOnce()
+			})
+			l = &settlingList{of: resting.settling.of, turns: turn - 1}
+		}()
+		if !marked {
+			continue
+		}
+		done++
+		// What is found dead Go tells of after the cycle.
+		for end := time.Now().Add(20 * time.Second); freed.Load() < n-1 && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		if got := freed.Load(); got < n-1 { // the stack may name one
+			t.Fatalf("%d of %d dropped runtimes went with the cycle", got, n)
+		}
+		l.look(turn, func() bool { return false })
+		if len(l.of) > 1 {
+			t.Errorf("%d of %d settle yet", len(l.of), n)
+		}
+	}
+	runtime.KeepAlive(own)
+}
+
+// Where Go always marks as the runtimes that settle are to be looked at, one that is at rest
+// is collected all the same, one that was dropped goes, and neither waits for the others: of
+// some of them a look may come between two marks each time.
+func TestSettlingWhereGoAlwaysMarks(t *testing.T) {
+	// Serial: forces collections, and holds the collector.
+	defer holdCollectorNow(t)()
+	rs, clocks, l := settlers(t, 3)
+	w := func() settling {
+		rs, _, l := settlers(t, 1)
+		_ = rs
+		return l.of[0]
+	}()
+	l.of = append(l.of, w)
+	used := rs[0] // the one that a look comes to between two marks
+	passed := func() {
+		for had := gopace.Passed(); gopace.Passed() == had; {
+			runtime.GC()
+			runtime.Gosched()
+		}
+	}
+	const most = 8 // two looks, before each of which two cycles are to be counted, and one may be in the count
+	left, firstAt := most+1, uint64(0)
+	for cycle := range most {
+		clocks[0].run(t, used, `last = {}`)
+		looks := 0
+		l.look(uint64(cycle+1), func() bool { looks++; return looks > 1 })
+		if len(l.of) == 1 {
+			left = cycle
+			break
+		}
+		if firstAt == 0 && l.looked(uint64(cycle+1)) > 1 {
+			firstAt = gopace.Passed()
+		}
+		passed()
+	}
+	if left > most {
+		t.Fatalf("%d runtimes settle yet after %d cycles, each of which marked as they were to be looked at", len(l.of), most)
+	}
+	t.Logf("at rest after %d cycles", left)
+	if n := gopace.Passed() - firstAt; n < 2 { // one that had been dropped since would be kept by each
+		t.Errorf("looked at again in a mark after %d cycles, want 2", n)
+	}
+	for i, c := range clocks {
+		want := []time.Duration{0}
+		if i == 0 {
+			want = nil
+		}
+		got := slices.DeleteFunc(c.asked(), func(d time.Duration) bool { return d != 0 })
+		if !slices.Equal(got, want) {
+			t.Errorf("runtime %d asked for looks after %v, want %v", i, got, want)
+		}
+	}
+	runtime.KeepAlive(rs)
+	for n := 0; w.r.Value() != nil; n++ {
+		if n == 20 {
+			t.Fatal("a dropped runtime is kept alive")
+		}
+		runtime.GC()
 	}
 }
 
@@ -1336,13 +1609,7 @@ func TestCycleAmidALook(t *testing.T) {
 	if _, err := entryRun(t, r, `globalThis.few = 1`); err != nil {
 		t.Fatal(err)
 	}
-	for free := false; !free; runtime.Gosched() {
-		resting.mu.Lock()
-		if free = !resting.going; free && !looksBegin() {
-			t.Error("a look is to begin amid none")
-		}
-		resting.mu.Unlock()
-	}
+	beginLook(t)
 	if !cycleOver() {
 		t.Error("no runtime is at rest")
 	}
@@ -1353,6 +1620,95 @@ func TestCycleAmidALook(t *testing.T) {
 		t.Error("the look goes on though no other cycle has ended")
 	}
 	runtime.KeepAlive(r)
+}
+
+// beginLook begins the process's look for the test to go on with, once there is none.
+func beginLook(t *testing.T) {
+	for free := false; !free; runtime.Gosched() {
+		resting.mu.Lock()
+		if free = !resting.going; free && !looksBegin() {
+			t.Error("a look is to begin amid none")
+		}
+		resting.mu.Unlock()
+	}
+}
+
+// endLook has the process's look that the test has begun end, and returns how many it was
+// to have follow.
+func endLook(t *testing.T) (looks int) {
+	for lookAtRestingOnce() {
+		if looks++; looks == 3 { // the last cycle before the hold may be told of only now
+			t.Fatal("the look goes on for ever")
+		}
+	}
+	return looks
+}
+
+// settleAlone has the runtimes of l, as if none had been looked at in the process's turn, be
+// all that its looks have, until the test gives it back its lists. That also ends the look,
+// which the test has begun, where the test has not. The test holds the collector, so that no
+// turn ends.
+func settleAlone(l *settlingList) (turn uint64, giveBack func()) {
+	turn = gopace.Turns()
+	for i := range l.of {
+		l.of[i].turn = turn - 1
+	}
+	resting.mu.Lock()
+	defer resting.mu.Unlock()
+	list, settling := resting.list, resting.settling
+	resting.list, resting.settling = nil, settlingList{of: l.of, turns: turn - 1}
+	return turn, func() {
+		resting.mu.Lock()
+		defer resting.mu.Unlock()
+		resting.settling.of = nil
+		for resting.going {
+			resting.mu.Unlock()
+			lookAtRestingOnce()
+			resting.mu.Lock()
+		}
+		resting.list, resting.settling = append(list, resting.list...), settling
+	}
+}
+
+// TestCycleAmidTheSettling: a cycle that ends while the runtimes that settle are looked
+// through, which the look has taken off their list, is not lost where no other runtime is at
+// rest. One that the cycle's mark came before has nothing else to wait for in the turn.
+func TestCycleAmidTheSettling(t *testing.T) {
+	// Serial: has the process's look as it is amid one, and its lists.
+	defer holdCollectorNow(t)() // and no turn ends
+	rs, _, l := settlers(t, 1)
+	beginLook(t)
+	turn, giveBack := settleAlone(l)
+	defer giveBack()
+	resting.settling.look(turn, func() bool {
+		if !cycleOver() {
+			t.Error("nobody waits for a cycle that ends amid the look")
+		}
+		return true
+	})
+	if got := resting.settling.looked(turn); got != 0 {
+		t.Error("the runtime was looked at while Go marks")
+	}
+	if !lookAtRestingOnce() {
+		t.Error("the look ends though a cycle has")
+	}
+	if got := resting.settling.looked(turn); got != 1 || resting.settling.turns != turn {
+		t.Errorf("%d runtimes were looked at once the mark had ended, want 1; the turn is done: %v", got, resting.settling.turns == turn)
+	}
+	// One that ends amid a look at nobody has one more follow, and the next is told to nobody.
+	resting.mu.Lock()
+	resting.settling.of = nil
+	resting.mu.Unlock()
+	if !cycleOver() {
+		t.Error("a cycle that ends amid a look is told to nobody")
+	}
+	if endLook(t) == 0 {
+		t.Error("the look ends though a cycle has amid it")
+	}
+	if cycleOver() {
+		t.Error("with no runtime at rest the next cycle is to be told of")
+	}
+	runtime.KeepAlive(rs)
 }
 
 // TestNeverLookedAt: a runtime that is not to be looked at is left alone as Go's cycles end

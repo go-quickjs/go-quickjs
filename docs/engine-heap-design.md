@@ -2561,6 +2561,7 @@ host's turns is few and known (`TestVerifyWeakReadsOfTurns`):
 |---|---|
 | Spare memory of the process's other heaps (`warmOver`), the lists of idle functions as they fill (`idleNote`, `jitNote`), dropped host values (`SweepDroppedHostRoots`) and the poll for Go's cycles (`PollGoGC`) | not while Go marks |
 | Idle functions at the end of the turn after a cycle (`idleLook`), the JIT's code of functions that are gone (`regDropGone`) | not while Go marks, but once a second cycle has ended: near a memory limit Go marks all the time |
+| The runtimes that are at rest, dropped ones among them, as a cycle or a turn ends (`lookAtResting`) | not while Go marks, but of each once a whole mark has gone by since it was last read |
 | Caches that the turn before let go of (`turnCachesTake`) | once a turn, for some turns after one that asked for them |
 | Collections of this heap: tables by function, the JIT's caches, layouts | each; one wait for each cycle of Go's at the most |
 | Compiles, installs and invalidations of the JIT; a table that doubles; a layout that a collection had let go of, at its next use | as they come |
@@ -2602,12 +2603,23 @@ busy machine is long before eight seconds have gone by. So the process has a sec
 clock, of what it allocates (`gopace.Turns`): a turn is over once both kinds of heap have
 allocated what lives on both. A runtime that nobody has used from one turn to the next is
 at rest, and is collected as above if it is worth it, or if a cycle of Go's has [passed it
-by](#values-a-host-has-dropped) (`settle`, `lookAtSettling`, `TestSettledByTheTurns`). No
+by](#values-a-host-has-dropped) (`settle`, `settlingList`, `TestSettledByTheTurns`). No
 cycle moves that clock (`TestTurns`), so that the cycle an idle collection asks for brings
 no other about; the collection itself allocates next to nothing. As many are collected at
 once as above, a quarter of the CPUs, however many are at rest. The eight seconds stand
-beside it, for a process that allocates nothing and so has no turns. The list has the
-runtimes by weak pointers, and a look at one keeps it for two of Go's cycles at the most.
+beside it, for a process that allocates nothing and so has no turns.
+
+The list has the runtimes by weak pointers, and most of what a host has dropped is on it.
+A turn ends as Go's next cycle is due, and with one CPU that marks by the time the list is
+looked at. Each read then would keep its runtime for the cycle, with all it has on Go's
+heap, and Go sets its next goal by what the cycle finds alive: 300 runtimes dropped one
+after another came to some 500 MB so, for some 180. So a runtime that a mark comes before is
+looked at once that has ended, in the same turn, and the others are not looked at again
+(`settlingList.look`, `TestSettlingWaitForTheMark`, `TestDroppedGoThoughATurnEnds`). Where
+Go marks each time, one is looked at in a mark once a whole one has gone by since it was
+last, or came to be asked for. That goes by the runtime and not by the list: where a look
+came to some between two marks each time, the others would wait for ever
+(`TestSettlingWhereGoAlwaysMarks`).
 
 **It gives back what the turn's end keeps**, too. `Runtime.GC` keeps the blocks of a
 nursery, for the script that may run next; after an idle collection four heaps of a

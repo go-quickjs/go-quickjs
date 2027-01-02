@@ -29,6 +29,8 @@ var testSwitchesAllowed = map[string]string{
 	"wasm/internal/engine.regTable": "the Go table's loop reads it directly",
 	"internal/vm.jitGCEpoch": "the JIT's count of the collector's cycles, which a test not run in " +
 		"parallel moves as a finalizer late from a collection does: one more cycle to every runtime",
+	"internal/vm.resting": "no switch but a list with its lock: the tests that set it are not parallel, " +
+		"have begun the process's look themselves, so that nobody else looks, and give it back though they fail",
 	// Algorithms' thresholds, which the package's own tests lower to run
 	// the large algorithms on small inputs: no runtime runs in their
 	// test binaries, whose tests are not parallel.

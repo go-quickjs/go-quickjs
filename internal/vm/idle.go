@@ -298,19 +298,26 @@ var resting struct {
 	at    int  // where it goes on
 	looks heap.Looks
 
-	// settling are those that are to be collected once nobody has used them from one
-	// turn of the process's to the next (settle), and turns is how many there had been as
-	// they were last looked at. That may be while Go marks: one that has been dropped is
-	// found unused at the second look and leaves the list, so that these looks keep it for
-	// two cycles at most.
-	settling []settling
-	turns    uint64
+	settling settlingList
 }
 
-// settling is a runtime with what it had allocated as it was last looked at.
+// settlingList are runtimes that are to be collected once nobody has used them from one turn
+// of the process's to the next (settle), and turns is how many there had been as all of them
+// had last been looked at. They are resting's lock's.
+type settlingList struct {
+	of    []settling
+	turns uint64
+}
+
+// settling is a runtime with what it had allocated as it was last looked at, and how many
+// turns there had been then. When it may be looked at again looks says, which is its own:
+// what has become of the others, of some of which a look may have come between two marks,
+// says nothing of whether a mark has gone by since this one was last named.
 type settling struct {
-	r    weak.Pointer[Runtime]
-	made uint64
+	r     weak.Pointer[Runtime]
+	made  uint64
+	turn  uint64
+	looks heap.Looks
 }
 
 // inUse is settling's made of a runtime not looked at yet, or that somebody had then.
@@ -345,11 +352,12 @@ func (r *Runtime) rests(look func()) {
 }
 
 // cycleOver is on Go's goroutine for cleanups, after a cycle. It reports whether the next
-// is to be told of too.
+// is to be told of too. Nobody waits where the lists are empty and nobody looks: a look has
+// the settling ones in its hands meanwhile, and the cycle may be the one they wait for.
 func cycleOver() bool {
 	resting.mu.Lock()
 	defer resting.mu.Unlock()
-	if len(resting.list) == 0 && len(resting.settling) == 0 {
+	if !resting.going && len(resting.list) == 0 && len(resting.settling.of) == 0 {
 		return false
 	}
 	if looksBegin() {
@@ -379,7 +387,7 @@ func lookAtResting() {
 
 // lookAtRestingOnce is lookAtResting for one cycle. It reports whether another has ended.
 func lookAtRestingOnce() (more bool) {
-	lookAtSettling()
+	resting.settling.look(gopace.Turns(), gopace.Marks)
 	passed := gopace.Passed()
 	resting.mu.Lock()
 	inMark := resting.looks.May(passed, true)
@@ -428,34 +436,59 @@ func (r *Runtime) settle() {
 	resting.mu.Lock()
 	if !r.idle.settles {
 		r.idle.settles = true
-		resting.settling = append(resting.settling, settling{weak.Make(r), inUse})
+		resting.settling.of = append(resting.settling.of, settling{r: weak.Make(r), made: inUse})
 	}
 	resting.mu.Unlock()
 }
 
-// lookAtSettling looks at each of the settling runtimes once, and has those collected
-// that are at rest: no more of them at a time than idleSlots has room for.
-func lookAtSettling() {
-	turns := gopace.Turns()
+// look looks at each of the runtimes once in a turn, turns being how many there have been,
+// and has those collected that are at rest: no more of them at a time than idleSlots has
+// room for. marks says whether Go marks.
+//
+// Most of what a host has dropped is among them, and a turn is over as Go's next cycle is
+// due. Read while Go marks, their weak pointers would keep them all for that cycle, with what
+// they have on Go's heap, and by what it finds alive Go sets when the next is due. So one that
+// a mark comes before waits for that mark's end, which comes here in the same turn, and is
+// looked at in a mark only once a whole one has gone by since it was last, or came here
+// (heap.Looks): one dropped is dead by then.
+func (s *settlingList) look(turns uint64, marks func() bool) {
+	passed := gopace.Passed()
 	resting.mu.Lock()
-	if turns == resting.turns {
+	if turns == s.turns {
 		resting.mu.Unlock()
 		return
 	}
-	resting.turns = turns
-	l := resting.settling
-	resting.settling = nil
+	l := s.of
+	s.of = nil
 	resting.mu.Unlock()
-	left := l[:0]
-	for _, s := range l {
-		if r := s.r.Value(); r != nil && r.settling(&s.made) {
-			left = append(left, s)
+	left, at, all := l[:0], 0, true
+	defer func() { // also where a look panics, whose runtime is on the list no more
+		resting.mu.Lock()
+		defer resting.mu.Unlock()
+		if all && at == len(l) {
+			s.turns = turns
 		}
+		left = append(left, l[at:]...)
+		clear(l[len(left):])
+		s.of = append(left, s.of...) // and those that have come meanwhile
+	}()
+	for at < len(l) {
+		x := l[at]
+		at++
+		if x.turn != turns {
+			if x.looks.May(passed, marks()) {
+				x.turn = turns
+				r := x.r.Value()
+				if r == nil || !r.settling(&x.made) {
+					continue
+				}
+				x.looks.Made()
+			} else {
+				all = false
+			}
+		}
+		left = append(left, x)
 	}
-	clear(l[len(left):])
-	resting.mu.Lock()
-	resting.settling = append(left, resting.settling...)
-	resting.mu.Unlock()
 }
 
 // settling looks whether the runtime has been used since it had allocated made, which it
