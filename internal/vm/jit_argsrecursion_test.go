@@ -52,3 +52,31 @@ func TestJITArgumentsInRecursion(t *testing.T) {
 	}
 	jitAgreesForTest(t, argsRecursionSetup, `run(2)`, `run(5)`)
 }
+
+// TestJITRecursiveWindow keeps the caller's arguments live as it writes
+// each callee's window. Vary the argument area on successive levels and
+// leave native code at the bottom with all the frames still on the stack.
+func TestJITRecursiveWindow(t *testing.T) {
+	t.Parallel()
+	both := jitBothForTest(t, `
+			function descend(n, x) {
+			let saved = arguments[arguments.length - 1]
+			if (!n) return x.value()
+			let y = n & 1 ? descend(n-1, x, 7, n) : descend(n-1, x, n)
+			return y + saved + arguments.length
+			}
+			let x = {value() {return 1}}
+			function run() { return descend(41, x, 3) }
+	`)
+	for range 150 {
+		both.script(t, "run()")
+	}
+	jitNativeForTest(t, both.jit, "descend")
+	both.agree(t, "run()")
+	both.script(t, "x.value = function() {return 5}")
+	both.agree(t, "run()")
+	both.script(t, "x.value = function() {throw new TypeError('bottom')}")
+	both.agree(t, "run()")
+	both.script(t, "x.value = function() {return 7}")
+	both.agree(t, "run()")
+}

@@ -6563,7 +6563,20 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// a frame Go makes for it (jitRegGoCallNested, jitRegUnwind) shows it
 	// in a stack trace, as the interpreter's does.
 	receiver := direct && site.Pool == 0 && !site.Super && !site.PlainThis && (site.ThisSlot >= 0 || site.Method && this < sp)
-	if win {
+	// At a plain call of one function, the callee's window starts a
+	// fixed distance from the caller's operands. Even a compact frame
+	// or one with an argument area has the same end from there.
+	plain := win && keepTop && callees == nil && plainWindow(site)
+	if plain {
+		window := c.snapshotDisp()
+		c.directOperand(v, v.Args[0], a64Stack, window)
+		for i := range site.Argc {
+			c.directOperand(v, v.Args[1+i], a64Stack, window+int32(2+i)*vs)
+		}
+		if n := windowSlots(site); windowPastCallee(sites, n) {
+			c.windowLeftRaise(int32(n))
+		}
+	} else if win {
 		// As amd64's: the callee's window past the VM's stack's top, in D,
 		// which pointerWord does not use, given the call's operands
 		// straight from where the code has them -- the function in its
@@ -6674,6 +6687,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		calleeSlot: calleeSlot,
 		this:       this,
 		win:        win,
+		plain:      plain,
 		direct:     direct,
 		receiver:   receiver,
 		inPlace:    true,
@@ -6809,6 +6823,7 @@ type a64CallSetup struct {
 	sp         int
 	calleeSlot int
 	this       int
+	plain      bool
 	win        bool
 	direct     bool
 	receiver   bool
@@ -6866,7 +6881,10 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = arm64.Reg(3), arm64.Reg(5), arm64.Reg(6), arm64.Reg(7), arm64.Reg(8)
 	if cs.win {
 		c.verifyNoNewTarget(top)
-		if !windowReady(t) {
+		if cs.plain {
+			c.a.AddImm(locals, a64Stack, int64(c.snapshotDisp()), true)
+			c.checkWindow(locals, tmp, top)
+		} else if !windowReady(t) {
 			c.callFrame(locals, tmp)
 		}
 		if t.Forward {
@@ -12134,6 +12152,20 @@ func (c *a64Compiler) startLabel() arm64.Label {
 		return c.enteredAt
 	}
 	return c.labels[c.entryAt(0).ID]
+}
+
+// checkWindow is amd64's: a trap where the window at window is not where the
+// VM's stack's top is. It uses a, b and the flags.
+func (c *a64Compiler) checkWindow(window, a, b arm64.Reg) {
+	if !c.enc.CheckRefs {
+		return
+	}
+	ok := c.a.NewLabel()
+	c.callFrame(a, b)
+	c.a.Cmp(a, window, true)
+	c.a.BCond(arm64.EQ, ok)
+	c.a.Word(0xD4200000) // BRK
+	c.a.Bind(ok)
 }
 
 // verifyNoNewTarget is amd64's, through r.
