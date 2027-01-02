@@ -4135,7 +4135,7 @@ func jitTestSwitch(t testing.TB, set func(*jitTestConfig)) {
 // test leaves out: jitMarkingForTest has native code see it marking.
 func jitCollectorHeldForTest(t *testing.T) {
 	t.Helper()
-	jitEpochOnce.Do(jitArmEpoch)
+	jitEpochOnce.Do(func() { jitArmEpoch(&jitEpochMark{}) })
 	holdCollector(t)
 	for epoch := jitGCEpoch.Load(); jitGCEpoch.Load() == epoch; {
 		runtime.GC()
@@ -11235,4 +11235,18 @@ func jitFramedCallForTest(rt *Runtime) {
 			}
 			return Int(rt.strCharCodeAt(s, int(n))), nil
 		}), propDefault)
+}
+
+// TestJITEpochMakesNothing: the JIT's count of Go's cycles makes nothing on Go's heap as it
+// is told of one and waits for the next (TestCycleCountMakesNothing).
+func TestJITEpochMakesNothing(t *testing.T) {
+	// Serial: counts allocations. Go's alone: no script runs, and it is Go's collector that would
+	// begin a cycle for them.
+	m := &jitEpochMark{}
+	if n := testing.AllocsPerRun(100, func() {
+		jitEpochOver(m)
+		runtime.SetFinalizer(m, nil)
+	}); n != 0 {
+		t.Errorf("a cycle counted makes %v objects", n)
+	}
 }

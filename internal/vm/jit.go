@@ -3631,7 +3631,8 @@ func (s *jitState) compileEnd() {
 
 // jitGCEpoch counts the collector's cycles, process-wide: a finalizer the
 // collector runs once a cycle counts it and sets itself again
-// (jitArmEpoch), from the first runtime that runs the JIT on.
+// (jitArmEpoch), from the first runtime that runs the JIT on. It is set on
+// the same object, and makes nothing (gcSentinel).
 var (
 	jitGCEpoch   atomic.Uint64
 	jitEpochOnce sync.Once
@@ -3648,11 +3649,11 @@ var jitRepeatCycles atomic.Uint64
 // for the objects sharing its block.
 type jitEpochMark struct{ _ *byte }
 
-func jitArmEpoch() {
-	runtime.SetFinalizer(&jitEpochMark{}, func(*jitEpochMark) {
-		jitGCEpoch.Add(1)
-		jitArmEpoch()
-	})
+func jitArmEpoch(m *jitEpochMark) { runtime.SetFinalizer(m, jitEpochOver) }
+
+func jitEpochOver(m *jitEpochMark) {
+	jitGCEpoch.Add(1)
+	jitArmEpoch(m)
 }
 
 // leaveJIT releases r's compiled code (releaseJIT) once a panic has
@@ -3839,7 +3840,7 @@ func (r *Runtime) jitState() *jitState {
 		r.jit.budget = r.jitBudget()
 		// Parking's period begins with the state (parkDue).
 		r.jit.parkRun = r.jit.parkClock()
-		jitEpochOnce.Do(jitArmEpoch)
+		jitEpochOnce.Do(func() { jitArmEpoch(&jitEpochMark{}) })
 	}
 	return r.jit
 }

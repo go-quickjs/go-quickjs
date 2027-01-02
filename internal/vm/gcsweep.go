@@ -39,16 +39,18 @@ import (
 var gcEpoch atomic.Uint32
 
 // gcSentinel is an object that is garbage as soon as it is made: its
-// finalizer runs after the next collection, counts it, and makes another.
+// finalizer runs after the next collection, counts it, and is set on the
+// same object again. It makes nothing: over its memory limit Go begins a
+// cycle for what a cycle's end makes.
 type gcSentinel struct{ _ *int }
 
-func init() { newGCSentinel() }
+func init() { countCycle(&gcSentinel{}) }
 
-func newGCSentinel() {
-	runtime.SetFinalizer(&gcSentinel{}, func(*gcSentinel) {
-		gcEpoch.Add(1)
-		newGCSentinel()
-	})
+func countCycle(s *gcSentinel) { runtime.SetFinalizer(s, cycleCounted) }
+
+func cycleCounted(s *gcSentinel) {
+	gcEpoch.Add(1)
+	countCycle(s)
 }
 
 // sweepStaleSlots lets go of what a turn leaves (turnLeftovers), and clears the

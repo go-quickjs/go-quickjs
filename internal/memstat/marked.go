@@ -42,12 +42,13 @@ func StartMarked() {
 		m := new(markedState)
 		_, m.cycles = liveAndCycles()
 		marked = m
-		armMarked()
+		armMarked(&markSentinel{})
 	})
 }
 
-func armMarked() {
-	runtime.SetFinalizer(&markSentinel{}, func(*markSentinel) {
+// armMarked has the next cycle's bytes counted, and each after it, by the one object.
+func armMarked(s *markSentinel) {
+	runtime.SetFinalizer(s, func(s *markSentinel) {
 		live, c := liveAndCycles()
 		marked.mu.Lock()
 		if c > marked.cycles {
@@ -55,7 +56,7 @@ func armMarked() {
 			marked.cycles = c
 		}
 		marked.mu.Unlock()
-		armMarked()
+		armMarked(s)
 	})
 }
 

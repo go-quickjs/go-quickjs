@@ -161,7 +161,7 @@ func ReturnWorkspace(w *Workspace) {
 // workStamp records in w the pool's cycle its compile ended in, which its
 // rewind and its age are counted from.
 func workStamp(w *Workspace) {
-	workOnce.Do(workArm)
+	workOnce.Do(func() { workArm(&workMark{}) })
 	w.cycle = workClock()
 }
 
@@ -225,13 +225,14 @@ type workMark struct{ _ *byte }
 
 // workArm counts the collector's cycles: a finalizer it runs once a cycle
 // lets go the workspaces unused for workspaceAge of the pool's cycles, and
-// sets itself again.
-func workArm() {
-	runtime.SetFinalizer(&workMark{}, func(*workMark) {
-		workCycle.Add(1)
-		workAge(workClock())
-		workArm()
-	})
+// sets itself again, on the same object: it makes nothing, as over its
+// memory limit Go begins a cycle for what a cycle's end makes.
+func workArm(m *workMark) { runtime.SetFinalizer(m, workCycleOver) }
+
+func workCycleOver(m *workMark) {
+	workCycle.Add(1)
+	workAge(workClock())
+	workArm(m)
 }
 
 // workAge lets go the pooled workspaces given back workspaceAge of the

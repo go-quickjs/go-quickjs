@@ -500,7 +500,7 @@ const jitMarkingAllocLimit = 8 << 30
 //
 // The counts settle after one collection, waited for with no other. Each
 // is one finalizer that sets itself again as it runs (jitArmEpoch,
-// newGCSentinel): a collection leaves it due, and its count's moving says
+// countCycle): a collection leaves it due, and its count's moving says
 // it has run and set the next, which only a later collection makes due.
 // Collecting again until both had moved would make due again the one
 // that had moved first: its count would come after the hold had begun.
@@ -509,7 +509,7 @@ const jitMarkingAllocLimit = 8 << 30
 // -- a second collection is made, and a count it puts into the hold is
 // seen (jitMarkingHeld).
 func jitMarkingHeldForTest() (restore func()) {
-	jitEpochOnce.Do(jitArmEpoch)
+	jitEpochOnce.Do(func() { jitArmEpoch(&jitEpochMark{}) })
 	release := holdCollectorNow(nil)
 	epoch, e := jitGCEpoch.Load(), gcEpoch.Load()
 	runtime.GC()

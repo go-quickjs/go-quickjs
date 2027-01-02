@@ -303,3 +303,17 @@ func lowerForWorkspace(t *testing.T, src string) *ir.Program {
 	t.Fatal("no function")
 	return nil
 }
+
+// TestCyclesOfThePoolMakeNothing: the pool's count of Go's cycles makes nothing on Go's heap
+// as it is told of one and waits for the next: over its memory limit Go would begin that for
+// it.
+func TestCyclesOfThePoolMakeNothing(t *testing.T) {
+	// Serial: counts allocations, and ages the process's pooled workspaces.
+	m := &workMark{}
+	if n := testing.AllocsPerRun(100, func() {
+		workCycleOver(m)
+		runtime.SetFinalizer(m, nil)
+	}); n != 0 {
+		t.Errorf("a cycle counted makes %v objects", n)
+	}
+}
