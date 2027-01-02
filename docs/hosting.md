@@ -105,6 +105,39 @@ runs the collector, and waits for it, a tenth of a second at the most; on a syst
   stops a script at a limit.
 - What refers to a runtime, a `Value` of its included, keeps all of it.
 
+### A runtime for each request
+
+A new runtime for each request keeps the requests' scripts apart. What such a host can do
+to serve many:
+
+- **Compile once.** `Compile` the script as the host starts and run the `Program` in
+  each runtime ([Compiling a script once](embedding.md#compiling-a-script-once)).
+- **Close each runtime** as its request ends, `defer rt.Close()`. The memory of a small
+  one then serves the next, with no call of the system for it.
+- **Read its values in a scope**, or with `Decode`, before that.
+- **Give each goroutine its own.** Runtimes on different goroutines do not wait for
+  each other's scripts.
+
+Go's collector needs no setting where the host has some megabytes alive on Go's heap itself,
+as most have. Where it has next to nothing there, Go collects each time some 4 MB
+are in use, its least. Scripts' objects are not on that heap, but a runtime takes some
+300 KB of it, so that the collector runs for every few of them. A higher `GOGC`
+(`debug.SetGCPercent`) spares such a host most of that, for a little memory. Runtimes a
+second, each of a script that keeps 1,000 small objects, without the JIT, on a Ryzen 5 3600 (6
+cores) under Windows, and the process's peak memory:
+
+| | 4 goroutines | 12 goroutines |
+|---|---|---|
+| 8 MB of the host's own alive | 5,820, 43 MB | 7,680, 73 MB |
+| next to nothing | 2,680, 22 MB | 4,240, 34 MB |
+| next to nothing, `GOGC=200` | 5,330, 27 MB | 6,130, 48 MB |
+| next to nothing, `GOGC=300` | 6,620, 31 MB | 7,480, 57 MB |
+| next to nothing, `GOGC=400` | 7,170, 36 MB | 8,610, 76 MB |
+
+`GOGC` is for the whole process: a host with much on Go's heap pays for it with
+as much garbage again, and gains nothing here. So leave it alone unless measuring your own
+program says otherwise, and set a `GOMEMLIMIT` beside it where memory is short.
+
 ### A runtime that waits
 
 A runtime keeps memory for what its script is to allocate next, and garbage until
