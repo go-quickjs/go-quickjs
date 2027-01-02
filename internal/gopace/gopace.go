@@ -111,6 +111,7 @@ type pacer struct {
 	over    uint64 // the cycle whose end has been noted (noteOver), by Go's count
 	overAt  uint64 // what made was then
 	goOver  uint64 // and what had been allocated on Go's heap
+	bases   uint64 // counts what overAt and atCycle have been set to
 	inUse   uint64 // what the engine heaps have in use
 	dropped uint64 // what has died of what Go's last cycle found live (Dropped)
 	held    uint64 // what the engine heaps there are had taken at Go's last cycle
@@ -161,9 +162,11 @@ type Heap struct {
 	busy  atomic.Bool   // it has grown in a host's call that is not over
 
 	// With pace's lock held.
-	at   int    // where it is in pace.heaps
-	seen uint64 // what of made is in the pace's sum
-	then uint64 // what it had taken at Go's last cycle
+	at    int    // where it is in pace.heaps
+	seen  uint64 // what of made is in the pace's sum
+	since uint64 // what of it came in since Go's last cycle,
+	base  uint64 // the base-th that pacer counts
+	then  uint64 // what it had taken at Go's last cycle
 	// What its last major collection found alive, the least one has since Go's last
 	// cycle, and how many values its host had been given then, and by that cycle (Found).
 	alive, least    uint64
@@ -328,8 +331,25 @@ func (p *pacer) count(heaps []*Heap) {
 // add brings what o has allocated into the sum.
 func (p *pacer) add(o *Heap) {
 	made := o.made.Load()
+	if o.base != p.bases {
+		o.base, o.since = p.bases, 0
+	}
 	p.made += made - o.seen
+	o.since += made - o.seen
 	o.seen = made
+}
+
+// gone has what o, which ends, has allocated since Go's last cycle not count towards the
+// next: its memory has gone with it. What it has dropped on Go's heap waits for what those
+// that are left allocate, and for a cycle of Go's own.
+func (p *pacer) gone(o *Heap) {
+	p.add(o)
+	if p.over > p.cycles { // a cycle whose end nobody has looked after
+		p.overAt += o.since
+	} else {
+		p.atCycle += o.since
+	}
+	o.since = 0
 }
 
 // noteOver notes the sum, and onGo, what has been allocated on Go's heap, as a cycle of Go's
@@ -338,6 +358,7 @@ func (p *pacer) add(o *Heap) {
 func (p *pacer) noteOver(cycles, onGo uint64) {
 	if cycles != p.cycles && cycles != p.over {
 		p.over, p.overAt, p.goOver = cycles, p.made, onGo
+		p.bases++
 	}
 }
 
@@ -455,7 +476,7 @@ func (h *Heap) leave() {
 		return
 	}
 	h.gone = true
-	pace.add(h)
+	pace.gone(h)
 	pace.inUse -= h.inUse
 	h.MayBeDropped(0)
 	h.values.leave()
@@ -793,6 +814,8 @@ func (p *pacer) look(g figures) (whole, due bool) {
 		p.atCycle, p.goCycle = p.made, g.made
 		if p.over == g.cycles {
 			p.atCycle, p.goCycle = p.overAt, p.goOver
+		} else {
+			p.bases++
 		}
 		p.cycles, p.atWhole, p.goWhole, p.dropped, p.late = g.cycles, p.atCycle, p.goCycle, p.late, 0
 		p.back = p.back && p.dropped+p.told != 0

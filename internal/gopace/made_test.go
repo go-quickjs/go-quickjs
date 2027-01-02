@@ -358,3 +358,103 @@ func BenchmarkSettle(b *testing.B) {
 		})
 	}
 }
+
+// TestGoneDoesNotCount has heaps made, one after another or several at once, that allocate,
+// tell of a little that has died and are closed, beside one that stays. However much they have
+// allocated, none of it is there any more, and no cycle is asked for; what the one that stays
+// has allocated since the last cycle asks for one as it comes to what is due, wherever in a
+// heap's life the cycles of Go's own were over, looked after or not.
+func TestGoneDoesNotCount(t *testing.T) {
+	t.Parallel()
+	const piece, each = 64 << 10, 18 // 1.1 MB a heap
+	for _, n := range []int{1, 4} {
+		for _, noted := range []bool{true, false} {
+			for _, own := range []int{0, 1, 7, each, 5*each + 3} { // pieces between two of Go's own
+				t.Run(fmt.Sprintf("%d at once, Go's own each %d, noted %v", n, own, noted), func(t *testing.T) {
+					t.Parallel()
+					stays := &Heap{}
+					c := clock{heaps: []*Heap{stays}}
+					for range n {
+						c.heaps = append(c.heaps, &Heap{})
+					}
+					since := uint64(0) // what the one that stays has allocated since the last cycle,
+					unseen := false    // or since the first look after it, where none has noted its end
+					due := func(h *Heap, told uint64) bool {
+						if unseen {
+							since, unseen = 0, false
+						}
+						c.p.told += told
+						c.see(h)
+						_, due := c.p.look(figuresOf(c.cycles, mb, mb, 100))
+						return due
+					}
+					at := 0
+					for i := range 100 * each {
+						k := 1 + i%n
+						c.heaps[k].Made(c.heaps[k].made.Load() + piece)
+						if own != 0 {
+							if at++; at == own {
+								at, since, unseen = 0, 0, !noted
+								c.cycle(noted)
+							}
+						}
+						if i%3 == 0 && since < 2*mb {
+							since += piece
+							stays.Made(stays.made.Load() + piece)
+						}
+						if c.heaps[k].made.Load() == each*piece { // it ends
+							if i%2 == 0 && due(c.heaps[k], 4<<10) && n == 1 {
+								t.Fatalf("a cycle was asked for, with %d KB since the last of the heap that stays", since>>10)
+							}
+							c.p.gone(c.heaps[k])
+							c.heaps[k] = &Heap{}
+							if n == 1 && due(stays, 4<<10) {
+								t.Fatalf("a cycle was asked for after a heap had gone, with %d KB since the last of the one that stays", since>>10)
+							}
+						}
+					}
+					for _, h := range c.heaps[1:] {
+						c.p.gone(h)
+					}
+					c.heaps = c.heaps[:1]
+					for {
+						got := due(stays, 4<<10)
+						if want := since >= goMinHeap; got != want {
+							t.Fatalf("a cycle is due: %v, want %v, with %d KB since the last of the heap that stays", got, want, since>>10)
+						}
+						if got {
+							break
+						}
+						since += piece
+						stays.Made(stays.made.Load() + piece)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestClosedDoesNotCount is TestGoneDoesNotCount of a heap's Close, in the process's pace.
+func TestClosedDoesNotCount(t *testing.T) {
+	// Serial: the process's sum
+	const much = 1 << 50
+	since := func() uint64 {
+		pace.mu.Lock()
+		defer pace.mu.Unlock()
+		pace.count(pace.heaps)
+		if pace.over > pace.cycles { // a cycle whose end is noted and nobody has looked after
+			return pace.made - pace.overAt
+		}
+		return pace.made - pace.atCycle
+	}
+	h := NewHeap()
+	h.Made(much)
+	if n := since(); n < much {
+		t.Errorf("%d KB count as allocated since the last cycle, want what the heap has", n>>10)
+	}
+	h.Close()
+	h.Close()
+	if n := since(); n >= much {
+		t.Errorf("%d KB count as allocated since the last cycle, the closed heap's among them", n>>10)
+	}
+}
