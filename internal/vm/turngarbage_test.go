@@ -118,7 +118,9 @@ func TestTurnRefusesALongCollection(t *testing.T) {
 				return
 			}
 		}
-		r.heap.AgeForTest(time.Hour) // there is time enough to spend
+		// There is time enough to spend, and not so much that the heap is due a collection
+		// for having had none for long, which each 16th poll looks for (Heap.Polled).
+		r.heap.AgeForTest(time.Minute)
 		r.call(`last = null`)
 		if got := r.heap.MemoryStats().MajorGCs; got != majors {
 			countErrorf(t, "%d collections as turns ended, want none", got-majors)
