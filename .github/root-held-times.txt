@@ -21,6 +21,7 @@ TestEveryWayOutReleasesTheHeap 8
 TestContextStacks 8
 TestTreeTierMatchesInterpreter 8
 TestJITArrowThis 7
+TestGoCallsBothWays 6
 TestBigIntSizeLimitOfText 6
 TestTypedArrayIterableSources 6
 TestMemoryLimit 6
