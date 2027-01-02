@@ -441,6 +441,7 @@ func TestHostWithoutTurnsWaits(t *testing.T) {
 			rt := quickjs.New(c.opts...)
 			defer rt.Close()
 			h := apitest.Heap(rt)
+			apitest.CollectSeldom(rt, 50)
 			makes := evalIn(t, rt, `(() => Array.from({ length: 200 }, () => new Array(500).fill(1)))`)
 			waits := func() uint64 { return h.MemoryStats().CatchUps }
 			var kept []quickjs.Value

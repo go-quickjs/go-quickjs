@@ -65,8 +65,11 @@ func TestContextStacks(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var got [2]string
+				var got []string
 				for i, opts := range [][]quickjs.Option{{quickjs.WithJIT()}, nil} {
+					if interpreterAgain(opts) {
+						continue
+					}
 					rt := quickjs.New(opts...)
 					defer rt.Close()
 					var in []quickjs.RealmOption
@@ -85,12 +88,12 @@ func TestContextStacks(t *testing.T) {
 					if err != nil {
 						t.Fatalf("with the JIT %v: %.300v", i == 0, err)
 					}
-					got[i] = v.String()
+					got = append(got, v.String())
 					if v, err := rt.Eval("1 + 1"); err != nil || v.Int() != 2 {
 						t.Fatalf("after it: %v, %v", v, err)
 					}
 				}
-				if got[0] != got[1] {
+				if len(got) == 2 && got[0] != got[1] {
 					t.Errorf("with the JIT %.600s\nwithout %.600s", got[0], got[1])
 				}
 			})

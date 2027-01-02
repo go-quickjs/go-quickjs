@@ -423,8 +423,18 @@ func TestEveryEntry(t *testing.T) {
 					for _, end := range []ending{panics, exits} {
 						for v := range hostiles {
 							for n, k := 1, 0; k < n; k++ {
-								n = checkEntry(t, name, typ, i, v, k, end, false, found)
-								checkEntry(t, name, typ, i, v, k, end, true, found)
+								// Where the safepoints collect, a value ends one way called from
+								// Go and the other under script: the first and the last one way,
+								// the two between them the other, so that a method that runs the
+								// script of two values alone has each end from both.
+								between := v == 1 || v == 2
+								both, fromGo := !apitest.Forced(), (end == panics) != between
+								if both || fromGo {
+									n = checkEntry(t, name, typ, i, v, k, end, false, found)
+								}
+								if both || !fromGo {
+									n = checkEntry(t, name, typ, i, v, k, end, true, found)
+								}
 							}
 						}
 					}
@@ -642,8 +652,13 @@ func TestCallbackWithNoScriptBetween(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					for _, end := range []ending{panics, exits} {
+					for e, end := range []ending{panics, exits} {
 						for v := range plains {
+							// Where the safepoints collect, a value ends one way, and the
+							// error, the one that Serialize calls the host back for, both.
+							if apitest.Forced() && v%2 != e && v != plains-1 {
+								continue
+							}
 							for n, k := 1, 0; k < n; k++ {
 								n = checkCallback(t, name, typ, i, v, k, end, found)
 							}

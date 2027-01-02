@@ -356,6 +356,9 @@ func TestJITNullish(t *testing.T) {
 				return v.String(), hostaccess.VM(r).JITStats()
 			}
 			want, _ := run()
+			if interpreterAgain(jitOnTheSpot) {
+				return
+			}
 			got, st := run(jitOnTheSpot...)
 			if got != want {
 				t.Fatalf("jit: %s, interpreter: %s", got, want)
@@ -406,6 +409,9 @@ func TestJITDestructuring(t *testing.T) {
 				return v.String(), hostaccess.VM(r).JITStats()
 			}
 			want, _ := run()
+			if interpreterAgain(jitOnTheSpot) {
+				return
+			}
 			got, st := run(jitOnTheSpot...)
 			if got != want {
 				t.Fatalf("jit: %s, interpreter: %s", got, want)
@@ -456,6 +462,9 @@ func TestJITPrivateMembers(t *testing.T) {
 				return v.String(), hostaccess.VM(r).JITStats()
 			}
 			want, _ := run()
+			if interpreterAgain(jitOnTheSpot) {
+				return
+			}
 			got, st := run(jitOnTheSpot...)
 			if got != want {
 				t.Fatalf("jit: %s, interpreter: %s", got, want)
@@ -513,6 +522,9 @@ func TestJITTailCalls(t *testing.T) {
 				return v.String(), hostaccess.VM(r).JITStats()
 			}
 			want, _ := run()
+			if interpreterAgain(jitOnTheSpot) {
+				return
+			}
 			got, st := run(jitOnTheSpot...)
 			if got != want {
 				t.Fatalf("jit: %s, interpreter: %s", got, want)
@@ -580,7 +592,11 @@ func TestJITArrowThis(t *testing.T) {
 					}
 					return v.String()
 				}
-				if want, got := run(), run(quickjs.WithJIT()); got != want {
+				want, jit := run(), []quickjs.Option{quickjs.WithJIT()}
+				if interpreterAgain(jit) {
+					return
+				}
+				if got := run(jit...); got != want {
 					t.Fatalf("jit: %s, interpreter: %s", got, want)
 				}
 			})
@@ -674,6 +690,9 @@ func TestJITTopLevel(t *testing.T) {
 				return evalString(t, r, "String(out)"), hostaccess.VM(r).JITStats()
 			}
 			want, _ := run()
+			if interpreterAgain(jitOnTheSpot) {
+				return
+			}
 			got, st := run(jitOnTheSpot...)
 			if got != want {
 				t.Fatalf("jit: %s, interpreter: %s", got, want)
@@ -830,6 +849,9 @@ func TestJITCapturedLocals(t *testing.T) {
 				return evalString(t, r, "String(r)"), hostaccess.VM(r).JITStats()
 			}
 			want, _ := run()
+			if interpreterAgain(jitOnTheSpot) {
+				return
+			}
 			got, st := run(jitOnTheSpot...)
 			if got != want {
 				t.Fatalf("jit: %s, interpreter: %s", got, want)

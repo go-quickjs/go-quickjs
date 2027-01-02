@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
@@ -45,14 +46,18 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 		env          []string
 		most         float64 // MB that a cycle finds alive
 		none         bool
+		unforced     bool // only where no collections are forced: its process has none forced in any case
 	}{
-		{name: "one runtime", busy: 1, rounds: 600, most: 110},
+		{name: "one runtime", busy: 1, rounds: 600, most: 110, unforced: true},
 		{name: "six runtimes", busy: 6, rounds: 100, most: 110},
 		{name: "one CPU", busy: 1, rounds: 600, env: []string{"GOMAXPROCS=1"}, most: 110},
-		{name: "six on one CPU", busy: 6, rounds: 200, env: []string{"GOMAXPROCS=1"}, most: 110},
+		{name: "six on one CPU", busy: 6, rounds: 200, env: []string{"GOMAXPROCS=1"}, most: 110, unforced: true},
 		{name: "Go's collector off", busy: 1, rounds: 40, env: []string{"GOGC=off"}, none: true},
 		{name: "a limit alone", busy: 1, rounds: 200, env: []string{"GOGC=off", "GOMEMLIMIT=200MiB"}, most: 200},
 	} {
+		if tc.unforced && apitest.Forced() {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if strconv.IntSize == 32 && !tc.none {

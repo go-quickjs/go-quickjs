@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -163,9 +164,18 @@ func TestNumericFolds(t *testing.T) {
 		[2]string{"~(1 << 31)", "~(id(1) << id(31))"}, [2]string{`1 + "2"`, `id(1) + id("2")`},
 		[2]string{"1n + 2n", "id(1n) + id(2n)"})
 	// Each mode compiles some 9,000 checks twice; the script and strict
-	// code alone, as the folds are the same in each.
-	src := foldChecks(pairs)
-	for _, m := range foldModes()[:2] {
+	// code alone, as the folds are the same in each. Where the safepoints
+	// collect, which no fold meets, each of the two has every other pair.
+	all := foldChecks(pairs)
+	for i, m := range foldModes()[:2] {
+		src := all
+		if apitest.Forced() {
+			var half [][2]string
+			for k := i; k < len(pairs); k += 2 {
+				half = append(half, pairs[k])
+			}
+			src = foldChecks(half)
+		}
 		got, err := m.run(t, src)
 		if err != nil || got != "" {
 			t.Errorf("%s: %v\n%s", m.name, err, got)
