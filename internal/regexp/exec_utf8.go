@@ -290,7 +290,7 @@ func (m *matcherUTF8) run(code []instr, pos int) (bool, error) {
 				break
 			}
 			start, end := m.caps[2*g], m.caps[2*g+1]
-			if start < 0 || end < 0 {
+			if start < 0 || end < start {
 				pc++
 				break
 			}

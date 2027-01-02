@@ -644,9 +644,10 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 				break
 			}
 			start, end := m.caps[2*g], m.caps[2*g+1]
-			if start < 0 || end < 0 {
+			if start < 0 || end < start {
 				// A group that never participated matches the empty string
-				// rather than failing.
+				// rather than failing. One whose end comes before its start
+				// counts as unset, as one without an end does.
 				pc++
 				break
 			}

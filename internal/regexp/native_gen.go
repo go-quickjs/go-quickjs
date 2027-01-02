@@ -1217,11 +1217,12 @@ func (g *nativeGen) backref(pc int, in instr) {
 		a.Jmp(common)
 	}
 	a.Bind(common)
-	// A group that did not take part matches nothing.
+	// A group that did not take part matches nothing. One whose end comes
+	// before its start counts as unset, as one without an end does.
 	a.Op(aluTest, rA, rA, true)
 	a.Jcc(condS, next)
-	a.Op(aluTest, rB, rB, true)
-	a.Jcc(condS, next)
+	a.Op(aluCmp, rB, rA, true)
+	a.Jcc(condL, next)
 	a.Op(aluSub, rB, rA, true)
 	if g.shift != 0 {
 		a.ShiftImm(shiftLeft, rA, g.shift, true)
