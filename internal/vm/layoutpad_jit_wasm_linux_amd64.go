@@ -8,7 +8,7 @@ package vm
 // stores (the assembly pad's 32-byte slots), -1 for a pad left out, or a
 // data lever's variables.
 const (
-	layoutPadNA   = 347
+	layoutPadNA   = 342
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
 	layoutPadNAN  = 621
@@ -19,23 +19,23 @@ const (
 	layoutPadNMI  = -1
 	layoutPadNE   = 831
 	layoutPadNGE  = -1
-	layoutPadNME  = 296
+	layoutPadNME  = 168
 	layoutPadNT   = 850
 	layoutPadNGT  = -1
 	layoutPadNMT  = 786
-	layoutPadNAP  = 269
+	layoutPadNAP  = 854
 	layoutPadNGAP = -1
 	layoutPadNMAP = -1
-	layoutPadNJE  = 91
+	layoutPadNJE  = 676
 	layoutPadNGJE = -1
 	layoutPadNMJE = -1
-	layoutPadNJW  = 50
+	layoutPadNJW  = 635
 	layoutPadNGJW = -1
 	layoutPadNMJW = -1
 	layoutPadNJQ  = 484
 	layoutPadNGJQ = -1
 	layoutPadNMJQ = -1
-	layoutPadNJP  = 598
+	layoutPadNJP  = 13
 	layoutPadNGJP = -1
 	layoutPadNMJP = -1
 	layoutPadNPV  = 415
@@ -98,13 +98,13 @@ const (
 	layoutPadNJU  = 804
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
-	layoutPadNJF  = 580
+	layoutPadNJF  = 548
 	layoutPadNGJF = -1
 	layoutPadNMJF = -1
 	layoutPadNJG  = 374
 	layoutPadNGJG = -1
 	layoutPadNMJG = -1
-	layoutPadNJ   = 475
+	layoutPadNJ   = 429
 	layoutPadNGJ  = -1
 	layoutPadNMJ  = -1
 	layoutPadNJL  = 502
@@ -116,10 +116,10 @@ const (
 	layoutPadNJR  = -1
 	layoutPadNGJR = 859
 	layoutPadNMJR = -1
-	layoutPadNJS  = 872
+	layoutPadNJS  = 388
 	layoutPadNGJS = -1
 	layoutPadNMJS = -1
-	layoutPadNKO  = 264
+	layoutPadNKO  = 251
 	layoutPadNGKO = -1
 	layoutPadNMKO = -1
 	layoutPadNCC  = 4
@@ -182,13 +182,13 @@ const (
 	layoutPadNO   = 557
 	layoutPadNGO  = -1
 	layoutPadNMO  = 1412
-	layoutPadNPR  = 269
+	layoutPadNPR  = 251
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
 	layoutPadNSH  = 626
 	layoutPadNGSH = -1
 	layoutPadNMSH = -1
-	layoutPadNWM  = 740
+	layoutPadNWM  = 694
 	layoutPadNGWM = -1
 	layoutPadNMWM = -1
 	layoutPadNR   = 191
@@ -200,8 +200,8 @@ const (
 	layoutPadNZ   = 507
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
-	layoutPadNCZ  = 1252
-	layoutPadNHJ  = 75
+	layoutPadNCZ  = 1206
+	layoutPadNHJ  = 41
 	layoutPadNH   = 50
 	layoutPadNHT  = 123
 	layoutPadNDH  = 0
