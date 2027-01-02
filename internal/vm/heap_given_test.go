@@ -396,6 +396,14 @@ func (g *givenRanges) asItRuns(r *Runtime) {
 	if _, err := entryRun(g.t, r, givenClosures+`collect(); collect()`); err != nil {
 		g.t.Fatal(err)
 	}
+	if chunkedHeap {
+		// A collection that a script asks for keeps what any word of the stack may lead to,
+		// and here a return address into Go's code is a distance from the first chunk too.
+		// The frames have dozens of those, and chance may lay one in each of the few chunks
+		// that would go. Between two calls of the host's no stack is read, and they go then.
+		// The two counts before this one hold that memory goes while a script runs.
+		r.heap.CollectAll()
+	}
 	if g.deep = false; chunkedHeap && g.chunks < chunks+2 {
 		g.t.Errorf("%d chunks were given back that closures had been in, want 2 at least", g.chunks-chunks)
 	}
