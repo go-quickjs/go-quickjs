@@ -44,7 +44,6 @@ import (
 	"math"
 	"math/bits"
 	"runtime"
-	"runtime/metrics"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -111,11 +110,7 @@ type waiting struct {
 // (39 bits).
 const most = 1 << (27 + 10*(bits.UintSize/64))
 
-var process = waits{most: most, scarce: bits.UintSize == 32, collect: gopace.Run, ask: func() bool { return gopace.Collect(runtime.GC, nil) }, marks: func() bool { return writeBarrier.enabled }, ended: func() uint64 {
-	s := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
-	metrics.Read(s)
-	return s[0].Value.Uint64()
-}}
+var process = waits{most: most, scarce: bits.UintSize == 32, collect: gopace.Run, ask: func() bool { return gopace.Collect(runtime.GC, nil) }, marks: func() bool { return writeBarrier.enabled }, ended: gopace.Cycles}
 
 func init() {
 	gopace.EachCycle(func() (more bool) {

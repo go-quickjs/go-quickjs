@@ -19,7 +19,7 @@ var goClock = map[string]string{
 	"heap.Heap.turnLarge":    "the time between two turns, of which the sum counts",
 	"heap.Heap.collectMajor": "from when the heap is left alone, in minutes",
 	"heap.Heap.dueAt":        "as long as a collection took after its end, near the limit",
-	"heap.askWarmLook":       "ten seconds",
+	"heap.init":              "ten seconds: what was left warm, at a cycle's end",
 	"heap.Heap.StartProfile": "a seed",
 	"gopace.InBubble":        "it asks whether a reading has a monotonic part, not what the time is",
 

@@ -942,9 +942,8 @@ func start(gc, done func()) <-chan struct{} {
 // Cycles is how many cycles Go's collector has ended, its own and those asked for. One is
 // counted as its mark ends.
 func Cycles() uint64 {
-	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
-	metrics.Read(r)
-	return r[0].Value.Uint64()
+	all, _ := ran()
+	return all
 }
 
 // own tells the cycles that were asked for here from those the host has Go run
@@ -998,9 +997,18 @@ func OnCleanup() bool {
 
 // ran is how many cycles Go has run, and how many of them it was made to.
 func ran() (all, forced uint64) {
-	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/cycles/forced:gc-cycles"}}
+	cycleCounts.Lock()
+	defer cycleCounts.Unlock()
+	r := cycleCounts.of[:]
+	r[0].Name, r[1].Name = "/gc/cycles/total:gc-cycles", "/gc/cycles/forced:gc-cycles"
 	metrics.Read(r)
 	return r[0].Value.Uint64(), r[1].Value.Uint64()
+}
+
+// cycleCounts is what ran reads with, so that it makes nothing (endings).
+var cycleCounts struct {
+	sync.Mutex
+	of [2]metrics.Sample
 }
 
 // run has gc run a cycle that was asked for here.
@@ -1110,9 +1118,7 @@ func Marking() bool {
 	if !Collecting() {
 		return false
 	}
-	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
-	metrics.Read(r)
-	return r[0].Value.Uint64() == asked.Load()
+	return Cycles() == asked.Load()
 }
 
 // The garbage on Go's heap of a process that does nothing stays there until Go's

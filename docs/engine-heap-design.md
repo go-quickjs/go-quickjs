@@ -3467,7 +3467,7 @@ drops each result would keep them all. So the engine looks after it:
    that one was (`Looks`): what a look in a mark has kept is found dead by that cycle, and
    who looks between marks looks in none (`TestDroppedGoThoughLookedForInMarksAlone`,
    `TestLookBetweenMarksKeepsOffTheNext`). That a cycle has gone by is told by one small
-   object of the process's, whose cleanup counts it and makes the next (`gopace.Passed`).
+   object of the process's, whose cleanup counts it and lets go of the next (`gopace.Passed`).
    Go calls the cleanup when it comes to, and another cycle may mark by then, which finds
    the next object alive: whoever is told of each cycle (`gopace.EachCycle`) is told of
    that one's end too, for which a timer looks while it marks and no longer
@@ -4056,6 +4056,26 @@ freed, so both come from one reading of the same sums and are late by the same: 
 counted once the span that a processor's cache has it from is full, or as a cycle ends and the
 caches are emptied. Not counted yet are the objects of one span for each processor and kind of
 size at the most. No more is read for it than before.
+
+#### Nothing is made as a cycle ends
+
+Over its memory limit Go begins a cycle with the next piece of memory that is taken, whoever
+takes it. So what is made on Go's heap as each cycle ends begins the next: a process whose
+own memory is more than its limit, or near it, would run thousands of cycles a second for as
+long as it is there, though nobody works in it, and with them every look and sweep that
+follows a cycle. So whoever is told of each cycle makes nothing there where it finds nothing
+to do. `gopace.Passed` lets go of one object that was made before for each cycle it waits
+for, and makes 64 of them when it has no more (`endings`): that begins one cycle at the most,
+whose end finds them made. What a heap keeps warm or for the next runtime is looked at by the
+same count (`gopace.EachCycle`, `TestWarmLookMakesNothing`). The counts that a finalizer keeps
+(the sweep's `gcEpoch`, the JIT's, its workspaces', the aging of syntax trees) set it on the
+object it was called with. At rest the cycles come to an end, as in a program without an
+engine (`TestRestOverTheLimit`); what the runtimes' clocks still have to do, each four times
+at the most after its last call, may begin some.
+
+All of this but those four counts goes by cleanups, which Go does not run on its one
+goroutine for finalizers: where a finalizer of the host's never returns, what the
+host drops is given back all the same (`TestFinalizerThatBlocks`).
 
 ## Shapes, atoms, caches and compiled code
 

@@ -2,7 +2,7 @@ package gopace
 
 import (
 	"runtime"
-	"runtime/metrics"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -50,8 +50,8 @@ func Counted() uint64 { return passed.n.Load() }
 
 // EachCycle has f called as each cycle has ended, counted or not, on Go's goroutine for
 // cleanups or one of its own (missed), and as long as it returns true they are counted though
-// nobody asks. No two of these calls are under way at once. EachCycle is called as the
-// program is initialized.
+// nobody asks. No two of these calls are under way at once. f makes nothing on Go's heap
+// where it finds nothing to do (endings). EachCycle is called as the program is initialized.
 func EachCycle(f func() (more bool)) { passed.then = append(passed.then, f) }
 
 // EachOver has f called as each cycle that was asked for is over, its sweep with it: the
@@ -63,7 +63,7 @@ func EachOver(f func()) { passed.over = append(passed.over, f) }
 // comes first. dead says that it has found the object of the wait dead, so that its mark has
 // begun since the last count; one that has not is counted only if its mark has so too.
 //
-// Go calls it when it comes to, and by then another may mark: the object made here for the
+// Go calls it when it comes to, and by then another may mark: the object let go of for the
 // next is found alive by that one, which has its end told all the same (missed). Who waits
 // for it may have nothing else to wait for: what a host drops of a runtime that it has left
 // alone is looked for as a cycle ends, and where that was the last one it stayed until the
@@ -98,19 +98,55 @@ func cyclePassed(wait uint64, dead bool) {
 }
 
 // awaitCycle has cyclePassed called once the next cycle after had has ended, for the wait
-// that there is now. That one finds an object dead that is made here, or has begun to mark
-// before that was made. The object is not of those Go puts together with others in one of
-// 16 bytes, which would keep it.
+// that there is now. That one finds an object dead that is let go of here, or has begun to
+// mark before that was: what a store takes a pointer from while Go marks is marked.
 func awaitCycle(had uint64) {
 	wait := passed.wait.Load()
-	runtime.AddCleanup(new([4]uint64), func(wait uint64) { cyclePassed(wait, true) }, wait)
+	endings.await(wait)
 	ended, marks := cyclesNow()
-	over := func() { cyclePassed(wait, false) }
 	if marks {
-		missed(func() bool { now, marks := cyclesNow(); return marks && now == ended }, over, missedFirst)
+		missed(func() bool { now, marks := cyclesNow(); return marks && now == ended }, func() { cyclePassed(wait, false) }, missedFirst)
 	} else if ended != had {
-		go over()
+		go cyclePassed(wait, false)
 	}
+}
+
+// endings are objects that nothing else refers to, each of which tells of the end of the
+// cycle that finds it dead (cyclePassed) once it has been let go of.
+//
+// They are made many at a time, since nothing may be made on Go's heap as each cycle ends,
+// here or by who is told of it (EachCycle). Over its memory limit Go begins a cycle with the
+// next piece of memory that is taken: where what a cycle's end had made began the next, a
+// process with more memory of its own than its limit had thousands in a second, though
+// nobody worked in it (TestRestOverTheLimit). To make the next of them begins one more at the
+// most, whose end finds them made.
+var endings endingList
+
+// endingsMade is how many endings are made at a time: of that many cycles one may have
+// another follow it. Those of a process take 6 KB, with what Go keeps of each.
+const endingsMade = 64
+
+type endingList struct {
+	mu   sync.Mutex
+	left int
+	of   [endingsMade]*[4]uint64 // not of the size that Go puts together with others, which would keep them
+	wait []atomic.Uint64
+}
+
+// await lets go of one, which is to tell who waits by wait.
+func (l *endingList) await(wait uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.left == 0 {
+		l.left, l.wait = endingsMade, make([]atomic.Uint64, endingsMade)
+		for i := range l.of {
+			l.of[i] = new([4]uint64)
+			runtime.AddCleanup(l.of[i], func(wait *atomic.Uint64) { cyclePassed(wait.Load(), true) }, &l.wait[i])
+		}
+	}
+	l.left--
+	l.wait[l.left].Store(wait)
+	l.of[l.left] = nil
 }
 
 // missedFirst is how long after it was found marking a cycle is looked at whose end Go
@@ -167,12 +203,12 @@ func cyclesNow() (ended uint64, marks bool) {
 	if Marks == nil {
 		return 0, false
 	}
-	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
-	metrics.Read(r)
-	for {
-		ended, marks = r[0].Value.Uint64(), Marks()
-		if metrics.Read(r); r[0].Value.Uint64() == ended {
+	for ended = Cycles(); ; {
+		marks = Marks()
+		now := Cycles()
+		if now == ended {
 			return ended, marks // as they were at one time
 		}
+		ended = now
 	}
 }

@@ -1579,6 +1579,9 @@ internal/gopace's `TestIdleProcessGivesBack`, and `QUICKJS_TEST_GO_CYCLES` those
 `TestHostsValuesHaveALimit`, and says how each is given its values.
 `QUICKJS_TEST_GO_TOLD=1` makes the child of `TestGoIsToldWhatDied`, which has a
 collector of its own.
+`QUICKJS_TEST_REST_OVER` makes the children of `TestRestOverTheLimit`, and says how many
+runtimes each has at rest; `QUICKJS_TEST_FINALIZER_BLOCKS=1` makes the child of
+`TestFinalizerThatBlocks`, in which no finalizer runs after the first.
 `QUICKJS_TEST_EVALUATED_TREES=1` makes the child of
 `TestEvaluatedTreesAreCounted`, in which Go's collector does not run.
 `QJS_TEST_NATIVEFAULT` makes those of internal/jit's `TestFaultInNativeCode`, and says

@@ -1,8 +1,9 @@
 package heap
 
 import (
-	"runtime"
 	"sync"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // The cages of small heaps that have been closed are kept for the heaps
@@ -23,7 +24,7 @@ import (
 var keptCages struct {
 	sync.Mutex
 	cages []keptCage
-	aging bool // a cleanup is set to call ageKeptCages after Go's next cycle
+	aging bool // ageKeptCages is to be called after Go's next cycle
 }
 
 type keptCage struct {
@@ -104,7 +105,7 @@ func dropKeptCage(i int) {
 
 // ageAtNextCycle has ageKeptCages called once Go's collector has run.
 func ageAtNextCycle() {
-	runtime.AddCleanup(new([4]uint64), func(struct{}) { ageKeptCages() }, struct{}{})
+	gopace.Passed()
 }
 
 // ageKeptCages releases the cages no heap has taken for a whole cycle.

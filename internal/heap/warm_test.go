@@ -50,6 +50,25 @@ func warmedWith(t *testing.T, hooks *ReserveHooks, marks func() bool) *Heap {
 	return h
 }
 
+// TestWarmLookMakesNothing: what a heap keeps warm is looked at after each of Go's cycles for
+// ten seconds, and nothing is made on Go's heap for that, or for the next look: over its
+// memory limit Go begins a cycle for whatever a cycle's end makes.
+func TestWarmLookMakesNothing(t *testing.T) {
+	// Serial: counts allocations.
+	unfenced(t, "it keeps no memory for its next use")
+	h := warmed(t, nil)
+	now := time.Now()
+	if n := testing.AllocsPerRun(100, func() { lookAtWarm(now) }); n != 0 {
+		t.Errorf("a look makes %v objects", n)
+	}
+	warmCages.Lock()
+	defer warmCages.Unlock()
+	if !warmCages.asked {
+		t.Error("no look is to follow")
+	}
+	runtime.KeepAlive(h)
+}
+
 // TestIdleWarmMemoryGoesBack: the memory a heap keeps for its next large
 // objects goes back to the system once the heap has not touched it for ten seconds,
 // without the heap's doing, and the heap counts it as free from then on.

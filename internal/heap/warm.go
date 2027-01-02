@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
@@ -94,8 +95,29 @@ func (c *cage) watchWarm() {
 func askWarmLook() {
 	if !warmCages.asked {
 		warmCages.asked = true
-		runtime.AddCleanup(new([4]uint64), func(struct{}) { lookAtWarm(time.Now()) }, struct{}{})
+		gopace.Passed()
 	}
+}
+
+func init() {
+	gopace.EachCycle(func() (more bool) {
+		warmCages.Lock()
+		asked := warmCages.asked
+		warmCages.Unlock()
+		if asked {
+			lookAtWarm(time.Now())
+		}
+		return false // which asks itself
+	})
+	gopace.EachCycle(func() (more bool) {
+		keptCages.Lock()
+		aging := keptCages.aging
+		keptCages.Unlock()
+		if aging {
+			ageKeptCages()
+		}
+		return false
+	})
 }
 
 // lookAtWarm gives back the warm spans no heap has touched for warmIdle.
@@ -116,7 +138,8 @@ func lookAtWarm(now time.Time) {
 	}
 	warmCages.Lock()
 	defer warmCages.Unlock()
-	warmCages.list = append(warmCages.list, kept...)
+	// The list it was, unless others have come meanwhile: a cycle's end makes nothing (gopace).
+	warmCages.list = append(kept, warmCages.list...)
 	askWarmLook()
 }
 
