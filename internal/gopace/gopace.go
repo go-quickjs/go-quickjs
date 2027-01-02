@@ -310,6 +310,19 @@ func (h *Heap) Holds(n, taken uint64) {
 	}
 }
 
+// LeftAlone is how many heaps have taken something that nobody is known to work in, which
+// the host may so have dropped. Tests ask.
+func LeftAlone() (n int) {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	for _, h := range pace.heaps {
+		if h.takes.Load() != 0 && !h.busy.Load() {
+			n++
+		}
+	}
+	return n
+}
+
 // Made tells what h has allocated since it was made. It is called where h counts that, as a
 // piece of its memory is used up and for what has memory of its own, and costs a store.
 // Nothing is looked at for it: who looks next, of whichever heap, has it in the sum.

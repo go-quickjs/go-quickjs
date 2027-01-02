@@ -123,6 +123,9 @@ type testConfig struct {
 	gcYieldRead  func() (cycles uint64, free time.Duration)
 	gcYieldSleep func(d time.Duration)
 	gcYieldClock func() time.Duration
+
+	// making, if set, is called within New once the realm is made.
+	making func()
 	// gcYieldShared, if set, is the backoff the runtime shares in place of
 	// the process's (gcYieldProcess).
 	gcYieldShared *gcYieldShared
@@ -249,6 +252,9 @@ func New(cfg Config) *Runtime {
 	if r.makeMainRealm(); r.initErr != nil {
 		return r
 	}
+	if cfg.test != nil && cfg.test.making != nil {
+		cfg.test.making()
+	}
 	r.setMemoryLimit(cfg.MemoryLimit)
 	r.initJIT(cfg.JIT, cfg.JITMemoryLimit, cfg.JITNoBaseline)
 	r.gcYieldInit(cfg.GCYieldMode, cfg.test)
@@ -262,6 +268,7 @@ func New(cfg Config) *Runtime {
 	// Package vm's own tests are in the runtime without a call.
 	r.idle.shuts = HeapsShut && cfg.test == nil
 	r.idle.bubble = gopace.InBubble()
+	r.heap.Left()
 	return r
 }
 

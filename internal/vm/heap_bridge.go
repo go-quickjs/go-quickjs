@@ -170,6 +170,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		r.heapClosed = true
 		return err
 	}
+	h.Making() // until New returns
 	if stackSize <= 0 {
 		stackSize = 1024
 	}

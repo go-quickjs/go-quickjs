@@ -2673,7 +2673,11 @@ func (h *Heap) Entered() {
 	h.goPace.Entered()
 }
 
-// Left is Entered's end.
+// Making tells that the heap's runtime is being made, which the host waits for: what the heap
+// comes to hold until Left is held by someone. No call of the host's has begun (CalledSince).
+func (h *Heap) Making() { h.goPace.Entered() }
+
+// Left is Entered's end, and Making's.
 func (h *Heap) Left() { h.goPace.Left() }
 
 // externGrew counts n more bytes of a payload as allocation, for the triggers.

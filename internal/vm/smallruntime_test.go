@@ -80,6 +80,31 @@ func TestNewRuntimeAllocates(t *testing.T) {
 	}
 }
 
+// TestMakingIsNotLeftAlone: what a runtime takes as it is made nobody may have dropped, and so
+// it asks for no cycle of Go's. It may be dropped from then on, as one may that a call has left.
+func TestMakingIsNotLeftAlone(t *testing.T) {
+	// Serial: counts the process's heaps that nobody works in.
+	before, made := gopace.LeftAlone(), false
+	r := newTestRuntime(t, Config{test: &testConfig{making: func() {
+		made = true
+		if n := gopace.LeftAlone(); n > before {
+			t.Errorf("%d heaps that nobody works in while a runtime is made, %d before", n, before)
+		}
+	}}})
+	if !made {
+		t.Fatal("the test has not seen the runtime made")
+	}
+	if n := gopace.LeftAlone(); n <= before {
+		t.Errorf("%d heaps that nobody works in with a runtime that has been made, %d before", n, before)
+	}
+	if _, err := r.Run(compileForTest(t, smallScript)); err != nil {
+		t.Fatal(err)
+	}
+	if n := gopace.LeftAlone(); n <= before {
+		t.Errorf("%d heaps that nobody works in with a runtime that a call has left, %d before", n, before)
+	}
+}
+
 // smallScript is what the runtimes of the tests below run.
 const smallScript = `var o = {a: 1, b: [1, 2, 3]}; function f(p) { return p.a + p.b.length } f(o)`
 
