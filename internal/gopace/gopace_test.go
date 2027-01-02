@@ -275,6 +275,16 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 		metrics.Read(s)
 		return s[1].Value.Uint64()
 	}
+	// The first look after a cycle takes what a heap has for what it had as that was over, and
+	// a heap has none while another has the lock, as who notes the cycle's end has (Holds). So
+	// each is waited for here, and what is taken from then on has come since.
+	holds := func(h *Heap, n, taken uint64) {
+		h.Holds(n, taken)
+		if moved.Load() >= step {
+			pace.mu.Lock()
+			h.settle()
+		}
+	}
 	runtime.GC()
 	start := cycles()
 	enough := (s[2].Value.Uint64()*s[0].Value.Uint64()/100 + goMinHeap) * 4
@@ -289,7 +299,7 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	}
 	for n := range uint64(16) {
 		for _, h := range heaps {
-			h.Holds((n+1)*enough/16, (n+1)*enough/16)
+			holds(h, (n+1)*enough/16, (n+1)*enough/16)
 		}
 	}
 	if n := cycles() - start; n != 0 {
@@ -304,7 +314,7 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	last := NewHeap()
 	defer last.Close()
 	for n := range uint64(8) {
-		last.Holds((n+1)*step, (n+1)*step)
+		holds(last, (n+1)*step, (n+1)*step)
 		if n == 0 {
 			if n := cycles() - start; n != 1 {
 				t.Fatalf("four heaps that nobody works in, of %d MB each, asked for %d cycles, want 1", enough>>20, n)
@@ -320,9 +330,9 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	taker := NewHeap()
 	defer taker.Close()
 	start = cycles()
-	taker.Holds(step, 32*enough)
+	holds(taker, step, 32*enough)
 	for n := range uint64(8) {
-		last.Holds((n+9)*step, (n+9)*step)
+		holds(last, (n+9)*step, (n+9)*step)
 	}
 	if n := cycles() - start; n != 1 {
 		t.Errorf("one that has taken %d MB asked for %d cycles, want 1", 32*enough>>20, n)
@@ -330,11 +340,11 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 
 	// A closed one is gone.
 	h := NewHeap()
-	h.Holds(16*enough, 16*enough)
+	holds(h, 16*enough, 16*enough)
 	h.Close()
 	h.Close()
 	before := cycles()
-	last.Holds(16*step, 16*step)
+	holds(last, 16*step, 16*step)
 	if n := cycles() - before; n != 0 {
 		t.Errorf("a closed heap asked for %d cycles", n)
 	}
