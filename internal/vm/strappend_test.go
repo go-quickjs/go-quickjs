@@ -706,9 +706,12 @@ const strAppendTestWant = "76:-1591915514,103:239840560,130:-1972117050,157:1162
 
 // Appends answer as Node does.
 func TestStrAppend(t *testing.T) {
-	t.Parallel()
-	// Its strings grow to 0.8 GB in each runtime.
-	heavy(t)
+	// Serial: on 32 bits, where the longest of its strings takes 256 MB in one piece, which
+	// the addresses may not have left beside the parallel tests.
+	if strconv.IntSize == 64 {
+		t.Parallel()
+		heavy(t) // its strings grow to 0.8 GB in each runtime
+	}
 	r := newTestRuntime(t, Config{})
 	src := atStringLimit(strAppendTestSrc,
 		"'x'.repeat(1 << 28)", "'x'.repeat("+strconv.Itoa(longestPowerOfTwo)+")",

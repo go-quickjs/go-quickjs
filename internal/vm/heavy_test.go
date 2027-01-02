@@ -28,10 +28,10 @@ var heavySlots = newHeavyGate(heavyLimit())
 // heavyLimit is how many heavy tests run at once: QUICKJS_VM_HEAVY's
 // number; 1 on a 32-bit platform, whose process has 4 GB of address space
 // at most, 2 GB on Windows (heavyMemoryLimit32), and where the heavy tests
-// that run in parallel there, TestStrAppendRandom's seeds and
-// TestStrAppend, take up to 0.9 GB each beside the rest (the two largest
-// run alone there, heavyAlone); else what the machine has room for, by its
-// CPUs and the memory it has available (heavySlotsFor).
+// that run in parallel there, TestStrAppendRandom's seeds, take up to 0.9 GB
+// each beside the rest (TestStrAppend and those of heavyAlone run alone
+// there); else what the machine has room for, by its CPUs and the memory it
+// has available (heavySlotsFor).
 func heavyLimit() int {
 	var n int
 	if _, err := fmt.Sscanf(os.Getenv("QUICKJS_VM_HEAVY"), "%d", &n); err == nil && n > 0 {
@@ -161,9 +161,10 @@ func parseMemorySize(s string) (uint64, bool) {
 // 3 times this limit in addresses, and the runtimes' memory, which Go does
 // not count, to as much as 0.74 GB. In five runs of the whole package at
 // this limit the least that was free at any moment was 189 to 596 MB. At
-// 448 MB one run of six ended for want of 256 MB in one piece, which
-// TestStrAppend's longest string is; at 640 MB one of three ran out of
-// addresses too, and at 1 GB each did, in whichever test asked next.
+// 448 MB one run of six ended for want of 256 MB in one piece, for the
+// longest string of TestStrAppend, which ran beside the others then; at
+// 640 MB one of three ran out of addresses too, and at 1 GB each did, in
+// whichever test asked next.
 const heavyMemoryLimit32 = 384 << 20
 
 func init() {
