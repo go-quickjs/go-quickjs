@@ -270,6 +270,17 @@ func (g *strFuzz) localFn(b *strings.Builder, name string) {
 	}
 	fmt.Fprintf(b, "function%s %s(top) {\n  var out = %s, other = ''\n", star, name, g.pick(`''`, `'<td>'`, `long`, `'' + top`, `hi`))
 	fmt.Fprintln(b, "  var saved = ''")
+	// What the two strings could double without end: seeds 370 and 388 come
+	// to 38 and 226 million units by it, no other to 300,000. On 32 bits it
+	// is bounded, as what bounded writes: the first's strings take 0.6 GB in
+	// pieces of up to 73 MB, which the parallel tests beside it may not
+	// leave, and the second's pass the longest string there is there, where
+	// its program ended. TestStrAppend has the longest strings there, and
+	// runs beside no other test.
+	swap := "if (i % 5 === 4) out = other"
+	if strconv.IntSize == 32 {
+		swap = "if (i % 5 === 4 && other.length < 40000) out = other"
+	}
 	loops := []int{2, 5, 40}[g.rng.IntN(3)]
 	fmt.Fprintf(b, "  for (let i = 0; i < %d; i++) {\n", loops)
 	for range 2 + g.rng.IntN(7) {
@@ -279,7 +290,7 @@ func (g *strFuzz) localFn(b *strings.Builder, name string) {
 			"out += `<${"+x+"}>`", "out += i", "out += null", "out += {toString() { return "+x+" }}",
 			"(i & 1) !== 0 && (out += "+x+")", "try { out += esc("+x+"); if (i === 3) throw 1 } catch { out += 'c' }",
 			"try { out += (() => { throw 2 })() } catch { note(out.length) }", "note(out.length)", "note(out)", "kept(out)",
-			"saved = out", "kept(saved)", "other = out + 'q'", "other += out", "if (i % 5 === 4) out = other", "if (i % 7 === 6) out = ''",
+			"saved = out", "kept(saved)", "other = out + 'q'", "other += out", swap, "if (i % 7 === 6) out = ''",
 			func() string {
 				if star != "" {
 					return "out += yield out.length"

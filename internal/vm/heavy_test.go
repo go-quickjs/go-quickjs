@@ -27,9 +27,8 @@ var heavySlots = newHeavyGate(heavyLimit())
 
 // heavyLimit is how many heavy tests run at once: QUICKJS_VM_HEAVY's
 // number; 1 on a 32-bit platform, whose process has 4 GB of address space
-// at most, 2 GB on Windows (heavyMemoryLimit32), and where the heavy tests
-// that run in parallel there, TestStrAppendRandom's seeds, take up to 0.9 GB
-// each beside the rest (TestStrAppend and those of heavyAlone run alone
+// at most, 2 GB on Windows (heavyMemoryLimit32), which the package's other
+// tests share with them (TestStrAppend and those of heavyAlone run alone
 // there); else what the machine has room for, by its CPUs and the memory it
 // has available (heavySlotsFor).
 func heavyLimit() int {
@@ -157,14 +156,21 @@ func parseMemorySize(s string) (uint64, bool) {
 //
 // The limit is of what Go's heap uses, not of the addresses it has: those
 // it never gives back, and it takes new ones where what it gave back lies
-// in pieces too small. With 32 tests at once it has come to between 1.9 and
-// 3 times this limit in addresses, and the runtimes' memory, which Go does
-// not count, to as much as 0.74 GB. In five runs of the whole package at
-// this limit the least that was free at any moment was 189 to 596 MB. At
-// 448 MB one run of six ended for want of 256 MB in one piece, for the
-// longest string of TestStrAppend, which ran beside the others then; at
-// 640 MB one of three ran out of addresses too, and at 1 GB each did, in
-// whichever test asked next.
+// in pieces too small. It has come to between 1.7 and 3 times this limit in
+// addresses, and keeps them, where as little as 0.1 GB is in use. What makes
+// that peak is large alone: TestStringCutChains, whose one pattern of four
+// million characters has 0.5 GB of Go's heap before a parallel test begins,
+// and then the parallel tests that take 0.1 to 0.3 GB each, side by side.
+//
+// So what one test may ask for beside the others is what such a peak leaves
+// (strFuzz.localFn): at least 480 MB were free in three runs of the whole
+// package with 32 tests at once, and 207 MB in one piece, of which the
+// largest asked for among the parallel tests is TestNormalizedTooLong's, 85
+// MB. While a seed of TestStrAppendRandom could have strings of 0.6 GB, 189
+// MB were the least that was free, and one run of three ended for want of 73
+// MB in one piece. With a limit of 448 MB one run of six did, for the longest
+// string of TestStrAppend, which ran beside the others then; at 640 MB one of
+// three, and at 1 GB each, in whichever test asked next.
 const heavyMemoryLimit32 = 384 << 20
 
 func init() {
