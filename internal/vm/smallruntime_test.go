@@ -64,16 +64,17 @@ func TestNewRuntimeAllocates(t *testing.T) {
 	if engine > 64<<10 {
 		countErrorf(t, "a runtime allocates %d KB of its own heap, want at most %d", engine>>10, 64)
 	}
-	most := uint64(384 << 10)
+	most := uint64(242 << 10)
 	if jitBuilt {
-		most += 3 << 10 // the JIT's own state
+		most += 6 << 10 // the JIT's own state
 	}
 	if runtime.GOARCH == "wasm" {
-		most += 64 << 10 // 429 KB are measured there
+		most = 448 << 10 // 429 KB are measured there
 	}
 	if regNativeBuilt && !regNativeDefault {
 		most += defaultCallDepthLimit * uint64(unsafe.Sizeof(regState{})) // makeStates, which no host pays
 	}
+	skipUnlessAllocsOrdinary(t)
 	if bytes > most || objects > 2100 {
 		countErrorf(t, "a runtime allocates %d KB, %d objects, want at most %d and 2100", bytes>>10, objects, most>>10)
 	}

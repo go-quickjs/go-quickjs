@@ -75,8 +75,9 @@ type goStack struct {
 	first, next []int32 // the spans of a block: its last, and each one's next
 	los         []objSpan
 
-	// The places looked for in this scan, by their low bits.
-	seen [4096]uint64
+	// The places looked for in this scan, by their low bits: 32 KB, made as the first scan
+	// begins. Many a runtime ends without one.
+	seen *[4096]uint64
 	gen  uint64
 
 	ready bool // scanReady has been called in this collection
@@ -225,6 +226,9 @@ func (h *Heap) scanGoStack(v *Visitor) {
 	s.past = past
 	s.kept, s.sorted = true, false
 	h.scanReady(v.isMajor)
+	if s.seen == nil {
+		s.seen = new([4096]uint64)
+	}
 	s.work = uint64(same)*scanSameCost + uint64(max(len(s.words)-max(same, past), 0))*scanWordCost
 	// What a word that is as it was refers to was kept, and is old. Where
 	// there was no object, one may be now.
@@ -663,7 +667,7 @@ func (h *Heap) scanReady(major bool) {
 		return
 	}
 	s.ready = true
-	if s.gen = (s.gen + 1) & (1<<26 - 1); s.gen == 0 {
+	if s.gen = (s.gen + 1) & (1<<26 - 1); s.gen == 0 && s.seen != nil {
 		clear(s.seen[:])
 	}
 	s.los = s.los[:0]

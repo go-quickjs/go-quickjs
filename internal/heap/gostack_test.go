@@ -1222,3 +1222,16 @@ func scanSoil(h *Heap, rng *rand.Rand, n int) {
 
 //go:noinline
 func scanSoiled(*[128]uint64) {}
+
+// TestNoScanNoTable: the table of the places a scan has met is made for the first scan, and
+// a heap that is closed before one has had none.
+func TestNoScanNoTable(t *testing.T) {
+	t.Parallel()
+	h := newScanned(t, 0)
+	if h.goStack.seen != nil {
+		t.Error("a heap that has not scanned has the table")
+	}
+	if h.CollectMajor(); h.goStack.scans == 0 || h.goStack.seen == nil {
+		t.Errorf("%d scans, and the table is %p", h.goStack.scans, h.goStack.seen)
+	}
+}
