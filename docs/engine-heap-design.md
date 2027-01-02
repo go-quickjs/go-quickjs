@@ -3735,7 +3735,8 @@ allocating. What a host may notice of it:
   ([above](#values-a-host-has-dropped), with the one moment that is not so).
 - *Finalizers and cleanups of the host's own* on what a script held come with that cycle:
   in a process that does nothing more, up to a second later than they did.
-- *Near `GOMEMLIMIT`* nothing waits: the rule at the end of this section is as it was.
+- *Near `GOMEMLIMIT`* no garbage is left for later: the rule at the end of this section
+  is as it was.
 
 It had come as soon as Go's heap was past the goal reckoned without the dead, which
 each of many runtimes that let go of a little by turns brought about anew: a cycle marks
@@ -4017,6 +4018,26 @@ to be as was alive after the last, the distance of an ordinary one at `GOGC=100`
 doubled. The clock alone let dropped runtimes far past the limit on a machine
 whose CPUs were taken, where a cycle is long because it waits. What is alive may
 pass the limit, as it may Go's.
+
+Past the limit a script waits for the cycle. Where the CPUs are taken a cycle that was
+asked for in time ends late all the same, since each of the collector's goroutines waits
+for one as the scripts' do, and by then the process has made as much again. So a heap that
+takes memory while the process is over the limit and such a cycle is under way has its
+script sleep at the next safepoint, or the host's call as it ends where it comes to none:
+until the cycle is over, or the process within the limit, and for 10 ms at the most
+(`Heap.MakeWay`, `TestOverTheLimitMakesWay`). Each block taken asks anew, so that the
+script runs between two waits. It holds no lock of the engine's meanwhile, and has its
+runtime, as it has while it runs: a look at a runtime at rest finds it in use and passes
+on, and the end of its context, or what the host gave to `AbortOn`, ends the wait, as it
+ends a script (`TestOverTheLimitWaitsNoLongerThanTheRun`). A host's lock that a host's
+function holds as it calls a script is held for so much longer.
+
+Where the last cycle left the process over the limit what is alive may be, and there is
+nothing to wait for. Nobody waits then before an eighth of the limit more has come to be
+than there was at the least since that cycle (`gopace`'s `past`, `TestPastTheLimit`): it
+is twice the sixteenth that the next is asked for at, so that it is come to only if that
+one is late. Within the limit, or without one, nothing is asked of a script and nothing
+waits (`TestNobodyMakesWay`): the heap reads a flag each time it takes a block.
 
 ---
 

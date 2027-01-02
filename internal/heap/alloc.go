@@ -2653,6 +2653,9 @@ func (h *Heap) tellHeld() {
 		taken = c.committedBytes
 	}
 	h.goPace.Holds(n, taken)
+	if gopace.OverLimit() {
+		h.noteOver()
+	}
 }
 
 // Entered tells that a host's call into the heap's runtime begins: what the

@@ -37,6 +37,30 @@ func tired(g figures) figures {
 	return g
 }
 
+// TestPastTheLimit pins when the process is over Go's limit by what a cycle may free: where
+// the last one brought it within, at once; where that left it over, once twice as much has
+// come to be since as the next is asked for at.
+func TestPastTheLimit(t *testing.T) {
+	t.Parallel()
+	const limit = 160 * mb // of which a cycle is asked for at each 10
+	for _, c := range []struct {
+		left, total uint64
+		past        bool
+	}{
+		{100 * mb, 160 * mb, false}, {100 * mb, 160*mb + 1, true}, {160 * mb, 160*mb + 1, true},
+		{161 * mb, 161 * mb, false}, {161 * mb, 181*mb - 1, false}, {161 * mb, 181 * mb, true},
+		{400 * mb, 419 * mb, false}, {400 * mb, 420 * mb, true},
+		{0, math.MaxUint64, true},
+	} {
+		if p := (&pacer{left: c.left}); p.past(c.total, limit) != c.past {
+			t.Errorf("with %d MB, of which the last cycle left %d: past the limit %t, want %t", c.total/mb, c.left/mb, !c.past, c.past)
+		}
+	}
+	if (&pacer{}).past(1<<50, math.MaxInt64) {
+		t.Error("past a limit that is none")
+	}
+}
+
 // TestPacer pins when a cycle of the memory as a whole is over, and when Go's
 // collector is asked for one: for what is known dead, and for what the heaps
 // that may have been dropped have come to hold, whatever else they allocate; and

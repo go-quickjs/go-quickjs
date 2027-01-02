@@ -289,6 +289,7 @@ type valuesAsked struct {
 	lookedAt  uint64          // what had been spent as AskOften last looked (spent)
 	late      bool            // the cycle asked for is late for what has been given meanwhile (noteLate),
 	until     <-chan struct{} // and the call that is to wait for it ends with that (LateUntil)
+	over      bool            // or late is for the process's being over Go's limit (noteOver)
 }
 
 type hostRootTable struct {
@@ -849,7 +850,8 @@ func (h *Heap) CatchUpCalled() bool {
 	if t.asks.late {
 		until := t.asks.until
 		t.asks.late, t.asks.until = false, nil
-		h.giveWay(until)
+		cycles := gopace.Cycles() // until it has marked, or swept if it had marked before
+		h.giveWay(func() bool { return gopace.Collecting() && gopace.Cycles() == cycles }, until, nil)
 		return false // one wait a call
 	}
 	if t.found == 0 || h.madeAll() == t.enteredAt || gopace.Collecting() && gopace.Ended()+1 == t.waitedFor ||
@@ -1451,18 +1453,53 @@ func (h *Heap) LateUntil(done <-chan struct{}) {
 	}
 }
 
-// giveWay lets the cycle under way that was asked for have the CPU until it has marked, or
-// swept if it had marked before, for no longer than waitMost, and not once until is closed.
+// noteOver has the script wait at its next safepoint, or the host's call as it ends, whichever
+// is first (MakeWay): the heap has taken memory while the process was over Go's limit, with a
+// cycle under way that was asked for. Where the CPUs are taken such a cycle is long in coming,
+// as its goroutines wait for one each time, and what the process makes meanwhile goes past the
+// limit by as much as it makes. Each time it takes memory it is asked anew, so that the script
+// runs between two waits.
+//
+//go:noinline
+func (h *Heap) noteOver() {
+	a := &h.hostRoots.asks
+	if a.over || h.cfg.NoWaits || gopace.InBubble() {
+		return
+	}
+	a.over, a.late = true, true
+	if h.called && h.noGC == 0 && h.OnDue != nil {
+		h.OnDue(1)
+	}
+}
+
+// Over reports whether the script, or the host's call, is to let a cycle of Go's go on
+// (MakeWay), since the process is over Go's limit.
+func (h *Heap) Over() bool { return h.hostRoots.asks.over }
+
+// MakeWay lets the cycle under way that was asked for have the CPU until it is over or the
+// process within Go's limit, for no longer than waitMost, and not once the script is to end,
+// which done and abort say. Who waits has the runtime, as while its script runs, and nothing
+// else of the engine's.
+func (h *Heap) MakeWay(done, abort <-chan struct{}) {
+	a := &h.hostRoots.asks
+	a.over, a.late, a.until = false, false, nil
+	if gopace.StillOver() {
+		h.giveWay(gopace.StillOver, done, abort)
+	}
+}
+
+// giveWay lets the cycle under way that was asked for have the CPU while goesOn says so, for
+// no longer than waitMost, and not once until or abort is closed.
 // It sleeps: a goroutine that yields has the CPU again at once, where no other waits for it,
 // and the collector only what it is due. What the mark has found dropped goes before the
 // collection that is made as the call ends, where one is due: that one would mark it all,
 // and another be due once it is let go of.
-func (h *Heap) giveWay(until <-chan struct{}) {
+func (h *Heap) giveWay(goesOn func() bool, until, abort <-chan struct{}) {
 	start := spanclock.Now()
 	tick := time.NewTimer(0)
 	defer tick.Stop()
 	cycles := gopace.Cycles()
-	for gopace.Collecting() && gopace.Cycles() == cycles {
+	for goesOn() {
 		left := waitMost - time.Duration(spanclock.Now()-start)
 		if left <= 0 {
 			break
@@ -1472,6 +1509,7 @@ func (h *Heap) giveWay(until <-chan struct{}) {
 		case <-tick.C:
 			continue
 		case <-until:
+		case <-abort:
 		}
 		break
 	}
@@ -1612,3 +1650,7 @@ func OlderForTest(h *Heap) (n int) {
 
 // LateForTest has the cycle that was asked for be late (noteLate).
 func LateForTest(h *Heap) { h.hostRoots.asks.late = true }
+
+// OverForTest has the host's call wait as it ends, as when the process is over Go's limit
+// (noteOver).
+func OverForTest(h *Heap) { h.hostRoots.asks.over, h.hostRoots.asks.late = true, true }

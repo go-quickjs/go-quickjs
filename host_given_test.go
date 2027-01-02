@@ -2,6 +2,7 @@ package quickjs_test
 
 import (
 	"context"
+	"errors"
 	"math"
 	"runtime"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/gopace/gopacetest"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
@@ -217,6 +219,96 @@ func TestNoWaitOutlastsTheContext(t *testing.T) {
 		if short >= most {
 			t.Errorf("%s: waited %v though its context had ended", way.name, short)
 		}
+	}
+}
+
+// TestOverTheLimitWaitsNoLongerThanTheRun: where the process is over Go's limit a script
+// waits at its next safepoint for the cycle that was asked for, and one that is over, as its
+// call ends, 10 ms each time. Neither does once its context has ended, or what the host gave
+// to AbortOn, or the runtime is closed.
+func TestOverTheLimitWaitsNoLongerThanTheRun(t *testing.T) {
+	// Serial: sets Go's memory limit, and holds a cycle of Go's that was asked for.
+	rt := quickjs.New()
+	defer rt.Close()
+	h := apitest.Heap(rt)
+	const most = 10 * time.Millisecond
+	var end, seen func()
+	for name, f := range map[string]func(){
+		"end": func() { end() }, "over": func() { heap.OverForTest(h); end() }, "seen": func() { seen() },
+	} {
+		if err := rt.Set(name, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := map[string]quickjs.Value{
+		"a script":   evalIn(t, rt, `(function () { end(); let a; for (let i = 0; i < 50000; i++) a = { a }; seen() })`),
+		"a call end": evalIn(t, rt, `over`),
+	}
+	holds, _ := gopacetest.Over(t)
+	const tries = 20 // one of Go's own cycles may end meanwhile, after which nobody waits
+	for what, f := range calls {
+		// waits runs f and returns how often and how long it waited, and how often before the
+		// script had ended, where ends, unless it is nil, was called a millisecond after that
+		// began to run.
+		waits := func(ctx context.Context, ends func()) (n, inScript uint64, took time.Duration) {
+			holds(0)
+			holds(2 * gopacetest.Limit)
+			var was heap.MemoryStats
+			end = func() {
+				was = h.MemoryStats() // a collection may have had it wait before
+				if ends != nil {
+					time.AfterFunc(time.Millisecond, ends)
+				}
+			}
+			seen = func() { inScript = h.MemoryStats().GaveWay - was.GaveWay }
+			if _, err := f.CallContext(ctx); err != nil && ends == nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			s := h.MemoryStats()
+			return s.GaveWay - was.GaveWay, inScript, time.Duration(s.GaveWayFor - was.GaveWayFor)
+		}
+		for try := 1; ; try++ {
+			n, inScript, took := waits(context.Background(), nil)
+			if n != 0 && took >= time.Duration(n)*most && (what != "a script" || inScript != 0) {
+				break
+			}
+			if try == tries {
+				t.Errorf("%s waited %d times, %d before it had ended, %v in all, want %v each time", what, n, inScript, took, most)
+				break
+			}
+		}
+		for _, by := range []string{"context", "AbortOn"} {
+			for try := 1; ; try++ { // other threads may have the CPU for so long, or it is over before it waits
+				ctx, cancel := context.WithCancel(context.Background())
+				ends := cancel
+				if by == "AbortOn" {
+					stop := make(chan struct{})
+					rt.AbortOn(stop)
+					ends = func() { close(stop) }
+				}
+				n, _, took := waits(ctx, ends)
+				cancel()
+				rt.AbortOn(nil)
+				if n != 0 && took < most {
+					break
+				}
+				if try == tries {
+					t.Errorf("%s waited %d times, %v in all, though what ends it by %s had come", what, n, took, by)
+					break
+				}
+			}
+		}
+	}
+	closed := quickjs.New()
+	ch, was := apitest.Heap(closed), uint64(0)
+	if err := closed.Set("end", func() { heap.OverForTest(ch); was = ch.MemoryStats().GaveWay; closed.Close() }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := closed.Eval(`end()`); !errors.Is(err, quickjs.ErrClosed) {
+		t.Errorf("a script that closed its runtime: %v, want %v", err, quickjs.ErrClosed)
+	}
+	if n := ch.MemoryStats().GaveWay - was; n != 0 {
+		t.Errorf("a closed runtime waited %d times", n)
 	}
 }
 

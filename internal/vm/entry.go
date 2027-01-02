@@ -312,6 +312,10 @@ func (r *Runtime) catchUp() bool {
 	if r.heapClosed || r.noGC != 0 || r.stopped != nil || r.heap.Spent() || !r.mayCollect() {
 		return false
 	}
+	if r.heap.Over() {
+		r.heap.MakeWay(r.ctxDone, r.abort)
+		return false // one wait a call
+	}
 	if r.ctxDone != nil {
 		r.heap.LateUntil(r.ctxDone)
 	}

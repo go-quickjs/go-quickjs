@@ -542,6 +542,9 @@ func (r *Runtime) safepointGC() {
 	} else {
 		r.heap.Safepoint()
 	}
+	if r.heap.Over() {
+		r.heap.MakeWay(r.ctxDone, r.abort)
+	}
 	r.asked, r.askedPolls = false, 0
 	if r.callsHeld|r.edgesHeld != 0 {
 		r.fillsHeld()

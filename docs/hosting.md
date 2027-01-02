@@ -99,8 +99,10 @@ runs the collector, and waits for it, a tenth of a second at the most; on a syst
 - With a `GOMEMLIMIT` (`debug.SetMemoryLimit`) the runtimes' heaps and the JIT's
   machine code count towards it beside Go's memory: near it the dropped runtimes
   are looked for and the scripts' garbage is collected sooner. It is a goal, as
-  it is for Go: what is alive may pass it. `WithMemoryLimit` stops a script at a
-  limit.
+  it is for Go: what is alive may pass it. Past it, while a cycle that will free
+  some is under way, a script that takes more memory waits for that, 10 ms at a time
+  at the most, which a machine whose CPUs are all taken comes to. `WithMemoryLimit`
+  stops a script at a limit.
 - What refers to a runtime, a `Value` of its included, keeps all of it.
 
 ### A runtime that waits

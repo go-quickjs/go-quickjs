@@ -116,7 +116,8 @@ type pacer struct {
 	held    uint64 // what the engine heaps there are had taken at Go's last cycle
 	grown   uint64 // what those that may have been dropped have taken since
 	all     uint64 // what all of them hold now
-	near    bool   // Go's memory and theirs are near the limit
+	left    uint64 // the least that Go's memory and theirs have been since Go's last cycle
+	near    bool   // they are near the limit
 	told    uint64 // more of what has died, told since the last look
 	late    uint64 // what of dropped was told while a cycle asked for had not marked
 	marking bool   // one that was asked for has not
@@ -634,8 +635,9 @@ func (p *pacer) turn(g figures) bool {
 // whether memory is near the limit.
 func (h *Heap) settle() bool {
 	g := read()
+	cycled := g.cycles != pace.cycles // a cycle, since the last look
 	pace.held, pace.grown, pace.all = 0, 0, 0
-	pace.ask = pace.ask || g.cycles != pace.cycles
+	pace.ask = pace.ask || cycled
 	// A weak pointer read while Go marks keeps what it names for another cycle.
 	asks := pace.ask && (Marks == nil || !Marks())
 	// The cycle that has ended is the one that was asked for. When one of Go's own began
@@ -702,6 +704,13 @@ func (h *Heap) settle() bool {
 		tell = append(slices.Clip(tell), pace.onTurn...)
 	}
 	near := pace.near
+	total := addSat64(g.memory, pace.all)
+	if cycled || total < pace.left {
+		pace.left = total
+	}
+	if over := pace.past(total, g.limit); over != wasOver.Load() {
+		wasOver.Store(over)
+	}
 	ending := len(pace.ending) != 0
 	stands := began == nil && !pace.stands && pace.dropped >= idleLeast && g.percent != math.MaxUint64 && !InBubble()
 	pace.stands = pace.stands || stands
@@ -723,6 +732,40 @@ func (h *Heap) settle() bool {
 		f()
 	}
 	return near
+}
+
+// limitStep is how much has to come to be for a cycle to be asked for near limit, and how near
+// that is.
+func limitStep(limit uint64) uint64 { return limit / 16 }
+
+// past reports whether the process, which has total of memory, is over limit, Go's, by what
+// the cycle under way may free. Where the last one left it over, what is alive may be, and to
+// wait for the next gains nothing: each is asked for one limitStep after the last, and a
+// second comes to be before it is over only if it is late. So it is past the limit with two.
+func (p *pacer) past(total, limit uint64) bool {
+	return total > limit && (p.left <= limit || total-min(total, p.left) >= 2*limitStep(limit))
+}
+
+// wasOver is whether the process was over Go's limit when a heap last looked.
+var wasOver atomic.Bool
+
+// OverLimit reports whether the process was over Go's limit when a heap last looked, and a
+// cycle that was asked for is under way: whoever allocates had better let that go on.
+func OverLimit() bool { return wasOver.Load() && Collecting() }
+
+// StillOver is OverLimit by what the process has now.
+func StillOver() bool {
+	if !Collecting() {
+		return false
+	}
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	g := read()
+	all := g.memory
+	for _, o := range pace.heaps {
+		all = addSat64(all, o.holds.Load())
+	}
+	return pace.past(all, g.limit)
 }
 
 func addSat64(a, b uint64) uint64 {
@@ -763,8 +806,8 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	// until Go has swept, and on one processor that takes a while, the dead are among it.
 	since := min(g.made-p.goCycle, g.objects-min(g.objects, g.live))
 	there := addSat64(g.live, since)
-	p.near = addSat64(g.memory, p.all) >= g.limit-g.limit/16
-	if more := addSat64(addSat64(since, p.grown), min(p.dropped, g.live)); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
+	p.near = addSat64(g.memory, p.all) >= g.limit-limitStep(g.limit)
+	if more := addSat64(addSat64(since, p.grown), min(p.dropped, g.live)); p.near && more >= limitStep(g.limit) && (!g.tired || more >= addSat64(g.live, p.held)) {
 		due = true
 	}
 	if g.percent == math.MaxUint64 {
