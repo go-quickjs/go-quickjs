@@ -126,6 +126,88 @@ func TestEntryLeftByAPanicAsksForNoLook(t *testing.T) {
 	}
 }
 
+type heldNothing struct{}
+
+func (heldNothing) traceHeld(*heap.Visitor) {}
+
+// TestEntryLeftByAPanicLeavesNothing: what an entry raised that ends by a panic is as it was
+// before, whether the host entered or another entry waits; the host is told once, the
+// runtime is known to have been left, and one that was closed meanwhile is released.
+func TestEntryLeftByAPanicLeavesNothing(t *testing.T) {
+	t.Parallel()
+	type state struct {
+		noGC, heapNoGC, held, vals, atoms, depth int
+		below                                    uint32
+		scanG                                    uintptr
+		use                                      uint32
+	}
+	stateOf := func(r *Runtime) state {
+		vals, atoms := r.heap.HandleMarks()
+		return state{r.noGC, r.heap.NoGC(), len(r.held), vals, atoms, r.entryDepth, r.below, r.scanG, r.idle.use.Load()}
+	}
+	panics := func(t *testing.T, r *Runtime, within func()) {
+		told := 0
+		p := func() (p any) {
+			defer func() { p = recover() }()
+			var g EntryGuard
+			r.EnterGuard(false, &g, func() { told++ })
+			defer g.Exit()
+			r.EnterNoGC()
+			for range 3 {
+				r.heap.PinValue(heap.Value(Null))
+				r.hold(heldNothing{})
+			}
+			within()
+			panic("within it")
+		}()
+		if p != "within it" || told != 1 || r.left == r.heapClosed {
+			t.Errorf("the entry ends with %v, its host is told %d times, left %v", p, told, r.left)
+		}
+	}
+	t.Run("outermost", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		r.below = belowCode
+		was := stateOf(r)
+		panics(t, r, func() {})
+		if now := stateOf(r); now != was {
+			t.Errorf("it leaves %+v, want %+v", now, was)
+		}
+	})
+	t.Run("within another", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		g := r.EnterEntry(false, nil)
+		defer g.Exit()
+		vals, atoms := r.heap.HandleMarks()
+		r.heap.PinValue(heap.Value(Null))
+		r.hold(heldNothing{})
+		r.below = belowCode
+		was, entered := stateOf(r), r.entered
+		panics(t, r, func() { r.entered = "another" })
+		if now := stateOf(r); now != was || r.entered != entered {
+			t.Errorf("it leaves %+v in %s, want %+v in %s", now, r.entered, was, entered)
+		}
+		r.heap.RestoreHandleMarks(vals, atoms)
+		r.dropHeld(0)
+		g.Complete()
+	})
+	t.Run("closed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		panics(t, r, func() {
+			r.Close()
+			r.ReleaseClosed()
+			if r.HeapClosed() {
+				t.Error("it is released within the entry")
+			}
+		})
+		if !r.HeapClosed() || r.idle.use.Load() == useHost {
+			t.Errorf("released %v, use %d", r.HeapClosed(), r.idle.use.Load())
+		}
+	})
+}
+
 // idleTestFunc has a script call f by name.
 func idleTestFunc(r *Runtime, name string, f NativeFunc) {
 	r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, f)), propDefault)

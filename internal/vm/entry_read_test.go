@@ -708,6 +708,42 @@ func TestReadThatPanics(t *testing.T) {
 	}
 }
 
+// TestReadLeavesTheHeapShut: a read opens a heap that is shut while nobody has the runtime,
+// and leaves it shut, as an entry does.
+func TestReadLeavesTheHeapShut(t *testing.T) {
+	t.Parallel()
+	r := readRuntime(t)
+	o, err := entryRun(t, r, `globalThis.o = {a: 1, 3: 2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.take()
+	r.idle.shuts = true
+	r.giveUp()
+	defer func() {
+		r.take()
+		r.idle.shuts = false
+		r.giveUp()
+	}()
+	for _, read := range []struct {
+		name string
+		do   func()
+	}{
+		{"an entry", func() { g := r.EnterEntry(false, nil); g.Complete(); g.Exit() }},
+		{"ReadProp", func() { r.ReadProp(o, nil, "a") }},
+		{"ReadIndex", func() { r.ReadIndex(o, nil, 3) }},
+		{"ReadBytes", func() { r.ReadBytes(o, nil) }},
+		{"WriteProp", func() { r.WriteProp(o, "a", Null, false) }},
+		{"MakeObject", func() { r.MakeObject() }},
+	} {
+		if read.do(); r.idle.use.Load() != useShut {
+			t.Errorf("after %s the heap is not shut, use %d", read.name, r.idle.use.Load())
+			r.take()
+			r.giveUp()
+		}
+	}
+}
+
 // TestReadsBesideIdleCollections: a host reads while its runtime, which it leaves alone
 // between the reads, is collected on another goroutine.
 func TestReadsBesideIdleCollections(t *testing.T) {
