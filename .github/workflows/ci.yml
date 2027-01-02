@@ -240,7 +240,7 @@ jobs:
           GOARCH: "386"
         run: |
           failed=0
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok" || failed=1
+          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | bash .github/testlog.sh spec.log "spec:|scripts parsed|FAIL|^ok" || failed=1
           go test -tags quickjs_wasm ./wasm/wasmjs -count=1 || failed=1
           exit $failed
 
@@ -947,13 +947,13 @@ jobs:
         run: |
           export WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads"
           export TEST262_DIR="$GITHUB_WORKSPACE/test262"
-          QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7 go test -tags quickjs_jit ./conformance -run 'TestConformance|TestJITCrash' -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
-          go test ./wasm/internal/spectest ./wasm/internal/wast ./wasm/internal/jit/opt -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
-          WASM_JIT=on go test -tags quickjs_jit ./wasm/internal/spectest -count=1 -v 2>&1 | tee on.log | grep -E 'spec:|jit:|FAIL|^ok'
-          WASM_JIT=eager go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee jit.log | grep -E 'spec:|jit:|FAIL|^ok'
-          WASM_JIT=osr go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee osr.log | grep -E 'spec:|jit:|FAIL|^ok'
-          go test -tags quickjs_jit ./wasm/internal/spectest -run TestJITDifferential -count=1 -v 2>&1 | tee diff.log | grep -E 'modules|FAIL|^ok'
-          WASM_JIT=eager WASM_JIT_MEMLIMIT=8192 WASM_JIT_CLOCK=step go test -tags quickjs_jit ./wasm/internal/spectest -run 'TestSpec$|TestJITDifferential' -count=1 -v 2>&1 | tee mem.log | grep -E 'spec:|dropped|modules|FAIL|^ok'
+          QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7 go test -tags quickjs_jit ./conformance -run 'TestConformance|TestJITCrash' -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | bash .github/testlog.sh test262.log 'test262:|native code ran|FAIL|^ok'
+          go test ./wasm/internal/spectest ./wasm/internal/wast ./wasm/internal/jit/opt -count=1 -v 2>&1 | bash .github/testlog.sh spec.log 'spec:|scripts parsed|FAIL|^ok'
+          WASM_JIT=on go test -tags quickjs_jit ./wasm/internal/spectest -count=1 -v 2>&1 | bash .github/testlog.sh on.log 'spec:|jit:|FAIL|^ok'
+          WASM_JIT=eager go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | bash .github/testlog.sh jit.log 'spec:|jit:|FAIL|^ok'
+          WASM_JIT=osr go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | bash .github/testlog.sh osr.log 'spec:|jit:|FAIL|^ok'
+          go test -tags quickjs_jit ./wasm/internal/spectest -run TestJITDifferential -count=1 -v 2>&1 | bash .github/testlog.sh diff.log 'modules|FAIL|^ok'
+          WASM_JIT=eager WASM_JIT_MEMLIMIT=8192 WASM_JIT_CLOCK=step go test -tags quickjs_jit ./wasm/internal/spectest -run 'TestSpec$|TestJITDifferential' -count=1 -v 2>&1 | bash .github/testlog.sh mem.log 'spec:|dropped|modules|FAIL|^ok'
 
       # test262 in runtimes made WithNodeQuirks, where 1 test in 370 fails, V8
       # departing from the standard: each runs in the interpreter and under
@@ -966,7 +966,7 @@ jobs:
         env:
           QUICKJS_REQUIRE_JIT: "1"
           QJS_JIT_STRESS: threshold,budget=3,deopt=7
-        run: TEST262_DIR="$GITHUB_WORKSPACE/test262" go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 20m -v -args -conformance.jit -conformance.nodequirks -conformance.compare -conformance.max-failures=0 2>&1 | tee quirks262.log | grep -E 'test262:|native code ran|interpreter against|DIFFERS|--- FAIL|^FAIL|^ok'; test "${PIPESTATUS[0]}" -eq 0
+        run: TEST262_DIR="$GITHUB_WORKSPACE/test262" go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 20m -v -args -conformance.jit -conformance.nodequirks -conformance.compare -conformance.max-failures=0 2>&1 | bash .github/testlog.sh quirks262.log 'test262:|native code ran|interpreter against|DIFFERS|--- FAIL|^FAIL|^ok'; test "${PIPESTATUS[0]}" -eq 0
 
       # test262 without the JIT, in the build most embedders have, where a
       # change to the front end or to a built-in shows first: interpreted, on
@@ -984,7 +984,7 @@ jobs:
             local name=$1
             shift
             echo "=== $name"
-            go test ./conformance -run 'TestConformance|TestEarlyErrors' -count=1 -timeout 20m -v -args -conformance.required "$@" 2>&1 | tee "$name.log" | grep -E 'test262:|--- FAIL|^FAIL|^ok|no test262' || failed=1
+            go test ./conformance -run 'TestConformance|TestEarlyErrors' -count=1 -timeout 20m -v -args -conformance.required "$@" 2>&1 | bash .github/testlog.sh "$name.log" 'test262:|--- FAIL|^FAIL|^ok|no test262' || failed=1
           }
           mode interpreted
           QJS_NONATIVE=1 mode go-handlers
