@@ -5841,8 +5841,7 @@ func (c *a64Compiler) arrayElements(v *ssa.Value, site *ssa.CallSite) {
 func (c *a64Compiler) poolPop() {
 	c.a.AddImm(a64B, a64B, -1, true)
 	c.a.Store(a64A, abi.OffPoolCount, a64B)
-	c.a.ShiftImm(arm64.Lsl, a64B, a64B, 2, true)
-	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
+	c.a.AddLsl(a64B, a64A, a64B, 2)
 	c.a.LoadU32(a64C, a64B, abi.OffPoolRefs)
 	c.a.Store32(a64B, abi.OffPoolRefs, arm64.ZR)
 }
@@ -6246,7 +6245,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
 	monoTagCmp := callee != nil && len(sites) == 1 && !gen && sites[0].ByCode == 0 && !sites[0].Super && sites[0].Via == 0 &&
-		sites[0].Parent == 0 && sites[0].Pool == 0 && !sites[0].Alloc && !sites[0].Receiver && !sites[0].ArrowThis && sites[0].Callee != 0
+		sites[0].Parent == 0 && (sites[0].Pool == 0 || sites[0].Receiver) && !sites[0].Alloc && !sites[0].ArrowThis && sites[0].Callee != 0
 	if site.FromPair {
 		// As amd64's: an accessor's, its function read from its pair.
 		c.a.LoadU32(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
@@ -6337,9 +6336,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if monoTagCmp {
 			if !c.methodIs(callee, uint64(want)) {
 				w := c.gpr(callee, a64A)
-				c.movImm(a64B, c.enc.TagObject|uint64(uint32(want)))
-				c.a.Cmp(w, a64B, true)
+				// refToPtr uses only the low word. Keep the checked
+				// constructor in C for the prototype guard.
+				c.movImm(a64C, c.enc.TagObject|uint64(uint32(want)))
+				c.a.Cmp(w, a64C, true)
 				c.a.BCond(arm64.NE, next)
+			} else if t.Receiver {
+				c.movImm(a64C, uint64(want))
 			}
 		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
@@ -6505,6 +6508,10 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	if site.Alloc || site.Receiver {
 		if site.Alloc && site.Argc >= 2 {
 			c.arrayLiteral(v, site, false)
+		} else if site.Receiver {
+			// constructGuards leaves the pool in a64A.
+			c.a.Load(a64B, a64A, abi.OffPoolCount)
+			c.poolTakeLoaded(v, site)
 		} else {
 			c.poolTake(v, site)
 		}
@@ -7820,10 +7827,10 @@ func (c *a64Compiler) constructGuards(t *ssa.CallSite, guard a64Guard) {
 	c.heapObjPropsPtr(a64B, a64D)
 	c.a.Load(a64B, a64B, int32(t.ProtoIndex)*c.enc.ValueSize)
 	c.movImm(a64A, uint64(t.Pool))
-	c.a.LoadU32(a64A, a64A, abi.OffPoolProtoRef)
+	c.a.LoadU32(a64C, a64A, abi.OffPoolProtoRef)
 	c.movImm(a64D, c.enc.TagObject)
-	c.a.Op(arm64.Orr, a64A, a64A, a64D, true)
-	c.a.Cmp(a64B, a64A, true)
+	c.a.Op(arm64.Orr, a64C, a64C, a64D, true)
+	c.a.Cmp(a64B, a64C, true)
 	guard.jump(arm64.NE)
 }
 

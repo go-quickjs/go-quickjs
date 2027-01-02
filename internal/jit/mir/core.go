@@ -2271,6 +2271,11 @@ func (c *core) findLazy() error {
 					if x.Op == ssa.OpKept {
 						x = x.Args[1]
 					}
+					// An inlined constructor takes its receiver from an
+					// object pool. A failed take leaves at the call.
+					if x.Op == ssa.OpCall && len(x.Calls()) == 1 && x.Calls()[0].Receiver {
+						flags[v.ID] |= knownTag
+					}
 					if x.Op == ssa.OpLoadCell {
 						if cell := x.Args[0]; (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpHolderCell) && flags[cell.ID]&(methodWord|selectedMethod) != 0 {
 							flags[v.ID] |= knownTag

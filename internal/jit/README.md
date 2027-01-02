@@ -3263,6 +3263,11 @@ between the writes rules this out. It may give a prototype a
 layout of its own, preserving the existing slots but requiring the
 next addition to invalidate the prototype chain.
 
+An inlined construction checks the whole tagged function word in one
+comparison. The prototype guard leaves the pool address for the take.
+A successful take always gives the constructor an object, so extracting
+its reference from the saved receiver needs no tag check.
+
 An object just taken from a pool is already logged. The backends
 can carry that fact into an inlined constructor across a plain
 fallthrough to a block with no other entry. They forget it at a

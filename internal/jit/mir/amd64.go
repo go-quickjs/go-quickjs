@@ -3766,7 +3766,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
 	monoTagCmp := callee != nil && len(sites) == 1 && !gen && sites[0].ByCode == 0 && !sites[0].Super && sites[0].Via == 0 &&
-		sites[0].Parent == 0 && sites[0].Pool == 0 && !sites[0].Alloc && !sites[0].Receiver && !sites[0].ArrowThis && sites[0].Callee != 0
+		sites[0].Parent == 0 && (sites[0].Pool == 0 || sites[0].Receiver) && !sites[0].Alloc && !sites[0].ArrowThis && sites[0].Callee != 0
 	// The callee is one of the functions, which has native code. A call
 	// through Function.prototype.call is made of its one function, its
 	// operands written where the callee has them (directOperand).
@@ -3886,6 +3886,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 				w := c.gpr(callee, scratchA)
 				c.cmpWord(w, c.enc.TagObject|uint64(uint32(want)))
 				c.a.Jcc(amd64.CondNE, next)
+			}
+			if t.Receiver {
+				// The prototype check needs the function's Ref.
+				c.movImm(scratchC, uint64(want))
 			}
 		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
@@ -4082,6 +4086,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	if site.Alloc || site.Receiver {
 		if site.Alloc && site.Argc >= 2 {
 			c.arrayLiteral(v, site, false)
+		} else if site.Receiver {
+			// constructGuards leaves the pool in scratchA.
+			c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+			c.poolTakeLoaded(v, site)
 		} else {
 			c.poolTake(v, site)
 		}
