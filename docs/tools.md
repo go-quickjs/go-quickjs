@@ -27,7 +27,7 @@ them apart.
 | `manyruns` | a process that failed, of v8bench with `-want` | |
 | `layoutpad -check` | an anchor off its place; 4 for an equality function, 5 for both, 3 where it has no targets for the machine or the toolchain and checked nothing | |
 | `opcache` | native handlers that do not begin a line, others than the generated file's, no loop seen; an error | the loops with a full set, which `-record` keeps and `TestOpCacheCounted` fails on; the benchmarks it saw no loop of |
-| `faultcheck` | a fault recovered; 2 for a package that did not build, a run none of whose packages passed, a `go test` that ended without a package to blame, a tag in `-sets` that no file asks for | a test that failed, where another package passed |
+| `faultcheck`, before each push that adds or changes tests or a `recover` | a fault recovered, but of a test that faults on purpose, which skips; 2 for a package that did not build, a run none of whose packages passed, a `go test` that ended without a package to blame, a tag in `-sets` that no file asks for | a test that failed, where another package passed |
 | `testslow` | as the command it runs, and where a test did not end or the time is over `-budget` | the slowest tests; tests that skip (`skipsall`); a `-run` of no test, without `-procs` or `-shard` |
 
 ## v8bench
@@ -1587,8 +1587,9 @@ runtimes each has at rest; `QUICKJS_TEST_FINALIZER_BLOCKS=1` makes the child of
 `QUICKJS_TEST_EVALUATED_TREES=1` makes the child of
 `TestEvaluatedTreesAreCounted`, in which Go's collector does not run.
 `QJS_TEST_NATIVEFAULT` makes those of internal/jit's `TestFaultInNativeCode`, and says
-at which address, or how, each has native code fault; `QJS_TEST_NATIVEFAULT_AMX=1` has the test
-find AMX on any CPU, and skip.
+at which address, or how, each has native code fault; `QJS_TEST_NATIVEFAULT_AMX=1` has it, and
+every other test that faults on purpose (internal/amxtest's `Skip`), skip as where Windows has
+enabled a CPU's AMX.
 `QUICKJS_FRESH_PAGES=1` makes the child of its `TestFreshPages`, a process in which no
 other test has placed code; that test sets it.
 `QUICKJS_TEST_BUBBLE=1` makes those of internal/vm's `TestFirstRuntimeInABubble`, whose
@@ -1660,7 +1661,10 @@ hardware fault it turns into a panic, and exits 1 if there was one. Such a
 fault, recovered by the code's own recover or by `fmt`'s (which prints
 `<nil>` for a nil pointer's `String`), corrupts memory on Windows where the
 stack is short and the CPU has AMX (golang/go#81238), and no test fails for
-it on Linux. The integration runs it once a round on a Linux machine.
+it on Linux. It is run on a Linux machine before each push that adds or changes
+tests or a `recover`. The runs have `QJS_TEST_NATIVEFAULT_AMX=1`, with which a
+test that faults on purpose skips (internal/amxtest's `Skip`, which each such
+test calls), so that what is listed is a fault nobody meant.
 
 It gives the toolchain's `runtime/signal_unix.go`, through `-overlay`, a
 report at the top of `sigpanic` (the patch is `main.go`'s `patchReport`): a

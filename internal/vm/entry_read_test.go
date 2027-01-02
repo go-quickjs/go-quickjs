@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
@@ -695,6 +696,7 @@ func TestReadsByTheMillion(t *testing.T) {
 // within an entry does: unwound, told to its host, nobody's, and the panic goes on.
 func TestReadThatPanics(t *testing.T) {
 	t.Parallel()
+	amxtest.Skip(t)
 	for _, read := range []struct {
 		name string
 		do   func(r *Runtime, o Value)

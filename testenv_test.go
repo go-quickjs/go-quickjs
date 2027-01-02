@@ -69,8 +69,9 @@ func TestEnvironmentVariablesAreListed(t *testing.T) {
 			}
 			return nil
 		}
-		// internal/lanetest is what the test programs share: it has no other use.
-		test := strings.HasSuffix(path, "_test.go") || filepath.ToSlash(filepath.Dir(path)) == "internal/lanetest"
+		// internal/lanetest and internal/amxtest are what tests share: they have no other use.
+		dir := filepath.ToSlash(filepath.Dir(path))
+		test := strings.HasSuffix(path, "_test.go") || dir == "internal/lanetest" || dir == "internal/amxtest"
 		if !test || strings.HasPrefix(d.Name(), "zz") || path == "testenv_test.go" {
 			return nil
 		}

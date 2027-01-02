@@ -23,7 +23,8 @@
 // 2 if a package did not build, no package of a run passed, go test ended
 // without having said why, no file of the module asks for a tag of -sets, or the
 // runtime's sigpanic no longer has the line the report goes after. A test that
-// fails is listed, not counted: the other gates fail it.
+// fails is listed, not counted: the other gates fail it. Tests that fault on purpose
+// skip (skipFaults).
 //
 // It needs a Unix (the report is in signal_unix.go) and the toolchain's
 // sources, which every Go distribution has. The patched runtime is a build
@@ -71,6 +72,10 @@ const (
 	markBegin = "faultcheck: recovered fault"
 	markEnd   = "faultcheck: end"
 )
+
+// skipFaults has the tests that fault on purpose skip (internal/amxtest), as they do where
+// such a fault may end the process: what is found then is what no test means to do.
+const skipFaults = "QJS_TEST_NATIVEFAULT_AMX=1"
 
 // defaultSets are the tags of each run.
 const defaultSets = "-;quickjs_jit;quickjs_jit quickjs_wasm"
@@ -183,6 +188,7 @@ func run(sets []string, par int, timeout, logPath string, pkgs []string) (int, e
 // could not start.
 func (r *report) run(set string, cmd *exec.Cmd, logw io.Writer) error {
 	cmd.Stderr = os.Stderr
+	cmd.Env = append(cmd.Environ(), skipFaults)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

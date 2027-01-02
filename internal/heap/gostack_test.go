@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 )
 
 // TestGoStack is of what the scan of a goroutine's stack relies on of Go
@@ -341,6 +343,9 @@ func TestStackScanForms(t *testing.T) {
 	t.Parallel()
 	if goStackError() != nil {
 		t.Skip("the stack is not scanned here")
+	}
+	if fencesDefault {
+		amxtest.Skip(t) // what was freed is read
 	}
 	for _, f := range scanForms {
 		for _, c := range []struct {

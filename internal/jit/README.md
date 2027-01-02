@@ -9022,8 +9022,10 @@ ends the process.
   program should meet, and would do nothing for Go's code; a Go that sizes what
   it leaves by the CPU mends both.
 - `TestFaultInNativeCode` does not run where the CPU has AMX and Windows has
-  enabled it (`amxEnabled`). The skip is to go once the lowest Go this module
-  builds with has that mend. Everywhere else it holds all of this, and that the
+  enabled it (internal/amxtest's `AMXEnabled`), and nor does any other test that
+  faults on purpose, as the case of internal/vm's `TestCutShortKeepsNoCage` whose
+  panic is a fault. The skips are to go once the lowest Go this module builds
+  with has that mend. Everywhere else the first holds all of this, and that the
   process ends where the stack has no room.
 
 So a backend bug can take down the host. The defences are verification and

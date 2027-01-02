@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 )
 
 // The package's tests' runtimes fail their test where the release of the
@@ -29,6 +31,9 @@ func init() {
 func TestJITUnwoundCodeReleased(t *testing.T) {
 	t.Parallel()
 	for _, broken := range []bool{false, true} {
+		if broken {
+			amxtest.Skip(t)
+		}
 		r := newTestRuntime(t, Config{JIT: true})
 		armed := false
 		if err := r.SetProp(r.globalThis, r.atoms.intern("end"), r.NewFunction("end", 0, func(*Runtime, Value, []Value) (Value, error) {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,6 +63,9 @@ func TestRunThatSaysNothingFails(t *testing.T) {
 			cmd.Env = append(os.Environ(), fakeEnv+"="+tt.out)
 			r := newReport()
 			err := r.run("-", cmd, io.Discard)
+			if !slices.Contains(cmd.Env, skipFaults) {
+				t.Error("its tests that fault on purpose do not skip")
+			}
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) {
 					t.Fatalf("error %v, want one of %q", err, tt.err)

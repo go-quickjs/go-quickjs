@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 )
 
 // fencedHeap is a heap that fences what it frees, with one object pinned.
@@ -52,6 +54,7 @@ const noAddress = "a fault with no address"
 // kind of collection, and a large one's.
 func TestFencesStopStaleUse(t *testing.T) {
 	t.Parallel()
+	amxtest.Skip(t)
 	for _, c := range []struct {
 		name    string
 		elems   uint32

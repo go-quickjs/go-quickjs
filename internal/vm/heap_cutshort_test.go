@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
@@ -30,11 +31,12 @@ func TestCutShortKeepsNoCage(t *testing.T) {
 		r.heap.RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { f() })
 	}
 	for _, c := range []struct {
-		name string
-		ends func(t *testing.T, r *Runtime)
-		kept bool
-		goes bool // the panic comes out with the value it had
-		open bool // its heap is not closed at all
+		name   string
+		ends   func(t *testing.T, r *Runtime)
+		kept   bool
+		goes   bool // the panic comes out with the value it had
+		open   bool // its heap is not closed at all
+		faults bool // the panic is a fault of the machine
 	}{
 		{name: "one that ends as it should", kept: true, ends: func(t *testing.T, r *Runtime) { called(t, r, func() {}) }},
 		{name: "a panic of a function of Go's", ends: func(t *testing.T, r *Runtime) { called(t, r, func() { panic(fault) }) }},
@@ -133,13 +135,16 @@ func TestCutShortKeepsNoCage(t *testing.T) {
 		{name: "a failed check", ends: func(t *testing.T, r *Runtime) {
 			called(t, r, func() { r.heap.Unremembered() }) // of a heap that is not asked to list its objects
 		}},
-		{name: "globals that were not made", ends: func(t *testing.T, r *Runtime) {
+		{name: "globals that were not made", faults: true, ends: func(t *testing.T, r *Runtime) {
 			r.shapes = nil
 			r.makeMainRealm()
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// Serial: as the test.
+			if c.faults {
+				amxtest.Skip(t)
+			}
 			fresh := func() *Runtime {
 				return newTestRuntime(t, Config{test: &testConfig{heapChecks: new(heap.Checks)}})
 			}

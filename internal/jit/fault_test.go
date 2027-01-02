@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 )
 
 // faultAt is native code that reads the word at address, which is below 1<<16.
@@ -61,12 +63,7 @@ func TestFaultInNativeCode(t *testing.T) {
 		return
 	}
 	t.Parallel()
-	if amxEnabled(t) {
-		// Go leaves the system 4 KB of a stack for an exception's state on Windows, and
-		// ends a process whose state goes past the stack's end. To take out once the
-		// lowest Go this module builds with sizes that room by the CPU.
-		t.Skip("the CPU has AMX, whose 11 KB of state a small stack has no room for on Windows: golang/go#81238")
-	}
+	amxtest.Skip(t)
 	type faultCase struct {
 		mode string
 		ends bool

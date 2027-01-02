@@ -5,6 +5,7 @@ import (
 	"runtime/debug"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/amxtest"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
@@ -17,6 +18,7 @@ func TestFencesStopADeadReference(t *testing.T) {
 	if !heapChecksDefault.Fences {
 		t.Skip("without QJS_HEAP_FENCES")
 	}
+	amxtest.Skip(t)
 	r := newTestRuntime(t, Config{})
 	run := func(src string) Value {
 		v, err := r.Run(compileForTest(t, src))
