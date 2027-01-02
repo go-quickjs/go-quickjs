@@ -278,7 +278,7 @@ func (r *Runtime) NewHTMLDDA(call any) (_ Value, err error) {
 		g.Complete()
 		return Value{}, fmt.Errorf("quickjs: NewHTMLDDA needs a Go function, not %T", call) // noscript: %T calls no method of it
 	}
-	v, err := wrapGoFunc(r.rt, fv)
+	v, err := wrapGoFunc(r.rt, fv, goCallOf(fv))
 	if err != nil {
 		g.Complete()
 		return Value{}, err

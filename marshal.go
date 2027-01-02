@@ -60,14 +60,19 @@ func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
 	}
 	switch x := v.(type) {
 	case Value:
-		if err := x.checkIncoming(rt); err != nil {
-			return vm.Undefined, err
-		}
-		return x.v, nil
+		return encodeOwn(rt, x)
 	case string:
 		return vm.Str(rt.NewString(x)), nil
 	}
 	return encodeMade(rt, v)
+}
+
+// encodeOwn is encodeValue of a Value, which is what it was made of.
+func encodeOwn(rt *vm.Runtime, v Value) (vm.Value, error) {
+	if err := v.checkIncoming(rt); err != nil {
+		return vm.Undefined, err
+	}
+	return v.v, nil
 }
 
 // encodeScalar is encodeValue of a value that lies in no heap, and reports whether v is
@@ -278,7 +283,7 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 		if two, ok := seqKind(rv.Type()); ok {
 			return encodeSeq(rt, rv, two)
 		}
-		return wrapGoFunc(rt, rv)
+		return wrapGoFunc(rt, rv, goCallOf(rv))
 	}
 	return vm.Undefined, fmt.Errorf("quickjs: cannot convert %s to a JavaScript value", rv.Type())
 }
@@ -382,19 +387,22 @@ func (e *crossedError) Unwrap() error { return e.cause }
 // a scope that has the arguments and ends with the call, and a final result
 // of type error becomes a thrown exception rather than a returned value.
 //
+// A function of a signature that is called without reflection has its call; a nil one is
+// for any function.
+//
 // Not inlined: its closure is known by its name (vm's holdsNothing).
 //
 //go:noinline
-func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
+func wrapGoFunc(rt *vm.Runtime, fv reflect.Value, call *goCall) (vm.Value, error) {
 	t := fv.Type()
 
-	wantsRuntime := t.NumIn() > 0 && t.In(0) == reflect.TypeOf((*Runtime)(nil))
-	wantsScope := t.NumIn() > 0 && t.In(0) == reflect.TypeOf((*Scope)(nil))
+	wantsRuntime := t.NumIn() > 0 && t.In(0) == runtimeType
+	wantsScope := t.NumIn() > 0 && t.In(0) == scopeType
 	firstArg := 0
 	if wantsRuntime || wantsScope {
 		firstArg = 1
 	}
-	returnsError := t.NumOut() > 0 && t.Out(t.NumOut()-1) == reflect.TypeOf((*error)(nil)).Elem()
+	returnsError := t.NumOut() > 0 && t.Out(t.NumOut()-1) == errorType
 
 	// A variadic function takes whatever arguments are left over in its last
 	// parameter, so its declared arity counts the ones before that: a call
@@ -417,15 +425,13 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 	name := "" // a Go function has no name the engine can see
 
 	native := func(callRT *vm.Runtime, this vm.Value, args []vm.Value, open bool) (vm.Value, error) {
+		if call != nil {
+			return call.call(callRT, args, open)
+		}
 		in := make([]reflect.Value, 0, max(t.NumIn(), firstArg+len(args)))
 		var of *heap.RootCell
 		if wantsRuntime || wantsScope {
-			// The function is given the Runtime the host made, so that what
-			// it compiles is compiled as that runtime compiles.
-			host, _ := callRT.Host.(*Runtime)
-			if host == nil {
-				host = &Runtime{rt: callRT}
-			}
+			host := hostOf(callRT)
 			if wantsScope {
 				s := host.NewScope()
 				defer s.closeInCall() // once the result has been converted
@@ -448,8 +454,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 			}
 			dst := reflect.New(pt).Elem()
 			if err := decodeInto(callRT, of, av, dst); err != nil {
-				return vm.Undefined, callRT.ThrowTypeError(
-					"argument %d: %s", i+1, err.Error())
+				return vm.Undefined, badArgument(callRT, i, err)
 			}
 			in = append(in, dst)
 		}
@@ -461,32 +466,17 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 				}
 				dst := reflect.New(restElem).Elem()
 				if err := decodeInto(callRT, of, args[i], dst); err != nil {
-					return vm.Undefined, callRT.ThrowTypeError(
-						"argument %d: %s", i+1, err.Error())
+					return vm.Undefined, badArgument(callRT, i, err)
 				}
 				in = append(in, dst)
 			}
 		}
 
-		// A panic leaving the function unwinds the script that called it,
-		// up to the call into the runtime that ran it, which records it
-		// (vm.Unwound). One that the function recovered for itself, of a
-		// call it made into the runtime, left the frames of that call: the
-		// script would go on in them, and the recorded panic goes on in
-		// its place (vm.HostUnwoundCheck).
 		depth := callRT.FrameDepth()
 		callRT.HostCode(open)
 		out := fv.Call(in)
-		if !callRT.HostBack(open) {
-			panic(vm.SharedBy("the Go function " + goFuncPlace(fv)))
-		}
-		hostReturned(callRT, depth)
-
-		// A function that closed its runtime -- as process.exit does -- has
-		// ended the script there: nothing more of it runs, not a catch and
-		// not a finally, as V8's TerminateExecution has it.
-		if host, _ := callRT.Host.(*Runtime); host != nil && host.closed {
-			return vm.Undefined, ErrClosed
+		if err := goFuncReturned(callRT, fv, depth, open); err != nil {
+			return vm.Undefined, err
 		}
 		if returnsError {
 			if e := out[len(out)-1]; !e.IsNil() {
@@ -503,6 +493,40 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 	}
 
 	return rt.NewHostFunction(name, arity, native), nil
+}
+
+// hostOf is the Runtime the host made, which a function that takes one is given, so that
+// what it compiles is compiled as that runtime compiles.
+func hostOf(rt *vm.Runtime) *Runtime {
+	if host, _ := rt.Host.(*Runtime); host != nil {
+		return host
+	}
+	return &Runtime{rt: rt}
+}
+
+// badArgument is the exception of an argument, the i-th, that err says does not convert.
+func badArgument(rt *vm.Runtime, i int, err error) error {
+	return rt.ThrowTypeError("argument %d: %s", i+1, err.Error())
+}
+
+// goFuncReturned is asked right after the Go function fv, which was called at the frame
+// depth, and gives the error that ends the script where there is one.
+//
+// A panic leaving the function unwinds the script that called it, up to the call into
+// the runtime that ran it, which records it (vm.Unwound). One that the function recovered
+// for itself, of a call it made into the runtime, left the frames of that call: the script
+// would go on in them, and the recorded panic goes on in its place (vm.HostUnwoundCheck).
+func goFuncReturned(rt *vm.Runtime, fv reflect.Value, depth int, open bool) error {
+	if !rt.HostBack(open) {
+		panic(vm.SharedBy("the Go function " + goFuncPlace(fv)))
+	}
+	hostReturned(rt, depth)
+	// A function that closed its runtime -- as process.exit does -- has ended the script
+	// there: nothing more of it runs, not a catch and not a finally.
+	if host, _ := rt.Host.(*Runtime); host != nil && host.closed {
+		return ErrClosed
+	}
+	return nil
 }
 
 // valueArgument is val for a parameter of type Value, of the scope that has the cell of,

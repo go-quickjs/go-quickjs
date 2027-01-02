@@ -255,6 +255,7 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.hostFunc[...].func1":              true,
 	"/internal/vm.(*Runtime).NewHostFunction.func1": true,
 	".wrapGoFunc.func1":                             true,
+	".(*goCall).call":                               true,
 
 	// A get: the object is in a register of its site's, and the getter is a property's.
 	"/internal/vm.rsGetProp":                    true,

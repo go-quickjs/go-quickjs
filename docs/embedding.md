@@ -60,10 +60,31 @@ of a function that is given an object and reads two properties of it:
 
 | it reads | with a `*Scope` | with `Value`s alone |
 | --- | --- | --- |
-| an object and a string | 0.33 µs, 176 bytes | 0.41 µs, 258 bytes |
-| two numbers | 0.28 µs, 176 bytes | 0.28 µs, 138 bytes |
+| an object and a string | 0.08 µs, 48 bytes | 0.18 µs, 179 bytes |
+| two numbers | 0.08 µs, 48 bytes | 0.10 µs, 59 bytes |
 
 (An AMD Ryzen Threadripper PRO 9985WX under Linux, one CPU. The bytes are on Go's heap.)
+
+A function of one of these signatures is called directly. Every other works the same, but
+is called by reflection, which is slower: one that is given an object and does nothing
+takes 0.14 µs so, and 0.07 µs directly.
+
+<!-- The list is written by internal/gocallgen: go generate . -->
+
+| first, if you like | parameters | result |
+| --- | --- | --- |
+| `*quickjs.Scope` | none | any of these: none, `string`, `float64`, `int`, `bool`, `quickjs.Value`, `error` or `(quickjs.Value, error)` |
+| `*quickjs.Scope` | one: `string`, `float64`, `int`, `bool` or `quickjs.Value` | any of these: none, `string`, `float64`, `int`, `bool`, `quickjs.Value`, `error` or `(quickjs.Value, error)` |
+| `*quickjs.Scope` | two, each `string`, `float64`, `int` or `quickjs.Value` | any of these: none, `string`, `float64`, `int`, `bool`, `quickjs.Value`, `error` or `(quickjs.Value, error)` |
+| `*quickjs.Scope` | `...quickjs.Value` | `(quickjs.Value, error)` |
+| `*quickjs.Runtime`, always | none | none or `quickjs.Value` |
+| `*quickjs.Runtime`, always | `quickjs.Value` | none, `quickjs.Value` or `(quickjs.Value, error)` |
+| `*quickjs.Runtime`, always | `string` | `(quickjs.Value, error)` |
+
+<!-- The list ends. -->
+
+The function's own type may have a name. Its parameters and results are of these types
+themselves.
 
 ### Sequences
 

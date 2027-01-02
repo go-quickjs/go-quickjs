@@ -23,7 +23,7 @@ import (
 // valueReadsHeld are the functions that read what a Value names and give it to their
 // callers, which have the runtime, or do as TestReadsOfValuesKeepThem asks.
 var valueReadsHeld = map[string]string{
-	"encodeValue":   "for a caller that has the runtime: the Value it converts is in memory the caller has",
+	"encodeOwn":     "for a caller that has the runtime: the Value it converts is in memory the caller has",
 	"vmValue":       "for a caller that has the runtime",
 	"thrownGoError": "for a caller that has the runtime: what a Go function returned to a script",
 	"init":          "hostaccess.Unwrap, which only tests may call (internal/cmd/rootcheck)",

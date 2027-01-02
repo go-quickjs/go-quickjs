@@ -1104,6 +1104,20 @@ runs the program in both modes, comparing what they inlined, refused and
 left native code for. A kind of callee that the JIT treats in its own way is
 added to that table, and is compared in both modes with no more code.
 
+## The calls without reflection: gocallgen
+
+`go generate .` runs `internal/gocallgen`, which writes what its table `shapes` says of
+the signatures of Go functions that are called without reflection:
+
+- `gocall_calls.go`: a line for each signature, which calls a function of that type, and
+  the table of those there are, which is asked as a function is made a script's;
+- the list of them in embedding.md, by shapes, between the two lines that say so.
+
+`TestGoCallsGenerated` holds both files to the table. A new signature is a change of
+`shapes` alone, as long as its types have a place in gocall.go; each adds about 220 bytes
+to a program. `TestGoCallsBothWays` takes signatures from the table too, one in three, and calls a
+function of each without reflection and by it, which must come to the same.
+
 ## Package vm's generators
 
 `go generate ./internal/vm` runs them in file-name order: snapgen
