@@ -172,6 +172,7 @@ func (h *Heap) GiveFree() {
 	if goMemory || h.closed || h.ended || h.poisons() {
 		return
 	}
+	h.lookAgain() // no collection comes just before where a call of the host's ended the mark
 	c := h.cage
 	blocks, stack := 0, uint64(0) // that it keeps
 	if !c.spent && !h.nearLimit && h.keepsWarm() {

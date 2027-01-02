@@ -156,7 +156,7 @@ func TestLatePagesGoAtOnceWhereMemoryIsShort(t *testing.T) {
 	t.Parallel()
 	unfenced(t, "what it freed waits, and no page is left for later")
 	for name, short := range map[string]func(h *Heap){
-		"near the limit": func(h *Heap) { h.nearLimit = true },
+		"near the limit": func(h *Heap) { h.cage.hooks.NearLimit = func() bool { return true }; h.nearLimit = true },
 		"reserve open":   func(h *Heap) { h.cage.spent = true },
 	} {
 		t.Run(name, func(t *testing.T) {

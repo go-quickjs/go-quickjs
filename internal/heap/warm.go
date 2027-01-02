@@ -485,3 +485,20 @@ func (h *Heap) forget() {
 		s.mem, s.basePtr, s.baseAddr = nil, nil, 0
 	}
 }
+
+// lookAgain is where a collection begins, and GiveFree: a heap that was near the process's
+// memory limit as it last looked asks whether that is so yet. One that allocates little
+// looks seldom (gopace's Look), and one at rest not at all, so that it would collect at a
+// stroke, and keep no free memory, for as long as it lives, though what had the memory gave
+// it back. To tell what the heap holds first may have a cycle of Go's asked for, as at any
+// allocation; the question itself asks for none (StillNear).
+func (h *Heap) lookAgain() {
+	if !h.nearLimit {
+		return
+	}
+	h.tellHeld()
+	h.nearLimit = h.goPace.StillNear()
+	if hooks := h.cage.hooks; hooks != nil && hooks.NearLimit != nil {
+		h.nearLimit = hooks.NearLimit()
+	}
+}

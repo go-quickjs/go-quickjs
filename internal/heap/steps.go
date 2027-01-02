@@ -953,6 +953,7 @@ func (h *Heap) openedFor(quiet bool) bool {
 		return false // whose steps come with minor collections alone
 	}
 	if !m.on {
+		h.lookAgain()
 		if !h.inSteps() || h.inUse() < stepsLeast || h.cfg.Stress != 0 {
 			return false
 		}

@@ -481,6 +481,31 @@ func (h *Heap) Look(allocated, inUse uint64, ask bool) bool {
 	return h.near
 }
 
+// StillNear reports whether the process is near its memory limit yet, where it was when h
+// last looked: that may be long ago, if h has allocated little since. It asks for no cycle
+// and counts nothing, so that a collection may begin with it. Look goes on from the answer.
+func (h *Heap) StillNear() bool {
+	if h.near {
+		h.near = near()
+	}
+	return h.near
+}
+
+// near is pacer's near by what the process has now.
+func near() bool {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	g := read()
+	all := g.memory
+	for _, o := range pace.heaps {
+		if nearLimit(all, g.limit) {
+			return true
+		}
+		all = addSat64(all, o.holds.Load())
+	}
+	return nearLimit(all, g.limit)
+}
+
 // letBegin has the cycle that was just asked for begin. It is on a goroutine of its
 // own, which another CPU takes up at once. Where there is no other it would wait
 // until this goroutine is stopped, so that this one makes way; else it does not:
@@ -825,6 +850,9 @@ func (h *Heap) settleAt(g figures) bool {
 // that is.
 func limitStep(limit uint64) uint64 { return limit / 16 }
 
+// nearLimit reports whether the process, which has total of memory, is near limit, Go's.
+func nearLimit(total, limit uint64) bool { return total >= limit-limitStep(limit) }
+
 // past reports whether the process, which has total of memory, is over limit, Go's, by what
 // the cycle under way may free. Where the last one left it over, what is alive may be, and to
 // wait for the next gains nothing: each is asked for one limitStep after the last, and a
@@ -895,7 +923,7 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	// until Go has swept, and on one processor that takes a while, the dead are among it.
 	since := min(g.made-p.goCycle, g.objects-min(g.objects, g.live))
 	there := addSat64(g.live, since)
-	p.near = addSat64(g.memory, p.all) >= g.limit-limitStep(g.limit)
+	p.near = nearLimit(addSat64(g.memory, p.all), g.limit)
 	if more := addSat64(addSat64(since, p.grown), min(p.dropped, g.live)); p.near && more >= limitStep(g.limit) && (!g.tired || more >= addSat64(g.live, p.held)) {
 		due = true
 	}

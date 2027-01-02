@@ -4028,7 +4028,12 @@ within a sixteenth of the limit, a cycle is asked for each time a sixteenth of
 the limit has been allocated on Go's heap or has come to be held by heaps that
 may have been dropped. The engine heaps go by it too: near the limit a major
 collection is due once a heap has grown by a quarter, not once it has doubled,
-and leaves no free blocks committed (`Heap.nearLimit`). Either kind comes for
+and leaves no free blocks committed (`Heap.nearLimit`). A heap looks again once it
+has allocated 4 MB, and one that was near as it last looked as each of its
+collections begins too, and before its free blocks are given back (`lookAgain`):
+one at rest, or that allocates little, would else collect at a stroke, and keep no
+free memory, long after the memory has gone (`TestNearLimitWhileItIs`,
+`TestNearLimitByItsOwn`). Either kind comes for
 the limit's sake only once as long has passed since the last as that one took,
 as Go gives its own collector half the time at most: a host may live near its
 limit (`TestRuntimeNearTheGoLimit`). Nor is a cycle of Go's asked for while the

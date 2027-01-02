@@ -174,6 +174,7 @@ func (h *Heap) RequestMark() {
 // collectMark is what RequestMark asked for.
 func (h *Heap) collectMark() {
 	h.markDue = false
+	h.lookAgain()
 	m := &h.steps
 	open := h.inSteps() && h.cfg.Steps.Every == 0 && h.inUse() >= stepsLeast
 	if !m.on && !open {
@@ -1536,6 +1537,7 @@ func (h *Heap) collectMinor() {
 		panic("heap: recursive collection")
 	}
 	h.reconcileConsumed()
+	h.lookAgain()
 
 	// On high-survival workloads where adaptive minorTrigger has grown above
 	// MinorTrigger (and no VerifyMinor/Stress/observer is active), upgrade
@@ -2012,6 +2014,7 @@ func (h *Heap) CollectMajor() {
 		return
 	}
 	h.goStack.enter()
+	h.lookAgain()
 	if h.steps.on {
 		// The open mark is ended, and as it kept what has died since it was
 		// opened, another made.
