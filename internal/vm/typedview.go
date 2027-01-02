@@ -185,7 +185,10 @@ func (r *Runtime) protoMoved(o Object) {
 
 // bufferChanged records that the bytes of buffer o's data b moved or changed
 // length, or that it was detached: every view's copy of them (cacheView) is
-// stale.
+// stale, and the copies native code reads with no check of the epoch are made
+// again here -- the heaps' cells (asmHeapsAt) and the contexts of the typed code
+// under way (typedHeapsAt) -- so that typed code reads its heap's place again
+// after every call.
 func (r *Runtime) bufferChanged(o Object, b *arrayBufferData) {
 	if o != 0 {
 		r.payloadResized(o, b)
@@ -194,6 +197,30 @@ func (r *Runtime) bufferChanged(o Object, b *arrayBufferData) {
 	if r.asmHeaps != nil {
 		r.asmHeapsAt()
 	}
+	if len(r.typedRuns) != 0 {
+		r.typedHeapsAt()
+	}
+}
+
+// typedHeapsAt gives the context of each typed code entry under way, the outer
+// ones too, its heap's base and length as they are now (nativeTypedCtx).
+//
+//go:noinline
+func (r *Runtime) typedHeapsAt() {
+	for _, run := range r.typedRuns {
+		if run.ctx != nil && run.ctx.typedCtx().heap != nil {
+			run.ctx.heapAt(r)
+		}
+	}
+}
+
+// heapAt gives ctx, a typed entry's with a heap, its heap's base and length as of
+// r's typedEpoch.
+func (ctx *nativeCtx) heapAt(r *Runtime) {
+	t := ctx.typedCtx()
+	h := t.heap
+	h.at(r)
+	t.heapBase, t.heapLen = uintptr(h.base), h.len
 }
 
 // sweepAsmHeaps drops, at a collection of the engine heap, the heaps whose

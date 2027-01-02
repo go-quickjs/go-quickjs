@@ -2034,8 +2034,9 @@ not inline (`floor`, `pow`, ...) run in Go, by the engine's own Math.
   `typedEpoch` (`asmHeap`). A buffer detached later, by an import or a
   host, has no bytes: every load gives 0 or NaN and every store does
   nothing, as JavaScript's views of a detached buffer do. Native code
-  reads the base and length from its context, which Go makes current at
-  the entry and after every exit (`nativeTypedExit`, `nativeLoopTyped`).
+  reads the base and length from its context at every access, which Go
+  makes current at the entry (`nativeLoopTyped`) and wherever a buffer's
+  bytes move or go (`bufferChanged`), in every typed entry under way.
   A typed site enters a typed callee in its own code entry only where the
   callee's heap is its own or none (`regTypedCross`).
 - **Switches.** `QJS_NOTYPED`, read once, leaves every module to its

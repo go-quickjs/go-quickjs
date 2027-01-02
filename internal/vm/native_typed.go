@@ -17,10 +17,10 @@ import (
 
 // nativeTypedExitTable and nativeTypedSlowTable are a typed context's
 // Go table and slow table (goTable, slowTable): the typed table's handler
-// and slow function of the instruction, after which the heap is read
-// again (nativeTypedExit), since what Go ran may have detached its buffer
-// -- a call out, valueOf, an interrupt's hook -- and the code goes on
-// without coming back to nativeLoopTyped.
+// and slow function of the instruction, after which the code goes on
+// without coming back to nativeLoopTyped. Neither reads the heap again:
+// what moves its bytes, wherever Go was called from, gives the context
+// their new place (bufferChanged).
 var nativeTypedExitTable, nativeTypedSlowTable [256]regHandler
 
 func init() {
@@ -31,30 +31,14 @@ func init() {
 }
 
 // nativeTypedExit runs the typed table's handler of w, an instruction a
-// typed context's code left, and reads the entry's heap again.
+// typed context's code left.
 func nativeTypedExit(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	pc = regTypedTable[w.Op()](regs, w, pc, st)
-	if ctx := st.r.typedNative; ctx != nil && ctx.typedCtx().heap != nil {
-		nativeHeapAt(st.r, ctx)
-	}
-	return pc
+	return regTypedTable[w.Op()](regs, w, pc, st)
 }
 
 // nativeTypedSlow is nativeTypedExit's of the slow function.
 func nativeTypedSlow(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	pc = regTypedSlowTable[w.Op()](regs, w, pc, st)
-	if ctx := st.r.typedNative; ctx != nil && ctx.typedCtx().heap != nil {
-		nativeHeapAt(st.r, ctx)
-	}
-	return pc
-}
-
-// nativeHeapAt gives ctx its heap's base and length as of r's typedEpoch.
-func nativeHeapAt(r *Runtime, ctx *nativeCtx) {
-	t := ctx.typedCtx()
-	h := t.heap
-	h.at(r)
-	t.heapBase, t.heapLen = uintptr(h.base), h.len
+	return regTypedSlowTable[w.Op()](regs, w, pc, st)
 }
 
 // nativeRunTyped is nativeRun for typed code: a state of the typed list,
@@ -71,14 +55,11 @@ func (r *Runtime) nativeRunTyped(f *frame, c *regCode, start int) (Value, error)
 	t := ctx.typedCtx()
 	t.heap = c.typedExt().heap
 	t.heapBase, t.heapLen = uintptr(unsafe.Pointer(&asmNoHeap)), 0
-	// The innermost typed entry's context, whose heap Go makes current
-	// after each exit (nativeTypedExit): the outer one's again after it.
-	prev := r.typedNative
-	r.typedNative = ctx
-	// The frames the context enters past f's are typed too (typedFrame).
+	// The frames the context enters past f's are typed too (typedFrame),
+	// and its heap's base and length are kept current from here on
+	// (bufferChanged).
 	r.typedRuns[len(r.typedRuns)-1].ctx = ctx
 	v, err := r.nativeLoopTyped(st, ctx, f, c, start)
-	r.typedNative = prev
 	nativeReset(ctx)
 	t.heap = nil
 	r.regLeaveTyped(st)
@@ -117,7 +98,7 @@ func (r *Runtime) nativeLoopTyped(st *regState, ctx *nativeCtx, f *frame, c *reg
 	for {
 		if ctx.typedCtx().heap != nil {
 			// The heap as of now, which Go may have detached.
-			nativeHeapAt(r, ctx)
+			ctx.heapAt(r)
 		}
 		ctx.budget = int64(r.backEdges)
 		if n := r.nativeCounts; n != nil {

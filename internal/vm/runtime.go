@@ -437,12 +437,11 @@ type Runtime struct {
 	// regFreeTyped is regFree's list for typed code's frames, whose
 	// states keep native contexts of the typed table (regEnterTyped).
 	regFreeTyped *regState
-	// typedNative is the context of the typed code entry running
-	// natively, the innermost, nil where none is (nativeRunTyped).
-	typedNative *nativeCtx
+	// Room, so that no field past it moves.
+	_ uintptr
 	// typedRuns are the code entries running typed code, innermost last,
 	// whose frames a stack trace finds the positions of in the typed
-	// code (typedFrame).
+	// code (typedFrame), and whose contexts bufferChanged keeps current.
 	typedRuns []typedRun
 	// asmHeaps are the heaps of typed code native code reads, which
 	// bufferChanged keeps current (asmHeapKeep), held weakly: a heap lives

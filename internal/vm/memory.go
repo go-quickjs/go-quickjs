@@ -631,7 +631,6 @@ var keptForSpeed = map[string]bool{
 	"Runtime.ofLast":           true,
 	"runtimeTail.genLast":      true,
 	"Runtime.ctorsKnown":       true,
-	"Runtime.typedNative":      true,
 	"Runtime.typedRuns":        true,
 	"Runtime.asmHeaps":         true,
 	"Runtime.nativeCounts":     true,
