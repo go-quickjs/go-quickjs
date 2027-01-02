@@ -192,12 +192,14 @@ func (v Value) released() bool { return v.root != nil && v.root.Released() }
 //
 // A value of a Scope ends with that, and Release does nothing with it.
 func (v Value) Release() {
-	if v.root != nil && v.rt != nil && !v.root.IsScope() {
-		v.rt.BeginUse()
-		defer v.rt.EndUse()
-		v.rt.ReleaseHostValue(v.root, v.v)
-		v.keep()
+	if v.root == nil || v.rt == nil || v.root.IsScope() {
+		return
 	}
+	v.rt.BeginUse()
+	defer v.rt.EndUse()
+	v.rt.ReleaseHostValue(v.root, v.v)
+	v.keep()
+	v.rt.UseDone()
 }
 
 // Kind returns the value's type, distinguishing arrays and functions from plain
@@ -354,20 +356,24 @@ func (v Value) AppendString(b []byte) ([]byte, error) {
 		return b, v.closedErr()
 	}
 	if v.v.IsString() {
-		return v.appendText(b), nil
+		s := v.v.String()
+		if !v.rt.StrFlat(s) {
+			return v.appendPieces(b), nil
+		}
+		b = v.rt.Heap().AppendString(b, heap.Ref(s))
+		v.keep()
+		return b, nil
 	}
 	return v.appendConverted(b)
 }
 
-// appendText is AppendString of a string that is not refused.
-func (v Value) appendText(b []byte) []byte {
-	s := v.v.String()
-	if !v.rt.StrFlat(s) {
-		v.rt.BeginUse() // it is in pieces, or beside others in a table
-		defer v.rt.EndUse()
-	}
-	b = v.rt.Heap().AppendString(b, heap.Ref(s))
+// appendPieces is AppendString of a string that is in pieces, or beside others in a table.
+func (v Value) appendPieces(b []byte) []byte {
+	v.rt.BeginUse()
+	defer v.rt.EndUse()
+	b = v.rt.Heap().AppendString(b, heap.Ref(v.v.String()))
 	v.keep()
+	v.rt.UseDone()
 	return b
 }
 
@@ -462,14 +468,23 @@ func (v Value) stringText() (string, bool) {
 	}
 	if v.rt != nil && !v.gone() {
 		if s := v.v.String(); !v.rt.StrFlat(s) {
-			v.rt.BeginUse()
-			defer v.rt.EndUse()
+			return v.piecesText(), true
 		}
 		text := v.rt.StrCopyGo(v.v.String())
 		v.keep()
 		return text, true
 	}
 	return "", false
+}
+
+// piecesText is stringText of a string that is in pieces, or beside others in a table.
+func (v Value) piecesText() string {
+	v.rt.BeginUse()
+	defer v.rt.EndUse()
+	text := v.rt.StrCopyGo(v.v.String())
+	v.keep()
+	v.rt.UseDone()
+	return text
 }
 
 // bigIntParts are the sign and the words of v, a BigInt that lies in the heap: the

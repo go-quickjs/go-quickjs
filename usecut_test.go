@@ -65,7 +65,8 @@ func TestHostsExitIsNoted(t *testing.T) {
 // TestUsesEndWhereTheyBegin: whoever begins a use of a runtime ends it itself, by an EndUse
 // that is deferred, by itself, or by a plain EndUseNow. In a deferred function of its own an
 // EndUse is told of no panic that goes through the use, and called plainly it asks in vain. A
-// deferred EndUseNow ends the use in a panic too, and asks nothing.
+// deferred EndUseNow ends the use in a panic too, and asks nothing. Between a UseDone and the
+// EndUse it speaks to nothing is called, which could panic or end a use of its own.
 func TestUsesEndWhereTheyBegin(t *testing.T) {
 	t.Parallel()
 	uses := 0
@@ -73,8 +74,9 @@ func TestUsesEndWhereTheyBegin(t *testing.T) {
 	// in looks through a function's own statements, and through each function in it by itself.
 	var in func(body ast.Node)
 	in = func(body ast.Node) {
-		begins := false
-		var ends []token.Pos
+		begins, defers := false, false
+		var ends, dones []token.Pos
+		last := map[ast.Node]bool{} // the calls after which the function only returns
 		deferred := map[*ast.CallExpr]bool{}
 		ast.Inspect(body, func(n ast.Node) bool {
 			if f, ok := n.(*ast.FuncLit); ok {
@@ -84,14 +86,27 @@ func TestUsesEndWhereTheyBegin(t *testing.T) {
 			if d, ok := n.(*ast.DeferStmt); ok {
 				deferred[d.Call] = true // which is looked at next
 			}
+			if b, ok := n.(*ast.BlockStmt); ok {
+				for i, s := range b.List {
+					if e, ok := s.(*ast.ExprStmt); ok {
+						last[e.X] = returnsNext(b.List[i+1:], n == body)
+					}
+				}
+			}
 			if c, ok := n.(*ast.CallExpr); ok {
 				if s, ok := c.Fun.(*ast.SelectorExpr); ok {
 					switch s.Sel.Name {
 					case "BeginUse", "BeginClose":
 						begins = true
 						uses++
+					case "UseDone":
+						dones = append(dones, c.Pos())
+						if !last[c] {
+							t.Errorf("%s: UseDone is not the last thing before a return of what is there", fset.Position(c.Pos()))
+						}
 					case "EndUse", "EndUseNow":
 						ends = append(ends, c.Pos())
+						defers = defers || deferred[c]
 						if want := s.Sel.Name == "EndUse"; deferred[c] != want {
 							t.Errorf("%s: %s is deferred: %v, want %v", fset.Position(c.Pos()), s.Sel.Name, !want, want)
 						}
@@ -100,6 +115,11 @@ func TestUsesEndWhereTheyBegin(t *testing.T) {
 			}
 			return true
 		})
+		if !defers || len(deferred) > 1 {
+			for _, at := range dones {
+				t.Errorf("%s: UseDone in a function that does not defer an EndUse alone", fset.Position(at))
+			}
+		}
 		if !begins {
 			for _, at := range ends {
 				t.Errorf("%s: EndUse in a function that begins no use", fset.Position(at))
@@ -140,4 +160,24 @@ func TestUsesEndWhereTheyBegin(t *testing.T) {
 	if uses < 40 {
 		t.Errorf("%d uses found, too few for a look at all", uses)
 	}
+}
+
+// returnsNext reports whether a function does nothing more, with rest to run, but return what
+// it has: names and constants. Past the end of a block that is not its body it might.
+func returnsNext(rest []ast.Stmt, body bool) bool {
+	if len(rest) == 0 {
+		return body
+	}
+	ret, ok := rest[0].(*ast.ReturnStmt)
+	if !ok {
+		return false
+	}
+	for _, v := range ret.Results {
+		switch v.(type) {
+		case *ast.Ident, *ast.BasicLit:
+		default:
+			return false
+		}
+	}
+	return true
 }

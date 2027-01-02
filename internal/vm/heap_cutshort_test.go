@@ -49,6 +49,21 @@ func TestCutShortKeepsNoCage(t *testing.T) {
 			defer r.EndUse()
 			panic(fault)
 		}},
+		{name: "a use that says its work is done", kept: true, ends: func(_ *testing.T, r *Runtime) {
+			r.BeginUse()
+			defer r.EndUse()
+			r.UseDone()
+		}},
+		{name: "a panic of a use, past one within it that said its work was done", goes: true, ends: func(_ *testing.T, r *Runtime) {
+			r.BeginUse()
+			defer r.EndUse()
+			func() {
+				r.BeginUse()
+				defer r.EndUse()
+				r.UseDone()
+			}()
+			panic(fault)
+		}},
 		{name: "a panic of a use that a function of Go's recovers", ends: func(t *testing.T, r *Runtime) {
 			called(t, r, func() {
 				defer func() { _ = recover() }()

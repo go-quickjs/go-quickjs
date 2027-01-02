@@ -258,9 +258,12 @@ func (r *Runtime) BeginClose() {
 }
 
 // EndUse is the end of what BeginUse or BeginClose began. Deferred itself, not called by a
-// deferred function, it is told of a panic that goes through the use, and has it go on.
+// deferred function, it is told of a panic that goes through the use, and has it go on. It asks
+// for one only where the use has not said that its work is done (UseDone).
 func (r *Runtime) EndUse() {
-	if p := recover(); p != nil {
+	if r.useDone {
+		r.useDone = false
+	} else if p := recover(); p != nil {
 		r.cutUse(p)
 		return
 	}
@@ -272,6 +275,11 @@ func (r *Runtime) EndUse() {
 		r.giveUp()
 	}
 }
+
+// UseDone is called by a use that a host makes often, as the last thing it does before it
+// returns to its deferred EndUse: nothing panics from there on. A use that does not call it is
+// ended as well, and only takes longer.
+func (r *Runtime) UseDone() { r.useDone = true }
 
 // EndUseNow is EndUse called plainly, where the work of the use is done, and never deferred: it
 // asks for no panic, which takes as long as the rest of it. After one the use stays open, and

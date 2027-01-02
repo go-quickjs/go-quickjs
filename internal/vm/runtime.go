@@ -632,7 +632,9 @@ type runtimeTail struct {
 	asked bool
 	// atCall says that a collection is made at a call of Go's whose frame is not
 	// there yet (callSafepoint).
-	atCall     bool
+	atCall bool
+	// useDone says that the innermost use has done its work, and is the next to end (UseDone).
+	useDone    bool
 	askedPolls int
 	// uses counts the BeginUse under way, whose callers may hold references in
 	// variables while no frame runs.

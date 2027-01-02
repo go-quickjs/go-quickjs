@@ -1418,7 +1418,9 @@ func (r *Runtime) Global() Value {
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	return wrapValue(r.rt, vmObj(r.rt.Global()))
+	v := wrapValue(r.rt, vmObj(r.rt.Global()))
+	r.rt.UseDone()
+	return v
 }
 
 // Get reads a global by name.
