@@ -166,9 +166,12 @@ func TestJITRunNewExec(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		// The next writer waits for the exec that got in.
-		wrote := make(chan struct{})
+		// The next writer waits for the exec that got in, and has found it there
+		// before the exec leaves.
+		wrote, walked := make(chan struct{}), make(chan struct{})
+		code.test.jit.walked = func() { close(walked) }
 		go func() { writeOnce(cj); close(wrote) }()
+		within(t, "a writer's look at the execs", func() { <-walked })
 		select {
 		case <-wrote:
 			t.Fatal("a writer did not wait for the exec in the code")
@@ -176,6 +179,7 @@ func TestJITRunNewExec(t *testing.T) {
 		}
 		x.jit.run.leave(cj)
 		within(t, "a writer, its exec gone", func() { <-wrote })
+		code.test.jit.walked = nil
 		if len(cj.waits) != 0 || cap(cj.waits) == 0 || cj.waits[:1][0] != nil {
 			t.Fatalf("the writer's list holds %d execs, %v", len(cj.waits), cj.waits[:cap(cj.waits)])
 		}
