@@ -636,7 +636,8 @@ func TestReadsDuringOpenMark(t *testing.T) {
 						g.Exit()
 						live := 0
 						for i, v := range got {
-							if !r.heap.IsLive(heap.Ref((^v).Object())) {
+							// With fences what is dead cannot be read, nor asked about.
+							if ref := heap.Ref((^v).Object()); r.heap.Fenced(ref) || !r.heap.IsLive(ref) {
 								continue
 							}
 							live++
