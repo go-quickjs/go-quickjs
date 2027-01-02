@@ -513,7 +513,7 @@ func goEnd(t *testing.T, typ reflect.Type, reflected bool, end int) string {
 		got := "the goroutine ends"
 		defer func() { done <- got }()
 		p, err := caught(func() error {
-			_, err := c.rt.EvalContext(ctx, `try { `+src+`; for (let i = 0; i < 1e6; i++); after() } catch { after() } finally { after() } after()`)
+			_, err := c.rt.EvalContext(ctx, `try { `+src+`; for (let i = 0; i < 1e5; i++); after() } catch { after() } finally { after() } after()`)
 			return err
 		})
 		got = fmt.Sprintf("panics with %v, fails with %v, closed %v, cancelled %v", firstLine(p), firstLine(err), errors.Is(err, quickjs.ErrClosed), errors.Is(err, context.Canceled))

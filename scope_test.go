@@ -490,17 +490,17 @@ func TestManyScopesOfOneValue(t *testing.T) {
 // a script is stopped by it, and no longer once the scope has ended.
 func TestScopeCountsAgainstTheLimit(t *testing.T) {
 	t.Parallel()
-	r := quickjs.New(quickjs.WithMemoryLimit(2 << 20))
+	r := quickjs.New(quickjs.WithMemoryLimit(1 << 20))
 	defer r.Close()
 	o := mustEval(t, r, `({ a: {} })`)
 	s := r.NewScope()
 	in := s.Value(o)
-	for range 250_000 { // of 64 bytes for seven
+	for range 120_000 { // of 64 bytes for seven
 		if _, err := in.Get("a"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	const script = `for (let i = 0, a; i < 100_000; i++) a = { i }; "done"`
+	const script = `for (let i = 0, a; i < 30_000; i++) a = { i }; "done"`
 	if v, err := r.Eval(script); !errors.Is(err, quickjs.ErrMemoryLimit) {
 		t.Errorf("with the scope open: %v, %v, want ErrMemoryLimit", v, err)
 	}

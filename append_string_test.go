@@ -121,7 +121,7 @@ func TestAppendStringErrors(t *testing.T) {
 	if !errors.Is(inner, context.Canceled) {
 		t.Errorf("stopped: %v, want %v", inner, context.Canceled)
 	}
-	limited := quickjs.New(quickjs.WithMemoryLimit(32 << 20))
+	limited := quickjs.New(quickjs.WithMemoryLimit(4 << 20))
 	defer limited.Close()
 	v := mustEval(t, limited, `({ toString() { for (const a = [];;) a.push(new Array(1e4).fill(0)) } })`)
 	if err := keepsBuffer(t, "at the memory's limit", v); !errors.Is(err, quickjs.ErrMemoryLimit) {
