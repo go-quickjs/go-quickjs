@@ -878,6 +878,34 @@ Paths are relative to this repository; `go-intl:` paths are in
   anew. A `var` or a function of a script cannot be deleted and leaves none.
   `TestDeletedPropertiesLeaveTheTable` and `TestDeletedPropertiesUnderway` pin it.
 
+### KI-124 Small runtimes made and closed by many goroutines are slower than in v0.50.1
+- **Where:** `New` and `Close`: what a runtime takes of Go's heap, and the
+  pages of its own (`internal/heap/cagestore.go`, `cage.go`).
+- **Effect:** a host that makes a runtime for each request, runs a small
+  script in it and closes it serves fewer requests a second than with v0.50.1,
+  and gains less from more goroutines. Runtimes a second, on a Ryzen 5 3600 (6
+  cores) under Windows, without the JIT, for a script that keeps so many small
+  objects:
+
+  | objects | goroutines | v0.50.1 | v0.51.0 |
+  | --- | --- | --- | --- |
+  | 1,000 | 1 | 1,880 | 1,440 |
+  | 1,000 | 4 | 5,340 | 2,100 |
+  | 1,000 | 12 | 7,460 | 3,050 |
+  | 12,000 | 12 | 1,170 | 1,390 |
+  | 120,000 | 12 | 120 | 210 |
+
+- **Cause:** scripts' objects are no longer on Go's heap, so little lives
+  there, and Go collects each time some 4 MB are in use, its least; a runtime
+  takes over 300 KB of that. At four goroutines the collector ran for every two
+  or three runtimes. Each runtime also asks the system for pages and gives them
+  back.
+- **Until it is fixed:** where such a host's memory allows it, a higher `GOGC`
+  gives back much of it: with `GOGC=800` 4,700 a second at 4 goroutines and
+  5,130 at 12, for a peak of 64 and 100 MB instead of 37 and 68. A host whose
+  requests may share a runtime saves the making of it.
+- **Status:** open.
+
 ## P2: wrong results
 
 ### KI-29 Generator and async frames skip part of a call's setup
