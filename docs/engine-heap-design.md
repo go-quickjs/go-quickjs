@@ -3515,8 +3515,9 @@ drops each result would keep them all. So the engine looks after it:
      value while groups were broken up whole, at 80 bytes. What they hold for longer is the
      values beside one that is kept, each at its cell and what was allocated for it. Groups
      are halved where the first is no less than the second, and no longer once the second is
-     more than twice the first. A host that reads objects it has, or makes very small ones,
-     comes to halves, and one that is given arrays of ten elements does not.
+     more than twice the first; between once and twice a host keeps the way it has
+     (`TestHalvesStayUntilTwiceTheWeight`). A host that reads objects it has, or makes very
+     small ones, comes to halves, and one that is given arrays of ten elements does not.
    - *How long a value is kept.* One that is kept for good comes to a weak pointer of its own
      either way, and to five more on the way there. So groups are halved only where, of the
      values that were found kept, an eighth or less still is eight looks later, and no longer
@@ -3580,6 +3581,10 @@ drops each result would keep them all. So the engine looks after it:
    | one in 32, the last 20,000 | 281, 69 | 272, 69 |
    | none | 65, 26 | 66, 25 |
    | one array of 10 elements in 5, the last 20,000 | 798, 64 | 808, 63 |
+
+   The row of one in 12 is at the edge of the choice, and its figures are of runs that stayed
+   with groups broken up whole. In two runs of 30 the host came to halves, with 200 to 215 ns
+   and 96 MB.
 
    A host that goes from the first kind to another that keeps one in 32 has some 30 MB more
    than it would once, for some ten looks, and then no more.

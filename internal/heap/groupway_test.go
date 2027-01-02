@@ -104,6 +104,27 @@ func TestGroupWay(t *testing.T) {
 	t.Logf("%d changes in 200 times to and fro", n)
 }
 
+// TestHalvesStayUntilTwiceTheWeight: groups that are halved are so until what halves hold longer,
+// a value and what was allocated for it, weighs more than twice the weak pointers they save:
+// a host between once and twice has its way changed by neither.
+func TestHalvesStayUntilTwiceTheWeight(t *testing.T) {
+	t.Parallel()
+	const saves = uint64(weakBytes)
+	for _, holds := range []uint64{saves, saves * 5 / 4, saves * 19 / 10, saves * 21 / 10, saves * 4} {
+		w := groupWay{halves: true, saves: float64(saves)}
+		for i := range uint64(2 * wayOld) {
+			given := (i + 1) * 1000
+			w.looked(uint32(given), wayCount{given: given, bytes: given * (holds - cellBytes)})
+			if !w.halves {
+				break
+			}
+		}
+		if want := holds <= 2*saves; w.halves != want {
+			t.Errorf("halves that hold %d bytes a value and save %d: halved still %t, want %t", holds, saves, w.halves, want)
+		}
+	}
+}
+
 // TestGroupWayOfAHost: the same as a heap counts it, for a host that reads one value and keeps
 // one of five reads until it has kept so many more; for one that keeps one in 32, whose groups
 // cost little; and for one that is given values for which much is allocated.
